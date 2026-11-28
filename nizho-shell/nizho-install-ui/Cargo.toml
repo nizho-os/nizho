@@ -5,6 +5,7 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+nizho-shell-common = { path = "../nizho-shell-common", default-features = false, features = ["adw"] }
 gtk4       = { version = "0.9", features = ["v4_12"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
 serde      = { version = "1", features = ["derive"] }

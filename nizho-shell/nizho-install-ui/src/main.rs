@@ -12,9 +12,7 @@
 
 mod backend;
 mod look;
-#[path = "../../nizho-oobe/src/motion.rs"]
-#[allow(dead_code)]
-mod motion;
+use nizho_shell_common::motion;
 #[path = "../../nizho-oobe/src/ridge.rs"]
 #[allow(dead_code)]
 mod ridge;
@@ -525,7 +523,7 @@ impl App {
         let a = self.clone();
         let switch = move || {
             let name = PAGES[i];
-            let parts = if animate { a.pages.child_by_name(name).map(|p| motion::prepare(p.upcast_ref())) } else { None };
+            let parts = if animate { a.pages.child_by_name(name).map(|p| motion::prepare(p.upcast_ref(), "oobe-page")) } else { None };
             a.pages.set_visible_child_name(name);
             if let Some(parts) = parts {
                 motion::play(parts);
