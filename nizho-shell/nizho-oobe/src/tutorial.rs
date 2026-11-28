@@ -213,7 +213,7 @@ fn draw(cr: &cairo::Context, w: f64, h: f64, st: &State, dark: bool) {
         let (mut a, mut lw) = (0.55, 1.0);
         if i == 0 {
             // the file to use: it breathes until it is clicked, then stays marked
-            a = if st.stage == Stage::Click { outline_alpha(t, crate::motion::animations_enabled()) } else { 0.9 };
+            a = if st.stage == Stage::Click { outline_alpha(t, nizho_shell_common::motion::animations_enabled()) } else { 0.9 };
             lw = 1.6;
         }
         cr.set_source_rgba(if i == 0 { p.fg.0 } else { p.line.0 }, if i == 0 { p.fg.1 } else { p.line.1 }, if i == 0 { p.fg.2 } else { p.line.2 }, a * appear);

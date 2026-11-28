@@ -131,9 +131,9 @@ fn build_ui(app: &adw::Application) {
 
     let provider = gtk4::CssProvider::new();
     provider.load_from_data("
-    .status-connected { color: @accent; font-size: 11px; }
+    .status-connected { color: @ok; font-size: 11px; }
     .status-paired    { color: @text_lo; font-size: 11px; }
-    .status-new       { color: @accent; font-size: 11px; }
+    .status-new       { color: @info; font-size: 11px; }
     .scan-spinner     { color: @accent; }
     ");
     gtk4::style_context_add_provider_for_display(

@@ -59,4 +59,5 @@ fn build_window(app: &adw::Application) {
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
+    nizho_shell_common::theme::layout_probe(&window);
 }

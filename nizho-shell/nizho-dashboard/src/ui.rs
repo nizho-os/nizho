@@ -109,7 +109,8 @@ const ROW_MIN_WIDTH: i32 = 360;
 enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked }
 
 /// One setting: what it does (never a promise of protection) + its status.
-struct SettingRow { dot: gtk4::Box, state: gtk4::Label, act: gtk4::Label }
+#[derive(Clone)]
+struct SettingRow { dot: gtk4::Box, slot: gtk4::Stack, state: gtk4::Label, act: gtk4::Label }
 
 impl SettingRow {
     fn new(parent: &gtk4::FlowBox, title: &str, does: &str) -> Self {
@@ -140,14 +141,28 @@ impl SettingRow {
         let state = gtk4::Label::new(Some("Checking…"));
         state.add_css_class("state");
         state.set_valign(gtk4::Align::Start);
+        state.set_width_chars(20);   // "Not recently checked" fits: the words beside it do not re-wrap when the state arrives
+        state.set_xalign(1.0);
+        // Until the first answer from nizhod the state is a quiet skeleton chip; both take the same room.
+        let slot = gtk4::Stack::new();
+        slot.set_hhomogeneous(true);
+        slot.set_vhomogeneous(true);
+        slot.set_valign(gtk4::Align::Start);
+        slot.add_named(&state, Some("text"));
+        let chip = nizho_shell_common::motion::skeleton_block(84, 16);
+        chip.set_halign(gtk4::Align::End);
+        chip.set_valign(gtk4::Align::Center);
+        slot.add_named(&chip, Some("loading"));
+        slot.set_visible_child_name("loading");
         row.append(&dot);
         row.append(&col);
-        row.append(&state);
+        row.append(&slot);
         parent.insert(&row, -1);
-        SettingRow { dot, state, act }
+        SettingRow { dot, slot, state, act }
     }
 
     fn set(&self, st: Row) {
+        self.slot.set_visible_child_name("text");
         for c in ["ok", "warn"] {
             self.dot.remove_css_class(c);
             self.state.remove_css_class(c);
@@ -181,6 +196,7 @@ impl SettingRow {
 }
 
 /// The card above the settings: how many of the six are in place, as a count, never a score.
+#[derive(Clone)]
 struct Summary { dot: gtk4::Box, title: gtk4::Label, segs: Vec<gtk4::Box> }
 
 impl Summary {
@@ -498,7 +514,7 @@ fn weekly_report_card(all: &[LogEvent]) -> adw::PreferencesGroup {
         let icon = gtk4::Image::from_icon_name(icon_name);
         row.add_prefix(&icon);
         let val = gtk4::Label::new(Some(&value));
-        val.add_css_class("accent");
+        val.add_css_class("heading");
         row.add_suffix(&val);
         group.add(&row);
     }
@@ -621,14 +637,19 @@ pub fn build(
     let dns_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     dns_box.add_css_class("dash-dns");
     dns_box.set_margin_top(16);
-    dns_box.set_visible(false);
     let dns_note = label("", "dash-note");
     let dns_btn = gtk4::Button::new();
     dns_btn.add_css_class("pill");
     dns_btn.set_halign(gtk4::Align::Start);
     dns_box.append(&dns_note);
     dns_box.append(&dns_btn);
-    rows_box.append(&dns_box);
+    // Right after the six rows, in a revealer that slides open (instantly when motion is reduced), so
+    // nothing moves on load; when DNS really fails only what is below it (the details header) moves.
+    let dns_revealer = gtk4::Revealer::new();
+    dns_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+    dns_revealer.set_transition_duration(nizho_shell_common::motion::BASE);
+    dns_revealer.set_child(Some(&dns_box));
+    rows_box.append(&dns_revealer);
     // (what the button does, connection name), set by update_dns_box.
     let dns_target: DnsTarget = std::rc::Rc::new(std::cell::RefCell::new(None));
     {
@@ -859,10 +880,24 @@ pub fn build(
     }
 
     // ── updater ──────────────────────────────────────────────────────────────
+    // The skeleton chips last until nizhod's first answer, at most 3 s; then the plain, honest
+    // "can't check right now" state shows (the same one a failed answer gives).
+    let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let (answered, rows6, summary, fresh, tech) =
+            (answered.clone(), [dns.clone(), mac.clone(), host.clone(), ipv6.clone(), sandbox.clone(), fw.clone()], summary.clone(), fresh.clone(), tech.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            if !answered.get() {
+                let [a, b, c, d, e, f] = &rows6;
+                apply_privacy(&DashboardState::default(), [a, b, c, d, e, f], &summary, &fresh, &tech);
+            }
+        });
+    }
     Box::new(move |update: StateUpdate| match update {
         StateUpdate::Full(s) => {
+            answered.set(true);
             apply_privacy(&s, [&dns, &mac, &host, &ipv6, &sandbox, &fw], &summary, &fresh, &tech);
-            update_dns_box(&s, &dns_box, &dns_note, &dns_btn, &dns_target);
+            update_dns_box(&s, &dns_revealer, &dns_note, &dns_btn, &dns_target);
             apply_health(&s.reliability, &health_rows);
         }
         StateUpdate::EnforceResult(r) => {
@@ -1258,10 +1293,10 @@ fn dns_box_button(mode: DnsMode) -> &'static str {
     }
 }
 
-fn update_dns_box(s: &DashboardState, bx: &gtk4::Box, note: &gtk4::Label, btn: &gtk4::Button, target: &DnsTarget) {
+fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, btn: &gtk4::Button, target: &DnsTarget) {
     let mode = if s.available { dns_box_mode(&s.dns_status) } else { None };
     let Some(mode) = mode else {
-        bx.set_visible(false);
+        bx.set_reveal_child(false);
         DNS_BOX_LAST.with(|l| l.set((0, None)));
         return;
     };
@@ -1277,11 +1312,11 @@ fn update_dns_box(s: &DashboardState, bx: &gtk4::Box, note: &gtk4::Label, btn: &
             let conn = active_connection();
             (conn, if mode == DnsMode::Allow { dns_server_label() } else { String::new() })
         }).await.unwrap_or((None, String::new()));
-        let Some(conn) = conn else { bx.set_visible(false); return };
+        let Some(conn) = conn else { bx.set_reveal_child(false); return };
         note.set_text(&dns_box_note(&status, mode, &conn, &server));
         btn.set_label(dns_box_button(mode));
         *target.borrow_mut() = Some((mode, conn));
-        bx.set_visible(true);
+        bx.set_reveal_child(true);
     });
 }
 

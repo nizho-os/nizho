@@ -14,3 +14,7 @@ adw = ["gtk", "dep:libadwaita"]
 [dependencies]
 gtk4 = { version = "0.9", optional = true }
 libadwaita = { version = "0.7", optional = true }
+
+[[example]]
+name = "motion_probe"
+required-features = ["adw"]
