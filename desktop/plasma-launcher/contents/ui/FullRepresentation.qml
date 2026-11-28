@@ -30,6 +30,9 @@ import "Calc.js" as Calc
 Item {
     id: full
 
+    // The user's accent for selection and focus rings, re-read each time the popup opens.
+    Accent { id: acc }
+
     // Typing while a grid, list or button has focus still searches: the key goes to the search field.
     Keys.onPressed: event => {
         if (!searchField.activeFocus && event.text.length > 0 && event.text.trim().length > 0
@@ -65,7 +68,7 @@ Item {
 
     // Highlights, tiles and fields share the popups' cut corners (CutRect).
     readonly property real cut: Math.round(Kirigami.Units.smallSpacing * 1.5)
-    readonly property color selectedBackground: Qt.alpha(Kirigami.Theme.highlightColor, 0.16)
+    readonly property color selectedBackground: Qt.alpha(acc.accent, 0.16)
     readonly property color hoverBackground: Qt.alpha(Kirigami.Theme.textColor, 0.06)
 
     Connections {
@@ -83,6 +86,7 @@ Item {
                 scroller.contentItem.contentY = 0;
                 searchField.forceActiveFocus();
                 privacy.refresh();
+                acc.refresh();
             }
         }
     }
@@ -215,7 +219,7 @@ Item {
                 cut: full.cut
                 color: Qt.alpha(Kirigami.Theme.textColor, 0.04)
                 borderWidth: 1
-                borderColor: searchField.activeFocus ? Kirigami.Theme.highlightColor
+                borderColor: searchField.activeFocus ? acc.accent
                     : Qt.alpha(Kirigami.Theme.textColor, 0.18)
             }
 
@@ -659,7 +663,7 @@ Item {
                     cut: full.cut
                     color: privacyChip.hovered ? full.hoverBackground : "transparent"
                     borderWidth: 1
-                    borderColor: privacyChip.visualFocus ? Kirigami.Theme.highlightColor
+                    borderColor: privacyChip.visualFocus ? acc.accent
                         : Qt.alpha(Kirigami.Theme.textColor, 0.15)
                 }
 
@@ -773,7 +777,7 @@ Item {
             cut: full.cut + 2
             color: (tile.hovered || (tile.view.activeFocus && tile.view.currentIndex === tile.index)) ? full.hoverBackground : "transparent"
             borderWidth: tile.view.activeFocus && tile.view.currentIndex === tile.index ? 1 : 0
-            borderColor: Kirigami.Theme.highlightColor
+            borderColor: acc.accent
         }
 
         contentItem: ColumnLayout {
@@ -837,7 +841,7 @@ Item {
             cut: full.cut
             color: (row.hovered || row.marked || (row.view.activeFocus && row.view.currentIndex === row.index)) ? full.hoverBackground : "transparent"
             borderWidth: row.view.activeFocus && row.view.currentIndex === row.index ? 1 : 0
-            borderColor: Kirigami.Theme.highlightColor
+            borderColor: acc.accent
         }
 
         contentItem: RowLayout {

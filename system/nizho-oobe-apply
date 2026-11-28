@@ -16,7 +16,8 @@
 #           the time zone is a tz database name such as Europe/Berlin, and when
 #           it is left out the image's own zone stays; callers that pick a time
 #           zone but no version control pass three empty strings before it;
-#           the accent is green or blue, green when left out, and a caller that
+#           the accent is a preset name from /usr/share/nizho/accents.list (green,
+#           teal, blue, indigo, purple, pink, red or orange), green when left out, and a caller that
 #           picks one but no time zone passes an empty string for the zone;
 #           the last argument, phone, is yes or no: yes opens the firewall rule for
 #           KDE Connect and starts it at login for the new account. When it is left
@@ -86,7 +87,16 @@ if [[ ! "$host" =~ ^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$ ]]; then
     exit 2
 fi
 
-if [[ "$accent" != "green" && "$accent" != "blue" ]]; then
+# The accent is a name from the shared list (one source for the shell and the Rust code).
+accent_rgb=
+if [[ "$accent" =~ ^[a-z]+$ ]]; then
+    while read -r n h _; do
+        if [ "$n" = "$accent" ] && [[ "$h" =~ ^#[0-9a-fA-F]{6}$ ]]; then
+            accent_rgb=$(printf '%d,%d,%d' "0x${h:1:2}" "0x${h:3:2}" "0x${h:5:2}")
+        fi
+    done < <(grep -v '^[[:space:]]*#' /usr/share/nizho/accents.list 2>/dev/null || true)
+fi
+if [ -z "$accent_rgb" ]; then
     echo "nizho-oobe-apply: invalid accent" >&2
     exit 2
 fi
@@ -206,19 +216,16 @@ unset pass
 runuser -u "$user" -- bash -c '
     set -eu
     umask 077
-    home=$1 look=$2 accent=$3
+    home=$1 look=$2 accent_rgb=$3
     mkdir -p -- "$home/.config"
     printf "%s\n" "$look" > "$home/.config/nizho-look"
-    printf "%s\n" "$accent" > "$home/.config/nizho-accent"
     command -v kwriteconfig6 >/dev/null || exit 0
     if [ "$look" = light ]; then
         scheme=NizhoLight style=nizho-light icons=Nizho-Light laf=org.nizho.light.desktop wall=Nizho-Light
     else
         scheme=Nizho style=nizho-dark icons=Nizho laf=org.nizho.dark.desktop wall=Nizho-Dark
     fi
-    # The accent: the blue schemes and wallpapers have Blue on the end of their names.
-    accent_rgb="77,180,145"
-    if [ "$accent" = blue ]; then scheme=${scheme}Blue wall=${wall}-Blue accent_rgb="79,134,255"; fi
+    # The base scheme and wallpaper are always the Nizho ones; the accent is written on top of them.
     kg=$home/.config/kdeglobals
     colors=/usr/share/color-schemes/$scheme.colors
     if [ -r "$colors" ]; then
@@ -233,11 +240,12 @@ runuser -u "$user" -- bash -c '
     fi
     kwriteconfig6 --file "$kg" --group General --key ColorScheme "$scheme"
     kwriteconfig6 --file "$kg" --group General --key AccentColor "$accent_rgb"
+    kwriteconfig6 --file "$kg" --group General --key accentColorFromWallpaper false
     kwriteconfig6 --file "$kg" --group Icons --key Theme "$icons"
     kwriteconfig6 --file "$kg" --group KDE --key LookAndFeelPackage "$laf"
     kwriteconfig6 --file "$home/.config/plasmarc" --group Theme --key name "$style"
     kwriteconfig6 --file "$home/.config/plasmarc" --group Wallpapers --key defaultWallpaperTheme "$wall"
-' nizho-setup-look "/home/$user" "$look" "$accent"
+' nizho-setup-look "/home/$user" "$look" "$accent_rgb"
 
 # Optional version control. runuser keeps root's HOME and working directory, so
 # give the tools the new account's own (Git looks for a repository in the
@@ -318,33 +326,24 @@ if [ "$host" != "nizho" ] || [ "$resume" = 1 ]; then
 fi
 
 mkdir -p /etc/sddm.conf.d
-# Login screen follows the chosen look and accent. Each combination is its own copy of the theme,
-# built into the image (nizho, nizho-light, nizho-blue, nizho-light-blue; see Containerfile),
-# because the login screen cannot read the accent from a user's files.
+# Login screen follows the chosen look (nizho, nizho-light). The accent is not a theme copy any
+# more: the login theme reads it from the sddm account's colour settings (see the Containerfile).
 theme=nizho
 [ "$look" = "light" ] && theme=nizho-light
-[ "$accent" = "blue" ] && theme="$theme-blue"
 # A continued setup writes the default theme too, in case the interrupted run chose another.
 if [ "$theme" != "nizho" ] || [ "$resume" = 1 ]; then
     printf '[Theme]\nCurrent=%s\n' "$theme" > /etc/sddm.conf.d/30-nizho-theme.conf
 fi
-# The login screen takes its accent from the sddm account's colour scheme (see the Containerfile),
-# so a blue choice gives it the blue scheme. A failure here does not stop setup.
-if [ "$accent" = "blue" ]; then
-    scheme=/usr/share/color-schemes/NizhoBlue.colors
-    { [ -r "$scheme" ] && mkdir -p /var/lib/sddm/.config &&
-        cp "$scheme" /var/lib/sddm/.config/kdeglobals &&
-        chown sddm:sddm /var/lib/sddm/.config /var/lib/sddm/.config/kdeglobals &&
-        chmod 0644 /var/lib/sddm/.config/kdeglobals; } ||
-        echo "nizho-oobe-apply: warning: could not give the login screen the blue accent" >&2
-elif [ "$resume" = 1 ] && [ -e /var/lib/sddm/.config/kdeglobals ]; then
-    # The interrupted run may have chosen blue. Put the image's green scheme back.
-    scheme=/usr/share/color-schemes/Nizho.colors
-    { [ -r "$scheme" ] && cp "$scheme" /var/lib/sddm/.config/kdeglobals &&
-        chown sddm:sddm /var/lib/sddm/.config/kdeglobals &&
-        chmod 0644 /var/lib/sddm/.config/kdeglobals; } ||
-        echo "nizho-oobe-apply: warning: could not give the login screen the green accent back" >&2
-fi
+# Give the sddm account the chosen AccentColor (the brand mark on the login screen stays green).
+# A failure here does not stop setup.
+sddm_kg=/var/lib/sddm/.config/kdeglobals
+{ mkdir -p /var/lib/sddm/.config &&
+    { [ -e "$sddm_kg" ] || cp /usr/share/color-schemes/Nizho.colors "$sddm_kg"; } &&
+    kwriteconfig6 --file "$sddm_kg" --group General --key AccentColor "$accent_rgb" &&
+    kwriteconfig6 --file "$sddm_kg" --group General --key accentColorFromWallpaper false &&
+    chown sddm:sddm /var/lib/sddm/.config "$sddm_kg" &&
+    chmod 0644 "$sddm_kg"; } ||
+    echo "nizho-oobe-apply: warning: could not give the login screen the chosen accent" >&2
 if [ "$autologin" = "1" ]; then
     printf '[Autologin]\nUser=%s\nSession=plasma.desktop\n' "$user" \
         > /etc/sddm.conf.d/20-autologin.conf

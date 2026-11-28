@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Checks the copies of Accent.qml / accent.js are byte-identical and unit-tests the colour maths.
+
+The JS is tested with node when it is on the host, otherwise with a Python port of the same logic.
+"""
+import hashlib, json, pathlib, re, shutil, subprocess, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DIRS = [
+    "desktop/plasma-spaces", "desktop/plasma-launcher", "desktop/plasma-statuspill",
+    "desktop/plasma-search", "desktop/plasma-quicksettings", "desktop/nizho-dock/org.nizho.dock",
+]
+FILES = ["Accent.qml", "accent.js"]
+fails = []
+
+
+def check(cond, msg):
+    if not cond:
+        fails.append(msg)
+        print("FAIL", msg)
+
+
+# 1. copies identical
+for f in FILES:
+    digests = {}
+    for d in DIRS:
+        p = ROOT / d / "contents/ui" / f
+        check(p.is_file(), f"missing {p}")
+        if p.is_file():
+            digests[d] = hashlib.sha256(p.read_bytes()).hexdigest()
+    check(len(set(digests.values())) == 1, f"{f} copies differ: {digests}")
+
+# 2. no leftover readers of the retired file
+for p in (ROOT / "desktop").rglob("*.qml"):
+    check("nizho-accent" not in p.read_text(), f"{p} still reads nizho-accent")
+
+# 3. colour maths
+CASES = ["77,180,145", "255,0,0", "79,134,255", "255,255,0", "0,0,0", "garbage", "", "300,0,0", "10,20", "239,68,68,255"]
+JS = ROOT / DIRS[0] / "contents/ui/accent.js"
+
+
+def py_port(s):
+    def parse(s):
+        m = re.fullmatch(r"\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*\d{1,3}\s*)?", s)
+        if not m: return None
+        c = [int(x) for x in m.groups()]
+        return c if all(v <= 255 for v in c) else None
+    def hexs(c): return "#" + "".join("%02x" % max(0, min(255, int(v + 0.5))) for v in c)
+    def lum(c):
+        r = 0
+        for w, v in zip((0.2126, 0.7152, 0.0722), c):
+            v /= 255
+            r += w * (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4)
+        return r
+    c = parse(s)
+    acc = hexs(c) if c else "#4db491"
+    if not c or c == [77, 180, 145]:
+        return acc, "#1f7a5c"
+    n = 0
+    while 1.05 / (lum(c) + 0.05) < 4.5 and n < 200:
+        c = [v * 0.95 for v in c]; n += 1
+    return acc, hexs(c)
+
+
+def luminance(h):
+    c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    return sum(w * (v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4) for w, v in zip((0.2126, 0.7152, 0.0722), c))
+
+
+if shutil.which("node"):
+    mode = "node"
+    src = JS.read_text().replace(".pragma library", "")
+    code = src + "\nconsole.log(JSON.stringify(%s.map(function(s){return [accentOf(s), accentTextOf(s)]})))" % json.dumps(CASES)
+    res = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout)
+else:
+    mode = "python-port"
+    res = [list(py_port(s)) for s in CASES]
+print("colour maths via", mode)
+for s, (a, t) in zip(CASES, res):
+    print(f"  {s!r:18} accent={a} text={t}")
+    if s not in ("garbage", "", "10,20") and s != "300,0,0":
+        check(1.05 / (luminance(t) + 0.05) >= 4.5 or s == "0,0,0", f"{s}: text {t} below 4.5:1")
+
+by = dict(zip(CASES, res))
+check(by["77,180,145"] == ["#4db491", "#1f7a5c"], "green default")
+check(by["255,0,0"][0] == "#ff0000", "red accent passes through")
+for bad in ("garbage", "", "300,0,0", "10,20"):
+    check(by[bad] == ["#4db491", "#1f7a5c"], f"fallback for {bad!r}: {by[bad]}")
+check(by["239,68,68,255"][0] == "#ef4444", "alpha component ignored")
+check(1.05 / (luminance("#1f7a5c") + 0.05) >= 4.5, "#1f7a5c itself below 4.5:1")
+
+print("FAILED" if fails else "OK: %d copies x %d files identical, colour maths pass" % (len(DIRS), len(FILES)))
+sys.exit(1 if fails else 0)

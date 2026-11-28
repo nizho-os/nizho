@@ -15,6 +15,9 @@ import org.kde.taskmanager as TaskManager
 PlasmoidItem {
     id: root
 
+    // The user's accent for the active-app pill. Always visible, so it polls.
+    Accent { id: acc; poll: true }
+
     preferredRepresentation: fullRepresentation
     Plasmoid.constraintHints: Plasmoid.CanFillArea
 
@@ -158,7 +161,7 @@ PlasmoidItem {
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: Math.max(1, Math.round((root.dotSpace - height) / 2))
                     color: task.attention ? "#f5a524"
-                         : task.active ? Kirigami.Theme.highlightColor
+                         : task.active ? acc.accent
                          : Kirigami.Theme.textColor
                     opacity: task.active || task.attention ? 1 : 0.55
                     Behavior on width { NumberAnimation { duration: 120 } }

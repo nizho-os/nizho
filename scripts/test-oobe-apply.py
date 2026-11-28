@@ -59,9 +59,12 @@ class ApplyTests(unittest.TestCase):
         xkb.parent.mkdir(parents=True, exist_ok=True)
         xkb.write_text('! model\n  pc105  Generic 105-key PC\n\n! layout\n  us   English (US)\n  de   German\n'
                        '  in   Indian\n  fr   French\n\n! variant\n  intl  us: English (US, intl.)\n')
-        scheme = self.root / 'usr/share/color-schemes/NizhoBlue.colors'
+        scheme = self.root / 'usr/share/color-schemes/Nizho.colors'
         scheme.parent.mkdir(parents=True, exist_ok=True)
-        scheme.write_text('blue-scheme')
+        scheme.write_text('green-scheme')
+        accents = self.root / 'usr/share/nizho/accents.list'
+        accents.parent.mkdir(parents=True, exist_ok=True)
+        accents.write_text((Path(__file__).resolve().parents[1] / 'nizho-shell/nizho-shell-common/accents.list').read_text())
         (self.root / 'etc/nizhod').mkdir()
         (self.root / 'etc/nizhod/nizhod.toml').write_text(
             'check_interval_secs = 60\n\n[dns]\nserver = "9.9.9.9"\n\n[hostname]\nname = "nizho"\n')
@@ -70,7 +73,7 @@ class ApplyTests(unittest.TestCase):
             'NIZHO_OOBE_HELPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-oobe-apply',
         )).read_text()
-        for prefix in ('/run/', '/etc/', '/var/lib/', '/home/', '/usr/share/zoneinfo/', '/usr/share/color-schemes/', '/usr/share/X11/', '/usr/libexec/'):
+        for prefix in ('/run/', '/etc/', '/var/lib/', '/home/', '/usr/share/zoneinfo/', '/usr/share/color-schemes/', '/usr/share/nizho/', '/usr/share/X11/', '/usr/libexec/'):
             source = source.replace(prefix, str(self.root) + prefix)
         self.helper = self.root / 'helper'
         self.helper.write_text(source)
@@ -272,7 +275,6 @@ class ApplyTests(unittest.TestCase):
         self.env['OOBE_TEST_FAIL'] = 'systemctl'
         self.assertNotEqual(self.run_helper(look='light', host='laptop', accent='blue', phone='yes').returncode, 0)
         self.assertTrue(self.autostart().exists())
-        (self.root / 'usr/share/color-schemes/Nizho.colors').write_text('green-scheme')
         self.env.pop('OOBE_TEST_FAIL')
         result = self.run_helper(look='dark', accent='green', phone='no')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -280,7 +282,9 @@ class ApplyTests(unittest.TestCase):
         self.assertFalse(self.autostart().exists())
         self.assertIn('[hostname]\nname = "nizho"', (self.root / 'etc/nizhod/nizhod.toml').read_text())
         self.assertEqual((self.root / 'etc/sddm.conf.d/30-nizho-theme.conf').read_text(), '[Theme]\nCurrent=nizho\n')
-        self.assertEqual((self.root / 'var/lib/sddm/.config/kdeglobals').read_text(), 'green-scheme')
+        # The login screen's accent is put back to the chosen green (no theme copies any more).
+        sddm = [c for c in self.written_settings() if any(a.endswith('var/lib/sddm/.config/kdeglobals') for a in c)]
+        self.assertEqual(sddm[-2][-1], '77,180,145', sddm)
 
     def test_a_marker_for_another_half_made_account_refuses(self):
         (self.root / 'accounts').write_text('bob\n')
@@ -465,7 +469,7 @@ class ApplyTests(unittest.TestCase):
         result = self.run_helper(look='dark', zone='Europe/Berlin', accent='blue', locale='de_DE.UTF-8', keyboard='de')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.zone_calls(), [['timedatectl', 'set-timezone', 'Europe/Berlin']])
-        self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
+        self.assertFalse((self.root / 'home/alice/.config/nizho-accent').exists())
         self.assertIn(['localectl', 'set-locale', 'LANG=de_DE.UTF-8'], self.calls_to('localectl'))
         self.assertIn(['localectl', 'set-x11-keymap', 'de'], self.calls_to('localectl'))
 
@@ -542,75 +546,72 @@ class ApplyTests(unittest.TestCase):
         calls = [json.loads(line) for line in (self.root / 'calls').read_text().splitlines()]
         return [c for c in calls if c[0] == 'kwriteconfig6']
 
-    def test_a_blue_accent_is_saved_and_gives_the_blue_scheme(self):
-        result = self.run_helper(look='dark', accent='blue')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
-        flat = [' '.join(c) for c in self.written_settings()]
-        self.assertTrue(any('--key ColorScheme NizhoBlue' in c for c in flat), flat)
-        self.assertTrue(any('--key AccentColor 79,134,255' in c for c in flat), flat)
-        self.assertTrue(any('--key defaultWallpaperTheme Nizho-Dark-Blue' in c for c in flat), flat)
+    PRESETS = {'green': '77,180,145', 'teal': '5,167,167', 'blue': '84,151,217', 'indigo': '132,137,218',
+               'purple': '174,123,197', 'pink': '203,113,150', 'red': '210,115,108', 'orange': '202,125,68'}
 
-    def test_the_light_look_with_blue_gives_the_light_blue_scheme(self):
-        self.assertEqual(self.run_helper(look='light', accent='blue').returncode, 0)
-        flat = [' '.join(c) for c in self.written_settings()]
-        self.assertTrue(any('--key ColorScheme NizhoLightBlue' in c for c in flat), flat)
-        self.assertTrue(any('--key defaultWallpaperTheme Nizho-Light-Blue' in c for c in flat), flat)
+    def test_every_preset_is_accepted_and_written_over_the_base_scheme(self):
+        for name, rgb in self.PRESETS.items():
+            for look, scheme, wall in (('dark', 'Nizho', 'Nizho-Dark'), ('light', 'NizhoLight', 'Nizho-Light')):
+                with self.subTest(accent=name, look=look):
+                    self.setUp()
+                    result = self.run_helper(look=look, accent=name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    flat = [' '.join(c) for c in self.written_settings()]
+                    self.assertTrue(any(c.endswith('--key ColorScheme ' + scheme) for c in flat), flat)
+                    self.assertTrue(any(c.endswith('--key AccentColor ' + rgb) and '/home/alice/' in c for c in flat), flat)
+                    self.assertTrue(any('/home/alice/' in c and c.endswith('--key accentColorFromWallpaper false') for c in flat), flat)
+                    self.assertTrue(any(c.endswith('--key defaultWallpaperTheme ' + wall) for c in flat), flat)
+                    self.assertFalse(any('Blue' in c for c in flat), flat)
+                    self.assertFalse((self.root / 'home/alice/.config/nizho-accent').exists())
 
     def test_green_is_the_default_accent(self):
-        for kwargs in ({}, {'accent': 'green'}):
-            with self.subTest(**kwargs):
-                self.setUp()
-                self.assertEqual(self.run_helper(look='dark', **kwargs).returncode, 0)
-                self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'green\n')
-                flat = [' '.join(c) for c in self.written_settings()]
-                self.assertTrue(any(c.endswith('--key ColorScheme Nizho') for c in flat), flat)
-                self.assertFalse(any('Blue' in c for c in flat), flat)
-                self.assertTrue(any('--key AccentColor 77,180,145' in c for c in flat), flat)
+        self.assertEqual(self.run_helper(look='dark').returncode, 0)
+        flat = [' '.join(c) for c in self.written_settings()]
+        self.assertTrue(any('/home/alice/' in c and c.endswith('--key AccentColor 77,180,145') for c in flat), flat)
 
     def test_a_bad_accent_is_rejected_before_account_creation(self):
-        for accent in ('red', 'Blue', 'blue\nreboot', 'blue;id', '$(id)', ' blue'):
+        for accent in ('gray', 'Blue', 'blue\nreboot', 'blue;id', '$(id)', ' blue', 'blue ', '#5497d9', '77,180,145', '../x'):
             with self.subTest(accent=accent):
                 self.setUp()
-                self.assertNotEqual(self.run_helper(accent=accent).returncode, 0)
+                result = self.run_helper(accent=accent)
+                self.assertEqual(result.returncode, 2, result.stderr)
                 self.assert_no_account_changes()
 
+    def test_a_missing_accent_list_refuses_every_accent(self):
+        (self.root / 'usr/share/nizho/accents.list').unlink()
+        self.assertEqual(self.run_helper(accent='green').returncode, 2)
+        self.assert_no_account_changes()
+
     def test_accent_and_time_zone_can_be_given_together(self):
-        result = self.run_helper(look='dark', zone='Europe/Berlin', accent='blue')
+        result = self.run_helper(look='dark', zone='Europe/Berlin', accent='purple')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.zone_calls(), [['timedatectl', 'set-timezone', 'Europe/Berlin']])
-        self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
-    def test_a_blue_choice_gives_the_login_screen_the_blue_scheme(self):
-        result = self.run_helper(look='dark', accent='blue')
+
+    def test_the_login_screen_gets_the_chosen_accent_not_a_theme_copy(self):
+        result = self.run_helper(look='dark', accent='teal')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root / 'var/lib/sddm/.config/kdeglobals').read_text(), 'blue-scheme')
+        sddm = [c for c in self.written_settings() if any(a.endswith('var/lib/sddm/.config/kdeglobals') for a in c)]
+        self.assertEqual([c[-1] for c in sddm], ['5,167,167', 'false'], sddm)
+        # The file is seeded from the Nizho scheme when the image has none yet.
+        self.assertEqual((self.root / 'var/lib/sddm/.config/kdeglobals').read_text(), 'green-scheme')
+        self.assertIn(['chown', 'sddm:sddm', str(self.root / 'var/lib/sddm/.config'),
+                       str(self.root / 'var/lib/sddm/.config/kdeglobals')], self.calls_to('chown'))
 
     def login_theme(self, look, accent):
         self.assertEqual(self.run_helper(look=look, accent=accent).returncode, 0)
         return (self.root / 'etc/sddm.conf.d/30-nizho-theme.conf').read_text()
 
-    def test_dark_blue_selects_the_blue_login_theme(self):
-        self.assertEqual(self.login_theme('dark', 'blue'), '[Theme]\nCurrent=nizho-blue\n')
-
-    def test_light_blue_selects_the_light_blue_login_theme(self):
-        self.assertEqual(self.login_theme('light', 'blue'), '[Theme]\nCurrent=nizho-light-blue\n')
-
-    def test_light_green_keeps_the_light_login_theme(self):
-        self.assertEqual(self.login_theme('light', 'green'), '[Theme]\nCurrent=nizho-light\n')
-
-    def test_dark_green_keeps_the_image_login_theme_even_with_an_accent_argument(self):
-        self.assertEqual(self.run_helper(look='dark', accent='green').returncode, 0)
+    def test_no_accent_selects_a_themed_login_copy_any_more(self):
+        self.assertEqual(self.login_theme('light', 'blue'), '[Theme]\nCurrent=nizho-light\n')
+        self.setUp()
+        self.assertEqual(self.run_helper(look='dark', accent='orange').returncode, 0)
         self.assertFalse((self.root / 'etc/sddm.conf.d/30-nizho-theme.conf').exists())
 
-    def test_green_leaves_the_login_screen_alone(self):
-        self.assertEqual(self.run_helper(look='dark', accent='green').returncode, 0)
-        self.assertFalse((self.root / 'var/lib/sddm/.config/kdeglobals').exists())
-
-    def test_a_missing_blue_scheme_does_not_stop_the_account(self):
-        (self.root / 'usr/share/color-schemes/NizhoBlue.colors').unlink()
+    def test_a_failing_sddm_write_does_not_stop_the_account(self):
+        (self.root / 'usr/share/color-schemes/Nizho.colors').unlink()
         result = self.run_helper(look='dark', accent='blue')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('could not give the login screen the blue accent', result.stderr)
+        self.assertIn('could not give the login screen the chosen accent', result.stderr)
         self.assertTrue((self.root / 'var/lib/nizho-firstboot-done').exists())
 
     def autostart(self, user='alice'):
@@ -675,6 +676,168 @@ class ApplyTests(unittest.TestCase):
         result = subprocess.run(args, input='test-password\n', text=True, capture_output=True, env=self.env, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assert_no_account_changes()
+
+
+APPLY_LOOK_MOCK = r'''#!/usr/bin/python3
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+root = Path(os.environ['OOBE_TEST_ROOT'])
+with (root / 'calls').open('a') as log:
+    log.write(json.dumps([name, *sys.argv[1:]]) + '\n')
+store_path = root / 'store.json'
+store = json.loads(store_path.read_text()) if store_path.exists() else {}
+
+def put(file, group, key, value):
+    store.setdefault(Path(file).name, {}).setdefault(group, {})[key] = value
+    store_path.write_text(json.dumps(store))
+
+def parse(argv):
+    f, groups, key, rest = None, [], None, []
+    it = iter(argv)
+    for a in it:
+        if a == '--file':
+            f = next(it)
+        elif a == '--group':
+            groups.append(next(it))
+        elif a == '--key':
+            key = next(it)
+        else:
+            rest.append(a)
+    return f, '/'.join(groups), key, rest
+
+if name == 'kwriteconfig6':
+    f, g, k, rest = parse(sys.argv[1:])
+    if rest and rest[0] != '--delete':
+        put(f, g, k, rest[-1])
+elif name == 'kreadconfig6':
+    f, g, k, rest = parse(sys.argv[1:])
+    print(store.get(Path(f).name, {}).get(g, {}).get(k, ''))
+elif name == 'dbus-send':
+    print('   boolean true')
+elif name == 'plasma-apply-colorscheme':
+    if '--help' in sys.argv:
+        print('Usage: plasma-apply-colorscheme [options] colorscheme')
+        if os.environ.get('APPLY_HAS_ACCENT'):
+            print('  --accent-color <color>  Sets the accent colour')
+    elif os.environ.get('SCHEME_RESETS_ACCENT') and '--accent-color' not in sys.argv:
+        put('kdeglobals', 'General', 'AccentColor', '77,180,145')
+        put('kdeglobals', 'General', 'accentColorFromWallpaper', 'false')
+'''
+
+
+class ApplyLookTests(unittest.TestCase):
+    """system/nizho-apply-look with a fake kwriteconfig6/kreadconfig6 backed by a JSON store."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='nizho-look-test-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / 'bin').mkdir()
+        (self.root / 'home/alice/.config').mkdir(parents=True)
+        accents = self.root / 'usr/share/nizho/accents.list'
+        accents.parent.mkdir(parents=True)
+        accents.write_text((Path(__file__).resolve().parents[1] / 'nizho-shell/nizho-shell-common/accents.list').read_text())
+        source = (Path(__file__).resolve().parents[1] / 'system' / 'nizho-apply-look').read_text()
+        for prefix in ('/usr/share/nizho/', '/usr/libexec/', '/usr/lib/'):
+            source = source.replace(prefix, str(self.root) + prefix)
+        self.script = self.root / 'apply-look'
+        self.script.write_text(source)
+        for name in ('kwriteconfig6', 'kreadconfig6', 'plasma-apply-colorscheme', 'plasma-apply-desktoptheme',
+                     'plasma-apply-wallpaperimage', 'systemctl', 'dbus-send', 'pkill'):
+            command = self.root / 'bin' / name
+            command.write_text(APPLY_LOOK_MOCK)
+            command.chmod(0o755)
+        self.env = dict(os.environ, OOBE_TEST_ROOT=str(self.root), HOME=str(self.root / 'home/alice'))
+        self.env['PATH'] = str(self.root / 'bin') + os.pathsep + '/usr/bin:/bin'
+
+    def seed(self, rgb, from_wallpaper):
+        import json
+        (self.root / 'store.json').write_text(json.dumps(
+            {'kdeglobals': {'General': {'AccentColor': rgb, 'accentColorFromWallpaper': from_wallpaper}}}))
+
+    def run_look(self, *args, **env):
+        return subprocess.run(['bash', str(self.script), *args], text=True, capture_output=True,
+                              env=dict(self.env, **env), timeout=10)
+
+    def general(self):
+        import json
+        return json.loads((self.root / 'store.json').read_text())['kdeglobals']['General']
+
+    def calls(self, name):
+        import json
+        return [c for c in (json.loads(line) for line in (self.root / 'calls').read_text().splitlines()) if c[0] == name]
+
+    def test_a_look_switch_without_an_accent_keeps_the_users_accent_and_wallpaper_flag(self):
+        self.seed('210,115,108', 'true')
+        result = self.run_look('dark')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.general()['AccentColor'], '210,115,108')
+        self.assertEqual(self.general()['accentColorFromWallpaper'], 'true')
+        self.assertIn(['plasma-apply-colorscheme', 'Nizho'], self.calls('plasma-apply-colorscheme'))
+
+    def test_a_look_switch_puts_the_accent_back_if_applying_the_scheme_moved_it(self):
+        self.seed('210,115,108', 'true')
+        result = self.run_look('light', SCHEME_RESETS_ACCENT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.general()['AccentColor'], '210,115,108')
+        self.assertEqual(self.general()['accentColorFromWallpaper'], 'true')
+        self.assertIn(['plasma-apply-colorscheme', 'NizhoLight'], self.calls('plasma-apply-colorscheme'))
+
+    def test_a_look_switch_never_writes_the_accent_when_none_is_given(self):
+        self.seed('210,115,108', 'true')
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        writes = [' '.join(c) for c in self.calls('kwriteconfig6')]
+        self.assertFalse(any('AccentColor' in w or 'accentColorFromWallpaper' in w for w in writes), writes)
+
+    def test_a_preset_writes_its_rgb_and_turns_the_wallpaper_accent_off(self):
+        self.seed('1,2,3', 'true')
+        result = self.run_look('dark', 'purple')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.general()['AccentColor'], '174,123,197')
+        self.assertEqual(self.general()['accentColorFromWallpaper'], 'false')
+        # Always the base scheme, never a Blue one.
+        self.assertEqual([c[1:] for c in self.calls('plasma-apply-colorscheme') if '--help' not in c], [['Nizho']])
+
+    def test_a_hex_colour_is_accepted(self):
+        self.assertEqual(self.run_look('light', '#E93A58').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '233,58,88')
+
+    def test_every_listed_preset_is_accepted(self):
+        for name, rgb in ApplyTests.PRESETS.items():
+            with self.subTest(preset=name):
+                self.assertEqual(self.run_look('dark', name).returncode, 0)
+                self.assertEqual(self.general()['AccentColor'], rgb)
+
+    def test_the_live_path_is_used_when_plasma_can_do_it(self):
+        result = self.run_look('dark', 'teal', APPLY_HAS_ACCENT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(['plasma-apply-colorscheme', '--accent-color', '#05a7a7'], self.calls('plasma-apply-colorscheme'))
+        self.assertEqual(self.general()['AccentColor'], '5,167,167')
+
+    def test_without_the_option_the_file_is_written_instead(self):
+        self.assertEqual(self.run_look('dark', 'teal').returncode, 0)
+        self.assertFalse(any('--accent-color' in c for c in self.calls('plasma-apply-colorscheme')))
+        self.assertEqual(self.general()['AccentColor'], '5,167,167')
+
+    def test_invalid_values_exit_2_and_change_nothing(self):
+        for args in (['dark', 'gray'], ['dark', 'Blue'], ['dark', '#12345'], ['dark', '#gggggg'], ['dark', '77,180,145'],
+                     ['dark', 'blue;id'], ['dark', '../x'], ['sepia'], [], ['dark', 'blue', 'extra']):
+            with self.subTest(args=args):
+                result = self.run_look(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((self.root / 'calls').exists())
+
+    def test_the_old_accent_file_is_neither_read_nor_written(self):
+        (self.root / 'home/alice/.config/nizho-accent').write_text('blue\n')
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
+        self.assertFalse(any('AccentColor' in ' '.join(c) for c in self.calls('kwriteconfig6')))
+        self.run_look('dark', 'red')
+        self.assertEqual(self.general()['AccentColor'], '210,115,108')
+        self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
+        self.assertNotIn('Blue', ' '.join(' '.join(c) for c in self.calls('plasma-apply-colorscheme')))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -21,15 +21,9 @@ PlasmoidItem {
     Plasmoid.status: vdi.numberOfDesktops > 1 ? PlasmaCore.Types.ActiveStatus
                                               : PlasmaCore.Types.HiddenStatus
 
-    // The Nizho accent, saved by nizho-apply-look. The panel's own theme colours are Breeze's, so
-    // they cannot tell green from blue; the saved choice can.
-    property string accent: "green"
-    P5Support.DataSource {
-        engine: "executable"
-        connectedSources: ["cat \"$HOME/.config/nizho-accent\" 2>/dev/null"]
-        interval: 4000
-        onNewData: (source, data) => { root.accent = String(data["stdout"]).trim() === "blue" ? "blue" : "green" }
-    }
+    // The user's accent (kdeglobals AccentColor). The panel's own theme colours are Breeze's, so
+    // the pager reads it itself; it is always visible, so it polls.
+    Accent { id: acc; poll: true }
 
     TaskManager.VirtualDesktopInfo { id: vdi }
 
@@ -37,7 +31,7 @@ PlasmoidItem {
         count: vdi.numberOfDesktops
         current: vdi.desktopIds.indexOf(vdi.currentDesktop)
         lineColor: Qt.alpha(Kirigami.Theme.textColor, 0.7)
-        markColor: root.accent === "blue" ? "#4f86ff" : "#4db491"
+        markColor: acc.accent
         onActivated: function (index) { vdi.requestActivate(vdi.desktopIds[index]) }
         Layout.minimumWidth: implicitWidth
         Layout.preferredWidth: implicitWidth

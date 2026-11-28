@@ -361,6 +361,12 @@ COPY desktop/Nizho.colors /usr/share/color-schemes/Nizho.colors
 COPY desktop/NizhoLight.colors /usr/share/color-schemes/NizhoLight.colors
 COPY desktop/NizhoBlue.colors /usr/share/color-schemes/NizhoBlue.colors
 COPY desktop/NizhoLightBlue.colors /usr/share/color-schemes/NizhoLightBlue.colors
+# The curated accent list: one file read by nizho-apply-look, nizho-oobe-apply and (compiled in) the Rust shell.
+COPY nizho-shell/nizho-shell-common/accents.list /usr/share/nizho/accents.list
+# Settings sidebar icons: Phosphor (MIT) regular weight, installed as GTK symbolic icons so they follow the text colour.
+COPY nizho-shell/nizho-settings/icons/hicolor/ /usr/share/icons/hicolor/
+COPY nizho-shell/nizho-settings/icons/PHOSPHOR-LICENSE.txt /usr/share/licenses/nizho-phosphor/LICENSE.txt
+RUN gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 
 # Design-system defaults for every new user (read from /etc/skel on account
 # creation): Nizho color scheme, green #4DB491 accent, Inter font — applied

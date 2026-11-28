@@ -22,8 +22,12 @@ pub const PALETTE_DARK: &str = "
 @define-color text_hi    #f1f1f1;
 @define-color text_lo    #a6a6a6;
 @define-color text_muted #8c8c8c;
-@define-color accent     #4db491;
-@define-color accent_dim #0e8f5d;
+@define-color ok         #4db491;
+@define-color seg_on     #202329;
+@define-color bg_side    #131518;
+@define-color bg_field   #1c1f24;
+@define-color row_hover  rgba(255,255,255,0.04);
+@define-color row_sel    rgba(255,255,255,0.075);
 @define-color secondary  #60a5fa;
 @define-color danger     #ff8074;
 @define-color warn       #fbbf5c;
@@ -43,8 +47,12 @@ pub const PALETTE_LIGHT: &str = "
 @define-color text_hi    #111111;
 @define-color text_lo    #5c5c5c;
 @define-color text_muted #737373;
-@define-color accent     #0e8a5f;
-@define-color accent_dim #0b6e4b;
+@define-color ok         #1f7a5c;
+@define-color seg_on     #ffffff;
+@define-color bg_side    #f4f5f7;
+@define-color bg_field   #e9ecf0;
+@define-color row_hover  rgba(0,0,0,0.035);
+@define-color row_sel    rgba(0,0,0,0.065);
 @define-color secondary  #0f6cbd;
 @define-color danger     #b42318;
 @define-color warn       #b45309;
@@ -75,19 +83,22 @@ scrollbar slider:hover { background-color: @text_muted; }
     border-bottom: 1px solid @border_sub;
 }
 
-/* status dots (privacy = safe = green) */
+/* status dots: `ok` is a fixed status green, it does not follow the accent */
 .dot { min-width: 6px; min-height: 6px; border-radius: 999px; }
-.dot-ok   { background-color: @accent; }
+.dot-ok   { background-color: @ok; }
 .dot-warn { background-color: @warn; }
 .dot-off  { background-color: @text_muted; }
 
-/* badges — small, tinted, no border */
+/* badges — small, neutral (the accent is for small marks, not labels) */
 .badge {
     font-size: 10px; font-weight: 600;
     padding: 2px 7px; border-radius: 4px;
-    background-color: alpha(@accent, 0.10); color: @accent;
+    background-color: @bg_sunken; color: @text_lo;
 }
 .badge-foss { background-color: alpha(@info, 0.12); color: @info; }
+
+/* loading placeholder (see motion::skeleton_block) */
+.skeleton { background: @bg_overlay; border-radius: 6px; }
 
 /* mono helper for technical values / logs */
 .mono { font-family: 'JetBrains Mono', monospace; }
@@ -99,10 +110,13 @@ scrollbar slider:hover { background-color: @text_muted; }
 .label-row   { font-size: 15px; font-weight: 600; color: @text_hi; }
 .label-head  { font-size: 20px; font-weight: 600; color: @text_hi; }
 
-/* toggle — 32x18, smooth */
-.nizho-toggle { min-width: 32px; min-height: 18px; border-radius: 999px; background-color: @bg_sunken; border: 1px solid @border_ui; }
+/* toggle — 38x22 (36x20 plus the hairline), smooth */
+.nizho-toggle { min-width: 36px; min-height: 20px; border-radius: 999px; background-color: @bg_sunken; border: 1px solid @border_ui; }
 .nizho-toggle:checked { background-color: @accent; border-color: @accent; }
-.nizho-toggle slider { min-width: 14px; min-height: 14px; border-radius: 999px; background: #ffffff; margin: 1px; }
+.nizho-toggle slider { min-width: 18px; min-height: 18px; border-radius: 999px; background: #ffffff; margin: 1px; }
+/* the Adwaita switch matches: 38x22 with an 18px knob */
+switch { min-width: 38px; min-height: 22px; margin: 0; padding: 0; }
+switch slider { min-width: 18px; min-height: 18px; margin: 1px; }
 
 /* ── Nizho page language (same as setup + Privacy dashboard) ──────────
    Serif page titles, flat rows split by hairlines instead of cards, quiet
@@ -128,7 +142,8 @@ button.destructive-action { background-color: transparent; color: @danger; box-s
 /// libadwaita named-color overrides — repaints Adwaita apps (Settings,
 /// Dashboard) in the Nizho palette. Adwaita resolves these names internally,
 /// so overriding them is the supported way to re-skin without fighting the
-/// stylesheet. Accent is green (privacy = safe); everything else stays neutral.
+/// stylesheet. The accent tokens come from [`accent_tokens`] (brand green unless
+/// the user picked another KDE accent); everything else stays neutral.
 pub const ADW_OVERRIDES: &str = "
 @define-color window_bg_color    #17191d;
 @define-color window_fg_color    #f1f1f1;
@@ -143,9 +158,6 @@ pub const ADW_OVERRIDES: &str = "
 @define-color dialog_bg_color    #1b1d22;
 @define-color popover_bg_color   #202329;
 @define-color popover_fg_color   #f1f1f1;
-@define-color accent_color       #3ddc97;
-@define-color accent_bg_color    #4db491;
-@define-color accent_fg_color    #07080e;
 @define-color destructive_color  #ff8074;
 @define-color destructive_bg_color #e5484d;
 @define-color destructive_fg_color #ffffff;
@@ -167,36 +179,336 @@ pub const ADW_OVERRIDES_LIGHT: &str = "
 @define-color dialog_bg_color    #ffffff;
 @define-color popover_bg_color   #ffffff;
 @define-color popover_fg_color   #111111;
-@define-color accent_color       #0e8a5f;
-@define-color accent_bg_color    #4db491;
-@define-color accent_fg_color    #07080e;
 @define-color destructive_color  #b42318;
 @define-color destructive_bg_color #c42b1c;
 @define-color destructive_fg_color #ffffff;
 @define-color borders            #e3e6ea;
 ";
 
-/// Install the Dark palette and shared tokens as a low-priority base provider.
-/// Components still add their own provider on top for local styling.
-pub fn install_base() {
-    install(&format!("{PALETTE_DARK}{TOKENS}"), gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+// ── Accent: follow the user's KDE accent, brand green by default ───────────
+
+/// An sRGB colour.
+pub type Rgb = (u8, u8, u8);
+
+/// The Nizho brand green, used when the user has not picked another accent.
+pub const BRAND_GREEN: Rgb = (77, 180, 145);
+
+/// The darkest-contrast surface text can sit on in each look (bg_overlay in
+/// dark, bg_sunken in light); text-role colours are checked against these.
+pub const WORST_DARK: Rgb = (0x20, 0x23, 0x29);
+pub const WORST_LIGHT: Rgb = (0xec, 0xef, 0xf3);
+const INK: Rgb = (0x07, 0x08, 0x0e);
+const WHITE: Rgb = (0xff, 0xff, 0xff);
+/// Text-role colours must reach this contrast against the look's base.
+pub const MIN_TEXT_CONTRAST: f64 = 4.5;
+/// How long to wait after the last change before reloading the stylesheet.
+pub const DEBOUNCE_MS: u64 = 200;
+
+pub fn hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
 }
 
-/// Dark-only libadwaita palette + tokens (kept for callers that force dark).
-pub fn install_adw() {
-    install(ADW_OVERRIDES, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    install_base();
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-/// The full stylesheet for one look: libadwaita overrides, palette, tokens.
-pub fn stylesheet(dark: bool) -> String {
-    if dark {
-        format!("{ADW_OVERRIDES}{PALETTE_DARK}{TOKENS}")
+/// `r,g,b` (0-255) or `#rrggbb`.
+fn parse_color(s: &str) -> Option<Rgb> {
+    let s = s.trim();
+    if s.starts_with('#') {
+        return parse_hex(s);
+    }
+    let mut it = s.split(',').map(|p| p.trim().parse::<u8>());
+    let (r, g, b) = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
+    if it.next().is_some() {
+        return None;
+    }
+    Some((r, g, b))
+}
+
+/// The accent the user chose in KDE: `[General] AccentColor`, else the
+/// selection colour `[Colors:Selection] BackgroundNormal`. None means the
+/// caller uses [`BRAND_GREEN`]. A present-but-malformed AccentColor counts as
+/// missing.
+pub fn accent_from_kdeglobals(text: &str) -> Option<Rgb> {
+    let (accent, selection) = kde_colors(text);
+    accent.or(selection)
+}
+
+/// (`[General] AccentColor`, `[Colors:Selection] BackgroundNormal`), each None
+/// when missing or malformed.
+fn kde_colors(text: &str) -> (Option<Rgb>, Option<Rgb>) {
+    let (mut accent, mut selection) = (None, None);
+    let mut section = "";
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('[') {
+            section = rest.strip_suffix(']').unwrap_or("");
+        } else if let Some((k, v)) = line.split_once('=') {
+            match (section, k.trim()) {
+                ("General", "AccentColor") => accent = parse_color(v),
+                ("Colors:Selection", "BackgroundNormal") => selection = parse_color(v),
+                _ => {}
+            }
+        }
+    }
+    (accent, selection)
+}
+
+fn lin(c: u8) -> f64 {
+    let c = c as f64 / 255.0;
+    if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+pub fn luminance(c: Rgb) -> f64 {
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// WCAG contrast ratio, 1.0 to 21.0.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn to_hsl(c: Rgb) -> (f64, f64, f64) {
+    let (r, g, b) = (c.0 as f64 / 255.0, c.1 as f64 / 255.0, c.2 as f64 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    if mx == mn {
+        return (0.0, 0.0, l);
+    }
+    let d = mx - mn;
+    let s = if l > 0.5 { d / (2.0 - mx - mn) } else { d / (mx + mn) };
+    let h = if mx == r { (g - b) / d + if g < b { 6.0 } else { 0.0 } } else if mx == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (h * 60.0, s, l)
+}
+
+fn from_hsl(h: f64, s: f64, l: f64) -> Rgb {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let q = |v: f64| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    (q(r), q(g), q(b))
+}
+
+/// Move the lightness of `c` by `delta` (hue and saturation kept).
+fn shift_lightness(c: Rgb, delta: f64) -> Rgb {
+    let (h, s, l) = to_hsl(c);
+    from_hsl(h, s, (l + delta).clamp(0.0, 1.0))
+}
+
+/// A text-role version of `c`: the same hue, with lightness moved (lighter on
+/// a dark base, darker on a light one) only as far as needed to reach
+/// [`MIN_TEXT_CONTRAST`] against `bg`.
+pub fn text_role(c: Rgb, bg: Rgb, dark: bool) -> Rgb {
+    let (h, s, l0) = to_hsl(c);
+    let mut cur = c;
+    let mut l = l0;
+    while contrast(cur, bg) < MIN_TEXT_CONTRAST {
+        l += if dark { 0.005 } else { -0.005 };
+        if !(0.0..=1.0).contains(&l) {
+            return if dark { WHITE } else { (0, 0, 0) };
+        }
+        cur = from_hsl(h, s, l);
+    }
+    cur
+}
+
+/// OKLCH to sRGB, chroma reduced until the colour is inside the gamut.
+pub fn oklch(l: f64, c: f64, h_deg: f64) -> Rgb {
+    let h = h_deg.to_radians();
+    let to = |c: f64| -> Option<(f64, f64, f64)> {
+        let (a, b) = (c * h.cos(), c * h.sin());
+        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+        let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+        let r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+        let g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+        let bl = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+        let ok = |v: f64| (-0.0005..=1.0005).contains(&v);
+        if ok(r) && ok(g) && ok(bl) { Some((r, g, bl)) } else { None }
+    };
+    let mut ch = c;
+    let lin = loop {
+        if let Some(v) = to(ch) { break v; }
+        ch -= 0.001;
+        if ch <= 0.0 { break to(0.0).unwrap_or((l, l, l)); }
+    };
+    let enc = |v: f64| {
+        let v = v.clamp(0.0, 1.0);
+        let e = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (e * 255.0).round() as u8
+    };
+    (enc(lin.0), enc(lin.1), enc(lin.2))
+}
+
+/// Nizho's own accent choices: one perceptual weight (OKLCH L 0.66, C 0.12 in
+/// dark), eight hues. Green is the brand colour, kept exactly.
+pub const PRESET_HUES: [(&str, f64); 7] =
+    [("teal", 195.0), ("blue", 250.0), ("indigo", 280.0), ("purple", 315.0), ("pink", 355.0), ("red", 25.0), ("orange", 55.0)];
+
+/// The curated accent list shared with the shell scripts: `name #rrggbb` per line
+/// (also installed as /usr/share/nizho/accents.list).
+pub const ACCENT_LIST: &str = include_str!("../accents.list");
+
+/// The shared list, parsed: (name, colour) in file order.
+pub fn listed_accents() -> Vec<(&'static str, Rgb)> {
+    ACCENT_LIST
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            Some((it.next()?, parse_hex(it.next()?)?))
+        })
+        .collect()
+}
+
+/// The 8 curated accents as (name, colour): brand green, then the seven hues.
+pub fn presets() -> Vec<(&'static str, Rgb)> {
+    let mut v = vec![("green", BRAND_GREEN)];
+    v.extend(PRESET_HUES.iter().map(|(n, h)| (*n, oklch(0.66, 0.12, *h))));
+    v
+}
+
+/// Black-ish or white, whichever reads better on `bg`.
+fn on_color(bg: Rgb) -> Rgb {
+    if contrast(INK, bg) >= contrast(WHITE, bg) { INK } else { WHITE }
+}
+
+/// The five accent tokens for one look, as `@define-color` lines. The brand
+/// green reproduces the hand-tuned values the shell shipped with; any other
+/// accent is derived (text-role tokens lightened or darkened to 4.5:1 against
+/// the look's base background, `accent_bg_color` kept as picked).
+pub fn accent_tokens(rgb: Rgb, dark: bool) -> String {
+    let (accent, dim, color, bg, fg) = if rgb == BRAND_GREEN {
+        let g = |s: &str| parse_hex(s).unwrap();
+        if dark {
+            (g("#4db491"), g("#0e8f5d"), g("#3ddc97"), g("#4db491"), g("#07080e"))
+        } else {
+            (g("#1f7a5c"), g("#0b6e4b"), g("#1f7a5c"), g("#4db491"), g("#07080e"))
+        }
     } else {
-        format!("{ADW_OVERRIDES_LIGHT}{PALETTE_LIGHT}{TOKENS}")
+        let base = if dark { WORST_DARK } else { WORST_LIGHT };
+        let accent = text_role(rgb, base, dark);
+        let color = if dark { text_role(shift_lightness(rgb, 0.08), base, dark) } else { accent };
+        let dim = shift_lightness(accent, if dark { -0.2 } else { -0.07 });
+        (accent, dim, color, rgb, on_color(rgb))
+    };
+    format!(
+        "@define-color accent     {};\n@define-color accent_dim {};\n@define-color accent_color       {};\n@define-color accent_bg_color    {};\n@define-color accent_fg_color    {};\n",
+        hex(accent), hex(dim), hex(color), hex(bg), hex(fg)
+    )
+}
+
+pub fn kdeglobals_path() -> Option<std::path::PathBuf> {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
+    Some(base.join("kdeglobals"))
+}
+
+/// Pick the accent from kdeglobals texts: the user's AccentColor, then a
+/// system one (`$XDG_CONFIG_DIRS`), then the user's selection colour, then the
+/// system's. None means the caller uses [`BRAND_GREEN`].
+pub fn pick_accent(user: Option<&str>, system: &[String]) -> Option<Rgb> {
+    let u = user.map(kde_colors);
+    let sys: Vec<_> = system.iter().map(|t| kde_colors(t)).collect();
+    u.as_ref().and_then(|c| c.0)
+        .or_else(|| sys.iter().find_map(|c| c.0))
+        .or_else(|| u.as_ref().and_then(|c| c.1))
+        .or_else(|| sys.iter().find_map(|c| c.1))
+}
+
+fn system_kdeglobals() -> Vec<std::path::PathBuf> {
+    let dirs = std::env::var("XDG_CONFIG_DIRS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
+    dirs.split(':').filter(|d| !d.is_empty()).map(|d| std::path::Path::new(d).join("kdeglobals")).collect()
+}
+
+/// The accent to use now: `NIZHO_ACCENT=#rrggbb` (previews, tests), else the
+/// user's KDE accent (then the system's), else the brand green.
+pub fn resolve_accent() -> Rgb {
+    if let Some(c) = std::env::var("NIZHO_ACCENT").ok().and_then(|v| parse_hex(&v)) {
+        return c;
+    }
+    let user = kdeglobals_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let system: Vec<String> = system_kdeglobals().iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    pick_accent(user.as_deref(), &system).unwrap_or(BRAND_GREEN)
+}
+
+/// Does a directory-monitor event concern kdeglobals? For renames the new
+/// name arrives as the "other" file.
+pub fn event_touches_kdeglobals(file: Option<&str>, other: Option<&str>) -> bool {
+    file == Some("kdeglobals") || other == Some("kdeglobals")
+}
+
+/// Trailing-edge debounce on a caller-supplied millisecond clock.
+pub struct Debounce {
+    wait: u64,
+    last: Option<u64>,
+}
+
+impl Debounce {
+    pub fn new(wait: u64) -> Self {
+        Self { wait, last: None }
+    }
+    pub fn poke(&mut self, now: u64) {
+        self.last = Some(now);
+    }
+    /// Milliseconds until the debounced action is due; 0 when due or idle.
+    pub fn remaining(&self, now: u64) -> u64 {
+        self.last.map_or(0, |t| (t + self.wait).saturating_sub(now))
+    }
+    pub fn clear(&mut self) {
+        self.last = None;
     }
 }
 
+/// Install the Dark palette and shared tokens as a low-priority base provider.
+/// Components still add their own provider on top for local styling.
+#[cfg(feature = "gtk")]
+pub fn install_base() {
+    install(&stylesheet_base_dark(&resolve_accent()), gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+}
+
+/// Dark-only libadwaita palette + tokens (kept for callers that force dark).
+/// One provider carries everything.
+#[cfg(feature = "gtk")]
+pub fn install_adw() {
+    install(&stylesheet(true, resolve_accent()), gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+}
+
+#[cfg(feature = "gtk")]
+fn stylesheet_base_dark(accent: &Rgb) -> String {
+    format!("{PALETTE_DARK}{}{TOKENS}", accent_tokens(*accent, true))
+}
+
+/// The full stylesheet for one look: libadwaita overrides, palette, accent
+/// tokens, shared tokens.
+pub fn stylesheet(dark: bool, accent: Rgb) -> String {
+    let tokens = accent_tokens(accent, dark);
+    if dark {
+        format!("{ADW_OVERRIDES}{PALETTE_DARK}{tokens}{TOKENS}")
+    } else {
+        format!("{ADW_OVERRIDES_LIGHT}{PALETTE_LIGHT}{tokens}{TOKENS}")
+    }
+}
+
+#[cfg(feature = "gtk")]
 fn install(css: &str, priority: u32) {
     if let Some(display) = gtk4::gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
@@ -219,10 +531,69 @@ pub fn follow_look() {
         _ => adw::ColorScheme::Default,
     });
     let Some(display) = gtk4::gdk::Display::default() else { return };
+    crate::motion::apply();
+    // One provider for the whole app; every reload goes through it.
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(&stylesheet(manager.is_dark()));
+    provider.load_from_data(&stylesheet(manager.is_dark(), resolve_accent()));
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
-    manager.connect_dark_notify(move |m| provider.load_from_data(&stylesheet(m.is_dark())));
+    {
+        let provider = provider.clone();
+        manager.connect_dark_notify(move |m| provider.load_from_data(&stylesheet(m.is_dark(), resolve_accent())));
+    }
+    watch_kdeglobals(move || {
+        provider.load_from_data(&stylesheet(adw::StyleManager::default().is_dark(), resolve_accent()));
+        crate::motion::apply();
+    });
+}
+
+/// Watch the user's kdeglobals and call `reload` (debounced) when it is
+/// rewritten. KDE saves by writing a temp file and renaming it over
+/// kdeglobals, so a file monitor on kdeglobals itself would lose the inode;
+/// the config directory is monitored instead and events are filtered by name.
+#[cfg(feature = "adw")]
+pub fn watch_kdeglobals(reload: impl Fn() + 'static) {
+    use gtk4::gio;
+    use gtk4::gio::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let Some(path) = kdeglobals_path() else { return };
+    let Some(dir) = path.parent() else { return };
+    let Ok(monitor) = gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) else { return };
+    let reload = Rc::new(reload);
+    let debounce = Rc::new(RefCell::new(Debounce::new(DEBOUNCE_MS)));
+    let armed = Rc::new(Cell::new(false));
+    monitor.connect_changed(move |_, file, other, event| {
+        use gio::FileMonitorEvent as E;
+        if !matches!(event, E::Changed | E::ChangesDoneHint | E::Created | E::Moved | E::Renamed | E::MovedIn) {
+            return;
+        }
+        let name = |f: &gio::File| f.basename().map(|p| p.to_string_lossy().into_owned());
+        if !event_touches_kdeglobals(name(file).as_deref(), other.and_then(name).as_deref()) {
+            return;
+        }
+        let now = (gtk4::glib::monotonic_time() / 1000) as u64;
+        debounce.borrow_mut().poke(now);
+        if armed.replace(true) {
+            return;
+        }
+        let (debounce, armed, reload) = (debounce.clone(), armed.clone(), reload.clone());
+        fn arm(debounce: Rc<RefCell<Debounce>>, armed: Rc<Cell<bool>>, reload: Rc<dyn Fn()>, wait: u64) {
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(wait.max(1)), move || {
+                let now = (gtk4::glib::monotonic_time() / 1000) as u64;
+                let left = debounce.borrow().remaining(now);
+                if left == 0 {
+                    debounce.borrow_mut().clear();
+                    armed.set(false);
+                    reload();
+                } else {
+                    arm(debounce, armed, reload, left);
+                }
+            });
+        }
+        arm(debounce, armed, reload, DEBOUNCE_MS);
+    });
+    // The monitor must live as long as the app.
+    std::mem::forget(monitor);
 }
 
 /// Preview hook for design review: with NIZHO_SHOT=<file.png> set, render
@@ -245,6 +616,50 @@ pub fn preview_shot(window: &impl gtk4::prelude::IsA<gtk4::Window>) {
     });
 }
 
+/// Layout probe for design review: with NIZHO_LAYOUT_PROBE=<file> set, record the bounds of every
+/// mapped label and list row (relative to `window`) every 100 ms for 3 s, write them as tab-separated
+/// lines `t_ms ptr kind x y w h text`, then quit the app. NIZHO_LAYOUT_PROBE_SECS (default 3) sets how long. A widget whose y differs between samples
+/// moved while the page was loading. Does nothing otherwise.
+#[cfg(feature = "adw")]
+pub fn layout_probe(window: &impl gtk4::prelude::IsA<gtk4::Window>) {
+    use gtk4::glib::object::ObjectType;
+    use gtk4::prelude::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let Ok(path) = std::env::var("NIZHO_LAYOUT_PROBE") else { return };
+    let w: gtk4::Window = window.clone().upcast();
+    let lines = Rc::new(RefCell::new(String::new()));
+    let n = Rc::new(Cell::new(0u32));
+    let steps: u32 = std::env::var("NIZHO_LAYOUT_PROBE_SECS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(3) * 10;
+    fn walk(widget: &gtk4::Widget, root: &gtk4::Window, t: u32, out: &mut String) {
+        if !widget.is_mapped() {
+            return;
+        }
+        let kind = if widget.is::<gtk4::Label>() { Some("label") } else if widget.is::<gtk4::ListBoxRow>() { Some("row") } else { None };
+        if let (Some(kind), Some(r)) = (kind, widget.compute_bounds(root)) {
+            let text = widget.downcast_ref::<gtk4::Label>().map(|l| l.text().replace(['\t', '\n'], " ")).unwrap_or_default();
+            out.push_str(&format!("{t}\t{:x}\t{kind}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{text}\n",
+                widget.as_ptr() as usize, r.x(), r.y(), r.width(), r.height()));
+        }
+        let mut c = widget.first_child();
+        while let Some(child) = c {
+            walk(&child, root, t, out);
+            c = child.next_sibling();
+        }
+    }
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        let t = n.get() * 100;
+        walk(w.upcast_ref(), &w, t, &mut lines.borrow_mut());
+        n.set(n.get() + 1);
+        if n.get() < steps {
+            return gtk4::glib::ControlFlow::Continue;
+        }
+        let _ = std::fs::write(&path, lines.borrow().as_bytes());
+        if let Some(app) = w.application() { app.quit() } else { std::process::exit(0) }
+        gtk4::glib::ControlFlow::Break
+    });
+}
+
 /// The shared page header: serif title + one-line explanation, left-aligned,
 /// exactly as on the setup screens and the Privacy dashboard.
 #[cfg(feature = "gtk")]
@@ -262,4 +677,216 @@ pub fn page_header(title: &str, sub: &str) -> gtk4::Box {
     b.append(&t);
     b.append(&s);
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GREEN_DARK: &str = "@define-color accent     #4db491;\n@define-color accent_dim #0e8f5d;\n@define-color accent_color       #3ddc97;\n@define-color accent_bg_color    #4db491;\n@define-color accent_fg_color    #07080e;\n";
+    const GREEN_LIGHT: &str = "@define-color accent     #1f7a5c;\n@define-color accent_dim #0b6e4b;\n@define-color accent_color       #1f7a5c;\n@define-color accent_bg_color    #4db491;\n@define-color accent_fg_color    #07080e;\n";
+
+    #[test]
+    fn parse_general_accent() {
+        let t = "[General]\nname=Nizho\nAccentColor=61,174,233\n\n[Colors:Selection]\nBackgroundNormal=1,2,3\n";
+        assert_eq!(accent_from_kdeglobals(t), Some((61, 174, 233)));
+    }
+
+    #[test]
+    fn parse_hex_and_spaces() {
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=#E93A58\n"), Some((233, 58, 88)));
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor = 246, 116, 0 \n"), Some((246, 116, 0)));
+    }
+
+    #[test]
+    fn parse_missing_gives_none() {
+        assert_eq!(accent_from_kdeglobals(""), None);
+        assert_eq!(accent_from_kdeglobals("[General]\nname=x\n"), None);
+        // AccentColor under the wrong section is not read.
+        assert_eq!(accent_from_kdeglobals("[Other]\nAccentColor=1,2,3\n"), None);
+    }
+
+    #[test]
+    fn parse_malformed_falls_back_to_selection() {
+        let t = "[General]\nAccentColor=banana\n[Colors:Selection]\nBackgroundNormal=61,174,233\n";
+        assert_eq!(accent_from_kdeglobals(t), Some((61, 174, 233)));
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=1,2\n"), None);
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=1,2,3,4\n"), None);
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=300,2,3\n"), None);
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=#12345\n"), None);
+        assert_eq!(accent_from_kdeglobals("[General]\nAccentColor=#ééé\n"), None);
+    }
+
+    #[test]
+    fn scheme_fallback_when_no_accent() {
+        let t = "[Colors:Selection]\nBackgroundNormal=147,206,233\n[General]\nname=x\n";
+        assert_eq!(accent_from_kdeglobals(t), Some((147, 206, 233)));
+        // AccentColor wins over the scheme.
+        let t = "[Colors:Selection]\nBackgroundNormal=1,2,3\n[General]\nAccentColor=9,8,7\n";
+        assert_eq!(accent_from_kdeglobals(t), Some((9, 8, 7)));
+    }
+
+    #[test]
+    fn system_kdeglobals_is_checked_before_the_selection_colour() {
+        let user_sel = "[Colors:Selection]\nBackgroundNormal=1,2,3\n".to_string();
+        let sys = vec!["[General]\nAccentColor=9,8,7\n".to_string()];
+        // No user AccentColor: the system AccentColor beats the user's selection colour.
+        assert_eq!(pick_accent(Some(&user_sel), &sys), Some((9, 8, 7)));
+        // A user AccentColor beats the system one.
+        assert_eq!(pick_accent(Some("[General]\nAccentColor=4,5,6\n"), &sys), Some((4, 5, 6)));
+        // Nothing anywhere but a selection colour: user's first, then system's.
+        assert_eq!(pick_accent(Some(&user_sel), &[]), Some((1, 2, 3)));
+        assert_eq!(pick_accent(None, &["[Colors:Selection]\nBackgroundNormal=7,7,7\n".into()]), Some((7, 7, 7)));
+        assert_eq!(pick_accent(None, &[]), None);
+    }
+
+    #[test]
+    fn brand_light_text_green_passes_on_every_light_surface() {
+        for bg in [(255, 255, 255), (0xf6, 0xf7, 0xf9), (0xf2, 0xf4, 0xf7), (0xec, 0xef, 0xf3)] {
+            assert!(contrast((0x1f, 0x7a, 0x5c), bg) >= 4.5, "{bg:?}");
+        }
+    }
+
+    #[test]
+    fn the_shared_accent_list_matches_the_oklch_recipe() {
+        let listed = listed_accents();
+        assert_eq!(listed.len(), 8);
+        assert_eq!(listed, presets(), "accents.list and presets() must agree");
+    }
+
+    #[test]
+    fn curated_presets_print_and_pass() {
+        for (n, c) in presets() {
+            println!("PRESET {n} {}", hex(c));
+            check(c);
+        }
+        assert_eq!(presets().len(), 8);
+        assert_eq!(presets()[0].1, BRAND_GREEN);
+        // The hues really are spread and the weight is even: lightness within a hair of 0.66.
+        for (_, h) in PRESET_HUES {
+            let c = oklch(0.66, 0.12, h);
+            assert!(luminance(c) > 0.1 && luminance(c) < 0.4);
+        }
+    }
+
+    #[test]
+    fn print_token_values() {
+        for (n, c) in [("green", BRAND_GREEN), ("blue", (61, 174, 233)), ("red", (233, 58, 88)), ("amber", (246, 116, 0)), ("purple", (155, 89, 182))] {
+            for dark in [true, false] {
+                println!("TOKENS {n} {}:\n{}", if dark { "dark" } else { "light" }, accent_tokens(c, dark));
+            }
+        }
+    }
+
+    #[test]
+    fn brand_green_reproduces_todays_values() {
+        assert_eq!(accent_tokens(BRAND_GREEN, true), GREEN_DARK);
+        assert_eq!(accent_tokens(BRAND_GREEN, false), GREEN_LIGHT);
+        // The whole stylesheet still carries every line it had before the refactor.
+        let dark = stylesheet(true, BRAND_GREEN);
+        for l in GREEN_DARK.lines().chain(["@define-color bg_base    #17191d;", "@define-color ok         #4db491;", "@define-color window_bg_color    #17191d;"]) {
+            assert!(dark.contains(l), "{l}");
+        }
+        let light = stylesheet(false, BRAND_GREEN);
+        for l in GREEN_LIGHT.lines().chain(["@define-color bg_base    #ffffff;", "@define-color ok         #1f7a5c;", "@define-color secondary  #0f6cbd;"]) {
+            assert!(light.contains(l), "{l}");
+        }
+        assert_eq!(dark.matches("@define-color accent ").count(), 1);
+        assert_eq!(light.matches("@define-color accent_color").count(), 1);
+    }
+
+    fn tokens_of(rgb: Rgb, dark: bool) -> (Rgb, Rgb, Rgb) {
+        let t = accent_tokens(rgb, dark);
+        let get = |name: &str| {
+            let line = t.lines().find(|l| l.starts_with(&format!("@define-color {name} "))).unwrap();
+            parse_hex(line.rsplit(' ').next().unwrap().trim_end_matches(';')).unwrap()
+        };
+        (get("accent"), get("accent_color"), get("accent_bg_color"))
+    }
+
+    fn check(rgb: Rgb) {
+        for dark in [true, false] {
+            let base = if dark { WORST_DARK } else { WORST_LIGHT };
+            let (accent, color, bg) = tokens_of(rgb, dark);
+            assert!(contrast(accent, base) >= 4.5, "accent {rgb:?} dark={dark}: {}", contrast(accent, base));
+            assert!(contrast(color, base) >= 4.5, "accent_color {rgb:?} dark={dark}: {}", contrast(color, base));
+            assert_eq!(bg, rgb);
+            let t = accent_tokens(rgb, dark);
+            let fg = parse_hex(t.lines().last().unwrap().rsplit(' ').next().unwrap().trim_end_matches(';')).unwrap();
+            assert!(fg == INK || fg == WHITE);
+            let other = if fg == INK { WHITE } else { INK };
+            assert!(contrast(fg, bg) >= contrast(other, bg));
+        }
+    }
+
+    #[test]
+    fn kde_preset_accents_reach_4_5() {
+        // Plasma's accent presets (Breeze) plus Nizho's blue.
+        let presets = [
+            (233, 58, 88), (246, 116, 0), (242, 193, 46), (46, 204, 113), (29, 153, 243), (61, 174, 233),
+            (155, 89, 182), (232, 67, 147), (127, 140, 141), (0, 0, 0), (255, 255, 255), (79, 134, 255),
+        ];
+        for p in presets {
+            check(p);
+        }
+    }
+
+    #[test]
+    fn seeded_random_colours_reach_4_5() {
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..1000 {
+            let v = next();
+            check(((v >> 8) as u8, (v >> 24) as u8, (v >> 40) as u8));
+        }
+    }
+
+    #[test]
+    fn tokens_are_valid_hex_for_every_preset() {
+        for dark in [true, false] {
+            for l in accent_tokens((61, 174, 233), dark).lines() {
+                assert!(l.starts_with("@define-color ") && l.ends_with(';'));
+                assert!(parse_hex(l.rsplit(' ').next().unwrap().trim_end_matches(';')).is_some(), "{l}");
+            }
+        }
+    }
+
+    #[test]
+    fn env_override_beats_everything() {
+        // Single test touching the env so parallel tests cannot race on it.
+        std::env::set_var("NIZHO_ACCENT", "#E93A58");
+        assert_eq!(resolve_accent(), (233, 58, 88));
+        std::env::set_var("NIZHO_ACCENT", "nonsense");
+        let fallback = resolve_accent();
+        std::env::remove_var("NIZHO_ACCENT");
+        assert_eq!(fallback, resolve_accent());
+    }
+
+    #[test]
+    fn path_filter_catches_atomic_rename() {
+        assert!(event_touches_kdeglobals(Some("kdeglobals"), None)); // Created / MovedIn / Changed
+        assert!(event_touches_kdeglobals(Some("kdeglobals.WP4521"), Some("kdeglobals"))); // Renamed
+        assert!(!event_touches_kdeglobals(Some("kdeglobals.WP4521"), None)); // temp file churn
+        assert!(!event_touches_kdeglobals(Some("kdeglobals.lock"), None));
+        assert!(!event_touches_kdeglobals(Some("kwinrc"), Some("kwinrc.bak")));
+    }
+
+    #[test]
+    fn debounce_waits_for_quiet() {
+        let mut d = Debounce::new(DEBOUNCE_MS);
+        assert_eq!(d.remaining(0), 0); // idle
+        d.poke(1000);
+        assert_eq!(d.remaining(1000), 200);
+        assert_eq!(d.remaining(1150), 50);
+        d.poke(1150); // a second write restarts the wait
+        assert_eq!(d.remaining(1300), 50);
+        assert_eq!(d.remaining(1350), 0);
+        d.clear();
+        assert_eq!(d.remaining(1351), 0);
+    }
 }
