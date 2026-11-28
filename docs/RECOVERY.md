@@ -5,7 +5,9 @@ Status on 2026-11-10. Read this before trusting any line below.
 - The automatic rollback tests in [RELEASE-VALIDATION.md](RELEASE-VALIDATION.md) were run in
   October 2026 in virtual machines, on images built before the project was renamed to Nizho. They
   have not been repeated on an image published as `ghcr.io/nizho-os/nizho`.
-- No rollback has been tested on a real computer.
+- Automatic rollback has been tested in a VM and on one real laptop (12 October 2026, an ArkaOS
+  build) for an update that failed its health check; a healthy update also stayed installed there.
+  The case where a new version doesn't start at all has been tested only in a VM.
 - The Nizho health checks described here are new. Their logic is tested with fake commands
   (`scripts/test-greenboot-checks.py`). They have not run under greenboot on a booted Nizho, and no
   rollback caused by them has been observed.
