@@ -5,11 +5,16 @@
 # changes only that user's settings, and every one stays changeable in
 # System Settings.
 #
-#   nizho-apply-look light|dark [green|blue]
+#   nizho-apply-look light|dark [<preset-name>|#rrggbb]
 #
-# The accent is green or blue. With no second argument the one saved in
-# ~/.config/nizho-accent is used, and green if nothing is saved. The boot splash
-# stays green either way: it is drawn before anyone has signed in.
+# Without an accent argument the accent is left alone: a colour the user picked
+# in KDE (or a wallpaper accent) survives light/dark switches. With one, a preset
+# name from /usr/share/nizho/accents.list (source: nizho-shell-common/accents.list)
+# or a #rrggbb is applied: live through plasma-apply-colorscheme --accent-color when
+# this Plasma has it, else written with kwriteconfig6. The base scheme (Nizho or
+# NizhoLight) is always applied; the NizhoBlue schemes and the -blue wallpapers
+# stay installed but are no longer selected. The boot splash stays green: it is
+# drawn before anyone has signed in.
 #
 # Applies colours, Plasma style and icons only, not a whole global theme, so
 # Nizho icons/cursor/sounds stay. A wallpaper the user picked themselves (Settings
@@ -18,21 +23,25 @@
 # administrator, so it is not changed here.
 set -u
 
+USAGE="usage: nizho-apply-look light|dark [<preset-name>|#rrggbb]"
 LOOK=${1:-}
-case "$LOOK" in light|dark) ;; *) echo "usage: nizho-apply-look light|dark [green|blue]" >&2; exit 2 ;; esac
+case "$LOOK" in light|dark) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+[ "$#" -le 2 ] || { echo "$USAGE" >&2; exit 2; }
 
-# An accent given on the command line must be valid; a saved one that is damaged just means green.
-ACCENT=${2:-}
-case "$ACCENT" in
-    green|blue) ;;
-    "") ACCENT=$(cat "$HOME/.config/nizho-accent" 2>/dev/null || true)
-        [ "$ACCENT" = blue ] || ACCENT=green ;;
-    *) echo "usage: nizho-apply-look light|dark [green|blue]" >&2; exit 2 ;;
-esac
-if [ "$ACCENT" = blue ]; then
-    SUFFIX=-blue SCHEME_TAIL=Blue ACCENT_RGB="79,134,255"
-else
-    SUFFIX= SCHEME_TAIL= ACCENT_RGB="77,180,145"
+# The accent, if one was given, must be a listed preset name or a #rrggbb.
+ACCENT_ARG=${2:-}
+ACCENT_RGB=
+ACCENT_HEX=
+if [ -n "$ACCENT_ARG" ]; then
+    if [[ "$ACCENT_ARG" =~ ^#[0-9a-fA-F]{6}$ ]]; then
+        ACCENT_HEX=$ACCENT_ARG
+    else
+        while read -r n h _; do
+            [ "$n" = "$ACCENT_ARG" ] && [[ "$h" =~ ^#[0-9a-fA-F]{6}$ ]] && ACCENT_HEX=$h
+        done < <(grep -v '^[[:space:]]*#' /usr/share/nizho/accents.list 2>/dev/null)
+    fi
+    [ -n "$ACCENT_HEX" ] || { echo "nizho-apply-look: unknown accent '$ACCENT_ARG'" >&2; echo "$USAGE" >&2; exit 2; }
+    ACCENT_RGB=$(printf '%d,%d,%d' "0x${ACCENT_HEX:1:2}" "0x${ACCENT_HEX:3:2}" "0x${ACCENT_HEX:5:2}")
 fi
 
 # Remember the current Plasma style and icons: the panel only needs restarting
@@ -41,7 +50,6 @@ before="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(k
 
 mkdir -p "$HOME/.config"
 printf '%s\n' "$LOOK" > "$HOME/.config/nizho-look"
-printf '%s\n' "$ACCENT" > "$HOME/.config/nizho-accent"
 
 # Fedora ships the icon switcher in libexec; other distros in lib.
 CHANGEICONS=$(ls /usr/libexec/plasma-changeicons /usr/lib/plasma-changeicons 2>/dev/null | head -1)
@@ -50,17 +58,21 @@ set_icons() {
         kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
 }
 
-WALL=/usr/share/nizho/wallpapers/default-$LOOK$SUFFIX.png
+WALL=/usr/share/nizho/wallpapers/default-$LOOK.png
 CUSTOM=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
 case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
 
+# Applying a scheme can rewrite the accent. With no accent argument, put back what the user had.
+KEEP_ACCENT=$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)
+KEEP_WALLACCENT=$(kreadconfig6 --file kdeglobals --group General --key accentColorFromWallpaper 2>/dev/null)
+
 if [ "$LOOK" = light ]; then
-    plasma-apply-colorscheme NizhoLight$SCHEME_TAIL >/dev/null 2>&1 || true
+    plasma-apply-colorscheme NizhoLight >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-light >/dev/null 2>&1 || true
     set_icons Nizho-Light
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.light.desktop
 else
-    plasma-apply-colorscheme Nizho$SCHEME_TAIL >/dev/null 2>&1 || true
+    plasma-apply-colorscheme Nizho >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-dark >/dev/null 2>&1 || true
     set_icons Nizho
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.dark.desktop
@@ -92,10 +104,21 @@ if [ -d "$HOME/.config/crystal-dock" ]; then
     fi
 fi
 
-# The accent is the one chosen (green by default), the same in both looks. It stays
-# changeable in System Settings.
-kwriteconfig6 --file kdeglobals --group General --key AccentColor "$ACCENT_RGB"
-kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
+# The accent. None given: whatever the user has stays (restored if applying the scheme moved it).
+# Given: live through plasma-apply-colorscheme when it can, else written to kdeglobals. It stays
+# changeable in System Settings either way.
+if [ -z "$ACCENT_RGB" ]; then
+    [ "$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)" = "$KEEP_ACCENT" ] ||
+        { [ -n "$KEEP_ACCENT" ] && kwriteconfig6 --file kdeglobals --group General --key AccentColor "$KEEP_ACCENT"; }
+    [ "$(kreadconfig6 --file kdeglobals --group General --key accentColorFromWallpaper 2>/dev/null)" = "$KEEP_WALLACCENT" ] ||
+        { [ -n "$KEEP_WALLACCENT" ] && kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper "$KEEP_WALLACCENT"; }
+else
+    if plasma-apply-colorscheme --help 2>&1 | grep -q -- '--accent-color'; then
+        plasma-apply-colorscheme --accent-color "$ACCENT_HEX" >/dev/null 2>&1 || true
+    fi
+    kwriteconfig6 --file kdeglobals --group General --key AccentColor "$ACCENT_RGB"
+    kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
+fi
 
 # The lock screen keeps the dark wallpaper in both looks, as the login screen
 # does: its clock and text are white, and on the light wallpaper they were

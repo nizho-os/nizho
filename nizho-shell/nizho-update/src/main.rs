@@ -188,6 +188,7 @@ fn build_ui(app: &adw::Application) {
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
+    nizho_shell_common::theme::layout_probe(&window);
 }
 
 /// Published by nizho-bootc-status.service; reading needs no privileges.

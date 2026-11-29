@@ -214,9 +214,11 @@ fn build_ui(app: &adw::Application) {
 
     let vol_pct = gtk4::Label::new(Some(&pct(vol)));
     vol_pct.add_css_class("vol-pct");
+    vol_pct.set_width_chars(9);   // as wide as "Checking…", so the row does not shift when the number arrives
 
     let mute_btn = gtk4::Button::with_label(if muted { "Unmute" } else { "Mute" });
     mute_btn.add_css_class("mute-btn");
+    mute_btn.set_width_request(96);   // "Checking…", "Mute" and "Unmute" take the same room
     if muted {
         mute_btn.add_css_class("muted");
     }
@@ -270,6 +272,7 @@ fn build_ui(app: &adw::Application) {
 
     let mic_btn = gtk4::Button::with_label(if mic_muted { "Unmute" } else { "Mute" });
     mic_btn.add_css_class("mute-btn");
+    mic_btn.set_width_request(96);
     if mic_muted {
         mic_btn.add_css_class("muted");
     }
@@ -376,4 +379,5 @@ fn build_ui(app: &adw::Application) {
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
+    nizho_shell_common::theme::layout_probe(&window);
 }

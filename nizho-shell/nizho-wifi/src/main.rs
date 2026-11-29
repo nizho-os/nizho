@@ -10,9 +10,9 @@ use adw::prelude::*;
 const APP_ID: &str = "org.nizho.wifi";
 
 const STYLE: &str = "
-.signal-on  { font-family: monospace; color: @accent; font-size: 12px; }
+.signal-on  { font-family: monospace; color: @ok; font-size: 12px; }
 .signal-off { font-family: monospace; color: @text_muted; font-size: 12px; }
-.connected  { color: @accent; font-size: 11px; font-weight: 700; }
+.connected  { color: @ok; font-size: 11px; font-weight: 700; }
 ";
 
 fn main() {
@@ -60,7 +60,7 @@ fn build_ui(app: &adw::Application) {
     content.set_margin_top(12);  content.set_margin_bottom(24);
     content.append(&nizho_shell_common::theme::page_header(
         "Wi-Fi",
-        "Choose a network. Each network sees a random hardware address when Nizho privacy settings are in place.",
+        "Choose a network. Each network name gets its own made-up hardware address when Nizho privacy settings are in place.",
     ));
     content.append(&list);
     scroll.set_child(Some(&content));

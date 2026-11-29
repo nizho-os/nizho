@@ -317,11 +317,10 @@ Rectangle {
     }
 
     // Nizho mark: the Nizho logo, so boot, login and desktop show the same one. The boot splash is
-    // always green; here it is green or blue to follow the login screen's accent.
+    // always green, and so is this: the brand mark does not follow the accent.
     component NizhoMark: Image {
         id: mk
-        readonly property bool blue: c.accent.hsvHue > 0.52
-        source: blue ? "logo-blue.png" : "logo-green.png"
+        source: "logo-green.png"
         fillMode: Image.PreserveAspectFit
         smooth: true
         mipmap: true

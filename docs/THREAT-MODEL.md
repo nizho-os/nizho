@@ -51,9 +51,18 @@ Direct audio-server access can include microphone recording; this is not a
 playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on
 127.0.0.1:8737, are reachable from the browser. The host session D-Bus is not
-bound; the saved profile may get a private bus with no services on it, used only
-to pass a second launch to the running Firefox. There is no seccomp filter and no
+bound. The browser gets a socket from xdg-dbus-proxy that allows the file
+chooser portal, a property read on the portal, and Firefox's own org.mozilla.firefox.*
+names (how a second launch reaches the running Firefox); other bus calls are
+refused. Because that proxy is the only thing between the browser and the host
+session bus, a flaw in its filter would expose the bus. There is no seccomp filter and no
 separate user namespace from the wrapper.
+
+Two limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
+hand a URL to any other Firefox on the session bus, including a Flathub one; that
+Firefox is not sandboxed by this wrapper. (b) The browser chooses the title and
+button label of the file dialog, so a compromised browser can make the dialog look
+like something else. Files you have picked in the dialog stay granted until revoked.
 
 The sandbox only applies to launches through `/usr/bin/firefox`.
 `/usr/bin/firefox-unwrapped` stays executable by every user, so a program
@@ -68,10 +77,21 @@ does not prove every browser path works.
 ## Network privacy
 
 - **DNS:** checks strict DNS-over-TLS policy for the system resolver and its DNS
-  scopes. It does not inspect every packet, prove reachability or govern every
-  application's resolver. Destination IPs, other hostname disclosures and
-  traffic patterns can remain visible.
-- **MAC:** checks randomization defaults and changed locally administered
+  scopes. When NetworkManager reports limited connectivity, nizhod makes one lookup
+  (the connectivity-check host, over DNS-over-TLS) and, if that fails, one TCP
+  connection to the DNS server on port 443 with nothing sent, then shows the setting
+  as Needs attention (lookups fail but the server answers on port 443) or Unavailable
+  (neither works). At most 6 of
+  each per hour. It does not inspect every packet, check reachability while
+  connectivity looks full, or govern every application's resolver. Destination IPs,
+  other hostname disclosures and traffic patterns can remain visible.
+- **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
+  installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
+  over plain HTTP every few minutes to detect sign-in pages and missing internet.
+  Fedora's servers and anyone on the network can see these requests and your IP
+  address. Nizho uses the result to offer the sign-in page DNS pause.
+- **MAC:** checks the address settings (Wi-Fi: a per-network address, cable: a new
+  address each connection) and changed locally administered
   addresses on active physical interfaces. Reconnection can be required.
   Accounts, cookies and other signals can still identify devices or users.
 - **Hostname:** checks the configured static hostname, not every discovery

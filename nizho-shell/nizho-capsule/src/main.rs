@@ -116,7 +116,7 @@ button.cap-get:disabled { color: @text_lo; box-shadow: none; }
     border-radius: 999px; padding: 2px 10px;
     color: @text_lo; font-size: 10px;
 }
-.installed-btn { color: @accent; font-size: 12px; }
+.installed-btn { color: @ok; font-size: 12px; }
 
 /* Running windows */
 .win-row {
@@ -130,8 +130,8 @@ button.cap-get:disabled { color: @text_lo; box-shadow: none; }
 .win-title { font-size: 13px; color: @text_hi; font-weight: 500; }
 .win-class { font-size: 11px; color: @text_muted; }
 .win-focus-btn {
-    background-color: alpha(@accent, 0.12); border: 1px solid alpha(@accent, 0.25);
-    border-radius: 6px; color: @accent; font-size: 12px; padding: 3px 10px;
+    background-color: @bg_sunken; border: 1px solid @border_ui;
+    border-radius: 6px; color: @text_hi; font-size: 12px; padding: 3px 10px;
 }
 .win-close-btn {
     background: transparent; border: 1px solid alpha(@danger, 0.20);

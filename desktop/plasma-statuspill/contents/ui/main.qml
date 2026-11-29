@@ -20,6 +20,10 @@ import "Rows.js" as R
 
 PlasmoidItem {
     id: root
+
+    // The user's accent for the focus ring, re-read when the popup opens or the pill gains focus.
+    Accent { id: acc }
+    onExpandedChanged: if (expanded) acc.refresh()
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     toolTipMainText: label
@@ -78,13 +82,14 @@ PlasmoidItem {
         Layout.minimumWidth: txt.implicitWidth + Kirigami.Units.gridUnit * 2.4 + Kirigami.Units.smallSpacing
         Layout.preferredWidth: Layout.minimumWidth
         activeFocusOnTab: true
+        onActiveFocusChanged: if (activeFocus) acc.refresh()
         Accessible.role: Accessible.Button; Accessible.name: root.label
         Keys.onReturnPressed: root.expanded = !root.expanded
         Keys.onSpacePressed: root.expanded = !root.expanded
         Rectangle {
             anchors.centerIn: parent; width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
             color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
-            border.color: pill.activeFocus ? Kirigami.Theme.highlightColor : Qt.rgba(1, 1, 1, 0.18)
+            border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
             Row {
                 anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
                 Rectangle { width: Kirigami.Units.smallSpacing * 2.2; height: width; radius: width / 2; color: root.dot; anchors.verticalCenter: parent.verticalCenter }

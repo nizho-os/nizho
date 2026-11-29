@@ -101,15 +101,26 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
 
     let message = adw::StatusPage::new();
     message.set_vexpand(true);
-    let spinner = gtk4::Spinner::new();
-    spinner.set_halign(gtk4::Align::Center);
-    spinner.set_valign(gtk4::Align::Center);
-    spinner.set_size_request(32, 32);
+    // While a backup is read: six quiet placeholder rows (the shape of the list that is coming), not a spinner.
+    let loading = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    loading.set_valign(gtk4::Align::Start);
+    for width in [180, 240, 150, 210, 260, 170] {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        row.set_margin_top(14);
+        row.set_margin_bottom(14);
+        row.set_margin_start(16);
+        row.set_margin_end(16);
+        row.append(&nizho_shell_common::motion::skeleton_block(18, 18));
+        let text = nizho_shell_common::motion::skeleton_block(width, 14);
+        text.set_valign(gtk4::Align::Center);
+        row.append(&text);
+        loading.append(&row);
+    }
 
     let stack = gtk4::Stack::new();
     stack.add_named(&scroll, Some("list"));
     stack.add_named(&message, Some("message"));
-    stack.add_named(&spinner, Some("loading"));
+    stack.add_named(&loading, Some("loading"));
     stack.set_vexpand(true);
 
     let typed = gtk4::Button::with_label("Type a path instead");
@@ -149,8 +160,8 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
 
     // Loads the current folder of the chosen backup without blocking the window.
     let load: Rc<dyn Fn()> = {
-        let (st, list, stack, spinner, show_message, path_label, back, restore, when, load_cell) = (
-            st.clone(), list.clone(), stack.clone(), spinner.clone(), show_message.clone(),
+        let (st, list, stack, show_message, path_label, back, restore, when, load_cell) = (
+            st.clone(), list.clone(), stack.clone(), show_message.clone(),
             path_label.clone(), back.clone(), restore.clone(), when.clone(), load_cell.clone(),
         );
         Rc::new(move || {
@@ -171,10 +182,9 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
             drop(snaps);
             let gen = st.generation.get() + 1;
             st.generation.set(gen);
-            spinner.start();
             stack.set_visible_child_name("loading");
-            let (st, list, stack, spinner, show_message, restore, load_cell) =
-                (st.clone(), list.clone(), stack.clone(), spinner.clone(), show_message.clone(), restore.clone(), load_cell.clone());
+            let (st, list, stack, show_message, restore, load_cell) =
+                (st.clone(), list.clone(), stack.clone(), show_message.clone(), restore.clone(), load_cell.clone());
             glib::spawn_future_local(async move {
                 let f = folder.clone();
                 let res = gtk4::gio::spawn_blocking(move || backup::list(&f, &snap.id))
@@ -183,7 +193,6 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                 if st.generation.get() != gen {
                     return; // a newer folder or backup was asked for meanwhile
                 }
-                spinner.stop();
                 match res {
                     Err(e) => show_message(&e),
                     Ok(entries) if entries.is_empty() => show_message("This folder is empty."),
@@ -287,17 +296,19 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
     }
 
     win.present();
+    if std::env::var("NIZHO_RESTORE_PREVIEW").is_ok() {
+        nizho_shell_common::theme::preview_shot(&win);
+        nizho_shell_common::theme::layout_probe(&win);
+    }
 
     // Load the list of backups first, newest at the top, then the home folder of the newest.
-    spinner.start();
     stack.set_visible_child_name("loading");
     {
-        let (st, when, show_message, load, spinner) = (st.clone(), when.clone(), show_message.clone(), load.clone(), spinner.clone());
+        let (st, when, show_message, load) = (st.clone(), when.clone(), show_message.clone(), load.clone());
         glib::spawn_future_local(async move {
             let res = gtk4::gio::spawn_blocking(backup::snapshots)
                 .await
                 .unwrap_or_else(|_| Err("The list of backups did not load.".into()));
-            spinner.stop();
             match res {
                 Err(e) => show_message(&e),
                 Ok(s) if s.is_empty() => show_message("There are no backups yet. Back up now first."),

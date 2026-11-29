@@ -1,0 +1,13 @@
+# Nizho's curated accent colours: one name and one #rrggbb per line.
+# The single source of truth. Installed as /usr/share/nizho/accents.list and read by
+# nizho-apply-look and nizho-oobe-apply (shell); compiled into nizho-shell-common
+# (theme::ACCENT_LIST) and checked by its tests against the OKLCH recipe
+# (L 0.66, C 0.12; green is the brand colour kept exactly).
+green  #4db491
+teal   #05a7a7
+blue   #5497d9
+indigo #8489da
+purple #ae7bc5
+pink   #cb7196
+red    #d2736c
+orange #ca7d44

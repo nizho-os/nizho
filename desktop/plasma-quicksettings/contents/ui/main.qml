@@ -21,6 +21,9 @@ import org.kde.notificationmanager as NotificationManager
 
 PlasmoidItem {
     id: root
+
+    // The user's accent for the focus rings, re-read when the popup opens.
+    Accent { id: acc }
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     toolTipMainText: i18n("Quick settings")
@@ -92,7 +95,7 @@ PlasmoidItem {
                 } catch (e) { root.bright = -1; root.brightMax = 0 }
             })
     }
-    onExpandedChanged: if (expanded) refresh()
+    onExpandedChanged: if (expanded) { refresh(); acc.refresh() }
     Component.onCompleted: refresh()
 
     function toggleWifi() {
@@ -141,7 +144,7 @@ PlasmoidItem {
             anchors.centerIn: parent
             width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
             color: ma.containsMouse || button.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : "transparent"
-            border.color: button.activeFocus ? Kirigami.Theme.highlightColor : "transparent"
+            border.color: button.activeFocus ? acc.accent : "transparent"
         }
         Kirigami.Icon {
             anchors.centerIn: parent
@@ -173,7 +176,7 @@ PlasmoidItem {
             color: tile.on ? Qt.rgba(Kirigami.Theme.positiveTextColor.r, Kirigami.Theme.positiveTextColor.g, Kirigami.Theme.positiveTextColor.b, 0.16)
                  : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, tile.hovered ? 0.10 : 0.05)
             border.width: tile.visualFocus ? 2 : 1
-            border.color: tile.visualFocus ? Kirigami.Theme.highlightColor
+            border.color: tile.visualFocus ? acc.accent
                         : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.12)
         }
         contentItem: RowLayout {

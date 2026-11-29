@@ -66,16 +66,6 @@ PlasmoidItem {
         id: processRunner
     }
 
-    // The Nizho accent, saved by nizho-apply-look. The panel's own theme colours are Breeze's, so
-    // they cannot tell green from blue; the saved choice can.
-    property string accent: "green"
-    P5Support.DataSource {
-        engine: "executable"
-        connectedSources: ["cat \"$HOME/.config/nizho-accent\" 2>/dev/null"]
-        interval: 4000
-        onNewData: (source, data) => { root.accent = String(data["stdout"]).trim() === "blue" ? "blue" : "green" }
-    }
-
     // The mark's two grey side pieces vanish on the dark top bar, so the dark look uses a variant
     // with lighter greys. The look is read from the Plasma setting nizho-apply-look writes.
     property string look: "light"
@@ -86,7 +76,8 @@ PlasmoidItem {
         onNewData: (source, data) => { root.look = String(data["stdout"]).trim() === "dark" ? "dark" : "light" }
     }
 
-    Plasmoid.icon: (root.accent === "blue" ? "nizho-start-blue" : "nizho-start") + (root.look === "dark" ? "-dark" : "")
+    // The start icon is the brand logo: always green, whatever the accent.
+    Plasmoid.icon: "nizho-start" + (root.look === "dark" ? "-dark" : "")
     toolTipMainText: Plasmoid.title
     toolTipSubText: ""
 

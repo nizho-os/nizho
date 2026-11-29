@@ -12,6 +12,35 @@ mod restore_browser;
 
 const APP_ID: &str = "org.nizho.settings";
 
+/// One sidebar row: its page name, Phosphor icon (installed as nizho-*-symbolic), search keywords and
+/// whether it opens a new group (a 14 px gap above it). Groups: network and devices; look, privacy,
+/// backup; the rest.
+struct Page {
+    name: &'static str,
+    icon: &'static str,
+    keywords: &'static str,
+    group_start: bool,
+}
+
+const PAGES: &[Page] = &[
+    Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard printer printers mouse", group_start: false },
+    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
+    Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
+    Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
+    Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
+    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
+    Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
+    Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc", group_start: false },
+];
+
+/// Does a (lower-case, trimmed) search match this page's name or one of its keywords? Empty matches all.
+fn page_matches(page: &Page, query: &str) -> bool {
+    query.is_empty()
+        || page.name.to_lowercase().contains(query)
+        || page.keywords.split_whitespace().any(|k| k.contains(query))
+}
+
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
     nizho_shell_common::app::activate_once(&app, build_ui);
@@ -22,26 +51,55 @@ fn build_ui(app: &adw::Application) {
     // Follow the desktop look (Light/Dark) instead of forcing dark.
     nizho_shell_common::theme::follow_look();
 
+    // Preview only: NIZHO_ICON_PATH is an extra icon search path, NIZHO_SETTINGS_SIZE=WxH the window size.
+    if let (Ok(p), Some(display)) = (std::env::var("NIZHO_ICON_PATH"), gtk4::gdk::Display::default()) {
+        gtk4::IconTheme::for_display(&display).add_search_path(p);
+    }
+    let (w, h) = std::env::var("NIZHO_SETTINGS_SIZE").ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or((860, 620));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Settings")
-        .default_width(860)
-        .default_height(620)
+        .default_width(w)
+        .default_height(h)
         .build();
 
     let provider = gtk4::CssProvider::new();
     provider.load_from_data("
-    .section-title { font-size: 13px; font-weight: 700; color: @accent; }
-    .status-ok     { color: @accent; font-size: 12px; font-weight: 600; }
+    .section-title { font-size: 13px; font-weight: 700; color: @text_lo; }
+    .status-ok     { color: @ok; font-size: 12px; font-weight: 600; }
     .status-warn   { color: @warn; font-size: 12px; font-weight: 600; }
     .kbd           { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: @text_lo; }
     /* Row captions at 4.5:1 or better: Adwaita's dimmed subtitles measured 4.17:1 on white. */
     row .subtitle { opacity: 0.8; }
-    /* The chosen Light/Dark and Green/Blue: the accent fill, not a grey that read about 2:1 against its neighbour. */
-    .linked > button:checked { background-color: @accent_bg_color; color: @accent_fg_color; }
+    /* Segmented choices (Light/Dark, accent): the selected one is a raised neutral surface with a hairline,
+       on a sunken track. The accent is kept for small marks, not for fills like this. */
+    .linked > button { background-color: @bg_sunken; color: @text_lo; border: 1px solid @border_ui; box-shadow: none; }
+    .linked > button:checked { background-color: @seg_on; color: @text_hi; border-color: @border_emph; }
+    /* Sidebar (Quiet): its own surface, small neutral rows; the accent appears only as a 3x16 bar on the selected row. */
+    .nizho-sidebar { background-color: @bg_side; border-right: 1px solid @border_sub; }
+    .nizho-side-title { font-size: 13px; font-weight: 600; color: @text_hi; }
+    entry.nizho-search { background-color: @bg_field; background-image: none; border: none; box-shadow: none; border-radius: 9px;
+        min-height: 34px; padding: 0 10px; color: @text_hi; font-size: 13.5px; }
+    entry.nizho-search > image { color: @text_muted; -gtk-icon-size: 16px; margin-right: 8px; }
+    entry.nizho-search > text > placeholder { color: @text_muted; opacity: 1; }
+    list.nizho-nav { background: transparent; }
+    list.nizho-nav > row { min-height: 36px; padding: 0; margin: 0; border-radius: 8px; background: transparent; }
+    list.nizho-nav > row.group-start { margin-top: 14px; }
+    list.nizho-nav.searching > row.group-start { margin-top: 0; }
+    list.nizho-nav > row:hover { background-color: @row_hover; }
+    list.nizho-nav > row:selected { background-color: @row_sel; }
+    list.nizho-nav > row:focus-visible { outline: 2px solid alpha(@accent_color, 0.6); outline-offset: -2px; }
+    list.nizho-nav .side-label { font-size: 14px; color: @text_hi; opacity: 0.92; }
+    list.nizho-nav > row:selected .side-label { opacity: 1; font-weight: 500; }
+    list.nizho-nav .side-icon { color: @text_lo; }
+    list.nizho-nav > row:selected .side-icon { color: @text_hi; }
+    list.nizho-nav .side-bar { min-width: 3px; min-height: 16px; border-radius: 2px; background: transparent; }
+    list.nizho-nav > row:selected .side-bar { background-color: @accent; }
     .backup-status { padding: 20px 24px; border-radius: 16px; }
     .backup-status-title { font-size: 20px; font-weight: 600; }
-    .backup-status-icon { padding: 12px; border-radius: 12px; background-color: alpha(@accent_bg_color, 0.14); color: @accent_color; }
+    .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
     ");
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
@@ -49,47 +107,108 @@ fn build_ui(app: &adw::Application) {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
+    // The content side keeps a quiet header: window buttons only. "Settings" and the search live in the sidebar.
     let hb = adw::HeaderBar::new();
-    hb.set_show_title(true);   // "Settings": an empty header strip read as unfinished
+    hb.set_show_title(false);
+    hb.add_css_class("flat");
 
     // Sidebar navigation
     let nav = adw::NavigationSplitView::new();
+    nav.set_min_sidebar_width(268.0);
+    nav.set_max_sidebar_width(268.0);
 
     let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    sidebar_box.add_css_class("nizho-sidebar");
+    sidebar_box.set_margin_top(0);
+
+    let side_title = gtk4::Label::new(Some("Settings"));
+    side_title.add_css_class("nizho-side-title");
+    side_title.set_xalign(0.0);
+    side_title.set_margin_top(14);
+    side_title.set_height_request(28);   // the title row is 28 px tall, text centred
+    side_title.set_valign(gtk4::Align::Center);
+    side_title.set_margin_start(20);
+    side_title.set_margin_end(12);
+    let title_handle = gtk4::WindowHandle::new();   // the sidebar has no header bar to drag the window by
+    title_handle.set_child(Some(&side_title));
+    sidebar_box.append(&title_handle);
+
+    let search = gtk4::Entry::new();
+    search.add_css_class("nizho-search");
+    search.set_placeholder_text(Some("Search settings"));
+    search.set_primary_icon_name(Some("nizho-magnifying-glass-symbolic"));
+    search.set_primary_icon_activatable(false);
+    search.set_primary_icon_sensitive(false);
+    search.set_margin_top(10);
+    search.set_margin_bottom(16);
+    search.set_margin_start(12);
+    search.set_margin_end(12);
+    sidebar_box.append(&search);
 
     let sidebar_list = gtk4::ListBox::new();
     sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
-    sidebar_list.add_css_class("navigation-sidebar");
+    sidebar_list.add_css_class("nizho-nav");
+    sidebar_list.set_margin_start(12);
+    sidebar_list.set_margin_end(12);
 
-    let pages: &[(&str, &str)] = &[
-        ("General",    "preferences-system-symbolic"),
-        ("Appearance", "applications-graphics-symbolic"),
-        ("Privacy",    "security-high-symbolic"),
-        ("Internet",   "network-wireless-symbolic"),
-        ("Devices",    "computer-symbolic"),
-        ("Updates",    "system-software-update-symbolic"),
-        ("Backup",     "drive-harddisk-symbolic"),
-        ("Developer tools", "applications-development-symbolic"),
-        ("Advanced",   "utilities-terminal-symbolic"),
-    ];
-
-    for (label, icon) in pages {
+    let pages = PAGES;
+    for page in pages {
         let row = gtk4::ListBoxRow::new();
+        row.add_css_class("nizho-nav-row");
+        if page.group_start { row.add_css_class("group-start"); }
+        let overlay = gtk4::Overlay::new();
         let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-        inner.set_margin_start(12);
-        inner.set_margin_end(12);
-        inner.set_margin_top(10);
-        inner.set_margin_bottom(10);
-        let img = gtk4::Image::from_icon_name(icon);
-        img.set_pixel_size(20);
-        let lbl = gtk4::Label::new(Some(label));
+        inner.set_margin_start(10);
+        inner.set_margin_end(10);
+        let img = gtk4::Image::from_icon_name(page.icon);
+        img.add_css_class("side-icon");
+        img.set_pixel_size(18);
+        let lbl = gtk4::Label::new(Some(page.name));
+        lbl.add_css_class("side-label");
         lbl.set_halign(gtk4::Align::Start);
         inner.append(&img);
         inner.append(&lbl);
-        row.set_child(Some(&inner));
+        overlay.set_child(Some(&inner));
+        // The one place the accent shows in the sidebar: a small bar on the selected row.
+        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        bar.add_css_class("side-bar");
+        bar.set_halign(gtk4::Align::Start);
+        bar.set_valign(gtk4::Align::Center);
+        bar.set_can_target(false);
+        overlay.add_overlay(&bar);
+        row.set_child(Some(&overlay));
         sidebar_list.append(&row);
     }
 
+    // Search: filter the rows by name and keywords.
+    let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    {
+        let query = query.clone();
+        sidebar_list.set_filter_func(move |row| page_matches(&PAGES[row.index() as usize], &query.borrow()));
+    }
+    {
+        let (query, list) = (query.clone(), sidebar_list.clone());
+        search.connect_changed(move |e| {
+            *query.borrow_mut() = e.text().trim().to_lowercase();
+            if query.borrow().is_empty() { list.remove_css_class("searching") } else { list.add_css_class("searching") }
+            list.invalidate_filter();
+        });
+    }
+    {
+        // Escape clears the search; Enter opens the row when exactly one is left.
+        let key = gtk4::EventControllerKey::new();
+        let e = search.clone();
+        key.connect_key_pressed(move |_, k, _, _| {
+            if k == gtk4::gdk::Key::Escape && !e.text().is_empty() { e.set_text(""); glib::Propagation::Stop }
+            else { glib::Propagation::Proceed }
+        });
+        search.add_controller(key);
+        let (query, list) = (query.clone(), sidebar_list.clone());
+        search.connect_activate(move |_| {
+            let hits: Vec<usize> = (0..PAGES.len()).filter(|i| page_matches(&PAGES[*i], &query.borrow())).collect();
+            if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
+        });
+    }
     let sidebar_scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -113,15 +232,14 @@ fn build_ui(app: &adw::Application) {
     let stack_ref = stack.clone();
     sidebar_list.connect_row_selected(move |_, row| {
         if let Some(row) = row {
-            let idx = row.index();
-            let name = pages.get(idx as usize).map(|(n, _)| *n).unwrap_or("General");
+            let name = pages.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
             stack_ref.set_visible_child_name(name);
         }
     });
 
-    // Open on the page named in NIZHO_SETTINGS_PAGE (the quick settings use it), else the first.
+    // Open on the page named in NIZHO_SETTINGS_PAGE (the quick settings use it), else the first row.
     let start = std::env::var("NIZHO_SETTINGS_PAGE").ok()
-        .and_then(|want| pages.iter().position(|(n, _)| *n == want))
+        .and_then(|want| pages.iter().position(|p| p.name == want))
         .unwrap_or(0);
     sidebar_list.select_row(sidebar_list.row_at_index(start as i32).as_ref());
 
@@ -131,16 +249,28 @@ fn build_ui(app: &adw::Application) {
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&stack)
         .build();
+    let content_toolbar = adw::ToolbarView::new();
+    content_toolbar.add_top_bar(&hb);
+    content_toolbar.set_content(Some(&content_scroll));
 
     let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Settings");
-    let content_page = adw::NavigationPage::new(&content_scroll, "Content");
+    let content_page = adw::NavigationPage::new(&content_toolbar, "Content");
     nav.set_sidebar(Some(&sidebar_page));
     nav.set_content(Some(&content_page));
+    window.set_content(Some(&nav));
 
-    let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&hb);
-    toolbar.set_content(Some(&nav));
-    window.set_content(Some(&toolbar));
+    // Start on the list, not in the search box (a focused entry would show its ring on every open).
+    sidebar_list.grab_focus();
+
+    // Preview hooks for design review (like the setup's): a typed search, a focused row, a window size.
+    if let Ok(q) = std::env::var("NIZHO_SETTINGS_SEARCH") { search.set_text(&q); }
+    if std::env::var("NIZHO_SETTINGS_FOCUS").is_ok() {
+        let (w, list) = (window.clone(), sidebar_list.clone());
+        glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+            w.set_focus_visible(true);
+            if let Some(r) = list.row_at_index(start as i32 + 1) { r.grab_focus(); }
+        });
+    }
 
     // Esc closes
     let ctl = gtk4::EventControllerKey::new();
@@ -156,7 +286,13 @@ fn build_ui(app: &adw::Application) {
     window.add_controller(ctl);
 
     window.present();
-    nizho_shell_common::theme::preview_shot(&window);
+    if std::env::var("NIZHO_RESTORE_PREVIEW").is_ok() {
+        // Preview only: open the "Get a file back" window; it takes the shot and the probe itself.
+        restore_browser::open(&window, |_| {});
+    } else {
+        nizho_shell_common::theme::preview_shot(&window);
+        nizho_shell_common::theme::layout_probe(&window);
+    }
 }
 
 // ── Pages ───────────────────────────────────────────────────────────────────
@@ -213,20 +349,50 @@ fn current_look() -> &'static str {
     if std::fs::read_to_string(p).map(|s| s.trim() == "light").unwrap_or(false) { "light" } else { "dark" }
 }
 
-/// The accent saved by nizho-apply-look: "blue", or "green" when nothing (or something else) is saved.
-fn current_accent() -> &'static str {
-    let p = gtk4::glib::user_config_dir().join("nizho-accent");
-    if std::fs::read_to_string(p).map(|s| s.trim() == "blue").unwrap_or(false) { "blue" } else { "green" }
+/// The accent name for the text of a kdeglobals file: the listed preset whose colour matches
+/// `[General] AccentColor` ("r,g,b", or "r,g,b,a": the alpha is ignored), "custom" for any other
+/// valid colour, and the green default when the key is missing or unreadable.
+fn accent_name_from_kdeglobals(text: &str) -> &'static str {
+    let mut section = "";
+    let mut value = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('[') {
+            section = rest.strip_suffix(']').unwrap_or("");
+        } else if section == "General" {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "AccentColor" { value = Some(v.trim()); }
+            }
+        }
+    }
+    let nums: Option<Vec<u8>> = value.and_then(|v| v.split(',').map(|p| p.trim().parse::<u8>().ok()).collect());
+    let rgb = match nums.as_deref() {
+        Some([r, g, b]) | Some([r, g, b, _]) => (*r, *g, *b),
+        _ => return "green",
+    };
+    nizho_shell_common::theme::listed_accents()
+        .into_iter()
+        .find(|(_, c)| *c == rgb)
+        .map(|(n, _)| n)
+        .unwrap_or("custom")
 }
 
-/// The default Nizho wallpaper for a look and an accent (the blue ones have -blue on the end).
+/// The accent in use: a preset name from the shared list, or "custom". nizho-apply-look keeps it
+/// in kdeglobals.
+fn current_accent() -> &'static str {
+    let p = gtk4::glib::user_config_dir().join("kdeglobals");
+    accent_name_from_kdeglobals(&std::fs::read_to_string(p).unwrap_or_default())
+}
+
+/// The default Nizho wallpaper for a look and an accent. Only the blue preset has its own pair
+/// (default-{light,dark}-blue.png); every other accent uses the plain default.
 fn default_wallpaper(look: &str, accent: &str) -> String {
     let tail = if accent == "blue" { "-blue" } else { "" };
     format!("/usr/share/nizho/wallpapers/default-{look}{tail}.png")
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Appearance", "Light or dark, green or blue, and your wallpaper. Everything here stays yours to change.");
+    let b = page_box("Appearance", "Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
@@ -285,43 +451,79 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     look_row.add_suffix(&look_box);
     theme_group.add(&look_row);
 
-    // Green or blue. The same script applies it (colours, logo, wallpaper); the boot splash is
-    // drawn before sign-in and stays green.
+    // Accent: the eight presets as round swatches. The same script applies it (colours, wallpaper);
+    // the boot splash is drawn before sign-in and stays green.
     let accent_row = adw::ActionRow::new();
     accent_row.set_title("Accent colour");
-    accent_row.set_subtitle("Green or blue. The boot screen stays green.");
-    let accent_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    accent_box.add_css_class("linked");
-    accent_box.set_valign(gtk4::Align::Center);
-    let green_btn = gtk4::ToggleButton::with_label("Green");
-    let blue_btn = gtk4::ToggleButton::with_label("Blue");
-    blue_btn.set_group(Some(&green_btn));
-    if current_accent() == "blue" { blue_btn.set_active(true) } else { green_btn.set_active(true) }
-    accent_box.append(&green_btn);
-    accent_box.append(&blue_btn);
-    accent_row.add_suffix(&accent_box);
+    const ACCENT_NOTE: &str = "The boot screen stays green.";
+    const CUSTOM_NOTE: &str = "A custom accent is set. The boot screen stays green.";
+    accent_row.set_subtitle(if current_accent() == "custom" { CUSTOM_NOTE } else { ACCENT_NOTE });
+    let swatch_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    swatch_box.set_valign(gtk4::Align::Center);
+    let presets = nizho_shell_common::theme::listed_accents();
+    let mut css = String::from(
+        ".accent-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; border: none; }\n\
+         .accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @window_fg_color; }\n",
+    );
+    for (name, rgb) in &presets {
+        css.push_str(&format!(".accent-swatch-{name} {{ background: {}; }}\n", nizho_shell_common::theme::hex(*rgb)));
+    }
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(&css);
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+
+    let mut swatches: Vec<(&'static str, gtk4::ToggleButton)> = Vec::new();
+    for (name, _) in &presets {
+        let btn = gtk4::ToggleButton::new();
+        btn.add_css_class("accent-swatch");
+        btn.add_css_class(&format!("accent-swatch-{name}"));
+        let label = {
+            let mut c = name.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        };
+        btn.set_tooltip_text(Some(&label));
+        btn.update_property(&[gtk4::accessible::Property::Label(&label)]);
+        if let Some((_, first)) = swatches.first() { btn.set_group(Some(first)); }
+        swatch_box.append(&btn);
+        swatches.push((*name, btn));
+    }
+    let select_current = {
+        let swatches = swatches.clone();
+        move || {
+            let now = current_accent();
+            for (n, b) in &swatches { b.set_active(*n == now); }
+        }
+    };
+    select_current();
+    accent_row.add_suffix(&swatch_box);
     theme_group.add(&accent_row);
-    for (btn, accent) in [(&green_btn, "green"), (&blue_btn, "blue")] {
+    for (name, btn) in &swatches {
+        let name: &'static str = name;
         let wp = wp_row.clone();
-        let (gb, bb) = (green_btn.clone(), blue_btn.clone());
+        let note = accent_row.clone();
+        let reselect = select_current.clone();
         btn.connect_toggled(move |b| {
-            if !b.is_active() || current_accent() == accent { return; }
+            if !b.is_active() || current_accent() == name { return; }
             let wp = wp.clone();
-            let (gb, bb) = (gb.clone(), bb.clone());
+            let note = note.clone();
+            let reselect = reselect.clone();
             glib::spawn_future_local(async move {
                 let look = current_look();
                 let ok = gtk4::gio::spawn_blocking(move || {
-                    Command::new("/usr/libexec/nizho-apply-look").arg(look).arg(accent).status().map(|s| s.success()).unwrap_or(false)
+                    Command::new("/usr/libexec/nizho-apply-look").arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
                 if !ok {
                     wp.set_subtitle("Couldn't switch the accent. Try System Settings > Colors & Themes.");
                     // Show the accent that is still in use, not the one that was asked for.
-                    if current_accent() == "blue" { bb.set_active(true) } else { gb.set_active(true) }
+                    reselect();
                     return;
                 }
+                note.set_subtitle(ACCENT_NOTE);
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || custom.starts_with("/usr/share/nizho/wallpapers/default") {
-                    wp.set_subtitle(&default_wallpaper(look, accent));
+                    wp.set_subtitle(&default_wallpaper(look, name));
                 }
             });
         });
@@ -1005,8 +1207,16 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     status_card.add_css_class("backup-status");
     status_card.append(&status_icon);
     status_card.append(&status_col);
-    status_card.append(&setup_row);
-    status_card.append(&now_row);
+    // The action button gets a slot of its own with a fixed width, so the status text keeps the same
+    // width (and the same wrapping) before and after the button shows up.
+    let action_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    action_slot.set_size_request(160, -1);
+    action_slot.set_halign(gtk4::Align::End);
+    action_slot.set_valign(gtk4::Align::Center);
+    action_slot.append(&setup_row);
+    action_slot.append(&now_row);
+    status_col.set_height_request(65);   // a title line plus two lines of detail
+    status_card.append(&action_slot);
 
     let group = adw::PreferencesGroup::new();
     let restore_row = adw::ActionRow::new();
@@ -1526,4 +1736,92 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
     });
+}
+
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    fn kg(v: &str) -> String { format!("[General]\nfoo=1\nAccentColor={v}\n[Other]\nx=2\n") }
+
+    #[test]
+    fn every_preset_maps_to_its_name() {
+        for (name, (r, g, b)) in nizho_shell_common::theme::listed_accents() {
+            assert_eq!(accent_name_from_kdeglobals(&kg(&format!("{r},{g},{b}"))), name);
+            assert_eq!(accent_name_from_kdeglobals(&kg(&format!("{r}, {g}, {b}"))), name);
+        }
+    }
+
+    #[test]
+    fn an_unknown_colour_is_custom() {
+        assert_eq!(accent_name_from_kdeglobals(&kg("1,2,3")), "custom");
+        assert_eq!(accent_name_from_kdeglobals(&kg("84,151,218")), "custom"); // one off blue
+    }
+
+    #[test]
+    fn missing_or_garbled_is_green() {
+        for t in ["", "[General]\nx=1\n", "AccentColor=84,151,217\n", "[Other]\nAccentColor=84,151,217\n"] {
+            assert_eq!(accent_name_from_kdeglobals(t), "green", "{t:?}");
+        }
+        for v in ["", "blue", "84,151", "84,151,217,255,1", "300,1,1", "-1,2,3", "#5497d9", "a,b,c"] {
+            assert_eq!(accent_name_from_kdeglobals(&kg(v)), "green", "{v:?}");
+        }
+    }
+
+    #[test]
+    fn an_alpha_value_is_handled() {
+        assert_eq!(accent_name_from_kdeglobals(&kg("84,151,217,255")), "blue");
+        assert_eq!(accent_name_from_kdeglobals(&kg("1,2,3,255")), "custom");
+    }
+
+    #[test]
+    fn only_blue_has_its_own_wallpaper() {
+        for (name, _) in nizho_shell_common::theme::listed_accents() {
+            let want = if name == "blue" { "default-dark-blue.png" } else { "default-dark.png" };
+            assert!(default_wallpaper("dark", name).ends_with(want), "{name}");
+        }
+        assert!(default_wallpaper("light", "custom").ends_with("default-light.png"));
+    }
+}
+
+#[cfg(test)]
+mod sidebar_tests {
+    use super::*;
+
+    fn hits(q: &str) -> Vec<&'static str> {
+        PAGES.iter().filter(|p| page_matches(p, q)).map(|p| p.name).collect()
+    }
+
+    #[test]
+    fn an_empty_search_shows_every_page_in_the_agreed_order() {
+        let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Internet", "Devices", "Appearance", "Privacy", "Backup", "Updates", "General", "Developer tools", "Advanced"]);
+        assert_eq!(hits("").len(), PAGES.len());
+    }
+
+    #[test]
+    fn groups_open_at_appearance_and_updates() {
+        let starts: Vec<_> = PAGES.iter().filter(|p| p.group_start).map(|p| p.name).collect();
+        assert_eq!(starts, ["Appearance", "Updates"]);
+    }
+
+    #[test]
+    fn search_matches_names_and_keywords() {
+        assert_eq!(hits("wi"), ["Internet"]);
+        assert_eq!(hits("vpn"), ["Internet"]);
+        assert_eq!(hits("dns"), ["Internet"]);
+        assert_eq!(hits("printer"), ["Devices"]);
+        assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
+        assert_eq!(hits("accent"), ["Appearance"]);
+        assert!(hits("zzzz").is_empty());
+    }
+
+    #[test]
+    fn every_sidebar_icon_is_shipped_with_the_app() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor/scalable/actions");
+        for p in PAGES.iter().map(|p| p.icon).chain(["nizho-magnifying-glass-symbolic"]) {
+            assert!(dir.join(format!("{p}.svg")).is_file(), "{p}");
+        }
+        assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/PHOSPHOR-LICENSE.txt").is_file());
+    }
 }

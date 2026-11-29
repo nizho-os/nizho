@@ -15,6 +15,12 @@ COPY nizho-pulse/ /nizho-pulse/
 RUN cargo build --locked --release --target x86_64-unknown-linux-musl \
       --features dbus --manifest-path /nizho-pulse/Cargo.toml
 
+# nizho-install: the installer backend (disk probe, repart plan, bootc apply), static musl.
+# Its screens (nizho-install-ui) are built with the other GTK apps below.
+COPY nizho-install/ /nizho-install/
+RUN cargo build --locked --release --target x86_64-unknown-linux-musl \
+      --manifest-path /nizho-install/Cargo.toml
+
 # Stage 2: build the nizho-shell GTK4 apps (glibc required, not musl)
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS shell-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
@@ -79,6 +85,17 @@ FROM docker.io/library/fedora:${FEDORA_VERSION} AS grub-theme-builder
 RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra rsms-inter-fonts ImageMagick fontconfig
 COPY desktop/grub-theme-nizho/ /src/
 RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/select_c.png
+
+# The boot splash ("Awakening"): make-assets.py cuts logo-src.png into its three parts and draws
+# the opening as frames, plus the letters and prompt pieces. Only its output goes into the image.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS plymouth-builder
+RUN dnf install -y -q --setopt=retries=25 python3-pillow python3-numpy rsms-inter-fonts fontconfig
+COPY desktop/plymouth-theme-nizho/ /src/
+RUN python3 /src/make-assets.py /src /out && \
+    ls /out/nizho.script /out/nizho.plymouth /out/a0.png /out/halo.png /out/g0.png /out/l4.png \
+       /out/entry.png /out/dot.png /out/bar.png /out/barback.png \
+       /out/lineL.png /out/lineR.png /out/o0.png /out/s0.png /out/s27.png && \
+    ! grep -q '@FRAMES@' /out/nizho.script
 
 FROM scratch AS files
 COPY --from=archon-builder /archon/target/release/archon /usr/bin/archon
@@ -210,6 +227,9 @@ COPY --from=shell-builder /build/target/release/nizho-bluetooth  /usr/bin/nizho-
 COPY --from=shell-builder /build/target/release/nizho-privacy-tray /usr/bin/nizho-privacy-tray
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
 COPY --from=shell-builder /build/target/release/nizho-privacy-dots /usr/bin/nizho-privacy-dots
+COPY --from=builder /nizho-install/target/x86_64-unknown-linux-musl/release/nizho-install /usr/libexec/nizho-install
+COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-install-ui
+COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
 COPY --from=wheel-builder /build/out/nizho-wheel /usr/bin/nizho-wheel
 COPY --from=wheel-builder /build-edit/out/nizho-edit /usr/bin/nizho-edit
 COPY --from=vara-builder /out/vara /usr/bin/vara
@@ -219,7 +239,7 @@ COPY --from=vara-builder /out/hub /usr/share/vara/hub
 FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
 
 RUN mkdir -p /etc/NetworkManager/conf.d && \
-    printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=random\nethernet.cloned-mac-address=random\n' \
+    printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n' \
       > /etc/NetworkManager/conf.d/00-nizho-mac-random.conf
 
 RUN mkdir -p /usr/lib/bootc/install && \
@@ -233,7 +253,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 RUN printf 'layout=uki\nuki_generator=ukify\n' > /etc/kernel/install.conf
 
 # Phase 4: bubblewrap-sandboxed Firefox
-RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y firefox bubblewrap
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y firefox bubblewrap xdg-dbus-proxy
 
 # Graphical session: full KDE Plasma spin + SDDM login manager.
 # Plasma provides the panel, launcher, settings, file manager, window
@@ -247,7 +267,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     --setopt=max_parallel_downloads=10 --exclude=rootfiles \
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
-    libadwaita flatpak flatpak-libs python3-gobject xdg-user-dirs brightnessctl \
+    libadwaita flatpak flatpak-libs toolbox python3-gobject xdg-user-dirs brightnessctl \
     bluez bluez-tools zram-generator-defaults
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
@@ -341,6 +361,12 @@ COPY desktop/Nizho.colors /usr/share/color-schemes/Nizho.colors
 COPY desktop/NizhoLight.colors /usr/share/color-schemes/NizhoLight.colors
 COPY desktop/NizhoBlue.colors /usr/share/color-schemes/NizhoBlue.colors
 COPY desktop/NizhoLightBlue.colors /usr/share/color-schemes/NizhoLightBlue.colors
+# The curated accent list: one file read by nizho-apply-look, nizho-oobe-apply and (compiled in) the Rust shell.
+COPY nizho-shell/nizho-shell-common/accents.list /usr/share/nizho/accents.list
+# Settings sidebar icons: Phosphor (MIT) regular weight, installed as GTK symbolic icons so they follow the text colour.
+COPY nizho-shell/nizho-settings/icons/hicolor/ /usr/share/icons/hicolor/
+COPY nizho-shell/nizho-settings/icons/PHOSPHOR-LICENSE.txt /usr/share/licenses/nizho-phosphor/LICENSE.txt
+RUN gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 
 # Design-system defaults for every new user (read from /etc/skel on account
 # creation): Nizho color scheme, green #4DB491 accent, Inter font — applied
@@ -405,6 +431,12 @@ RUN sed -i \
       /usr/lib/os-release && \
     echo "0.1.0-dp1" > /usr/lib/nizho-release
 
+# bootupd names the firmware boot entry after /etc/system-release and, before adding it,
+# deletes every entry with that name. With Fedora's file the entry was "Fedora", so
+# installing Nizho would have removed a real Fedora install's entry on the same computer.
+RUN rm -f /etc/system-release && \
+    printf 'Nizho release %s\n' "$(. /usr/lib/os-release && echo "$VERSION_ID")" > /etc/system-release
+
 # Nizho has its own welcome; KDE's Konqi tour would fight the identity.
 # kded6's kded_plasma_welcome module launches it whenever plasma-welcomerc
 # lacks [General] LastSeenVersion (verified via strings on the .so), so remove
@@ -431,8 +463,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 
 # NizhoCursor: white pointer with green outline, generated at build; every
 # other shape inherits from breeze_cursors. NizhoSound: soft sine-based event
-# sounds. Plymouth splash images. All need ImageMagick/xcursorgen/sox once.
-COPY desktop/plymouth-theme-nizho/ /usr/share/plymouth/themes/nizho/
+# sounds. Both need ImageMagick/xcursorgen/sox once. The boot splash comes ready-made from the
+# plymouth-builder stage.
+COPY --from=plymouth-builder /out/ /usr/share/plymouth/themes/nizho/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick xcursorgen sox liberation-sans-fonts && \
     # -- cursor ---------------------------------------------------------------
     mkdir -p /tmp/cur /usr/share/icons/NizhoCursor/cursors && \
@@ -471,10 +504,6 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     cp message-new-instant.wav bell.wav && \
     printf '[Sound Theme]\nName=Nizho\nComment=Nizho sound theme\nInherits=freedesktop\nDirectories=stereo\n\n[stereo]\nOutputProfile=stereo\n' \
       > /usr/share/sounds/Nizho/index.theme && \
-    # -- plymouth splash images ------------------------------------------------
-    cd /usr/share/plymouth/themes/nizho && \
-    sh make-assets.sh && \
-    rm make-assets.sh && \
     rm -rf /tmp/cur && \
     dnf remove -y -q ImageMagick xcursorgen sox
 
@@ -486,6 +515,12 @@ RUN printf '[Mouse]\ncursorTheme=NizhoCursor\n' > /etc/skel/.config/kcminputrc
 # images get console=ttyS0 from bootc-image-builder, and plymouth falls back to
 # text ("details") whenever a serial console is present, so tell it to leave
 # serial consoles alone: splash on screen, boot log still on the serial port.
+# Disk unlock with the computer's TPM chip and a PIN (nizho-install sets it up). dracut's
+# tpm2-tss module needs tpm2-tools, and it goes into the initramfs only when asked for; the
+# rebuild below picks it up.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 tpm2-tools tpm2-tss && \
+    printf 'add_dracutmodules+=" tpm2-tss "\n' > /usr/lib/dracut/dracut.conf.d/50-nizho-tpm2.conf
+
 RUN plymouth-set-default-theme nizho && \
     mkdir -p /var/roothome && \
     KVER=$(ls /usr/lib/modules | head -1) && \
@@ -713,16 +748,13 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 #  - printing: CUPS and its filters.
 #  - fonts for the setup's language list: Tamil, Hindi, and Chinese, Japanese and Korean.
 #  - scanning (new): SANE drivers and Skanpage, a small KDE scanning app.
-#  - browser: dbus-daemon, so the Firefox sandbox can run its own private message bus and a second
-#    launch opens a window in the running Firefox (system/nizho-firefox). Fedora's own bus is dbus-broker.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True -y -q \
       orca speech-dispatcher espeak-ng plasma-keyboard \
       fwupd bolt alsa-sof-firmware \
       cups cups-filters \
       default-fonts-ta default-fonts-hi default-fonts-cjk-sans \
-      sane-backends-drivers-scanners skanpage \
-      dbus-daemon
+      sane-backends-drivers-scanners skanpage
 # Remove two Fedora packages that only fail on Nizho:
 #  - PackageKit-command-not-found: PackageKit never runs on an image-based system, so every mistyped
 #    command in a terminal printed a "PackageKit unit failed" error.
@@ -797,5 +829,6 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots && \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
+      /usr/libexec/nizho-install /usr/bin/nizho-install-ui && \
     bootc container lint

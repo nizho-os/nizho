@@ -13,6 +13,9 @@ import org.kde.kirigami as Kirigami
 
 PlasmoidItem {
     id: root
+
+    // The user's accent for the focus ring, re-read when the button gains focus.
+    Accent { id: acc }
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
 
@@ -26,12 +29,13 @@ PlasmoidItem {
         Layout.minimumWidth: side; Layout.minimumHeight: side
         Layout.preferredWidth: side; Layout.preferredHeight: side
         activeFocusOnTab: true
+        onActiveFocusChanged: if (activeFocus) acc.refresh()
         Accessible.role: Accessible.Button; Accessible.name: i18n("Search")
         Keys.onReturnPressed: root.open(); Keys.onSpacePressed: root.open()
         Rectangle {
             anchors.centerIn: parent; width: Math.min(parent.width, parent.height) - 4; height: width; radius: width / 2
             color: ma.containsMouse || btn.activeFocus ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
-            border.color: btn.activeFocus ? Kirigami.Theme.highlightColor : Qt.rgba(1, 1, 1, 0.18)
+            border.color: btn.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
             Kirigami.Icon { anchors.centerIn: parent; width: parent.width * 0.55; height: width; source: "edit-find"; color: Kirigami.Theme.textColor; isMask: true }
         }
         MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.open() }

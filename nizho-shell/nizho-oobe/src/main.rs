@@ -18,7 +18,7 @@
 // NIZHO_OOBE_SHOT=<file.png> (preview only) renders the window to a PNG and
 // quits.
 
-use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_shell_common::{motion, BrowserSandbox, DnsStatus, SandboxStatus};
 use gtk4::cairo;
 use gtk4::gio;
 use gtk4::glib;
@@ -29,7 +29,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-mod motion;
 mod ridge;
 mod tutorial;
 
@@ -557,6 +556,7 @@ fn draw_mock(cr: &cairo::Context, w: f64, h: f64, dark: bool) {
 
 fn build_ui(app: &adw::Application) {
     let preview = std::env::var("NIZHO_OOBE_PREVIEW").ok();
+    motion::follow();   // honour Reduce motion (kdeglobals), live
     // Open dark: the first screens ("hello world", the look choice) come before
     // anyone can pick a look, so they must not glare. Choosing Light is one tap.
     let dark = Rc::new(Cell::new(std::env::var("NIZHO_OOBE_THEME").as_deref() != Ok("light")));
@@ -686,7 +686,7 @@ fn build_ui(app: &adw::Application) {
     top.append(&step_lbl);
 
     let pages = gtk4::Stack::new();
-    // Pages change through motion.rs (fade out, then build in), not a slide.
+    // Pages change through nizho-shell-common's motion.rs (fade out, then build in), not a slide.
     pages.set_transition_type(gtk4::StackTransitionType::None);
     pages.set_vexpand(true);
 
@@ -1238,10 +1238,10 @@ fn build_ui(app: &adw::Application) {
             // whether it is in place. "Configured" is not a promise of protection.
             let items: [(&str, &str); 6] = [
                 ("Encrypted DNS", "Requires system DNS lookups to be encrypted."),
-                ("Private network address", "Uses a random hardware address on network connections."),
+                ("Private network address", "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a new made-up address each time you connect."),
                 ("Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own."),
                 ("Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time."),
-                ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads and its own folder."),
+                ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog."),
                 ("Firewall", "Rejects connections other computers try to open to this one."),
             ];
             for ((t, s), st) in items.into_iter().zip(states) {
@@ -1386,7 +1386,7 @@ fn build_ui(app: &adw::Application) {
                 let (accent_green, accent_blue) = (accent_green.clone(), accent_blue.clone());
                 let phone_no = phone_no.clone();
                 move || {
-                    let parts = if animate { pages.child_by_name(name).map(|p| motion::prepare(p.upcast_ref())) } else { None };
+                    let parts = if animate { pages.child_by_name(name).map(|p| motion::prepare(p.upcast_ref(), "oobe-page")) } else { None };
                     pages.set_visible_child_name(name);
                     if let Some(parts) = parts { motion::play(parts); }
                     match name {

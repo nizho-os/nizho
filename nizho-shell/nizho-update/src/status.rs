@@ -92,6 +92,12 @@ pub fn warning_text(contents: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(MAX_CHARS).collect())
 }
 
+/// Where the status is read from: PUBLISHED, or the file named by NIZHO_BOOTC_STATUS (tests and
+/// previews only; the app runs unprivileged and only reads it).
+fn published_path() -> std::path::PathBuf {
+    std::env::var_os("NIZHO_BOOTC_STATUS").filter(|p| !p.is_empty()).map(Into::into).unwrap_or_else(|| PUBLISHED.into())
+}
+
 /// Read the status published by nizho-bootc-status.service (no privileges needed).
 pub fn read_published() -> Result<UpdateStatus, String> {
     read_published_timed().map(|(status, _)| status)
@@ -100,7 +106,7 @@ pub fn read_published() -> Result<UpdateStatus, String> {
 /// The published status together with the file time it was read with, so a caller that shows
 /// "as of" a time shows the time of this very content, not of a file rewritten since.
 pub fn read_published_timed() -> Result<(UpdateStatus, std::time::SystemTime), String> {
-    read_published_at_timed(std::path::Path::new(PUBLISHED), std::time::SystemTime::now())
+    read_published_at_timed(&published_path(), std::time::SystemTime::now())
 }
 
 // The publisher runs every ten minutes. Allow scheduling jitter, not an
