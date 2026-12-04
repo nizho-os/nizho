@@ -35,7 +35,8 @@ These are generated when the image is built, so the repository holds the recipe 
 | Asset | How it is made |
 |---|---|
 | Nizho sound theme | Synthesised with `sox` from sine tones and noise in the [Containerfile](Containerfile). No recording is used. |
-| Default wallpapers | Drawn by [desktop/wallpapers/make-default.sh](desktop/wallpapers/make-default.sh) during the build. |
+| Blue-accent, login and lock wallpapers | Drawn by [desktop/wallpapers/make-default.sh](desktop/wallpapers/make-default.sh) during the build. |
+| Green desktop wallpapers, one per screen shape | Cut by [desktop/wallpapers/make-ribbon.sh](desktop/wallpapers/make-ribbon.sh) during the build from the two pictures in `desktop/wallpapers/ribbon-*.png`. |
 
 ## Mixed licence metadata
 
