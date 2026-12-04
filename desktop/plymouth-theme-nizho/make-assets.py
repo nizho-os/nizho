@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Draw the Nizho boot splash ("Awakening") ahead of time.
+"""Draw the Nizho boot splash ("Ribbon lands") ahead of time.
 
     python3 make-assets.py SRC OUT
 
-SRC holds logo-src.png, nizho.script and nizho.plymouth; OUT receives the pictures, the script and
-the theme file. Plymouth cannot trace outlines or mask while it runs, so the opening is drawn here as
-frames that nizho.script plays:
+SRC holds logo-src.png, ribbon-edges.json, nizho.script and nizho.plymouth; OUT receives the
+pictures, the script and the theme file. Plymouth cannot bend or move parts of a picture while it
+runs, so the opening is drawn here as frames that nizho.script plays:
 
-1. a point of light wakes at the top of the ribbon;
-2. two pens of light trace the true outline of each part of the mark (the ribbon and the two
-   stones), running in opposite directions and meeting;
-3. the light floods inward from the outlines and becomes the mark; the outlines fade.
+1. the two stones come up out of the dark;
+2. the ribbon flies in from the upper left on an arc, tip first with its tail a beat behind so it
+   bends like cloth, rolling over as it travels;
+3. it comes down onto the stones from just above and becomes the mark.
+
+After 3.05 s the "Horizon" beats follow (timings T below, from the approved preview): a line of light
+draws out under the mark, the letters of NIZHO rise from it one by one, the line opens in the middle
+and OPERATING SYSTEM settles into the gap with its letters drawing together, and a glint runs once
+across the name. The line, the letters, the tagline glyphs and the glint frames are drawn here; where
+they stand and how they move is nizho.script (opacity, position and width only).
 
 Units: one unit is one pixel of a 1080-line screen. The frames are drawn at AF pixels a unit and
 everything else at A; nizho.script scales both to the screen.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -26,7 +33,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 A = 1.5             # pixels a unit: letters, prompt box, dots
 AF = 1.0            # pixels a unit: the animation frames (soft light; small keeps memory low)
-FPS = 25            # frames a second of the opening
+FPS = 50            # frames a second of the opening (the flight is quick; 25 looks jerky)
 S = 280             # height of the mark, in units
 MARGIN = 44         # room round the mark for the glow, in units
 SS = 3              # supersampling for the outlines
@@ -36,11 +43,33 @@ LIGHT = np.array([0.88, 1.0, 0.95])
 G_HEX = (77, 180, 145)
 
 # Timeline of the opening in seconds (the same as the approved preview).
-T_DRAW = [(0.35, 1.85), (0.55, 1.95), (0.65, 2.05)]     # ribbon, left stone, right stone
-T_FILL = (1.75, 2.75)
-T_RIM = (2.35, 3.05)
 T_END = 3.05
+# The flight, in logo-src pixels and seconds: the ribbon's offset from home runs along a cubic
+# Bezier from FLY[0] to (0, 0), ending straight down, so it lands from above.
+FLY = ((-640, -260), (-300, -360), (0, -110))
+FLY_TILT = -0.42                # radians, turned on the way in
+FLY_T = (0.25, 2.70, 0.30)      # starts, lands, how far the tail trails the tip
+FLY_ROLL = 1.15                 # how far it is rolled over in flight (radians)
+FLY_MARGIN = 0.54               # room round the mark for the flight, a share of the logo's height
+FLY_FADE = 90                   # it fades in over this many logo pixels from the frame's edge
+SSF = 2                         # supersampling for the flight
 N_GLINT = 28
+N_WGLINT = 28       # frames of the glint that runs once across the name (1.1 s at 25 fps)
+
+# The Horizon beats, in seconds (the approved preview, ~/nizho-film/src/paint/Boot.tsx), and its
+# geometry in units, centre-relative: the preview's y minus 540.
+T = {"line": 3.0, "letters": 3.3, "open": 4.25, "tag": 4.75, "glint": 5.2}
+MARK_H = 300                    # the mark's frame, shown this tall (units)
+MARK_DY, WORD_DY, LINE_DY = 420 - 540, 668 - 540, 725 - 540   # LINE_DY: the line's middle; it is 2 units thick
+LINE_HALF = 280                 # each half of the line when fully drawn (units)
+LINE_PAD = 18                   # room round the line for its glow (units)
+WORD_SIZE, WORD_TRACK = 70, 80  # NIZHO: font size and letter gap (units)
+WORD_RISE = 34                  # how far each letter rises from (units); used by nizho.script
+TAG = "OPERATING SYSTEM"
+TAG_SIZE = 19                   # Inter 500, units
+TAG_BASE_DY = 729.4 - 540       # the tagline's baseline, centre-relative (units)
+TAG_TRACK = (0.62, 0.42)        # letter gap in ems: where it starts and where it settles
+INK = (236, 241, 239)           # #ECF1EF
 
 
 def clamp(v):
@@ -55,6 +84,19 @@ def ease(v):
 def ease_io(v):
     v = clamp(v)
     return 4 * v ** 3 if v < 0.5 else 1 - (-2 * v + 2) ** 3 / 2
+
+
+def bezier(x1, y1, x2, y2, x):
+    """CSS cubic-bezier(x1, y1, x2, y2) at x (0..1)."""
+    lo, hi = 0.0, 1.0
+    for _ in range(40):
+        s_ = (lo + hi) / 2
+        if 3 * (1 - s_) ** 2 * s_ * x1 + 3 * (1 - s_) * s_ ** 2 * x2 + s_ ** 3 < x:
+            lo = s_
+        else:
+            hi = s_
+    s_ = (lo + hi) / 2
+    return 3 * (1 - s_) ** 2 * s_ * y1 + 3 * (1 - s_) * s_ ** 2 * y2 + s_ ** 3
 
 
 def span(t, a, b):
@@ -170,6 +212,7 @@ def blur(a, r):
 
 class Mark:
     def __init__(self, logo):
+        self.path = logo
         self.rgba, parts = cut_logo(logo)
         self.parts = [p.astype(np.float32) for p in parts]
         self.dist = [inner_distance(p) for p in parts]
@@ -188,9 +231,6 @@ class Mark:
         rib = self.cont[0]
         self.apex = rib[np.argmin(rib[:, 0])]
         self.starts = [int(np.argmin(np.hypot(c[:, 0] - self.apex[0], c[:, 1] - self.apex[1]))) for c in self.cont]
-        yy, xx = np.mgrid[0:self.rh, 0:self.rw].astype(np.float32)
-        px_, py_ = self.at(self.apex)
-        self.r2 = (xx - px_) ** 2 + (yy - py_) ** 2
         full = self.layer([1, 1, 1], 0)
         self.halo = blur(full[..., 3], 20 * AF)
 
@@ -217,44 +257,6 @@ class Mark:
         out.alpha_composite(im, (int(round(self.ox)), int(round(self.oy))))
         return np.asarray(out).astype(np.float32) / 255
 
-    def strokes(self, draw, rim):
-        img = Image.new("L", (self.rw * SS, self.rh * SS))
-        d = ImageDraw.Draw(img)
-        for c, s0, f in zip(self.cont, self.starts, draw):
-            if f <= 0:
-                continue
-            n = len(c); reach = int(f * n / 2); tail = 0.10 * n
-            for direction in (1, -1):
-                pts = [self.at(c[(s0 + direction * i) % n], SS) for i in range(reach + 1)]
-                for i in range(len(pts) - 1):
-                    hot = np.exp(-(reach - i) / tail) * (1 if f < 1 else 0)
-                    v = min(1.0, rim * 0.6 + hot)
-                    if v > 0.01:
-                        d.line([pts[i], pts[i + 1]], fill=int(255 * v),
-                               width=max(1, int(2.0 * AF * SS + 2.8 * AF * SS * hot)))
-        return np.asarray(img.resize((self.rw, self.rh), Image.LANCZOS)).astype(np.float32) / 255
-
-    def frame(self, t):
-        point = ease(span(t, 0.0, 0.5)) * (1 - ease(span(t, 0.5, 0.9)))
-        draw = [ease_io(span(t, a, b)) for a, b in T_DRAW]
-        fill = [ease_io(span(t, T_FILL[0] + 0.08 * k, T_FILL[1] + 0.08 * k)) for k in range(3)]
-        rim = 1 - ease(span(t, *T_RIM))
-        flash = 0.55 * (1 - ease(span(t, T_FILL[0] + 0.3, T_RIM[1])))
-        L = np.zeros((self.rh, self.rw, 3), np.float32)
-        lay = self.layer(fill, flash)
-        ma = lay[..., 3]
-        if ma.max() > 0:
-            L += blur(ma, 20 * AF)[..., None] * GREEN * 0.10
-            L = L * (1 - ma[..., None]) + lay[..., :3] * ma[..., None]
-        s = self.strokes(draw, rim)
-        if s.max() > 0:
-            L += s[..., None] * (GREEN * 0.6 + LIGHT * 0.5 * s[..., None]) + blur(s, 4 * AF)[..., None] * GREEN * 0.8 \
-                 + blur(s, 15 * AF)[..., None] * GREEN * 0.5
-        if point > 0:
-            L += (np.exp(-self.r2 / (2 * (3.2 * AF) ** 2)) * 1.3 * point)[..., None] * LIGHT \
-                 + (np.exp(-self.r2 / (2 * (20 * AF) ** 2)) * 0.6 * point)[..., None] * GREEN
-        return L, ma
-
     def glint(self, g):
         """A short light running along the ribbon's outline, G of the way round (0..1)."""
         c, s0 = self.cont[0], self.starts[0]
@@ -266,6 +268,150 @@ class Mark:
                    fill=int(255 * v), width=max(1, int(1.8 * AF * SS)))
         s = np.asarray(img.resize((self.rw, self.rh), Image.LANCZOS)).astype(np.float32) / 255
         return s[..., None] * LIGHT * 0.7 + blur(s, 6 * AF)[..., None] * GREEN * 0.6
+
+
+class Flight:
+    """The opening: the stones come up, the ribbon flies in and lands on them. The ribbon keeps the
+    logo's own pixels: it is cut into thin quads between its two edges (ribbon-edges.json) and each
+    quad is drawn textured from logo-src, moved, turned and rolled. Frames are the mark frame's pixel
+    size per logo pixel, with room round it, centred on the same point."""
+
+    def __init__(self, m, edges):
+        self.m = m
+        e = json.load(open(edges))
+        self.O, self.I = np.array(e["O"], float), np.array(e["I"], float)
+        self.n = len(self.O)
+        self.mid = (self.O + self.I) / 2
+        seg = np.r_[0, np.cumsum(np.hypot(*np.diff(self.mid, axis=0).T))]
+        self.U = seg / seg[-1]                       # 0 behind the left stone, 1 at the tip
+        self.rc = self.mid[self.n // 2]
+        rgba, parts = cut_logo_cached(m)
+        self.rgba, self.h0, self.w0 = rgba, rgba.shape[0], rgba.shape[1]
+        self.mg = int(round(FLY_MARGIN * self.h0))
+        self.cw, self.ch = self.w0 + 2 * self.mg, self.h0 + 2 * self.mg
+        # The ribbon's colour spread past its edge, so a sample just outside it is still ribbon
+        rib = rgba.copy(); rib[..., 3] *= parts[0]
+        have = rib[..., 3] > 0.5
+        rgb = np.where(have[..., None], rib[..., :3], 0)
+        for _ in range(24):
+            acc = np.zeros_like(rgb); cnt = np.zeros(have.shape, np.float32)
+            for d in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                h2 = np.roll(have, d, (0, 1)); acc += np.roll(rgb, d, (0, 1)) * h2[..., None]; cnt += h2
+            fill = ~have & (cnt > 0)
+            rgb[fill] = acc[fill] / cnt[fill][:, None]; have |= fill
+        self.ribfill = rgb
+        self.stones = []
+        for k in (1, 2):
+            st = rgba.copy(); st[..., 3] *= parts[k]
+            self.stones.append(st)
+
+    def pose(self, t):
+        t0, t1, lag = FLY_T
+        x = np.clip((t - t0 - lag * (1 - self.U)) / (t1 - t0 - lag), 0, 1)
+        e = np.array([bezier(0.42, 0.0, 0.22, 1.0, v) for v in x])      # sweeps in, glides to a stop
+        r = (1 - e)[:, None]
+        d0, d1, d2 = (np.array(v, float) for v in FLY)
+        off = r ** 3 * d0 + 3 * r ** 2 * (1 - r) * d1 + 3 * r * (1 - r) ** 2 * d2
+        ang = FLY_TILT * (1 - e)
+        ca, sa = np.cos(ang), np.sin(ang)
+        rot = lambda v: np.stack([v[:, 0] * ca - v[:, 1] * sa, v[:, 0] * sa + v[:, 1] * ca], 1)
+        roll = FLY_ROLL * clamp_arr((1 - e) / 0.6) * np.cos(2 * np.pi * (0.9 * self.U - 1.3 * e))
+        half = (self.O - self.I) / 2 * np.cos(roll)[:, None]
+        mm = self.rc + rot(self.mid - self.rc) + off
+        po, pi = mm + rot(half), mm - rot(half)
+        mg, w0, h0 = self.mg, self.w0, self.h0
+        edge = np.minimum.reduce([po[:, 0] + mg, po[:, 1] + mg, w0 + mg - po[:, 0], h0 + mg - po[:, 1],
+                                  pi[:, 0] + mg, pi[:, 1] + mg, w0 + mg - pi[:, 0], h0 + mg - pi[:, 1]])
+        return po, pi, roll, clamp_arr(edge / FLY_FADE) ** 2 * (3 - 2 * clamp_arr(edge / FLY_FADE))
+
+    def tri(self, acc, P, Tx, shade, alpha):
+        x0, y0 = np.floor(P.min(0)).astype(int); x1, y1 = np.ceil(P.max(0)).astype(int)
+        x0, y0 = max(x0, 0), max(y0, 0); x1, y1 = min(x1, acc.shape[1] - 1), min(y1, acc.shape[0] - 1)
+        if x1 < x0 or y1 < y0 or alpha <= 0:
+            return
+        gx, gy = np.meshgrid(np.arange(x0, x1 + 1) + 0.5, np.arange(y0, y1 + 1) + 0.5)
+        (ax, ay), (bx, by), (cx, cy) = P
+        den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(den) < 1e-9:
+            return
+        l1 = ((by - cy) * (gx - cx) + (cx - bx) * (gy - cy)) / den
+        l2 = ((cy - ay) * (gx - cx) + (ax - cx) * (gy - cy)) / den
+        l3 = 1 - l1 - l2
+        inside = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6)
+        if not inside.any():
+            return
+        tx = l1 * Tx[0, 0] + l2 * Tx[1, 0] + l3 * Tx[2, 0]
+        ty = l1 * Tx[0, 1] + l2 * Tx[1, 1] + l3 * Tx[2, 1]
+        rgb = shade(self.ribfill[np.clip(ty.astype(int), 0, self.h0 - 1), np.clip(tx.astype(int), 0, self.w0 - 1)])
+        a = (inside * alpha)[..., None]
+        sub = acc[y0:y1 + 1, x0:x1 + 1]
+        sub[..., :3] = rgb * a + sub[..., :3] * (1 - a)
+        sub[..., 3:] = a + sub[..., 3:] * (1 - a)
+
+    def frame(self, t, size):
+        """Frame at time t as an RGBA picture SIZE (w, h) pixels."""
+        k = size[1] / self.ch * SSF                   # canvas pixels a logo pixel
+        acc = np.zeros((int(round(self.ch * k)), int(round(self.cw * k)), 4), np.float32)
+        sa = ease_io(span(t, 0.0, 0.55))
+        ss = 0.97 + 0.03 * ease_io(span(t, 0.0, 0.9))
+        c = np.array([self.mg + self.w0 / 2, self.mg + self.h0 / 2])
+
+        def stone(img):
+            if sa <= 0:
+                return
+            w, h = int(self.w0 * k * ss), int(self.h0 * k * ss)
+            arr = np.asarray(Image.fromarray((img * 255).astype(np.uint8), "RGBA").resize((w, h), Image.LANCZOS)
+                             ).astype(np.float32) / 255
+            x = int(round(c[0] * k - w / 2)); y = int(round(c[1] * k - h / 2))
+            reg = acc[y:y + h, x:x + w]; arr = arr[:reg.shape[0], :reg.shape[1]]
+            aa = arr[..., 3:] * sa
+            reg[..., :3] = arr[..., :3] * aa + reg[..., :3] * (1 - aa); reg[..., 3:] = aa + reg[..., 3:] * (1 - aa)
+
+        deep, light = np.array([0.07, 0.26, 0.19]), LIGHT
+        stone(self.stones[1])                                      # the right stone is behind the ribbon
+        po, pi, roll, alpha = self.pose(t)
+        po = (po + self.mg) * k; pi = (pi + self.mg) * k
+        for i in range(self.n - 1):
+            cr = np.cos(roll[i]); lit = 0.62 + 0.38 * abs(cr)
+            spec = 0.55 * np.exp(-((abs(roll[i]) - 1.05) / 0.32) ** 2)
+            back = cr < 0
+
+            def shade(rgb, back=back, lit=lit, spec=spec):
+                base = deep * 0.9 + rgb * 0.25 if back else rgb   # its underside is darker
+                return np.clip(base * lit + light * spec, 0, 1)
+            a = min(alpha[i], alpha[i + 1])
+            Q = np.array([po[i], pi[i], pi[i + 1], po[i + 1]])
+            Tq = np.array([self.O[i], self.I[i], self.I[i + 1], self.O[i + 1]])
+            self.tri(acc, Q[[0, 1, 2]], Tq[[0, 1, 2]], shade, a)
+            self.tri(acc, Q[[0, 2, 3]], Tq[[0, 2, 3]], shade, a)
+        stone(self.stones[0])                                      # the ribbon runs behind the left stone
+        # hand over to the exact mark at the end, so the resting frame is the logo itself
+        hand = ease_io(span(t, 2.75, 3.03))
+        if hand > 0:
+            exact = np.zeros_like(acc)
+            w, h = int(round(self.w0 * k)), int(round(self.h0 * k))
+            im = np.asarray(Image.fromarray((self.rgba * 255).astype(np.uint8), "RGBA").resize((w, h), Image.LANCZOS)
+                            ).astype(np.float32) / 255
+            x = int(round(c[0] * k - w / 2)); y = int(round(c[1] * k - h / 2))
+            exact[y:y + h, x:x + w] = im
+            a1, a2 = acc[..., 3:], exact[..., 3:]
+            rgb = acc[..., :3] * a1 * (1 - hand) + exact[..., :3] * a2 * hand
+            a = a1 * (1 - hand) + a2 * hand
+            acc = np.concatenate([np.where(a > 1e-4, rgb / np.maximum(a, 1e-4), 0), a], -1)
+        return Image.fromarray((np.clip(acc, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").resize(size, Image.LANCZOS)
+
+
+def clamp_arr(v):
+    return np.clip(v, 0, 1)
+
+
+_LOGO = {}
+
+
+def cut_logo_cached(m):
+    if "v" not in _LOGO:
+        _LOGO["v"] = cut_logo(m.path)
+    return _LOGO["v"]
 
 
 def save_light(L, solid, path):
@@ -314,29 +460,93 @@ def main():
     os.makedirs(out, exist_ok=True)
     m = Mark(os.path.join(src, "logo-src.png"))
 
-    # ---- the opening, frame by frame; the last frame is the mark at rest ----
+    # ---- the opening, frame by frame; the last frame is the mark at rest. Each frame has the mark
+    # frame's pixels a logo pixel and room round it for the flight, centred on the same point. ----
     n = int(T_END * FPS) + 1
+    fl = Flight(m, os.path.join(src, "ribbon-edges.json"))
+    fsize = (int(round(fl.cw * m.sc)), int(round(fl.ch * m.sc)))
     for i in range(n):
-        L, ma = m.frame(min(i / FPS, T_END))
-        save_light(L, ma, os.path.join(out, f"a{i}.png"))
+        fl.frame(min(i / FPS, T_END), fsize).save(os.path.join(out, f"a{i}.png"), optimize=True)
     # ---- the resting glow (breathes) and the glint that runs along the ribbon now and then ----
     save_light(m.halo[..., None] * GREEN * 0.16, 0, os.path.join(out, "halo.png"))
     for i in range(N_GLINT):
         save_light(m.glint((i + 0.5) / N_GLINT), 0, os.path.join(out, f"g{i}.png"))
 
-    # ---- the name: one picture per letter, each on the whole word's canvas so they line up ----
-    f = inter_medium(px(35))
-    track = px(40)
+    # ---- the name: one picture per letter, each on the whole word's canvas so they line up. They are
+    # drawn 25 % brighter than the splash green (the approved preview's brightness), so the rise has
+    # no brightness step to play. ----
+    f = inter_medium(px(WORD_SIZE))
+    track = px(WORD_TRACK)
     word = "NIZHO"
     widths = [f.getlength(ch) for ch in word]
     total = sum(widths) + track * (len(word) - 1)
-    cw, chh = int(total + px(40)), px(70)
+    cw, chh = int(total + px(80)), px(140)
     x = (cw - total) / 2
+    bright = tuple(min(255, int(round(c * 1.25))) for c in G_HEX)
+    letters = []
     for i, (ch, w) in enumerate(zip(word, widths)):
         img = Image.new("RGBA", (cw, chh))
-        ImageDraw.Draw(img).text((x + w / 2, chh / 2), ch, font=f, fill=G_HEX + (255,), anchor="mm")
+        ImageDraw.Draw(img).text((x + w / 2, chh / 2), ch, font=f, fill=bright + (255,), anchor="mm")
         img.save(os.path.join(out, f"l{i}.png"), optimize=True)
+        letters.append(np.asarray(img)[..., 3].astype(np.float32) / 255)
         x += w + track
+    # The letters rise WORD_RISE units and stay above the line, except for the first moments, when
+    # they are nearly transparent; check how much of a glyph could dip below it.
+    bottom = max(np.nonzero(a > 0.15)[0].max() for a in letters) / A + (WORD_DY - chh / A / 2)
+    dip = bottom + WORD_RISE - (LINE_DY - 2)
+    print(f"make-assets: letters end {bottom:.1f} u under the screen centre; at the start of the rise {dip:.1f} u would "
+          f"cross the line (opacity there is under 0.1)")
+
+    # ---- the glint across the name: a soft band, 100 degrees, masked to the letters ----
+    union = np.maximum.reduce(letters)
+    yy, xx = np.mgrid[0:chh, 0:cw].astype(np.float32)
+    th = np.deg2rad(100)
+    glen = abs(cw * np.sin(th)) + abs(chh * np.cos(th))
+    pct = 0.5 + ((xx - cw / 2) * np.sin(th) - (yy - chh / 2) * np.cos(th)) / glen
+    spark = np.array([240, 255, 250]) / 255
+    base = np.array(bright) / 255
+    shine = 1 - (1 - base) * (1 - spark)         # the letters with the band at full strength, screened
+    for j in range(N_WGLINT):
+        gx = -0.25 + 1.5 * bezier(0.65, 0, 0.35, 1, j / (N_WGLINT - 1))
+        al = np.clip(1 - np.abs(pct - gx) / 0.14, 0, 1) * union
+        rgba = np.dstack([np.broadcast_to(shine, (chh, cw, 3)), al])
+        Image.fromarray((rgba * 255 + 0.5).astype(np.uint8), "RGBA").save(os.path.join(out, f"s{j}.png"), optimize=True)
+
+    # ---- OPERATING SYSTEM: one picture per glyph (Inter 500), so the letters drawing together is only
+    # glyph positions. Advances include kerning; nizho.script adds the letter gap. ----
+    tf = inter_medium(px(TAG_SIZE))
+    tpad, tbase, th_ = px(4), px(24), px(32)
+    adv = [(tf.getlength(TAG[:j + 1]) - tf.getlength(TAG[:j])) / A for j in range(len(TAG))]
+    has = []
+    for j, ch in enumerate(TAG):
+        has.append(0 if ch == " " else 1)
+        if ch == " ":
+            continue
+        gw = int(np.ceil(adv[j] * A)) + 2 * tpad
+        img = Image.new("RGBA", (gw, th_))
+        ImageDraw.Draw(img).text((tpad, tbase), ch, font=tf, fill=INK + (255,), anchor="ls")
+        img.save(os.path.join(out, f"o{j}.png"), optimize=True)
+
+    # ---- the horizon line: its two halves as gradient pictures, drawn at full length; nizho.script
+    # scales them by width. Outer end clear, brightest at the centre end, with a soft glow round it. ----
+    lw, lh = int(round((LINE_HALF + 2 * LINE_PAD) * A)), int(round((2 + 2 * LINE_PAD) * A))
+    body = np.zeros((lh, lw), np.float32)
+    r0, r1 = int(round(LINE_PAD * A)), int(round((LINE_PAD + 2) * A))
+    c0, c1 = int(round(LINE_PAD * A)), int(round((LINE_PAD + LINE_HALF) * A))
+    u = (np.arange(c0, c1) - c0 + 0.5) / (c1 - c0)           # 0 at the outer end, 1 at the centre end
+    body[r0:r1, c0:c1] = np.clip(u / 0.7, 0, 1)[None, :]
+    col = np.where((u < 0.7)[:, None], np.array([123, 224, 184]),
+                   np.array([123, 224, 184]) + (u[:, None] - 0.7) / 0.3 * (np.array([200, 255, 232]) - np.array([123, 224, 184]))) / 255
+    colour = np.zeros((lh, lw, 3), np.float32); colour[:] = np.array([123, 224, 184]) / 255
+    colour[r0:r1, c0:c1] = col[None]
+    rect = np.zeros((lh, lw), np.float32); rect[r0:r1, c0:c1] = 1
+    glow = blur(rect, 6 * A) * 0.5                           # box-shadow 0 0 12px at half strength
+    a_out = body + glow * (1 - body)
+    rgb_out = (colour * body[..., None] + (G_HEX[0] / 255, G_HEX[1] / 255, G_HEX[2] / 255) * (glow * (1 - body))[..., None]) \
+        / np.maximum(a_out, 1e-4)[..., None]
+    left = np.dstack([np.clip(rgb_out, 0, 1), a_out])
+    for name, arr in (("lineL.png", left), ("lineR.png", left[:, ::-1])):
+        Image.fromarray((arr * 255 + 0.5).astype(np.uint8), "RGBA").save(os.path.join(out, name), optimize=True)
 
     # ---- the passphrase box and its dots, and the bar for system updates (Nizho's look) ----
     bw, bh = px(380), px(48)
@@ -356,11 +566,24 @@ def main():
     marker = "// @FRAMES@"
     if script.count(marker) != 1:
         sys.exit("make-assets: nizho.script must hold exactly one '// @FRAMES@' line")
-    script = script.replace(marker, f"global.NA = {n};\nglobal.NG = {N_GLINT};\nglobal.FPS = {FPS};\n"
-                                     f"global.A = {A};\nglobal.AF = {AF};")
+    h = m.rh
+    lines = [f"global.NA = {n};", f"global.NG = {N_GLINT};", f"global.NW = {N_WGLINT};", f"global.FPS = {FPS};",
+             f"global.A = {A};", f"global.AF = {AF};",
+             f"global.MARK_K = {MARK_H / h:.6f};",
+             f"global.MARK_DY = {MARK_DY};", f"global.WORD_DY = {WORD_DY};", f"global.LINE_DY = {LINE_DY};",
+             f"global.LINE_HALF = {LINE_HALF};", f"global.LINE_PAD = {LINE_PAD};", f"global.WORD_RISE = {WORD_RISE};",
+             f"global.T_LINE = {T['line']};", f"global.T_LETTERS = {T['letters']};", f"global.T_OPEN = {T['open']};",
+             f"global.T_TAG = {T['tag']};", f"global.T_GLINT = {T['glint']};",
+             f"global.TAG_N = {len(TAG)};", f"global.TAG_SIZE = {TAG_SIZE};",
+             f"global.TAG_TRACK0 = {TAG_TRACK[0]};", f"global.TAG_TRACK1 = {TAG_TRACK[1]};",
+             f"global.TAG_PAD = {tpad / A:.4f};", f"global.TAG_BASE = {tbase / A:.4f};", f"global.TAG_BASE_DY = {TAG_BASE_DY:.4f};",
+             f"global.TAG_SUM = {sum(adv):.4f};"]
+    lines += [f"global.TAG_ADV[{j}] = {a:.4f};" for j, a in enumerate(adv)]
+    lines += [f"global.TAG_HAS[{j}] = {v};" for j, v in enumerate(has)]
+    script = script.replace(marker, "\n".join(lines))
     open(os.path.join(out, "nizho.script"), "w", encoding="utf-8").write(script)
     shutil.copy(os.path.join(src, "nizho.plymouth"), os.path.join(out, "nizho.plymouth"))
-    print(f"make-assets: {n} opening frames {m.rw}x{m.rh}, {N_GLINT} glint frames")
+    print(f"make-assets: {n} opening frames {fsize[0]}x{fsize[1]}, {N_GLINT} ribbon glint + {N_WGLINT} name glint frames")
 
 
 if __name__ == "__main__":
