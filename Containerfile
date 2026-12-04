@@ -28,6 +28,18 @@ COPY nizho-shell/ /build/
 WORKDIR /build
 RUN cargo build --locked --release
 
+# App Library (binary nizho-capsule) is its own public repository, built from an exact commit.
+# The commit is on branch feat/open-app and has no tag; source-ref there is for people only.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS applib-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel libadwaita-devel rust cargo gcc git pkgconf-pkg-config
+COPY integrations/app-library/source-revision /integration/source-revision
+RUN git init /applib && cd /applib && \
+    git remote add origin https://github.com/nizho-os/app-library.git && \
+    git fetch --depth 1 origin "$(cat /integration/source-revision)" && \
+    git checkout --detach FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = "$(cat /integration/source-revision)" && \
+    cargo build --locked --release
+
 # Archon remains an independent source project, checked out at an exact revision.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS archon-builder
 RUN dnf install -y rust cargo gcc git pkgconf-pkg-config
@@ -134,6 +146,11 @@ COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-sh
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
+# Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
+COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
+# App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
+COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
+COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
 COPY system/autostart/nizho-display-scale.desktop /etc/xdg/autostart/nizho-display-scale.desktop
 COPY desktop/crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf
 COPY desktop/crystal-dock/appearance.conf /etc/skel/.config/crystal-dock/KDE/appearance.conf
@@ -219,7 +236,7 @@ COPY --from=shell-builder /build/target/release/nizho-dashboard /usr/bin/nizho-d
 COPY --from=shell-builder /build/target/release/nizho-wifi      /usr/bin/nizho-wifi
 COPY --from=shell-builder /build/target/release/nizho-update    /usr/bin/nizho-update
 COPY --from=shell-builder /build/target/release/nizho-hotkeys   /usr/bin/nizho-hotkeys
-COPY --from=shell-builder /build/target/release/nizho-capsule   /usr/bin/nizho-capsule
+COPY --from=applib-builder /applib/target/release/nizho-capsule /usr/bin/nizho-capsule
 COPY --from=shell-builder /build/target/release/nizho-perms    /usr/bin/nizho-perms
 COPY --from=shell-builder /build/target/release/nizho-settings /usr/bin/nizho-settings-gtk
 COPY --from=shell-builder /build/target/release/nizho-welcome  /usr/bin/nizho-welcome
@@ -765,6 +782,10 @@ RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imse
     ! rpm -q PackageKit-command-not-found imsettings >/dev/null && \
     test ! -e /etc/xdg/autostart/imsettings-start.desktop
 COPY --from=files / /
+# Windows programs open with Nizho's handler (Bottles if installed, else a short explanation). Users can
+# override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
+# ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' > /etc/xdg/mimeapps.list
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py

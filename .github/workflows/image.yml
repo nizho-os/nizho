@@ -11,6 +11,7 @@ on:
       - "Containerfile"
       - "archon-service/**"
       - "integrations/archon/**"
+      - "integrations/app-library/**"
       - "nizho-shell/nizho-capsule/**"
       - "scripts/vm/**"
       - ".github/workflows/image.yml"
