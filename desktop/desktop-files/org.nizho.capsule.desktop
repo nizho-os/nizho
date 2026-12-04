@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Archon Package Center
-Comment=Discover, plan and manage applications through Archon
-Exec=nizho-capsule
-Icon=nizho-capsule
-Keywords=capsule;install;apps;software;flatpak;store;package;
-Categories=System;PackageManager;
