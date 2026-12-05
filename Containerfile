@@ -154,6 +154,7 @@ COPY system/systemd/nizho-remote-login-resume.service /usr/lib/systemd/system/ni
 COPY system/tmpfiles/nizho-nizhosetup.conf /usr/lib/tmpfiles.d/nizho-nizhosetup.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf
 COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf
+COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
 # display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads
@@ -779,6 +780,13 @@ COPY --from=files / /
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.
 RUN sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/nizho-kalendarac-if-used\1|' /etc/xdg/autostart/org.kde.kalendarac.desktop && \
     grep -q '^Exec=/usr/libexec/nizho-kalendarac-if-used' /etc/xdg/autostart/org.kde.kalendarac.desktop
+# Memory: rsyslog duplicates journald and atd is unused. Fedora already starts CUPS only on demand
+# (cups.socket and cups.path, not cups.service); fail the build if that ever changes.
+RUN systemctl disable rsyslog.service atd.service && \
+    ! systemctl is-enabled -q rsyslog.service && \
+    ! systemctl is-enabled -q atd.service && \
+    ! systemctl is-enabled -q cups.service && \
+    systemctl is-enabled -q cups.socket cups.path
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py

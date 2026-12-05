@@ -1,0 +1,4 @@
+# Low-memory defaults: journald already keeps the logs, so rsyslog is redundant, and atd is unused.
+# Overrides Fedora's 90-default.preset (the lower number wins).
+disable rsyslog.service
+disable atd.service
