@@ -34,6 +34,7 @@ on:
       - "scripts/test-flash-preflight.py"
       - "system/systemd/nizho-bootc-status.*"
       - "system/systemd/10-nizho-low-memory.preset"
+      - "system/udev/90-nizho-modemmanager.rules"
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "system/nizho-arm-boot-counter"
@@ -86,6 +87,7 @@ on:
       - "scripts/test-flash-preflight.py"
       - "system/systemd/nizho-bootc-status.*"
       - "system/systemd/10-nizho-low-memory.preset"
+      - "system/udev/90-nizho-modemmanager.rules"
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "system/nizho-arm-boot-counter"
@@ -159,6 +161,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Check the udev rule that starts ModemManager when a modem appears
+        run: udevadm verify system/udev/90-nizho-modemmanager.rules
       - name: Test nizho install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
 
