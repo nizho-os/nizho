@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{enforcers::AsyncEnforcer, score, state::SharedState};
 
@@ -38,8 +38,11 @@ pub async fn reconcile(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState
     let mut failed = Vec::new();
     for e in enforcers {
         let was_healthy = state.read().await.control_healthy(e.name());
+        let t = Instant::now();
         observe(e.as_ref(), state).await;
+        let observe_ms = t.elapsed().as_millis() as u64;
         let healthy = state.read().await.control_healthy(e.name());
+        let (mut enforce_ms, mut verify_ms, mut ok) = (0, 0, healthy);
         if was_healthy && !healthy {
             crate::log::log_event(e.name(), "drift", "Setting could not be confirmed; trying again");
             lock_recovering(drifted()).insert(e.name());
@@ -47,19 +50,27 @@ pub async fn reconcile(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState
             crate::log::log_event(e.name(), "recovered", "Setting confirmed again");
         }
         if force || !healthy {
+            let t = Instant::now();
             let applied = tokio::time::timeout(Duration::from_secs(15), e.enforce()).await;
             let apply_ok = matches!(applied, Ok(Ok(())));
             if !apply_ok {
                 tracing::warn!(enforcer = e.name(), "enforcement failed or timed out");
             }
+            enforce_ms = t.elapsed().as_millis() as u64;
+            let t = Instant::now();
             observe(e.as_ref(), state).await;
+            verify_ms = t.elapsed().as_millis() as u64;
             let verified = state.read().await.control_healthy(e.name());
+            ok = apply_ok && verified;
             if !apply_ok || !verified {
                 failed.push(e.name().to_owned());
             } else if !healthy {
                 lock_recovering(drifted()).remove(e.name());
                 crate::log::log_event(e.name(), "recovered", "Setting confirmed after applying it again");
             }
+        }
+        if force {
+            tracing::info!(control = e.name(), observe_ms, enforce_ms, verify_ms, ok, "full check of one control");
         }
         // A slow control must not starve the service watchdog between controls.
         let _ = sd_notify::notify(false, &[sd_notify::NotifyState::Watchdog]);
