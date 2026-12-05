@@ -52,6 +52,8 @@ on:
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
       - "system/nizho-kalendarac-if-used"
+      - "scripts/test-virtual-keyboard.py"
+      - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "scripts/measure-baseline.sh"
       - "scripts/qml/**"
   pull_request:
@@ -105,6 +107,8 @@ on:
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
       - "system/nizho-kalendarac-if-used"
+      - "scripts/test-virtual-keyboard.py"
+      - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "scripts/measure-baseline.sh"
       - "scripts/qml/**"
   workflow_dispatch:
@@ -163,6 +167,8 @@ jobs:
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
       - name: Check the udev rule that starts ModemManager when a modem appears
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
+      - name: Check that the on-screen keyboard login step is plain POSIX shell
+        run: shellcheck system/plasma-env/nizho-virtual-keyboard.sh && sh -n system/plasma-env/nizho-virtual-keyboard.sh
       - name: Test nizho install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
 
@@ -188,7 +194,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Install desktop build dependencies
-        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
+        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig
+      - name: Test the on-screen keyboard login step with the real KConfig tools
+        run: python3 -I scripts/test-virtual-keyboard.py
       - name: Test every desktop crate including first-run setup
         run: cargo test --locked --manifest-path nizho-shell/Cargo.toml --workspace
       - name: Test desktop backends without a display or host services
