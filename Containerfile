@@ -764,6 +764,15 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imsettings imsettings-qt imsettings-libs | grep -v ' ') && \
     ! rpm -q PackageKit-command-not-found imsettings >/dev/null && \
     test ! -e /etc/xdg/autostart/imsettings-start.desktop
+# Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
+# sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
+# and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
+# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first).
+RUN dnf mark user -y -q gdb-headless && \
+    dnf remove -y -q $(rpm -qa 'abrt*' --qf '%{NAME}\n') && \
+    ! rpm -qa '*abrt*' | grep -q . && \
+    test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
+    rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
 COPY --from=files / /
 # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
 # (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
