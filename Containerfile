@@ -122,6 +122,10 @@ COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org
 COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
+COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
+# Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
+# unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
+COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
 COPY system/autostart/nizho-privacy-dots.desktop /etc/xdg/autostart/nizho-privacy-dots.desktop
 COPY desktop/crystal-dock/nizho-dock.desktop /etc/xdg/autostart/nizho-dock.desktop
 COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
@@ -153,6 +157,9 @@ COPY system/systemd/nizho-remote-login-resume.service /usr/lib/systemd/system/ni
 COPY system/tmpfiles/nizho-nizhosetup.conf /usr/lib/tmpfiles.d/nizho-nizhosetup.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf
 COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf
+COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
+COPY system/udev/90-nizho-modemmanager.rules /usr/lib/udev/rules.d/90-nizho-modemmanager.rules
+COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
 # display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads
@@ -763,7 +770,32 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imsettings imsettings-qt imsettings-libs | grep -v ' ') && \
     ! rpm -q PackageKit-command-not-found imsettings >/dev/null && \
     test ! -e /etc/xdg/autostart/imsettings-start.desktop
+# Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
+# sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
+# and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
+# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first).
+RUN dnf mark user -y -q gdb-headless && \
+    dnf remove -y -q $(rpm -qa 'abrt*' --qf '%{NAME}\n') && \
+    ! rpm -qa '*abrt*' | grep -q . && \
+    test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
+    rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
 COPY --from=files / /
+# Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
+# (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
+# or Kontact. The build fails if the entry's Exec= line is not the one expected.
+RUN sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/nizho-kalendarac-if-used\1|' /etc/xdg/autostart/org.kde.kalendarac.desktop && \
+    grep -q '^Exec=/usr/libexec/nizho-kalendarac-if-used' /etc/xdg/autostart/org.kde.kalendarac.desktop
+# Memory: rsyslog duplicates journald, atd is unused, and ModemManager starts from a udev rule when a
+# modem appears (the rule file is copied above). Fedora already starts CUPS only on demand
+# (cups.socket and cups.path, not cups.service); fail the build if that ever changes.
+RUN systemctl disable rsyslog.service atd.service && \
+    ! systemctl is-enabled -q rsyslog.service && \
+    ! systemctl is-enabled -q atd.service && \
+    systemctl disable ModemManager.service && \
+    ! systemctl is-enabled -q ModemManager.service && \
+    systemctl is-enabled -q NetworkManager.service && \
+    ! systemctl is-enabled -q cups.service && \
+    systemctl is-enabled -q cups.socket cups.path
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
@@ -775,7 +807,7 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
