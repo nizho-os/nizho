@@ -37,7 +37,7 @@ GTK↔Qt consistency gap is a known issue, revisit after real-user feedback.
 Reason: a 60-second verify loop needs no async runtime; enforcing via
 well-known tools (nmcli, hostnamectl, sysctl, resolved drop-ins) is auditable
 and survives platform updates. Static musl build keeps it dependency-free.
-**Status: Accepted.**
+**Status: Superseded by 013.**
 
 **006 · bubblewrap sandbox, not Flatpak**
 Reason: no runtime dependency, small image, headless-verifiable, and the
@@ -46,13 +46,13 @@ the OS for user apps (Capsule). **Status: Accepted.**
 
 **007 · bootc-image-builder for all artifacts**
 Reason: one source image → qcow2/raw/iso; deployment logic stays in bootc,
-not in our scripts. **Status: Accepted.**
+not in our scripts. **Status: Superseded by 014.**
 
 **008 · No installer in DP1; thin installer in DP2**
 Reason: feature freeze; DP1 audience is developers on QEMU. The DP2 installer
 is a front-end over `bootc install to-disk` — no custom partitioning engine,
 no OS internals knowledge, no plumbing vocabulary in the UI.
-**Status: Accepted** (see INSTALLATION-ARCHITECTURE.md).
+**Status: Superseded by 015** (see INSTALLATION-ARCHITECTURE.md).
 
 **009 · Design tokens enforced at two layers**
 Reason: GTK apps read `theme.rs`; Qt/Plasma reads `Nizho.colors` +
@@ -76,3 +76,27 @@ as one chained command inside the build machine with explicit gates
 (BUILD_OK → FIX_PRESENT → BIB_OK) and a build manifest tracing artifact →
 commit. **Status: Accepted** (after losing a 4h build to a prune between
 stages — see BUILDING.md hard-won rules).
+
+**013 · nizhod: Tokio runtime, CLI-tool enforcement (2026-12-07)**
+Supersedes 005 on the runtime. nizhod uses Tokio (`nizhod/Cargo.toml`,
+`#[tokio::main]` in `nizhod/src/main.rs`) and a zbus D-Bus service.
+Enforcement still goes through well-known tools. Reason: the D-Bus service and
+the check loop share state and run side by side.
+**Status: Accepted.**
+
+**014 · Disk image and live ISO built without bootc-image-builder (2026-12-07)**
+Supersedes 007 for these two artifacts. `.github/workflows/disk.yml` runs
+`bootc install to-disk` inside the image. `.github/workflows/live-iso.yml`
+builds the live ISO with `system/installer/live/build-iso.sh` (squashfs and
+xorriso). `scripts/make-iso.sh` still uses bootc-image-builder for a local
+anaconda ISO. Reason: the CI jobs need control over the ISO layout and the
+boot files.
+**Status: Accepted.**
+
+**015 · Installer plans with systemd-repart and installs with bootc (2026-12-07)**
+Supersedes 008 on the installer design. `nizho-install` plans partitions with
+a `systemd-repart` dry run (`nizho-install/src/plan.rs`) and installs with
+`bootc install to-filesystem` (`nizho-install/src/apply.rs`). It can install
+next to other systems. Reason: `bootc install to-disk` takes the whole disk,
+which does not fit a dual-boot install.
+**Status: Accepted.**

@@ -1,141 +1,156 @@
-# Nizho Design System v1.0
+# Nizho Design System
 
-The single source of truth for how Nizho looks, moves, and sounds.
-Every surface — shell, apps, login, boot, docs — follows this system.
-When someone sees a screenshot, they should immediately think: **this is Nizho.**
+Version 1.1 (2026-12-07): matches the shipped theme.
+
+How Nizho looks, moves and sounds. The code is the source of truth: where this
+file and the files in the implementation map disagree, the code wins and this
+file is wrong.
+
+Nizho ships two looks, Light and Dark. The setup asks which one to use and
+opens in Dark. The tokens below come from `nizho-shell/nizho-shell-common/src/theme.rs`
+(PALETTE_DARK, PALETTE_LIGHT) and the Plasma schemes `desktop/Nizho.colors` and
+`desktop/NizhoLight.colors`.
 
 ---
 
 ## 1. Colors
 
-| Token | Hex | Use |
-|---|---|---|
-| `bg.base` | `#07080E` | App/desktop background |
-| `bg.raised` | `#0F141A` | Cards, panels, dock |
-| `bg.overlay` | `#161C24` | Popovers, inputs, tooltips |
-| `bg.sunken` | `#050609` | Wells, scrollbar tracks, sidebars |
-| `border.sub` | `#161C24` | Row separators |
-| `border.ui` | `#1E2630` | Card & input borders |
-| `border.emph` | `#2A3340` | Focus-adjacent, hover borders |
-| `text.hi` | `#F5F7FA` | Primary text |
-| `text.lo` | `#9AA4B2` | Secondary text |
-| `text.muted` | `#5B6675` | Placeholders, disabled |
-| `accent` | `#4DB491` | THE Nizho green. Privacy = safe. Focus, toggles-on, links-primary, selection |
-| `accent.dim` | `#0E8F5D` | Pressed accent |
-| `secondary` | `#2E7BFF` | Informational blue. Links, info badges. Never competes with accent |
-| `danger` | `#FF4D4F` | Destructive, denied, errors |
-| `warn` | `#F5A623` | Drift, attention |
+Neutral graphite in Dark, white and cool grey in Light. The brand green is used
+only for small marks.
 
-**Privacy colors:** protected/enforced = `accent`. Exposed/denied-by-user = `danger`.
-Drifted/pending = `warn`. Informational = `secondary`. There is no other mapping.
+| Token | Dark | Light | Use |
+|---|---|---|---|
+| `bg.base` | `#17191D` | `#FFFFFF` | App and window background |
+| `bg.raised` | `#1B1D22` | `#F6F7F9` | Views, headerbars |
+| `bg.overlay` | `#202329` | `#F2F4F7` | Cards, popovers, inputs |
+| `bg.sunken` | `#121418` | `#ECEFF3` | Wells, scrollbar tracks |
+| `border.sub` | `#22252B` | `#ECEFF3` | Row separators |
+| `border.ui` | `#2A2D34` | `#E3E6EA` | Card and input borders |
+| `border.emph` | `#3B3E45` | `#C9D0D9` | Hover borders, scrollbar thumbs |
+| `text.hi` | `#F1F1F1` | `#111111` | Primary text |
+| `text.lo` | `#A6A6A6` | `#5C5C5C` | Secondary text |
+| `text.muted` | `#8C8C8C` | `#737373` | Placeholders, disabled |
+| `ok` | `#4DB491` | `#1F7A5C` | Status dot "in place" |
+| `secondary` / `info` | `#60A5FA` | `#0F6CBD` | Links, information |
+| `danger` | `#FF8074` | `#B42318` | Destructive, errors |
+| `warn` | `#FBBF5C` | `#B45309` | Attention |
 
-**Rules:** text on accent is `bg.base` (dark on green), never white.
-Accent is earned — one accent element per view region. Backgrounds are never pure black.
+**Accent.** The default accent is the brand green `#4DB491` (`BRAND_GREEN` in
+`theme.rs`, `AccentColor=77,180,145` in the skeleton kdeglobals). Nizho also
+builds a blue variant (`NizhoBlue.colors`, `NizhoLightBlue.colors`). GTK apps
+follow the accent the user picked in KDE. The `ok` green is a fixed status
+color and does not follow the accent.
+
+**Rules.** Text on the accent is `#07080E` in the Dark scheme. The accent is for
+small marks, not for labels or large fills. In Light, text-colored greens and
+reds are darker than in Dark so they stay readable on white.
 
 ## 2. Typography
 
-- **UI:** Inter. Body 13px, secondary 12px, meta 10px/600, row-title 15px/600, heading 20px/600, display 26px+/700.
-- **Code / technical values:** JetBrains Mono (MACs, IPs, hashes, logs).
-- Uppercase micro-labels get +2–3px letter-spacing. No italics in UI.
+- **UI:** Inter (set in the skeleton kdeglobals, installed from `rsms-inter-fonts`).
+  Body 13px, secondary 12px, meta 10px/600, row title 15px/600, heading 20px/600.
+- **Page titles in first-party apps and the setup:** Noto Serif (`.nizho-title`, 30px in `theme.rs`).
+- **Technical values:** JetBrains Mono (`.mono`).
 
-## 3. Spacing & Grid
+## 3. Spacing
 
-8px grid. Components use 8/16/24/32. Inline gaps may use 4.
-Cards pad 16, dialogs pad 24, page margins 16–24.
+`theme.rs` documents a 4px grid. Rows are flat and split by hairlines; cards use
+`bg.overlay` with a 1px `border.ui`.
 
-## 4. Corner Radius
+## 4. Corner radius
 
 | Radius | Use |
 |---|---|
-| 8 | Buttons, inputs, badges |
-| 12 | Cards, rows-grouped, menus |
-| 18 | Dialogs, sheets |
-| 24 | Dock, launcher panel |
-| 999 | Pills, toggles, dots |
+| 4 | Scrollbars, badges |
+| 6 | Loading placeholders |
+| 10 | Cards |
+| 999 | Pills, toggles, status dots, primary buttons |
+| 24 | Plasma panels (Nizho Plasma style, `desktop/plasma-style/`) |
 
 ## 5. Shadows
 
-One direction only: `0 8px 24px rgba(0,0,0,0.45)` for floating surfaces
-(dock, popovers, dialogs). Flat surfaces get borders, not shadows.
+The GTK styles in `theme.rs` use borders, not shadows. The Nizho Plasma style
+for panels has a soft shadow.
 
 ## 6. Animation
 
-| Motion | Duration | Easing |
-|---|---|---|
-| Hover / state change | 120ms | ease-out |
-| Open (menus, dialogs) | 180ms | ease-out-cubic |
-| Close | 150ms | ease-in |
-| Page fade / login fade-in | 650ms | ease-out-cubic |
+All first-party animation uses ease-out cubic (`nizho-shell/nizho-shell-common/src/motion.rs`).
 
-KWin: wobbly windows (subtle), magic-lamp minimize, scale on open/close.
-Nothing bounces twice. Nothing moves without a reason.
+| Motion | Duration |
+|---|---|
+| Hover, toggle, small state change | 150 ms |
+| Most transitions | 180 ms |
+| Things that travel or roll in | 250 ms |
+| Setup page exit / enter | 240 ms / 560 ms, parts 70 ms apart |
+
+The apps follow the Reduce motion setting in kdeglobals.
+
+KWin: the wobbly windows and magic lamp effects are off by default and the scale
+effect is on (`/etc/skel/.config/kwinrc` in the Containerfile). Users can change
+this in Plasma Desktop Effects.
 
 ## 7. Iconography
 
-Line icons, 3px stroke, round caps/joins, on 64×64 grid.
-App icons: rounded square `#0F141A` plate, `#1E2630` 2px border, radius 14,
-glyph in `accent`. Ship set lives in `desktop/nizho-icons/` (dashboard, capsule,
-settings, wifi, update, perms, sound, hotkeys, bluetooth, welcome, files, browser).
-System icons inherit breeze-dark; replace opportunistically, never mix styles in one row.
+The Nizho icon theme is in `desktop/nizho-icons/` (SVG, one color per app). It
+inherits `breeze-dark`.
 
 ## 8. Cursor
 
-`NizhoCursor` — white pointer, green outline, inherits breeze_cursors for
-the long tail of shapes.
+`NizhoCursor`: a white pointer with a green outline, generated at build. It
+inherits `breeze_cursors` for the other shapes.
 
 ## 9. Sound
 
-`Nizho` freedesktop sound theme. Soft, short (≤0.4s), sine-based, quiet.
-Events: login, notification, error, screenshot, device add/remove, battery-low.
-No sound for routine actions.
+The `Nizho` sound theme is synthesized at build with sox (short sine tones, and a
+short noise burst for the screenshot sound). Events: login, notification, error,
+screenshot, device added and removed.
 
 ## 10. Wallpaper
 
-Deep `#07080E` field, blue radial glow, faint triangle grid, layered ▲ marks,
-`NIZHO` wordmark in accent + tagline. Generated at build (ImageMagick), 1920×1080.
+One default wallpaper per look and accent (Dark, Light, green, blue), 3840×2160.
+Each is a nearly flat field with the outline of the Nizho mark in the accent color
+and three neutral contour lines around it. No text. Generated at build by
+`desktop/wallpapers/make-default.sh`. Dark is the default.
 
-## 11. Logo Usage
+## 11. Logo
 
-- `▲ NIZHO` — shell surfaces (top panel, dock, menus).
-- `NIZHO` — About, installer, boot splash, login, wallpaper only.
-- Wordmark always in `accent` on dark, letter-spaced (3–6px).
-- Never stretch, recolor, or put the mark on light backgrounds.
+- The mark is the ribbon N. The wallpaper and the boot splash are drawn from its outline.
+- The boot splash shows the `NIZHO` name and the line `OPERATING SYSTEM`
+  (`desktop/plymouth-theme-nizho/nizho.script`).
+- Do not stretch or recolor the mark.
 
-## 12. Components
+## 12. Shell surfaces
 
-- **Buttons:** radius 8, 46px login/36px UI height. Primary = accent bg + `bg.base` text.
-  Secondary = `bg.overlay` + `border.ui`. Destructive = danger.
-- **Cards:** `bg.raised`/`bg.overlay`, `border.ui`, radius 12, pad 16.
-- **Inputs:** `bg.overlay`, `border.ui` → `accent` on focus, radius 8.
-- **Toggles:** 32×18 pill, accent when on.
-- **Dialogs:** radius 18, pad 24, one primary action.
-- **Notifications:** `bg.overlay` card, radius 12, icon tinted by privacy color.
-- **Dock:** floating, radius 24, `bg.raised`, centered, icons only.
-- **Top panel:** 36px, `bg.base`, ▲ NIZHO left, tray + clock right.
-- **Launcher:** full-screen scrim over wallpaper, search-first.
-- **Badges:** 10px/600, tinted `alpha(accent,0.10)` + accent text.
-- **Charts:** accent for the hero series, `secondary` for comparison, `text.muted` axes.
-  Privacy stats always green-positive (more blocked = more green).
+- **Top bar:** flat bar at the top of each screen, 36px requested (`BAR_HEIGHT` in
+  `system/nizho-layout.js`; the real height follows the font).
+- **Dock:** Crystal Dock with the Nizho patch, its own window (`desktop/crystal-dock/`).
+- **Launcher:** `desktop/plasma-launcher/`.
+- **Toggles:** 36×20 with an 18px knob, filled with the accent when on.
+- **Primary buttons:** `text.hi` background with `bg.base` text, pill shape.
+- **Destructive buttons:** transparent with a `danger` text and outline.
 
-## 13. Boot & Login
+## 13. Boot and login
 
-- **Plymouth ("Awakening"):** a point of light traces the outline of the mark, the light fills
-  it, `NIZHO` fades in letter by letter (3.4 s); the glow then breathes. No spinner; a progress
-  bar only for system updates. Theme in `desktop/plymouth-theme-nizho/`.
-- **SDDM:** `desktop/sddm-theme-nizho/` — wallpaper under scrim, clock top-right,
-  centered wordmark + tagline, single password field, accent Unlock.
+- **Plymouth:** a point of light traces the mark, then the `NIZHO` name appears.
+  A normal boot shows no spinner and no progress bar. System updates show a real
+  progress bar. Theme in `desktop/plymouth-theme-nizho/`.
+- **SDDM:** `desktop/sddm-theme-nizho/`. Two stages: a lock screen with the
+  wallpaper and a large clock, then a sign-in stage with the account picture,
+  name and password field. A Light variant is selected when the user picks Light
+  in the setup.
 
 ## Implementation map
 
 | Layer | File |
 |---|---|
 | GTK shell tokens | `nizho-shell/nizho-shell-common/src/theme.rs` |
-| Plasma/Qt scheme | `Nizho.colors` + `/etc/skel/.config/kdeglobals` |
+| Plasma scheme | `desktop/Nizho.colors`, `desktop/NizhoLight.colors` (and the Blue variants) |
+| Skeleton kdeglobals | written in the Containerfile to `/etc/skel/.config/kdeglobals` |
 | Icons | `desktop/nizho-icons/` → `/usr/share/icons/Nizho` |
-| Cursor | built in Containerfile → `/usr/share/icons/NizhoCursor` |
-| Sounds | built in Containerfile → `/usr/share/sounds/Nizho` |
+| Cursor | built in the Containerfile → `/usr/share/icons/NizhoCursor` |
+| Sounds | built in the Containerfile → `/usr/share/sounds/Nizho` |
 | Boot splash | `desktop/plymouth-theme-nizho/` |
 | Login | `desktop/sddm-theme-nizho/` |
-| Wallpaper | Containerfile ImageMagick stage |
+| Wallpaper | `desktop/wallpapers/make-default.sh` |
 
-A change to a token happens here first, then propagates to every layer above.
+A change to a token starts here, then goes to every layer above.

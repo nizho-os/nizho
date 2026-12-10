@@ -61,6 +61,9 @@ The target set for Developer Preview 1 was 100/100 clean boots. DP1 was released
 on 2026-07-11 and that line of its exit checklist
 ([DP1-EXIT-CRITERIA.md](DP1-EXIT-CRITERIA.md)) was never ticked. No 100-boot run
 is recorded for any image.
+It logs in over the serial console with the test account you created; set
+`QA_USER` and `QA_PASS` before running it, for example
+`QA_USER=tester QA_PASS=... scripts/qa-boot-loop.sh`.
 
 ### Memory budget
 
