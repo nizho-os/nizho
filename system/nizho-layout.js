@@ -43,6 +43,9 @@ function trayItems(tray) {
 // Tray entries that quick settings (org.nizho.quicksettings) also offers.
 var QS_COVERS = ['org.kde.plasma.volume', 'org.kde.plasma.networkmanagement',
     'org.kde.plasma.brightness', 'org.kde.plasma.bluetooth'];
+// The capture dots show who is using the camera or microphone, so the microphone's own tray icon (plasma-pa's
+// status notifier, whose Id is plasmashell_microphone) waits under the arrow.
+var PRIVACY_TRAY_HIDDEN = ['plasmashell_microphone'];
 
 var BAR_HEIGHT = 36;   // room for the round search button and the status pill
 var OLD_BAR_HEIGHT = 34;
@@ -91,7 +94,7 @@ function addBar(screen, launcher) {
     var trayBox = trayItems(tray);
     if (trayBox) {
         var shown = ['org.kde.kscreen', 'org.kde.plasma.battery',
-            'org.kde.plasma.bluetooth', 'org.kde.plasma.brightness', 'org.kde.plasma.cameraindicator',
+            'org.kde.plasma.bluetooth', 'org.kde.plasma.brightness',
             'org.kde.plasma.clipboard', 'org.kde.plasma.devicenotifier', 'org.kde.plasma.keyboardindicator',
             'org.kde.plasma.keyboardlayout', 'org.kde.plasma.manage-inputmethod',
             'org.kde.plasma.mediacontroller', 'org.kde.plasma.networkmanagement',
@@ -100,9 +103,12 @@ function addBar(screen, launcher) {
         trayBox.writeConfig('extraItems', shown);
         // Quick settings covers these, so their icons wait under the tray's arrow instead of showing twice.
         // They stay loaded: the volume and brightness keys and their pop-ups keep working.
-        trayBox.writeConfig('hiddenItems', QS_COVERS);
+        trayBox.writeConfig('hiddenItems', QS_COVERS.concat(PRIVACY_TRAY_HIDDEN));
+        // KDE's camera and microphone tray icons are left out because the capture dots next to the status
+        // pill say the same thing. The camera indicator stays in knownItems so Plasma doesn't add it back.
         trayBox.writeConfig('knownItems',
-            shown.concat(['org.kde.kdeconnect', 'org.kde.plasma.vault', 'org.kde.plasma.weather']));
+            shown.concat(['org.kde.kdeconnect', 'org.kde.plasma.vault', 'org.kde.plasma.weather',
+                'org.kde.plasma.cameraindicator']));
     }
     addClock(bar);
     return bar;
@@ -300,6 +306,45 @@ for (var n5 = 0; n5 < screenCount; n5++) {
     if (madeDesk5) {
         madeDesk5.currentConfigGroup = ['General'];
         madeDesk5.writeConfig('nizhoBarV5', 'done');
+    }
+}
+
+// --- Trays made before the capture dots replaced KDE's camera and microphone icons ---
+// Once per screen: the camera indicator leaves the tray and the microphone icon moves under the arrow. A user
+// who shows either again keeps it shown (the screen's desktop remembers this was done).
+for (var q6 = 0; keepPanels && q6 < all.length; q6++) {
+    var bar6 = all[q6];
+    var desk6 = desktopOnScreen(bar6.screen);
+    if (bar6.location != 'top' || !desk6) {
+        continue;
+    }
+    desk6.currentConfigGroup = ['General'];
+    if (desk6.readConfig('nizhoBarV6', '') == 'done') {
+        continue;
+    }
+    if (indexOfType(bar6, 'org.nizho.statuspill') >= 0) {
+        bar6.widgets().filter(function (w) { return w.type == 'org.kde.plasma.systemtray'; }).forEach(function (tray6) {
+            var box6 = trayItems(tray6);
+            if (!box6) { return; }
+            box6.currentConfigGroup = ['General'];
+            var extra6 = box6.readConfig('extraItems', []);
+            if (typeof extra6 == 'string') { extra6 = extra6 ? extra6.split(',') : []; }
+            extra6 = extra6.filter(function (id) { return id != 'org.kde.plasma.cameraindicator'; });
+            box6.writeConfig('extraItems', extra6);
+            var hidden6 = box6.readConfig('hiddenItems', []);
+            if (typeof hidden6 == 'string') { hidden6 = hidden6 ? hidden6.split(',') : []; }
+            PRIVACY_TRAY_HIDDEN.forEach(function (id) { if (hidden6.indexOf(id) < 0) { hidden6.push(id); } });
+            box6.writeConfig('hiddenItems', hidden6);
+        });
+    }
+    desk6.currentConfigGroup = ['General'];
+    desk6.writeConfig('nizhoBarV6', 'done');
+}
+for (var n6 = 0; n6 < screenCount; n6++) {
+    var madeDesk6 = desktopOnScreen(n6);
+    if (madeDesk6) {
+        madeDesk6.currentConfigGroup = ['General'];
+        madeDesk6.writeConfig('nizhoBarV6', 'done');
     }
 }
 

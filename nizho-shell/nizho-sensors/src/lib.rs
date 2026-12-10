@@ -38,6 +38,12 @@ pub struct Use {
     /// The name the app gave itself (may differ from `name`, and may be false).
     pub claimed: String,
     pub pid: Option<u32>,
+    /// Full path of the program (target of `/proc/<pid>/exe`). Set only for a
+    /// native client identified by PipeWire's own process ID; never for a
+    /// portal client or a PulseAudio-layer relay.
+    pub path: Option<String>,
+    /// Portal app ID, from `pipewire.access.portal.app_id` only.
+    pub app_id: Option<String>,
 }
 
 /// Programs that relay other programs' audio. Their process ID says nothing
@@ -133,20 +139,21 @@ pub fn find_uses(dump: &Value, exe_of: &dyn Fn(u32) -> Option<String>) -> Vec<Us
         let secure_pid = client.and_then(|c| number(c, "pipewire.sec.pid"));
         let exe = secure_pid.and_then(exe_of);
 
-        let (name, trust, pid) = if let Some(app) = portal {
-            (app.to_string(), Trust::Verified, secure_pid)
+        let (name, trust, pid, path, app_id) = if let Some(app) = portal {
+            (app.to_string(), Trust::Verified, secure_pid, None, Some(app.to_string()))
         } else if let (Some(exe), Some(pid)) = (exe.as_deref(), secure_pid) {
             let program = basename(exe);
             if RELAYS.contains(&program.as_str()) {
                 let reported = consumer.get("application.process.id").and_then(|v| v.as_u64()).map(|n| n as u32);
-                (claimed.clone(), Trust::Reported, reported)
+                (claimed.clone(), Trust::Reported, reported, None, None)
             } else {
-                (program, Trust::Verified, Some(pid))
+                let full = exe.strip_suffix(" (deleted)").unwrap_or(exe).to_string();
+                (program, Trust::Verified, Some(pid), Some(full), None)
             }
         } else {
-            (claimed.clone(), Trust::Reported, None)
+            (claimed.clone(), Trust::Reported, None, None, None)
         };
-        found.insert(Use { kind, name, trust, claimed, pid });
+        found.insert(Use { kind, name, trust, claimed, pid, path, app_id });
     }
     found.into_iter().collect()
 }
@@ -268,6 +275,8 @@ mod tests {
         assert_eq!(uses[0].trust, Trust::Verified);
         assert_eq!(uses[0].name, "nizho-test-recorder");
         assert_eq!(uses[0].pid, Some(100));
+        assert_eq!(uses[0].path.as_deref(), Some("/usr/bin/nizho-test-recorder"));
+        assert_eq!(uses[0].app_id, None);
     }
 
     #[test]
@@ -275,6 +284,7 @@ mod tests {
         let g = mic_graph(json!({"pipewire.sec.pid": 300}), "Firefox");
         let uses = find_uses(&g, &exes);
         assert_eq!(uses[0].name, "evil", "the real program, not the claimed name");
+        assert_eq!(uses[0].path.as_deref(), Some("/usr/bin/evil"), "full path, without the deleted marker");
         assert_eq!(uses[0].claimed, "Firefox");
         assert_eq!(uses[0].trust, Trust::Verified);
     }
@@ -288,6 +298,8 @@ mod tests {
         assert_eq!(uses[0].trust, Trust::Reported);
         assert_eq!(uses[0].name, "Firefox");
         assert_eq!(uses[0].pid, Some(4321));
+        assert_eq!(uses[0].path, None, "a relay's own path says nothing about the app");
+        assert_eq!(uses[0].app_id, None);
         assert_eq!(describe(Kind::Microphone, &uses), "Microphone: Firefox (reported by the app)");
     }
 
@@ -297,6 +309,8 @@ mod tests {
         let uses = find_uses(&g, &exes);
         assert_eq!(uses[0].name, "org.example.Call");
         assert_eq!(uses[0].trust, Trust::Verified);
+        assert_eq!(uses[0].app_id.as_deref(), Some("org.example.Call"));
+        assert_eq!(uses[0].path, None);
     }
 
     #[test]
@@ -305,6 +319,7 @@ mod tests {
         let uses = find_uses(&g, &exes);
         assert_eq!(uses[0].trust, Trust::Reported);
         assert_eq!(uses[0].name, "Someone");
+        assert_eq!((uses[0].path.as_deref(), uses[0].app_id.as_deref()), (None, None));
     }
 
     #[test]
@@ -427,9 +442,9 @@ mod tests {
     #[test]
     fn the_description_lists_each_program_once_per_kind() {
         let uses = vec![
-            Use { kind: Kind::Microphone, name: "a".into(), trust: Trust::Verified, claimed: "a".into(), pid: Some(1) },
-            Use { kind: Kind::Microphone, name: "b".into(), trust: Trust::Reported, claimed: "b".into(), pid: None },
-            Use { kind: Kind::Camera, name: "c".into(), trust: Trust::Verified, claimed: "c".into(), pid: Some(3) },
+            Use { kind: Kind::Microphone, name: "a".into(), trust: Trust::Verified, claimed: "a".into(), pid: Some(1), path: None, app_id: None },
+            Use { kind: Kind::Microphone, name: "b".into(), trust: Trust::Reported, claimed: "b".into(), pid: None, path: None, app_id: None },
+            Use { kind: Kind::Camera, name: "c".into(), trust: Trust::Verified, claimed: "c".into(), pid: Some(3), path: None, app_id: None },
         ];
         assert_eq!(describe(Kind::Microphone, &uses), "Microphone: a, b (reported by the app)");
         assert_eq!(describe(Kind::Camera, &uses), "Camera: c");
