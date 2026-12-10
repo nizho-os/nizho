@@ -11,12 +11,16 @@
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import org.kde.plasma.workspace.dbus as DBus
 import "Rows.js" as R
+import "Captures.js" as C
+import "Anchor.js" as A
 
 PlasmoidItem {
     id: root
@@ -27,6 +31,9 @@ PlasmoidItem {
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     toolTipMainText: label
+    // Plasma's own tooltip is the only one: a second ToolTip over the dots stacked on top of it. Its second
+    // line names who is capturing; empty when nobody is (otherwise Plasma shows metadata Description).
+    toolTipSubText: captureTip
 
     readonly property var props: ["LastCheck"].concat(R.ROWS.map(function (r) { return r.prop })).concat(R.EXCEPTIONS)
     readonly property string readCmd: "busctl " + Plasmoid.configuration.busFlag + " --json=short get-property org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod " + props.join(" ")
@@ -67,6 +74,29 @@ PlasmoidItem {
         engine: "executable"; connectedSources: [root.readCmd]; interval: 30000
         onNewData: (source, data) => { root.values = data["exit code"] === 0 ? R.parse(data["stdout"], root.props) : null; root.nowSecs = Date.now() / 1000 }
     }
+    // Who is using the camera, microphone or screen right now, from nizho-privacy-dots (read-only). The
+    // dots show nothing when that service isn't running: absence is not "nobody is capturing".
+    DBus.Properties {
+        id: capProps
+        busType: DBus.BusType.Session
+        service: "org.nizho.PrivacyIndicator"; path: "/org/nizho/PrivacyIndicator"; iface: "org.nizho.PrivacyIndicator"
+    }
+    DBus.DBusServiceWatcher {
+        id: capWatch
+        busType: DBus.BusType.Session
+        watchedService: "org.nizho.PrivacyIndicator"
+        onRegisteredChanged: if (registered) capProps.updateAll()
+    }
+    readonly property var captures: capWatch.registered ? C.parse(String(capProps.properties.Captures || "[]")) : []
+    readonly property var captureKinds: C.kindsActive(captures)
+    readonly property string captureTip: C.tooltip(captures)
+    // Which screen plays the run animation is decided by nizho-privacy-dots; each bar only asks if it is that one.
+    // KDE's "Instant" animation speed (AnimationDurationFactor=0) gives longDuration 1, not 0 (measured in
+    // plasmashell 6.8): Plasma keeps it at 1 ms. Treat 0 or 1 as reduced motion.
+    readonly property bool reduceMotion: Kirigami.Units.longDuration <= 1
+    readonly property string runScreen: capWatch.registered ? String(capProps.properties.RunScreen || "") : ""
+    readonly property int runInMs: Number(capProps.properties.RunInMs) || 320
+
     P5Support.DataSource { id: launcher; engine: "executable"; onNewData: (s, d) => disconnectSource(s) }
     Timer { interval: 10000; running: true; repeat: true; onTriggered: root.nowSecs = Date.now() / 1000 }
 
@@ -78,25 +108,108 @@ PlasmoidItem {
     compactRepresentation: Item {
         id: pill
         readonly property real h: Math.max(Kirigami.Units.gridUnit * 1.6, root.height)
+        readonly property real capsuleW: txt.implicitWidth + Kirigami.Units.gridUnit * 2.4 + Kirigami.Units.smallSpacing
+        readonly property real gap: 5
         Layout.minimumHeight: h; Layout.preferredHeight: h
-        Layout.minimumWidth: txt.implicitWidth + Kirigami.Units.gridUnit * 2.4 + Kirigami.Units.smallSpacing
+        Layout.minimumWidth: capsuleW + dots.width
         Layout.preferredWidth: Layout.minimumWidth
         activeFocusOnTab: true
         onActiveFocusChanged: if (activeFocus) acc.refresh()
         Accessible.role: Accessible.Button; Accessible.name: root.label
+        Accessible.description: root.captureTip
         Keys.onReturnPressed: root.expanded = !root.expanded
         Keys.onSpacePressed: root.expanded = !root.expanded
-        Rectangle {
-            anchors.centerIn: parent; width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
-            color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
-            border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
+
+        Item {   // the pill itself: only this part opens the panel
+            id: capsule
+            width: pill.capsuleW; height: pill.h
+            Rectangle {
+                anchors.centerIn: parent; width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
+                color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
+                border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
+                Row {
+                    anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
+                    Rectangle { width: Kirigami.Units.smallSpacing * 2.2; height: width; radius: width / 2; color: root.dot; anchors.verticalCenter: parent.verticalCenter }
+                    Text { id: txt; text: root.label; color: Kirigami.Theme.textColor; font: Kirigami.Theme.defaultFont; anchors.verticalCenter: parent.verticalCenter }
+                }
+            }
+            MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.expanded = !root.expanded }
+        }
+
+        // Where the dot row ends, told to nizho-privacy-dots so the run animation lands on it. The pill's right
+        // edge stays put while it grows (a spacer sits left of the search box), so repeats are just skipped.
+        property bool anchorOk: false   // the detector accepted our last anchor
+        readonly property bool runsHere: anchorOk && !root.reduceMotion && root.runScreen !== "" && root.runScreen === Screen.name
+        property string lastAnchor: ""
+        property string anchoredScreen: ""
+        function clearAnchor(screen) {
+            DBus.SessionBus.asyncCall({
+                service: "org.nizho.PrivacyIndicator", path: "/org/nizho/PrivacyIndicator", iface: "org.nizho.PrivacyIndicator",
+                member: "ClearAnchor", arguments: [new DBus.string(screen)], signature: "(s)"
+            })
+        }
+        function sendAnchor() {
+            const w = pill.Window.window
+            if (!capWatch.registered || !w) return
+            const p = pill.mapToItem(null, pill.width, pill.height / 2)
+            const a = A.args(Screen.name, p.x, p.y, w.width, w.height, !root.reduceMotion)
+            const k = A.key(a)
+            if (a === null || k === lastAnchor) return
+            lastAnchor = k
+            // Moved to another screen: let the old screen's corner dots return.
+            if (anchoredScreen !== "" && anchoredScreen !== a[0]) clearAnchor(anchoredScreen)
+            anchoredScreen = a[0]
+            DBus.SessionBus.asyncCall({
+                service: "org.nizho.PrivacyIndicator", path: "/org/nizho/PrivacyIndicator", iface: "org.nizho.PrivacyIndicator",
+                member: "SetAnchor",
+                arguments: [new DBus.string(a[0]), new DBus.int32(a[1]), new DBus.int32(a[2]), new DBus.int32(a[3]), new DBus.bool(a[4])],
+                signature: "(siiib)"
+            }, function () { pill.anchorOk = true }, function () { pill.anchorOk = false; pill.lastAnchor = "" })
+        }
+        Timer { id: anchorTimer; interval: 50; onTriggered: pill.sendAnchor() }
+        Component.onCompleted: anchorTimer.restart()
+        Component.onDestruction: if (anchoredScreen !== "") clearAnchor(anchoredScreen)
+        onWidthChanged: anchorTimer.restart()
+        Screen.onNameChanged: anchorTimer.restart()
+        Connections { target: pill.Window.window; function onWidthChanged() { anchorTimer.restart() } function onHeightChanged() { anchorTimer.restart() } }
+        Connections { target: root; function onReduceMotionChanged() { anchorTimer.restart() } function onCapturesChanged() { anchorTimer.restart() } }
+        Connections {
+            target: capWatch
+            function onRegisteredChanged() { if (capWatch.registered) pill.lastAnchor = ""; anchorTimer.restart() }
+        }
+
+        // Capture dots: a hairline, then one dot per kind in use (camera, microphone, screen). Hover only; a
+        // click does nothing. The last text is kept while the dots fade out.
+        Item {
+            id: dots
+            property string tip: ""
+            readonly property bool anyVisible: camDot.held || micDot.held || scrDot.held
+            readonly property real fullW: pill.gap + 1 + pill.gap + row.implicitWidth
+            readonly property real targetW: anyVisible ? fullW : 0
+            x: capsule.width; height: pill.h
+            width: targetW
+            visible: anyVisible
+            clip: true
+            Behavior on width { enabled: !root.reduceMotion; NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            Component.onCompleted: dots.tip = root.captureTip
+            Connections {
+                target: root
+                function onCaptureTipChanged() { if (root.captureKinds.length > 0) dots.tip = root.captureTip }
+            }
+            Accessible.role: Accessible.StaticText
+            Accessible.name: tip
+            Rectangle {
+                x: pill.gap; width: 1; height: Kirigami.Units.gridUnit * 0.9; anchors.verticalCenter: parent.verticalCenter
+                color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.25)
+            }
             Row {
-                anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
-                Rectangle { width: Kirigami.Units.smallSpacing * 2.2; height: width; radius: width / 2; color: root.dot; anchors.verticalCenter: parent.verticalCenter }
-                Text { id: txt; text: root.label; color: Kirigami.Theme.textColor; font: Kirigami.Theme.defaultFont; anchors.verticalCenter: parent.verticalCenter }
+                id: row
+                x: pill.gap + 1 + pill.gap; spacing: 5; anchors.verticalCenter: parent.verticalCenter
+                CaptureDot { id: camDot; kind: "camera"; shown: root.captureKinds.indexOf("camera") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
+                CaptureDot { id: micDot; kind: "microphone"; shown: root.captureKinds.indexOf("microphone") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
+                CaptureDot { id: scrDot; kind: "screen"; shown: root.captureKinds.indexOf("screen") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
             }
         }
-        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.expanded = !root.expanded }
     }
 
     fullRepresentation: ColumnLayout {
