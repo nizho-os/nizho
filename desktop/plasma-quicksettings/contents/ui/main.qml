@@ -2,6 +2,10 @@
     Quick settings (design 2026-11-11): Wi-Fi, Bluetooth, Do Not Disturb and phone link tiles, volume and
     brightness, in one panel. It sits next to KDE's own tray icons, which keep their full pop-ups.
 
+    When something is using the camera, microphone or screen, a row of dots at the top of the panel says which
+    kinds; one click lists the apps, read from nizho-privacy-dots (read-only), with a link to App permissions.
+    The list is empty, not "nobody", when that service isn't running.
+
     Every system call goes through the same tools Nizho's Settings uses and is bounded with `timeout`, so a
     missing or slow device never freezes the bar (a bar once hung on bluetoothctl in a VM). A tile whose
     hardware is missing says so and cannot be pressed; nothing is shown as on unless the tool reported it.
@@ -18,6 +22,8 @@ import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
 import org.kde.notificationmanager as NotificationManager
+import org.kde.plasma.workspace.dbus as DBus
+import "Captures.js" as C
 
 PlasmoidItem {
     id: root
@@ -43,6 +49,25 @@ PlasmoidItem {
     readonly property bool dnd: notif.notificationsInhibitedByApplication
         || (notif.notificationsInhibitedUntil !== undefined && !isNaN(notif.notificationsInhibitedUntil)
             && notif.notificationsInhibitedUntil > new Date())
+
+    // --- who is capturing, from nizho-privacy-dots ------------------------------------------
+    DBus.Properties {
+        id: capProps
+        busType: DBus.BusType.Session
+        service: "org.nizho.PrivacyIndicator"; path: "/org/nizho/PrivacyIndicator"; iface: "org.nizho.PrivacyIndicator"
+    }
+    DBus.DBusServiceWatcher {
+        id: capWatch
+        busType: DBus.BusType.Session
+        watchedService: "org.nizho.PrivacyIndicator"
+        onRegisteredChanged: if (registered) capProps.updateAll()
+    }
+    readonly property var captures: capWatch.registered ? C.parse(String(capProps.properties.Captures || "[]")) : []
+    readonly property var captureKinds: C.kindsActive(captures)
+    property bool capturesOpen: false
+    onCapturesChanged: if (captures.length === 0) capturesOpen = false
+    // The user's own time format, not a fixed 24 hours.
+    function clock(d) { return d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat) }
 
     // --- running commands ---------------------------------------------------------------
     property var pending: ({})
@@ -95,7 +120,7 @@ PlasmoidItem {
                 } catch (e) { root.bright = -1; root.brightMax = 0 }
             })
     }
-    onExpandedChanged: if (expanded) { refresh(); acc.refresh() }
+    onExpandedChanged: { if (expanded) { refresh(); acc.refresh() } else capturesOpen = false }
     Component.onCompleted: refresh()
 
     function toggleWifi() {
@@ -203,10 +228,139 @@ PlasmoidItem {
         }
     }
 
+    // A dot and icon for one kind of capture; clicking shows or hides the list of apps.
+    component CaptureChip: QQC2.AbstractButton {
+        id: chip
+        required property string kind
+        readonly property var mine: root.captures.filter(function (c) { return c.kind === chip.kind })
+        visible: root.captureKinds.indexOf(kind) >= 0
+        activeFocusOnTab: true
+        checkable: false
+        checked: root.capturesOpen
+        implicitHeight: Kirigami.Units.gridUnit * 1.8
+        implicitWidth: chipRow.implicitWidth + Kirigami.Units.smallSpacing * 4
+        Accessible.role: Accessible.Button
+        Accessible.name: C.tooltip(mine)
+        Accessible.description: root.capturesOpen ? i18n("Hide the list") : i18n("Show who is using it")
+        onClicked: root.capturesOpen = !root.capturesOpen
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        background: Rectangle {
+            radius: height / 2
+            color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, chip.checked ? 0.14 : chip.hovered ? 0.10 : 0.05)
+            border.width: chip.visualFocus ? 2 : 1
+            border.color: chip.visualFocus ? acc.accent : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.12)
+        }
+        contentItem: RowLayout {
+            id: chipRow
+            spacing: Kirigami.Units.smallSpacing * 2
+            Rectangle { Layout.leftMargin: Kirigami.Units.smallSpacing * 2; implicitWidth: 8; implicitHeight: 8; radius: 4; color: C.colour(chip.kind, C.lightBar(Kirigami.Theme.textColor)) }
+            Kirigami.Icon {
+                Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+                implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth
+                source: C.icon(chip.kind); color: Kirigami.Theme.textColor
+            }
+        }
+    }
+
     fullRepresentation: ColumnLayout {
         Layout.preferredWidth: Kirigami.Units.gridUnit * 22
         Layout.minimumWidth: Kirigami.Units.gridUnit * 19
         spacing: Kirigami.Units.largeSpacing
+
+        RowLayout {   // which kinds are in use; the dots are fixed colours, never the accent
+            Layout.fillWidth: true
+            visible: root.captureKinds.length > 0
+            spacing: Kirigami.Units.smallSpacing * 2
+            CaptureChip { kind: "camera" }
+            CaptureChip { kind: "microphone" }
+            CaptureChip { kind: "screen" }
+            Item { Layout.fillWidth: true }
+        }
+        Rectangle {   // the apps, then the way to App permissions
+            Layout.fillWidth: true
+            visible: root.capturesOpen && root.captures.length > 0
+            implicitHeight: listCol.implicitHeight + Kirigami.Units.smallSpacing * 4
+            radius: Kirigami.Units.cornerRadius * 2
+            color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.05)
+            border.width: 1
+            border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.12)
+            ColumnLayout {
+                id: listCol
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.smallSpacing * 2
+                spacing: Kirigami.Units.smallSpacing * 2
+                Repeater {
+                    model: root.captures
+                    delegate: ColumnLayout {
+                        id: capRow
+                        required property var modelData
+                        required property int index
+                        readonly property var info: C.row(modelData, root.clock)
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing * 2
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: [info.title, info.detail, info.since].filter(function (t) { return t !== "" }).join(", ")
+                        Kirigami.Separator { Layout.fillWidth: true; visible: capRow.index > 0 }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Kirigami.Units.smallSpacing * 2
+                            Rectangle { Layout.alignment: Qt.AlignTop; Layout.topMargin: Kirigami.Units.smallSpacing * 2; implicitWidth: 8; implicitHeight: 8; radius: 4; color: C.colour(capRow.modelData.kind, C.lightBar(Kirigami.Theme.textColor)) }
+                            Kirigami.Icon {
+                                Layout.alignment: Qt.AlignTop
+                                implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth
+                                source: C.icon(capRow.modelData.kind); color: Kirigami.Theme.textColor
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 0
+                                PlasmaComponents.Label { Layout.fillWidth: true; text: capRow.info.title; font.weight: Font.Bold; elide: Text.ElideRight }
+                                PlasmaComponents.Label { Layout.fillWidth: true; text: capRow.info.detail; font: Kirigami.Theme.smallFont; opacity: 0.8; wrapMode: Text.Wrap }
+                            }
+                            PlasmaComponents.Label {
+                                Layout.alignment: Qt.AlignTop
+                                visible: capRow.info.since !== ""
+                                text: capRow.info.since; font: Kirigami.Theme.smallFont; opacity: 0.8
+                            }
+                        }
+                    }
+                }
+                Kirigami.Separator { Layout.fillWidth: true }
+                QQC2.AbstractButton {
+                    id: permsButton
+                    Layout.fillWidth: true
+                    activeFocusOnTab: true
+                    implicitHeight: Kirigami.Units.gridUnit * 2.6
+                    Accessible.role: Accessible.Button
+                    Accessible.name: i18n("App permissions")
+                    Accessible.description: i18n("For apps installed with Capsule")
+                    Keys.onReturnPressed: clicked()
+                    Keys.onEnterPressed: clicked()
+                    onClicked: root.launch("nizho-perms")
+                    background: Rectangle {
+                        radius: Kirigami.Units.cornerRadius * 2
+                        color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, permsButton.hovered ? 0.10 : 0)
+                        border.width: permsButton.visualFocus ? 2 : 0
+                        border.color: acc.accent
+                    }
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.largeSpacing
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: Kirigami.Units.smallSpacing * 2
+                            spacing: 0
+                            PlasmaComponents.Label { Layout.fillWidth: true; text: i18n("App permissions"); elide: Text.ElideRight }
+                            PlasmaComponents.Label { Layout.fillWidth: true; text: i18n("For apps installed with Capsule"); font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight }
+                        }
+                        Kirigami.Icon {
+                            Layout.rightMargin: Kirigami.Units.smallSpacing * 2
+                            implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth
+                            source: "go-next-symbolic"; color: Kirigami.Theme.textColor
+                        }
+                    }
+                }
+            }
+        }
 
         GridLayout {
             Layout.fillWidth: true
