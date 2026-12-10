@@ -1,0 +1,239 @@
+//! The JSON published on the session bus as the `Captures` property, and the
+//! bookkeeping that keeps each capture's "since" time stable.
+//!
+//! Identity of a capture is (kind, name, path, app_id). `pid` is left out on
+//! purpose: it changes when a program restarts but the capture the user cares
+//! about ("this app on the microphone") is the same, and a program that opens
+//! several streams would otherwise show up several times. `trust` and `claimed`
+//! are left out too; they describe how sure we are of the name, not who it is.
+//! Two streams with the same self-reported name, or two instances of the same
+//! program, show as one entry.
+//! `since: 0` means unknown (no first-seen time was recorded).
+
+use nizho_sensors::{Kind, Use};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// (kind, name, path, app_id)
+pub type Key = (Kind, String, Option<String>, Option<String>);
+
+/// First-seen unix seconds for every capture that is currently active.
+pub type Since = HashMap<Key, u64>;
+
+fn key(u: &Use) -> Key {
+    (u.kind, u.name.clone(), u.path.clone(), u.app_id.clone())
+}
+
+fn kind_rank(k: Kind) -> u8 {
+    match k {
+        Kind::Camera => 0,
+        Kind::Microphone => 1,
+        Kind::Screen => 2,
+    }
+}
+
+fn kind_str(k: Kind) -> &'static str {
+    match k {
+        Kind::Camera => "camera",
+        Kind::Microphone => "microphone",
+        Kind::Screen => "screen",
+    }
+}
+
+/// How the program was identified: by its executable path, by a portal app ID,
+/// or only by the name the app gave itself.
+fn source(u: &Use) -> &'static str {
+    if u.path.is_some() {
+        "program"
+    } else if u.app_id.is_some() {
+        "portal"
+    } else {
+        "app"
+    }
+}
+
+/// Keep `since` in step with `uses`: continuing captures keep their first-seen
+/// time, new ones get `now`, gone ones are dropped.
+pub fn update_since(since: &mut Since, uses: &[Use], now: u64) {
+    let current: Vec<Key> = uses.iter().map(key).collect();
+    since.retain(|k, _| current.contains(k));
+    for k in current {
+        since.entry(k).or_insert(now);
+    }
+}
+
+/// The captures in published order (camera, microphone, screen, then name), each identity once.
+fn rows(uses: &[Use]) -> Vec<(Key, &Use)> {
+    let mut rows: Vec<(Key, &Use)> = uses.iter().map(|u| (key(u), u)).collect();
+    rows.sort_by(|a, b| (kind_rank(a.1.kind), &a.1.name, &a.1.path, &a.1.app_id).cmp(&(kind_rank(b.1.kind), &b.1.name, &b.1.path, &b.1.app_id)));
+    rows.dedup_by(|a, b| a.0 == b.0);
+    rows
+}
+
+/// Hover text for the corner dots, the same wording as `tooltip()` in Captures.js:
+/// "Camera: Zoom · Microphone: Zoom".
+pub fn tooltip(uses: &[Use]) -> String {
+    let rows = rows(uses);
+    let mut parts = Vec::new();
+    for (kind, label) in [(Kind::Camera, "Camera"), (Kind::Microphone, "Microphone"), (Kind::Screen, "Screen sharing")] {
+        let mut names: Vec<String> = Vec::new();
+        for (_, u) in rows.iter().filter(|(_, u)| u.kind == kind) {
+            let mut n = if !u.name.is_empty() { u.name.clone() } else { u.app_id.clone().unwrap_or_else(|| "An app".into()) };
+            // A name the app chose itself is not something we checked: say so.
+            if source(u) == "app" {
+                n.push_str(" (name given by the app)");
+            }
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        if !names.is_empty() {
+            parts.push(format!("{label}: {}", names.join(", ")));
+        }
+    }
+    parts.join(" \u{b7} ")
+}
+
+/// The JSON array for the `Captures` property. `since` should already have been
+/// updated for `uses`; a missing entry falls back to 0.
+pub fn captures_json(uses: &[Use], since: &Since) -> String {
+    let arr: Vec<Value> = rows(uses)
+        .iter()
+        .map(|(k, u)| {
+            json!({
+                "kind": kind_str(u.kind),
+                "name": u.name,
+                "source": source(u),
+                "path": u.path,
+                "app_id": u.app_id,
+                "since": since.get(k).copied().unwrap_or(0),
+            })
+        })
+        .collect();
+    Value::Array(arr).to_string()
+}
+
+/// Update `since` and return the JSON in one step.
+pub fn render(uses: &[Use], since: &mut Since, now: u64) -> String {
+    update_since(since, uses, now);
+    captures_json(uses, since)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nizho_sensors::Trust;
+
+    fn u(kind: Kind, name: &str, path: Option<&str>, app_id: Option<&str>) -> Use {
+        Use { kind, name: name.into(), trust: Trust::Reported, claimed: name.into(), pid: None, path: path.map(Into::into), app_id: app_id.map(Into::into) }
+    }
+
+    fn parse(s: &str) -> Vec<Value> {
+        serde_json::from_str::<Value>(s).unwrap().as_array().unwrap().clone()
+    }
+
+    #[test]
+    fn empty_is_an_empty_array() {
+        let mut s = Since::new();
+        assert_eq!(render(&[], &mut s, 5), "[]");
+    }
+
+    #[test]
+    fn order_is_camera_microphone_screen_then_name() {
+        let uses = vec![
+            u(Kind::Screen, "a", None, None),
+            u(Kind::Microphone, "z", None, None),
+            u(Kind::Microphone, "b", None, None),
+            u(Kind::Camera, "m", None, None),
+        ];
+        let out = parse(&render(&uses, &mut Since::new(), 1));
+        let seq: Vec<(&str, &str)> = out.iter().map(|v| (v["kind"].as_str().unwrap(), v["name"].as_str().unwrap())).collect();
+        assert_eq!(seq, vec![("camera", "m"), ("microphone", "b"), ("microphone", "z"), ("screen", "a")]);
+    }
+
+    #[test]
+    fn source_mapping() {
+        let uses = vec![
+            u(Kind::Camera, "a", Some("/usr/bin/a"), Some("x.y")),
+            u(Kind::Camera, "b", None, Some("x.y")),
+            u(Kind::Camera, "c", None, None),
+        ];
+        let out = parse(&render(&uses, &mut Since::new(), 1));
+        assert_eq!(out[0]["source"], "program");
+        assert_eq!(out[0]["path"], "/usr/bin/a");
+        assert_eq!(out[1]["source"], "portal");
+        assert_eq!(out[1]["app_id"], "x.y");
+        assert_eq!(out[1]["path"], Value::Null);
+        assert_eq!(out[2]["source"], "app");
+        assert_eq!(out[2]["app_id"], Value::Null);
+    }
+
+    #[test]
+    fn since_is_stable_new_gets_now_gone_is_dropped() {
+        let mut s = Since::new();
+        let a = u(Kind::Microphone, "a", None, None);
+        let b = u(Kind::Screen, "b", None, None);
+        render(&[a.clone()], &mut s, 100);
+        let out = parse(&render(&[a.clone(), b.clone()], &mut s, 200));
+        assert_eq!(out[0]["since"], 100);
+        assert_eq!(out[1]["since"], 200);
+        let out = parse(&render(&[b.clone()], &mut s, 300));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["since"], 200);
+        assert_eq!(s.len(), 1);
+        // gone then back again is a new capture
+        render(&[], &mut s, 400);
+        let out = parse(&render(&[b], &mut s, 500));
+        assert_eq!(out[0]["since"], 500);
+    }
+
+    #[test]
+    fn pid_change_keeps_identity_and_duplicates_collapse() {
+        let mut s = Since::new();
+        let mut a = u(Kind::Microphone, "a", Some("/p"), None);
+        a.pid = Some(1);
+        let mut a2 = a.clone();
+        a2.pid = Some(2);
+        let out = parse(&render(&[a.clone(), a2.clone()], &mut s, 10));
+        assert_eq!(out.len(), 1);
+        let out = parse(&render(&[a2], &mut s, 99));
+        assert_eq!(out[0]["since"], 10);
+    }
+
+    #[test]
+    fn escaping_of_quotes_backslashes_newlines() {
+        let nasty = "a\"b\\c\nd";
+        let uses = vec![u(Kind::Camera, nasty, Some("/x\"y"), None)];
+        let text = render(&uses, &mut Since::new(), 1);
+        assert!(!text.contains('\n'));
+        assert!(text.contains(r#"a\"b\\c\nd"#));
+        let back = parse(&text);
+        assert_eq!(back[0]["name"], nasty);
+        assert_eq!(back[0]["path"], "/x\"y");
+    }
+
+    #[test]
+    fn output_shape_and_no_forbidden_words() {
+        let text = render(&[u(Kind::Camera, "cheese", None, None)], &mut Since::new(), 7);
+        assert_eq!(text, r#"[{"app_id":null,"kind":"camera","name":"cheese","path":null,"since":7,"source":"app"}]"#.to_string());
+        assert!(!text.contains("verified") && !text.contains("secure"));
+    }
+
+    #[test]
+    fn the_tooltip_matches_the_bar_wording() {
+        let z = |k| u(k, "Zoom", Some("/usr/bin/zoom"), None);
+        assert_eq!(tooltip(&[z(Kind::Microphone), z(Kind::Camera)]), "Camera: Zoom \u{b7} Microphone: Zoom");
+        assert_eq!(tooltip(&[z(Kind::Camera), u(Kind::Camera, "Cheese", Some("/usr/bin/cheese"), None)]), "Camera: Cheese, Zoom");
+        assert_eq!(tooltip(&[u(Kind::Screen, "OBS", Some("/usr/bin/obs"), None)]), "Screen sharing: OBS");
+        assert_eq!(tooltip(&[]), "");
+        assert_eq!(tooltip(&[u(Kind::Camera, "Firefox", None, None)]), "Camera: Firefox (name given by the app)");
+        assert_eq!(
+            tooltip(&[u(Kind::Microphone, "X", None, None), u(Kind::Microphone, "X", Some("/usr/bin/x"), None)]),
+            "Microphone: X (name given by the app), X"
+        );
+        assert_eq!(tooltip(&[u(Kind::Camera, "", None, Some("org.a.B"))]), "Camera: org.a.B");
+        assert_eq!(tooltip(&[u(Kind::Camera, "", None, None)]), "Camera: An app (name given by the app)");
+        let t = tooltip(&[u(Kind::Camera, "Zoom", Some("/z"), None)]).to_lowercase();
+        assert!(!t.contains("verified") && !t.contains("secure"));
+    }
+}

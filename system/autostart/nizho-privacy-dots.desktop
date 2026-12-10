@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Nizho Privacy Dots
-Comment=Shows which program is using the microphone, camera or screen
+Comment=Tells the top bar which program is using the camera, microphone or screen
 Exec=env GSK_RENDERER=cairo /usr/bin/nizho-privacy-dots
 OnlyShowIn=KDE;
 X-KDE-autostart-phase=2

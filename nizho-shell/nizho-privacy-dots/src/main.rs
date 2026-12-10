@@ -1,34 +1,35 @@
-//! nizho-privacy-dots: a small indicator, above every window, that names the
-//! program using the microphone, camera or screen.
+//! nizho-privacy-dots: the detector behind the top bar's capture dots. It works
+//! out which programs are using the microphone, camera or screen, publishes
+//! that on the session bus (the `Captures` property and `SetAnchor` of
+//! org.nizho.PrivacyIndicator), and plays a short run animation on one screen
+//! when a dot starts or stops.
 //!
 //! It only reads: `pw-dump --monitor` says when the audio and video graph
 //! changes, a fresh `pw-dump` gives the picture, and nizho-sensors turns that
 //! into "who is capturing". Nothing is written, logged or sent anywhere.
 //!
 //! What it can honestly say, and what it cannot, is in
-//! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "reported by the app" come from
-//! the app itself; the dot is reliable either way, because it appears only when
-//! an active capture stream exists.
+//! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "name given by the app" come
+//! from the app itself; the dot is reliable either way, because it appears only
+//! when an active capture stream exists.
 
-use nizho_sensors::{describe, find_uses, EventFilter, Kind, Use};
+mod motion;
+mod state;
+
+use nizho_sensors::{find_uses, EventFilter, Kind, Use};
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
+use gtk4::{gdk, gio, glib};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// The design system's "attention" colour (docs: nizho-design-system, warn).
-const CSS: &str = "
-window.dots { background: transparent; }
-.pill { background-color: #17191d; border: 1px solid rgba(255,255,255,0.14); border-radius: 999px; padding: 7px 10px; }
-.toast { color: #f5f7fa; font-family: 'Inter', 'Noto Sans', sans-serif; font-size: 12px; padding-left: 4px; padding-right: 4px; }
-";
-const AMBER: (f64, f64, f64) = (0xf5 as f64 / 255.0, 0xa6 as f64 / 255.0, 0x23 as f64 / 255.0);
-const TOAST_SECS: u64 = 5;
+// Only what the strip window needs: no background of its own.
+const CSS: &str = "window.dots { background: transparent; }";
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const SAFETY_REFRESH: Duration = Duration::from_secs(15);
 
@@ -108,132 +109,465 @@ fn watch(tx: mpsc::Sender<Vec<Use>>) {
     });
 }
 
-fn dot(kind: Kind) -> gtk4::DrawingArea {
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(12);
-    area.set_content_height(12);
-    area.set_valign(gtk4::Align::Center);
-    area.set_draw_func(move |_, cr, w, h| {
-        cr.set_source_rgb(AMBER.0, AMBER.1, AMBER.2);
-        let (cx, cy, r) = (w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0 - 1.0);
-        match kind {
-            // Three shapes so the kinds are told apart without colour:
-            // microphone = disc, camera = rounded square, screen = ring.
-            Kind::Microphone => {
-                cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
-                let _ = cr.fill();
-            }
-            Kind::Camera => {
-                let s = r * 2.0 - 1.0;
-                let (x, y, rad) = (cx - s / 2.0, cy - s / 2.0, 3.0);
-                cr.new_sub_path();
-                cr.arc(x + s - rad, y + rad, rad, -std::f64::consts::FRAC_PI_2, 0.0);
-                cr.arc(x + s - rad, y + s - rad, rad, 0.0, std::f64::consts::FRAC_PI_2);
-                cr.arc(x + rad, y + s - rad, rad, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-                cr.arc(x + rad, y + rad, rad, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
-                cr.close_path();
-                let _ = cr.fill();
-            }
-            Kind::Screen => {
-                cr.set_line_width(2.0);
-                cr.arc(cx, cy, r - 0.5, 0.0, std::f64::consts::TAU);
-                let _ = cr.stroke();
-            }
-        }
-    });
-    area
+const BUS_NAME: &str = "org.nizho.PrivacyIndicator";
+const BUS_PATH: &str = "/org/nizho/PrivacyIndicator";
+const BUS_IFACE: &str = "org.nizho.PrivacyIndicator";
+const INTROSPECTION_XML: &str = r#"
+<node>
+  <interface name="org.nizho.PrivacyIndicator">
+    <property name="Captures" type="s" access="read"/>
+    <property name="RunScreen" type="s" access="read"/>
+    <property name="RunInMs" type="u" access="read"/>
+    <method name="SetAnchor">
+      <arg name="screen" type="s" direction="in"/>
+      <arg name="x_from_right" type="i" direction="in"/>
+      <arg name="y_centre" type="i" direction="in"/>
+      <arg name="bar_bottom" type="i" direction="in"/>
+      <arg name="animate" type="b" direction="in"/>
+    </method>
+    <method name="ClearAnchor">
+      <arg name="screen" type="s" direction="in"/>
+    </method>
+  </interface>
+</node>"#;
+
+/// Where one bar says its dot row is, in px on its own screen.
+#[derive(Clone)]
+struct Anchor {
+    x_from_right: f64,
+    y_centre: f64,
+    bar_bottom: f64,
+    animate: bool,
+    sender: String,
 }
 
-struct Ui {
+/// What the bus methods and properties read, and the display code writes.
+struct Shared {
+    anchors: HashMap<String, Anchor>,
+    run_screen: String,
+    slowmo: u32,
+    watchers: HashMap<String, Box<dyn FnOnce()>>,
+    // For the corner dots on screens whose bar shows none.
+    app: gtk4::Application,
+    uses: Vec<Use>,
+    quiet_until: HashMap<String, u64>,
+    startup_until: u64,
+    corners: HashMap<String, Corner>,
+    wake_at: Option<u64>,
+}
+
+/// The corner dots of one screen.
+struct Corner {
     window: gtk4::Window,
-    dots: gtk4::Box,
-    toast: gtk4::Label,
-    shown: Vec<Use>,
-    toast_token: u32,
+    row: gtk4::Box,
+    monitor: gdk::Monitor,
+    // What the dots show now, so an unchanged state does not rebuild them (that would reset a hover tooltip).
+    shown: Option<(Vec<Kind>, String)>,
 }
 
-fn sentence(u: &Use) -> String {
-    let doing = match u.kind {
-        Kind::Microphone => "using the microphone",
-        Kind::Camera => "using the camera",
-        Kind::Screen => "capturing the screen",
-    };
-    // A false name must not read like a fact, so say who is vouching for it.
-    match u.trust {
-        nizho_sensors::Trust::Verified => format!("{} is {doing}", u.name),
-        nizho_sensors::Trust::Reported => format!("{} says it is {doing}", u.name),
-    }
+/// Milliseconds on a clock that only moves forward.
+fn now_ms() -> u64 {
+    (glib::monotonic_time() / 1000).max(0) as u64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nizho_sensors::Trust;
+type SharedRef = Rc<RefCell<Shared>>;
+type ConnRef = Rc<RefCell<Option<gio::DBusConnection>>>;
 
-    fn used(kind: Kind, trust: Trust) -> Use {
-        Use { kind, name: "app".into(), trust, claimed: "app".into(), pid: None }
-    }
-
-    #[test]
-    fn a_verified_name_is_stated_as_fact() {
-        assert_eq!(sentence(&used(Kind::Microphone, Trust::Verified)), "app is using the microphone");
-        assert_eq!(sentence(&used(Kind::Camera, Trust::Verified)), "app is using the camera");
-        assert_eq!(sentence(&used(Kind::Screen, Trust::Verified)), "app is capturing the screen");
-    }
-
-    #[test]
-    fn a_reported_name_says_who_is_vouching_for_it() {
-        assert_eq!(sentence(&used(Kind::Microphone, Trust::Reported)), "app says it is using the microphone");
-        assert_eq!(sentence(&used(Kind::Screen, Trust::Reported)), "app says it is capturing the screen");
-    }
+/// What the session bus shows: the current JSON, the connection once we have
+/// one, and the first-seen times behind it.
+struct Published {
+    json: Rc<RefCell<String>>,
+    conn: ConnRef,
+    since: state::Since,
 }
 
-fn apply(ui: &Rc<RefCell<Ui>>, uses: Vec<Use>) {
-    let mut s = ui.borrow_mut();
-    let previous = std::mem::replace(&mut s.shown, uses.clone());
-    while let Some(child) = s.dots.first_child() {
-        s.dots.remove(&child);
-    }
-    if uses.is_empty() {
-        s.toast.set_visible(false);
-        s.window.set_visible(false);
+fn valid_screen(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+fn in_range(n: i32) -> bool {
+    (0..=16384).contains(&n)
+}
+
+/// Forget a bar's anchors when the program that sent them leaves the bus.
+fn watch_sender(conn: &gio::DBusConnection, sender: &str, shared: &SharedRef) {
+    if shared.borrow().watchers.contains_key(sender) {
         return;
     }
-    for kind in [Kind::Microphone, Kind::Camera, Kind::Screen] {
-        if !uses.iter().any(|u| u.kind == kind) {
+    let weak = Rc::downgrade(shared);
+    let id = gio::bus_watch_name_on_connection(
+        conn,
+        sender,
+        gio::BusNameWatcherFlags::NONE,
+        |_, _, _| {},
+        move |_, name| {
+            let (weak, name) = (weak.clone(), name.to_string());
+            // Not inside the watcher's own callback.
+            glib::idle_add_local_once(move || {
+                if let Some(shared) = weak.upgrade() {
+                    let mut s = shared.borrow_mut();
+                    let gone: Vec<String> = s.anchors.iter().filter(|(_, a)| a.sender == name).map(|(k, _)| k.clone()).collect();
+                    for screen in gone {
+                        s.anchors.remove(&screen);
+                        s.quiet_until.insert(screen, now_ms() + motion::GRACE_MS);
+                    }
+                    if let Some(unwatch) = s.watchers.remove(&name) {
+                        unwatch();
+                    }
+                    drop(s);
+                    update_corners(&shared);
+                }
+            });
+        },
+    );
+    // WatcherId is not nameable outside gio, so keep the way to stop it.
+    let unwatch: Box<dyn FnOnce()> = Box::new(move || gio::bus_unwatch_name(id));
+    shared.borrow_mut().watchers.insert(sender.to_string(), unwatch);
+}
+
+/// Own the name and serve `Captures`, `RunScreen`, `RunInMs` and `SetAnchor`.
+/// If the name is taken (another instance), say so once and carry on without the bus.
+fn publish_start(shared: &SharedRef) -> Published {
+    let json = Rc::new(RefCell::new(String::from("[]")));
+    let conn: ConnRef = Rc::new(RefCell::new(None));
+    let (json_get, conn_set, conn_lost, shared) = (json.clone(), conn.clone(), conn.clone(), shared.clone());
+    let owner = gio::bus_own_name(
+        gio::BusType::Session,
+        BUS_NAME,
+        gio::BusNameOwnerFlags::DO_NOT_QUEUE,
+        move |connection, _| {
+            let info = match gio::DBusNodeInfo::for_xml(INTROSPECTION_XML).ok().and_then(|n| n.lookup_interface(BUS_IFACE)) {
+                Some(i) => i,
+                None => {
+                    eprintln!("nizho-privacy-dots: bad introspection XML; not publishing on the bus");
+                    return;
+                }
+            };
+            let (json_get, shared_get, shared_call) = (json_get.clone(), shared.clone(), shared.clone());
+            let reg = connection
+                .register_object(BUS_PATH, &info)
+                .method_call(move |conn, sender, _, _, method, params, invocation| {
+                    match method {
+                        "SetAnchor" => {
+                            let parsed = params.get::<(String, i32, i32, i32, bool)>();
+                            match (parsed, sender) {
+                                (Some((screen, x, y, bottom, animate)), Some(sender)) if valid_screen(&screen) && [x, y, bottom].into_iter().all(in_range) => {
+                                    watch_sender(&conn, sender, &shared_call);
+                                    let anchor = Anchor { x_from_right: x as f64, y_centre: y as f64, bar_bottom: bottom as f64, animate, sender: sender.to_string() };
+                                    shared_call.borrow_mut().anchors.insert(screen, anchor);
+                                    invocation.return_value(None);
+                                    update_corners(&shared_call);
+                                }
+                                _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "SetAnchor wants (screen [A-Za-z0-9._-]{1,64}, x_from_right, y_centre, bar_bottom in 0..16384, animate)"),
+                            }
+                        }
+                        "ClearAnchor" => match (params.get::<(String,)>(), sender) {
+                            (Some((screen,)), Some(sender)) if valid_screen(&screen) => {
+                                {
+                                    // Only the bar that set an anchor can clear it.
+                                    let mut s = shared_call.borrow_mut();
+                                    if s.anchors.get(&screen).is_some_and(|a| a.sender == sender) {
+                                        s.anchors.remove(&screen);
+                                        s.quiet_until.insert(screen, now_ms() + motion::GRACE_MS);
+                                    }
+                                }
+                                invocation.return_value(None);
+                                update_corners(&shared_call);
+                            }
+                            _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "ClearAnchor wants (screen [A-Za-z0-9._-]{1,64})"),
+                        },
+                        _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "no such method"),
+                    }
+                })
+                .property(move |_, _, _, _, prop| match prop {
+                    "Captures" => json_get.borrow().to_variant(),
+                    "RunScreen" => shared_get.borrow().run_screen.to_variant(),
+                    "RunInMs" => (motion::RUN_IN_MS * shared_get.borrow().slowmo).to_variant(),
+                    _ => ().to_variant(),
+                })
+                .build();
+            match reg {
+                Ok(_) => *conn_set.borrow_mut() = Some(connection),
+                Err(e) => eprintln!("nizho-privacy-dots: cannot register on the bus: {e}"),
+            }
+        },
+        |_, _| {},
+        move |_, name| {
+            // Stop emitting from a connection that no longer owns the name.
+            // This instance keeps running without the bus; it does not try to take the name again.
+            *conn_lost.borrow_mut() = None;
+            eprintln!("nizho-privacy-dots: could not own or lost {name} on the session bus (another instance?); continuing without it");
+        },
+    );
+    std::mem::forget(owner);
+    Published { json, conn, since: HashMap::new() }
+}
+
+/// Announce one changed property on the bus (nothing happens before we have a connection).
+fn emit_changed(conn: &ConnRef, prop: &str, value: glib::Variant) {
+    if let Some(conn) = conn.borrow().as_ref() {
+        let mut changed: HashMap<String, glib::Variant> = HashMap::new();
+        changed.insert(prop.into(), value);
+        let invalidated: Vec<String> = Vec::new();
+        let params = (BUS_IFACE.to_string(), changed, invalidated).to_variant();
+        if let Err(e) = conn.emit_signal(None, BUS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", Some(&params)) {
+            eprintln!("nizho-privacy-dots: could not announce a change: {e}");
+        }
+    }
+}
+
+/// Recompute the JSON for `uses`; announce it only if the text changed.
+fn publish(p: &mut Published, uses: &[Use]) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let text = state::render(uses, &mut p.since, now);
+    if *p.json.borrow() == text {
+        return;
+    }
+    *p.json.borrow_mut() = text.clone();
+    emit_changed(&p.conn, "Captures", text.to_variant());
+}
+
+fn monitors_of(display: &gdk::Display) -> Vec<gdk::Monitor> {
+    let list = display.monitors();
+    (0..list.n_items()).filter_map(|i| list.item(i).and_then(|o| o.downcast::<gdk::Monitor>().ok())).collect()
+}
+
+/// Work out which screen runs the animation; announce it only when it changes.
+fn update_run_screen(display: &gdk::Display, shared: &SharedRef, conn: &ConnRef) {
+    let connectors: Vec<String> = monitors_of(display).iter().filter_map(|m| m.connector()).map(|c| c.to_string()).collect();
+    let chosen = motion::run_screen(&connectors, std::env::var("NIZHO_DOTS_RUN_SCREEN").ok().as_deref()).unwrap_or_default();
+    if shared.borrow().run_screen == chosen {
+        return;
+    }
+    shared.borrow_mut().run_screen = chosen.clone();
+    emit_changed(conn, "RunScreen", chosen.to_variant());
+}
+
+/// Show 8 px dots in the top-right corner of every screen whose bar does not show them, while
+/// something is capturing. Called whenever anything that decides this may have changed.
+fn update_corners(shared: &SharedRef) {
+    let Some(display) = gdk::Display::default() else { return };
+    let now = now_ms();
+    let monitors: Vec<(String, gdk::Monitor)> = monitors_of(&display).into_iter().filter_map(|m| m.connector().map(|c| (c.to_string(), m))).collect();
+    let connectors: Vec<String> = monitors.iter().map(|(c, _)| c.clone()).collect();
+    let mut s = shared.borrow_mut();
+    let anchored: Vec<String> = s.anchors.keys().cloned().collect();
+    let wanted = motion::corner_screens(&connectors, &anchored, &s.quiet_until, s.startup_until, now, !s.uses.is_empty());
+    s.quiet_until.retain(|_, q| *q > now);
+    let tip = state::tooltip(&s.uses);
+    let kinds: Vec<Kind> = [Kind::Camera, Kind::Microphone, Kind::Screen].into_iter().filter(|k| s.uses.iter().any(|u| u.kind == *k)).collect();
+
+    s.corners.retain(|name, c| {
+        // A different monitor object under the same connector (unplugged and replugged) needs a new window.
+        let keep = monitors.iter().any(|(n, m)| n == name && *m == c.monitor);
+        if !keep {
+            c.window.destroy();
+        }
+        keep
+    });
+    for (name, monitor) in &monitors {
+        if !wanted.contains(name) {
+            if let Some(c) = s.corners.get(name) {
+                c.window.set_visible(false);
+            }
             continue;
         }
-        let d = dot(kind);
-        let text = describe(kind, &uses);
-        d.set_tooltip_text(Some(&text));
-        d.update_property(&[gtk4::accessible::Property::Label(&text)]);
-        s.dots.append(&d);
+        if !s.corners.contains_key(name) {
+            let corner = make_corner(&s.app, monitor);
+            s.corners.insert(name.clone(), corner);
+        }
+        let c = s.corners.get_mut(name).expect("corner was just made");
+        if c.shown.as_ref().is_some_and(|(k, t)| *k == kinds && *t == tip) {
+            c.window.set_visible(true);
+            continue;
+        }
+        while let Some(child) = c.row.first_child() {
+            c.row.remove(&child);
+        }
+        for kind in &kinds {
+            let kind = *kind;
+            let dot = gtk4::DrawingArea::new();
+            dot.set_content_width(motion::DOT as i32);
+            dot.set_content_height(motion::DOT as i32);
+            dot.set_draw_func(move |_, cr, w, h| {
+                let (r, g, b) = motion::rgb(kind, light_scheme());
+                cr.set_source_rgb(r, g, b);
+                cr.arc(w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            });
+            c.row.append(&dot);
+        }
+        c.row.set_tooltip_text(Some(&tip));
+        c.row.update_property(&[gtk4::accessible::Property::Label(&tip)]);
+        c.shown = Some((kinds.clone(), tip.clone()));
+        c.window.set_visible(true);
     }
-    // Say it out loud for a few seconds when something new starts.
-    if let Some(new) = uses.iter().find(|u| !previous.contains(u)) {
-        s.toast.set_text(&sentence(new));
-        s.toast.set_visible(true);
-        s.toast_token = s.toast_token.wrapping_add(1);
-        let (token, weak) = (s.toast_token, Rc::downgrade(ui));
-        glib::timeout_add_local_once(Duration::from_secs(TOAST_SECS), move || {
-            if let Some(ui) = weak.upgrade() {
-                let u = ui.borrow();
-                if u.toast_token == token {
-                    u.toast.set_visible(false);
-                }
+
+    // Come back when a quiet time or the startup wait ends.
+    let next = s.quiet_until.values().copied().chain(std::iter::once(s.startup_until)).filter(|&t| t > now).min();
+    if let Some(t) = next {
+        if s.wake_at.is_none_or(|w| t < w) {
+            s.wake_at = Some(t);
+            let shared = shared.clone();
+            glib::timeout_add_local_once(Duration::from_millis(t - now + 1), move || {
+                shared.borrow_mut().wake_at = None;
+                update_corners(&shared);
+            });
+        }
+    }
+}
+
+/// The corner window for one screen: transparent, takes the mouse (for the tooltip), under a bar that reserves space.
+fn make_corner(app: &gtk4::Application, monitor: &gdk::Monitor) -> Corner {
+    let window = gtk4::Window::builder().application(app).title("Nizho privacy dots (corner)").decorated(false).resizable(false).focusable(false).build();
+    window.add_css_class("dots");
+    #[cfg(feature = "layer-shell")]
+    {
+        use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("nizho-privacy-dots-corner");
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_margin(Edge::Top, 6);
+        window.set_margin(Edge::Right, 8);
+        window.set_exclusive_zone(0);
+        window.set_monitor(monitor);
+    }
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+    for set in [gtk4::Widget::set_margin_top, gtk4::Widget::set_margin_bottom, gtk4::Widget::set_margin_start, gtk4::Widget::set_margin_end] {
+        set(row.upcast_ref(), 6);
+    }
+    window.set_child(Some(&row));
+    Corner { window, row, monitor: monitor.clone(), shown: None }
+}
+
+/// One dot travelling between the webcam and its slot in the bar.
+struct Run {
+    kind: Kind,
+    out: bool,
+    j: usize,
+    n: usize,
+    start_us: Option<i64>,
+}
+
+/// A dot as drawn this frame: kind, centre, opacity.
+type Frame = (Kind, f64, f64, f64);
+
+struct Anim {
+    window: gtk4::Window,
+    area: gtk4::DrawingArea,
+    runs: Vec<Run>,
+    frame: Vec<Frame>,
+    kinds: Vec<Kind>,
+    ticking: bool,
+    light: bool,
+}
+
+/// Whether the desktop uses a light colour scheme, read from kdeglobals (the bar follows it).
+fn light_scheme() -> bool {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    dir.and_then(|d| std::fs::read_to_string(d.join("kdeglobals")).ok()).is_some_and(|t| motion::light_text(&t))
+}
+
+/// Where each run's dot is at `now_us`; finished runs are dropped. Sets the start time of new runs.
+fn step(anim: &mut Anim, shared: &Shared, width: f64, now_us: i64) {
+    let Some(anchor) = shared.anchors.get(&shared.run_screen).cloned() else {
+        anim.runs.clear();
+        anim.frame.clear();
+        return;
+    };
+    let mut frame = Vec::new();
+    anim.runs.retain_mut(|r| {
+        let start = *r.start_us.get_or_insert(now_us);
+        let dur = (if r.out { motion::RUN_OUT_MS } else { motion::RUN_IN_MS } * shared.slowmo) as f64;
+        let t = motion::progress(now_us - start, dur);
+        if t >= 1.0 {
+            return false;
+        }
+        let from = motion::webcam(width);
+        let to = (motion::slot_x(width, anchor.x_from_right, r.j, r.n), anchor.y_centre);
+        let (pos, alpha) = if r.out {
+            (motion::point_at(1.0 - motion::ease_in_cubic(t), from, to, anchor.bar_bottom), ((1.0 - t) / 0.2).min(1.0))
+        } else {
+            (motion::point_at(motion::ease_out_cubic(t), from, to, anchor.bar_bottom), (t / 0.15).min(1.0))
+        };
+        frame.push((r.kind, pos.0, pos.1, alpha));
+        true
+    });
+    anim.frame = frame;
+}
+
+/// Show the strip on the run screen and animate until every run has finished.
+fn start_ticking(anim: &Rc<RefCell<Anim>>, shared: &SharedRef, display: &gdk::Display) {
+    {
+        let mut a = anim.borrow_mut();
+        if a.ticking {
+            return;
+        }
+        a.ticking = true;
+        a.light = light_scheme();
+        let s = shared.borrow();
+        if let Some(anchor) = s.anchors.get(&s.run_screen) {
+            a.window.set_default_size(1, anchor.bar_bottom as i32 + 24);
+        }
+        #[cfg(feature = "layer-shell")]
+        {
+            use gtk4_layer_shell::LayerShell;
+            let monitor = monitors_of(display).into_iter().find(|m| m.connector().as_deref() == Some(s.run_screen.as_str()));
+            if let Some(m) = monitor.as_ref() {
+                a.window.set_monitor(m);
             }
-        });
+        }
+        #[cfg(not(feature = "layer-shell"))]
+        let _ = display;
+        a.window.set_visible(true);
     }
-    s.window.set_visible(true);
+    let (anim2, shared2) = (anim.clone(), shared.clone());
+    let area = anim.borrow().area.clone();
+    area.add_tick_callback(move |area, clock| {
+        let mut a = anim2.borrow_mut();
+        step(&mut a, &shared2.borrow(), area.width() as f64, clock.frame_time());
+        area.queue_draw();
+        if a.runs.is_empty() {
+            a.ticking = false;
+            a.window.set_visible(false);
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
 }
 
 fn build(app: &gtk4::Application) {
-    if let Some(display) = gdk::Display::default() {
-        let css = gtk4::CssProvider::new();
-        css.load_from_data(CSS);
-        gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    }
-    let window = gtk4::Window::builder().application(app).title("Nizho privacy dots").decorated(false).resizable(false).focusable(false).build();
+    let Some(display) = gdk::Display::default() else {
+        eprintln!("nizho-privacy-dots: no display; exiting");
+        return;
+    };
+    let css = gtk4::CssProvider::new();
+    css.load_from_data(CSS);
+    gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+    let slowmo = motion::parse_slowmo(std::env::var("NIZHO_DOTS_SLOWMO").ok().as_deref());
+    let shared: SharedRef = Rc::new(RefCell::new(Shared {
+        anchors: HashMap::new(),
+        run_screen: String::new(),
+        slowmo,
+        watchers: HashMap::new(),
+        app: app.clone(),
+        uses: Vec::new(),
+        quiet_until: HashMap::new(),
+        startup_until: now_ms() + motion::STARTUP_MS,
+        corners: HashMap::new(),
+        wake_at: None,
+    }));
+
+    // The strip: made once, hidden until a run starts, never takes a click.
+    // Resizable on purpose: a non-resizable window keeps its 1 px default width and ignores the size the
+    // compositor gives the layer surface, so the strip would be one pixel wide.
+    let window = gtk4::Window::builder().application(app).title("Nizho privacy dots").decorated(false).focusable(false).build();
     window.add_css_class("dots");
     #[cfg(feature = "layer-shell")]
     {
@@ -243,27 +577,93 @@ fn build(app: &gtk4::Application) {
         window.set_namespace("nizho-privacy-dots");
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Left, true);
         window.set_anchor(Edge::Right, true);
-        window.set_margin(Edge::Top, 44); // just below the 34 px top bar
-        window.set_margin(Edge::Right, 16);
+        window.set_exclusive_zone(-1);
     }
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    row.add_css_class("pill");
-    let dots = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let toast = gtk4::Label::new(None);
-    toast.add_css_class("toast");
-    toast.set_visible(false);
-    row.append(&dots);
-    row.append(&toast);
-    window.set_child(Some(&row));
+    window.set_default_size(1, 60);
+    let click_through = |w: &gtk4::Window| {
+        if let Some(surface) = w.surface() {
+            surface.set_input_region(&gtk4::cairo::Region::create());
+        }
+    };
+    window.connect_realize(move |w| click_through(w));
+    window.connect_map(move |w| click_through(w));
 
-    let ui = Rc::new(RefCell::new(Ui { window, dots, toast, shown: Vec::new(), toast_token: 0 }));
+    let area = gtk4::DrawingArea::new();
+    window.set_child(Some(&area));
+    let anim = Rc::new(RefCell::new(Anim { window, area: area.clone(), runs: Vec::new(), frame: Vec::new(), kinds: Vec::new(), ticking: false, light: false }));
+    let anim_draw = anim.clone();
+    area.set_draw_func(move |_, cr, _, _| {
+        let a = anim_draw.borrow();
+        for (kind, x, y, alpha) in a.frame.iter() {
+            let (r, g, b) = motion::rgb(*kind, a.light);
+            cr.set_source_rgba(r, g, b, *alpha);
+            cr.arc(*x, *y, motion::DOT / 2.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        }
+    });
+
     let (tx, rx) = mpsc::channel::<Vec<Use>>();
     watch(tx);
-    let ui2 = ui.clone();
+    let mut published = publish_start(&shared);
+    update_run_screen(&display, &shared, &published.conn);
+    update_corners(&shared);
+    {
+        let (shared, conn) = (shared.clone(), published.conn.clone());
+        let display2 = display.clone();
+        let refresh: Rc<dyn Fn()> = Rc::new(move || {
+            update_run_screen(&display2, &shared, &conn);
+            update_corners(&shared);
+        });
+        // A screen that was just plugged in is listed before its connector name is known (seen in a VM
+        // with a hot-plugged second output), so look again when the name arrives.
+        let watch_connector = {
+            let refresh = refresh.clone();
+            move |m: &gdk::Monitor| {
+                let refresh = refresh.clone();
+                m.connect_connector_notify(move |_| refresh());
+            }
+        };
+        for m in monitors_of(&display) {
+            watch_connector(&m);
+        }
+        display.monitors().connect_items_changed(move |list, position, _removed, added| {
+            for i in position..position + added {
+                if let Some(m) = list.item(i).and_then(|o| o.downcast::<gdk::Monitor>().ok()) {
+                    watch_connector(&m);
+                }
+            }
+            refresh();
+        });
+    }
     glib::timeout_add_local(Duration::from_millis(250), move || {
         while let Ok(uses) = rx.try_recv() {
-            apply(&ui2, uses);
+            publish(&mut published, &uses);
+            shared.borrow_mut().uses = uses.clone();
+            update_corners(&shared);
+            let new: Vec<Kind> = uses.iter().map(|u| u.kind).collect();
+            let (added, removed) = {
+                let mut a = anim.borrow_mut();
+                let d = motion::diff(&a.kinds, &new);
+                a.kinds = new;
+                d
+            };
+            let can_run = {
+                let s = shared.borrow();
+                s.anchors.get(&s.run_screen).is_some_and(|a| a.animate)
+            };
+            if can_run && (!added.is_empty() || !removed.is_empty()) {
+                {
+                    let mut a = anim.borrow_mut();
+                    for (kind, j, n) in added.into_iter().chain(removed.iter().copied()) {
+                        let out = removed.contains(&(kind, j, n));
+                        a.runs.retain(|r| r.kind != kind);
+                        a.runs.push(Run { kind, out, j, n, start_us: None });
+                    }
+                }
+                start_ticking(&anim, &shared, &display);
+            }
         }
         glib::ControlFlow::Continue
     });
