@@ -384,13 +384,11 @@ fn current_accent() -> &'static str {
     accent_name_from_kdeglobals(&std::fs::read_to_string(p).unwrap_or_default())
 }
 
-/// The default Nizho wallpaper for a look and an accent. Only the blue preset has its own pair
-/// of files (default-{light,dark}-blue.png); every other accent uses the Plasma wallpaper
-/// package folder (Nizho-Light / Nizho-Dark), from which Plasma picks the image for each screen.
-fn default_wallpaper(look: &str, accent: &str) -> String {
-    if accent == "blue" {
-        format!("/usr/share/nizho/wallpapers/default-{look}-blue.png")
-    } else if look == "light" {
+/// The default Nizho wallpaper for a look: the Plasma wallpaper package folder (Nizho-Light /
+/// Nizho-Dark), from which Plasma picks the image for each screen. It is the same for every
+/// accent, as in nizho-apply-look; the old -blue pictures stay installed but are not used.
+fn default_wallpaper(look: &str) -> String {
+    if look == "light" {
         "/usr/share/wallpapers/Nizho-Light".to_string()
     } else {
         "/usr/share/wallpapers/Nizho-Dark".to_string()
@@ -415,7 +413,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         .join("nizho").join("wallpaper");
     let current_path = std::fs::read_to_string(&saved_wp)
         .ok()
-        .unwrap_or_else(|| default_wallpaper(current_look(), current_accent()));
+        .unwrap_or_else(|| default_wallpaper(current_look()));
 
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
@@ -536,7 +534,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 note.set_subtitle(ACCENT_NOTE);
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look, name));
+                    wp.set_subtitle(&default_wallpaper(look));
                 }
             });
         });
@@ -561,7 +559,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 // Show the wallpaper that is now in use (unless the user picked their own).
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look, current_accent()));
+                    wp.set_subtitle(&default_wallpaper(look));
                 }
             });
         });
@@ -597,7 +595,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wire up Reset button
     let wp_row_ref2 = wp_row.clone();
     reset_btn.connect_clicked(move |_| {
-        let default = default_wallpaper(current_look(), current_accent());
+        let default = default_wallpaper(current_look());
         apply_wallpaper(default, wp_row_ref2.clone());
     });
 
@@ -1788,14 +1786,9 @@ mod accent_tests {
     }
 
     #[test]
-    fn only_blue_has_its_own_wallpaper() {
-        for (name, _) in nizho_shell_common::theme::listed_accents() {
-            let want = if name == "blue" { "default-dark-blue.png" } else { "Nizho-Dark" };
-            assert!(default_wallpaper("dark", name).ends_with(want), "{name}");
-        }
-        assert_eq!(default_wallpaper("light", "custom"), "/usr/share/wallpapers/Nizho-Light");
-        assert_eq!(default_wallpaper("dark", "green"), "/usr/share/wallpapers/Nizho-Dark");
-        assert_eq!(default_wallpaper("light", "blue"), "/usr/share/nizho/wallpapers/default-light-blue.png");
+    fn default_wallpaper_follows_the_look_only() {
+        assert_eq!(default_wallpaper("light"), "/usr/share/wallpapers/Nizho-Light");
+        assert_eq!(default_wallpaper("dark"), "/usr/share/wallpapers/Nizho-Dark");
     }
 
     #[test]
