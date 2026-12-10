@@ -30,6 +30,14 @@ for f in FILES:
             digests[d] = hashlib.sha256(p.read_bytes()).hexdigest()
     check(len(set(digests.values())) == 1, f"{f} copies differ: {digests}")
 
+# 1b. the privacy indicator's shared text, used by the bar pill and quick settings
+CAPTURE_DIRS = ["desktop/plasma-statuspill", "desktop/plasma-quicksettings"]
+cap = {d: (ROOT / d / "contents/ui/Captures.js") for d in CAPTURE_DIRS}
+for d, p in cap.items():
+    check(p.is_file(), f"missing {p}")
+if all(p.is_file() for p in cap.values()):
+    check(len({hashlib.sha256(p.read_bytes()).hexdigest() for p in cap.values()}) == 1, "Captures.js copies differ")
+
 # 2. no leftover readers of the retired file
 for p in (ROOT / "desktop").rglob("*.qml"):
     check("nizho-accent" not in p.read_text(), f"{p} still reads nizho-accent")
