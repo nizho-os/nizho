@@ -49,7 +49,8 @@ Containerfile            — THE OS. Every byte of the image is declared here.
 nizhod/                   — privacy daemon (Rust, static musl, no GTK)
   src/enforcers/         — mac, dns, hostname, ipv6, sandbox: one invariant each
   src/ipc/               — D-Bus interface (org.nizho.nizhod)
-  src/score.rs           — internal number (0–90) from checked settings; no UI shows it
+  src/score.rs           — computes the D-Bus property PrivacyScore (kept for compatibility);
+                           nothing else in this repository reads it, and no app shows it
 nizho-shell/              — GTK4/libadwaita first-party apps (one crate each)
   nizho-shell-common/     — design tokens (theme.rs) + typed IPC contract
   nizho-dashboard/        — status of each setting, timeline, weekly report
