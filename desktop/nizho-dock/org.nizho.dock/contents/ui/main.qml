@@ -15,8 +15,8 @@ import org.kde.taskmanager as TaskManager
 PlasmoidItem {
     id: root
 
-    // The user's accent for the active-app pill. Always visible, so it polls.
-    Accent { id: acc; poll: true }
+    // The user's accent for the active-app pill. Always visible, so it follows the theme.
+    Accent { id: acc }
 
     preferredRepresentation: fullRepresentation
     Plasmoid.constraintHints: Plasmoid.CanFillArea

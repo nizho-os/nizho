@@ -835,7 +835,9 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
       if [ $v = dark ]; then n=Dark; else n=Light; fi && \
       cp /usr/share/plasma/desktoptheme/breeze-$v/colors /usr/share/plasma/desktoptheme/breeze-$v/plasmarc $d/ && \
       printf '{"KPlugin": {"Id": "nizho-%s", "Name": "Nizho %s", "Description": "Breeze %s with Nizho panels and popups", "License": "LGPL-2.1-or-later"}, "X-Plasma-API": "5.0"}\n' \
-        $v $n $n > $d/metadata.json || exit 1; \
+        $v $n $n > $d/metadata.json && \
+      # Fail if Breeze's colors ever gains a selection colour: the widgets take their accent from the user's scheme only while it is missing. \
+      ! awk '/^\[/{s=($0=="[Colors:Selection]")} s&&/^BackgroundNormal=/{f=1} END{exit !f}' $d/colors || exit 1; \
     done && \
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \

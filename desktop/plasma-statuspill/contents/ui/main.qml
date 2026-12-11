@@ -36,7 +36,7 @@ PlasmoidItem {
     toolTipSubText: captureTip
 
     readonly property var props: ["LastCheck"].concat(R.ROWS.map(function (r) { return r.prop })).concat(R.EXCEPTIONS)
-    readonly property string readCmd: "busctl " + Plasmoid.configuration.busFlag + " --json=short get-property org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod " + props.join(" ")
+    // Null when nizhod is not on the bus or any setting is missing from its answer.
     property var values: null
     property double nowSecs: Date.now() / 1000
     readonly property double checkedAt: values ? Number(values.LastCheck) : 0
@@ -70,10 +70,26 @@ PlasmoidItem {
     }
     readonly property color dot: level === "ok" ? Kirigami.Theme.positiveTextColor : level === "partial" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
 
-    P5Support.DataSource {
-        engine: "executable"; connectedSources: [root.readCmd]; interval: 30000
-        onNewData: (source, data) => { root.values = data["exit code"] === 0 ? R.parse(data["stdout"], root.props) : null; root.nowSecs = Date.now() / 1000 }
+    // nizhod's settings, read over D-Bus (no process is started). nizhod sends no change signals, so a timer asks again.
+    readonly property int busType: Plasmoid.configuration.busFlag === "--user" ? DBus.BusType.Session : DBus.BusType.System
+    DBus.Properties {
+        id: nizhodProps
+        busType: root.busType
+        service: "org.nizho.nizhod"; path: "/org/nizho/nizhod"; iface: "org.nizho.nizhod"
+        // Set here, not in a binding: a binding that reads the map through a function never updates (tested).
+        onRefreshed: root.values = nizhodWatch.registered ? R.fromProps(properties, root.props) : null
     }
+    DBus.DBusServiceWatcher {
+        id: nizhodWatch
+        busType: root.busType
+        watchedService: "org.nizho.nizhod"
+        onRegisteredChanged: { if (!registered) root.values = null; root.readNizhod() }
+    }
+    function readNizhod() {
+        if (nizhodWatch.registered) nizhodProps.updateAll()
+        root.nowSecs = Date.now() / 1000
+    }
+    Timer { interval: 30000; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.readNizhod() }
     // Who is using the camera, microphone or screen right now, from nizho-privacy-dots (read-only). The
     // dots show nothing when that service isn't running: absence is not "nobody is capturing".
     DBus.Properties {

@@ -1,9 +1,9 @@
-// The user's accent colour, read from kdeglobals [General] AccentColor (what nizho-apply-look
-// writes). Exposes `accent` (marks) and `accentText` (darker, for text on light looks).
-// Falls back to Nizho green. Set `poll` for always-visible marks; otherwise call refresh() when a
-// popup opens.
+// The user's accent colour, taken from the Plasma colour scheme's highlight (nizho-apply-look sets
+// the scheme's accent, and Plasma applies it live). Exposes `accent` (marks) and `accentText`
+// (darker, for text on light looks). Falls back to Nizho green. No process is started and nothing
+// is polled: the bindings follow Kirigami.Theme.highlightColor on their own.
 import QtQuick
-import org.kde.plasma.plasma5support as P5Support
+import org.kde.kirigami as Kirigami
 import "accent.js" as A
 
 Item {
@@ -12,26 +12,12 @@ Item {
     width: 0
     height: 0
 
-    property bool poll: false
-    property color accent: A.FALLBACK
-    property color accentText: A.GREEN_TEXT
+    readonly property string rgb: Math.round(Kirigami.Theme.highlightColor.r * 255) + ","
+                                  + Math.round(Kirigami.Theme.highlightColor.g * 255) + ","
+                                  + Math.round(Kirigami.Theme.highlightColor.b * 255)
+    readonly property color accent: A.accentOf(rgb)
+    readonly property color accentText: A.accentTextOf(rgb)
 
-    readonly property string command: "kreadconfig6 --file kdeglobals --group General --key AccentColor"
-
-    function refresh() {
-        src.disconnectSource(acc.command)
-        src.connectSource(acc.command)
-    }
-
-    P5Support.DataSource {
-        id: src
-        engine: "executable"
-        connectedSources: [acc.command]
-        interval: acc.poll ? 5000 : 0
-        onNewData: (source, data) => {
-            var out = String(data["stdout"]).trim()
-            acc.accent = A.accentOf(out)
-            acc.accentText = A.accentTextOf(out)
-        }
-    }
+    // Kept so existing callers still compile; the colour is always current, so there is nothing to re-read.
+    function refresh() {}
 }
