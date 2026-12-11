@@ -10,7 +10,7 @@
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.plasma.plasma5support as P5Support
+import org.kde.kirigami as Kirigami
 import org.kde.plasma.private.kicker as Kicker
 
 PlasmoidItem {
@@ -67,14 +67,8 @@ PlasmoidItem {
     }
 
     // The mark's two grey side pieces vanish on the dark top bar, so the dark look uses a variant
-    // with lighter greys. The look is read from the Plasma setting nizho-apply-look writes.
-    property string look: "light"
-    P5Support.DataSource {
-        engine: "executable"
-        connectedSources: ["grep -q '^LookAndFeelPackage=org.nizho.dark.desktop' \"$HOME/.config/kdeglobals\" 2>/dev/null && echo dark || echo light"]
-        interval: 4000
-        onNewData: (source, data) => { root.look = String(data["stdout"]).trim() === "dark" ? "dark" : "light" }
-    }
+    // with lighter greys. The look follows the colour scheme's background, so nothing is read from disk.
+    readonly property string look: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? "dark" : "light"
 
     // The start icon is the brand logo: always green, whatever the accent.
     Plasmoid.icon: "nizho-start" + (root.look === "dark" ? "-dark" : "")
