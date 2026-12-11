@@ -21,17 +21,20 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // Only what the strip window needs: no background of its own.
 const CSS: &str = "window.dots { background: transparent; }";
 const DEBOUNCE: Duration = Duration::from_millis(200);
-const SAFETY_REFRESH: Duration = Duration::from_secs(15);
+const SAFETY_REFRESH: Duration = Duration::from_secs(60);
+// A burst of events (for example volume changes during a call) cannot delay a read longer than this.
+const MAX_WAIT: Duration = Duration::from_secs(1);
 
 fn exe_of(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
@@ -47,49 +50,66 @@ fn snapshot() -> Option<Vec<Use>> {
 }
 
 /// Watch the graph on background threads; send a fresh list of captures whenever it may have changed.
-fn watch(tx: mpsc::Sender<Vec<Use>>) {
-    let last_event: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(Some(Instant::now())));
-    {
-        let last_event = last_event.clone();
-        std::thread::spawn(move || loop {
+/// `wake` is written to after each send so the main loop sleeps until there is news.
+fn watch(tx: mpsc::Sender<Vec<Use>>, mut wake: UnixStream) {
+    let (ev_tx, ev_rx) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let mut backoff = Duration::from_secs(3);
+        loop {
             // `pw-dump --monitor` prints on every change. If it ends (the audio
             // system restarted), start it again after a pause.
+            let mut got_output = false;
             if let Ok(mut child) = Command::new("pw-dump").arg("--monitor").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
                 if let Some(out) = child.stdout.take() {
                     // Only changes that can alter who is capturing count; see EventFilter.
                     let mut filter = EventFilter::default();
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        if filter.push_line(&line) {
-                            *last_event.lock().unwrap() = Some(Instant::now());
+                        got_output = true;
+                        if filter.push_line(&line) && ev_tx.send(()).is_err() {
+                            return;
                         }
                     }
                 }
                 let _ = child.wait();
+                // The graph was rebuilt: look again once it is back. Not when PipeWire never answered.
+                if got_output && ev_tx.send(()).is_err() {
+                    return;
+                }
             }
-            std::thread::sleep(Duration::from_secs(3));
-        });
-    }
+            // With PipeWire down, retry less and less often (3 s up to 60 s).
+            if got_output {
+                backoff = Duration::from_secs(3);
+            }
+            std::thread::sleep(backoff);
+            if !got_output {
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+        }
+    });
     std::thread::spawn(move || {
         let mut last_run = Instant::now() - SAFETY_REFRESH;
+        // Startup counts as an event, as before: the first read happens straight away.
+        let mut pending: Option<(Instant, Instant)> = Some((Instant::now() - DEBOUNCE, Instant::now()));
         let mut last_sent: Option<Vec<Use>> = None;
         // NIZHO_DOTS_DEBUG=1 prints how often the graph is re-read (for tuning idle cost).
         let debug = std::env::var_os("NIZHO_DOTS_DEBUG").is_some();
         let mut count = 0u64;
         loop {
-            std::thread::sleep(Duration::from_millis(100));
-            let due = {
-                let mut ev = last_event.lock().unwrap();
-                match *ev {
-                    Some(t) if t.elapsed() >= DEBOUNCE => {
-                        *ev = None;
-                        true
-                    }
-                    _ => last_run.elapsed() >= SAFETY_REFRESH,
-                }
+            // Sleep until the debounce ends or the safety refresh is due; an event ends the sleep early.
+            let wait = match pending {
+                Some((last, first)) => DEBOUNCE.saturating_sub(last.elapsed()).min(MAX_WAIT.saturating_sub(first.elapsed())),
+                None => SAFETY_REFRESH.saturating_sub(last_run.elapsed()),
             };
-            if !due {
-                continue;
+            match ev_rx.recv_timeout(wait) {
+                Ok(()) => {
+                    let n = Instant::now();
+                    pending = Some((n, pending.map_or(n, |(_, f)| f)));
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
+            pending = None;
             last_run = Instant::now();
             let started = Instant::now();
             let result = snapshot();
@@ -103,6 +123,7 @@ fn watch(tx: mpsc::Sender<Vec<Use>>) {
                     if tx.send(uses).is_err() {
                         return;
                     }
+                    let _ = wake.write_all(&[1]);
                 }
             }
         }
@@ -605,7 +626,10 @@ fn build(app: &gtk4::Application) {
     });
 
     let (tx, rx) = mpsc::channel::<Vec<Use>>();
-    watch(tx);
+    // The worker writes a byte here after each send; the main loop sleeps on it instead of a timer.
+    let (wake_rx, wake_tx) = UnixStream::pair().expect("socketpair");
+    let _ = wake_rx.set_nonblocking(true);
+    watch(tx, wake_tx);
     let mut published = publish_start(&shared);
     update_run_screen(&display, &shared, &published.conn);
     update_corners(&shared);
@@ -637,7 +661,20 @@ fn build(app: &gtk4::Application) {
             refresh();
         });
     }
-    glib::timeout_add_local(Duration::from_millis(250), move || {
+    let mut wake_rx = wake_rx;
+    glib::unix_fd_add_local(wake_rx.as_raw_fd(), glib::IOCondition::IN | glib::IOCondition::HUP, move |_, cond| {
+        let mut buf = [0u8; 64];
+        let mut eof = cond.contains(glib::IOCondition::HUP);
+        loop {
+            match wake_rx.read(&mut buf) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
         while let Ok(uses) = rx.try_recv() {
             publish(&mut published, &uses);
             shared.borrow_mut().uses = uses.clone();
@@ -665,7 +702,11 @@ fn build(app: &gtk4::Application) {
                 start_ticking(&anim, &shared, &display);
             }
         }
-        glib::ControlFlow::Continue
+        if eof {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
     });
 }
 
