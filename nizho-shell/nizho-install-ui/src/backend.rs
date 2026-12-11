@@ -97,6 +97,68 @@ pub struct Outcome {
     pub firmware: String,
 }
 
+/// One line of "Check this laptop". The backend decides everything; the screen only shows it.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct CheckItem {
+    pub title: String,
+    /// "fine", "action" or "unknown".
+    pub status: String,
+    pub detail: String,
+    #[serde(default)]
+    pub action: String,
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Report {
+    pub items: Vec<CheckItem>,
+}
+
+/// The check's lines under their headings: needs action first, then what could not be checked,
+/// then the rest. A status this screen does not know counts as not checked, never as fine.
+pub fn grouped(r: &Report) -> Vec<(&'static str, &'static str, Vec<&CheckItem>)> {
+    let of = |s: &str| match s {
+        "fine" | "action" => s.to_string(),
+        _ => "unknown".to_string(),
+    };
+    [("action", "Needs action"), ("unknown", "Could not check"), ("fine", "Fine")]
+        .into_iter()
+        .map(|(k, title)| (k, title, r.items.iter().filter(|i| of(&i.status) == k).collect::<Vec<_>>()))
+        .filter(|(_, _, v)| !v.is_empty())
+        .collect()
+}
+
+pub fn check() -> Said<Report> {
+    run(&["check"])
+}
+
+/// What the failure page says: its first line, and what the person can do next. `last_step` is
+/// the last step the backend reported; `mode` and `encrypt` are the plan's.
+pub fn after_failure(message: &str, last_step: Option<&str>, mode: &str, encrypt: bool, has_key: bool) -> (&'static str, Vec<String>) {
+    const PHOTO: &str = "Photograph this screen before restarting: the install log is lost when the computer restarts.";
+    if message.starts_with("The install finished") {
+        let mut s = vec![PHOTO.to_string(), "Do not delete or erase anything yet.".into()];
+        if mode == "free" {
+            s.push("Restart and check that the system that was on this computer before still starts.".into());
+        }
+        if encrypt && !has_key {
+            s.push("No recovery key was shown, so do not keep files on this Nizho install that exist nowhere else.".into());
+        }
+        return ("Nizho was copied to the disk, but a check afterwards failed.", s);
+    }
+    let s = match last_step {
+        None | Some("check") => vec!["Nothing was written to any disk.".into(), "Choose Start over to read the disks again and make a new plan.".into()],
+        Some(_) => {
+            let next = match mode {
+                "erase" => "The disk was being erased: treat what was on it as gone. Choose Start over to try the same disk again.",
+                "empty" => "Choose Start over to try again. The disk may now have partitions on it, so it may be offered under “Or erase a disk”.",
+                _ => "The disk may now hold unfinished Nizho partitions in what was free space. Restart and check that the system that was there before still starts. Before trying again, delete the unfinished partitions (see “Remove Nizho from Windows” in Nizho's documentation).",
+            };
+            vec![PHOTO.into(), next.into()]
+        }
+    };
+    ("Nizho was not installed. The installer's own message is below.", s)
+}
+
 /// What the backend said: a result, or a refusal / error message meant for the person.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said<T> {
@@ -139,26 +201,29 @@ pub fn parse<T: for<'de> Deserialize<'de>>(stdout: &str, ok: bool) -> Said<T> {
     if ok {
         return match serde_json::from_str::<T>(text) {
             Ok(v) => Said::Ok(v),
-            Err(e) => Said::Failed(format!("The installer gave an answer this screen could not read ({e}).")),
+            Err(e) => Said::Failed(format!("The installer gave an answer this screen could not read ({e}). {AGAIN}")),
         };
     }
     let last = text.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or("");
     match serde_json::from_str::<serde_json::Value>(last) {
         Ok(v) => {
-            let msg = v["message"].as_str().unwrap_or("The installer stopped without saying why.").to_string();
+            let msg = v["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("The installer stopped without saying why. {AGAIN}"));
             if v["event"] == "refused" {
                 Said::Refused(msg)
             } else {
                 Said::Failed(msg)
             }
         }
-        Err(_) => Said::Failed("The installer could not be started.".into()),
+        Err(_) => Said::Failed(format!("The installer could not be started. {AGAIN}")),
     }
 }
 
+/// What to try when the installer itself misbehaves.
+pub const AGAIN: &str = "Restart the computer and try again. If it happens again, download the installer again and write the USB stick again.";
+
 /// pkexec exits 126 when the password dialog is dismissed or the password is wrong, and 127
 /// when this user may not run the installer at all.
-const NOT_ALLOWED: &str = "Installing needs an administrator password. It was not given, so nothing was read or written. Go back and continue to be asked again.";
+const NOT_ALLOWED: &str = "This needs an administrator password. It was not given, so nothing was read or written. Try again and enter it when asked.";
 
 fn denied(code: Option<i32>) -> bool {
     std::env::var("NIZHO_INSTALL_BACKEND").map(|v| v.trim().is_empty()).unwrap_or(true) && !is_root() && matches!(code, Some(126 | 127))
@@ -168,7 +233,7 @@ fn run<T: for<'de> Deserialize<'de>>(args: &[&str]) -> Said<T> {
     match command(args).stdin(Stdio::null()).stderr(Stdio::null()).output() {
         Ok(o) if denied(o.status.code()) => Said::Refused(NOT_ALLOWED.into()),
         Ok(o) => parse(&String::from_utf8_lossy(&o.stdout), o.status.success()),
-        Err(e) => Said::Failed(format!("The installer could not be started: {e}.")),
+        Err(e) => Said::Failed(format!("The installer could not be started: {e}. {AGAIN}")),
     }
 }
 
@@ -193,6 +258,8 @@ pub enum Event {
     Step(String),
     /// A line of the backend's own log, for the details view.
     Log(String),
+    /// The recovery key, as soon as it exists.
+    Key(String),
     Done(Outcome),
     Failed(String),
 }
@@ -212,6 +279,7 @@ pub fn event(line: &str) -> Option<Event> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     match v["event"].as_str()? {
         "step" => Some(Event::Step(v["step"].as_str()?.to_string())),
+        "recovery_key" => Some(Event::Key(v["key"].as_str()?.to_string())),
         "done" => Some(Event::Done(serde_json::from_value(v["result"].clone()).ok()?)),
         "error" | "refused" => Some(Event::Failed(v["message"].as_str().unwrap_or("The install stopped.").to_string())),
         _ => None,
@@ -225,7 +293,7 @@ pub fn apply(plan_file: String, passphrase: Option<String>, tx: std::sync::mpsc:
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                let _ = tx.send(Event::Failed(format!("The installer could not be started: {e}.")));
+                let _ = tx.send(Event::Failed(format!("The installer could not be started: {e}. {AGAIN}")));
                 return;
             }
         };
@@ -560,6 +628,33 @@ mod tests {
         assert_eq!(event("{\"event\":\"step\",\"step\":\"install\"}"), Some(Event::Step("install".into())));
         let done = event("{\"event\":\"done\",\"result\":{\"boot_entry\":\"Boot0005 Nizho\",\"created\":[],\"kept_unchanged\":true,\"log\":\"x\",\"windows_boot_files_unchanged\":true}}");
         assert!(matches!(done, Some(Event::Done(o)) if o.kept_unchanged && o.windows_boot_files_unchanged == Some(true)));
+    }
+
+    #[test]
+    fn check_lines_are_grouped_by_status() {
+        let r: Report = serde_json::from_str(
+            r#"{"items":[{"id":"a","title":"A","status":"fine","detail":"d","action":""},{"id":"b","title":"B","status":"action","detail":"d","action":"do"},{"id":"c","title":"C","status":"new-kind","detail":"d","action":""}]}"#,
+        )
+        .unwrap();
+        let g: Vec<(&str, Vec<&str>)> = grouped(&r).iter().map(|(_, h, v)| (*h, v.iter().map(|i| i.title.as_str()).collect())).collect();
+        assert_eq!(g, [("Needs action", vec!["B"]), ("Could not check", vec!["C"]), ("Fine", vec!["A"])]);
+    }
+
+    #[test]
+    fn failure_page_says_what_next() {
+        let (sub, s) = after_failure("The disk changed", Some("check"), "free", true, false);
+        assert!(sub.starts_with("Nizho was not installed") && s[0] == "Nothing was written to any disk." && s.len() == 2);
+        let (_, s) = after_failure("bootc failed", Some("install"), "free", true, false);
+        assert!(s[0].contains("log is lost") && s[1].contains("unfinished Nizho partitions"), "{s:?}");
+        let (_, s) = after_failure("bootc failed", Some("install"), "erase", true, false);
+        assert!(s[1].contains("treat what was on it as gone"));
+        let (sub, s) = after_failure("The install finished, but a check afterwards failed: x.", Some("boot-menu"), "free", true, false);
+        assert!(sub.starts_with("Nizho was copied"), "{sub}");
+        assert!(s.iter().any(|l| l.contains("No recovery key was shown")));
+        // With the key on the screen, the page must not also say none was shown.
+        let (_, s) = after_failure("The install finished, but a check afterwards failed: x.", Some("boot-menu"), "free", true, true);
+        assert!(!s.iter().any(|l| l.contains("No recovery key")));
+        assert_eq!(event(r#"{"event":"recovery_key","key":"abc"}"#), Some(Event::Key("abc".into())));
     }
 
     #[test]

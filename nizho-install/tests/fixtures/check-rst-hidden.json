@@ -1,0 +1,14 @@
+{
+  "uefi": false,
+  "disks": [
+    {"path": "/dev/sda", "model": "USB stick", "serial": null, "size_bytes": 16000000000, "transport": "usb", "removable": true, "table": "dos", "partitions": [], "gaps": [], "has_windows": false, "bitlocker": [], "other_linux": [], "in_use": true, "fingerprint": null}
+  ],
+  "pci": [
+    {"address": "0000:00:17.0", "class": 66560, "vendor": 32902, "device": 10286, "driver": "ahci", "remapped_nvme": 1},
+    {"address": "0000:01:00.0", "class": 196608, "vendor": 4318, "device": 9634},
+    {"address": "0000:02:00.0", "class": 163840, "vendor": 5348, "device": 17312},
+    {"address": "0000:03:00.0", "class": 131072, "vendor": 4332, "device": 33128, "driver": "r8169"}
+  ],
+  "power": {"battery": true, "charger": false, "percent": 41},
+  "mem_kib": 2000000
+}
