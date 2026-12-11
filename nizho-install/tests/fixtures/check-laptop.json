@@ -1,0 +1,12 @@
+{
+  "uefi": true,
+  "secure_boot": true,
+  "disks": [],
+  "pci": [
+    {"address": "0000:00:02.0", "class": 196608, "vendor": 32902, "device": 39745, "driver": "i915"},
+    {"address": "0000:00:14.3", "class": 163840, "vendor": 32902, "device": 752, "driver": "iwlwifi", "has_netdev": true},
+    {"address": "0000:00:17.0", "class": 67073, "vendor": 32902, "device": 723, "driver": "ahci"}
+  ],
+  "power": {"battery": true, "charger": true, "percent": 90},
+  "mem_kib": 8050000
+}

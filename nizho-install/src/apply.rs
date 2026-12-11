@@ -69,10 +69,10 @@ pub struct Outcome {
 
 fn read_secret(what: &str) -> Result<String, String> {
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).map_err(|e| format!("could not read the {what}: {e}"))?;
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| format!("could not read the {what}: {e}. Start over and type it again."))?;
     let p = line.trim_end_matches(['\n', '\r']).to_string();
     if p.is_empty() {
-        return Err(format!("The {what} is empty."));
+        return Err(format!("The {what} is empty. Start over and type it again."));
     }
     Ok(p)
 }
@@ -312,7 +312,7 @@ fn write_fallback(esp_mount: &std::path::Path, vendor: &str, root_partuuid: Opti
 
 pub fn apply(p: &Plan) -> Result<Outcome, String> {
     if !run::is_root() {
-        return Err("nizho-install apply must run as root.".into());
+        return Err("nizho-install apply must run as root. Run it with sudo, or install through Install Nizho.".into());
     }
     std::fs::create_dir_all(PLAN_DIR).map_err(|e| e.to_string())?;
     let mut cleanup = Cleanup { mounted_target: false, mounted_boot: false, opened_luks: false };
@@ -399,7 +399,11 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
 
     let recovery_key = if p.encrypt {
         step("keys");
-        Some(enroll(&root, pin.as_deref())?)
+        let key = enroll(&root, pin.as_deref())?;
+        // Sent at once, not only with the final result: a later step can fail on a system that is
+        // already installed, and the key cannot be shown again. Never logged.
+        println!("{}", serde_json::json!({"event": "recovery_key", "key": key}));
+        Some(key)
     } else {
         None
     };
@@ -715,7 +719,8 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
     let _ = esp;
 
     if let Some(first) = failures.first() {
-        return Err(format!("The install finished, but a check afterwards failed: {first} See the install log."));
+        let stop = if first.ends_with('.') { "" } else { "." };
+        return Err(format!("The install finished, but a check afterwards failed: {first}{stop} The details are in {}.", run::LOG));
     }
     Ok(Outcome {
         kept_unchanged: true,

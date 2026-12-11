@@ -1,13 +1,15 @@
 //! nizho-install: the Nizho installer backend.
 //!
 //!   nizho-install probe                      list the disks and what is on them (JSON)
+//!   nizho-install check                      what can be read about this computer (JSON)
 //!   nizho-install plan --disk D --mode M     plan an install with systemd-repart's dry run (JSON)
 //!   nizho-install apply --plan FILE          carry out a reviewed plan (passphrase or PIN on stdin)
 //!
-//! probe and plan write nothing to any disk. apply writes only after checking that the disk is
+//! probe, check and plan write nothing to any disk. apply writes only after checking that the disk is
 //! exactly as it was when the plan was made. Exit codes: 0 done, 1 error, 2 usage, 3 refused.
 
 mod apply;
+mod check;
 mod disk;
 mod plan;
 mod run;
@@ -18,7 +20,7 @@ const DEFAULT_TARGET_IMGREF: &str = "ghcr.io/nizho-os/nizho:latest";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nizho-install probe\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE   (reads the passphrase, or with --tpm the PIN, from stdin when the plan encrypts)"
+        "usage:\n  nizho-install probe\n  nizho-install check\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE   (reads the passphrase, or with --tpm the PIN, from stdin when the plan encrypts)"
     );
     ExitCode::from(2)
 }
@@ -37,7 +39,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else { return usage() };
     if !run::is_root() {
-        return fail(1, "nizho-install must run as root (it reads partition tables and EFI partitions).");
+        return fail(1, "nizho-install must run as root (it reads partition tables and EFI partitions). Run it with sudo, or start Install Nizho, which asks for the password.");
     }
     let _ = std::fs::create_dir_all(plan::PLAN_DIR);
     match cmd.as_str() {
@@ -48,6 +50,10 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(1, &e),
         },
+        "check" => {
+            println!("{}", serde_json::to_string_pretty(&check::evaluate(&check::collect())).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
         "plan" => {
             let (Some(d), Some(m), Some(image)) = (flag(&args, "--disk"), flag(&args, "--mode"), flag(&args, "--image")) else {
                 return usage();
@@ -67,7 +73,7 @@ fn main() -> ExitCode {
                     let json = serde_json::to_string_pretty(&p).unwrap_or_default();
                     let out = flag(&args, "--out").unwrap_or_else(|| format!("{}/plan.json", plan::PLAN_DIR));
                     if let Err(e) = std::fs::write(&out, &json) {
-                        return fail(1, &format!("could not save the plan to {out}: {e}"));
+                        return fail(1, &format!("could not save the plan to {out}: {e}. Choose a place that can be written to with --out and plan again."));
                     }
                     println!("{json}");
                     ExitCode::SUCCESS
@@ -79,7 +85,7 @@ fn main() -> ExitCode {
             let Some(path) = flag(&args, "--plan") else { return usage() };
             let p: plan::Plan = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
                 Ok(p) => p,
-                Err(e) => return fail(1, &format!("could not read the plan {path}: {e}")),
+                Err(e) => return fail(1, &format!("could not read the plan {path}: {e}. Make a new one with nizho-install plan.")),
             };
             match apply::apply(&p) {
                 Ok(o) => {
