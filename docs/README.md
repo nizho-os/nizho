@@ -21,6 +21,7 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **When we shipped DP1** — the gate it had to pass |
 | [`RELEASE-NOTES-DP1.md`](RELEASE-NOTES-DP1.md) | **What's in DP1** — and its honest known issues |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | **What changed** — release by release |
+| [`TESTED-LAPTOPS.md`](TESTED-LAPTOPS.md) | **Which laptops have had an install** — recorded facts only |
 | [`FIELD-NOTES.md`](FIELD-NOTES.md) | **What using it feels like** — the experiential lens |
 | [`DP2.md`](DP2.md) | **Facts already merged** since DP1 (queued for the next build) |
 | [`FUTURE-CONSIDERATIONS.md`](FUTURE-CONSIDERATIONS.md) | **Ideas** — candidate work, committed to nothing |
