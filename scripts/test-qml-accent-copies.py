@@ -30,6 +30,14 @@ for f in FILES:
             digests[d] = hashlib.sha256(p.read_bytes()).hexdigest()
     check(len(set(digests.values())) == 1, f"{f} copies differ: {digests}")
 
+# 1a. Accent.qml must not start processes or poll
+for d in DIRS:
+    p = ROOT / d / "contents/ui/Accent.qml"
+    if p.is_file():
+        t = p.read_text()
+        for bad in ("kreadconfig6", "P5Support"):
+            check(bad not in t, f"{p} contains {bad}")
+
 # 1b. the privacy indicator's shared text, used by the bar pill and quick settings
 CAPTURE_DIRS = ["desktop/plasma-statuspill", "desktop/plasma-quicksettings"]
 cap = {d: (ROOT / d / "contents/ui/Captures.js") for d in CAPTURE_DIRS}

@@ -21,9 +21,9 @@ PlasmoidItem {
     Plasmoid.status: vdi.numberOfDesktops > 1 ? PlasmaCore.Types.ActiveStatus
                                               : PlasmaCore.Types.HiddenStatus
 
-    // The user's accent (kdeglobals AccentColor). The panel's own theme colours are Breeze's, so
-    // the pager reads it itself; it is always visible, so it polls.
-    Accent { id: acc; poll: true }
+    // The user's accent: the Plasma style's colours are Breeze's, but Breeze leaves the selection
+    // colour out, so Kirigami's highlight comes from the user's colour scheme (accent included).
+    Accent { id: acc }
 
     TaskManager.VirtualDesktopInfo { id: vdi }
 
