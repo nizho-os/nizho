@@ -344,18 +344,24 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
     touch /home/nizhosetup/.hushlogin && \
     chown nizhosetup:nizhosetup /home/nizhosetup/.bash_profile /home/nizhosetup/.hushlogin
 
-# Nizho default wallpapers, one per look and accent: the outline of the Nizho mark in the accent colour, with three
-# neutral contour lines around it, no text, rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh).
-# default.png (the dark one) backs the login and lock screens. Users can change them.
-COPY desktop/wallpapers/make-default.sh /tmp/make-default.sh
+# Nizho default wallpapers. The green desktop defaults are the emerald ribbon pictures (desktop/wallpapers/ribbon-*.png),
+# one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). The blue ones and the login and
+# lock screen pictures are the generated outline of the Nizho mark, with three neutral contour lines around it, no text,
+# rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh). default.png (the dark mark) backs the
+# dark login and lock screens, login-light.png the light login. Users can change them.
+COPY desktop/wallpapers/make-default.sh desktop/wallpapers/make-ribbon.sh /tmp/
+COPY desktop/wallpapers/ribbon-light.png desktop/wallpapers/ribbon-dark.png /tmp/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick && \
     mkdir -p /usr/share/nizho/wallpapers && \
-    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-light.png 3840 2160 light && \
-    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-dark.png 3840 2160 dark && \
+    for l in light dark; do \
+      L=$(echo "$l" | sed 's/^./\U&/'); \
+      sh /tmp/make-ribbon.sh /tmp/ribbon-$l.png /usr/share/wallpapers/Nizho-$L/contents/images 0.60 0.42 /usr/share/nizho/wallpapers/default-$l.png; \
+    done && \
+    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default.png 3840 2160 dark && \
+    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/login-light.png 3840 2160 light && \
     sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-light-blue.png 3840 2160 light blue && \
     sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-dark-blue.png 3840 2160 dark blue && \
-    cp /usr/share/nizho/wallpapers/default-dark.png /usr/share/nizho/wallpapers/default.png && \
-    rm /tmp/make-default.sh && \
+    rm /tmp/make-default.sh /tmp/make-ribbon.sh /tmp/ribbon-light.png /tmp/ribbon-dark.png && \
     dnf remove -y -q ImageMagick
 
 # nizho-tools .desktop files for launcher search
@@ -462,6 +468,11 @@ RUN rpm -e plasma-welcome && \
 
 # Nizho icon theme (dark plates, green line glyphs; inherits breeze-dark).
 COPY desktop/nizho-icons/ /usr/share/icons/Nizho/
+# The start button, dock and menus name these icons, and an icon that only the Nizho theme has
+# is not found when another icon theme is in use. hicolor is searched by every theme.
+RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
+    cp /usr/share/icons/Nizho/scalable/apps/nizho-*.svg /usr/share/icons/hicolor/scalable/apps/ && \
+    { gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true; }
 
 # The KDE spin already ships power profiles (tuned-ppd — same D-Bus API as
 # power-profiles-daemon, which CONFLICTS with it) plus kio-extras and
@@ -589,9 +600,13 @@ RUN systemctl enable nizho-bootc-status.timer nizho-bootc-status.path
 RUN for look in Dark Light; do for acc in "" -Blue; do \
       l=$(echo $look | tr A-Z a-z); s=$(echo "$acc" | tr A-Z a-z); d=/usr/share/wallpapers/Nizho-$look$acc; \
       mkdir -p $d/contents/images && \
-      ln -sf /usr/share/nizho/wallpapers/default-$l$s.png $d/contents/images/3840x2160.png && \
+      [ -e $d/contents/images/3840x2160.jpg ] || ln -sf /usr/share/nizho/wallpapers/default-$l$s.png $d/contents/images/3840x2160.png && \
       printf '{"KPlugin":{"Id":"Nizho-%s%s","Name":"Nizho %s%s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$look" "$acc" "$look" "$(echo "$acc" | tr - ' ')" > $d/metadata.json; \
     done; done && \
+    for L in Light Dark; do \
+      d=/usr/share/wallpapers/Nizho-$L/contents/images; \
+      [ "$(find $d -maxdepth 1 -name '*.jpg' | wc -l)" = 8 ] && [ -z "$(find $d -type l)" ] || { echo "wallpaper package Nizho-$L: want exactly 8 jpg and no symlink" >&2; exit 1; }; \
+    done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=Nizho-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
@@ -813,7 +828,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
     cp -a /usr/share/sddm/themes/nizho /usr/share/sddm/themes/nizho-light && \
     sed -i -e 's/^look=.*/look=light/' \
-           -e 's|^background=.*|background=/usr/share/nizho/wallpapers/default-light.png|' \
+           -e 's|^background=.*|background=/usr/share/nizho/wallpapers/login-light.png|' \
            /usr/share/sddm/themes/nizho-light/theme.conf && \
     sed -i -e 's/^Name=.*/Name=Nizho Light/' -e 's/^Theme-Id=.*/Theme-Id=nizho-light/' \
            /usr/share/sddm/themes/nizho-light/metadata.desktop && \
@@ -835,7 +850,9 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
       if [ $v = dark ]; then n=Dark; else n=Light; fi && \
       cp /usr/share/plasma/desktoptheme/breeze-$v/colors /usr/share/plasma/desktoptheme/breeze-$v/plasmarc $d/ && \
       printf '{"KPlugin": {"Id": "nizho-%s", "Name": "Nizho %s", "Description": "Breeze %s with Nizho panels and popups", "License": "LGPL-2.1-or-later"}, "X-Plasma-API": "5.0"}\n' \
-        $v $n $n > $d/metadata.json || exit 1; \
+        $v $n $n > $d/metadata.json && \
+      # Fail if Breeze's colors ever gains a selection colour: the widgets take their accent from the user's scheme only while it is missing. \
+      ! awk '/^\[/{s=($0=="[Colors:Selection]")} s&&/^BackgroundNormal=/{f=1} END{exit !f}' $d/colors || exit 1; \
     done && \
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \

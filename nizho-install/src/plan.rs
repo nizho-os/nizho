@@ -14,7 +14,7 @@ pub const MIN_ESP_FREE: u64 = 30 * MIB;
 /// Size of a separate EFI partition Nizho creates when it cannot share the existing one.
 pub const NEW_ESP_SIZE: u64 = 512 * MIB;
 /// The page that explains how to remove Nizho from Windows (docs/REMOVE-FROM-WINDOWS.md).
-pub const REMOVE_DOC_URL: &str = "https://github.com/thulasiramk-2310/Nizho/blob/master/docs/REMOVE-FROM-WINDOWS.md";
+pub const REMOVE_DOC_URL: &str = "https://github.com/nizho-os/nizho/blob/main/docs/REMOVE-FROM-WINDOWS.md";
 /// GPT name of the EFI partition Nizho creates when it does not share one.
 pub const NEW_ESP_LABEL: &str = "nizho-esp";
 pub const BOOT_SIZE: u64 = 2 * GIB;
@@ -128,6 +128,13 @@ pub fn has_tpm2() -> bool {
         && std::path::Path::new("/dev/tpmrm0").exists()
 }
 
+/// What to do about legacy BIOS mode (the plan's refusal and the laptop check).
+pub const TO_UEFI: &str = "In the firmware settings, turn off Legacy or CSM boot and start this stick again in UEFI mode. A Windows installed in legacy mode stops starting after that change, so check first (in Windows: System Information, BIOS Mode).";
+/// Ends a refusal about the planned change itself.
+const PLAN_NEXT: &str = "Nothing was written. Go back and pick another option or disk.";
+/// Ends a refusal about the image the installer carries.
+const IMAGE_NEXT: &str = "Nothing was written. If you started from the USB stick, download the installer again and write the stick again.";
+
 /// A refusal: the install is not safe or not possible as asked. The message is for the person.
 pub struct Refusal(pub String);
 
@@ -171,7 +178,7 @@ pub fn choose_esp(esps: &[EspInfo], largest_gap: u64, vendor: &str) -> Result<Es
         None => "This disk has no EFI system partition Nizho can use.".to_string(),
     };
     Err(format!(
-        "{why} The largest free area is {}; Nizho with its own EFI partition needs a free area of {}.",
+        "{why} The largest free area is {}; Nizho with its own EFI partition needs a free area of {}. Make the free area bigger, for example by shrinking a Windows drive in Disk Management.",
         gb(largest_gap),
         gb(MIN_FREE + NEW_ESP_SIZE)
     ))
@@ -180,10 +187,10 @@ pub fn choose_esp(esps: &[EspInfo], largest_gap: u64, vendor: &str) -> Result<Es
 /// Whether a disk allows a mode, and why not. Pure: used by both the plan and the screens.
 pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.in_use {
-        return Err("This disk holds the system that is running now.".into());
+        return Err("This disk holds the system that is running now. Pick another disk, or start the computer from the Nizho USB stick.".into());
     }
     if d.size_bytes < MIN_FREE {
-        return Err(format!("This disk is {}; Nizho needs at least {}.", gb(d.size_bytes), gb(MIN_FREE)));
+        return Err(format!("This disk is {}; Nizho needs at least {}. Pick a bigger disk.", gb(d.size_bytes), gb(MIN_FREE)));
     }
     match mode {
         Mode::Erase => Ok(()),
@@ -191,12 +198,12 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
             if d.partitions.is_empty() {
                 Ok(())
             } else {
-                Err("This disk has partitions on it.".into())
+                Err("This disk has partitions on it. Pick another disk, or erase this one if nothing on it is needed.".into())
             }
         }
         Mode::Free => {
             if d.table.as_deref() != Some("gpt") {
-                return Err("Nizho installs next to another system only on disks with a GPT partition table.".into());
+                return Err("Nizho installs next to another system only on disks with a GPT partition table. To keep what is on this disk, pick another disk, or back it up and convert it to GPT first (Microsoft's tool for the Windows disk is MBR2GPT).".into());
             }
             let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
             choose_esp(&d.esps, largest, vendor)?;
@@ -588,47 +595,49 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let r = |e: String| Refusal(e);
     // The keyboard layout ends up on the kernel command line: allow layout names only.
     if req.keymap.is_empty() || !req.keymap.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err(Refusal(format!("\"{}\" is not a keyboard layout name.", req.keymap)));
+        return Err(Refusal(format!("\"{}\" is not a keyboard layout name. Go back to the first page and pick one from the list.", req.keymap)));
     }
     if req.tpm && !req.encrypt {
-        return Err(Refusal("Unlocking with the TPM chip needs encryption.".into()));
+        return Err(Refusal("Unlocking with the TPM chip needs encryption. Turn encryption on, or do not ask for the TPM chip.".into()));
     }
     if req.tpm && !has_tpm2() {
         return Err(Refusal("This computer has no TPM 2.0 chip Nizho can use. Go back and choose a passphrase instead.".into()));
     }
     if !std::path::Path::new("/sys/firmware/efi").exists() {
-        return Err(Refusal("This computer was started in legacy BIOS mode. Nizho installs only on computers started in UEFI mode.".into()));
+        return Err(Refusal(format!("This computer was started in legacy BIOS mode. Nizho installs only on computers started in UEFI mode. {TO_UEFI}")));
     }
-    let disks = disk::probe().map_err(r)?;
+    let plan_err = |e: String| Refusal(format!("{e} {PLAN_NEXT}"));
+    let image_err = |e: String| Refusal(format!("The installer image could not be read: {e} {IMAGE_NEXT}"));
+    let disks = disk::probe().map_err(|e| Refusal(format!("{e}. Nothing was written. Restart the computer and try again.")))?;
     let d = disks
         .into_iter()
         .find(|d| d.path == req.disk)
-        .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to.", req.disk)))?;
-    let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(r)? } else { String::new() };
+        .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to. If it was unplugged, plug it in, then go back and read the disks again.", req.disk)))?;
+    let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(image_err)? } else { String::new() };
     check_mode(&d, req.mode, &vendor).map_err(r)?;
 
     let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };
     let root_min = root_min_for(req.mode, &d, esp_choice.as_ref());
     let parts: Vec<Partition> = d.partitions.iter().map(|p| p.part.clone()).collect();
-    write_definitions(req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(r)?;
+    write_definitions(req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
     let empty_arg = req.mode.empty_arg();
-    let rows = dry_run(&d.path, empty_arg).map_err(r)?;
+    let rows = dry_run(&d.path, empty_arg).map_err(plan_err)?;
     let kept: Vec<Partition> = match req.mode {
         Mode::Free => d.partitions.iter().map(|p| p.part.clone()).collect(),
         _ => Vec::new(),
     };
     let sector = 512;
-    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(r)?;
+    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(plan_err)?;
 
-    let entry_label = entry_label(&req.image).map_err(r)?;
+    let entry_label = entry_label(&req.image).map_err(image_err)?;
     let efi_out = run::stdout("efibootmgr", &["-v"]).unwrap_or_default();
     let entries = disk::parse_efibootmgr(&efi_out);
     let (firmware_before, boot_order_before) = disk::parse_efibootmgr_v(&efi_out);
     let replaces: Vec<(String, String)> = entries.into_iter().filter(|(_, l)| *l == entry_label).collect();
     if !replaces.is_empty() && entry_label != "Nizho" {
         return Err(Refusal(format!(
-            "Installing would remove the firmware boot entry \"{}\" (Boot{}), which may belong to another system. This Nizho image still names its entry \"{}\".",
+            "Installing would remove the firmware boot entry \"{}\" (Boot{}), which may belong to another system. This Nizho image still names its entry \"{}\". Nothing was written. Get a newer Nizho installer.",
             entry_label, replaces[0].0, entry_label
         )));
     }
@@ -985,7 +994,7 @@ mod tests {
         let e = choose_esp(&disk::testfx::esps("hp100"), 10 * GIB, "fedora").unwrap_err();
         assert_eq!(
             e,
-            "The EFI system partition /dev/vda1 has 4 MB free; Nizho needs 30 MB there. The largest free area is 10.0 GB; Nizho with its own EFI partition needs a free area of 40.5 GB."
+            "The EFI system partition /dev/vda1 has 4 MB free; Nizho needs 30 MB there. The largest free area is 10.0 GB; Nizho with its own EFI partition needs a free area of 40.5 GB. Make the free area bigger, for example by shrinking a Windows drive in Disk Management."
         );
     }
 
@@ -1192,7 +1201,7 @@ mod tests {
     fn windows_view_describes_disk_management() {
         assert_eq!(
             view("hp100"),
-            "In Windows Disk Management, Nizho is the 2.0 GB and 57.5 GB partitions right after the 24.0 GB Windows partition, and the 512 MB EFI System Partition after them. To remove Nizho, see “Remove Nizho from Windows” (https://github.com/thulasiramk-2310/Nizho/blob/master/docs/REMOVE-FROM-WINDOWS.md)."
+            "In Windows Disk Management, Nizho is the 2.0 GB and 57.5 GB partitions right after the 24.0 GB Windows partition, and the 512 MB EFI System Partition after them. To remove Nizho, see “Remove Nizho from Windows” (https://github.com/nizho-os/nizho/blob/main/docs/REMOVE-FROM-WINDOWS.md)."
         );
         let w = view("win260");
         assert!(w.starts_with("In Windows Disk Management, Nizho is the 2.0 GB and ") && w.contains("partitions right after the 24.0 GB Windows partition. To remove Nizho"), "{w}");

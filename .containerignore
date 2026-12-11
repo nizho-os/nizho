@@ -5,7 +5,7 @@ output/
 OVMF_*.qcow2
 
 # Boot/test scratch + screenshots
-*.png
+/*.png
 *.log
 
 # VCS

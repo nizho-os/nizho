@@ -3,7 +3,7 @@
 //! backend (`nizho-install`, see backend.rs): it reads the disks, plans the change with
 //! systemd-repart's dry run, and writes only after the review.
 //!
-//! Pages: welcome (keyboard, before you start) → where (one card per possible install) →
+//! Pages: welcome (keyboard, before you start) → check this laptop (readable without installing) → where (one card per possible install) →
 //! encryption → review (the backend's plan, line by line) → installing → done / failed.
 //!
 //! Previews for design review: NIZHO_INSTALL_PREVIEW=<page> opens a window that walks itself to
@@ -30,9 +30,9 @@ use look::sp;
 
 const APP_ID: &str = "org.nizho.install";
 const PLAN_FILE: &str = "/run/nizho-install/plan.json";
-const PAGES: &[&str] = &["welcome", "where", "encrypt", "review", "installing", "done", "failed"];
+const PAGES: &[&str] = &["welcome", "check", "where", "encrypt", "review", "installing", "done", "failed"];
 /// Ridge peak for each page (the setup's ridge has nine).
-const STOPS: &[usize] = &[0, 2, 4, 6, 7, 8, 7];
+const STOPS: &[usize] = &[0, 1, 2, 4, 6, 7, 8, 7];
 /// The backend's steps, in order, with what the person reads for each.
 const STEPS: &[(&str, &str)] = &[
     ("check", "Checking the disk again"),
@@ -150,8 +150,35 @@ fn mmss(d: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// One line of the laptop check: a mark, what it is, what was read and, if any, what to do.
+/// It sits in a list, so Tab and the arrow keys walk (and so scroll) the lines.
+fn check_line(item: &backend::CheckItem, status: &str) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, sp(14));
+    let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    dot.add_css_class("ai-dot");
+    dot.add_css_class(match status {
+        "action" => "warn",
+        "fine" => "create",
+        _ => "wait",
+    });
+    dot.set_valign(gtk4::Align::Start);
+    dot.set_margin_top(sp(7));
+    row.append(&dot);
+    let text = gtk4::Box::new(gtk4::Orientation::Vertical, sp(3));
+    text.set_hexpand(true);
+    text.append(&label(&item.title, "ai-check-title"));
+    text.append(&label(&item.detail, "ai-card-sub"));
+    if !item.action.is_empty() {
+        text.append(&label(&item.action, "ai-line"));
+    }
+    row.append(&text);
+    row
+}
+
 #[derive(Default)]
 struct St {
+    /// A laptop check is running.
+    checking: bool,
     keymap: String,
     choices: Vec<Choice>,
     /// Disk names for the erase confirmation, by path.
@@ -165,6 +192,8 @@ struct St {
     /// The last page shows a recovery key and the person said it is saved.
     key_shown: bool,
     key_saved: bool,
+    /// The recovery key of this install, kept for the failure page.
+    late_key: Option<String>,
     plan: Option<Plan>,
     last_step: Option<String>,
     installing: bool,
@@ -185,6 +214,8 @@ struct App {
     st: RefCell<St>,
     image: String,
     preview: Option<String>,
+    // check
+    check_body: gtk4::Box,
     // where
     where_body: gtk4::Box,
     // encryption
@@ -291,7 +322,7 @@ impl App {
             "",
         ));
         before.append(&dot_line(
-            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines and on one laptop so far.",
+            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines. No Nizho install on a real laptop is recorded yet.",
             "",
         ));
         if backend::on_battery() {
@@ -300,6 +331,11 @@ impl App {
         wbody.append(&before);
         let wsub = label("Nothing is written to any disk until you confirm on the review page.", "oobe-sub");
         pages.add_named(&page("Before you install", &wsub, &wbody), Some("welcome"));
+
+        // ── check this laptop ──
+        let check_body = gtk4::Box::new(gtk4::Orientation::Vertical, sp(12));
+        let csub = label("Reads this laptop's hardware and disks and changes nothing. Only what is listed was checked: this is not a test of Nizho on this laptop.", "oobe-sub");
+        pages.add_named(&page("Check this laptop", &csub, &check_body), Some("check"));
 
         // ── where ──
         let where_body = gtk4::Box::new(gtk4::Orientation::Vertical, sp(12));
@@ -427,6 +463,7 @@ impl App {
             st: RefCell::new(St { keymap: keymaps[us].clone(), encrypt: true, tpm_chip, use_tpm: tpm_chip, ..Default::default() }),
             image,
             preview,
+            check_body,
             where_body,
             pass: pass.clone(),
             again: again.clone(),
@@ -533,7 +570,7 @@ impl App {
             (true, Some(old)) => motion::exit(&old, switch),
             _ => switch(),
         }
-        self.step_lbl.set_text(&if i < 4 { format!("{} of 4", i + 1) } else { String::new() });
+        self.step_lbl.set_text(&if i < 5 { format!("{} of 5", i + 1) } else { String::new() });
         self.err.set_visible(false);
         self.refresh();
     }
@@ -542,11 +579,12 @@ impl App {
     fn refresh(self: &Rc<Self>) {
         let st = self.st.borrow();
         let name = self.name();
-        self.back.set_visible(matches!(name, "where" | "encrypt" | "review"));
+        self.back.set_visible(matches!(name, "check" | "where" | "encrypt" | "review"));
         self.next.set_visible(name != "installing");
         self.next.remove_css_class("ai-danger");
         let (text, ok) = match name {
             "welcome" => ("Continue", true),
+            "check" => ("Continue", !st.checking),
             "where" => ("Continue", st.picked.is_some()),
             "encrypt" => {
                 let pin = st.use_tpm;
@@ -580,16 +618,22 @@ impl App {
                 (if erase { "Erase and install" } else { "Install Nizho" }, st.plan.is_some())
             }
             "done" => ("Restart", !st.key_shown || st.key_saved),
-            "failed" => ("Start over", true),
+            "failed" => ("Start over", !st.key_shown || st.key_saved),
             _ => ("Continue", false),
         };
         self.next.set_label(text);
         self.next.set_sensitive(ok);
     }
 
+    fn go(self: &Rc<Self>, name: &str) {
+        if let Some(i) = PAGES.iter().position(|p| *p == name) {
+            self.show(i, true);
+        }
+    }
+
     fn backward(self: &Rc<Self>) {
         let i = self.cur.get();
-        if (1..=3).contains(&i) {
+        if (1..=4).contains(&i) {
             self.show(i - 1, true);
         }
     }
@@ -597,30 +641,122 @@ impl App {
     fn forward(self: &Rc<Self>) {
         match self.name() {
             "welcome" => {
-                self.show(1, true);
+                self.go("check");
+                self.run_check();
+            }
+            "check" => {
+                self.go("where");
                 self.load_choices();
             }
-            "where" => self.show(2, true),
+            "where" => self.go("encrypt"),
             "encrypt" => {
-                self.show(3, true);
+                self.go("review");
                 self.load_plan();
             }
             "review" => self.confirm_install(),
-            "done" => {
-                if let Err(e) = backend::restart() {
-                    self.err.set_text(&format!("Could not restart ({e}). Hold the power button to turn the computer off."));
-                    self.err.set_visible(true);
-                }
-            }
+            "done" => self.restart(),
             "failed" => {
                 {
                     let mut st = self.st.borrow_mut();
                     st.picked = None;
                     st.plan = None;
                 }
-                self.show(0, true);
+                self.go("welcome");
             }
             _ => {}
+        }
+    }
+
+    /// Asks the backend to read the laptop. One check at a time: it mounts EFI partitions.
+    fn run_check(self: &Rc<Self>) {
+        if self.st.borrow().checking {
+            return;
+        }
+        self.st.borrow_mut().checking = true;
+        clear(&self.check_body);
+        self.check_body.append(&busy("Checking this laptop…"));
+        self.refresh();
+        let a = self.clone();
+        glib::spawn_future_local(async move {
+            let said = gio::spawn_blocking(backend::check).await.unwrap_or_else(|_| Said::Failed(format!("The check stopped unexpectedly. {}", backend::AGAIN)));
+            a.fill_check(said);
+        });
+    }
+
+    fn fill_check(self: &Rc<Self>, said: Said<backend::Report>) {
+        clear(&self.check_body);
+        self.st.borrow_mut().checking = false;
+        match said {
+            Said::Ok(r) => {
+                let groups = backend::grouped(&r);
+                let count = |k: &str| groups.iter().find(|g| g.0 == k).map_or(0, |g| g.2.len());
+                let need = match count("action") {
+                    1 => "1 needs action".to_string(),
+                    n => format!("{n} need action"),
+                };
+                self.check_body.append(&label(&format!("{need} · {} could not be checked · {} fine", count("unknown"), count("fine")), "ai-disk"));
+                for (status, heading, items) in &groups {
+                    let g = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                    g.set_margin_top(sp(14));
+                    g.append(&label(heading, "ai-section"));
+                    let list = gtk4::ListBox::new();
+                    list.add_css_class("ai-list");
+                    list.set_selection_mode(gtk4::SelectionMode::None);
+                    list.set_show_separators(true);
+                    for item in items {
+                        list.append(&check_line(item, status));
+                    }
+                    g.append(&list);
+                    self.check_body.append(&g);
+                }
+            }
+            Said::Refused(m) | Said::Failed(m) => {
+                self.check_body.append(&label(&m, "oobe-err"));
+                self.check_body.append(&label("Nothing was changed. You can check again, or continue: the installer still checks each disk before it writes.", "oobe-note"));
+            }
+        }
+        let tools = gtk4::Box::new(gtk4::Orientation::Horizontal, sp(12));
+        tools.set_margin_top(sp(20));
+        let again = gtk4::Button::with_label("Check again");
+        again.add_css_class("oobe-back");
+        let a = self.clone();
+        again.connect_clicked(move |_| a.run_check());
+        let leave = gtk4::Button::with_label("Restart without installing");
+        leave.add_css_class("oobe-back");
+        let a = self.clone();
+        leave.connect_clicked(move |_| a.confirm_restart());
+        tools.append(&again);
+        tools.append(&leave);
+        self.check_body.append(&tools);
+        self.refresh();
+        if self.name() == "check" {
+            self.next.grab_focus();
+        }
+        if self.preview.is_some() {
+            self.auto();
+        }
+    }
+
+    /// Leaving from the check, for example to change a firmware setting.
+    fn confirm_restart(self: &Rc<Self>) {
+        let d = adw::AlertDialog::new(Some("Restart the computer?"), Some("Nothing has been installed. Save your work in any other open program first."));
+        d.add_response("cancel", "Cancel");
+        d.add_response("restart", "Restart");
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let a = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r == "restart" {
+                a.restart();
+            }
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn restart(&self) {
+        if let Err(e) = backend::restart() {
+            self.err.set_text(&format!("Could not restart ({e}). Hold the power button to turn the computer off."));
+            self.err.set_visible(true);
         }
     }
 
@@ -646,7 +782,7 @@ impl App {
                 Said::Refused(m) | Said::Failed(m) => Err(m),
             })
             .await
-            .unwrap_or_else(|_| Err("Reading the disks stopped unexpectedly.".into()));
+            .unwrap_or_else(|_| Err(format!("Reading the disks stopped unexpectedly. {}", backend::AGAIN)));
             a.fill_choices(found);
         });
     }
@@ -657,13 +793,14 @@ impl App {
             Ok(v) => v,
             Err(m) => {
                 self.where_body.append(&label(&m, "oobe-err"));
+                self.where_body.append(&label("Go back and continue to read the disks again.", "oobe-note"));
                 return;
             }
         };
         // Usable installs first, then the ones that need room made, then erasing.
         choices.sort_by_key(|c| (c.destructive, c.refused.is_some()));
         if choices.iter().all(|c| c.refused.is_some()) {
-            self.where_body.append(&label("No disk in this computer can take Nizho as it is.", "ai-disk"));
+            self.where_body.append(&label("No disk in this computer can take Nizho as it is. Go back to Check this laptop to see what was found.", "ai-disk"));
         }
         let mut group: Option<gtk4::ToggleButton> = None;
         let mut erase_heading = false;
@@ -688,7 +825,7 @@ impl App {
                 inner.add_css_class("ai-card");
                 inner.add_css_class("ai-refused");
                 self.where_body.append(&inner);
-                if c.mode == "free" {
+                if c.mode == "free" && c.refused.as_ref().is_some_and(|w| w.contains("free area")) {
                     let how = gtk4::Expander::new(Some("How to make room next to Windows"));
                     how.add_css_class("ai-adv");
                     how.set_child(Some(&label(
@@ -720,7 +857,7 @@ impl App {
         }
         if choices.is_empty() {
             self.where_body.append(&label(
-                "No disk was found that Nizho can install on. Disks smaller than 40 GB and the disk this installer runs from are not offered.",
+                "No disk was found that Nizho can install on. Disks smaller than 40 GB and the disk this installer runs from are not offered. Go back to Check this laptop to see what was found; Check again after plugging in a disk or changing firmware settings.",
                 "oobe-sub",
             ));
         }
@@ -778,7 +915,7 @@ impl App {
         glib::spawn_future_local(async move {
             let said = gio::spawn_blocking(move || backend::plan(&c.disk, c.mode, encrypt, tpm, &keymap, &image, PLAN_FILE))
                 .await
-                .unwrap_or_else(|_| Said::Failed("Planning stopped unexpectedly.".into()));
+                .unwrap_or_else(|_| Said::Failed(format!("Planning stopped unexpectedly. {}", backend::AGAIN)));
             a.fill_review(said);
         });
     }
@@ -905,7 +1042,13 @@ impl App {
         }
         self.st.borrow_mut().step_start = None;
         self.log_lbl.set_text("");
-        self.show(4, true);
+        {
+            let mut st = self.st.borrow_mut();
+            st.late_key = None;
+            st.key_shown = false;
+            st.key_saved = false;
+        }
+        self.go("installing");
         let (tx, rx) = mpsc::channel();
         backend::apply(PLAN_FILE.into(), passphrase, tx);
         let a = self.clone();
@@ -922,6 +1065,7 @@ impl App {
                         let start = st.log.len().saturating_sub(14);
                         a.log_lbl.set_text(&st.log[start..].join("\n"));
                     }
+                    Event::Key(k) => a.st.borrow_mut().late_key = Some(k),
                     Event::Done(o) => {
                         a.finished(Ok(o));
                         return glib::ControlFlow::Break;
@@ -963,6 +1107,36 @@ impl App {
                 r.spinner.start();
             }
         }
+    }
+
+    /// The recovery key with the box that has to be ticked before leaving the page.
+    fn key_box(self: &Rc<Self>, k: &str, tpm: bool) -> gtk4::Box {
+        let kb = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
+        kb.set_margin_top(sp(28));
+        kb.append(&label("Recovery key", "ai-section"));
+        // Two lines of four groups; the dashes are part of the key when it is typed.
+        let groups: Vec<&str> = k.split('-').collect();
+        let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.to_string() };
+        let key = label(&shown, "ai-key");
+        key.set_selectable(true);
+        kb.append(&key);
+        kb.append(&label(
+            if tpm {
+                "Nizho asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+            } else {
+                "This key opens the disk if the passphrase is forgotten. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+            },
+            "oobe-note",
+        ));
+        let saved = gtk4::CheckButton::with_label("I have written down or photographed the recovery key");
+        saved.add_css_class("oobe-tool");
+        let a = self.clone();
+        saved.connect_toggled(move |c| {
+            a.st.borrow_mut().key_saved = c.is_active();
+            a.refresh();
+        });
+        kb.append(&saved);
+        kb
     }
 
     fn finished(self: &Rc<Self>, r: Result<Outcome, String>) {
@@ -1011,32 +1185,7 @@ impl App {
                     st.key_saved = false;
                 }
                 if let Some(k) = &o.recovery_key {
-                    let kb = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
-                    kb.set_margin_top(sp(28));
-                    kb.append(&label("Recovery key", "ai-section"));
-                    // Two lines of four groups; the dashes are part of the key when it is typed.
-                    let groups: Vec<&str> = k.split('-').collect();
-                    let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.clone() };
-                    let key = label(&shown, "ai-key");
-                    key.set_selectable(true);
-                    kb.append(&key);
-                    kb.append(&label(
-                        if tpm {
-                            "Nizho asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
-                        } else {
-                            "This key opens the disk if the passphrase is forgotten. Write it down or take a photo, and keep it away from this computer. It is shown only now."
-                        },
-                        "oobe-note",
-                    ));
-                    let saved = gtk4::CheckButton::with_label("I have written down or photographed the recovery key");
-                    saved.add_css_class("oobe-tool");
-                    let a = self.clone();
-                    saved.connect_toggled(move |c| {
-                        a.st.borrow_mut().key_saved = c.is_active();
-                        a.refresh();
-                    });
-                    kb.append(&saved);
-                    self.done_body.append(&kb);
+                    self.done_body.append(&self.key_box(k, tpm));
                 }
                 let view = self.st.borrow().plan.as_ref().map(|p| p.windows_view.clone()).unwrap_or_default();
                 if !view.is_empty() {
@@ -1070,25 +1219,34 @@ impl App {
                     "",
                 ));
                 self.done_body.append(&next);
-                self.show(5, true);
+                self.go("done");
             }
             Err(m) => {
-                self.fail_sub.set_text("Nizho was not installed. The installer's own message is below.");
+                let (sub, next, last, key, tpm) = {
+                    let st = self.st.borrow();
+                    let mode = st.plan.as_ref().map(|p| p.mode.as_str()).unwrap_or_default();
+                    let (sub, next) = backend::after_failure(&m, st.last_step.as_deref(), mode, st.encrypt, st.late_key.is_some());
+                    (sub, next, st.last_step.clone(), st.late_key.clone(), st.plan.as_ref().is_some_and(|p| p.tpm))
+                };
+                self.fail_sub.set_text(sub);
                 clear(&self.fail_body);
                 let msg = label(&m, "ai-log");
                 msg.add_css_class("ai-message");
                 msg.set_selectable(true);
                 self.fail_body.append(&msg);
-                let last = self.st.borrow().last_step.clone();
-                match last.as_deref() {
-                    None | Some("check") => self.fail_body.append(&dot_line("Nothing was written to any disk.", "")),
-                    Some(s) => {
-                        let text = STEPS.iter().find(|(k, _)| *k == s).map(|(_, t)| *t).unwrap_or(s);
-                        self.fail_body.append(&dot_line(&format!("It stopped at: {text}."), "erase"));
-                    }
+                if let Some(s) = last.as_deref().filter(|s| *s != "check") {
+                    let text = STEPS.iter().find(|(k, _)| *k == s).map(|(_, t)| *t).unwrap_or(s);
+                    self.fail_body.append(&dot_line(&format!("It stopped at: {text}."), "erase"));
+                }
+                for line in &next {
+                    self.fail_body.append(&dot_line(line, ""));
                 }
                 self.fail_body.append(&dot_line(&format!("The install log is at {}.", backend::LOG), ""));
-                self.show(6, true);
+                if let Some(k) = key {
+                    self.st.borrow_mut().key_shown = true;
+                    self.fail_body.append(&self.key_box(&k, tpm));
+                }
+                self.go("failed");
             }
         }
     }
@@ -1100,11 +1258,13 @@ impl App {
         let a = self.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
             let i = a.cur.get();
-            if i >= t || i >= 4 {
+            if i >= t || i >= 5 {
                 return;
             }
             match a.name() {
                 "welcome" => a.forward(),
+                // The check forwards once its answer is on screen.
+                "check" if !a.st.borrow().checking => a.forward(),
                 "where" => {
                     let pick: usize = std::env::var("NIZHO_INSTALL_PICK").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
                     let cards: Vec<gtk4::ToggleButton> = {

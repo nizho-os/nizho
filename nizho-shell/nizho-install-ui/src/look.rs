@@ -136,12 +136,18 @@ button.ai-card label.ai-card-title {{ font-size: 17px; font-weight: 600; color: 
 .ai-dot {{ min-width: 9px; min-height: 9px; border-radius: 5px; background-color: {line}; }}
 .ai-dot.create {{ background-color: {ok}; }}
 .ai-dot.erase {{ background-color: {err}; }}
+.ai-dot.warn {{ background-color: {warn}; }}
 .ai-dot.wait {{ background-color: transparent; border: 1.5px solid {fieldline}; min-width: 7px; min-height: 7px; }}
 .ai-time {{ font-size: 15px; color: {faint}; font-feature-settings: \"tnum\"; }}
 .ai-message {{ font-size: 13px; color: {fg}; background-color: {hover}; border-radius: 10px; padding: 14px 18px; }}
 .ai-disk {{ font-size: 19px; font-weight: 600; color: {fg}; }}
 .ai-warnbox {{ background-color: {warnbg}; border-radius: 10px; padding: 14px 18px; }}
 .ai-warnbox label {{ font-size: 15px; color: {fg}; }}
+list.ai-list {{ background: none; background-color: transparent; color: {fg}; }}
+list.ai-list > row {{ background: none; background-color: transparent; padding: 12px 4px; }}
+list.ai-list > row:focus-visible {{ outline: 2px solid {faint}; outline-offset: -2px; }}
+.ai-check-title {{ font-size: 16px; font-weight: 600; color: {fg}; }}
+list.ai-list.separators > row:not(:last-child) {{ border-bottom: 1px solid {line}; }}
 .ai-ok {{ font-size: 16px; color: {ok}; font-weight: 600; }}
 
 .ai-key {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 20px; color: {fg}; background-color: {hover}; border-radius: 10px; padding: 16px 20px; letter-spacing: 1px; }}

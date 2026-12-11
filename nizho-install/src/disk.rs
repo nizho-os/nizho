@@ -212,6 +212,9 @@ pub struct Disk {
     pub in_use: bool,
     /// sha256 of `sfdisk --json` output: the plan is refused if this changes before install.
     pub fingerprint: Option<String>,
+    /// A filesystem or RAID signature on the whole disk, not inside a partition.
+    #[serde(default)]
+    pub fs: Option<String>,
 }
 
 impl Disk {
@@ -245,6 +248,8 @@ struct LsblkDev {
     model: Option<String>,
     #[serde(default)]
     serial: Option<String>,
+    #[serde(default)]
+    fstype: Option<String>,
     #[serde(default)]
     children: Option<Vec<LsblkDev>>,
 }
@@ -353,7 +358,7 @@ fn collect_hashes(path: &Path, root: &str, out: &mut BTreeMap<String, String>) {
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
     let in_use = disks_in_use();
-    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL"])?;
+    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE"])?;
     let doc: LsblkDoc = serde_json::from_str(&out).map_err(|e| format!("could not read the disk list: {e}"))?;
     let mut disks = Vec::new();
     for d in doc.blockdevices {
@@ -364,7 +369,7 @@ pub fn probe() -> Result<Vec<Disk>, String> {
         if name.starts_with("zram") || name.starts_with("loop") || name.starts_with("sr") {
             continue;
         }
-        disks.push(read_disk(
+        let mut disk = read_disk(
             &d.path,
             d.model.map(|s| s.trim().to_string()),
             d.serial,
@@ -372,7 +377,9 @@ pub fn probe() -> Result<Vec<Disk>, String> {
             d.tran,
             d.rm.unwrap_or(false),
             in_use.contains(&d.path),
-        ));
+        );
+        disk.fs = d.fstype;
+        disks.push(disk);
     }
     Ok(disks)
 }
@@ -434,6 +441,7 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         other_linux,
         in_use,
         fingerprint,
+        fs: None,
     }
 }
 

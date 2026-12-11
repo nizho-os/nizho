@@ -55,6 +55,19 @@ function parse(output, props) {
     return out
 }
 
+// The same map from a D-Bus property read; null if any asked-for property is missing.
+function fromProps(map, props) {
+    if (!map) return null
+    var out = {}
+    for (var i = 0; i < props.length; i++) {
+        var v = map[props[i]]
+        if (v === undefined || v === null) return null
+        if (typeof v === "object" && v.value !== undefined) v = v.value  // strings/numbers arrive wrapped
+        out[props[i]] = v
+    }
+    return out
+}
+
 function ago(secs) {
     secs = Math.round(secs)
     if (secs < 5) return "just now"
