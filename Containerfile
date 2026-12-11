@@ -344,18 +344,24 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
     touch /home/nizhosetup/.hushlogin && \
     chown nizhosetup:nizhosetup /home/nizhosetup/.bash_profile /home/nizhosetup/.hushlogin
 
-# Nizho default wallpapers, one per look and accent: the outline of the Nizho mark in the accent colour, with three
-# neutral contour lines around it, no text, rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh).
-# default.png (the dark one) backs the login and lock screens. Users can change them.
-COPY desktop/wallpapers/make-default.sh /tmp/make-default.sh
+# Nizho default wallpapers. The green desktop defaults are the emerald ribbon pictures (desktop/wallpapers/ribbon-*.png),
+# one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). The blue ones and the login and
+# lock screen pictures are the generated outline of the Nizho mark, with three neutral contour lines around it, no text,
+# rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh). default.png (the dark mark) backs the
+# dark login and lock screens, login-light.png the light login. Users can change them.
+COPY desktop/wallpapers/make-default.sh desktop/wallpapers/make-ribbon.sh /tmp/
+COPY desktop/wallpapers/ribbon-light.png desktop/wallpapers/ribbon-dark.png /tmp/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick && \
     mkdir -p /usr/share/nizho/wallpapers && \
-    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-light.png 3840 2160 light && \
-    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-dark.png 3840 2160 dark && \
+    for l in light dark; do \
+      L=$(echo "$l" | sed 's/^./\U&/'); \
+      sh /tmp/make-ribbon.sh /tmp/ribbon-$l.png /usr/share/wallpapers/Nizho-$L/contents/images 0.60 0.42 /usr/share/nizho/wallpapers/default-$l.png; \
+    done && \
+    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default.png 3840 2160 dark && \
+    sh /tmp/make-default.sh /usr/share/nizho/wallpapers/login-light.png 3840 2160 light && \
     sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-light-blue.png 3840 2160 light blue && \
     sh /tmp/make-default.sh /usr/share/nizho/wallpapers/default-dark-blue.png 3840 2160 dark blue && \
-    cp /usr/share/nizho/wallpapers/default-dark.png /usr/share/nizho/wallpapers/default.png && \
-    rm /tmp/make-default.sh && \
+    rm /tmp/make-default.sh /tmp/make-ribbon.sh /tmp/ribbon-light.png /tmp/ribbon-dark.png && \
     dnf remove -y -q ImageMagick
 
 # nizho-tools .desktop files for launcher search
@@ -589,9 +595,13 @@ RUN systemctl enable nizho-bootc-status.timer nizho-bootc-status.path
 RUN for look in Dark Light; do for acc in "" -Blue; do \
       l=$(echo $look | tr A-Z a-z); s=$(echo "$acc" | tr A-Z a-z); d=/usr/share/wallpapers/Nizho-$look$acc; \
       mkdir -p $d/contents/images && \
-      ln -sf /usr/share/nizho/wallpapers/default-$l$s.png $d/contents/images/3840x2160.png && \
+      [ -e $d/contents/images/3840x2160.jpg ] || ln -sf /usr/share/nizho/wallpapers/default-$l$s.png $d/contents/images/3840x2160.png && \
       printf '{"KPlugin":{"Id":"Nizho-%s%s","Name":"Nizho %s%s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$look" "$acc" "$look" "$(echo "$acc" | tr - ' ')" > $d/metadata.json; \
     done; done && \
+    for L in Light Dark; do \
+      d=/usr/share/wallpapers/Nizho-$L/contents/images; \
+      [ "$(find $d -maxdepth 1 -name '*.jpg' | wc -l)" = 8 ] && [ -z "$(find $d -type l)" ] || { echo "wallpaper package Nizho-$L: want exactly 8 jpg and no symlink" >&2; exit 1; }; \
+    done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=Nizho-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
@@ -813,7 +823,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
     cp -a /usr/share/sddm/themes/nizho /usr/share/sddm/themes/nizho-light && \
     sed -i -e 's/^look=.*/look=light/' \
-           -e 's|^background=.*|background=/usr/share/nizho/wallpapers/default-light.png|' \
+           -e 's|^background=.*|background=/usr/share/nizho/wallpapers/login-light.png|' \
            /usr/share/sddm/themes/nizho-light/theme.conf && \
     sed -i -e 's/^Name=.*/Name=Nizho Light/' -e 's/^Theme-Id=.*/Theme-Id=nizho-light/' \
            /usr/share/sddm/themes/nizho-light/metadata.desktop && \

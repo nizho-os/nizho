@@ -58,9 +58,11 @@ set_icons() {
         kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
 }
 
-WALL=/usr/share/nizho/wallpapers/default-$LOOK.png
+# The default desktop wallpaper is a Plasma wallpaper package (a folder of
+# screen-shaped images); Plasma picks the closest one for each screen.
+if [ "$LOOK" = light ]; then WALL=/usr/share/wallpapers/Nizho-Light; else WALL=/usr/share/wallpapers/Nizho-Dark; fi
 CUSTOM=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
-case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
+case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
 
 # Applying a scheme can rewrite the accent. With no accent argument, put back what the user had.
 KEEP_ACCENT=$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)
@@ -153,5 +155,5 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
-[ -f "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
+[ -e "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
 exit 0
