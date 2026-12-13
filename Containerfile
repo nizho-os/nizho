@@ -891,5 +891,11 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
       /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
-      /usr/libexec/nizho-install /usr/bin/nizho-install-ui && \
+      /usr/libexec/nizho-install /usr/bin/nizho-install-ui
+
+# Keep updates small: leave out the package manager's logs, which differ on every build, and give the
+# files that no Fedora package owns a piece of their own (the script says why). Must stay last.
+RUN --mount=type=bind,source=scripts/mark-own-files.py,target=/tmp/mark-own-files.py \
+    rm -f /var/log/dnf5.log* && \
+    python3 -I /tmp/mark-own-files.py && \
     bootc container lint

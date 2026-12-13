@@ -8,6 +8,8 @@
 set -eu
 SRC=$1 OUT=$2 FX=${3:-0.60} FY=${4:-0.42} PNG4K=${5:-}
 mkdir -p "$OUT"
+# One thread and a fixed seed: the same grain, so the same file, on every image build.
+export MAGICK_THREAD_LIMIT=1
 SIZE=$(magick identify -format '%w %h' "$SRC")
 SW=${SIZE% *} SH=${SIZE#* }
 one() {
@@ -19,11 +21,11 @@ one() {
         printf "RW=%d RH=%d X=%d Y=%d\n", rw, rh, x, y }')"
     if [ -n "$PNG4K" ] && [ "$W" = 3840 ]; then
         magick "$SRC" -depth 16 -filter Lanczos -resize "${RW}x${RH}!" -crop "${W}x${H}+${X}+${Y}" +repage \
-            -attenuate 0.25 +noise Uniform -depth 8 -quality 95 -sampling-factor 4:4:4 -write "$OUT/${W}x${H}.jpg" \
-            -define png:compression-level=6 "$PNG4K"
+            -seed 1 -attenuate 0.25 +noise Uniform -depth 8 -quality 95 -sampling-factor 4:4:4 -write "$OUT/${W}x${H}.jpg" \
+            -define png:compression-level=6 -define png:exclude-chunks=date,time "$PNG4K"
     else
         magick "$SRC" -depth 16 -filter Lanczos -resize "${RW}x${RH}!" -crop "${W}x${H}+${X}+${Y}" +repage \
-            -attenuate 0.25 +noise Uniform -depth 8 -quality 95 -sampling-factor 4:4:4 "$OUT/${W}x${H}.jpg"
+            -seed 1 -attenuate 0.25 +noise Uniform -depth 8 -quality 95 -sampling-factor 4:4:4 "$OUT/${W}x${H}.jpg"
     fi
 }
 # 16:9, 16:10, 3:2, 4:3, 21:9, 32:9, 5:4, and 9:16 for a screen turned on its side
