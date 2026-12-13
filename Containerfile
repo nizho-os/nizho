@@ -141,6 +141,11 @@ COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
 COPY desktop/kwin-scripts/nizho-showdesktop /usr/share/kwin/scripts/nizho-showdesktop
 COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-keys
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
+# A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
+# browser. Restart just the graphics process instead.
+COPY desktop/kwin-scripts/nizho-unstick-helper /usr/libexec/nizho-unstick
+COPY desktop/kwin-scripts/nizho-unstick@.service /usr/lib/systemd/user/nizho-unstick@.service
+COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
