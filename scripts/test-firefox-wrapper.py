@@ -12,6 +12,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 PROFILE = '.local/share/nizho/firefox-profile'
+CACHE = '.cache/nizho-firefox'
 
 
 APP_ID = 'org.nizho.SandboxedFirefox'
@@ -61,6 +62,10 @@ if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
 print(json.dumps(args))
 """)
         fake.chmod(0o755)
+        # Stands in for the desktop's answer about light or dark.
+        busctl = self.bin / 'busctl'
+        busctl.write_text('#!/bin/sh\n[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
+        busctl.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
@@ -162,8 +167,10 @@ print(json.dumps(args))
         args = json.loads(result.stdout)
         profile = self.home / PROFILE
         self.assertEqual(self.binds(args),
-                         [(str(self.home / 'Downloads'),) * 2, (str(profile), str(self.home / '.mozilla'))])
+                         [(str(self.home / 'Downloads'),) * 2, (str(profile), str(self.home / '.mozilla')),
+                          (str(self.home / CACHE), str(self.home / '.cache/mozilla'))])
         self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.home / CACHE).stat().st_mode), 0o700)
         self.assertEqual(profile.stat().st_uid, os.getuid())
         # No tmpfs sits on the profile or on anything under the home folder.
         tmpfs = [args[i + 1] for i, arg in enumerate(args) if arg == '--tmpfs']
@@ -205,16 +212,56 @@ print(json.dumps(args))
         self.assertNotIn('/etc/passwd', args)
         self.assertEqual(args[-1], '/usr/bin/firefox-unwrapped')
 
-    def test_private_session_differs_from_the_saved_one_only_by_the_profile(self):
+    def test_private_session_differs_from_the_saved_one_only_by_the_profile_and_cache(self):
         self.plain_home()
         saved = same_launch(json.loads(self.run_wrapper('--shell', '-c', 'true').stdout))
         private = same_launch(json.loads(self.run_wrapper('--private-session', '--shell', '-c', 'true').stdout))
         # Only the app id differs, so the document folder is a different one.
         private = [a.replace('.SandboxedFirefox.Private', '.SandboxedFirefox') for a in private]
-        extra = ['--bind', str(self.home / PROFILE), str(self.home / '.mozilla')]
+        extra = ['--bind', str(self.home / PROFILE), str(self.home / '.mozilla'),
+                 '--bind', str(self.home / CACHE), str(self.home / '.cache/mozilla')]
         cut = saved.index('--chdir')
         self.assertEqual(saved[cut - len(extra):cut], extra)
         self.assertEqual(saved[:cut - len(extra)] + saved[cut:], private)
+
+    def test_a_cache_folder_that_is_a_link_is_refused(self):
+        (self.home / '.cache').mkdir()
+        (self.home / CACHE).symlink_to(self.home, target_is_directory=True)
+        result = self.run_wrapper()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('not a link', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def look(self, scheme=None, saved=None):
+        self.env['FAKE_SCHEME'] = scheme or ''
+        if saved:
+            (self.home / '.config').mkdir(exist_ok=True)
+            (self.home / '.config' / 'nizho-look').write_text(saved + '\n')
+        args = json.loads(self.run_wrapper().stdout)
+        return args[args.index('GTK_THEME') + 1] if 'GTK_THEME' in args else None
+
+    def test_dark_follows_the_desktop_and_then_the_saved_look(self):
+        self.assertIsNone(self.look())
+        self.assertEqual(self.look('1'), 'Adwaita:dark')
+        self.assertIsNone(self.look('2'))
+        self.assertEqual(self.look(saved='dark'), 'Adwaita:dark')
+        self.assertIsNone(self.look('2', saved='dark'), "the desktop's answer wins")
+        self.assertIsNone(self.look(saved='light'))
+
+    def test_the_only_devices_are_one_render_node_and_the_unopenable_display_node(self):
+        for mode in [(), ('--private-session',)]:
+            args = json.loads(self.run_wrapper(*mode).stdout)
+            devices = self.pairs(args, '--dev-bind')
+            self.assertLessEqual(len(devices), 1)
+            for src, dst in devices:
+                self.assertEqual(src, dst)
+                self.assertRegex(src, r'^/dev/dri/renderD\d+$')
+            for src, dst in self.pairs(args, '--ro-bind-try'):
+                self.assertFalse(src.startswith('/dev/') and not re.match(r'/dev/dri/card\d+$', src), src)
+                if src.startswith('/sys/'):
+                    self.assertIn(os.path.basename(src), ['uevent', 'vendor', 'device', 'subsystem_vendor',
+                                                          'subsystem_device', 'revision', 'class'])
+            self.assertNotIn('/sys', [src for flag in ['--bind', '--ro-bind'] for src, _ in self.pairs(args, flag)])
 
     def test_symlinked_profile_folder_is_refused(self):
         outside = self.root / 'outside'
@@ -279,7 +326,7 @@ print(json.dumps(args))
             self.assertEqual(unshare, ['--unshare-ipc', '--unshare-pid', '--unshare-uts'])
             self.assertIn('--die-with-parent', args)
             # /etc is still the same allowlist.
-            etc = sorted(dst for _, dst in self.pairs(args, '--ro-bind-try'))
+            etc = sorted(dst for _, dst in self.pairs(args, '--ro-bind-try') if not dst.startswith(('/sys/', '/dev/dri/')))
             self.assertEqual(etc, sorted('/etc/' + n for n in [
                 'resolv.conf', 'hosts', 'nsswitch.conf', 'ssl', 'pki', 'fonts', 'localtime',
                 'ld.so.cache', 'ld.so.conf.d', 'alternatives']))
@@ -389,8 +436,12 @@ print(json.dumps(args))
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(result.stdout.split()), ['.mozilla', 'Downloads'])
+        self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((self.home / PROFILE / 'kept').read_text(), 'kept\n')
+        display = 'for n in /dev/dri/card*; do [ -e "$n" ] || continue; (exec 3<"$n") 2>/dev/null && echo "opened $n"; done; true'
+        result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', display], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
         result = subprocess.run(['bash', str(self.wrapper), '--private-session', '--shell', '-c',
                                  'cd "$HOME" && ls -A && mkdir .mozilla && echo gone > .mozilla/gone'],
                                 env=self.env, capture_output=True, text=True, timeout=30)
@@ -407,6 +458,12 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(policies['DisableFirefoxStudies'], True)
         self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': True})
         self.assertIs(policies['EnableTrackingProtection']['Value'], True)
+
+    def test_fedora_start_page_tile_and_bookmarks_are_off_and_can_be_changed(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertIs(policies['NoDefaultBookmarks'], True)
+        self.assertEqual(policies['Preferences']['browser.startup.homepage'], {'Value': 'about:home', 'Status': 'default'})
+        self.assertEqual(policies['Preferences']['browser.newtabpage.pinned'], {'Value': '[]', 'Status': 'default'})
 
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
