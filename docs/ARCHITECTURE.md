@@ -132,7 +132,7 @@ A token change happens in the spec first, then both implementation layers.
 ## Boot chain
 
 GRUB (bootupd; systemd-boot blocked upstream, see PHASE3-FINDINGS.md) →
-UKI-capable kernel + initramfs with Plymouth (nizho theme, rhgb quiet) →
+kernel + initramfs with Plymouth (nizho theme, rhgb quiet) →
 composefs root pivot → systemd → sddm.service (nizho QML theme) →
 Plasma Wayland session → nizhod already active (system service since early boot).
 
