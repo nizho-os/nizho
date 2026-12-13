@@ -1,0 +1,86 @@
+#!/bin/bash
+# nizho-typing: type Tamil or Hindi next to the normal keyboard. Runs as the user, changes only
+# files in their own ~/.config, and takes effect at the next sign-in.
+#
+#   nizho-typing ta-sound      Tamil by sound (vanakkam gives வணக்கம்)
+#   nizho-typing ta-tamil99    Tamil99 keyboard
+#   nizho-typing hi-sound      Hindi by sound (namaste gives नमस्ते)
+#   nizho-typing hi-inscript   InScript keyboard
+#   nizho-typing off           back to the normal keyboard only
+#
+# It uses fcitx5, which KWin starts. fcitx5 and not ibus: ibus keeps one language for every window, so
+# an administrator password typed while Tamil is on would get Tamil letters hidden behind the dots.
+# fcitx5 remembers the language per app and starts each one in the normal keyboard.
+# Not run at all until one of these is chosen.
+set -euo pipefail
+
+starter=/usr/share/applications/fcitx5-wayland-launcher.desktop
+conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+
+case "${1:-}" in
+    ta-sound)    method=m17n_ta_nizho ;;
+    ta-tamil99)  method=m17n_ta_tamil99 ;;
+    hi-sound)    method=m17n_hi_itrans ;;
+    hi-inscript) method=m17n_hi_inscript2 ;;
+    off)         method= ;;
+    *) echo "usage: nizho-typing ta-sound|ta-tamil99|hi-sound|hi-inscript|off" >&2; exit 2 ;;
+esac
+
+if [ -z "$method" ]; then
+    # Only our own setting is undone. An input method the user picked in System Settings stays.
+    if [ "$(kreadconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod)" = "$starter" ]; then
+        kwriteconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod --delete
+    fi
+    exit 0
+fi
+
+# The normal keyboard is the first layout the user has, us when none is set.
+layout=$(kreadconfig6 --file "$conf/kxkbrc" --group Layout --key LayoutList)
+layout=${layout%%,*}
+[[ "$layout" =~ ^[a-z]{2,8}$ ]] || layout=us
+
+mkdir -p "$conf/fcitx5/conf"
+cat > "$conf/fcitx5/profile" <<PROFILE
+[Groups/0]
+Name=Default
+Default Layout=$layout
+DefaultIM=$method
+
+[Groups/0/Items/0]
+Name=keyboard-$layout
+Layout=
+
+[Groups/0/Items/1]
+Name=$method
+Layout=
+
+[GroupOrder]
+0=Default
+PROFILE
+
+# Meta+Space is the only shortcut kept. fcitx5's others would take keys people use (a tap on left Shift
+# switches language). Its clipboard history is off: it would keep copied text.
+cat > "$conf/fcitx5/config" <<'CONFIG'
+[Hotkey]
+AltTriggerKeys=
+EnumerateGroupForwardKeys=
+EnumerateGroupBackwardKeys=
+TogglePreedit=
+
+[Hotkey/TriggerKeys]
+0=Super+space
+
+[Behavior]
+ActiveByDefault=False
+ShareInputState=No
+
+[Behavior/DisabledAddons]
+0=clipboard
+1=quickphrase
+2=unicode
+CONFIG
+
+# The keyboard layout stays the one set in System Settings.
+printf 'Allow Overriding System XKB Settings=False\n' > "$conf/fcitx5/conf/wayland.conf"
+
+kwriteconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod "$starter"
