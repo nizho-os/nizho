@@ -216,6 +216,19 @@ exactly that: we haven't tried it.
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not
   tested in a VM or on hardware.
+- **Tamil and Hindi typing.** Setup's language page can add a second way to type: Tamil by
+  sound, Tamil99, Hindi by sound or Hindi InScript. Picking Tamil or Hindi as the language
+  suggests the by-sound one. The Windows key and Space switch to it and back. Tamil by sound
+  is our own table (`system/typing/ta-nizho.mim`), because m17n's turn "vanakkam" into
+  வனக்கம். It is a fixed set of rules: it does not learn or suggest words, so a short "pesu"
+  gives பெசு and பேசு needs "pEsu". It uses fcitx5, which runs only for people who chose one of
+  these (about 25 MB in our test). fcitx5's own clipboard history is off. Each app starts in the
+  normal keyboard, so an administrator password window opened while Tamil was on took English
+  letters. A password box in the same app can still take Tamil letters. To change it later, run
+  `nizho-typing` in a terminal and sign in again; there is no Settings page for it yet. With
+  typing on, Plasma's on-screen keyboard does not start. Tested on 2026-12-13 with Fedora 44's
+  KWin 6.8.4 in a hidden desktop with simulated key presses, in GTK and Qt text boxes. Not yet
+  tried in a booted image, on the lock screen, in Firefox or on hardware.
 - **Language and keyboard in setup.** Setup has a page where you pick a language
   and a keyboard layout from lists on the computer; picking a language suggests a
   layout. The choice is applied at account creation with `localectl` and the
