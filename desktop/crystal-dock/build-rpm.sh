@@ -1,6 +1,6 @@
 #!/bin/sh
 # Rebuild Fedora's crystal-dock package with nizho-look.patch and
-# nizho-per-user.patch. Runs in the dock-builder stage of the Containerfile;
+# nizho-per-user.patch, nizho-discovery.patch and nizho-scopes.patch. Runs in the dock-builder stage of the Containerfile;
 # the RPM lands in /build/out/.
 set -eu
 cd /build
@@ -15,13 +15,15 @@ for source in crystal-dock-*.src.rpm; do
     }
     rpm -i "$source"
 done
-cp nizho-look.patch nizho-per-user.patch ~/rpmbuild/SOURCES/
+cp nizho-look.patch nizho-per-user.patch nizho-discovery.patch nizho-scopes.patch ~/rpmbuild/SOURCES/
 spec=~/rpmbuild/SPECS/crystal-dock.spec
-sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho2/' \
-       -e '/^Source0:/a Patch100:       nizho-look.patch\nPatch101:       nizho-per-user.patch' \
+sed -i -e 's/^Release:\( *\)\([^%]*\)/Release:\1\2.nizho3/' \
+       -e '/^Source0:/a Patch100:       nizho-look.patch\nPatch101:       nizho-per-user.patch\nPatch102:       nizho-discovery.patch\nPatch103:       nizho-scopes.patch' \
        -e '/^BuildRequires:  cmake(LayerShellQt)/a BuildRequires:  cmake(KF6WindowSystem)' "$spec"
 grep -q '^Patch100:' "$spec"
 grep -q '^Patch101:' "$spec"
+grep -q '^Patch102:' "$spec"
+grep -q '^Patch103:' "$spec"
 grep -q 'cmake(KF6WindowSystem)' "$spec"
 dnf builddep -y -q "$spec"
 rpmbuild -bb --nocheck --define 'debug_package %{nil}' "$spec" >/build/rpmbuild.log 2>&1 || { tail -40 /build/rpmbuild.log; exit 1; }

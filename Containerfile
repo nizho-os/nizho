@@ -45,11 +45,13 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 
 # Stage 2b: the dock. Fedora's crystal-dock source package rebuilt with
 # crystal-dock/nizho-look.patch (blurred background, label bubble, divider
-# before Trash) and nizho-per-user.patch (one dock per account, not per
-# computer).
+# before Trash), nizho-per-user.patch (one dock per account, not per
+# computer), nizho-discovery.patch (new apps and their icons found while the
+# dock runs) and nizho-scopes.patch (each app runs apart from the dock).
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
-COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/build-rpm.sh /build/
+COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
+     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
