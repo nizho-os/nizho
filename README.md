@@ -63,7 +63,7 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| Install Apps (called Capsule in DP1) | App store front end for Flathub | VM |
+| App Library (called Capsule in DP1) | App store front end for Flathub | VM |
 | KDE Plasma look | Nizho theme, icons, cursor, sounds, wallpaper | VM, two laptops (ArkaOS builds) |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
