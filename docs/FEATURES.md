@@ -199,7 +199,7 @@ exactly that: we haven't tried it.
   can be turned off in System Settings. Tested in a VM with a virtual touchpad.
   Not yet on a real one.
 - **Installing apps shows what they can reach first.** `nizho install NAME`, and
-  Install Apps' Install button, print what a Flathub app asks for in plain words
+  the App Library's Install button, print what a Flathub app asks for in plain words
   (all your files, every device, the internet and so on) and ask before
   installing it for your account only. The text comes from Flathub's published
   metadata. It limits nothing by itself and does not make an app safe. We read
