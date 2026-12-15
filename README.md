@@ -14,7 +14,7 @@
 > **Nizho is a separate project that began as a copy of [ArkaOS](https://github.com/thulasiramk-2310/Arka).** Both were
 > created by Thulasiram K ([thulasiramk-2310](https://github.com/thulasiramk-2310)); ArkaOS continues on its own. Every test result in this README and in
 > [docs/TEST-LOG.md](docs/TEST-LOG.md) dated before 2026-11-01 was recorded on ArkaOS builds. The first Nizho image
-> was built and booted in a VM on 2026-11-01 (splash, setup, login and desktop all came up). Nothing has been tested on real hardware under the Nizho name.
+> was built and booted in a VM on 2026-11-01 (splash, setup, login and desktop all came up). Nothing has been tested on real hardware under the Nizho name. ArkaOS builds have run on two laptops ([details](docs/HARDWARE.md)).
 
 <p align="center">
   <img src="assets/branding/hero.svg" width="100%" alt="Nizho layers from top to bottom: you, the desktop, nizhod (the privacy daemon), the immutable image, the Linux kernel, hardware"/>
@@ -40,9 +40,9 @@ setting is in place. It does not mean your apps or your network traffic are
 private.
 
 > **Read this first.** Nizho is a developer preview. Don't rely on it to
-> protect anything important yet. An ArkaOS build booted on one real laptop, the
-> installer has only been tested in a VM, and nothing here is a security
-> guarantee. See the [threat model](docs/THREAT-MODEL.md) and
+> protect anything important yet. ArkaOS builds have run on two laptops, installed
+> next to Windows; Nizho itself and its installer have only been tested in a VM,
+> and nothing here is a security guarantee. See the [threat model](docs/THREAT-MODEL.md) and
 > [SECURITY.md](SECURITY.md).
 
 ## Developer Preview 1
@@ -63,11 +63,11 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| Capsule | App store front end for Flathub | VM |
-| KDE Plasma look | Nizho theme, icons, cursor, sounds, wallpaper | VM, one laptop |
+| Install Apps (called Capsule in DP1) | App store front end for Flathub | VM |
+| KDE Plasma look | Nizho theme, icons, cursor, sounds, wallpaper | VM, two laptops (ArkaOS builds) |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
-| Wi-Fi, Bluetooth, power profiles | KDE's own tools | Included in the image; Wi-Fi seen on one laptop |
+| Wi-Fi, Bluetooth, power profiles | KDE's own tools | Included in the image; Wi-Fi seen on two laptops (ArkaOS builds) |
 | Search, clipboard, file previews | KDE's own tools | VM |
 
 Details: [Release Notes](docs/RELEASE-NOTES-DP1.md) · [Changelog](CHANGELOG.md)
@@ -77,7 +77,7 @@ Details: [Release Notes](docs/RELEASE-NOTES-DP1.md) · [Changelog](CHANGELOG.md)
 The work since DP1 is grouped below. Almost all of it has been tested in a virtual machine only, and each feature
 says exactly what was and was not tested. The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 
-- **Real hardware:** a first USB boot on one laptop, and what it found.
+- **Real hardware (ArkaOS builds):** a USB boot and then an install next to Windows on one laptop, an install next to Windows on a second one, and what they found.
 - **Installing, updating, rolling back:** an installer ISO with disk encryption, signed updates, automatic rollback.
 - **Privacy and security:** setting checks, the browser sandbox, app permissions, the firewall.
 - **Desktop:** the Nizho look, dock, launcher, top bar, spaces, shortcuts ([list](docs/SHORTCUTS.md)), Light and Dark, green or blue.
@@ -86,8 +86,8 @@ says exactly what was and was not tested. The full list is in [docs/FEATURES.md]
 - **For developers:** VARA and Git in setup.
 - **Toolbx:** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
 
-Still a developer preview: the installer is new and VM-tested only, we have one
-hardware data point, and the known rough edges are in the release validation notes and the field notes.
+Still a developer preview: the Nizho installer is new and VM-tested only, only two
+laptops have run ArkaOS builds, and the known rough edges are in the release validation notes and the field notes.
 
 ### Known gaps
 
@@ -98,7 +98,7 @@ What a daily-use desktop needs that Nizho does not do yet, or that nobody has te
 - **Backing up your files:** rollback protects the system, not your documents. Settings has a Backup page that saves your files, encrypted, to a drive you choose ([details](docs/BACKUP.md)). The tool was tested on a development computer and the page in a virtual machine, not with a real external drive. Nothing warns you if a scheduled backup fails. It is not an offsite backup.
 - **Bringing your files over:** `nizho-import` copies your documents and pictures from a Windows or macOS drive without changing the drive or overwriting your files ([details](docs/IMPORT.md)). It is a command-line tool, tested with temporary folders only, not on real drives. It does not bring apps, browser data or passwords.
 - **Language and keyboard:** setup now asks for both. It has unit tests and a preview render, but has not yet been run in a booted image. We have not checked how much of the desktop is translated into each language.
-- **Never tried:** printing, scanning, webcam, several monitors, Bluetooth pairing, hibernate (the kernel lockdown setting turns it off), suspend on any machine except the one laptop, and any hardware beyond that laptop. See [docs/HARDWARE.md](docs/HARDWARE.md).
+- **Never tried:** printing, scanning, webcam, several monitors, Bluetooth pairing, hibernate (the kernel lockdown setting turns it off), suspend on any machine except those two laptops (on the second, the built-in screen can stay black after sleep), and any other hardware. See [docs/HARDWARE.md](docs/HARDWARE.md).
 
 VPN: not tested. The Containerfile names no VPN package, and we have not checked which VPN types the KDE package group brings.
 
@@ -253,7 +253,7 @@ does anything, and [nizho-wm](https://github.com/nizho-os/nizho-wm), a composito
 | [Features](docs/FEATURES.md) | what has been built since DP1 and how each part was tested |
 | [Test log](docs/TEST-LOG.md) | what was tested, where, and what was not |
 | [Evidence](docs/EVIDENCE.md) | how each claim is labelled, and the status of the ten main claims |
-| [Hardware](docs/HARDWARE.md) | the one tested laptop, what is untested, how to send a report |
+| [Hardware](docs/HARDWARE.md) | the two tested laptops, what is untested, how to send a report |
 | [Backup](docs/BACKUP.md) · [Import](docs/IMPORT.md) | the file backup and file import tools, with limits |
 | [Will my app run?](docs/APP-COMPATIBILITY.md) | what the read-only system means for your apps |
 | [Threat model](docs/THREAT-MODEL.md) | what Nizho does and does not protect against |

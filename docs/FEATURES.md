@@ -22,8 +22,8 @@ exactly that: we haven't tried it.
 - **Fixes from that test.** The disk image no longer turns on a serial console,
   which was crash-looping the login there. `scripts/flash-usb.sh` writes and
   verifies USB sticks and repairs the GPT. Browser audio socket access and
-  Capsule's user-level Flathub setup were fixed in the source. None of these is
-  confirmed on the laptop yet. A Capsule install from Flathub did complete in a
+  the app store's user-level Flathub setup were fixed in the source. None of these is
+  confirmed on the laptop yet. An install from Flathub did complete in a
   VM.
 - **nizho-pulse.** A read-only *System Health* view (`org.nizho.pulse`, like
   `nizhod`). It only watches, and it says what it can't measure yet. See the
@@ -199,7 +199,7 @@ exactly that: we haven't tried it.
   can be turned off in System Settings. Tested in a VM with a virtual touchpad.
   Not yet on a real one.
 - **Installing apps shows what they can reach first.** `nizho install NAME`, and
-  Capsule's Install button, print what a Flathub app asks for in plain words
+  Install Apps' Install button, print what a Flathub app asks for in plain words
   (all your files, every device, the internet and so on) and ask before
   installing it for your account only. The text comes from Flathub's published
   metadata. It limits nothing by itself and does not make an app safe. We read
