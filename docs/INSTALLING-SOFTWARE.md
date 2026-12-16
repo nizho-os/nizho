@@ -133,7 +133,7 @@ app run: it uses `rpm-ostree upgrade` if the booted or staged deployment has add
 
 Tested with stand-in distrobox, podman and dnf programs (unit tests in `scripts/test-nizho-dev.py`, `scripts/test-dnf-hook.py`, `scripts/test-system-add.py`, `scripts/test-open-rpm.py` and `scripts/test-nizho-upgrade.py`).
 
-Tested in a VM, on a Nizho candidate image (10f7f21) with these files copied in, run as root over SSH:
+Tested in a VM, on a Nizho candidate image (10f7f21) with the files from commit df24df5 copied in, run as root over SSH:
 
 - `nizho-system-add install htop` staged htop and its dependency hwloc-libs.
 - `nizho-dev status --json` then showed `system` with `packages: [htop]`, `after_restart: [htop]` and `source: rpm-ostree`.
@@ -149,9 +149,11 @@ Not tested:
 - A real `nizho-upgrade upgrade` download (about 5.2 GB, there was no room).
 - The pkexec prompts (the helper was run as root directly) and the KDE polkit dialog.
 - The `.rpm` dialog.
+- The Updates app's own buttons (its binary was not in the VM).
+- A package that conflicts with a Nizho update.
 - Everything that needs the container: distrobox is not in that candidate image.
 
-Not yet tested in a VM or on hardware, and not yet in a built image. Not yet checked:
+Not yet checked in any VM, built image or hardware:
 
 - A real container is made and starts.
 - Commands in `~/.local/bin` run from a normal terminal, and `~/.local/bin` is on PATH for a new account.
