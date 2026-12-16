@@ -6,7 +6,7 @@
 Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
 account. The container shares your home folder and network. It is not a sandbox.
 
-This file only talks to distrobox and podman by argument list, never through a shell. It never uses sudo on the
+This file only talks to distrobox and podman by argument list, never through a shell on the host. It never uses sudo on the
 host; the one sudo it will ever run is inside the container, through `distrobox enter`. It refuses to run as root
 and inside a container.
 
@@ -97,6 +97,7 @@ TEXT = {
     "commands": " Commands: {commands} in ~/.local/bin.",
     "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
+    "not_installed": "{name} is not installed.",
     "system_added": "{name} was added to the system image. To remove it: nizho-dev system-remove {name}.",
     "system_part": "{name} is part of Nizho's system image; dnf can't remove it.",
     "system_updates": "The system itself is updated in System Updates.",
@@ -146,16 +147,22 @@ class Context:
             print(f"progress: {stage} {text or TEXT[key or stage]}", flush=True)
 
     # -- running programs
-    def run(self, argv, log=True):
+    def run(self, argv, log=True, stdin_text=None):
         """Run argv (a list, never a shell) in its own process group, so a stop reaches every process it started.
 
         Its output goes to stdout as log (unless log is False) and is kept in self.lines.
         Returns (code, last output line)."""
         self.lines = []
         try:
-            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                          stderr=subprocess.STDOUT, text=True, errors="replace",
-                                          start_new_session=True)
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                          errors="replace", start_new_session=True)
+            if stdin_text is not None:
+                try:
+                    self.child.stdin.write(stdin_text)
+                    self.child.stdin.close()
+                except OSError:
+                    pass
         except OSError as error:
             return 127, str(error)
         last = ""
@@ -293,15 +300,21 @@ def export_app(ctx, app):
         raise Fail(TEXT["export_failed"].format(name=app))
 
 
+def made_by_us(path):
+    """True for a file distrobox-export wrote for this container (it names the container inside: "name: nizho-dev" in a command, "-n nizho-dev" in a menu entry)."""
+    text = path.read_text(errors="replace")
+    return "distrobox" in text and re.search(rf"(name: |-n |--name ){NAME}\b", text) is not None
+
+
 def delete_exports(ctx, commands, apps):
-    """Remove export files we made. Only files that carry distrobox's own mark are deleted."""
+    """Remove export files we made. Only files that carry distrobox's mark and this container's name are deleted."""
     for name in commands:
         path = ctx.bin_dir / name
-        if plain_name(name) and path.is_file() and "distrobox_binary" in path.read_text(errors="replace"):
+        if plain_name(name) and path.is_file() and made_by_us(path):
             path.unlink()
     for app in apps:
         path = ctx.apps_dir / f"{NAME}-{app}.desktop"
-        if plain_name(app) and path.is_file() and "distrobox" in path.read_text(errors="replace"):
+        if plain_name(app) and path.is_file() and made_by_us(path):
             path.unlink()
 
 
@@ -317,7 +330,7 @@ def dnf_in_container(ctx, *args):
 
 def ensure_container(ctx):
     if not ctx.container_exists():
-        cmd_setup(ctx, argparse.Namespace())
+        cmd_setup(ctx, argparse.Namespace(quiet=True))
 
 
 # -- subcommands: each takes (ctx, args) and returns an exit code -------------------------------------------
@@ -326,7 +339,8 @@ def cmd_setup(ctx, args):
     refuse_root_or_container(ctx)
     exists = ctx.container_exists()
     if exists and ctx.state_file.exists():
-        ctx.say("done", "already")
+        if not getattr(args, "quiet", False):
+            ctx.say("done", "already")
         return OK
     if shutil.which(ctx.distrobox) is None:
         raise Fail(TEXT["no_distrobox"])
@@ -351,7 +365,8 @@ def cmd_setup(ctx, args):
     ctx.say("export")
     state["commands"]["base"] = ["git"] if export_bin(ctx, "git") else []
     ctx.write_state(state)
-    ctx.say("done")
+    if not getattr(args, "quiet", False):
+        ctx.say("done")
     return OK
 
 
@@ -416,7 +431,11 @@ def prepare_rpm(ctx, item):
 
 
 def package_files(ctx, package):
-    code, _ = ctx.run(enter(ctx, "rpm", "-ql", package), log=False)
+    """The files of the package that provides `package` (a name like `gcc` or a provide like `cc`)."""
+    code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", package, "--qf", "%{NAME}\n"), log=False)
+    found = [l.strip() for l in ctx.lines if l.strip()] if code == 0 else []
+    real = found[0] if found and plain_name(found[0]) else package
+    code, _ = ctx.run(enter(ctx, "rpm", "-ql", real), log=False)
     return ctx.lines if code == 0 else []
 
 
@@ -426,7 +445,10 @@ def add_packages(ctx, items):
     Returns {package name: [exported commands]}."""
     targets, names = [], []
     for item in items:
-        if item.lower().endswith(".rpm") or "/" in item:
+        if item.startswith("@") and plain_name(item[1:]):
+            targets.append(item)
+            names.append(False)  # a group: installed as is, nothing to export or track
+        elif item.lower().endswith(".rpm") or "/" in item:
             targets.append(str(prepare_rpm(ctx, item)))
             names.append(None)
         elif plain_name(item):
@@ -449,6 +471,7 @@ def add_packages(ctx, items):
     ctx.say("export")
     result = {}
     state = ctx.read_state()
+    names = [n for n in names if n]
     for name in names:
         files = package_files(ctx, name)
         bins = sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})
@@ -484,9 +507,49 @@ def remove_package(ctx, name):
         ctx.run(enter(ctx, "distrobox-export", "--app", app, "--delete"))
     delete_exports(ctx, info["commands"], info["apps"])
     del state["packages"][name]
+    if name == "code":
+        state["vscode"] = False
     state["commands"].pop(name, None)
     ctx.write_state(state)
     ctx.say("done")
+
+
+def language_packages(key):
+    return {p for packages in LANGS[key]["tries"] for p in packages}
+
+
+def remove_by_name(ctx, name):
+    """dnf remove NAME. Looks in the container first, then at the system image. Prints the answer.
+
+    Returns "removed" when the container's package went away, otherwise "system" or "none"."""
+    state = ctx.read_state() if ctx.container_exists() else empty_state()
+    if name in state["packages"]:
+        remove_package(ctx, name)
+        return "removed"
+    if ctx.container_exists():
+        code, _ = ctx.run(enter(ctx, "rpm", "-q", name), log=False)
+        if code == 0:
+            ctx.say("packages", text=TEXT["remove_packages"])
+            code, _ = dnf_in_container(ctx, "remove", "-y", name)
+            if code != 0:
+                raise Fail(TEXT["remove_failed"].format(name=name))
+            for key in [k for k in state["languages"] if name in language_packages(k)]:
+                delete_exports(ctx, state["commands"].get(key, []), [])
+                state["languages"].remove(key)
+                state["commands"].pop(key, None)
+            ctx.write_state(state)
+            ctx.say("done")
+            return "removed"
+    if name in state["system"]:
+        print(TEXT["system_added"].format(name=name))
+        return "system"
+    try:
+        on_host = subprocess.run(["rpm", "-q", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        on_host = False
+    print(TEXT["system_part" if on_host else "not_installed"].format(name=name))
+    return "system" if on_host else "none"
 
 
 def cmd_remove(ctx, args):
@@ -563,6 +626,9 @@ def cmd_dnf(ctx, args):
         if not names:
             raise Fail(TEXT["dnf_usage"], BAD_ARGS)
         result = add_packages(ctx, names)
+        if not result:
+            print(TEXT["group_added"])
+            return OK
         commands = [c for cs in result.values() for c in cs]
         line = TEXT["went_into"].format(names=", ".join(result))
         if commands:
@@ -573,17 +639,11 @@ def cmd_dnf(ctx, args):
     if verb in REMOVE_VERBS:
         if not names:
             raise Fail(TEXT["dnf_usage"], BAD_ARGS)
-        state = ctx.read_state() if ctx.container_exists() else empty_state()
         code = OK
         for name in names:
             if not plain_name(name):
                 raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
-            if name in state["packages"]:
-                remove_package(ctx, name)
-            elif name in state["system"]:
-                print(TEXT["system_added"].format(name=name))
-            else:
-                print(TEXT["system_part"].format(name=name))
+            if remove_by_name(ctx, name) != "removed":
                 code = FAILED
         return code
     if verb in UPDATE_VERBS:
@@ -652,7 +712,7 @@ def main(argv=None):
         if running:
             # Ask a dnf that is still running inside the container to stop (podman exec is not in the group).
             try:
-                subprocess.run([ctx.podman, "exec", NAME, "pkill", "-INT", "-x", "dnf5"], stdin=subprocess.DEVNULL,
+                subprocess.run([ctx.podman, "exec", "--user", "root", NAME, "pkill", "-INT", "-x", "dnf5"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
             except (OSError, subprocess.SubprocessError):
                 pass

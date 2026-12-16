@@ -36,6 +36,15 @@ case "$FAKE_FAIL" in
   "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
 esac
 if [ "$1" = create ]; then : > "$FAKE_DIR/container"; fi
+wp=""; last=""; prevw=""
+for a in "$@"; do
+  [ "$prevw" = --whatprovides ] && wp=$a
+  prevw=$a; last=$a
+done
+case "$*" in
+  *"rpm -q --whatprovides"*) printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
+  *"rpm -q "*) case " $FAKE_INSTALLED " in *" $last "*) printf '%s\\n' "$last-1.0"; exit 0;; esac; exit 1;;
+esac
 case "$*" in
   *"rpm -ql "*) if [ -e "$FAKE_DIR/rpmql" ]; then while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmql"; fi;;
   *"rpm -qp "*) printf '%s\\n' "$FAKE_RPM_NAME";;
@@ -48,7 +57,7 @@ for a in "$@"; do
   esac
   prev=$a
 done
-if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n' > "$p/$b"; fi
+if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n# name: nizho-dev\\n' > "$p/$b"; fi
 exit 0
 """
 FAKE_PODMAN = """#!/bin/sh
@@ -191,7 +200,7 @@ class FreshContainerTest(unittest.TestCase):
     def test_a_new_container_starts_from_empty_state_and_old_exports_go(self):
         self.env.run("setup")
         old = self.env.home / ".local/bin/go"
-        old.write_text("# distrobox_binary\n")
+        old.write_text("# distrobox_binary\n# name: nizho-dev\n")
         foreign = self.env.home / ".local/bin/mine"
         foreign.write_text("my own script\n")
         state = self.env.state()
@@ -259,7 +268,7 @@ class StopTest(unittest.TestCase):
         else:
             os.kill(grandchild, signal.SIGKILL)
             self.fail("the process the download started is still running")
-        self.assertIn("podman exec nizho-dev pkill -INT -x dnf5", env.calls())
+        self.assertIn("podman exec --user root nizho-dev pkill -INT -x dnf5", env.calls())
 
 
 class Prepared(unittest.TestCase):
@@ -379,7 +388,7 @@ class AddRemoveTest(Prepared):
         self.env.run("add", "foo")
         desktop = self.env.home / ".local/share/applications/nizho-dev-foo.desktop"
         desktop.parent.mkdir(parents=True)
-        desktop.write_text("[Desktop Entry]\nExec=distrobox-enter\n")
+        desktop.write_text("[Desktop Entry]\nExec=distrobox-enter -n nizho-dev\n")
         result = self.env.run("remove", "foo")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.enter("sudo -n dnf remove -y foo"), self.env.calls())
@@ -387,6 +396,29 @@ class AddRemoveTest(Prepared):
         self.assertFalse(desktop.exists())
         self.assertNotIn("foo", self.env.state()["packages"])
         self.assertNotIn("foo", self.env.state()["commands"])
+
+    def test_a_command_provided_by_another_package_is_found_through_whatprovides(self):
+        self.rpm_files("/usr/bin/foo")
+        result = self.env.run("add", "cc", FAKE_PROVIDES="gcc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        self.assertIn(self.enter("rpm -q --whatprovides cc --qf %{NAME}"), calls)
+        self.assertIn(self.enter("rpm -ql gcc"), calls)
+        self.assertEqual(self.env.state()["packages"]["cc"]["commands"], ["foo"])
+
+    def test_an_export_without_the_container_name_is_left_alone(self):
+        self.env.run("add", "foo")
+        mark = self.env.home / ".local/bin/foo"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("# distrobox_binary\n# name: another-box\n")
+        self.env.run("remove", "foo")
+        self.assertTrue(mark.exists())
+
+    def test_setup_run_for_a_job_prints_done_only_once(self):
+        (self.env.dir / "container").unlink()
+        out = self.env.run("lang", "go", "--progress").stdout
+        self.assertEqual(out.count("progress: done "), 1)
+        self.assertTrue(out.strip().splitlines()[-1].startswith("progress: done "))
 
     def test_remove_of_something_never_added_exits_one(self):
         result = self.env.run("remove", "bash")
@@ -423,7 +455,7 @@ class AddRemoveTest(Prepared):
         self.assertEqual(proc.returncode, 143)
         self.assertEqual(err.strip().splitlines()[-1], "Stopped.")
         calls = self.env.calls()
-        self.assertEqual(calls[-1], "podman exec nizho-dev pkill -INT -x dnf5")
+        self.assertEqual(calls[-1], "podman exec --user root nizho-dev pkill -INT -x dnf5")
         self.assertEqual(self.env.state()["languages"], [])
 
 
@@ -432,6 +464,8 @@ class DnfMappingTest(Prepared):
         super().setUp()
         (self.env.hostbin / "dnf").write_text('#!/bin/sh\nprintf \'%s\\n\' "hostdnf $*" >> "$FAKE_LOG"\n')
         (self.env.hostbin / "dnf").chmod(0o755)
+        (self.env.hostbin / "rpm").write_text('#!/bin/sh\ncase " $FAKE_HOST_RPM " in *" $2 "*) exit 0;; esac\nexit 1\n')
+        (self.env.hostbin / "rpm").chmod(0o755)
 
     def test_install_goes_into_the_container_and_says_so_in_one_line(self):
         self.rpm_files("/usr/bin/foo")
@@ -464,10 +498,34 @@ class DnfMappingTest(Prepared):
             self.assertIn(self.enter("sudo -n dnf remove -y foo"), self.env.calls())
 
     def test_remove_of_a_system_package_explains(self):
-        result = self.env.run("dnf", "remove", "bash")
+        result = self.env.run("dnf", "remove", "bash", FAKE_HOST_RPM="bash")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.strip(), "bash is part of Nizho's system image; dnf can't remove it.")
         self.assertFalse([c for c in self.env.calls() if "remove" in c])
+
+    def test_remove_of_something_installed_nowhere_says_so(self):
+        result = self.env.run("dnf", "remove", "zzz")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "zzz is not installed.")
+
+    def test_remove_of_a_language_package_removes_it_from_the_container_and_drops_the_language(self):
+        self.env.run("lang", "c-cpp")
+        self.assertTrue((self.env.home / ".local/bin/gcc").exists())
+        self.env.log.write_text("")
+        result = self.env.run("dnf", "remove", "gcc", FAKE_INSTALLED="gcc", FAKE_HOST_RPM="gcc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("rpm -q gcc"), self.env.calls())
+        self.assertIn(self.enter("sudo -n dnf remove -y gcc"), self.env.calls())
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertNotIn("c-cpp", self.env.state()["commands"])
+        self.assertFalse((self.env.home / ".local/bin/gcc").exists())
+        self.assertFalse((self.env.home / ".local/bin/make").exists())
+
+    def test_a_group_goes_to_the_container_instead_of_being_rejected(self):
+        result = self.env.run("dnf", "install", "@development-tools")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf install -y @development-tools"), self.env.calls())
+        self.assertEqual(self.env.run("add", "@development-tools").returncode, 0)
 
     def test_remove_of_a_system_added_package_points_to_system_remove(self):
         state = self.env.state()
