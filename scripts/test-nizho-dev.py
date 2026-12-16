@@ -7,10 +7,13 @@ The fakes only write their argument lists to a log file. Real distrobox and podm
 """
 import json
 import os
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -20,13 +23,32 @@ SCRIPT = ROOT / "system" / "nizho-dev"
 CREATE = ["distrobox", "create", "--yes", "--no-entry", "--name", "nizho-dev",
           "--image", "registry.fedoraproject.org/fedora-toolbox:44"]
 
-# The fakes use only shell built-ins. FAKE_FAIL names the distrobox verb that should fail.
+# The fakes use shell built-ins (and `sleep` for the hang test). FAKE_FAIL names the distrobox verb that should fail.
 FAKE_DISTROBOX = """#!/bin/sh
 printf '%s\\n' "distrobox $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_HANG" ] && { [ "$FAKE_HANG" = "$1" ] || [ "$FAKE_HANG" = any ]; }; then
+  sleep 300 &
+  echo $! > "$FAKE_DIR/grandchild"
+  wait
+fi
 case "$FAKE_FAIL" in
   "$1") echo "fake: $1 failed" >&2; exit 1;;
+  "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
 esac
 if [ "$1" = create ]; then : > "$FAKE_DIR/container"; fi
+case "$*" in
+  *"rpm -ql "*) if [ -e "$FAKE_DIR/rpmql" ]; then while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmql"; fi;;
+  *"rpm -qp "*) printf '%s\\n' "$FAKE_RPM_NAME";;
+esac
+prev=""; b=""; p=""; app=""
+for a in "$@"; do
+  case "$prev" in
+    --bin) b=${a##*/};;
+    --export-path) p=$a;;
+  esac
+  prev=$a
+done
+if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n' > "$p/$b"; fi
 exit 0
 """
 FAKE_PODMAN = """#!/bin/sh
@@ -50,6 +72,7 @@ class Env:
         self.bin.mkdir()
         self.hostbin = self.dir / "hostbin"
         self.hostbin.mkdir()
+        os.symlink(shutil.which("sleep"), self.hostbin / "sleep")
         self.log = self.dir / "log"
         self.log.write_text("")
         for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN)):
@@ -90,14 +113,14 @@ class SetupTest(unittest.TestCase):
 
     def test_installs_git_inside_the_container_only(self):
         self.env.run("setup")
-        self.assertIn("distrobox enter nizho-dev -- sudo -n dnf install -y git-core", self.env.calls())
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y git-core", self.env.calls())
         # The only sudo is inside the container; nothing ran sudo on the host.
         for call in self.env.calls():
             self.assertTrue(call.startswith(("distrobox", "podman")), call)
 
     def test_git_is_exported_when_the_host_has_none(self):
         self.env.run("setup")
-        export = f"distrobox enter nizho-dev -- distrobox-export --bin /usr/bin/git --export-path {self.env.home}/.local/bin"
+        export = f"distrobox enter --no-tty nizho-dev -- distrobox-export --bin /usr/bin/git --export-path {self.env.home}/.local/bin"
         self.assertIn(export, self.env.calls())
         self.assertEqual(self.env.state()["commands"]["base"], ["git"])
 
@@ -128,7 +151,7 @@ class SetupTest(unittest.TestCase):
         result = self.env.run("setup", "--progress")
         lines = [l for l in result.stdout.splitlines() if l.startswith("progress: ")]
         stages = [l.split()[1] for l in lines]
-        self.assertEqual(stages, ["image", "create", "packages", "export", "done"])
+        self.assertEqual(stages, ["image", "create", "create", "packages", "export", "done"])
         for line in lines:
             self.assertGreater(len(line.split(maxsplit=2)), 2, line)
 
@@ -159,6 +182,84 @@ class SetupTest(unittest.TestCase):
         result = self.env.run("setup")
         self.assertEqual(result.returncode, 1)
         self.assertIn("distrobox is missing", result.stderr)
+
+
+class FreshContainerTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_a_new_container_starts_from_empty_state_and_old_exports_go(self):
+        self.env.run("setup")
+        old = self.env.home / ".local/bin/go"
+        old.write_text("# distrobox_binary\n")
+        foreign = self.env.home / ".local/bin/mine"
+        foreign.write_text("my own script\n")
+        state = self.env.state()
+        state["languages"] = ["go"]
+        state["commands"]["go"] = ["go", "mine"]
+        (self.env.home / ".local/state/nizho-dev/state.json").write_text(json.dumps(state))
+        (self.env.dir / "container").unlink()
+        self.assertEqual(self.env.run("setup").returncode, 0)
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertNotIn("go", self.env.state()["commands"])
+        self.assertFalse(old.exists())
+        self.assertTrue(foreign.exists(), "a file without distrobox's mark must be left alone")
+
+    def test_first_start_progress_line_comes_after_create(self):
+        lines = self.env.run("setup", "--progress").stdout.splitlines()
+        text = [l for l in lines if l.startswith("progress:")]
+        self.assertIn("progress: create Starting the developer container for the first time", text)
+        self.assertLess(text.index("progress: create Developer container made"),
+                        text.index("progress: create Starting the developer container for the first time"))
+
+    def test_space_is_only_checked_when_the_container_is_missing(self):
+        self.env.run("setup")
+        (self.env.home / ".local/state/nizho-dev/state.json").unlink()
+        result = self.env.run("setup", NIZHO_DEV_FREE_BYTES="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_path_entries_are_compared_by_real_path(self):
+        real = self.env.home / ".local" / "bin"
+        real.mkdir(parents=True)
+        (real / "git").write_text("#!/bin/sh\n")
+        (real / "git").chmod(0o755)
+        link = self.env.dir / "linkbin"
+        link.symlink_to(real)
+        self.env.run("setup", PATH=f"{self.env.bin}:{link}")
+        self.assertTrue([c for c in self.env.calls() if "distrobox-export" in c])
+
+
+class StopTest(unittest.TestCase):
+    def test_sigterm_stops_the_whole_download(self):
+        env = Env(self)
+        run_env = {"PATH": f"{env.bin}:{env.hostbin}", "HOME": str(env.home), "FAKE_LOG": str(env.log),
+                   "FAKE_DIR": str(env.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
+                   "NIZHO_DEV_CONTAINER_MARKS": str(env.dir / "none"), "FAKE_HANG": "create"}
+        proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "setup"], env=run_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pidfile = env.dir / "grandchild"
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.05)
+        grandchild = int(pidfile.read_text())
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143)
+        self.assertEqual(err.strip().splitlines()[-1], "Stopped.")
+        for _ in range(60):
+            try:
+                os.kill(grandchild, 0)
+                state = Path(f"/proc/{grandchild}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                if state == "Z":
+                    break
+            except (ProcessLookupError, FileNotFoundError):
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, signal.SIGKILL)
+            self.fail("the process the download started is still running")
+        self.assertIn("podman exec nizho-dev pkill -INT -x dnf5", env.calls())
 
 
 class RefusalTest(unittest.TestCase):

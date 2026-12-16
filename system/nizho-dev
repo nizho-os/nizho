@@ -27,6 +27,7 @@ replaces the space needed.
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -41,6 +42,13 @@ STAGES = ("image", "create", "packages", "export", "done")
 
 OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
 
+PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
+DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
+# Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it.
+NEVER_EXPORT = frozenset({"python", "python3"})
+
+
 # Every sentence the command prints for people, in one place so it is easy to check.
 TEXT = {
     "root": "nizho-dev is for your own account. Run it without sudo or root.",
@@ -49,7 +57,27 @@ TEXT = {
     "space": "There isn't enough free disk space to make the developer container. It needs about {need}, and {have} is free.",
     "create_failed": "The developer container could not be made. Check your network and free disk space, then try again.",
     "packages_failed": "The developer container was made, but git could not be installed in it. Try again.",
-    "export_failed": "git is installed in the developer container, but its command could not be added to ~/.local/bin. Try again.",
+    "export_failed": "{name} is installed in the developer container, but it could not be added to your commands or menu. Try again.",
+    "first_start": "Starting the developer container for the first time",
+    "lang_failed": "{label} could not be installed in the developer container. Check your network and try again.",
+    "add_failed": "The packages could not be added to the developer container. Check the names and your network, then try again.",
+    "add_packages": "Adding packages to the developer container",
+    "remove_packages": "Removing from the developer container",
+    "remove_failed": "{name} could not be removed from the developer container.",
+    "not_added": "{name} was not added to the developer container, so there is nothing to remove.",
+    "updating": "Updating the developer container",
+    "update_failed": "The developer container could not be updated. Check your network and try again.",
+    "bad_name": "{item} is not a plain package name or a .rpm file.",
+    "bad_file": "{item} is not a .rpm file that can be read.",
+    "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
+    "went_into": "{names} went into your developer container, because Nizho's system is read-only.",
+    "commands": " Commands: {commands} in ~/.local/bin.",
+    "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
+    "group_added": "The group went into your developer container, because Nizho's system is read-only.",
+    "system_added": "{name} was added to the system image. To remove it: nizho-dev system-remove {name}.",
+    "system_part": "{name} is part of Nizho's system image; dnf can't remove it.",
+    "system_updates": "The system itself is updated in System Updates.",
+    "system_upgrade": "Nizho's system is updated as a whole image in System Updates. dnf system-upgrade does not apply to it.",
     "stopped": "Stopped.",
     "image": "Getting the Fedora developer image",
     "create": "Developer container made",
@@ -84,8 +112,10 @@ class Context:
         self.free_override = env.get("NIZHO_DEV_FREE_BYTES")
         self.state_file = self.home / ".local" / "state" / NAME / "state.json"
         self.bin_dir = self.home / ".local" / "bin"
+        self.apps_dir = self.home / ".local" / "share" / "applications"
         self.storage = self.home / ".local" / "share" / "containers"
         self.child = None
+        self.lines = []
 
     # -- output
     def say(self, stage, key=None, text=None):
@@ -94,10 +124,15 @@ class Context:
 
     # -- running programs
     def run(self, argv, log=True):
-        """Run argv (a list, never a shell). Its output goes to stdout as log. Returns (code, last output line)."""
+        """Run argv (a list, never a shell) in its own process group, so a stop reaches every process it started.
+
+        Its output goes to stdout as log (unless log is False) and is kept in self.lines.
+        Returns (code, last output line)."""
+        self.lines = []
         try:
             self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                          stderr=subprocess.STDOUT, text=True, errors="replace")
+                                          stderr=subprocess.STDOUT, text=True, errors="replace",
+                                          start_new_session=True)
         except OSError as error:
             return 127, str(error)
         last = ""
@@ -105,11 +140,35 @@ class Context:
             if log:
                 sys.stdout.write(line)
                 sys.stdout.flush()
+            self.lines.append(line.rstrip("\n"))
             if line.strip():
                 last = line.strip()
         code = self.child.wait()
         self.child = None
         return code, last
+
+    def stop_child(self):
+        """SIGTERM the child's whole group, wait about 5 seconds, then SIGKILL what is left."""
+        child = self.child
+        if child is None:
+            return
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except OSError:
+            return
+        for _ in range(50):
+            try:
+                os.killpg(child.pid, 0)
+            except OSError:
+                return
+            try:
+                child.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
     def container_exists(self):
         try:
@@ -128,23 +187,35 @@ class Context:
 
     # -- state
     def read_state(self):
-        empty = {"languages": [], "vscode": False, "commands": {}}
         try:
             data = json.loads(self.state_file.read_text())
         except (OSError, ValueError):
-            return empty
+            return empty_state()
         if not isinstance(data, dict):
-            return empty
-        return {"languages": [x for x in data.get("languages", []) if isinstance(x, str)],
-                "vscode": data.get("vscode") is True,
-                "commands": {k: [c for c in v if isinstance(c, str)] for k, v in data.get("commands", {}).items()
-                             if isinstance(k, str) and isinstance(v, list)}}
+            return empty_state()
+        state = empty_state()
+        state["languages"] = [x for x in data.get("languages", []) if isinstance(x, str)]
+        state["vscode"] = data.get("vscode") is True
+        for key in ("commands", "packages"):
+            value = data.get(key)
+            if isinstance(value, dict):
+                state[key] = {k: v for k, v in value.items() if isinstance(k, str)}
+        state["commands"] = {k: [c for c in v if isinstance(c, str)] for k, v in state["commands"].items()
+                             if isinstance(v, list)}
+        state["packages"] = {k: {"commands": [c for c in v.get("commands", []) if isinstance(c, str)],
+                                 "apps": [c for c in v.get("apps", []) if isinstance(c, str)]}
+                             for k, v in state["packages"].items() if isinstance(v, dict)}
+        return state
 
     def write_state(self, state):
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         temp = self.state_file.with_name(self.state_file.name + ".tmp")
         temp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
         os.replace(temp, self.state_file)
+
+
+def empty_state():
+    return {"languages": [], "vscode": False, "commands": {}, "packages": {}}
 
 
 def human(size):
@@ -158,53 +229,102 @@ def refuse_root_or_container(ctx):
         raise Fail(TEXT["inside"])
 
 
+def host_path_dirs(ctx):
+    """The host's PATH folders as real paths, without ~/.local/bin (our own export folder)."""
+    own = os.path.realpath(ctx.bin_dir)
+    dirs = [os.path.realpath(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    return [d for d in dirs if d != own]
+
+
 def on_host_path(ctx, command):
-    """True when the host provides `command` somewhere other than ~/.local/bin (our own export folder)."""
-    path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and Path(p) != ctx.bin_dir]
-    return shutil.which(command, path=os.pathsep.join(path)) is not None
+    """True when the host provides `command` somewhere other than ~/.local/bin."""
+    return shutil.which(command, path=os.pathsep.join(host_path_dirs(ctx))) is not None
 
 
 def enter(ctx, *argv):
-    return [ctx.distrobox, "enter", NAME, "--", *argv]
+    return [ctx.distrobox, "enter", "--no-tty", NAME, "--", *argv]
+
+
+def plain_name(name):
+    return isinstance(name, str) and PLAIN.match(name) is not None
 
 
 def export_bin(ctx, name):
-    """Export /usr/bin/NAME to ~/.local/bin, but never over a command the host already has."""
-    if on_host_path(ctx, name):
+    """Export /usr/bin/NAME to ~/.local/bin, but never over a command the host already has.
+
+    python3 and python are never exported: Nizho's own tools run on the host's python3."""
+    if name in NEVER_EXPORT or not plain_name(name) or on_host_path(ctx, name):
         return False
     ctx.bin_dir.mkdir(parents=True, exist_ok=True)
     code, _ = ctx.run(enter(ctx, "distrobox-export", "--bin", f"/usr/bin/{name}", "--export-path", str(ctx.bin_dir)))
     if code != 0:
-        raise Fail(TEXT["export_failed"])
+        raise Fail(TEXT["export_failed"].format(name=name))
     return True
+
+
+def export_app(ctx, app):
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", app))
+    if code != 0:
+        raise Fail(TEXT["export_failed"].format(name=app))
+
+
+def delete_exports(ctx, commands, apps):
+    """Remove export files we made. Only files that carry distrobox's own mark are deleted."""
+    for name in commands:
+        path = ctx.bin_dir / name
+        if plain_name(name) and path.is_file() and "distrobox_binary" in path.read_text(errors="replace"):
+            path.unlink()
+    for app in apps:
+        path = ctx.apps_dir / f"{NAME}-{app}.desktop"
+        if plain_name(app) and path.is_file() and "distrobox" in path.read_text(errors="replace"):
+            path.unlink()
+
+
+def state_exports(state):
+    commands = [c for names in state["commands"].values() for c in names]
+    apps = [a for info in state["packages"].values() for a in info["apps"]]
+    return commands, apps
+
+
+def dnf_in_container(ctx, *args):
+    return ctx.run(enter(ctx, "sudo", "-n", "dnf", *args))
+
+
+def ensure_container(ctx):
+    if not ctx.container_exists():
+        cmd_setup(ctx, argparse.Namespace())
 
 
 # -- subcommands: each takes (ctx, args) and returns an exit code -------------------------------------------
 
 def cmd_setup(ctx, args):
     refuse_root_or_container(ctx)
-    if ctx.container_exists() and ctx.state_file.exists():
+    exists = ctx.container_exists()
+    if exists and ctx.state_file.exists():
         ctx.say("done", "already")
         return OK
     if shutil.which(ctx.distrobox) is None:
         raise Fail(TEXT["no_distrobox"])
-    have = ctx.free_bytes()
-    if have < ctx.min_free:
-        raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
-    if not ctx.container_exists():
+    state = ctx.read_state()
+    if not exists:
+        have = ctx.free_bytes()
+        if have < ctx.min_free:
+            raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
         ctx.say("image")
         code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", IMAGE])
         if code != 0:
             raise Fail(TEXT["create_failed"])
         ctx.say("create")
+        # A new container starts empty: whatever the old state listed is gone with the old container.
+        delete_exports(ctx, *state_exports(state))
+        state = empty_state()
+        ctx.say("create", text=TEXT["first_start"])
     ctx.say("packages")
-    code, _ = ctx.run(enter(ctx, "sudo", "-n", "dnf", "install", "-y", "git-core"))
+    code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
     if code != 0:
         raise Fail(TEXT["packages_failed"])
     ctx.say("export")
-    exported = ["git"] if export_bin(ctx, "git") else []
-    state = ctx.read_state()
-    state["commands"]["base"] = exported
+    state["commands"]["base"] = ["git"] if export_bin(ctx, "git") else []
     ctx.write_state(state)
     ctx.say("done")
     return OK
@@ -212,7 +332,7 @@ def cmd_setup(ctx, args):
 
 def cmd_status(ctx, args):
     present = ctx.container_exists()
-    state = ctx.read_state() if present else {"languages": [], "vscode": False, "commands": {}}
+    state = ctx.read_state() if present else empty_state()
     if args.json:
         print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
                           "vscode": state["vscode"], "commands": state["commands"]}))
@@ -234,10 +354,16 @@ class Parser(argparse.ArgumentParser):
 def build_parser():
     parser = Parser(prog=NAME, description="Developer container for Nizho.")
     sub = parser.add_subparsers(dest="command", parser_class=Parser, required=True)
-    setup = sub.add_parser("setup", help="make the developer container")
-    setup.add_argument("--progress", action="store_true", help="print progress: lines")
-    status = sub.add_parser("status", help="show what is set up")
-    status.add_argument("--json", action="store_true", help="print one JSON object")
+
+    def command(name, help_text, progress=True):
+        p = sub.add_parser(name, help=help_text)
+        if progress:
+            p.add_argument("--progress", action="store_true", help="print progress: lines")
+        return p
+
+    command("setup", "make the developer container")
+    command("status", "show what is set up", progress=False).add_argument("--json", action="store_true",
+                                                                          help="print one JSON object")
     return parser
 
 
@@ -246,9 +372,17 @@ def main(argv=None):
     ctx = Context(progress=getattr(args, "progress", False))
 
     def on_term(signum, frame):
-        if ctx.child is not None:
-            ctx.child.terminate()
-        print(TEXT["stopped"], file=sys.stderr)
+        running = ctx.child is not None
+        ctx.stop_child()
+        if running:
+            # Ask a dnf that is still running inside the container to stop (podman exec is not in the group).
+            try:
+                subprocess.run([ctx.podman, "exec", NAME, "pkill", "-INT", "-x", "dnf5"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        sys.stdout.flush()
+        print(TEXT["stopped"], file=sys.stderr, flush=True)
         os._exit(TERMINATED)
 
     signal.signal(signal.SIGTERM, on_term)
