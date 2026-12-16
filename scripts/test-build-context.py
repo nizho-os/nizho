@@ -62,7 +62,12 @@ class BuildContextTests(unittest.TestCase):
         for n, src in containerfile_sources():
             for p in patterns:
                 flat = p.rstrip("/")
-                if "/" not in flat and not flat.startswith("**") and fnmatch.fnmatch(src.rstrip("/"), flat):
+                # A pattern without a slash is matched from the top of the build
+                # context and its * stops at /, so *.png hides logo.png but not
+                # desktop/wallpapers/ribbon-light.png. A match on the first
+                # folder also hides everything inside it.
+                top = src.rstrip("/").split("/")[0]
+                if "/" not in flat and not flat.startswith("**") and fnmatch.fnmatch(top, flat):
                     hidden.append(f"line {n}: {src} matches {p}")
         self.assertEqual(hidden, [])
 
