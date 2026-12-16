@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Nizho: a developer container for compilers, languages and extra programs.
 
-    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | dnf ARGS...
+    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | dnf ARGS...
 
 Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
 account. The container shares your home folder and network. It is not a sandbox.
@@ -98,6 +98,8 @@ TEXT = {
     "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
     "not_installed": "{name} is not installed.",
+    "vscode_failed": "VS Code could not be installed in the developer container. Check your network and try again.",
+    "vscode_progress": "Installing VS Code from Microsoft in the developer container",
     "system_added": "{name} was added to the system image. To remove it: nizho-dev system-remove {name}.",
     "system_part": "{name} is part of Nizho's system image; dnf can't remove it.",
     "system_updates": "The system itself is updated in System Updates.",
@@ -552,6 +554,44 @@ def remove_by_name(ctx, name):
     return "system" if on_host else "none"
 
 
+VSCODE_REPO = """[code]
+name=Visual Studio Code
+baseurl=https://packages.microsoft.com/yumrepos/vscode
+enabled=1
+autorefresh=1
+type=rpm-md
+gpgcheck=1
+gpgkey=https://packages.microsoft.com/keys/microsoft.asc
+"""
+VSCODE_KEY = "https://packages.microsoft.com/keys/microsoft.asc"
+
+
+def cmd_vscode(ctx, args):
+    """VS Code from Microsoft's own repository, inside the container so it sees the compilers there."""
+    refuse_root_or_container(ctx)
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["vscode_progress"])
+    steps = [
+        (enter(ctx, "sudo", "-n", "tee", "/etc/yum.repos.d/vscode.repo"), VSCODE_REPO),
+        (enter(ctx, "sudo", "-n", "rpm", "--import", VSCODE_KEY), None),
+        (enter(ctx, "sudo", "-n", "dnf", "install", "-y", "code"), None),
+    ]
+    for argv, text in steps:
+        code, _ = ctx.run(argv, stdin_text=text)
+        if code != 0:
+            raise Fail(TEXT["vscode_failed"])
+    ctx.say("export")
+    export_app(ctx, "code")
+    commands = ["code"] if export_bin(ctx, "code") else []
+    state = ctx.read_state()
+    state["vscode"] = True
+    state["packages"]["code"] = {"commands": commands, "apps": ["code"]}
+    state["commands"]["code"] = commands
+    ctx.write_state(state)
+    ctx.say("done")
+    return OK
+
+
 def cmd_remove(ctx, args):
     refuse_root_or_container(ctx)
     if not plain_name(args.name):
@@ -664,7 +704,7 @@ def cmd_dnf(ctx, args):
 
 
 COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
-            "list": cmd_list, "update": cmd_update, "dnf": cmd_dnf}
+            "list": cmd_list, "update": cmd_update, "vscode": cmd_vscode, "dnf": cmd_dnf}
 
 
 class Parser(argparse.ArgumentParser):
@@ -692,6 +732,7 @@ def build_parser():
     command("remove", "remove a package added earlier").add_argument("name")
     command("list", "list what was added", progress=False).add_argument("--json", action="store_true")
     command("update", "update the packages in the container")
+    command("vscode", "install VS Code in the container")
     command("dnf", "run a dnf command, mapped onto the container", progress=False).add_argument(
         "rest", nargs=argparse.REMAINDER)
     return parser

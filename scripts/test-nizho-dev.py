@@ -574,6 +574,77 @@ class DnfMappingTest(Prepared):
         self.assertEqual(self.env.run("dnf", "install", "foo", NIZHO_DEV_EUID="0").returncode, 1)
 
 
+class VscodeTest(Prepared):
+    REPO = ("[code]\nname=Visual Studio Code\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\n"
+            "enabled=1\nautorefresh=1\ntype=rpm-md\ngpgcheck=1\n"
+            "gpgkey=https://packages.microsoft.com/keys/microsoft.asc\n")
+
+    def test_installs_through_the_container_in_order(self):
+        result = self.env.run("vscode")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        wanted = [self.enter("sudo -n tee /etc/yum.repos.d/vscode.repo"),
+                  self.enter("sudo -n rpm --import https://packages.microsoft.com/keys/microsoft.asc"),
+                  self.enter("sudo -n dnf install -y code"),
+                  self.enter("distrobox-export --app code")]
+        positions = [calls.index(w) for w in wanted]
+        self.assertEqual(positions, sorted(positions))
+        for call in calls:
+            self.assertTrue(call.startswith(("distrobox enter --no-tty nizho-dev -- ", "podman")), call)
+
+    def test_the_repo_file_text_is_exact_and_checks_signatures(self):
+        self.assertEqual(self.REPO, self.read_repo())
+        self.assertIn("gpgcheck=1", self.REPO)
+
+    def read_repo(self):
+        # The fake tee does not write; ask the tool's own constant instead of a second copy.
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("nizho_dev", str(SCRIPT))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module.VSCODE_REPO
+
+    def test_the_repo_text_reaches_tee_on_stdin(self):
+        (self.env.bin / "distrobox").write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"distrobox $*\" >> \"$FAKE_LOG\"\n"
+            "case \"$*\" in *tee*) while IFS= read -r l; do printf '%s\\n' \"$l\" >> \"$FAKE_DIR/repo\"; done;; esac\n")
+        self.env.run("vscode")
+        self.assertEqual((self.env.dir / "repo").read_text(), self.REPO)
+
+    def test_state_records_vscode_and_status_shows_it(self):
+        self.env.run("vscode")
+        self.assertIs(self.env.state()["vscode"], True)
+        self.assertEqual(self.env.state()["packages"]["code"], {"commands": ["code"], "apps": ["code"]})
+        self.assertIs(json.loads(self.env.run("status", "--json").stdout)["vscode"], True)
+
+    def test_code_is_not_exported_over_a_host_command(self):
+        self.env.host_has("code")
+        self.env.run("vscode")
+        self.assertFalse([c for c in self.env.calls() if "--bin /usr/bin/code" in c])
+        self.assertEqual(self.env.state()["packages"]["code"], {"commands": [], "apps": ["code"]})
+
+    def test_a_failed_step_writes_no_state(self):
+        for failing in ("every enter fails", "dnf install -y code"):
+            result = self.env.run("vscode", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y code") \
+                if failing.startswith("dnf") else self.env.run("vscode", FAKE_FAIL="enter")
+            self.assertEqual(result.returncode, 1, failing)
+            self.assertEqual(result.stderr.strip().splitlines()[-1],
+                             "VS Code could not be installed in the developer container. Check your network and try again.")
+            self.assertIs(self.env.state()["vscode"], False)
+            self.assertNotIn("code", self.env.state()["packages"])
+
+    def test_a_missing_container_is_made_first(self):
+        (self.env.dir / "container").unlink()
+        self.assertEqual(self.env.run("vscode").returncode, 0)
+        self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_removing_code_clears_the_flag(self):
+        self.env.run("vscode")
+        self.assertEqual(self.env.run("dnf", "remove", "code").returncode, 0)
+        self.assertIs(self.env.state()["vscode"], False)
+
+
 class RefusalTest(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
