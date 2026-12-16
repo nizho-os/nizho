@@ -75,6 +75,10 @@ done
 if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n# name: nizho-dev\\n' > "$p/$b"; fi
 exit 0
 """
+FAKE_PKEXEC = """#!/bin/sh
+printf '%s\\n' "pkexec $*" >> "$FAKE_LOG"
+exit "${FAKE_PKEXEC_EXIT:-0}"
+"""
 FAKE_PODMAN = """#!/bin/sh
 printf '%s\\n' "podman $*" >> "$FAKE_LOG"
 if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
@@ -99,7 +103,7 @@ class Env:
         os.symlink(shutil.which("sleep"), self.hostbin / "sleep")
         self.log = self.dir / "log"
         self.log.write_text("")
-        for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN)):
+        for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN), ("pkexec", FAKE_PKEXEC)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.extra = {}
@@ -691,6 +695,101 @@ class VscodeTest(Prepared):
         self.env.run("vscode")
         self.assertEqual(self.env.run("dnf", "remove", "code").returncode, 0)
         self.assertIs(self.env.state()["vscode"], False)
+
+
+WARNING = ("Adds {names} to Nizho's system image. Updates get slower and need a restart to apply it. "
+           "A package that conflicts with a future Nizho update can stop updates until it is removed.")
+HELPER = "pkexec /usr/libexec/nizho-system-add"
+
+
+class SystemAddTest(Prepared):
+    def pkexec_calls(self):
+        return [c for c in self.env.calls() if c.startswith("pkexec")]
+
+    def test_adds_through_pkexec_after_the_exact_warning(self):
+        result = self.env.run("system-add", "htop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install htop"])
+        self.assertEqual(result.stdout.strip(), WARNING.format(names="htop"))
+        self.assertEqual(self.env.state()["system"], ["htop"])
+
+    def test_several_names_are_one_pkexec_call(self):
+        result = self.env.run("system-add", "htop", "tmux")
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install htop tmux"])
+        self.assertIn(WARNING.format(names="htop, tmux"), result.stdout)
+        self.assertEqual(self.env.state()["system"], ["htop", "tmux"])
+
+    def test_a_rpm_file_is_passed_by_its_real_path_and_named_from_the_file(self):
+        (self.env.hostbin / "rpm").write_text("#!/bin/sh\nprintf '%s\\n' \"$FAKE_RPM_NAME\"\n")
+        (self.env.hostbin / "rpm").chmod(0o755)
+        rpm = self.env.dir / "tool.rpm"
+        rpm.write_text("rpm")
+        link = self.env.dir / "link"
+        link.symlink_to(self.env.dir)
+        result = self.env.run("system-add", str(link / "tool.rpm"), FAKE_RPM_NAME="tool")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install {os.path.realpath(rpm)}"])
+        self.assertEqual(self.env.state()["system"], ["tool"])
+
+    def test_permission_not_given_is_one_plain_line_and_no_state(self):
+        for code in ("126", "127"):
+            result = self.env.run("system-add", "htop", FAKE_PKEXEC_EXIT=code)
+            self.assertEqual(result.returncode, 3, code)
+            self.assertEqual(result.stderr.strip().splitlines()[-1], "Not added: permission was not given.")
+            self.assertEqual(self.env.state()["system"], [])
+
+    def test_a_failed_install_writes_no_state(self):
+        result = self.env.run("system-add", "htop", FAKE_PKEXEC_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be added to the system image", result.stderr)
+        self.assertEqual(self.env.state()["system"], [])
+
+    def test_odd_names_and_files_are_refused_before_pkexec(self):
+        for bad in ("a b", "a;b", "../x", "$(x)", "a\nb", "/nope/x.rpm", "/etc/passwd"):
+            self.assertEqual(self.env.run("system-add", bad).returncode, 2, bad)
+        for option in ("-y", "--best"):
+            self.assertEqual(self.env.run("system-add", option).returncode, 2, option)
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_system_remove_uninstalls_and_clears_the_record(self):
+        self.env.run("system-add", "htop", "tmux")
+        self.env.log.write_text("")
+        result = self.env.run("system-remove", "htop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} uninstall htop"])
+        self.assertEqual(self.env.state()["system"], ["tmux"])
+
+    def test_system_remove_of_something_not_added_this_way_is_refused(self):
+        result = self.env.run("system-remove", "bash")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_system_remove_without_permission_keeps_the_record(self):
+        self.env.run("system-add", "htop")
+        result = self.env.run("system-remove", "htop", FAKE_PKEXEC_EXIT="126")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.env.state()["system"], ["htop"])
+
+    def test_nothing_else_ever_calls_pkexec(self):
+        self.env.run("dnf", "install", "foo")
+        self.env.run("add", "foo")
+        self.env.run("lang", "go")
+        self.env.run("update")
+        self.env.run("vscode")
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_the_record_survives_a_new_container_and_dnf_remove_points_to_system_remove(self):
+        self.env.run("system-add", "htop")
+        (self.env.dir / "container").unlink()
+        self.env.run("setup")
+        self.assertEqual(self.env.state()["system"], ["htop"])
+        (self.env.dir / "container").unlink()
+        result = self.env.run("dnf", "remove", "htop", FAKE_NOPROVIDE="htop")
+        self.assertIn("nizho-dev system-remove htop", result.stdout)
+
+    def test_refuses_root(self):
+        self.assertEqual(self.env.run("system-add", "htop", NIZHO_DEV_EUID="0").returncode, 1)
+        self.assertEqual(self.pkexec_calls(), [])
 
 
 class RefusalTest(unittest.TestCase):

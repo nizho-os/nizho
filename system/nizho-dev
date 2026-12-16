@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Nizho: a developer container for compilers, languages and extra programs.
 
-    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | dnf ARGS...
+    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | system-add X... | system-remove X... | dnf ARGS...
 
 Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
 account. The container shares your home folder and network. It is not a sandbox.
@@ -97,6 +97,14 @@ TEXT = {
     "commands": " Commands: {commands} in ~/.local/bin.",
     "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
+    "system_warning": "Adds {names} to Nizho's system image. Updates get slower and need a restart to apply it. "
+                      "A package that conflicts with a future Nizho update can stop updates until it is removed.",
+    "system_removing": "Removes {names} from Nizho's system image. It needs a restart to apply.",
+    "system_denied": "Not added: permission was not given.",
+    "system_denied_remove": "Not removed: permission was not given.",
+    "system_add_failed": "{names} could not be added to the system image.",
+    "system_remove_failed": "{names} could not be removed from the system image.",
+    "system_not_ours": "{name} was not added with nizho-dev system-add, so nizho-dev won't remove it.",
     "not_installed": "{name} is not installed.",
     "vscode_failed": "VS Code could not be installed in the developer container. Check your network and try again.",
     "vscode_progress": "Installing VS Code from Microsoft in the developer container",
@@ -131,6 +139,7 @@ class Context:
         self.home = Path(env.get("HOME") or os.path.expanduser("~"))
         self.distrobox = env.get("NIZHO_DEV_DISTROBOX", "distrobox")
         self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
+        self.pkexec = env.get("NIZHO_DEV_PKEXEC", "pkexec")
         self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
         marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
         self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
@@ -358,7 +367,9 @@ def cmd_setup(ctx, args):
         ctx.say("create")
         # A new container starts empty: whatever the old state listed is gone with the old container.
         delete_exports(ctx, *state_exports(state))
+        system = state["system"]  # this list is about the system image, not the container
         state = empty_state()
+        state["system"] = system
         ctx.say("create", text=TEXT["first_start"])
     ctx.say("packages")
     code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
@@ -570,7 +581,9 @@ def remove_by_name(ctx, name):
     """dnf remove NAME. Looks in the container first, then at the system image. Prints the answer.
 
     Returns "removed" when the container's package went away, otherwise "system" or "none"."""
-    state = ctx.read_state() if ctx.container_exists() else empty_state()
+    state = ctx.read_state()
+    if not ctx.container_exists():
+        state = {**empty_state(), "system": state["system"]}
     if name in state["packages"]:
         remove_package(ctx, name)
         return "removed"
@@ -636,6 +649,72 @@ def cmd_vscode(ctx, args):
     state["commands"]["code"] = commands
     ctx.write_state(state)
     ctx.say("done")
+    return OK
+
+
+SYSTEM_HELPER = "/usr/libexec/nizho-system-add"
+
+
+def run_helper(ctx, action, targets):
+    """Run the root helper through pkexec. Returns its exit status; 126 and 127 mean no permission was given."""
+    code, _ = ctx.run([ctx.pkexec, SYSTEM_HELPER, action, *targets])
+    return code
+
+
+def rpm_name(ctx, path):
+    code, _ = ctx.run(["rpm", "-qp", "--qf", "%{NAME}\n", str(path)], log=False)
+    found = [l.strip() for l in ctx.lines if l.strip()]
+    if code != 0 or not found or not plain_name(found[-1]):
+        raise Fail(TEXT["bad_file"].format(item=path), BAD_ARGS)
+    return found[-1]
+
+
+def cmd_system_add(ctx, args):
+    """Add packages to the system image. Only on request: nothing else in nizho-dev ever calls this."""
+    refuse_root_or_container(ctx)
+    targets, names = [], []
+    for item in args.items:
+        if item.lower().endswith(".rpm") or "/" in item:
+            path = Path(item).expanduser()
+            if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".rpm":
+                raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
+            real = Path(os.path.realpath(path))
+            targets.append(str(real))
+            names.append(rpm_name(ctx, real))
+        elif plain_name(item):
+            targets.append(item)
+            names.append(item)
+        else:
+            raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
+    print(TEXT["system_warning"].format(names=", ".join(names)), flush=True)
+    code = run_helper(ctx, "install", targets)
+    if code in (126, 127):
+        raise Fail(TEXT["system_denied"], DECLINED)
+    if code != 0:
+        raise Fail(TEXT["system_add_failed"].format(names=", ".join(names)))
+    state = ctx.read_state()
+    state["system"] = sorted(set(state["system"]) | set(names))
+    ctx.write_state(state)
+    return OK
+
+
+def cmd_system_remove(ctx, args):
+    refuse_root_or_container(ctx)
+    for name in args.names:
+        if not plain_name(name):
+            raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
+    state = ctx.read_state()
+    for name in args.names:
+        if name not in state["system"]:
+            raise Fail(TEXT["system_not_ours"].format(name=name))
+    print(TEXT["system_removing"].format(names=", ".join(args.names)), flush=True)
+    code = run_helper(ctx, "uninstall", args.names)
+    if code in (126, 127):
+        raise Fail(TEXT["system_denied_remove"], DECLINED)
+    if code != 0:
+        raise Fail(TEXT["system_remove_failed"].format(names=", ".join(args.names)))
+    state["system"] = [n for n in state["system"] if n not in args.names]
+    ctx.write_state(state)
     return OK
 
 
@@ -751,7 +830,8 @@ def cmd_dnf(ctx, args):
 
 
 COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
-            "list": cmd_list, "update": cmd_update, "vscode": cmd_vscode, "dnf": cmd_dnf}
+            "list": cmd_list, "update": cmd_update, "vscode": cmd_vscode,
+            "system-add": cmd_system_add, "system-remove": cmd_system_remove, "dnf": cmd_dnf}
 
 
 class Parser(argparse.ArgumentParser):
@@ -780,6 +860,10 @@ def build_parser():
     command("list", "list what was added", progress=False).add_argument("--json", action="store_true")
     command("update", "update the packages in the container")
     command("vscode", "install VS Code in the container")
+    command("system-add", "add packages to the system image, on request", progress=False).add_argument(
+        "items", nargs="+")
+    command("system-remove", "take packages added with system-add out again", progress=False).add_argument(
+        "names", nargs="+")
     command("dnf", "run a dnf command, mapped onto the container", progress=False).add_argument(
         "rest", nargs=argparse.REMAINDER)
     return parser

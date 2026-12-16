@@ -82,7 +82,7 @@ Nothing asks you to confirm.
 After an install you see one line, for example:
 
 ```
-foo went into your developer container, because Nizho's system is read-only. Commands: foo in ~/.local/bin.
+foo went into your developer container, because Nizho's system is read-only. Commands: foo in ~/.local/bin. To add it to the system itself: nizho-dev system-add foo.
 ```
 
 ## Reaching the real `dnf`
