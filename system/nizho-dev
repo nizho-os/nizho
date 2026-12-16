@@ -1,0 +1,263 @@
+#!/usr/bin/python3 -I
+"""Nizho: a developer container for compilers, languages and extra programs.
+
+    nizho-dev setup [--progress]
+    nizho-dev status --json
+
+Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
+account. The container shares your home folder and network. It is not a sandbox.
+
+This file only talks to distrobox and podman by argument list, never through a shell. It never uses sudo on the
+host; the one sudo it will ever run is inside the container, through `distrobox enter`. It refuses to run as root
+and inside a container.
+
+Output: with --progress, lines on stdout of the form `progress: STAGE TEXT`, where STAGE is one of image, create,
+packages, export, done. Any other stdout is a log. The last line on stderr is a plain-words reason when
+something failed.
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 the user said no, 143 stopped by SIGTERM.
+
+State lives in ~/.local/state/nizho-dev/state.json. It is written only after a step worked, and it is ignored
+when the container is gone.
+
+Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the programs to run; NIZHO_DEV_EUID
+replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
+that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
+replaces the space needed.
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+NAME = "nizho-dev"
+IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
+MIN_FREE_BYTES = 4 * 1024 ** 3
+CONTAINER_MARKS = ("/run/.containerenv", "/run/.toolboxenv")
+STAGES = ("image", "create", "packages", "export", "done")
+
+OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
+
+# Every sentence the command prints for people, in one place so it is easy to check.
+TEXT = {
+    "root": "nizho-dev is for your own account. Run it without sudo or root.",
+    "inside": "nizho-dev runs on the host, not inside a container.",
+    "no_distrobox": "distrobox is missing, so the developer container can't be made.",
+    "space": "There isn't enough free disk space to make the developer container. It needs about {need}, and {have} is free.",
+    "create_failed": "The developer container could not be made. Check your network and free disk space, then try again.",
+    "packages_failed": "The developer container was made, but git could not be installed in it. Try again.",
+    "export_failed": "git is installed in the developer container, but its command could not be added to ~/.local/bin. Try again.",
+    "stopped": "Stopped.",
+    "image": "Getting the Fedora developer image",
+    "create": "Developer container made",
+    "packages": "Installing git in the container",
+    "export": "Adding commands to ~/.local/bin",
+    "done": "Developer container is ready",
+    "already": "Developer container is already set up",
+}
+
+
+class Fail(Exception):
+    """A step failed; the message is the plain-words reason and the code is the exit status."""
+
+    def __init__(self, message, code=FAILED):
+        super().__init__(message)
+        self.code = code
+
+
+class Context:
+    """Everything that depends on the environment, so tests can replace it."""
+
+    def __init__(self, progress=False):
+        env = os.environ
+        self.progress = progress
+        self.home = Path(env.get("HOME") or os.path.expanduser("~"))
+        self.distrobox = env.get("NIZHO_DEV_DISTROBOX", "distrobox")
+        self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
+        self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
+        marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
+        self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
+        self.min_free = int(env.get("NIZHO_DEV_MIN_FREE_BYTES", MIN_FREE_BYTES))
+        self.free_override = env.get("NIZHO_DEV_FREE_BYTES")
+        self.state_file = self.home / ".local" / "state" / NAME / "state.json"
+        self.bin_dir = self.home / ".local" / "bin"
+        self.storage = self.home / ".local" / "share" / "containers"
+        self.child = None
+
+    # -- output
+    def say(self, stage, key=None, text=None):
+        if self.progress:
+            print(f"progress: {stage} {text or TEXT[key or stage]}", flush=True)
+
+    # -- running programs
+    def run(self, argv, log=True):
+        """Run argv (a list, never a shell). Its output goes to stdout as log. Returns (code, last output line)."""
+        try:
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, text=True, errors="replace")
+        except OSError as error:
+            return 127, str(error)
+        last = ""
+        for line in self.child.stdout:
+            if log:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            if line.strip():
+                last = line.strip()
+        code = self.child.wait()
+        self.child = None
+        return code, last
+
+    def container_exists(self):
+        try:
+            return subprocess.run([self.podman, "container", "exists", NAME], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except OSError:
+            return False
+
+    def free_bytes(self):
+        if self.free_override is not None:
+            return int(self.free_override)
+        probe = self.storage
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        return shutil.disk_usage(probe).free
+
+    # -- state
+    def read_state(self):
+        empty = {"languages": [], "vscode": False, "commands": {}}
+        try:
+            data = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            return empty
+        if not isinstance(data, dict):
+            return empty
+        return {"languages": [x for x in data.get("languages", []) if isinstance(x, str)],
+                "vscode": data.get("vscode") is True,
+                "commands": {k: [c for c in v if isinstance(c, str)] for k, v in data.get("commands", {}).items()
+                             if isinstance(k, str) and isinstance(v, list)}}
+
+    def write_state(self, state):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.state_file.with_name(self.state_file.name + ".tmp")
+        temp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+        os.replace(temp, self.state_file)
+
+
+def human(size):
+    return f"{size / 1024 ** 3:.1f} GB"
+
+
+def refuse_root_or_container(ctx):
+    if ctx.euid == 0:
+        raise Fail(TEXT["root"])
+    if any(os.path.exists(mark) for mark in ctx.container_marks):
+        raise Fail(TEXT["inside"])
+
+
+def on_host_path(ctx, command):
+    """True when the host provides `command` somewhere other than ~/.local/bin (our own export folder)."""
+    path = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and Path(p) != ctx.bin_dir]
+    return shutil.which(command, path=os.pathsep.join(path)) is not None
+
+
+def enter(ctx, *argv):
+    return [ctx.distrobox, "enter", NAME, "--", *argv]
+
+
+def export_bin(ctx, name):
+    """Export /usr/bin/NAME to ~/.local/bin, but never over a command the host already has."""
+    if on_host_path(ctx, name):
+        return False
+    ctx.bin_dir.mkdir(parents=True, exist_ok=True)
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--bin", f"/usr/bin/{name}", "--export-path", str(ctx.bin_dir)))
+    if code != 0:
+        raise Fail(TEXT["export_failed"])
+    return True
+
+
+# -- subcommands: each takes (ctx, args) and returns an exit code -------------------------------------------
+
+def cmd_setup(ctx, args):
+    refuse_root_or_container(ctx)
+    if ctx.container_exists() and ctx.state_file.exists():
+        ctx.say("done", "already")
+        return OK
+    if shutil.which(ctx.distrobox) is None:
+        raise Fail(TEXT["no_distrobox"])
+    have = ctx.free_bytes()
+    if have < ctx.min_free:
+        raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
+    if not ctx.container_exists():
+        ctx.say("image")
+        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", IMAGE])
+        if code != 0:
+            raise Fail(TEXT["create_failed"])
+        ctx.say("create")
+    ctx.say("packages")
+    code, _ = ctx.run(enter(ctx, "sudo", "-n", "dnf", "install", "-y", "git-core"))
+    if code != 0:
+        raise Fail(TEXT["packages_failed"])
+    ctx.say("export")
+    exported = ["git"] if export_bin(ctx, "git") else []
+    state = ctx.read_state()
+    state["commands"]["base"] = exported
+    ctx.write_state(state)
+    ctx.say("done")
+    return OK
+
+
+def cmd_status(ctx, args):
+    present = ctx.container_exists()
+    state = ctx.read_state() if present else {"languages": [], "vscode": False, "commands": {}}
+    if args.json:
+        print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
+                          "vscode": state["vscode"], "commands": state["commands"]}))
+    else:
+        print("Developer container: " + ("set up" if present else "not set up"))
+    return OK
+
+
+COMMANDS = {"setup": cmd_setup, "status": cmd_status}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: {message}", file=sys.stderr)
+        raise SystemExit(BAD_ARGS)
+
+
+def build_parser():
+    parser = Parser(prog=NAME, description="Developer container for Nizho.")
+    sub = parser.add_subparsers(dest="command", parser_class=Parser, required=True)
+    setup = sub.add_parser("setup", help="make the developer container")
+    setup.add_argument("--progress", action="store_true", help="print progress: lines")
+    status = sub.add_parser("status", help="show what is set up")
+    status.add_argument("--json", action="store_true", help="print one JSON object")
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    ctx = Context(progress=getattr(args, "progress", False))
+
+    def on_term(signum, frame):
+        if ctx.child is not None:
+            ctx.child.terminate()
+        print(TEXT["stopped"], file=sys.stderr)
+        os._exit(TERMINATED)
+
+    signal.signal(signal.SIGTERM, on_term)
+    try:
+        return COMMANDS[args.command](ctx, args)
+    except Fail as failure:
+        print(str(failure), file=sys.stderr)
+        return failure.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
