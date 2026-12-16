@@ -271,9 +271,10 @@ def package_name(item):
 def system_packages(ctx):
     """Packages added to the system image, from `rpm-ostree status --json`.
 
-    Returns {"booted": set, "staged": set} (requested-packages and requested-local-packages of the booted and of
-    the staged deployment), or None if rpm-ostree cannot be asked. A name only in "staged" applies after the next
-    restart; so does a name only in "booted" (it is being removed)."""
+    Returns {"booted": set, "staged": set, "has_staged": bool} (requested-packages and requested-local-packages of
+    the booted and of the staged deployment), or None if rpm-ostree cannot be asked. Without a staged deployment
+    nothing is pending. With one, a name only in "staged" is being added and a name only in "booted" is being
+    removed, and both apply after the next restart."""
     try:
         result = subprocess.run([ctx.rpm_ostree, "status", "--json"], capture_output=True, text=True, timeout=60,
                                 stdin=subprocess.DEVNULL)
@@ -282,26 +283,32 @@ def system_packages(ctx):
         deployments = json.loads(result.stdout)["deployments"]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
-    found = {"booted": set(), "staged": set()}
+    found = {"booted": set(), "staged": set(), "has_staged": False}
     for deployment in deployments if isinstance(deployments, list) else []:
         if not isinstance(deployment, dict):
             continue
         items = [*deployment.get("requested-packages", []), *deployment.get("requested-local-packages", [])]
         names = {package_name(i) for i in items if isinstance(i, str)}
-        for key in found:
+        for key in ("booted", "staged"):
             if deployment.get(key) is True:
                 found[key] |= names
+        if deployment.get("staged") is True:
+            found["has_staged"] = True
     return found
 
 
 def system_added(ctx, state):
-    """(sorted names, names that apply after a restart, where the answer came from).
+    """(sorted names, names that change after a restart, where the answer came from).
+
+    The names are what the system will have: the staged deployment if there is one, else the booted one.
 
     rpm-ostree is asked first. Only if it cannot be read is nizho-dev's own record used."""
     found = system_packages(ctx)
     if found is None:
         return sorted(state["system"]), [], "record"
-    return sorted(found["booted"] | found["staged"]), sorted(found["booted"] ^ found["staged"]), "rpm-ostree"
+    if not found["has_staged"]:
+        return sorted(found["booted"]), [], "rpm-ostree"
+    return sorted(found["staged"]), sorted(found["booted"] ^ found["staged"]), "rpm-ostree"
 
 
 def human(size):

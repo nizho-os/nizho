@@ -842,6 +842,28 @@ class RpmOstreeStatusTest(Prepared):
                                          "after_restart": ["python3-foo", "tmux", "tool"],
                                          "source": "rpm-ostree"})
 
+    def test_without_a_staged_deployment_nothing_is_pending(self):
+        self.write_status({"deployments": [{"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": [], "source": "rpm-ostree"})
+
+    def test_a_staged_deployment_that_adds_a_package_lists_it_as_pending(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": ["htop"]},
+            {"booted": True, "staged": False, "requested-packages": []}]})
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": ["htop"], "source": "rpm-ostree"})
+
+    def test_a_staged_deployment_that_drops_a_package_lists_it_as_pending_removal(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": []},
+            {"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.status(), {"packages": [], "after_restart": ["htop"], "source": "rpm-ostree"})
+
+    def test_a_package_already_being_removed_is_not_offered_for_removal_again(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": []},
+            {"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.env.run("system-remove", "htop").returncode, 1)
+
     def test_status_is_empty_when_nothing_is_layered(self):
         self.write_status({"deployments": [{"booted": True, "staged": False, "requested-packages": []}]})
         self.assertEqual(self.status(), {"packages": [], "after_restart": [], "source": "rpm-ostree"})
