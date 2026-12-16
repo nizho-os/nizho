@@ -86,6 +86,11 @@ if [ -n "$FAKE_PKEXEC_READ" ]; then
 fi
 exit "${FAKE_PKEXEC_EXIT:-0}"
 """
+FAKE_RPMOSTREE = """#!/bin/sh
+printf '%s\\n' "rpm-ostree $*" >> "$FAKE_LOG"
+[ -e "$FAKE_DIR/rpmostree.json" ] || exit 1
+while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmostree.json"
+"""
 FAKE_PODMAN = """#!/bin/sh
 printf '%s\\n' "podman $*" >> "$FAKE_LOG"
 if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
@@ -94,6 +99,9 @@ if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
 fi
 exit 0
 """
+
+
+NO_SYSTEM = {"packages": [], "after_restart": [], "source": "record"}
 
 
 class Env:
@@ -110,7 +118,8 @@ class Env:
         os.symlink(shutil.which("sleep"), self.hostbin / "sleep")
         self.log = self.dir / "log"
         self.log.write_text("")
-        for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN), ("pkexec", FAKE_PKEXEC)):
+        for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN), ("pkexec", FAKE_PKEXEC),
+                           ("rpm-ostree", FAKE_RPMOSTREE)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.extra = {}
@@ -813,6 +822,61 @@ class SystemAddTest(Prepared):
         self.assertEqual(self.pkexec_calls(), [])
 
 
+class RpmOstreeStatusTest(Prepared):
+    DEPLOYMENTS = {"deployments": [
+        {"booted": True, "staged": False, "requested-packages": ["htop"], "requested-local-packages": []},
+        {"booted": False, "staged": True, "requested-packages": ["htop", "tmux"],
+         "requested-local-packages": ["tool-1.0-1.fc44.x86_64", "python3-foo-2.1-3.fc44.noarch"]},
+        {"booted": False, "staged": False, "requested-packages": ["old-rollback-only"]},
+    ]}
+
+    def write_status(self, data):
+        (self.env.dir / "rpmostree.json").write_text(json.dumps(data) + "\n")
+
+    def status(self):
+        return json.loads(self.env.run("status", "--json").stdout)["system"]
+
+    def test_status_reads_booted_and_staged_requested_packages(self):
+        self.write_status(self.DEPLOYMENTS)
+        self.assertEqual(self.status(), {"packages": ["htop", "python3-foo", "tmux", "tool"],
+                                         "after_restart": ["python3-foo", "tmux", "tool"],
+                                         "source": "rpm-ostree"})
+
+    def test_status_is_empty_when_nothing_is_layered(self):
+        self.write_status({"deployments": [{"booted": True, "staged": False, "requested-packages": []}]})
+        self.assertEqual(self.status(), {"packages": [], "after_restart": [], "source": "rpm-ostree"})
+
+    def test_the_record_is_not_trusted_when_rpm_ostree_can_be_read(self):
+        self.env.run("system-add", "htop")
+        self.write_status({"deployments": [{"booted": True, "requested-packages": []}]})
+        self.assertEqual(self.status()["packages"], [])
+
+    def test_the_record_is_used_only_when_rpm_ostree_cannot_be_read(self):
+        self.env.run("system-add", "htop")
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": [], "source": "record"})
+        (self.env.dir / "rpmostree.json").write_text("not json")
+        self.assertEqual(self.status()["source"], "record")
+
+    def test_system_remove_accepts_what_rpm_ostree_lists_even_if_nizho_dev_did_not_add_it(self):
+        self.write_status(self.DEPLOYMENTS)
+        result = self.env.run("system-remove", "tmux")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{HELPER} uninstall tmux", self.env.calls())
+
+    def test_system_remove_refuses_what_rpm_ostree_does_not_list(self):
+        self.env.run("system-add", "htop")
+        self.write_status({"deployments": [{"booted": True, "requested-packages": []}]})
+        self.env.log.write_text("")
+        result = self.env.run("system-remove", "htop")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse([c for c in self.env.calls() if c.startswith("pkexec")])
+
+    def test_dnf_remove_of_a_layered_package_points_to_system_remove(self):
+        self.write_status(self.DEPLOYMENTS)
+        result = self.env.run("dnf", "remove", "tmux", FAKE_NOPROVIDE="tmux")
+        self.assertIn("nizho-dev system-remove tmux", result.stdout)
+
+
 class RefusalTest(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
@@ -840,7 +904,8 @@ class StatusTest(unittest.TestCase):
         result = self.env.run("status", "--json")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout),
-                         {"container": "missing", "languages": [], "vscode": False, "commands": {}})
+                         {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                          "system": NO_SYSTEM})
 
     def test_present_after_setup(self):
         self.env.run("setup")
@@ -854,7 +919,8 @@ class StatusTest(unittest.TestCase):
         self.env.run("setup")
         (self.env.dir / "container").unlink()
         data = json.loads(self.env.run("status", "--json").stdout)
-        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "commands": {}})
+        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                          "system": NO_SYSTEM})
 
     def test_broken_state_file_counts_as_empty(self):
         self.env.run("setup")

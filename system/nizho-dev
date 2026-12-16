@@ -21,7 +21,7 @@ when the container is gone.
 Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the programs to run; NIZHO_DEV_EUID
 replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
 that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
-replaces the space needed.
+replaces the space needed; NIZHO_DEV_PKEXEC and NIZHO_DEV_RPMOSTREE name those programs.
 """
 import argparse
 import json
@@ -104,7 +104,7 @@ TEXT = {
     "system_denied_remove": "Not removed: permission was not given.",
     "system_add_failed": "{names} could not be added to the system image.",
     "system_remove_failed": "{names} could not be removed from the system image.",
-    "system_not_ours": "{name} was not added with nizho-dev system-add, so nizho-dev won't remove it.",
+    "system_not_ours": "{name} is not one of the packages added to the system image, so there is nothing to remove.",
     "not_installed": "{name} is not installed.",
     "vscode_failed": "VS Code could not be installed in the developer container. Check your network and try again.",
     "vscode_progress": "Installing VS Code from Microsoft in the developer container",
@@ -140,6 +140,7 @@ class Context:
         self.distrobox = env.get("NIZHO_DEV_DISTROBOX", "distrobox")
         self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
         self.pkexec = env.get("NIZHO_DEV_PKEXEC", "pkexec")
+        self.rpm_ostree = env.get("NIZHO_DEV_RPMOSTREE", "rpm-ostree")
         self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
         marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
         self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
@@ -259,6 +260,48 @@ class Context:
 
 def empty_state():
     return {"languages": [], "vscode": False, "commands": {}, "packages": {}, "system": []}
+
+
+def package_name(item):
+    """The name in a requested-local-packages entry such as tool-1.0-1.fc44.x86_64; other entries are names."""
+    match = re.match(r"^(.+)-[0-9][^-]*-[^-]+$", item)
+    return match.group(1) if match else item
+
+
+def system_packages(ctx):
+    """Packages added to the system image, from `rpm-ostree status --json`.
+
+    Returns {"booted": set, "staged": set} (requested-packages and requested-local-packages of the booted and of
+    the staged deployment), or None if rpm-ostree cannot be asked. A name only in "staged" applies after the next
+    restart; so does a name only in "booted" (it is being removed)."""
+    try:
+        result = subprocess.run([ctx.rpm_ostree, "status", "--json"], capture_output=True, text=True, timeout=60,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode != 0:
+            return None
+        deployments = json.loads(result.stdout)["deployments"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    found = {"booted": set(), "staged": set()}
+    for deployment in deployments if isinstance(deployments, list) else []:
+        if not isinstance(deployment, dict):
+            continue
+        items = [*deployment.get("requested-packages", []), *deployment.get("requested-local-packages", [])]
+        names = {package_name(i) for i in items if isinstance(i, str)}
+        for key in found:
+            if deployment.get(key) is True:
+                found[key] |= names
+    return found
+
+
+def system_added(ctx, state):
+    """(sorted names, names that apply after a restart, where the answer came from).
+
+    rpm-ostree is asked first. Only if it cannot be read is nizho-dev's own record used."""
+    found = system_packages(ctx)
+    if found is None:
+        return sorted(state["system"]), [], "record"
+    return sorted(found["booted"] | found["staged"]), sorted(found["booted"] ^ found["staged"]), "rpm-ostree"
 
 
 def human(size):
@@ -387,8 +430,10 @@ def cmd_status(ctx, args):
     present = ctx.container_exists()
     state = ctx.read_state() if present else empty_state()
     if args.json:
+        names, later, source = system_added(ctx, ctx.read_state())
         print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
-                          "vscode": state["vscode"], "commands": state["commands"]}))
+                          "vscode": state["vscode"], "commands": state["commands"],
+                          "system": {"packages": names, "after_restart": later, "source": source}}))
     else:
         print("Developer container: " + ("set up" if present else "not set up"))
     return OK
@@ -600,7 +645,7 @@ def remove_by_name(ctx, name):
             ctx.write_state(state)
             ctx.say("done")
             return "removed"
-    if name in state["system"]:
+    if name in system_added(ctx, state)[0]:
         print(TEXT["system_added"].format(name=name))
         return "system"
     try:
@@ -709,8 +754,9 @@ def cmd_system_remove(ctx, args):
         if not plain_name(name):
             raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
     state = ctx.read_state()
+    added = system_added(ctx, state)[0]
     for name in args.names:
-        if name not in state["system"]:
+        if name not in added:
             raise Fail(TEXT["system_not_ours"].format(name=name))
     print(TEXT["system_removing"].format(names=", ".join(args.names)), flush=True)
     code = run_helper(ctx, "uninstall", args.names)
