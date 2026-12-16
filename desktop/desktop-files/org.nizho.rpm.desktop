@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install package
+Comment=Shows what a .rpm package is and offers to install it into the developer container
+Icon=application-x-rpm
+Exec=/usr/libexec/nizho-open-rpm %f
+NoDisplay=true
+Terminal=false
+MimeType=application/x-rpm;
