@@ -1,8 +1,7 @@
 #!/usr/bin/python3 -I
 """Nizho: a developer container for compilers, languages and extra programs.
 
-    nizho-dev setup [--progress]
-    nizho-dev status --json
+    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | dnf ARGS...
 
 Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
 account. The container shares your home folder and network. It is not a sandbox.
@@ -48,6 +47,30 @@ DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]
 # Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it.
 NEVER_EXPORT = frozenset({"python", "python3"})
 
+# Languages. "tries" is a list of package lists; the first list dnf can install is used.
+# The package names are known from Fedora's naming, not from a repository query here: the Java and .NET names
+# (and whether Fedora 44's system JDK is 21 or 25) are to be checked in the VM before release.
+LANGS = {
+    "c-cpp": {"label": "C and C++", "tries": [["gcc", "gcc-c++", "make", "cmake", "gdb", "ninja-build"]],
+              "commands": ["gcc", "g++", "cc", "c++", "make", "cmake", "gdb", "ninja"]},
+    "python": {"label": "Python tools", "tries": [["python3", "python3-pip", "python3-devel", "gcc"]],
+               "commands": ["pip", "pip3"]},
+    "node": {"label": "Node.js", "tries": [["nodejs", "npm"]], "commands": ["node", "npm", "npx"]},
+    "java": {"label": "Java", "tries": [["java-25-openjdk-devel", "maven"], ["java-21-openjdk-devel", "maven"]],
+             "commands": ["java", "javac", "jar", "jshell", "mvn"]},
+    "rust": {"label": "Rust", "tries": [["rust", "cargo", "rustfmt", "clippy"]],
+             "commands": ["rustc", "cargo", "rustfmt"]},
+    "go": {"label": "Go", "tries": [["golang"]], "commands": ["go", "gofmt"]},
+    "dotnet": {"label": ".NET", "tries": [["dotnet-sdk-10.0"], ["dotnet-sdk-9.0"], ["dotnet-sdk-8.0"]],
+               "commands": ["dotnet"]},
+}
+
+ADD_VERBS = frozenset({"install", "in", "reinstall", "localinstall"})
+GROUP_VERBS = frozenset({"group"})
+REMOVE_VERBS = frozenset({"remove", "rm", "erase"})
+UPDATE_VERBS = frozenset({"upgrade", "update", "up", "upgrade-minimal"})
+SYSTEM_UPGRADE_VERBS = frozenset({"system-upgrade", "offline-upgrade", "offline-distrosync", "offline"})
+READ_VERBS = frozenset({"search", "info", "list", "provides", "repoquery", "repolist", "repo", "whatprovides"})
 
 # Every sentence the command prints for people, in one place so it is easy to check.
 TEXT = {
@@ -196,6 +219,8 @@ class Context:
         state = empty_state()
         state["languages"] = [x for x in data.get("languages", []) if isinstance(x, str)]
         state["vscode"] = data.get("vscode") is True
+        # Packages added to the system image itself (written by system-add, a later step).
+        state["system"] = [x for x in data.get("system", []) if isinstance(x, str)]
         for key in ("commands", "packages"):
             value = data.get(key)
             if isinstance(value, dict):
@@ -215,7 +240,7 @@ class Context:
 
 
 def empty_state():
-    return {"languages": [], "vscode": False, "commands": {}, "packages": {}}
+    return {"languages": [], "vscode": False, "commands": {}, "packages": {}, "system": []}
 
 
 def human(size):
@@ -341,7 +366,245 @@ def cmd_status(ctx, args):
     return OK
 
 
-COMMANDS = {"setup": cmd_setup, "status": cmd_status}
+def install_first_that_works(ctx, tries):
+    """tries is a list of package lists; the first one dnf can install wins."""
+    for packages in tries:
+        code, _ = dnf_in_container(ctx, "install", "-y", *packages)
+        if code == 0:
+            return True
+    return False
+
+
+def cmd_lang(ctx, args):
+    refuse_root_or_container(ctx)
+    lang = LANGS[args.key]
+    ensure_container(ctx)
+    ctx.say("packages", text=f"Installing {lang['label']}")
+    if not install_first_that_works(ctx, lang["tries"]):
+        raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+    if args.key == "dotnet":
+        # Microsoft's tools send usage data unless this is set; we turn it off for every login in the container.
+        code, _ = ctx.run(enter(ctx, "sudo", "-n", "sh", "-c",
+                                "printf '%s\\n' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1' > /etc/profile.d/nizho-dotnet.sh"))
+        if code != 0:
+            raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+    ctx.say("export")
+    exported = [c for c in lang["commands"] if export_bin(ctx, c)]
+    state = ctx.read_state()
+    if args.key not in state["languages"]:
+        state["languages"].append(args.key)
+    state["commands"][args.key] = exported
+    ctx.write_state(state)
+    ctx.say("done")
+    return OK
+
+
+def prepare_rpm(ctx, item):
+    """Return an absolute path the container can read. A file outside the home folder is copied into the cache."""
+    path = Path(item).expanduser()
+    if not path.is_file() or path.suffix.lower() != ".rpm":
+        raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
+    real = Path(os.path.realpath(path))
+    home = Path(os.path.realpath(ctx.home))
+    if home in real.parents:
+        return real
+    cache = ctx.home / ".cache" / NAME
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / real.name
+    shutil.copy2(real, target)
+    return target
+
+
+def package_files(ctx, package):
+    code, _ = ctx.run(enter(ctx, "rpm", "-ql", package), log=False)
+    return ctx.lines if code == 0 else []
+
+
+def add_packages(ctx, items):
+    """Install packages or .rpm files into the container, export their commands and menu entries.
+
+    Returns {package name: [exported commands]}."""
+    targets, names = [], []
+    for item in items:
+        if item.lower().endswith(".rpm") or "/" in item:
+            targets.append(str(prepare_rpm(ctx, item)))
+            names.append(None)
+        elif plain_name(item):
+            targets.append(item)
+            names.append(item)
+        else:
+            raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["add_packages"])
+    code, _ = dnf_in_container(ctx, "install", "-y", *targets)
+    if code != 0:
+        raise Fail(TEXT["add_failed"])
+    for index, name in enumerate(names):
+        if name is None:
+            code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
+            found = [l.strip() for l in ctx.lines if l.strip()]
+            if code != 0 or not found or not plain_name(found[-1]):
+                raise Fail(TEXT["add_failed"])
+            names[index] = found[-1]
+    ctx.say("export")
+    result = {}
+    state = ctx.read_state()
+    for name in names:
+        files = package_files(ctx, name)
+        bins = sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})
+        apps = sorted({m.group(1) for f in files for m in [DESKTOP_FILE.match(f)] if m})
+        commands = [b for b in bins if export_bin(ctx, b)]
+        for app in apps:
+            export_app(ctx, app)
+        state["packages"][name] = {"commands": commands, "apps": apps}
+        state["commands"][name] = commands
+        result[name] = commands
+    ctx.write_state(state)
+    ctx.say("done")
+    return result
+
+
+def cmd_add(ctx, args):
+    refuse_root_or_container(ctx)
+    add_packages(ctx, args.items)
+    return OK
+
+
+def remove_package(ctx, name):
+    state = ctx.read_state()
+    info = state["packages"].get(name)
+    if info is None:
+        raise Fail(TEXT["not_added"].format(name=name))
+    ctx.say("packages", text=TEXT["remove_packages"])
+    code, _ = dnf_in_container(ctx, "remove", "-y", name)
+    if code != 0:
+        raise Fail(TEXT["remove_failed"].format(name=name))
+    ctx.say("export")
+    for app in info["apps"]:
+        ctx.run(enter(ctx, "distrobox-export", "--app", app, "--delete"))
+    delete_exports(ctx, info["commands"], info["apps"])
+    del state["packages"][name]
+    state["commands"].pop(name, None)
+    ctx.write_state(state)
+    ctx.say("done")
+
+
+def cmd_remove(ctx, args):
+    refuse_root_or_container(ctx)
+    if not plain_name(args.name):
+        raise Fail(TEXT["bad_name"].format(item=args.name), BAD_ARGS)
+    ensure_container(ctx)
+    remove_package(ctx, args.name)
+    return OK
+
+
+def cmd_list(ctx, args):
+    state = ctx.read_state() if ctx.container_exists() else empty_state()
+    if args.json:
+        print(json.dumps({"languages": state["languages"], "packages": state["packages"]}))
+        return OK
+    if not state["languages"] and not state["packages"]:
+        print("Nothing has been added to the developer container yet.")
+    for key in state["languages"]:
+        print(f"{key}: {', '.join(state['commands'].get(key, [])) or 'no new commands'}")
+    for name, info in sorted(state["packages"].items()):
+        print(f"{name}: {', '.join(info['commands']) or 'no new commands'}")
+    return OK
+
+
+def update_container(ctx):
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["updating"])
+    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh")
+    if code != 0:
+        raise Fail(TEXT["update_failed"])
+    ctx.say("done")
+
+
+def cmd_update(ctx, args):
+    refuse_root_or_container(ctx)
+    update_container(ctx)
+    return OK
+
+
+# -- dnf mapping ------------------------------------------------------------------------------------------
+
+def split_dnf(args):
+    """Return (verb words, plain arguments, option words). Options start with a dash."""
+    options = [a for a in args if a.startswith("-")]
+    words = [a for a in args if not a.startswith("-")]
+    return words, options
+
+
+def dnf_raw_in_container(ctx, args, sudo=True):
+    args = list(args)
+    if sudo and "-y" not in args and "--assumeyes" not in args:
+        args.append("-y")
+    argv = ["sudo", "-n", "dnf", *args] if sudo else ["dnf", *args]
+    code, _ = ctx.run(enter(ctx, *argv))
+    return code
+
+
+def cmd_dnf(ctx, args):
+    refuse_root_or_container(ctx)
+    rest = list(args.rest)
+    words, options = split_dnf(rest)
+    if not words:
+        raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+    verb, names = words[0], words[1:]
+    if verb in ADD_VERBS or (verb in GROUP_VERBS and names[:1] == ["install"]) or verb == "groupinstall":
+        if verb in GROUP_VERBS or verb == "groupinstall":
+            ensure_container(ctx)
+            code = dnf_raw_in_container(ctx, rest)
+            if code != 0:
+                raise Fail(TEXT["add_failed"])
+            print(TEXT["group_added"])
+            return OK
+        if not names:
+            raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+        result = add_packages(ctx, names)
+        commands = [c for cs in result.values() for c in cs]
+        line = TEXT["went_into"].format(names=", ".join(result))
+        if commands:
+            line += TEXT["commands"].format(commands=", ".join(commands))
+        line += TEXT["system_add"].format(names=" ".join(result))
+        print(line)
+        return OK
+    if verb in REMOVE_VERBS:
+        if not names:
+            raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+        state = ctx.read_state() if ctx.container_exists() else empty_state()
+        code = OK
+        for name in names:
+            if not plain_name(name):
+                raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
+            if name in state["packages"]:
+                remove_package(ctx, name)
+            elif name in state["system"]:
+                print(TEXT["system_added"].format(name=name))
+            else:
+                print(TEXT["system_part"].format(name=name))
+                code = FAILED
+        return code
+    if verb in UPDATE_VERBS:
+        update_container(ctx)
+        print(TEXT["system_updates"])
+        return OK
+    if verb in SYSTEM_UPGRADE_VERBS:
+        print(TEXT["system_upgrade"])
+        return FAILED
+    if verb in READ_VERBS:
+        if ctx.container_exists():
+            return OK if dnf_raw_in_container(ctx, rest, sudo=False) == 0 else FAILED
+        code, _ = ctx.run(["dnf", *rest])
+        return OK if code == 0 else FAILED
+    # copr, config-manager and everything else run in the container, which is made first if needed.
+    ensure_container(ctx)
+    return OK if dnf_raw_in_container(ctx, rest) == 0 else FAILED
+
+
+COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
+            "list": cmd_list, "update": cmd_update, "dnf": cmd_dnf}
 
 
 class Parser(argparse.ArgumentParser):
@@ -364,11 +627,23 @@ def build_parser():
     command("setup", "make the developer container")
     command("status", "show what is set up", progress=False).add_argument("--json", action="store_true",
                                                                           help="print one JSON object")
+    command("lang", "install a language and its compilers").add_argument("key", choices=sorted(LANGS))
+    command("add", "add packages or .rpm files").add_argument("items", nargs="+")
+    command("remove", "remove a package added earlier").add_argument("name")
+    command("list", "list what was added", progress=False).add_argument("--json", action="store_true")
+    command("update", "update the packages in the container")
+    command("dnf", "run a dnf command, mapped onto the container", progress=False).add_argument(
+        "rest", nargs=argparse.REMAINDER)
     return parser
 
 
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["dnf"]:
+        # dnf's own options (-y, --refresh) must reach dnf untouched, so argparse does not see them.
+        args = argparse.Namespace(command="dnf", rest=argv[1:], progress=False)
+    else:
+        args = build_parser().parse_args(argv)
     ctx = Context(progress=getattr(args, "progress", False))
 
     def on_term(signum, frame):
