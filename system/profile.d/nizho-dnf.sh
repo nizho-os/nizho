@@ -16,10 +16,10 @@
 #
 # Test hook: NIZHO_DNF_MARKS is a ":" separated list of files whose presence means "inside a container".
 
-[ -n "$BASH_VERSION" ] || return 0
+[ -n "${BASH_VERSION:-}" ] || return 0
 case $- in *i*) ;; *) return 0 ;; esac
-[ "$NIZHO_DNF" = host ] && return 0
-[ "$(id -u)" -ne 0 ] || return 0
+[ "${NIZHO_DNF:-}" = host ] && return 0
+[ "$EUID" -ne 0 ] || return 0
 command -v nizho-dev >/dev/null 2>&1 || return 0
 
 nizho_dnf_marks=${NIZHO_DNF_MARKS:-/run/.containerenv:/run/.toolboxenv}
@@ -40,7 +40,7 @@ dnf5() { nizho-dev dnf "$@"; }
 yum() { nizho-dev dnf "$@"; }
 
 sudo() {
-    case $1 in
+    case ${1:-} in
         dnf | dnf5 | yum)
             shift
             nizho-dev dnf "$@"

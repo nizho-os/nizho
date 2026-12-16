@@ -525,16 +525,41 @@ def in_container(ctx, *argv):
     return code == 0
 
 
+CHECK_SCRIPT = (
+    'for a in "$@"; do case $a in '
+    'bin:*) if test -e "/usr/bin/${a#bin:}"; then echo "ok $a"; else echo "no $a"; fi;; '
+    'pkg:*) if rpm -q --whatprovides "${a#pkg:}" >/dev/null 2>&1; then echo "ok $a"; else echo "no $a"; fi;; '
+    'esac; done'
+)
+
+
+def check_in_container(ctx, commands, packages):
+    """Ask the container, in one call, which commands and packages are there. Names are arguments, never script text.
+
+    Returns the set of "bin:X" and "pkg:Y" answers that were ok, or None if the call did not work."""
+    items = [f"bin:{c}" for c in commands if plain_name(c)] + [f"pkg:{p}" for p in packages if plain_name(p)]
+    if not items:
+        return set()
+    code, _ = ctx.run(enter(ctx, "sh", "-c", CHECK_SCRIPT, "sh", *items), log=False)
+    if code != 0:
+        return None
+    return {line[3:] for line in ctx.lines if line.startswith("ok ")}
+
+
 def trim_language(ctx, state, key):
     """After a package went away: forget the exports of commands that are gone, keep the ones still installed.
 
-    The language counts as installed only while all packages of one of its package lists are still there."""
+    The language counts as installed only while all packages of one of its package lists are still there.
+    If the container cannot be asked, nothing is changed."""
     commands = state["commands"].get(key, [])
-    gone = [c for c in commands if not in_container(ctx, "test", "-e", f"/usr/bin/{c}")]
+    packages = sorted(language_packages(key))
+    ok = check_in_container(ctx, commands, packages)
+    if ok is None:
+        return
+    gone = [c for c in commands if f"bin:{c}" not in ok]
     delete_exports(ctx, gone, [])
     state["commands"][key] = [c for c in commands if c not in gone]
-    still = any(all(in_container(ctx, "rpm", "-q", "--whatprovides", p) for p in packages)
-                for packages in LANGS[key]["tries"])
+    still = any(all(f"pkg:{p}" in ok for p in packages) for packages in LANGS[key]["tries"])
     if not still:
         state["languages"].remove(key)
     if not state["commands"][key] and not still:

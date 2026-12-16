@@ -100,6 +100,18 @@ class HookTest(unittest.TestCase):
     def test_the_default_markers_are_the_container_files(self):
         self.assertIn("/run/.containerenv:/run/.toolboxenv", HOOK.read_text())
 
+    def test_sourcing_under_set_u_is_quiet_and_works(self):
+        for script in ("set -u; source HOOK; dnf install x; sudo ls; sudo", "set -eu; source HOOK; sudo dnf remove y"):
+            self.log.write_text("")
+            result = subprocess.run(
+                ["bash", "--norc", "--noprofile", "-i", "-c", script.replace("HOOK", str(HOOK))],
+                env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
+                     "NIZHO_DNF_MARKS": str(self.dir / "none")},
+                capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("unbound", result.stderr)
+            self.assertTrue(self.calls())
+
     def test_the_hook_leaves_no_variables_behind(self):
         result = self.bash("compgen -v | grep -c nizho_dnf")
         self.assertEqual(result.stdout.strip(), "0")

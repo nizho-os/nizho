@@ -45,6 +45,16 @@ for a in "$@"; do
 done
 case "$*" in *"dnf remove -y "*) printf '%s\\n' "$last" >> "$FAKE_DIR/gone";; esac
 case "$*" in
+  *"sh -c "*)
+    for a in "$@"; do
+      case $a in
+        bin:*) n=${a#bin:}; case "$gone " in *" $n "*) echo "no $a";; *) echo "ok $a";; esac;;
+        pkg:*) n=${a#pkg:}; case " $FAKE_NOPROVIDE$gone " in *" $n "*) echo "no $a";; *) echo "ok $a";; esac;;
+      esac
+    done
+    exit 0;;
+esac
+case "$*" in
   *"test -s "*) [ -n "$FAKE_EMPTY_REPO" ] && exit 1; exit 0;;
   *"test -e /usr/bin/"*) case "$gone " in *" ${last##*/} "*) exit 1;; esac; exit 0;;
   *"rpm -q --whatprovides"*) case " $FAKE_NOPROVIDE$gone " in *" $wp "*) exit 1;; esac; printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
@@ -539,6 +549,18 @@ class DnfMappingTest(Prepared):
         # maven is in every Java package list, so no list is complete any more.
         self.env.run("dnf", "remove", "maven")
         self.assertNotIn("java", self.env.state()["languages"])
+
+    def test_a_remove_checks_commands_and_packages_in_one_call(self):
+        self.env.run("lang", "c-cpp")
+        self.env.log.write_text("")
+        self.env.run("dnf", "remove", "gcc")
+        checks = [c for c in self.env.calls() if " -- sh -c " in c]
+        self.assertEqual(len(checks), 1, checks)
+        # Names are arguments after "sh", not part of the script text.
+        self.assertIn(" sh bin:gcc ", checks[0])
+        self.assertIn(" pkg:gcc-c++", checks[0])
+        self.assertFalse([c for c in self.env.calls() if c.endswith("-- test -e /usr/bin/gcc")
+                          or c.endswith("-- rpm -q --whatprovides gcc-c++")])
 
     def test_a_group_goes_to_the_container_instead_of_being_rejected(self):
         result = self.env.run("dnf", "install", "@development-tools")
