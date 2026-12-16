@@ -15,7 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-system-add"
 POLICY = ROOT / "system" / "polkit" / "org.nizho.system-add.policy"
-FAKE = '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_LOG"\nexit "${FAKE_EXIT:-0}"\n'
+FAKE = ('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_LOG"\n'
+        'for a; do case $a in *.rpm) cp "$a" "$FAKE_LOG.copy"; stat -c %a "$a" > "$FAKE_LOG.mode"; '
+        'stat -c %a "$(dirname "$a")" > "$FAKE_LOG.dirmode";; esac; done\n'
+        'exit "${FAKE_EXIT:-0}"\n')
 
 
 class HelperTest(unittest.TestCase):
@@ -63,7 +66,7 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(self.run_helper(*bad).returncode, 2, bad)
         self.assertEqual(self.calls(), [])
 
-    def test_a_good_rpm_is_copied_and_the_copy_is_installed(self):
+    def test_a_good_rpm_is_copied_privately_installed_and_the_copy_deleted(self):
         path = self.rpm()
         result = self.run_helper("install", str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -71,8 +74,25 @@ class HelperTest(unittest.TestCase):
         copy = Path(call.split(" ", 1)[1])
         self.assertEqual(copy.parent, self.copies)
         self.assertNotEqual(copy, path)
-        self.assertEqual(copy.read_bytes(), path.read_bytes())
-        self.assertEqual(oct(copy.stat().st_mode & 0o777), "0o644")
+        self.assertEqual(Path(str(self.log) + ".copy").read_bytes(), path.read_bytes())
+        self.assertEqual(Path(str(self.log) + ".mode").read_text().strip(), "600")
+        self.assertEqual(Path(str(self.log) + ".dirmode").read_text().strip(), "700")
+        self.assertFalse(copy.exists(), "the copy must be deleted when rpm-ostree returns")
+        self.assertEqual(list(self.copies.iterdir()), [])
+
+    def test_the_copy_is_deleted_when_rpm_ostree_fails_too(self):
+        self.run_helper("install", str(self.rpm()), FAKE_EXIT="1")
+        self.assertEqual(list(self.copies.iterdir()), [])
+
+    def test_a_name_ending_in_rpm_is_not_a_package_name(self):
+        for bad in ("relative.rpm", "A.RPM", "x.Rpm"):
+            self.assertEqual(self.run_helper("install", bad).returncode, 2, bad)
+        self.assertEqual(self.calls(), [])
+
+    def test_rpm_ostree_is_run_by_its_full_path_and_the_test_variables_need_a_non_root_user(self):
+        text = SCRIPT.read_text()
+        self.assertIn('RPM_OSTREE = "/usr/bin/rpm-ostree"', text)
+        self.assertIn('== "1" and os.geteuid() != 0', text)
 
     def test_odd_rpm_paths_are_refused(self):
         good = self.rpm()

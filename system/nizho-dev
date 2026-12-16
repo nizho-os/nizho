@@ -97,8 +97,8 @@ TEXT = {
     "commands": " Commands: {commands} in ~/.local/bin.",
     "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
-    "system_warning": "Adds {names} to Nizho's system image. Updates get slower and need a restart to apply it. "
-                      "A package that conflicts with a future Nizho update can stop updates until it is removed.",
+    "system_warning": "Adds {names} to Nizho's system image. System updates stop working until it is removed "
+                      "(nizho-dev system-remove). It needs a restart to apply.",
     "system_removing": "Removes {names} from Nizho's system image. It needs a restart to apply.",
     "system_denied": "Not added: permission was not given.",
     "system_denied_remove": "Not removed: permission was not given.",
@@ -657,8 +657,13 @@ SYSTEM_HELPER = "/usr/libexec/nizho-system-add"
 
 def run_helper(ctx, action, targets):
     """Run the root helper through pkexec. Returns its exit status; 126 and 127 mean no permission was given."""
-    code, _ = ctx.run([ctx.pkexec, SYSTEM_HELPER, action, *targets])
-    return code
+    # Not through ctx.run: pkexec may ask for the password in this terminal, so it keeps our stdin, stdout and
+    # stderr and stays in our session and process group.
+    sys.stdout.flush()
+    try:
+        return subprocess.run([ctx.pkexec, SYSTEM_HELPER, action, *targets]).returncode
+    except OSError:
+        return 127
 
 
 def rpm_name(ctx, path):

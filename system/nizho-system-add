@@ -9,12 +9,15 @@ at the next restart. It is called by `nizho-dev system-add` and `nizho-dev syste
 has seen the warning and given an administrator password (org.nizho.system-add: every time, never cached).
 
 What it accepts: a plain package name (letters, digits and . _ + -, not starting with a dash), or the absolute
-path of a .rpm file. A file path must be a regular file, not a symlink, named *.rpm, with no .. in it, and the
-file must start with the RPM signature. The file is copied to a folder only root can write, and the copy is what
-gets installed. Anything else, including options, is refused with exit status 2.
+path of a .rpm file. A file must be given by absolute path: a name ending in .rpm without a path is refused, never read as a package
+name. A file path must be a regular file, not a symlink, named *.rpm, with no .. in it, and the file must start
+with the RPM signature. The file is copied to a folder only root can enter, with mode 0600, the copy is what gets
+installed, and the copy is deleted when rpm-ostree returns. Anything else, including options, is refused with
+exit status 2.
 
-Test hook: with NIZHO_SYSTEM_ADD_TEST=1 it may run unprivileged and honours NIZHO_SYSTEM_ADD_RPMOSTREE (the program
-to run) and NIZHO_SYSTEM_ADD_DIR (where copies go). Without that variable both are ignored.
+Test hook: with NIZHO_SYSTEM_ADD_TEST=1 and a user id other than root, it may run unprivileged and honours
+NIZHO_SYSTEM_ADD_RPMOSTREE (the program to run) and NIZHO_SYSTEM_ADD_DIR (where copies go). As root, the
+variables are ignored.
 """
 import os
 import re
@@ -27,9 +30,9 @@ import tempfile
 PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 RPM_MAGIC = b"\xed\xab\xee\xdb"
 COPY_DIR = "/var/lib/nizho-system-add"
-RPM_OSTREE = "rpm-ostree"
+RPM_OSTREE = "/usr/bin/rpm-ostree"
 
-if os.environ.get("NIZHO_SYSTEM_ADD_TEST") == "1":
+if os.environ.get("NIZHO_SYSTEM_ADD_TEST") == "1" and os.geteuid() != 0:
     COPY_DIR = os.environ.get("NIZHO_SYSTEM_ADD_DIR", COPY_DIR)
     RPM_OSTREE = os.environ.get("NIZHO_SYSTEM_ADD_RPMOSTREE", RPM_OSTREE)
     TESTING = True
@@ -56,12 +59,12 @@ def copy_rpm(path):
         if source.read(4) != RPM_MAGIC:
             refuse(f"Not an rpm package: {path}")
         source.seek(0)
-        os.makedirs(COPY_DIR, mode=0o755, exist_ok=True)
-        if not TESTING:
-            os.chmod(COPY_DIR, 0o755)
+        os.makedirs(COPY_DIR, mode=0o700, exist_ok=True)
+        os.chmod(COPY_DIR, 0o700)
+        # NamedTemporaryFile creates the file with mode 0600.
         with tempfile.NamedTemporaryFile("wb", dir=COPY_DIR, suffix=".rpm", delete=False) as target:
             shutil.copyfileobj(source, target)
-        os.chmod(target.name, 0o644)
+        os.chmod(target.name, 0o600)
         return target.name
 
 
@@ -73,18 +76,30 @@ def main(argv):
     action, items = argv[0], argv[1:]
     targets = []
     for item in items:
-        if PLAIN.match(item):
+        if PLAIN.match(item) and not item.lower().endswith(".rpm"):
             targets.append(item)
         elif action == "install" and item.startswith("/"):
             targets.append(item)  # copied below, after every item has been looked at
         else:
             refuse(f"Not a plain package name: {item}")
-    targets = [copy_rpm(t) if t.startswith("/") else t for t in targets]
+    copies = []
     try:
-        return subprocess.run([RPM_OSTREE, action, *targets], stdin=subprocess.DEVNULL).returncode
+        final = []
+        for target in targets:
+            if target.startswith("/"):
+                target = copy_rpm(target)
+                copies.append(target)
+            final.append(target)
+        return subprocess.run([RPM_OSTREE, action, *final], stdin=subprocess.DEVNULL).returncode
     except OSError:
         print("rpm-ostree could not be started.", file=sys.stderr)
         return 1
+    finally:
+        for copy in copies:
+            try:
+                os.unlink(copy)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

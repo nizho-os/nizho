@@ -77,6 +77,13 @@ exit 0
 """
 FAKE_PKEXEC = """#!/bin/sh
 printf '%s\\n' "pkexec $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_PKEXEC_READ" ]; then
+  IFS= read -r line
+  printf '%s\\n' "stdin=$line" >> "$FAKE_LOG"
+  read -r _ _ _ _ _ mysession _ < /proc/$$/stat
+  read -r _ _ _ _ _ parentsession _ < /proc/$PPID/stat
+  printf '%s\\n' "sessions=$mysession,$parentsession" >> "$FAKE_LOG"
+fi
 exit "${FAKE_PKEXEC_EXIT:-0}"
 """
 FAKE_PODMAN = """#!/bin/sh
@@ -697,8 +704,8 @@ class VscodeTest(Prepared):
         self.assertIs(self.env.state()["vscode"], False)
 
 
-WARNING = ("Adds {names} to Nizho's system image. Updates get slower and need a restart to apply it. "
-           "A package that conflicts with a future Nizho update can stop updates until it is removed.")
+WARNING = ("Adds {names} to Nizho's system image. System updates stop working until it is removed "
+           "(nizho-dev system-remove). It needs a restart to apply.")
 HELPER = "pkexec /usr/libexec/nizho-system-add"
 
 
@@ -743,6 +750,20 @@ class SystemAddTest(Prepared):
         self.assertEqual(result.returncode, 1)
         self.assertIn("could not be added to the system image", result.stderr)
         self.assertEqual(self.env.state()["system"], [])
+
+    def test_pkexec_keeps_our_stdin_and_session_so_its_password_prompt_works(self):
+        env = dict(os.environ)
+        env.update({"PATH": f"{self.env.bin}:{self.env.hostbin}", "HOME": str(self.env.home),
+                    "FAKE_LOG": str(self.env.log), "FAKE_DIR": str(self.env.dir), "FAKE_PKEXEC_READ": "1",
+                    "NIZHO_DEV_CONTAINER_MARKS": str(self.env.dir / "none")})
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "system-add", "htop"], env=env,
+                                input="typed-here\n", capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        self.assertIn("stdin=typed-here", calls)
+        (sessions,) = [c for c in calls if c.startswith("sessions=")]
+        mine, parent = sessions.split("=")[1].split(",")
+        self.assertEqual(mine, parent, "pkexec must not start in a new session")
 
     def test_odd_names_and_files_are_refused_before_pkexec(self):
         for bad in ("a b", "a;b", "../x", "$(x)", "a\nb", "/nope/x.rpm", "/etc/passwd"):
