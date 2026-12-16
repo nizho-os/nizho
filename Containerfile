@@ -150,6 +150,8 @@ COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
 # The developer container: compilers and languages in one distrobox container (system/nizho-dev).
 COPY system/nizho-dev /usr/bin/nizho-dev
+# In an interactive bash, dnf install goes to the developer container instead of failing (system/profile.d/nizho-dnf.sh).
+COPY system/profile.d/nizho-dnf.sh /etc/profile.d/nizho-dnf.sh
 # App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
 COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
 COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
