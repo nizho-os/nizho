@@ -520,6 +520,27 @@ def language_packages(key):
     return {p for packages in LANGS[key]["tries"] for p in packages}
 
 
+def in_container(ctx, *argv):
+    code, _ = ctx.run(enter(ctx, *argv), log=False)
+    return code == 0
+
+
+def trim_language(ctx, state, key):
+    """After a package went away: forget the exports of commands that are gone, keep the ones still installed.
+
+    The language counts as installed only while all packages of one of its package lists are still there."""
+    commands = state["commands"].get(key, [])
+    gone = [c for c in commands if not in_container(ctx, "test", "-e", f"/usr/bin/{c}")]
+    delete_exports(ctx, gone, [])
+    state["commands"][key] = [c for c in commands if c not in gone]
+    still = any(all(in_container(ctx, "rpm", "-q", "--whatprovides", p) for p in packages)
+                for packages in LANGS[key]["tries"])
+    if not still:
+        state["languages"].remove(key)
+    if not state["commands"][key] and not still:
+        del state["commands"][key]
+
+
 def remove_by_name(ctx, name):
     """dnf remove NAME. Looks in the container first, then at the system image. Prints the answer.
 
@@ -529,16 +550,15 @@ def remove_by_name(ctx, name):
         remove_package(ctx, name)
         return "removed"
     if ctx.container_exists():
-        code, _ = ctx.run(enter(ctx, "rpm", "-q", name), log=False)
+        # --whatprovides, so that names such as nodejs, npm or java-devel (provides, not packages) are found too.
+        code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", name, "--qf", "%{NAME}\n"), log=False)
         if code == 0:
             ctx.say("packages", text=TEXT["remove_packages"])
             code, _ = dnf_in_container(ctx, "remove", "-y", name)
             if code != 0:
                 raise Fail(TEXT["remove_failed"].format(name=name))
             for key in [k for k in state["languages"] if name in language_packages(k)]:
-                delete_exports(ctx, state["commands"].get(key, []), [])
-                state["languages"].remove(key)
-                state["commands"].pop(key, None)
+                trim_language(ctx, state, key)
             ctx.write_state(state)
             ctx.say("done")
             return "removed"
@@ -579,6 +599,8 @@ def cmd_vscode(ctx, args):
     for argv, text in steps:
         code, _ = ctx.run(argv, stdin_text=text)
         if code != 0:
+            raise Fail(TEXT["vscode_failed"])
+        if text is not None and not in_container(ctx, "test", "-s", "/etc/yum.repos.d/vscode.repo"):
             raise Fail(TEXT["vscode_failed"])
     ctx.say("export")
     export_app(ctx, "code")

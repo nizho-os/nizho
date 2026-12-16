@@ -36,13 +36,18 @@ case "$FAKE_FAIL" in
   "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
 esac
 if [ "$1" = create ]; then : > "$FAKE_DIR/container"; fi
+gone=""
+if [ -e "$FAKE_DIR/gone" ]; then while IFS= read -r l; do gone="$gone $l"; done < "$FAKE_DIR/gone"; fi
 wp=""; last=""; prevw=""
 for a in "$@"; do
   [ "$prevw" = --whatprovides ] && wp=$a
   prevw=$a; last=$a
 done
+case "$*" in *"dnf remove -y "*) printf '%s\\n' "$last" >> "$FAKE_DIR/gone";; esac
 case "$*" in
-  *"rpm -q --whatprovides"*) printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
+  *"test -s "*) [ -n "$FAKE_EMPTY_REPO" ] && exit 1; exit 0;;
+  *"test -e /usr/bin/"*) case "$gone " in *" ${last##*/} "*) exit 1;; esac; exit 0;;
+  *"rpm -q --whatprovides"*) case " $FAKE_NOPROVIDE$gone " in *" $wp "*) exit 1;; esac; printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
   *"rpm -q "*) case " $FAKE_INSTALLED " in *" $last "*) printf '%s\\n' "$last-1.0"; exit 0;; esac; exit 1;;
 esac
 case "$*" in
@@ -498,28 +503,42 @@ class DnfMappingTest(Prepared):
             self.assertIn(self.enter("sudo -n dnf remove -y foo"), self.env.calls())
 
     def test_remove_of_a_system_package_explains(self):
-        result = self.env.run("dnf", "remove", "bash", FAKE_HOST_RPM="bash")
+        result = self.env.run("dnf", "remove", "bash", FAKE_HOST_RPM="bash", FAKE_NOPROVIDE="bash")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.strip(), "bash is part of Nizho's system image; dnf can't remove it.")
         self.assertFalse([c for c in self.env.calls() if "remove" in c])
 
     def test_remove_of_something_installed_nowhere_says_so(self):
-        result = self.env.run("dnf", "remove", "zzz")
+        result = self.env.run("dnf", "remove", "zzz", FAKE_NOPROVIDE="zzz")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout.strip(), "zzz is not installed.")
 
-    def test_remove_of_a_language_package_removes_it_from_the_container_and_drops_the_language(self):
-        self.env.run("lang", "c-cpp")
-        self.assertTrue((self.env.home / ".local/bin/gcc").exists())
-        self.env.log.write_text("")
-        result = self.env.run("dnf", "remove", "gcc", FAKE_INSTALLED="gcc", FAKE_HOST_RPM="gcc")
+    def test_remove_finds_a_provided_name_that_rpm_q_does_not_know(self):
+        # `rpm -q nodejs` fails in the fake (nodejs is only a provide); --whatprovides answers.
+        result = self.env.run("dnf", "remove", "nodejs")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.enter("rpm -q gcc"), self.env.calls())
+        self.assertNotIn("not installed", result.stdout)
+        self.assertIn(self.enter("sudo -n dnf remove -y nodejs"), self.env.calls())
+
+    def test_remove_of_a_language_package_keeps_commands_still_installed(self):
+        self.env.run("lang", "c-cpp")
+        (self.env.dir / "gone").write_text("cc\n")
+        self.env.log.write_text("")
+        result = self.env.run("dnf", "remove", "gcc")
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.enter("sudo -n dnf remove -y gcc"), self.env.calls())
         self.assertEqual(self.env.state()["languages"], [])
-        self.assertNotIn("c-cpp", self.env.state()["commands"])
         self.assertFalse((self.env.home / ".local/bin/gcc").exists())
-        self.assertFalse((self.env.home / ".local/bin/make").exists())
+        self.assertFalse((self.env.home / ".local/bin/cc").exists())
+        self.assertTrue((self.env.home / ".local/bin/make").exists())
+        self.assertNotIn("gcc", self.env.state()["commands"]["c-cpp"])
+        self.assertIn("make", self.env.state()["commands"]["c-cpp"])
+
+    def test_removing_one_package_of_every_java_list_drops_the_language(self):
+        self.env.run("lang", "java")
+        # maven is in every Java package list, so no list is complete any more.
+        self.env.run("dnf", "remove", "maven")
+        self.assertNotIn("java", self.env.state()["languages"])
 
     def test_a_group_goes_to_the_container_instead_of_being_rejected(self):
         result = self.env.run("dnf", "install", "@development-tools")
@@ -531,7 +550,7 @@ class DnfMappingTest(Prepared):
         state = self.env.state()
         state["system"] = ["htop"]
         (self.env.home / ".local/state/nizho-dev/state.json").write_text(json.dumps(state))
-        result = self.env.run("dnf", "remove", "htop")
+        result = self.env.run("dnf", "remove", "htop", FAKE_NOPROVIDE="htop")
         self.assertIn("nizho-dev system-remove htop", result.stdout)
 
     def test_upgrade_updates_the_container_and_points_to_system_updates(self):
@@ -633,6 +652,13 @@ class VscodeTest(Prepared):
                              "VS Code could not be installed in the developer container. Check your network and try again.")
             self.assertIs(self.env.state()["vscode"], False)
             self.assertNotIn("code", self.env.state()["packages"])
+
+    def test_an_empty_repo_file_fails_plainly(self):
+        result = self.env.run("vscode", FAKE_EMPTY_REPO="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("VS Code could not be installed", result.stderr)
+        self.assertIs(self.env.state()["vscode"], False)
+        self.assertIn(self.enter("test -s /etc/yum.repos.d/vscode.repo"), self.env.calls())
 
     def test_a_missing_container_is_made_first(self):
         (self.env.dir / "container").unlink()
