@@ -97,8 +97,9 @@ TEXT = {
     "commands": " Commands: {commands} in ~/.local/bin.",
     "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
-    "system_warning": "Adds {names} to Nizho's system image. System updates stop working until it is removed "
-                      "(nizho-dev system-remove). It needs a restart to apply.",
+    "system_warning": "Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
+                      "to apply. A package that conflicts with a future Nizho update can stop updates until it is "
+                      "removed (nizho-dev system-remove).",
     "system_removing": "Removes {names} from Nizho's system image. It needs a restart to apply.",
     "system_denied": "Not added: permission was not given.",
     "system_denied_remove": "Not removed: permission was not given.",

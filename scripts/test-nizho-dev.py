@@ -713,8 +713,9 @@ class VscodeTest(Prepared):
         self.assertIs(self.env.state()["vscode"], False)
 
 
-WARNING = ("Adds {names} to Nizho's system image. System updates stop working until it is removed "
-           "(nizho-dev system-remove). It needs a restart to apply.")
+WARNING = ("Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
+           "to apply. A package that conflicts with a future Nizho update can stop updates until it is removed "
+           "(nizho-dev system-remove).")
 HELPER = "pkexec /usr/libexec/nizho-system-add"
 
 

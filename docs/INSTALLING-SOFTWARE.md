@@ -111,9 +111,45 @@ usage data to Microsoft unless you turn it off in its settings (`telemetry.telem
 `nizho-dev lang dotnet` writes `/etc/profile.d/nizho-dotnet.sh` inside the container. It sets
 `DOTNET_CLI_TELEMETRY_OPTOUT=1`. We have not yet checked that `dotnet` started from `~/.local/bin` sees it.
 
+## Adding to the system image
+
+`nizho-dev system-add NAME|FILE.rpm...` adds packages to Nizho's system image itself, not to the container.
+It is never done for you: no other `nizho-dev` command calls it. It prints this warning first:
+
+> Adds X to Nizho's system image. Updates then run through rpm-ostree and need a restart to apply. A package that
+> conflicts with a future Nizho update can stop updates until it is removed (nizho-dev system-remove).
+
+It then asks for an administrator password every time, through pkexec and the policy `org.nizho.system-add`. A
+refusal ends with "Not added: permission was not given." The change is staged and applies after a restart.
+
+`nizho-dev system-remove NAME` stages the removal, which also applies after a restart. `nizho-dev status --json`
+has a `system` entry: `packages` (what the system will have), `after_restart` (names being added or removed at the
+next restart) and `source` (`rpm-ostree`, or `record` if rpm-ostree could not be asked).
+
+While packages are added, `bootc upgrade` refuses to run. `nizho-upgrade` is what the update timer and the Updates
+app run: it uses `rpm-ostree upgrade` if the booted or staged deployment has added packages, else `bootc upgrade`.
+
 ## Tested so far
 
-Tested with stand-in distrobox, podman and dnf programs only (unit tests in `scripts/test-nizho-dev.py` and `scripts/test-dnf-hook.py`).
+Tested with stand-in distrobox, podman and dnf programs (unit tests in `scripts/test-nizho-dev.py`, `scripts/test-dnf-hook.py`, `scripts/test-system-add.py`, `scripts/test-open-rpm.py` and `scripts/test-nizho-upgrade.py`).
+
+Tested in a VM, on a Nizho candidate image (10f7f21) with these files copied in, run as root over SSH:
+
+- `nizho-system-add install htop` staged htop and its dependency hwloc-libs.
+- `nizho-dev status --json` then showed `system` with `packages: [htop]`, `after_restart: [htop]` and `source: rpm-ostree`.
+- `bootc upgrade --check` then failed with "Deployment contains local rpm-ostree modifications; cannot upgrade via bootc."
+- `nizho-upgrade check` used rpm-ostree and found the same update, from the same image reference.
+- With a wrong key in `/etc/pki/containers/nizho.pub`, the rpm-ostree route failed with "cryptographic signature verification failed". With the real key it worked.
+- After a restart, htop was installed, `after_restart` was empty, greenboot was active and no unit had failed.
+- The update timer's ExecStart was `nizho-upgrade upgrade --quiet`.
+- `uninstall htop` staged the removal. After a restart htop was gone and `bootc upgrade --check` worked again.
+
+Not tested:
+
+- A real `nizho-upgrade upgrade` download (about 5.2 GB, there was no room).
+- The pkexec prompts (the helper was run as root directly) and the KDE polkit dialog.
+- The `.rpm` dialog.
+- Everything that needs the container: distrobox is not in that candidate image.
 
 Not yet tested in a VM or on hardware, and not yet in a built image. Not yet checked:
 

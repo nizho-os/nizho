@@ -136,9 +136,10 @@ class WordsTest(unittest.TestCase):
     def test_the_system_warning_is_nizho_dev_s_own(self):
         self.assertEqual(M.system_warning("htop"), DEV_MODULE.TEXT["system_warning"].format(names="htop"))
         self.assertEqual(M.system_warning("htop"),
-                         "Adds htop to Nizho's system image. System updates stop working until it is removed "
-                         "(nizho-dev system-remove). It needs a restart to apply.")
-        self.assertNotIn("System updates stop working", SCRIPT.read_text())
+                         "Adds htop to Nizho's system image. Updates then run through rpm-ostree and need a restart "
+                         "to apply. A package that conflicts with a future Nizho update can stop updates until it is "
+                         "removed (nizho-dev system-remove).")
+        self.assertNotIn("Updates then run through rpm-ostree", SCRIPT.read_text())
 
     def test_the_container_sentence_says_it_is_not_a_sandbox(self):
         body = M.TEXT["ask_body"]
