@@ -790,6 +790,19 @@ class ApplyLookTests(unittest.TestCase):
         import json
         return [c for c in (json.loads(line) for line in (self.root / 'calls').read_text().splitlines()) if c[0] == name]
 
+    def icon_theme(self):
+        import json
+        return json.loads((self.root / 'store.json').read_text())['kdeglobals']['Icons']['Theme']
+
+    def test_the_icon_theme_follows_style_and_look_including_coming_back_from_dot(self):
+        steps = [('dot', 'light', 'Nizho-Dot'), ('dot', 'dark', 'Nizho-Dot-Dark'),
+                 ('nizho', 'light', 'Nizho-Light'), ('dot', 'dark', 'Nizho-Dot-Dark'),
+                 ('nizho', 'dark', 'Nizho'), ('dot', 'light', 'Nizho-Dot'), ('nizho', 'light', 'Nizho-Light')]
+        for style, look, theme in steps:
+            with self.subTest(style=style, look=look):
+                self.assertEqual(self.run_look('--style', style, look).returncode, 0)
+                self.assertEqual(self.icon_theme(), theme)
+
     def test_a_look_switch_without_an_accent_keeps_the_users_accent_and_wallpaper_flag(self):
         self.seed('210,115,108', 'true')
         result = self.run_look('dark')

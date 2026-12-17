@@ -25,7 +25,8 @@
 # drawn before anyone has signed in.
 #
 # Applies colours, Plasma style and icons only, not a whole global theme, so
-# Nizho icons/cursor/sounds stay. A wallpaper the user picked themselves (Settings
+# the cursor and sounds stay. Icons: Nizho-Light / Nizho in the Nizho style,
+# Nizho-Dot / Nizho-Dot-Dark (monochrome tiles) in the Dot style. A wallpaper the user picked themselves (Settings
 # records it in ~/.config/nizho/wallpaper) is kept; otherwise the matching
 # Nizho wallpaper is used. The login screen is system-wide and needs an
 # administrator, so it is not changed here.
@@ -127,12 +128,12 @@ if [ "$STYLE" = dot ]; then SCHEME_LIGHT=NizhoDotLight SCHEME_DARK=NizhoDot; els
 if [ "$LOOK" = light ]; then
     plasma-apply-colorscheme "$SCHEME_LIGHT" >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-light >/dev/null 2>&1 || true
-    set_icons Nizho-Light
+    if [ "$STYLE" = dot ]; then set_icons Nizho-Dot; else set_icons Nizho-Light; fi
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.light.desktop
 else
     plasma-apply-colorscheme "$SCHEME_DARK" >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-dark >/dev/null 2>&1 || true
-    set_icons Nizho
+    if [ "$STYLE" = dot ]; then set_icons Nizho-Dot-Dark; else set_icons Nizho; fi
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.dark.desktop
 fi
 
