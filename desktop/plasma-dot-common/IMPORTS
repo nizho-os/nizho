@@ -10,6 +10,7 @@ org/kde/plasma/private/brightnesscontrolplugin
 org/kde/plasma/private/mpris
 org/kde/notificationmanager
 org/kde/plasma/clock
+org/kde/plasma/configuration
 org/kde/plasma/workspace/timezoneselector
 org/kde/plasma/workspace/dbus
 org/kde/plasma/private/battery

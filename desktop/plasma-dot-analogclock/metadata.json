@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "An analog clock on a round Dot tile",
+        "Icon": "preferences-system-time",
+        "Id": "org.nizho.dot.analogclock",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot analog clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

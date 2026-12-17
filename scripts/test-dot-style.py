@@ -88,6 +88,91 @@ class DotClockWidget(unittest.TestCase):
         qml = (root / "desktop/plasma-dotclock/contents/ui/main.qml").read_text()
         self.assertIn('font.family: "Nizho Dot"', qml)
 
+class DotTimeWidgets(unittest.TestCase):
+    """The Dot clock and date widgets: package ids, install lines, the Clock members they use, config and
+    accessibility."""
+    ROOT = pathlib.Path(ROOT)
+    COMMON = ROOT / "desktop/plasma-dot-common"
+    WIDGETS = {
+        "plasma-dot-analogclock": ("org.nizho.dot.analogclock", "Dot analog clock"),
+        "plasma-dot-date": ("org.nizho.dot.date", "Dot date"),
+    }
+
+    def clock_members(self):
+        for line in (self.COMMON / "QMLTYPES").read_text().splitlines():
+            if line.startswith("org/kde/plasma/clock Clock "):
+                return set(line.split()[2:])
+        self.fail("QMLTYPES has no Clock line")
+
+    def test_metadata_and_containerfile_copy(self):
+        text = (self.ROOT / "Containerfile").read_text()
+        for folder, (wid, name) in self.WIDGETS.items():
+            meta = json.loads((self.ROOT / "desktop" / folder / "metadata.json").read_text())
+            k = meta["KPlugin"]
+            self.assertEqual((k["Id"], k["Name"], k["License"]), (wid, name, "GPL-3.0-or-later"))
+            self.assertEqual(k["Category"], "Date and Time")
+            self.assertTrue(k["Icon"])
+            self.assertEqual(meta["X-Plasma-API-Minimum-Version"], "6.0")
+            self.assertIn("COPY desktop/%s /usr/share/plasma/plasmoids/%s\n" % (folder, wid), text)
+
+    def test_icon_is_the_clock_icon_for_the_analog_clock(self):
+        meta = json.loads((self.ROOT / "desktop/plasma-dot-analogclock/metadata.json").read_text())
+        self.assertEqual(meta["KPlugin"]["Icon"], "preferences-system-time")
+
+    def test_every_clock_member_a_widget_sets_or_reads_is_checked(self):
+        allowed = self.clock_members()
+        for folder in self.WIDGETS:
+            qml = (self.ROOT / "desktop" / folder / "contents/ui/main.qml").read_text()
+            self.assertRegex(qml, r"(?m)^import org\.kde\.plasma\.clock$")
+            blocks = re.findall(r"Clock \{([^}]*)\}", qml)
+            self.assertTrue(blocks, folder)
+            used = set()
+            for b in blocks:
+                used.update(re.findall(r"(\w+):", b.replace("id:", "")))
+            used.update(re.findall(r"\bclock\.(\w+)", qml))
+            self.assertLessEqual(used, allowed, (folder, used - allowed))
+
+    def test_widgets_are_labelled_text_and_not_tab_stops(self):
+        for folder in self.WIDGETS:
+            qml = (self.ROOT / "desktop" / folder / "contents/ui/main.qml").read_text()
+            self.assertIn("Accessible.role: Accessible.StaticText", qml, folder)
+            self.assertIn("Accessible.name:", qml, folder)
+            self.assertNotIn("interactive: true", qml, folder)
+
+    def test_analog_clock_seconds_setting(self):
+        base = self.ROOT / "desktop/plasma-dot-analogclock/contents"
+        root = ET.parse(base / "config/main.xml").getroot()
+        ns = {"k": "http://www.kde.org/standards/kcfg/1.0"}
+        entry = root.find(".//k:entry[@name='showSeconds']", ns)
+        self.assertEqual(entry.get("type"), "Bool")
+        self.assertEqual(entry.find("k:default", ns).text, "true")
+        self.assertIn("configGeneral.qml", (base / "config/config.qml").read_text())
+        cfg = (base / "ui/configGeneral.qml").read_text()
+        self.assertIn("cfg_showSeconds", cfg)
+        self.assertIn('i18n("Show the seconds hand")', cfg)
+        qml = (base / "ui/main.qml").read_text()
+        self.assertIn("trackSeconds: root.showSeconds", qml)
+        self.assertIn("visible: root.showSeconds", qml)
+        self.assertIn("Plasmoid.configuration.showSeconds", qml)
+
+    def test_analog_clock_hands_use_the_wall_sizes_and_the_mark(self):
+        qml = (self.ROOT / "desktop/plasma-dot-analogclock/contents/ui/main.qml").read_text()
+        for size in ("width: 4; height: 28; radius: 2", "width: 3; height: 40", "width: 1.5; height: 44",
+                     "width: 8; height: 8; radius: 4"):
+            self.assertIn(size, qml)
+        self.assertIn("Dot.mark(tile.kind, tile.dark)", qml)
+        self.assertIn('shape: "circle"', qml)
+        self.assertEqual(qml.count("transformOrigin: Item.Bottom"), 3)
+
+    def test_date_tile_uses_a_serif_day_number_and_the_long_weekday(self):
+        qml = (self.ROOT / "desktop/plasma-dot-date/contents/ui/main.qml").read_text()
+        self.assertIn('font.family: "Noto Serif"', qml)
+        self.assertIn("font.pixelSize: 54", qml)
+        self.assertIn("Qt.locale().dayName(root.now.getDay(), Locale.LongFormat).toUpperCase()", qml)
+        self.assertIn("Qt.formatDate(root.now, Locale.LongFormat)", qml)
+        self.assertIn("trackSeconds: false", qml)
+
+
 class GeistFonts(unittest.TestCase):
     def test_containerfile_installs_geist_and_removes_its_preferred_font_confs_in_the_same_run(self):
         root = pathlib.Path(__file__).resolve().parent.parent

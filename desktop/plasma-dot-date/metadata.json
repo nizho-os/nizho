@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "Today's date as a big number with the weekday",
+        "Icon": "view-calendar-day",
+        "Id": "org.nizho.dot.date",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot date",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
