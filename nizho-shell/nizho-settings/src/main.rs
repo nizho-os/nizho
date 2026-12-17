@@ -7,6 +7,7 @@ use std::process::Command;
 mod backup;
 mod devices;
 mod home;
+mod meeting;
 mod phone;
 mod restore_browser;
 
@@ -28,6 +29,7 @@ const PAGES: &[Page] = &[
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
+    Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle", group_start: false },
     Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
     Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
     Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
@@ -225,6 +227,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_devices(),    Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&page_backup(&window), Some("Backup"));
+    stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(&window), Some("Advanced"));
 
@@ -1813,7 +1816,7 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Internet", "Devices", "Appearance", "Privacy", "Backup", "Updates", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Internet", "Devices", "Appearance", "Privacy", "Backup", "Meeting mode", "Updates", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
