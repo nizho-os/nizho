@@ -28,6 +28,18 @@ COPY nizho-shell/ /build/
 WORKDIR /build
 RUN cargo build --locked --release
 
+# App Library (binary nizho-capsule) is its own public repository, built from an exact commit.
+# The commit is on branch feat/open-app and has no tag; source-ref there is for people only.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS applib-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel libadwaita-devel rust cargo gcc git pkgconf-pkg-config
+COPY integrations/app-library/source-revision /integration/source-revision
+RUN git init /applib && cd /applib && \
+    git remote add origin https://github.com/nizho-os/app-library.git && \
+    git fetch --depth 1 origin "$(cat /integration/source-revision)" && \
+    git checkout --detach FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = "$(cat /integration/source-revision)" && \
+    cargo build --locked --release
+
 # Archon remains an independent source project, checked out at an exact revision.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS archon-builder
 RUN dnf install -y rust cargo gcc git pkgconf-pkg-config
@@ -93,15 +105,16 @@ RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra rsms-inter-fonts Ima
 COPY desktop/grub-theme-nizho/ /src/
 RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/select_c.png
 
-# The boot splash ("Awakening"): make-assets.py cuts logo-src.png into its three parts and draws
-# the opening as frames, plus the letters and prompt pieces. Only its output goes into the image.
+# The boot splash ("Ribbon lands"): make-assets.py cuts logo-src.png into its three parts and draws
+# the opening (the ribbon flying onto the stones) as frames, plus the name, line and prompt
+# pieces. Only its output goes into the image.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS plymouth-builder
 RUN dnf install -y -q --setopt=retries=25 python3-pillow python3-numpy rsms-inter-fonts fontconfig
 COPY desktop/plymouth-theme-nizho/ /src/
 RUN python3 /src/make-assets.py /src /out && \
     ls /out/nizho.script /out/nizho.plymouth /out/a0.png /out/halo.png /out/g0.png /out/l4.png \
        /out/entry.png /out/dot.png /out/bar.png /out/barback.png \
-       /out/lineL.png /out/lineR.png /out/o0.png /out/s0.png /out/s27.png && \
+       /out/lineL.png /out/lineR.png /out/o0.png /out/s0.png /out/s27.png /out/a152.png && \
     ! grep -q '@FRAMES@' /out/nizho.script
 
 FROM scratch AS files
@@ -149,6 +162,11 @@ COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
+# Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
+COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
+# App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
+COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
+COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
 COPY system/autostart/nizho-display-scale.desktop /etc/xdg/autostart/nizho-display-scale.desktop
 COPY desktop/crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf
 COPY desktop/crystal-dock/appearance.conf /etc/skel/.config/crystal-dock/KDE/appearance.conf
@@ -238,7 +256,7 @@ COPY --from=shell-builder /build/target/release/nizho-dashboard /usr/bin/nizho-d
 COPY --from=shell-builder /build/target/release/nizho-wifi      /usr/bin/nizho-wifi
 COPY --from=shell-builder /build/target/release/nizho-update    /usr/bin/nizho-update
 COPY --from=shell-builder /build/target/release/nizho-hotkeys   /usr/bin/nizho-hotkeys
-COPY --from=shell-builder /build/target/release/nizho-capsule   /usr/bin/nizho-capsule
+COPY --from=applib-builder /applib/target/release/nizho-capsule /usr/bin/nizho-capsule
 COPY --from=shell-builder /build/target/release/nizho-perms    /usr/bin/nizho-perms
 COPY --from=shell-builder /build/target/release/nizho-settings /usr/bin/nizho-settings-gtk
 COPY --from=shell-builder /build/target/release/nizho-welcome  /usr/bin/nizho-welcome
@@ -830,6 +848,10 @@ RUN systemctl disable rsyslog.service atd.service && \
     systemctl is-enabled -q NetworkManager.service && \
     ! systemctl is-enabled -q cups.service && \
     systemctl is-enabled -q cups.socket cups.path
+# Windows programs open with Nizho's handler (Bottles if installed, else a short explanation). Users can
+# override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
+# ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' > /etc/xdg/mimeapps.list
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py

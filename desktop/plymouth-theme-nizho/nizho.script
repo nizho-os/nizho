@@ -1,21 +1,21 @@
-// Nizho boot splash, "Awakening". Design tokens: accent #4DB491. No sound.
+// Nizho boot splash, "Ribbon lands". Design tokens: accent #4DB491. No sound.
 //
-// Starting: a point of light wakes at the top of the ribbon, pens of light trace the outline of the
-// ribbon and both stones, and the light floods inward and becomes the mark (3.05 s). Then a line of
+// Starting: the two stones come up out of the dark, the ribbon flies in from the upper left, rolling
+// as it travels, and comes down onto the stones to form the mark (3.05 s). Then a line of
 // light draws out under the mark like a horizon, the letters of NIZHO rise from it one by one, the
 // line opens in the middle and OPERATING SYSTEM settles into the gap, and a glint runs once across
 // the name (6.3 s). Then it rests: the glow breathes, and now and then a glint runs along the
 // ribbon, so a slow start still shows that something is happening.
 // Shutting down or restarting: the beats play backwards (the tagline goes, the line closes, the
-// letters sink, the line draws back in), the mark drains back into its outline, the outline draws
-// back into the point of light, and the point breathes there until the power goes.
+// letters sink, the line draws back in), the ribbon lifts off and flies back out the way it came,
+// and the two stones breathe there until the power goes.
 // While a password prompt shows, the line and the tagline are hidden so the prompt stays clear.
 //
 // Normal boot shows no spinner and no progress bar: Plymouth's boot "progress" is an estimate from
 // the previous boot and can stall or jump, so we don't present it as a measurement. System updates
 // report real progress, so there we draw a real bar and say not to power off.
 //
-// make-assets.py draws the opening as frames (Plymouth can't trace or mask while it runs) at AF
+// make-assets.py draws the opening as frames (Plymouth can't bend or move parts of a picture) at AF
 // pixels a unit, and the letters, line, tagline and prompt at A pixels a unit, where a unit is one
 // pixel of a 1080-line screen; everything here is laid out in units and scaled to the screen. Frames
 // are loaded one at a time as they are shown, so they never all sit in memory. After the opening
@@ -32,7 +32,7 @@ global.MSG_DY = 420;
 global.STORY = 6.3;                           // the last beat (the glint across the name) ends here
 global.OPENED = 3.05;                         // the opening frames end, the mark is formed
 global.LAST = (global.NA - 1) / global.FPS;   // story time of the last opening frame
-global.HOLD = 0.4;                            // shutdown ends on this moment: the point alone
+global.HOLD = 0.55;                           // shutdown ends on this moment: the stones alone
 
 // Screen geometry. The display often changes size during boot (firmware framebuffer -> real GPU
 // driver at native resolution), so layout() runs again whenever the size changes.
@@ -391,7 +391,7 @@ fun rest(r) {
 
 // --- shutting down or restarting ------------------------------------------------------------------
 // The beats play backwards in the first 0.95 s (the tagline goes, the line closes, the letters sink,
-// the line draws back in); the mark drains from 0.8 s on, as before.
+// the line draws back in); the ribbon flies back out from 0.8 s on.
 fun leave(t) {
     show_tag(1 - ease(seg(t, 0, 0.3)));
     show_line(1 - eio(seg(t, 0.5, 0.95)), 1 - eio(seg(t, 0, 0.55)));
