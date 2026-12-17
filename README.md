@@ -11,6 +11,8 @@
 
 <p align="center">Version 0.1.0-dp1 · Developer Preview · GPL-3.0</p>
 
+<p align="center">Listed on <a href="https://origintech.live/products/nizho-os">Origin Tech</a></p>
+
 > **Nizho is a separate project that began as a copy of [ArkaOS](https://github.com/thulasiramk-2310/Arka).** Both were
 > created by Thulasiram K ([thulasiramk-2310](https://github.com/thulasiramk-2310)); ArkaOS continues on its own. Every test result in this README and in
 > [docs/TEST-LOG.md](docs/TEST-LOG.md) dated before 2026-11-01 was recorded on ArkaOS builds. The first Nizho image
