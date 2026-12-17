@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.nizho.Priority
+Exec=/bin/false
+SystemdService=nizho-priority.service

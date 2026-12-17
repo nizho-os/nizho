@@ -153,6 +153,12 @@ COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
 # and a login step hands it the key.
 COPY desktop/kwin-scripts/nizho-showdesktop /usr/share/kwin/scripts/nizho-showdesktop
 COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-keys
+# The app in front gets a larger share of the processor and disk when apps compete: a KWin script reports the
+# window in front, nizho-priority marks its cgroup, uresourced does the weighting.
+COPY desktop/kwin-scripts/nizho-focus /usr/share/kwin/scripts/nizho-focus
+COPY system/systemd/nizho-priority.service /usr/lib/systemd/user/nizho-priority.service
+COPY system/dbus-1-org.nizho.Priority.service /usr/share/dbus-1/services/org.nizho.Priority.service
+RUN systemctl --global enable nizho-priority.service
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
 # browser. Restart just the graphics process instead.
@@ -272,6 +278,7 @@ COPY --from=shell-builder /build/target/release/nizho-bluetooth  /usr/bin/nizho-
 COPY --from=shell-builder /build/target/release/nizho-privacy-tray /usr/bin/nizho-privacy-tray
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
 COPY --from=shell-builder /build/target/release/nizho-privacy-dots /usr/bin/nizho-privacy-dots
+COPY --from=shell-builder /build/target/release/nizho-priority /usr/bin/nizho-priority
 COPY --from=builder /nizho-install/target/x86_64-unknown-linux-musl/release/nizho-install /usr/libexec/nizho-install
 COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-install-ui
 COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
@@ -932,7 +939,7 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the

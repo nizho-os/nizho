@@ -105,6 +105,9 @@ Checks still needed in a VM or on a laptop:
   IOSchedulingClass` shows the idle values.
 - Real `nmcli -t -g GENERAL.METERED dev show <default device>` output on a Wi-Fi connection set to
   metered, to confirm the gate reads it as metered.
+## The app in front
+
+The app in front gets a larger share of the processor and disk when apps compete (weight 300 against 100 for the others); background apps keep running.
 
 ## Results
 
