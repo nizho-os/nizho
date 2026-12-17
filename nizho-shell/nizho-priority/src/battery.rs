@@ -1,7 +1,9 @@
 //! Battery saver: on low battery (or when switched on by hand) background apps get less processor time.
 //!
 //! The saver is on when the laptop runs on battery at 20% or less, or when the manual flag is set
-//! (`org.nizho.Priority.BatterySaver`, kept in `~/.config/nizho/battery-saver`). While on it
+//! (`org.nizho.Priority.BatterySaver`). The manual flag can only be set on battery, is cleared when the
+//! charger is plugged in, and is kept in `$XDG_RUNTIME_DIR/nizho-priority/battery-saver`, so it survives a
+//! restart of the service but not a reboot. While on it
 //! * holds the `power-saver` profile with the power profile service (tuned-ppd) and lets go of it when it
 //!   turns off; if somebody else releases that hold it is not taken again until the next time the saver
 //!   turns on;
@@ -9,6 +11,14 @@
 //!   processor through `SetUnitProperties(runtime=true)` on the user manager: `CPUQuotaPerSecUSec` 500000,
 //!   and `u64::MAX` (infinity) to lift it. The app in front and terminals are never limited;
 //! * says so once with a notification.
+//!
+//! If the user changes the power profile themselves (the power profile service reports our hold as
+//! released), the limits are lifted and stay off until the saver turns on again. No app is limited while
+//! meeting mode is on. A new app is limited at the next look at `app.slice` (every 30 seconds while the saver
+//! is on), not the moment it starts.
+//!
+//! The units limited are written to `$XDG_RUNTIME_DIR/nizho-priority/capped`; after a crash only those units are
+//! lifted at the next start, so a limit somebody else set on another unit is never touched.
 //!
 //! `Saver` is pure: events in, `Action`s out. `Applier` runs the actions against a `Backend`, so the tests
 //! use a recording fake instead of D-Bus.
@@ -58,6 +68,9 @@ pub struct Saver {
     front: Option<String>,
     units: Vec<String>,
     capped: BTreeSet<String>,
+    power_known: bool,
+    overridden: bool,
+    meeting: bool,
 }
 
 impl Saver {
@@ -65,13 +78,40 @@ impl Saver {
         Saver { manual, ..Default::default() }
     }
 
+    /// Power source changed. On the charger the manual flag is cleared.
     pub fn set_power(&mut self, on_battery: bool, percent: f64) {
+        self.power_known = true;
         self.on_battery = on_battery;
         self.percent = percent;
+        if !on_battery {
+            self.manual = false;
+        }
     }
 
-    pub fn set_manual(&mut self, manual: bool) {
+    /// Whether the manual flag may be turned on: only on battery (or when there is no power information).
+    pub fn manual_allowed(&self) -> bool {
+        !self.power_known || self.on_battery
+    }
+
+    /// Returns false when the request is refused (turning it on while plugged in).
+    pub fn set_manual(&mut self, manual: bool) -> bool {
+        if manual && !self.manual_allowed() {
+            return false;
+        }
         self.manual = manual;
+        true
+    }
+
+    pub fn manual(&self) -> bool {
+        self.manual
+    }
+
+    pub fn set_meeting(&mut self, on: bool) {
+        self.meeting = on;
+    }
+
+    pub fn capped(&self) -> &BTreeSet<String> {
+        &self.capped
     }
 
     pub fn set_front(&mut self, unit: Option<String>) {
@@ -83,9 +123,11 @@ impl Saver {
         self.units = units;
     }
 
-    /// Somebody else let go of our power-saver hold: do not take it again until the next turn-on.
+    /// Our power-saver hold was released by somebody else, which means the user chose another profile: lift
+    /// every limit and take nothing again until the next turn-on.
     pub fn profile_released(&mut self) {
         self.holding = false;
+        self.overridden = true;
     }
 
     pub fn is_on(&self) -> bool {
@@ -102,17 +144,19 @@ impl Saver {
         let wanted = self.wanted();
         if wanted && !self.on {
             self.on = true;
+            self.overridden = false;
             self.holding = true;
             out.push(Action::Notify);
             out.push(Action::Hold);
         } else if !wanted && self.on {
             self.on = false;
+            self.overridden = false;
             if self.holding {
                 self.holding = false;
                 out.push(Action::Release);
             }
         }
-        let desired: BTreeSet<&String> = if self.on {
+        let desired: BTreeSet<&String> = if self.on && !self.overridden && !self.meeting {
             self.units.iter().filter(|u| !is_terminal(u) && self.front.as_ref() != Some(*u)).collect()
         } else {
             BTreeSet::new()
@@ -237,13 +281,50 @@ pub fn save_manual(path: &Path, on: bool) -> std::io::Result<()> {
     }
 }
 
-pub fn manual_path() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+fn runtime_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))
-        .unwrap_or_else(|| "/nonexistent".into());
-    base.join("nizho/battery-saver")
+        .unwrap_or_else(|| {
+            // SAFETY: getuid has no preconditions.
+            std::path::PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }))
+        })
+        .join("nizho-priority")
+}
+
+pub fn manual_path() -> std::path::PathBuf {
+    runtime_dir().join("battery-saver")
+}
+
+pub fn capped_path() -> std::path::PathBuf {
+    runtime_dir().join("capped")
+}
+
+/// Units recorded as limited by an earlier run.
+pub fn load_capped(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+pub fn save_capped(path: &Path, units: &BTreeSet<String>) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = String::new();
+    for u in units {
+        text.push_str(u);
+        text.push('\n');
+    }
+    std::fs::write(path, text)
+}
+
+/// At start: lifts exactly the limits an earlier run recorded, then empties the record.
+pub async fn sweep<B: Backend>(b: &B, path: &Path) {
+    for u in load_capped(path) {
+        let _ = b.set_quota(&u, QUOTA_NONE).await;
+    }
+    let _ = save_capped(path, &BTreeSet::new());
 }
 
 #[cfg(test)]

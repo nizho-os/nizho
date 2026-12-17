@@ -236,6 +236,7 @@ struct Priority {
     manual_tx: mpsc::UnboundedSender<bool>,
     manual: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
+    can_manual: Arc<AtomicBool>,
 }
 
 #[interface(name = "org.nizho.Priority")]
@@ -245,17 +246,22 @@ impl Priority {
         let _ = self.pid_tx.send(pid);
     }
 
-    /// The battery saver switch (the manual flag, kept across logins). The saver can also be on by itself on
-    /// low battery; `Active` tells whether it is on right now.
+    /// The battery saver switch (the manual flag). It can only be turned on while the laptop runs on battery,
+    /// and plugging in clears it. The saver can also be on by itself on low battery; `Active` tells whether
+    /// it is on right now.
     #[zbus(property)]
     async fn battery_saver(&self) -> bool {
         self.manual.load(Ordering::Relaxed)
     }
 
     #[zbus(property)]
-    async fn set_battery_saver(&mut self, on: bool) {
+    async fn set_battery_saver(&mut self, on: bool) -> zbus::fdo::Result<()> {
+        if on && !self.can_manual.load(Ordering::Relaxed) {
+            return Err(zbus::fdo::Error::Failed("only on battery".into()));
+        }
         self.manual.store(on, Ordering::Relaxed);
         let _ = self.manual_tx.send(on);
+        Ok(())
     }
 
     #[zbus(property)]
@@ -365,14 +371,74 @@ async fn read_power(sys: &Connection) -> Option<(bool, f64)> {
     Some((on_battery, percent))
 }
 
-async fn refresh(b: &Real, saver: &mut Saver, applier: &mut Applier, app_slice: &Path, active: &AtomicBool) {
-    saver.set_units(list_units(app_slice));
-    let actions = saver.step();
-    applier.apply(b, saver, actions).await;
-    active.store(saver.is_on(), Ordering::Relaxed);
+type Ticks<'a> = Pin<Box<dyn Stream<Item = ()> + 'a>>;
+
+/// Everything the main loop works on.
+struct Daemon {
+    backend: Real,
+    saver: Saver,
+    applier: Applier,
+    app_slice: PathBuf,
+    manual_path: PathBuf,
+    capped_path: PathBuf,
+    iface: zbus::object_server::InterfaceRef<Priority>,
+    dbus: zbus::fdo::DBusProxy<'static>,
+    manual: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    can_manual: Arc<AtomicBool>,
+    last_manual: bool,
+    last_active: bool,
+    recorded: std::collections::BTreeSet<String>,
 }
 
-type Ticks<'a> = Pin<Box<dyn Stream<Item = ()> + 'a>>;
+impl Daemon {
+    fn record_capped(&mut self) {
+        if &self.recorded != self.saver.capped() {
+            self.recorded = self.saver.capped().clone();
+            if let Err(e) = battery::save_capped(&self.capped_path, &self.recorded) {
+                tracing::warn!("could not record the limited apps: {e}");
+            }
+        }
+    }
+
+    async fn refresh(&mut self) {
+        let meeting = match "org.nizho.Meeting1".try_into() {
+            Ok(name) => self.dbus.name_has_owner(name).await.unwrap_or(false),
+            Err(_) => false,
+        };
+        self.saver.set_meeting(meeting);
+        self.saver.set_units(list_units(&self.app_slice));
+        let actions = self.saver.step();
+        self.record_capped();
+        self.applier.apply(&self.backend, &mut self.saver, actions).await;
+        self.record_capped();
+        self.sync_flags().await;
+    }
+
+    /// Keeps the two properties and the manual file in line with the saver, and announces changes.
+    async fn sync_flags(&mut self) {
+        let on = self.saver.is_on();
+        self.active.store(on, Ordering::Relaxed);
+        if on != self.last_active {
+            self.last_active = on;
+            let iface = self.iface.get().await;
+            let _ = iface.active_changed(self.iface.signal_emitter()).await;
+        }
+        let manual = self.saver.manual();
+        let before = self.manual.swap(manual, Ordering::Relaxed);
+        if manual {
+            let _ = battery::save_manual(&self.manual_path, true);
+        } else {
+            let _ = battery::save_manual(&self.manual_path, false);
+        }
+        if manual != self.last_manual || before != manual {
+            self.last_manual = manual;
+            let iface = self.iface.get().await;
+            let _ = iface.battery_saver_changed(self.iface.signal_emitter()).await;
+        }
+        self.can_manual.store(self.saver.manual_allowed(), Ordering::Relaxed);
+    }
+}
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (pid_tx, mut pid_rx) = mpsc::unbounded_channel();
@@ -380,12 +446,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manual_path = battery::manual_path();
     let manual = Arc::new(AtomicBool::new(battery::load_manual(&manual_path)));
     let active = Arc::new(AtomicBool::new(false));
+    let can_manual = Arc::new(AtomicBool::new(true));
 
     let conn: Connection = Connection::session().await?;
     conn.object_server()
         .at(
             OBJ_PATH,
-            Priority { pid_tx, manual_tx, manual: manual.clone(), active: active.clone() },
+            Priority {
+                pid_tx,
+                manual_tx,
+                manual: manual.clone(),
+                active: active.clone(),
+                can_manual: can_manual.clone(),
+            },
         )
         .await?;
     conn.request_name(BUS_NAME).await?;
@@ -428,28 +501,46 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut power: Ticks = if ticks.is_empty() { Box::pin(stream::pending()) } else { Box::pin(select_all(ticks)) };
 
+    let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+    let mut meeting_changes = dbus.receive_name_owner_changed_with_args(&[(0, "org.nizho.Meeting1")]).await?;
+
     let app_slice = own_app_slice();
-    // A crash can leave limits behind: lift them on every unit before starting.
-    for u in list_units(&app_slice) {
-        let _ = backend.set_quota(&u, battery::QUOTA_NONE).await;
-    }
+    let capped_path = battery::capped_path();
+    // A crash can leave limits behind: lift exactly the ones recorded, nothing else.
+    battery::sweep(&backend, &capped_path).await;
     clear_stale(&app_slice, monotonic_micros());
 
     let mut saver = Saver::new(manual.load(Ordering::Relaxed));
-    let mut applier = Applier::default();
     if let Some(sys) = &system {
         if let Some((b, p)) = read_power(sys).await {
             saver.set_power(b, p);
         }
     }
-    refresh(&backend, &mut saver, &mut applier, &app_slice, &active).await;
+    let iface = conn.object_server().interface::<_, Priority>(OBJ_PATH).await?;
+    let mut d = Daemon {
+        backend,
+        saver,
+        applier: Applier::default(),
+        app_slice,
+        manual_path,
+        capped_path,
+        iface,
+        dbus,
+        manual,
+        active,
+        can_manual,
+        last_manual: false,
+        last_active: false,
+        recorded: Default::default(),
+    };
+    d.refresh().await;
 
     let mut focus = Focus::new(CgroupMarker, monotonic_micros);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
-        // While the saver is on, look again now and then: apps that start later are limited too.
-        let scan_on = saver.is_on();
+        // While the saver is on, look again now and then: apps that start later are limited at the next look.
+        let scan_on = d.saver.is_on();
         let rescan = async {
             if scan_on {
                 tokio::time::sleep(RESCAN).await
@@ -471,42 +562,45 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let target = target_for_pid(pid);
                 focus.focus(target.clone());
                 if let Target::App(dir) = target {
-                    saver.set_front(dir.rsplit('/').next().map(str::to_string));
-                    refresh(&backend, &mut saver, &mut applier, &app_slice, &active).await;
+                    d.saver.set_front(dir.rsplit('/').next().map(str::to_string));
+                    d.refresh().await;
                 }
             }
             on = manual_rx.recv() => {
                 let Some(on) = on else { break };
-                if let Err(e) = battery::save_manual(&manual_path, on) {
-                    tracing::warn!("could not keep the battery saver switch: {e}");
+                if !d.saver.set_manual(on) {
+                    tracing::info!("battery saver switch refused: not on battery");
                 }
-                saver.set_manual(on);
-                refresh(&backend, &mut saver, &mut applier, &app_slice, &active).await;
+                d.refresh().await;
             }
             _ = power.next() => {
                 if let Some(sys) = &system {
                     if let Some((b, p)) = read_power(sys).await {
-                        saver.set_power(b, p);
+                        d.saver.set_power(b, p);
                     }
                 }
-                refresh(&backend, &mut saver, &mut applier, &app_slice, &active).await;
+                d.refresh().await;
             }
+            _ = meeting_changes.next() => d.refresh().await,
             msg = released_next => {
                 if let Some(Ok(m)) = msg {
                     if let Ok(cookie) = m.body().deserialize::<u32>() {
-                        if applier.released(cookie, &mut saver) {
-                            tracing::info!("power-saver hold released by someone else");
+                        if d.applier.released(cookie, &mut d.saver) {
+                            tracing::info!("power-saver hold released by someone else: limits lifted");
+                            d.refresh().await;
                         }
                     }
                 }
             }
-            _ = rescan => refresh(&backend, &mut saver, &mut applier, &app_slice, &active).await,
+            _ = rescan => d.refresh().await,
         }
     }
     tracing::info!("stopping");
-    let actions = saver.shutdown();
-    applier.apply(&backend, &mut saver, actions).await;
-    active.store(false, Ordering::Relaxed);
+    let actions = d.saver.shutdown();
+    d.applier.apply(&d.backend, &mut d.saver, actions).await;
+    d.record_capped();
+    // The manual flag file stays: it has to survive a restart of the service.
+    d.active.store(false, Ordering::Relaxed);
     focus.deactivate();
     let _ = conn.release_name(BUS_NAME).await;
     Ok(())

@@ -43,16 +43,29 @@ fn plugging_in_releases_and_lifts_every_cap() {
 }
 
 #[test]
-fn manual_on_works_when_plugged_in_and_stays_on_when_plugging_in() {
+fn manual_on_needs_the_battery_and_is_cleared_by_the_charger() {
     let mut s = saver(&[A]);
-    s.set_power(false, 90.0);
-    s.set_manual(true);
+    s.set_power(true, 90.0);
+    assert!(s.set_manual(true));
     assert_eq!(s.step(), vec![Action::Notify, Action::Hold, Action::Cap(A.into())]);
-    s.set_power(true, 10.0);
-    s.set_power(false, 10.0);
-    assert!(s.step().is_empty());
-    s.set_manual(false);
+    s.set_power(false, 90.0);
+    assert!(!s.manual());
     assert_eq!(s.step(), vec![Action::Release, Action::Uncap(A.into())]);
+    // On the charger it cannot be turned on at all.
+    assert!(!s.manual_allowed());
+    assert!(!s.set_manual(true));
+    assert!(s.step().is_empty());
+    // Turning it off is always fine.
+    assert!(s.set_manual(false));
+}
+
+#[test]
+fn a_manual_flag_left_from_before_a_restart_is_cleared_when_the_charger_is_seen() {
+    let mut s = saver(&[A]);
+    s.set_manual(true); // loaded from the file before the first power reading
+    s.set_power(false, 80.0);
+    assert!(!s.manual());
+    assert!(s.step().is_empty());
 }
 
 #[test]
@@ -107,17 +120,33 @@ fn new_apps_are_capped_and_gone_apps_forgotten() {
 }
 
 #[test]
-fn a_hold_released_elsewhere_is_not_retaken_until_the_next_turn_on() {
+fn a_hold_released_elsewhere_lifts_the_caps_until_the_next_turn_on() {
     let mut s = saver(&[A]);
     s.set_power(true, 5.0);
     s.step();
     s.profile_released();
+    assert_eq!(s.step(), vec![Action::Uncap(A.into())]);
+    // Still on, but nothing is limited again, not even apps that start later.
+    s.set_units(vec![A.into(), B.into()]);
     s.set_power(true, 4.0);
     assert!(s.step().is_empty());
+    assert!(s.is_on());
     s.set_power(false, 4.0);
-    assert_eq!(s.step(), vec![Action::Uncap(A.into())]); // no Release: the hold is already gone
+    assert!(s.step().is_empty()); // no Release: the hold is already gone
     s.set_power(true, 4.0);
-    assert_eq!(s.step(), vec![Action::Notify, Action::Hold, Action::Cap(A.into())]);
+    assert_eq!(s.step(), vec![Action::Notify, Action::Hold, Action::Cap(B.into()), Action::Cap(A.into())]);
+}
+
+#[test]
+fn nothing_is_capped_in_meeting_mode_and_caps_return_after_it() {
+    let mut s = saver(&[A]);
+    s.set_meeting(true);
+    s.set_power(true, 5.0);
+    assert_eq!(s.step(), vec![Action::Notify, Action::Hold]);
+    s.set_meeting(false);
+    assert_eq!(s.step(), vec![Action::Cap(A.into())]);
+    s.set_meeting(true);
+    assert_eq!(s.step(), vec![Action::Uncap(A.into())]);
 }
 
 #[test]
@@ -229,4 +258,31 @@ fn the_manual_flag_is_kept_in_a_file_and_only_when_on() {
     assert!(!p.exists());
     save_manual(&p, false).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_start_sweep_lifts_only_the_recorded_units_and_empties_the_record() {
+    let dir = std::env::temp_dir().join(format!("nizho-sweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let p = dir.join("nizho-priority/capped");
+    let rec: BTreeSet<String> = [A.to_string()].into();
+    save_capped(&p, &rec).unwrap();
+    assert_eq!(load_capped(&p), vec![A.to_string()]);
+    let f = Fake::default();
+    sweep(&f, &p).await;
+    // B has a quota somebody else set: it is not on the list, so it is never touched.
+    assert_eq!(*f.calls.lock().unwrap(), vec![format!("quota {A} {}", u64::MAX)]);
+    assert!(load_capped(&p).is_empty());
+    sweep(&f, &p).await;
+    assert_eq!(f.calls.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_capped_record_follows_what_the_saver_limits() {
+    let mut s = saver(&[A, B]);
+    s.set_front(Some(A.into()));
+    s.set_power(true, 5.0);
+    s.step();
+    assert_eq!(s.capped().iter().collect::<Vec<_>>(), vec![B]);
 }
