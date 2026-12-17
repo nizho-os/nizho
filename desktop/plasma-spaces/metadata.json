@@ -7,7 +7,7 @@
             }
         ],
         "Category": "Windows and Tasks",
-        "Description": "Virtual desktops as a hairline ridge: one peak per desktop, a ring and dot on the current one",
+        "Description": "Your spaces (or, with one space, your desktops) as a hairline ridge, with the current space's name and a list to switch",
         "Icon": "view-grid",
         "Id": "org.nizho.spaces",
         "License": "GPL-3.0-or-later",
