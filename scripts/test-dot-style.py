@@ -317,5 +317,86 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertIn("/usr/share/dbus-1/services/org.kde.kscreen.osdService.service", run)
 
 
+class DotDataWidgets(unittest.TestCase):
+    """The Dot widgets that read Plasma's private models: package id, install line, and that every model
+    member they use is one the image build checks for."""
+    ROOT = pathlib.Path(ROOT)
+    COMMON = ROOT / "desktop/plasma-dot-common"
+    WIDGETS = {
+        "plasma-dot-battery": dict(id="org.nizho.dot.battery", name="Dot battery", var="bat",
+                                   module="org/kde/plasma/private/battery", type="BatteryControlModel"),
+    }
+
+    def qmltypes(self):
+        out = {}
+        for line in (self.COMMON / "QMLTYPES").read_text().splitlines():
+            if line.strip():
+                path, typ, *members = line.split()
+                out[(path, typ)] = set(members)
+        return out
+
+    def test_metadata_id_and_containerfile_copy(self):
+        text = (self.ROOT / "Containerfile").read_text()
+        for folder, w in self.WIDGETS.items():
+            meta = json.loads((self.ROOT / "desktop" / folder / "metadata.json").read_text())
+            self.assertEqual(meta["KPlugin"]["Id"], w["id"])
+            self.assertEqual(meta["KPlugin"]["Name"], w["name"])
+            self.assertEqual(meta["KPlugin"]["License"], "GPL-3.0-or-later")
+            self.assertIn("COPY desktop/%s /usr/share/plasma/plasmoids/%s\n" % (folder, w["id"]), text)
+            self.assertTrue((self.ROOT / "desktop" / folder / "contents/ui/main.qml").is_file())
+
+    def test_the_build_checks_every_qmltypes_line(self):
+        text = (self.ROOT / "Containerfile").read_text()
+        self.assertIn("--mount=type=bind,source=desktop/plasma-dot-common/QMLTYPES,target=/tmp/dot-qmltypes", text)
+        run = text[text.index("target=/tmp/dot-qmltypes"):]
+        run = run[:run.index("\n# ")]
+        self.assertIn("done < /tmp/dot-qmltypes", run)
+        self.assertIn("/usr/lib64/qt6/qml/$path/*.qmltypes", run)
+        self.assertIn('name: \\"$type\\"', run)
+        self.assertIn('name: \\"$member\\"', run)
+        self.assertIn("exit 1", run)
+        listed = set((self.COMMON / "IMPORTS").read_text().split())
+        for (path, typ), members in self.qmltypes().items():
+            self.assertIn(path, listed)
+            self.assertTrue(members, (path, typ))
+            self.assertRegex(path, r"^org/kde/[A-Za-z0-9_/]+$")
+
+    def test_every_model_member_a_widget_uses_is_checked(self):
+        table = self.qmltypes()
+        for folder, w in self.WIDGETS.items():
+            qml = (self.ROOT / "desktop" / folder / "contents/ui/main.qml").read_text()
+            used = set(re.findall(r"\b%s\.(\w+)" % w["var"], qml))
+            self.assertTrue(used, folder)
+            self.assertLessEqual(used, table[(w["module"], w["type"])], folder)
+            self.assertRegex(qml, r"\b[A-Za-z]+\.%s \{ id: %s \}" % (w["type"], w["var"]))
+
+    def test_every_import_is_in_the_imports_file(self):
+        listed = set((self.COMMON / "IMPORTS").read_text().split())
+        for folder in self.WIDGETS:
+            for qml in (self.ROOT / "desktop" / folder).rglob("*.qml"):
+                for mod in re.findall(r"^\s*import\s+(org\.kde\.[\w.]+)", qml.read_text(), re.M):
+                    self.assertIn(mod.replace(".", "/"), listed, (qml.name, mod))
+                self.assertRegex(qml.read_text(), r"(?m)^import org\.nizho\.dot$")
+
+    def test_icons_exist_and_no_banned_words(self):
+        for folder in self.WIDGETS:
+            for f in (self.ROOT / "desktop" / folder).rglob("*"):
+                if f.is_file():
+                    text = f.read_text()
+                    self.assertNotRegex(text, r"\bNothing\b", f.name)
+                    self.assertNotRegex(text, r"\bGlyph\b", f.name)
+            qml = "\n".join(p.read_text() for p in (self.ROOT / "desktop" / folder).rglob("*.qml"))
+            for name in re.findall(r"DotIcon\s*\{[^}]*?\bname:\s*\"([\w-]+)\"", qml):
+                self.assertTrue((self.COMMON / "icons" / (name + ".svg")).is_file(), name)
+
+    def test_battery_status_words_are_translated_by_the_caller(self):
+        js = (self.ROOT / "desktop/plasma-dot-battery/contents/ui/text.js").read_text()
+        self.assertTrue(js.startswith(".pragma library"))
+        self.assertNotIn("Nothing", js)
+        qml = (self.ROOT / "desktop/plasma-dot-battery/contents/ui/main.qml").read_text()
+        self.assertIn("i18n", qml)
+        self.assertIn('visible: bat.hasInternalBatteries', qml)
+
+
 if __name__ == "__main__":
     unittest.main()

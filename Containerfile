@@ -687,17 +687,29 @@ COPY desktop/plasma-search /usr/share/plasma/plasmoids/org.nizho.search
 COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
 COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quicksettings
 COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock
+COPY desktop/plasma-dot-battery /usr/share/plasma/plasmoids/org.nizho.dot.battery
 # Shared Dot widget components (QML module org.nizho.dot) and their Phosphor glyphs.
 COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml /usr/lib64/qt6/qml/org/nizho/dot/
 COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/
 COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
-# The Dot widgets import private Plasma QML modules. Fail the build, naming the module, if an update drops one.
-RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports set -e; \
+# The Dot widgets import private Plasma QML modules. Fail the build, naming the module (and the type or member), if
+# an update drops one. QMLTYPES lines are "<module path> <Type> <member>...", checked against the module's .qmltypes.
+RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports \
+    --mount=type=bind,source=desktop/plasma-dot-common/QMLTYPES,target=/tmp/dot-qmltypes \
+    set -e; \
     while IFS= read -r m; do \
       [ -n "$m" ] || continue; \
       [ -f "/usr/lib64/qt6/qml/$m/qmldir" ] || { echo "Dot widgets: QML module $m is missing (no /usr/lib64/qt6/qml/$m/qmldir)" >&2; exit 1; }; \
     done < /tmp/dot-imports; \
+    while read -r path type members; do \
+      [ -n "$path" ] || continue; \
+      cat /usr/lib64/qt6/qml/$path/*.qmltypes 2>/dev/null | grep -qF "name: \"$type\"" || { echo "Dot widgets: $path has no type $type" >&2; exit 1; }; \
+      for member in $members; do \
+        cat /usr/lib64/qt6/qml/$path/*.qmltypes | grep -qF "name: \"$member\"" || { echo "Dot widgets: $path $type has no member $member" >&2; exit 1; }; \
+        echo "Dot widgets: $path $type $member ok"; \
+      done; \
+    done < /tmp/dot-qmltypes; \
     [ -f /usr/share/dbus-1/services/org.kde.kscreen.osdService.service ] || { echo "Dot widgets: D-Bus service org.kde.kscreen.osdService is missing" >&2; exit 1; }
 # Apps pinned in the launcher for a new account. Fedora's kde-settings pins
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
