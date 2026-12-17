@@ -732,6 +732,9 @@ elif name == 'kreadconfig6':
     print(store.get(Path(f).name, {}).get(g, {}).get(k, default))
 elif name == 'dbus-send':
     print('   boolean true')
+    # A Plasma script answers "nizho-ok" unless the test says Plasma isn't ready.
+    if any('evaluateScript' in a for a in sys.argv) and not os.environ.get('PLASMA_NOT_READY'):
+        print('   string "nizho-ok"')
 elif name == 'plasma-apply-colorscheme':
     if '--help' in sys.argv:
         print('Usage: plasma-apply-colorscheme [options] colorscheme')
@@ -964,11 +967,19 @@ class ApplyLookTests(unittest.TestCase):
                      "writeConfig('fontStyleName','')", "writeConfig('fontWeight',400)"):
             self.assertIn(part, script)
         self.assertIn("currentConfigGroup = ['Appearance']", script)
+        # The clock's own settings are saved once, before the first change.
+        self.assertIn("if (w.readConfig('nizhoBeforeDot','') != 'saved') { w.writeConfig('nizhoFamilyBeforeDot', "
+                      "w.readConfig('fontFamily',''));", script)
+        self.assertLess(script.index("nizhoBeforeDot','saved'"), script.index("writeConfig('fontFamily','Nizho Dot')"))
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
         script = self.clock_script()
-        self.assertIn("var f = w.readConfig('fontFamily',''); if (f == 'Nizho Dot' || f == 'Doto') "
-                      "{ w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }", script)
+        # The font from before Dot comes back, unless the user picked another one while in Dot.
+        self.assertIn("var ours = (f == 'Nizho Dot' || f == 'Doto')", script)
+        self.assertIn("if (ours) { var sf = w.readConfig('nizhoFamilyBeforeDot','')", script)
+        self.assertIn("w.writeConfig('fontSize', w.readConfig('nizhoSizeBeforeDot',12))", script)
+        self.assertIn("w.writeConfig('nizhoBeforeDot','')", script)
+        self.assertIn("else if (ours) { w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }", script)
         self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
         self.assertNotIn("writeConfig('fontSize',16)", script)
 
@@ -976,11 +987,13 @@ class ApplyLookTests(unittest.TestCase):
         return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dotclock' in a]
 
     def test_the_desktop_clock_is_added_once_and_removed_on_return(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
         self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
         added = self.widget_scripts()
         self.assertEqual(len(added), 1, added)
         self.assertIn("addWidget('org.nizho.dotclock'", added[0])
         self.assertIn("widgets('org.nizho.dotclock').length == 0", added[0])
+        self.assertTrue(mark.exists())
         # A light/dark switch inside Dot doesn't add it again (a clock the user removed stays removed).
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('light').returncode, 0)
@@ -989,13 +1002,40 @@ class ApplyLookTests(unittest.TestCase):
         self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
         removed = self.widget_scripts()
         self.assertEqual(len(removed), 1, removed)
-        self.assertIn("widgets('org.nizho.dotclock')", removed[0])
         self.assertIn(".remove()", removed[0])
         self.assertNotIn("addWidget", removed[0])
+        self.assertFalse(mark.exists())
         # Nizho to Nizho touches no widget.
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('dark').returncode, 0)
         self.assertEqual(self.widget_scripts(), [])
+
+    def test_a_plasma_that_is_not_ready_gets_the_clock_on_the_next_run(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='2').returncode, 0)
+        self.assertEqual(len(self.widget_scripts()), 2)
+        self.assertFalse(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(len(self.widget_scripts()), 1)
+        self.assertTrue(mark.exists())
+        # A removal Plasma didn't confirm is tried again too.
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'light', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='1').returncode, 0)
+        self.assertTrue(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertIn(".remove()", self.widget_scripts()[0])
+        self.assertFalse(mark.exists())
+
+    def test_a_kde_accent_picked_in_dot_survives_a_light_dark_switch(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        saved = self.root / 'home/alice/.config/nizho/accent-before-dot'
+        self.assertTrue(saved.exists())
+        # The user picks an accent in KDE while in Dot, then switches to light.
+        self.seed('10,20,30', 'false')
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertIn('AccentColor=10,20,30', saved.read_text())
 
     def test_the_dot_clock_can_be_turned_off(self):
         (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)

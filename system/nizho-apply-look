@@ -69,8 +69,6 @@ before="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(k
 
 mkdir -p "$HOME/.config"
 printf '%s\n' "$LOOK" > "$HOME/.config/nizho-look"
-OLD_STYLE=$(cat "$HOME/.config/nizho-style" 2>/dev/null || true)
-[ "$OLD_STYLE" = dot ] || OLD_STYLE=nizho
 printf '%s\n' "$STYLE" > "$HOME/.config/nizho-style"
 
 # Fedora ships the icon switcher in libexec; other distros in lib.
@@ -98,8 +96,11 @@ drop_accent() {
 }
 if [ "$STYLE" = dot ]; then
     mkdir -p "$HOME/.config/nizho"
-    [ -e "$SAVED_ACCENT" ] ||
+    # Save the accent in use: on the way into Dot, and again on any Dot re-run that finds one, which can
+    # only be an accent the user picked in KDE while in Dot (each run here drops it).
+    if [ ! -e "$SAVED_ACCENT" ] || [ "$(accent_key AccentColor)" != __absent__ ]; then
         printf 'AccentColor=%s\naccentColorFromWallpaper=%s\n' "$(accent_key AccentColor)" "$(accent_key accentColorFromWallpaper)" > "$SAVED_ACCENT"
+    fi
     [ -z "$ACCENT_RGB" ] || printf 'AccentColor=%s\naccentColorFromWallpaper=false\n' "$ACCENT_RGB" > "$SAVED_ACCENT"
     drop_accent
 elif [ -f "$SAVED_ACCENT" ]; then
@@ -217,31 +218,43 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
+# Run a Plasma script and wait for it to print "nizho-ok", which it does only once it has done its job.
+# Plasma may still be loading its desktops (just restarted above, or at sign-in), so try for up to
+# NIZHO_LOOK_TRIES half-seconds. Returns non-zero if it never answered.
+plasma_script() {
+    local try
+    for try in $(seq 1 "${NIZHO_LOOK_TRIES:-20}"); do
+        dbus-send --session --print-reply --type=method_call --dest=org.kde.plasmashell \
+            /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$1" 2>/dev/null | grep -q nizho-ok && return 0
+        [ "$try" = "${NIZHO_LOOK_TRIES:-20}" ] || sleep 0.5
+    done
+    return 1
+}
 # The top-bar clock: "Nizho Dot" (a heavy, round-dot instance of Doto, see desktop/fonts/doto/make-static.py)
-# in the Dot style unless the user turned that off. Otherwise back to the default font and size, but only if
-# the clock has Nizho Dot or Doto, so a font the user chose stays.
+# in the Dot style unless the user turned that off. The font, size, style and weight it had before are kept
+# in the clock's own settings (nizho*BeforeDot) and put back on the way out, unless the user picked another
+# font while in Dot, which then stays.
 if [ "$STYLE" = dot ] && ! grep -q off "$HOME/.config/nizho/dot-clock" 2>/dev/null; then
-    CLOCK_SET="w.writeConfig('fontFamily','Nizho Dot'); w.writeConfig('fontSize',16); w.writeConfig('fontStyleName',''); w.writeConfig('fontWeight',400);"
+    CLOCK_SET="if (w.readConfig('nizhoBeforeDot','') != 'saved') { w.writeConfig('nizhoFamilyBeforeDot', w.readConfig('fontFamily','')); w.writeConfig('nizhoSizeBeforeDot', w.readConfig('fontSize',12)); w.writeConfig('nizhoStyleBeforeDot', w.readConfig('fontStyleName','')); w.writeConfig('nizhoWeightBeforeDot', w.readConfig('fontWeight',400)); w.writeConfig('nizhoBeforeDot','saved'); } w.writeConfig('fontFamily','Nizho Dot'); w.writeConfig('fontSize',16); w.writeConfig('fontStyleName',''); w.writeConfig('fontWeight',400);"
 else
-    CLOCK_SET="var f = w.readConfig('fontFamily',''); if (f == 'Nizho Dot' || f == 'Doto') { w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }"
+    CLOCK_SET="var f = w.readConfig('fontFamily',''); var ours = (f == 'Nizho Dot' || f == 'Doto'); if (w.readConfig('nizhoBeforeDot','') == 'saved') { if (ours) { var sf = w.readConfig('nizhoFamilyBeforeDot',''); if (sf == 'Nizho Dot' || sf == 'Doto') { sf = ''; } w.writeConfig('fontFamily', sf); w.writeConfig('fontSize', w.readConfig('nizhoSizeBeforeDot',12)); w.writeConfig('fontStyleName', w.readConfig('nizhoStyleBeforeDot','')); w.writeConfig('fontWeight', w.readConfig('nizhoWeightBeforeDot',400)); } w.writeConfig('nizhoBeforeDot',''); } else if (ours) { w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }"
 fi
-dbus-send --session --type=method_call --dest=org.kde.plasmashell \
-    /PlasmaShell org.kde.PlasmaShell.evaluateScript \
-    string:"var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets('org.kde.plasma.digitalclock'); for (var j = 0; j < ws.length; j++) { var w = ws[j]; w.currentConfigGroup = ['Appearance']; $CLOCK_SET w.reloadConfig(); } }" \
-    >/dev/null 2>&1 || true
-# The Dot clock widget on the desktop: added once, on the first screen, when the style changes to Dot
-# (not on light/dark or accent re-runs, so a clock the user removed stays removed), and every one of
-# them removed when the style changes back to Nizho. No other widget is touched.
-if [ "$STYLE" = dot ] && [ "$OLD_STYLE" != dot ]; then
-    dbus-send --session --type=method_call --dest=org.kde.plasmashell \
-        /PlasmaShell org.kde.PlasmaShell.evaluateScript \
-        string:"var d = desktopForScreen(0); if (d && d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 380, 190); }" \
-        >/dev/null 2>&1 || true
-elif [ "$STYLE" = nizho ] && [ "$OLD_STYLE" = dot ]; then
-    dbus-send --session --type=method_call --dest=org.kde.plasmashell \
-        /PlasmaShell org.kde.PlasmaShell.evaluateScript \
-        string:"var ds = desktops(); for (var i = 0; i < ds.length; i++) { var ws = ds[i].widgets('org.nizho.dotclock'); for (var j = 0; j < ws.length; j++) { ws[j].remove(); } }" \
-        >/dev/null 2>&1 || true
+plasma_script "var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets('org.kde.plasma.digitalclock'); for (var j = 0; j < ws.length; j++) { var w = ws[j]; w.currentConfigGroup = ['Appearance']; $CLOCK_SET w.reloadConfig(); } } print('nizho-ok');" || true
+# The Dot desktop clock (org.nizho.dotclock): added once, on the first screen, the first time Dot is applied,
+# and every one of them removed on the way back to Nizho. The marker file is written only once Plasma
+# confirmed the clock is there and deleted only once it confirmed the removal, so a Plasma that was not
+# ready is tried again on the next run. While in Dot the marker stays, so a clock the user removed stays
+# removed. No other widget is touched.
+DESK_CLOCK_MARK="$HOME/.config/nizho/dot-desktop-clock"
+if [ "$STYLE" = dot ] && [ ! -e "$DESK_CLOCK_MARK" ]; then
+    mkdir -p "$HOME/.config/nizho"
+    if plasma_script "var d = desktopForScreen(0); if (d) { if (d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 380, 190); } print('nizho-ok'); }"; then
+        : > "$DESK_CLOCK_MARK"
+    fi
+elif [ "$STYLE" = nizho ] && [ -e "$DESK_CLOCK_MARK" ]; then
+    if plasma_script "var ds = desktops(); for (var i = 0; i < ds.length; i++) { var ws = ds[i].widgets('org.nizho.dotclock'); for (var j = 0; j < ws.length; j++) { ws[j].remove(); } } print('nizho-ok');"; then
+        rm -f "$DESK_CLOCK_MARK"
+    fi
 fi
 [ -e "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
 exit 0
