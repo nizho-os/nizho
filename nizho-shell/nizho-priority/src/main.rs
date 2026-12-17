@@ -25,7 +25,7 @@
 //! is touched; desktop pieces (Plasma, xdg portals, KWin, the Nizho shell) are never marked.
 
 use std::ffi::CString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -99,20 +99,60 @@ pub trait Marker {
 
 pub struct CgroupMarker;
 
+fn cstr(path: &Path) -> std::io::Result<CString> {
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+}
+
+fn set_attr(path: &Path, value: &str) -> std::io::Result<()> {
+    let c = cstr(path)?;
+    let a = CString::new(ATTR).expect("no NUL");
+    // SAFETY: valid NUL-terminated strings and a value buffer of the stated length.
+    let r = unsafe { libc::setxattr(c.as_ptr(), a.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn get_attr(path: &Path) -> Option<String> {
+    let c = cstr(path).ok()?;
+    let a = CString::new(ATTR).expect("no NUL");
+    let mut buf = [0u8; 64];
+    // SAFETY: valid strings; buf is writable for its full length.
+    let n = unsafe { libc::getxattr(c.as_ptr(), a.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf[..n as usize]).trim().to_string())
+}
+
 impl Marker for CgroupMarker {
     fn set(&mut self, cgroup_dir: &str, value: &str) -> std::io::Result<()> {
-        let path = Path::new(CGROUP_ROOT).join(cgroup_dir.trim_start_matches('/'));
-        let c = CString::new(path.as_os_str().as_encoded_bytes())
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let a = CString::new(ATTR).expect("no NUL");
-        // SAFETY: valid NUL-terminated strings and a value buffer of the stated length.
-        let r = unsafe { libc::setxattr(c.as_ptr(), a.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
-        if r == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+        set_attr(&Path::new(CGROUP_ROOT).join(cgroup_dir.trim_start_matches('/')), value)
+    }
+}
+
+/// A crash or restart can leave apps marked as in front. Gives every direct child of `app_slice` that is
+/// still marked `-1` a fresh timestamp; returns how many it cleared.
+pub fn clear_stale(app_slice: &Path, now: i64) -> usize {
+    let Ok(entries) = std::fs::read_dir(app_slice) else { return 0 };
+    let mut cleared = 0;
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() && get_attr(&p).as_deref() == Some("-1") && set_attr(&p, &now.to_string()).is_ok() {
+            tracing::info!("cleared stale front mark on {}", p.display());
+            cleared += 1;
         }
     }
+    cleared
+}
+
+fn own_app_slice() -> PathBuf {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("{CGROUP_ROOT}/user.slice/user-{uid}.slice/user@{uid}.service/app.slice"))
 }
 
 fn monotonic_micros() -> i64 {
@@ -193,6 +233,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     conn.request_name(BUS_NAME).await?;
     tracing::info!("ready");
 
+    clear_stale(&own_app_slice(), monotonic_micros());
     let mut focus = Focus::new(CgroupMarker, monotonic_micros);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;

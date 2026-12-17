@@ -174,3 +174,31 @@ fn monotonic_clock_moves_forward() {
     let a = monotonic_micros();
     assert!(a > 0 && monotonic_micros() >= a);
 }
+
+#[test]
+fn stale_front_marks_are_cleared_on_start() {
+    let root = std::env::temp_dir().join(format!("nizho-prio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in ["app-a.scope", "app-b.scope", "app-c.scope"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let (a, b, c) = (root.join("app-a.scope"), root.join("app-b.scope"), root.join("app-c.scope"));
+    if set_attr(&a, "-1").is_err() {
+        // This filesystem has no user xattrs (tmpfs on older kernels): nothing to check here.
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    set_attr(&b, "-1").unwrap();
+    set_attr(&c, "42").unwrap();
+    assert_eq!(clear_stale(&root, 999), 2);
+    assert_eq!(get_attr(&a).as_deref(), Some("999"));
+    assert_eq!(get_attr(&b).as_deref(), Some("999"));
+    assert_eq!(get_attr(&c).as_deref(), Some("42"));
+    assert_eq!(clear_stale(&root, 1000), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn clearing_a_missing_directory_does_nothing() {
+    assert_eq!(clear_stale(Path::new("/nonexistent/nizho-prio"), 1), 0);
+}
