@@ -626,6 +626,14 @@ RUN systemctl mask plasma-setup.service
 # setup screen types its "hello world" in.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y jetbrains-mono-fonts
 
+# Geist and Geist Mono for the Dot style. The packages' fontconfig files make Geist the preferred
+# sans-serif/monospace system-wide, so they are removed here: Dot uses Geist only where it names it.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y vercel-geist-fonts vercel-geist-mono-fonts && \
+    rm -f /etc/fonts/conf.d/63-vercel-geist.conf /etc/fonts/conf.d/63-vercel-geist-mono.conf && \
+    fc-list : family | grep -qx 'Geist Mono' && fc-list : family | grep -qx 'Geist' && \
+    ! fc-match -f '%{family}' sans-serif | grep -q '^Geist' && \
+    ! fc-match -f '%{family}' monospace | grep -q '^Geist'
+
 # Nizho Light icons: the same Nizho app icons, falling back to Breeze's
 # light-background set instead of breeze-dark, so tray and launcher glyphs stay
 # visible on the light look. nizho-plasma-firstrun switches to it for Light.

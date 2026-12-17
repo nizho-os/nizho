@@ -601,11 +601,15 @@ pub const DOT_PALETTE_LIGHT: &str = "
 @define-color borders            rgba(0,0,0,0.14);
 ";
 
-/// What the Dot style changes on top of [`TOKENS`]: dot-matrix type for titles, hairline borders, and the one
+/// What the Dot style changes on top of [`TOKENS`]: dot-matrix type for titles, Geist for text and Geist Mono
+/// for `.mono` (named on windows, popovers and dialogs only, never `*`, so titles and the setup apps keep their
+/// fonts), hairline borders, and the one
 /// cobalt mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
 /// than the apps' own, so these win whatever order the providers load in.
 pub const DOT_TOKENS: &str = "
 /* ── Dot style ───────────────────────────────────────── */
+window, popover, dialog { font-family: \"Geist\", \"Inter\", sans-serif; }
+.mono { font-family: \"Geist Mono\", \"JetBrains Mono\", monospace; }
 .nizho-title { font-family: \"Nizho Dot\", \"Doto\", monospace; font-size: 30px; font-weight: 400; }
 .card { border: 1px solid @border_ui; border-radius: 6px; box-shadow: none; }
 .row-flat { border-bottom: 1px solid @border_ui; }
@@ -675,7 +679,8 @@ pub fn dot_overrides(style: Style) -> &'static str {
     match style {
         Style::Nizho => "",
         Style::Dot => "list.nizho-nav > row:selected .side-bar { background-color: @mark; }\n\
-                       list.nizho-nav > row:focus-visible { outline: 2px solid @mark; outline-offset: -2px; }\n",
+                       list.nizho-nav > row:focus-visible { outline: 2px solid @mark; outline-offset: -2px; }\n\
+                       .kbd { font-family: \"Geist Mono\", \"JetBrains Mono\", monospace; }\n",
     }
 }
 
@@ -1089,6 +1094,19 @@ mod tests {
             let danger = css.lines().find(|l| l.starts_with("@define-color danger")).unwrap();
             assert!(danger.contains("#ff6b66") || danger.contains("#b3141c"), "{danger}");
         }
+    }
+
+    #[test]
+    fn dot_names_geist_and_nizho_does_not() {
+        for dark in [true, false] {
+            let dot = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
+            assert!(dot.contains("\"Geist\"") && dot.contains("\"Geist Mono\""));
+            assert!(dot.contains(".nizho-title { font-family: \"Nizho Dot\""));
+            assert!(!dot.lines().any(|l| l.trim_start().starts_with("* ")));
+            let nizho = stylesheet_for(Style::Nizho, dark, BRAND_GREEN);
+            assert!(!nizho.contains("Geist"));
+        }
+        assert!(dot_overrides(Style::Dot).contains(".kbd { font-family: \"Geist Mono\""));
     }
 
     #[test]

@@ -84,5 +84,21 @@ class DotClockWidget(unittest.TestCase):
         qml = (root / "desktop/plasma-dotclock/contents/ui/main.qml").read_text()
         self.assertIn('font.family: "Nizho Dot"', qml)
 
+class GeistFonts(unittest.TestCase):
+    def test_containerfile_installs_geist_and_removes_its_preferred_font_confs_in_the_same_run(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        text = (root / "Containerfile").read_text()
+        runs = [r for r in re.split(r"\n(?=[A-Z]+ )", text) if "vercel-geist-fonts" in r and r.startswith("RUN")]
+        self.assertEqual(len(runs), 1)
+        run = runs[0]
+        self.assertIn("vercel-geist-mono-fonts", run)
+        self.assertIn("rm -f /etc/fonts/conf.d/63-vercel-geist.conf /etc/fonts/conf.d/63-vercel-geist-mono.conf", run)
+        self.assertLess(run.index("dnf install"), run.index("rm -f"))
+        self.assertIn("fc-list : family | grep -qx 'Geist Mono'", run)
+        self.assertIn("fc-list : family | grep -qx 'Geist' &&", run)
+        self.assertIn("! fc-match -f '%{family}' sans-serif", run)
+        self.assertIn("! fc-match -f '%{family}' monospace", run)
+
+
 if __name__ == "__main__":
     unittest.main()
