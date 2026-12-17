@@ -262,6 +262,7 @@ COPY nizho-pulse/org.nizho.pulse.service /usr/share/dbus-1/system-services/org.n
 COPY docs/RELIABILITY-NIZHO-PULSE.md /usr/share/doc/nizho/RELIABILITY-NIZHO-PULSE.md
 COPY system/firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY desktop/fonts/doto/Doto.ttf /usr/share/fonts/nizho-doto/Doto.ttf
+COPY desktop/fonts/doto/NizhoDot.ttf /usr/share/fonts/nizho-doto/NizhoDot.ttf
 COPY desktop/fonts/doto/OFL.txt /usr/share/licenses/nizho-doto/OFL.txt
 
 FROM scratch AS bins

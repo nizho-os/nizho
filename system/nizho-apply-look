@@ -9,7 +9,7 @@
 #
 # The style is the one given, else the one saved in ~/.config/nizho-style, else nizho.
 # The Dot style is grey with one red mark: the NizhoDot and NizhoDotLight schemes, the
-# Nizho-Dot wallpapers, a matching dock, and Doto on the top-bar clock (unless
+# Nizho-Dot wallpapers, a matching dock, and Nizho Dot (Doto, heavy and round) on the top-bar clock (unless
 # ~/.config/nizho/dot-clock says "off"). It has no accent: going into it saves the
 # accent keys in ~/.config/nizho/accent-before-dot and deletes them; going back to the
 # Nizho style restores them exactly. An accent given while in the Dot style is saved
@@ -101,15 +101,18 @@ if [ "$STYLE" = dot ]; then
     [ -z "$ACCENT_RGB" ] || printf 'AccentColor=%s\naccentColorFromWallpaper=false\n' "$ACCENT_RGB" > "$SAVED_ACCENT"
     drop_accent
 elif [ -f "$SAVED_ACCENT" ]; then
-    while IFS='=' read -r k v; do
-        case "$k" in AccentColor|accentColorFromWallpaper)
-            if [ "$v" = __absent__ ]; then
-                kwriteconfig6 --file kdeglobals --group General --key "$k" --delete
-            else
-                kwriteconfig6 --file kdeglobals --group General --key "$k" "$v"
-            fi ;;
-        esac
-    done < "$SAVED_ACCENT"
+    # An accent set now was picked in KDE while in the Dot style: keep it, and drop the saved one.
+    if [ "$(accent_key AccentColor)" = __absent__ ]; then
+        while IFS='=' read -r k v; do
+            case "$k" in AccentColor|accentColorFromWallpaper)
+                if [ "$v" = __absent__ ]; then
+                    kwriteconfig6 --file kdeglobals --group General --key "$k" --delete
+                else
+                    kwriteconfig6 --file kdeglobals --group General --key "$k" "$v"
+                fi ;;
+            esac
+        done < "$SAVED_ACCENT"
+    fi
     rm -f "$SAVED_ACCENT"
 fi
 
@@ -212,12 +215,13 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
-# The top-bar clock: Doto in the Dot style (unless the user turned that off), and back to the
-# default font in the Nizho style, but only if Doto is what it has, so a font the user chose stays.
+# The top-bar clock: "Nizho Dot" (a heavy, round-dot instance of Doto, see desktop/fonts/doto/make-static.py)
+# in the Dot style unless the user turned that off. Otherwise back to the default font and size, but only if
+# the clock has Nizho Dot or Doto, so a font the user chose stays.
 if [ "$STYLE" = dot ] && ! grep -q off "$HOME/.config/nizho/dot-clock" 2>/dev/null; then
-    CLOCK_SET="w.writeConfig('fontFamily','Doto');"
+    CLOCK_SET="w.writeConfig('fontFamily','Nizho Dot'); w.writeConfig('fontSize',16); w.writeConfig('fontStyleName',''); w.writeConfig('fontWeight',400);"
 else
-    CLOCK_SET="if (w.readConfig('fontFamily','') == 'Doto') { w.writeConfig('fontFamily',''); }"
+    CLOCK_SET="var f = w.readConfig('fontFamily',''); if (f == 'Nizho Dot' || f == 'Doto') { w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }"
 fi
 dbus-send --session --type=method_call --dest=org.kde.plasmashell \
     /PlasmaShell org.kde.PlasmaShell.evaluateScript \

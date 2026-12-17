@@ -54,5 +54,19 @@ class DotSchemes(unittest.TestCase):
                     self.assertLessEqual(abs(g - b), 6, (dot, sec, k, v))
 
 
+try:
+    from fontTools.ttLib import TTFont
+except ImportError:
+    TTFont = None
+
+
+class DotFont(unittest.TestCase):
+    @unittest.skipIf(TTFont is None, "fontTools is not installed")
+    def test_the_clock_font_is_a_static_font_named_nizho_dot(self):
+        font = TTFont(os.path.join(ROOT, "desktop", "fonts", "doto", "NizhoDot.ttf"))
+        self.assertEqual(font["name"].getDebugName(1), "Nizho Dot")
+        self.assertNotIn("fvar", font)
+
+
 if __name__ == "__main__":
     unittest.main()

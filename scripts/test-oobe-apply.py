@@ -907,6 +907,18 @@ class ApplyLookTests(unittest.TestCase):
         self.assertEqual(self.general()['AccentColor'], '174,123,197')
         self.assertEqual(self.general()['accentColorFromWallpaper'], 'false')
 
+    def test_an_accent_picked_in_kde_while_in_the_dot_style_is_kept(self):
+        import json
+        self.seed('210,115,108', 'true')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        store = self.store()
+        store.setdefault('kdeglobals', {}).setdefault('General', {})['AccentColor'] = '1,2,3'
+        (self.root / 'store.json').write_text(json.dumps(store))
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '1,2,3')
+        self.assertNotEqual(self.general().get('accentColorFromWallpaper'), 'true')
+        self.assertFalse((self.root / 'home/alice/.config/nizho/accent-before-dot').exists())
+
     def test_the_dot_wallpapers_replace_the_nizho_ones_and_a_custom_wallpaper_stays(self):
         pkgs = self.root / 'usr/share/wallpapers'
         self.assertEqual(self.run_look('--style', 'dot', 'light').returncode, 0)
@@ -948,19 +960,25 @@ class ApplyLookTests(unittest.TestCase):
     def test_the_dot_clock_script_names_doto_and_the_nizho_one_only_resets_doto(self):
         self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
         script = self.clock_script()
-        self.assertIn("writeConfig('fontFamily','Doto')", script)
+        for part in ("writeConfig('fontFamily','Nizho Dot')", "writeConfig('fontSize',16)",
+                     "writeConfig('fontStyleName','')", "writeConfig('fontWeight',400)"):
+            self.assertIn(part, script)
         self.assertIn("currentConfigGroup = ['Appearance']", script)
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
         script = self.clock_script()
-        self.assertIn("if (w.readConfig('fontFamily','') == 'Doto') { w.writeConfig('fontFamily',''); }", script)
-        self.assertNotIn("writeConfig('fontFamily','Doto')", script)
+        self.assertIn("var f = w.readConfig('fontFamily',''); if (f == 'Nizho Dot' || f == 'Doto') "
+                      "{ w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }", script)
+        self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
+        self.assertNotIn("writeConfig('fontSize',16)", script)
 
     def test_the_dot_clock_can_be_turned_off(self):
         (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
         (self.root / 'home/alice/.config/nizho/dot-clock').write_text('off\n')
         self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
-        self.assertNotIn("writeConfig('fontFamily','Doto')", self.clock_script())
+        script = self.clock_script()
+        self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
+        self.assertIn("writeConfig('fontSize',12)", script)
 
     def test_the_dot_dock_colours(self):
         for style, look, bg in (('dot', 'light', '#edf6f6f4'), ('dot', 'dark', '#eb101010'), ('nizho', 'dark', '#a61c2027')):
