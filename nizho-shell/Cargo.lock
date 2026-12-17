@@ -1108,6 +1108,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nizho-priority"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "nizho-privacy-dots"
 version = "0.1.0"
 dependencies = [
