@@ -98,6 +98,16 @@ transactional first-run flow remains future work.
 - Firefox clears the inherited environment, drops capabilities, rejects
   Downloads symlinks and limits the Wayland socket name. Direct audio access
   still includes recording capability; it is not a microphone privacy barrier.
+- The saved Firefox session also binds `~/.cache/nizho/firefox-cache` read and write
+  at `~/.cache/mozilla` (same link, folder, location and owner checks as the profile),
+  so the disk cache is not held in memory; a private session has no such folder.
+  The wrapper also binds the `/dev/dri` nodes of non-NVIDIA GPUs and those GPUs'
+  sysfs folders (read-only), so the GPU driver is reachable from the browser's
+  sandbox, as in the Flatpak Firefox. `/dev/nvidia*` and NVIDIA GPU nodes are not
+  bound. The Firefox policies set `browser.sessionstore.interval` to 60 seconds (up
+  to a minute of session can be lost after a crash) and turn on
+  `browser.tabs.unloadOnLowMemory`, which Firefox leaves off on Linux; both stay
+  changeable in `about:config`. None of this has been run in a VM yet.
 - KWin scripts use private temporary directories and validate window UUIDs
   before interpolation, including values obtained through journal parsing.
 - The daemon and desktop lockfiles move `event-listener` to 5.4.2 for

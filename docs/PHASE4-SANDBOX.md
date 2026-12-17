@@ -103,7 +103,20 @@ The wrapper creates the folder with mode 0700 the first time. It refuses to star
 if that path is a symlink, is not a folder, resolves somewhere else, or belongs
 to another user. `MOZ_LEGACY_HOME=1` keeps Firefox 147 and later on `~/.mozilla`.
 
-`firefox --private-session` binds no profile folder. `~/.mozilla` is then on the
+The saved session also binds `~/.cache/nizho/firefox-cache` read and write at
+`~/.cache/mozilla`, with the same checks (link, not a folder, resolves elsewhere,
+other owner), so Firefox's disk cache is on disk and not in the `/home` tmpfs
+(memory). It persists like stock Firefox's cache and is not encrypted separately.
+
+For graphics the wrapper binds the `/dev/dri` nodes of GPUs that are not NVIDIA
+(vendor 0x10de) read and write, and the sysfs folder of each such GPU read-only
+(with the `/sys/dev/char` link that names it), which is what Mesa reads to pick a
+driver. A compromised browser can therefore talk to the GPU driver directly; the
+Flatpak Firefox allows the same. NVIDIA GPU nodes and `/dev/nvidia*` are not
+bound. We have not yet checked in a VM that Firefox then uses hardware
+rendering (`about:support`).
+
+`firefox --private-session` binds no profile or cache folder. `~/.mozilla` is then on the
 `/home` tmpfs, and everything Firefox saved is gone when it exits. Downloads are
 still written to `~/Downloads`. The Firefox launcher has an action for this, "New
 private session, nothing saved". Nizho ships its own copy of Fedora's

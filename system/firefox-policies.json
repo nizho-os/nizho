@@ -20,6 +20,14 @@
       "widget.use-xdg-desktop-portal.file-picker": {
         "Value": 1,
         "Status": "default"
+      },
+      "browser.sessionstore.interval": {
+        "Value": 60000,
+        "Status": "default"
+      },
+      "browser.tabs.unloadOnLowMemory": {
+        "Value": true,
+        "Status": "default"
       }
     }
   }

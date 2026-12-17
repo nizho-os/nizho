@@ -36,6 +36,13 @@
 #   - Not restricted: the network (host namespace, so loopback services are
 #     reachable), the Wayland socket, and the audio sockets (microphone
 #     included). There is no seccomp filter.
+#   - Saved profile only: ~/.cache/nizho/firefox-cache is bound read-write at
+#     ~/.cache/mozilla, so the browser's disk cache is on disk and not in
+#     memory. A private session has no such folder; its cache is on the tmpfs.
+#   - Graphics: the /dev/dri nodes of the non-NVIDIA GPUs are bound read-write
+#     and the sysfs folder of each such GPU read-only. The browser can talk to
+#     the GPU driver directly, as the Flatpak Firefox can. No /dev/nvidia* files
+#     and no nodes of NVIDIA GPUs.
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
 #     NM profiles, no nizhod config, no machine-id
 #   - /run: tmpfs (the host session and system D-Bus sockets are not bound; the
@@ -66,23 +73,36 @@ fi
 PROFILE_PARENT="$HOME/.local/share/nizho"
 PROFILE="$PROFILE_PARENT/firefox-profile"
 PROFILE_ARGS=()
-if (( ! PRIVATE )); then
+# Folder for the saved session's disk cache. Without it the cache lives in
+# ~/.cache/mozilla on the /home tmpfs, which is memory.
+CACHE_PARENT="$HOME/.cache/nizho"
+CACHE="$CACHE_PARENT/firefox-cache"
+# prepare_folder PATH PARENT EXPECTED-PATH-UNDER-HOME LABEL
+# Makes the folder (mode 0700) if it is missing and refuses a link, a file, a
+# path that resolves elsewhere and a folder owned by another user.
+prepare_folder() {
+    local dir="$1" parent="$2" rel="$3" label="$4"
     # A link here could point the browser's writable folder at any other folder.
-    [[ ! -L "$PROFILE" ]] || { echo 'The Firefox profile folder must be a real folder, not a link' >&2; exit 1; }
-    if [[ ! -e "$PROFILE" ]]; then
-        mkdir -p -- "$PROFILE_PARENT"
-        mkdir -m 0700 -- "$PROFILE" 2>/dev/null || [[ -d "$PROFILE" ]] || {
-            echo 'The Firefox profile folder could not be created' >&2; exit 1;
+    [[ ! -L "$dir" ]] || { echo "The Firefox $label folder must be a real folder, not a link" >&2; exit 1; }
+    if [[ ! -e "$dir" ]]; then
+        mkdir -p -- "$parent"
+        mkdir -m 0700 -- "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
+            echo "The Firefox $label folder could not be created" >&2; exit 1;
         }
     fi
-    [[ -d "$PROFILE" ]] || { echo 'The Firefox profile path exists but is not a folder' >&2; exit 1; }
-    [[ "$(realpath -e -- "$PROFILE")" = "$(realpath -e -- "$HOME")/.local/share/nizho/firefox-profile" ]] || {
-        echo 'The Firefox profile folder resolves outside its expected place' >&2; exit 1;
+    [[ -d "$dir" ]] || { echo "The Firefox $label path exists but is not a folder" >&2; exit 1; }
+    [[ "$(realpath -e -- "$dir")" = "$(realpath -e -- "$HOME")/$rel" ]] || {
+        echo "The Firefox $label folder resolves outside its expected place" >&2; exit 1;
     }
-    [[ "$(stat -c %u -- "$PROFILE")" = "$(id -u)" ]] || {
-        echo 'The Firefox profile folder belongs to another user' >&2; exit 1;
+    [[ "$(stat -c %u -- "$dir")" = "$(id -u)" ]] || {
+        echo "The Firefox $label folder belongs to another user" >&2; exit 1;
     }
+}
+if (( ! PRIVATE )); then
+    prepare_folder "$PROFILE" "$PROFILE_PARENT" .local/share/nizho/firefox-profile profile
     PROFILE_ARGS=(--bind "$PROFILE" "$HOME/.mozilla")
+    prepare_folder "$CACHE" "$CACHE_PARENT" .cache/nizho/firefox-cache cache
+    PROFILE_ARGS+=(--bind "$CACHE" "$HOME/.cache/mozilla")
 fi
 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 [[ "$WAYLAND_DISPLAY" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
@@ -262,6 +282,34 @@ launch() {
     return "$rc"
 }
 
+# Graphics: the DRM nodes in /dev/dri (render and card), plus the sysfs entries
+# Mesa reads to tell which GPU a node is. Only the folders of the GPUs that have
+# a node are bound, read-only, and nothing else of /sys. Nodes of NVIDIA GPUs
+# (PCI vendor 0x10de) are left out, and so are the /dev/nvidia* files.
+GPU_ARGS=()
+if [[ -d /dev/dri ]]; then
+    declare -A GPU_SEEN=()
+    for node in /dev/dri/card* /dev/dri/renderD*; do
+        [[ -c "$node" ]] || continue
+        majmin="$(stat -L -c '%t %T' -- "$node" 2>/dev/null)" || continue
+        read -r maj min <<<"$majmin"
+        [[ "$maj" =~ ^[0-9a-f]+$ && "$min" =~ ^[0-9a-f]+$ ]] || continue
+        key="$((16#$maj)):$((16#$min))"
+        sysnode="$(realpath -e -- "/sys/dev/char/$key" 2>/dev/null)" || continue
+        # /sys/devices/pci0000:00/0000:00:02.0/drm/renderD128 -> the PCI device folder
+        [[ "$sysnode" == /sys/devices/*/drm/* ]] || continue
+        gpudir="${sysnode%%/drm/*}"
+        [[ -d "$gpudir" ]] || continue
+        [[ "$(cat -- "$gpudir/vendor" 2>/dev/null || true)" != 0x10de ]] || continue
+        GPU_ARGS+=(--dev-bind-try "$node" "$node")
+        GPU_ARGS+=(--symlink "$(readlink -- "/sys/dev/char/$key")" "/sys/dev/char/$key")
+        if [[ -z "${GPU_SEEN[$gpudir]:-}" ]]; then
+            GPU_SEEN[$gpudir]=1
+            GPU_ARGS+=(--ro-bind "$gpudir" "$gpudir")
+        fi
+    done
+fi
+
 # Single source of truth for sandbox args.
 # Both browser launch and --shell mode use this array identically.
 BWRAP_ARGS=(
@@ -293,6 +341,7 @@ BWRAP_ARGS=(
     # Devices, proc
     --dev /dev
     --proc /proc
+    "${GPU_ARGS[@]}"
     # Writable scratch areas
     --tmpfs /tmp
     # /run: fresh tmpfs, then thread the Wayland socket back through so Firefox

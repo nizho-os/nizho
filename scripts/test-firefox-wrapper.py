@@ -12,6 +12,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 PROFILE = '.local/share/nizho/firefox-profile'
+CACHE = '.cache/nizho/firefox-cache'
 
 
 APP_ID = 'org.nizho.SandboxedFirefox'
@@ -162,8 +163,11 @@ print(json.dumps(args))
         args = json.loads(result.stdout)
         profile = self.home / PROFILE
         self.assertEqual(self.binds(args),
-                         [(str(self.home / 'Downloads'),) * 2, (str(profile), str(self.home / '.mozilla'))])
+                         [(str(self.home / 'Downloads'),) * 2, (str(profile), str(self.home / '.mozilla')),
+                          (str(self.home / CACHE), str(self.home / '.cache/mozilla'))])
         self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.home / CACHE).stat().st_mode), 0o700)
+        self.assertEqual((self.home / CACHE).stat().st_uid, os.getuid())
         self.assertEqual(profile.stat().st_uid, os.getuid())
         # No tmpfs sits on the profile or on anything under the home folder.
         tmpfs = [args[i + 1] for i, arg in enumerate(args) if arg == '--tmpfs']
@@ -202,6 +206,9 @@ print(json.dumps(args))
         self.assertEqual(self.binds(args), [(str(self.home / 'Downloads'),) * 2])
         self.assertFalse((self.home / '.local').exists())
         self.assertNotIn('.mozilla', ' '.join(args))
+        # A private session has no cache folder on disk: ~/.cache/mozilla stays on the tmpfs.
+        self.assertNotIn('/.cache', ' '.join(args))
+        self.assertFalse((self.home / '.cache').exists())
         self.assertNotIn('/etc/passwd', args)
         self.assertEqual(args[-1], '/usr/bin/firefox-unwrapped')
 
@@ -211,7 +218,8 @@ print(json.dumps(args))
         private = same_launch(json.loads(self.run_wrapper('--private-session', '--shell', '-c', 'true').stdout))
         # Only the app id differs, so the document folder is a different one.
         private = [a.replace('.SandboxedFirefox.Private', '.SandboxedFirefox') for a in private]
-        extra = ['--bind', str(self.home / PROFILE), str(self.home / '.mozilla')]
+        extra = ['--bind', str(self.home / PROFILE), str(self.home / '.mozilla'),
+                 '--bind', str(self.home / CACHE), str(self.home / '.cache/mozilla')]
         cut = saved.index('--chdir')
         self.assertEqual(saved[cut - len(extra):cut], extra)
         self.assertEqual(saved[:cut - len(extra)] + saved[cut:], private)
@@ -260,6 +268,64 @@ print(json.dumps(args))
         (self.home / PROFILE).symlink_to(self.root, target_is_directory=True)
         self.assertEqual(self.run_wrapper('--private-session').returncode, 0)
 
+    def test_cache_folder_unsafe_states_are_refused(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (self.home / '.cache/nizho').mkdir(parents=True)
+        (self.home / CACHE).symlink_to(outside, target_is_directory=True)
+        result = self.run_wrapper()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cache folder must be a real folder', result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertEqual(list(outside.iterdir()), [])
+        (self.home / CACHE).unlink()
+        (self.home / CACHE).write_text('')
+        result = self.run_wrapper()
+        self.assertIn('cache path exists but is not a folder', result.stderr)
+        self.assertEqual(result.stdout, '')
+        (self.home / CACHE).unlink()
+        # Reached through a link higher up.
+        (outside / 'nizho/firefox-cache').mkdir(parents=True)
+        shutil.rmtree(self.home / '.cache')
+        (self.home / '.cache').symlink_to(outside, target_is_directory=True)
+        result = self.run_wrapper()
+        self.assertIn('cache folder resolves outside its expected place', result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_private_session_ignores_a_bad_cache_folder(self):
+        (self.home / '.cache/nizho').mkdir(parents=True)
+        (self.home / CACHE).symlink_to(self.root, target_is_directory=True)
+        self.assertEqual(self.run_wrapper('--private-session').returncode, 0)
+
+    def test_gpu_is_reachable_but_nvidia_nodes_and_most_of_sys_are_not(self):
+        args = json.loads(self.run_wrapper().stdout)
+        nodes = self.pairs(args, '--dev-bind-try')
+        for src, dst in nodes:
+            self.assertEqual(src, dst)
+            self.assertRegex(src, r'^/dev/dri/(card|renderD)\d+$')
+            # The device nodes come after --dev /dev, or the new /dev would cover them.
+            self.assertGreater(args.index(src), args.index('--dev'))
+            # Never the node of an NVIDIA GPU (PCI vendor 0x10de).
+            sysnode = os.path.realpath('/sys/dev/char/%d:%d' % (os.major(os.stat(src).st_rdev), os.minor(os.stat(src).st_rdev)))
+            vendor = Path(sysnode.split('/drm/')[0], 'vendor').read_text().strip()
+            self.assertNotEqual(vendor, '0x10de')
+        self.assertFalse([a for a in args if a.startswith('/dev/nvidia')])
+        # Under /sys only PCI device folders (read-only) and the links that name them.
+        for src, dst in self.pairs(args, '--ro-bind'):
+            if dst.startswith('/sys'):
+                self.assertRegex(src, r'^/sys/devices/.+')
+                self.assertEqual(src, dst)
+        links = self.pairs(args, '--symlink')
+        for target, dst in links:
+            self.assertRegex(dst, r'^/sys/dev/char/\d+:\d+$')
+            self.assertTrue(target.startswith('../../devices/'))
+        for flag in ['--bind', '--bind-try', '--dev-bind', '--ro-bind-try']:
+            self.assertFalse([p for p in self.pairs(args, flag) if p[1].startswith('/sys')])
+        # A private session gets the same graphics access.
+        private = json.loads(self.run_wrapper('--private-session').stdout)
+        self.assertEqual(self.pairs(private, '--dev-bind-try'), nodes)
+        self.assertEqual(self.pairs(private, '--symlink'), links)
+
     def test_host_dbus_and_network_rules_are_unchanged(self):
         self.plain_home()
         runtime = f'/run/user/{os.getuid()}'
@@ -283,7 +349,8 @@ print(json.dumps(args))
             self.assertEqual(etc, sorted('/etc/' + n for n in [
                 'resolv.conf', 'hosts', 'nsswitch.conf', 'ssl', 'pki', 'fonts', 'localtime',
                 'ld.so.cache', 'ld.so.conf.d', 'alternatives']))
-            self.assertEqual(self.pairs(args, '--ro-bind'),
+            # The only other read-only binds are GPU folders under /sys/devices (see the GPU test).
+            self.assertEqual([p for p in self.pairs(args, '--ro-bind') if not p[0].startswith('/sys/devices/')],
                              [(d, d) for d in ['/usr', '/lib', '/lib64', '/bin', '/sbin']])
 
     @needs_portal
@@ -389,8 +456,9 @@ print(json.dumps(args))
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(sorted(result.stdout.split()), ['.mozilla', 'Downloads'])
+        self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((self.home / PROFILE / 'kept').read_text(), 'kept\n')
+        self.assertTrue((self.home / CACHE).is_dir())
         result = subprocess.run(['bash', str(self.wrapper), '--private-session', '--shell', '-c',
                                  'cd "$HOME" && ls -A && mkdir .mozilla && echo gone > .mozilla/gone'],
                                 env=self.env, capture_output=True, text=True, timeout=30)
@@ -407,6 +475,15 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(policies['DisableFirefoxStudies'], True)
         self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': True})
         self.assertIs(policies['EnableTrackingProtection']['Value'], True)
+
+    def test_policies_save_the_session_less_often_and_unload_tabs_under_memory_pressure(self):
+        prefs = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']['Preferences']
+        # Status "default": the user can still change them in about:config.
+        self.assertEqual(prefs['browser.sessionstore.interval'], {'Value': 60000, 'Status': 'default'})
+        self.assertEqual(prefs['browser.tabs.unloadOnLowMemory'], {'Value': True, 'Status': 'default'})
+        for name, pref in prefs.items():
+            self.assertEqual(sorted(pref), ['Status', 'Value'], name)
+            self.assertEqual(pref['Status'], 'default', name)
 
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']

@@ -37,9 +37,12 @@ The Firefox wrapper constructs a bubblewrap filesystem with read-only system
 files, limited `/etc`, temporary home directories and writable Downloads.
 Downloads symlinks are rejected. By default it also binds a saved profile folder,
 `~/.local/share/nizho/firefox-profile`, read and write at `~/.mozilla`, so
-bookmarks, logins, history and extensions persist. It refuses a profile path that
-is a symlink, not a folder, or owned by another user. `firefox --private-session`
-binds no profile folder and nothing the browser stores outlives it. The inherited environment is cleared; only
+bookmarks, logins, history and extensions persist. It also binds a second saved
+folder, `~/.cache/nizho/firefox-cache`, read and write at `~/.cache/mozilla`, so
+the browser's disk cache is kept on disk and not in memory; it can hold copies of
+pages you have visited. Both folders get the same checks: the wrapper refuses a path that
+is a symlink, not a folder, resolves elsewhere, or is owned by another user. `firefox --private-session`
+binds neither folder and nothing the browser stores outlives it (its cache stays in memory). The inherited environment is cleared; only
 locale, home, path and Wayland runtime variables are explicitly restored. API
 keys and arbitrary launcher environment variables are not passed to the browser.
 Environment-based proxy settings must instead be configured in the browser.
@@ -47,6 +50,10 @@ Environment-based proxy settings must instead be configured in the browser.
 The wrapper creates PID/IPC/UTS namespaces, drops capabilities, uses a separate
 session and terminates with its parent. It starts in the sandbox home. The host
 network is shared. Wayland, PipeWire and PulseAudio access is deliberately exposed.
+The GPU is reachable too: the `/dev/dri` nodes of the non-NVIDIA GPUs (read and
+write) and those GPUs' sysfs folders (read-only) are bound, so a compromised
+browser can talk to the graphics driver directly, as the Flatpak Firefox can.
+NVIDIA GPU nodes and `/dev/nvidia*` are not bound.
 Direct audio-server access can include microphone recording; this is not a
 playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on

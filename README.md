@@ -121,7 +121,8 @@ There is no single gatekeeper. These are three separate pieces.
 
 **The browser has a restricted view of the filesystem.** The wrapper hides your
 real home, except `~/Downloads` and its own profile folder
-(`~/.local/share/nizho/firefox-profile`), which the browser can read and write.
+(`~/.local/share/nizho/firefox-profile`) and its disk cache
+(`~/.cache/nizho/firefox-cache`), which the browser can read and write.
 `firefox --private-session` leaves out the profile folder and saves nothing. It
 exposes a short list of system files plus the Wayland and audio sockets. Audio
 access can include microphone recording. The session D-Bus is hidden. The

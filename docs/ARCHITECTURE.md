@@ -92,7 +92,9 @@ auditable and boring on purpose. Config: `/etc/nizhod/nizhod.toml`
 Home is a tmpfs (real home invisible), /etc is an allowlist (no NetworkManager
 creds, no nizhod config, no machine-id), /run is a tmpfs (the host session and
 system buses are not bound; a filtering proxy gives the browser only the file
-chooser), ~/Downloads is re-exposed rw, and files you have picked in
+chooser), ~/Downloads, the saved profile and its disk cache are re-exposed rw (the
+cache only outside a private session), the non-NVIDIA GPU nodes in /dev/dri are
+bound so the browser can use the GPU, and files you have picked in
 the file dialog arrive through the document portal. Wayland and audio sockets are passed through;
 direct audio-server access includes recording capability. The wrapper ships
 in the system image, but administrators and other browser installations can
