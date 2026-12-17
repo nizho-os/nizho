@@ -1,0 +1,16 @@
+org/kde/kirigami
+org/kde/kitemmodels
+org/kde/plasma/plasmoid
+org/kde/plasma/core
+org/kde/plasma/networkmanagement
+org/kde/bluezqt
+org/kde/plasma/private/volume
+org/kde/plasma/private/batterymonitor
+org/kde/plasma/private/brightnesscontrolplugin
+org/kde/plasma/private/mpris
+org/kde/notificationmanager
+org/kde/plasma/clock
+org/kde/plasma/workspace/timezoneselector
+org/kde/plasma/workspace/dbus
+org/kde/plasma/private/battery
+org/kde/notification

@@ -165,5 +165,133 @@ class DotIcons(unittest.TestCase):
         self.assertIn("gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot-Dark", text)
 
 
+def luminance(hex_colour):
+    c = [int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+class DotWidgetCommon(unittest.TestCase):
+    """The shared Dot components (org.nizho.dot) and the Plasma modules the Dot widgets import."""
+    ROOT = pathlib.Path(ROOT)
+    COMMON = ROOT / "desktop/plasma-dot-common"
+    TABLE = {("w", False): ("#ffffff", "#111111"), ("w", True): ("#1c1c1c", "#f2f2f0"),
+             ("k", False): ("#141414", "#f2f2f0"), ("k", True): ("#f2f2f0", "#111111"),
+             ("c", False): ("#1F3FD1", "#ffffff"), ("c", True): ("#3D5AFE", "#ffffff")}
+    MARK = {False: "#1F3FD1", True: "#5B7CFF"}
+
+    @classmethod
+    def folders(cls):
+        return [p for p in sorted((cls.ROOT / "desktop").glob("plasma-dot*")) if p.is_dir()]
+
+    @classmethod
+    def colours_from_source(cls):
+        js = (cls.COMMON / "Dot.js").read_text()
+        pair = r'\{ bg: "(#\w+)", fg: "(#\w+)" \}'
+        out = {}
+        for kind in "kc":
+            m = re.search(r'kind === "%s"\)\s*return dark \? %s : %s' % (kind, pair, pair), js)
+            assert m, kind
+            out[(kind, True)], out[(kind, False)] = m.group(1, 2), m.group(3, 4)
+        m = re.search(r'return dark \? %s : %s\s*\}' % (pair, pair), js)
+        assert m
+        out[("w", True)], out[("w", False)] = m.group(1, 2), m.group(3, 4)
+        return out, re.search(r'function mark\(dark\)\s*\{\s*return dark \? "(#\w+)" : "(#\w+)"', js).group(1, 2)
+
+    def test_every_org_kde_import_is_in_imports(self):
+        listed = set((self.COMMON / "IMPORTS").read_text().split())
+        self.assertTrue(listed)
+        seen = set()
+        for folder in self.folders():
+            for qml in folder.rglob("*.qml"):
+                for mod in re.findall(r"^\s*import\s+(org\.kde\.[\w.]+)", qml.read_text(), re.M):
+                    seen.add(mod.replace(".", "/"))
+                    self.assertIn(mod.replace(".", "/"), listed, f"{qml.name} imports {mod}")
+        self.assertIn("org/kde/kirigami", seen)
+
+    def test_imports_file_has_plain_module_paths_only(self):
+        for line in (self.COMMON / "IMPORTS").read_text().splitlines():
+            self.assertRegex(line, r"^org/kde/[A-Za-z0-9_/]+$")
+
+    def test_qmldir_lists_every_qml_file_and_the_js_library(self):
+        qmldir = (self.COMMON / "qmldir").read_text()
+        self.assertTrue(qmldir.startswith("module org.nizho.dot\n"))
+        for qml in self.COMMON.glob("*.qml"):
+            self.assertRegex(qmldir, r"(?m)^%s \d+\.\d+ %s$" % (qml.stem, re.escape(qml.name)), qml.name)
+        self.assertRegex(qmldir, r"(?m)^Dot \d+\.\d+ Dot\.js$")
+        self.assertTrue((self.COMMON / "Dot.js").read_text().startswith(".pragma library"))
+
+    def test_colours_equal_the_approved_table(self):
+        got, mark = self.colours_from_source()
+        for key, want in self.TABLE.items():
+            self.assertEqual(tuple(c.lower() for c in got[key]), tuple(c.lower() for c in want), key)
+        self.assertEqual(tuple(m.lower() for m in mark), (self.MARK[True].lower(), self.MARK[False].lower()))
+
+    def test_sizes(self):
+        js = (self.COMMON / "Dot.js").read_text()
+        for name, value in (("tile", 118), ("radius", 26), ("pillHeight", 52), ("circleButton", 52),
+                            ("padding", 14), ("captionSize", "10.5"), ("dotMid", 26), ("dotBig", 44)):
+            self.assertRegex(js, r"var %s = %s\b" % (name, value))
+
+    def test_text_contrast_is_at_least_4_5(self):
+        for key, (bg, fg) in self.TABLE.items():
+            self.assertGreaterEqual(contrast(bg, fg), 4.5, key)
+
+    def test_mark_contrast_on_its_tiles_is_at_least_3(self):
+        for dark in (False, True):
+            self.assertGreaterEqual(contrast(self.MARK[dark], self.TABLE[("w", dark)][0]), 3, dark)
+
+    def test_every_icon_a_qml_file_names_exists(self):
+        icons = self.COMMON / "icons"
+        used = set()
+        for folder in self.folders():
+            for qml in folder.rglob("*.qml"):
+                text = qml.read_text()
+                used.update(re.findall(r"DotIcon\s*\{[^}]*?\bname:\s*\"([\w-]+)\"", text))
+                used.update(re.findall(r"dot-glyphs/([\w-]+)\.svg", text))
+        for name in used:
+            self.assertTrue((icons / (name + ".svg")).is_file(), name)
+        for svg in icons.glob("*.svg"):
+            self.assertIn("<svg", svg.read_text(), svg.name)
+
+    def test_icons_have_licence_and_source(self):
+        self.assertIn("MIT", (self.COMMON / "icons/LICENSE").read_text())
+        source = (self.COMMON / "icons/SOURCE").read_text()
+        want = re.search(r"Integrity: (\S+)", (self.ROOT / "desktop/nizho-icons-dot/glyphs/SOURCE").read_text()).group(1)
+        self.assertIn("Integrity: " + want, source)
+
+    def test_no_nothing_or_glyph_wording(self):
+        for folder in self.folders():
+            for f in folder.rglob("*"):
+                if f.is_file() and f.suffix != ".svg" and f.name != "LICENSE":
+                    text = f.read_text()
+                    self.assertNotRegex(text, r"\bNothing\b", f.name)
+                    self.assertNotRegex(text, r"\bGlyph\b", f.name)
+
+    def test_containerfile_installs_the_module_icons_licence_and_checks_imports(self):
+        text = (self.ROOT / "Containerfile").read_text()
+        dest = "/usr/lib64/qt6/qml/org/nizho/dot/"
+        copy = [l for l in text.splitlines() if l.startswith("COPY desktop/plasma-dot-common/qmldir")]
+        self.assertEqual(len(copy), 1)
+        self.assertTrue(copy[0].endswith(" " + dest))
+        for f in ["qmldir", "Dot.js"] + [p.name for p in self.COMMON.glob("*.qml")]:
+            self.assertIn("desktop/plasma-dot-common/" + f + " ", copy[0])
+        self.assertNotIn("icons", copy[0])
+        self.assertIn("COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/\n", text)
+        self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt\n", text)
+        self.assertIn("COPY desktop/plasma-dot-common/IMPORTS /tmp/dot-imports\n", text)
+        run = text[text.index("COPY desktop/plasma-dot-common/IMPORTS"):]
+        run = run[:run.index("\n# ")] if "\n# " in run else run
+        self.assertIn("/usr/lib64/qt6/qml/$m/qmldir", run)
+        self.assertIn("exit 1", run)
+        self.assertIn("/usr/share/dbus-1/services/org.kde.kscreen.osdService.service", run)
+        self.assertIn("rm -f /tmp/dot-imports", run)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -692,6 +692,15 @@ COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/p
 COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/
 COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
+# The Dot widgets import private Plasma QML modules. Fail the build, naming the module, if an update drops one.
+COPY desktop/plasma-dot-common/IMPORTS /tmp/dot-imports
+RUN set -e; \
+    while IFS= read -r m; do \
+      [ -n "$m" ] || continue; \
+      [ -f "/usr/lib64/qt6/qml/$m/qmldir" ] || { echo "Dot widgets: QML module $m is missing (no /usr/lib64/qt6/qml/$m/qmldir)" >&2; exit 1; }; \
+    done < /tmp/dot-imports; \
+    [ -f /usr/share/dbus-1/services/org.kde.kscreen.osdService.service ] || { echo "Dot widgets: D-Bus service org.kde.kscreen.osdService is missing" >&2; exit 1; }; \
+    rm -f /tmp/dot-imports
 # Apps pinned in the launcher for a new account. Fedora's kde-settings pins
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
 # first in XDG_CONFIG_DIRS, so this list is the one Plasma reads.
