@@ -17,6 +17,7 @@ Item {
     property color lineColor: "#8b919b"
     property color markColor: "#4db491"
     property string tooltipPrefix: ""  // unused by the drawing; kept for the host
+    property var labels: []            // optional names, one per peak; read out by screen readers
     signal activated(int index)
 
     // Geometry in pixels: each desktop gets a slot; the peak is a 45-degree
@@ -91,7 +92,9 @@ Item {
             // Keyboard and screen reader: each desktop is a button you can Tab to.
             activeFocusOnTab: true
             Accessible.role: Accessible.Button
-            Accessible.name: (index === ridge.current ? qsTr("Desktop %1, current") : qsTr("Desktop %1")).arg(index + 1)
+            objectName: "peak" + index
+            Accessible.name: ridge.labels.length > index && ridge.labels[index] !== "" ? ridge.labels[index]
+                           : (index === ridge.current ? qsTr("Desktop %1, current") : qsTr("Desktop %1")).arg(index + 1)
             Keys.onReturnPressed: ridge.activated(index)
             Keys.onSpacePressed: ridge.activated(index)
             Rectangle {
