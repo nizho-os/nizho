@@ -526,7 +526,7 @@ pub const DOT_PALETTE_DARK: &str = "
 @define-color row_hover  rgba(242,242,240,0.04);
 @define-color row_sel    rgba(242,242,240,0.075);
 @define-color secondary  #a4a4a0;
-@define-color danger     #f2f2f0;
+@define-color danger     #ff6b66;
 @define-color warn       #a4a4a0;
 @define-color info       #a4a4a0;
 @define-color accent     #f2f2f0;
@@ -548,9 +548,9 @@ pub const DOT_PALETTE_DARK: &str = "
 @define-color dialog_bg_color    #141414;
 @define-color popover_bg_color   #141414;
 @define-color popover_fg_color   #f2f2f0;
-@define-color destructive_color  #f2f2f0;
-@define-color destructive_bg_color #f2f2f0;
-@define-color destructive_fg_color #0a0a0a;
+@define-color destructive_color  #ff6b66;
+@define-color destructive_bg_color #c8161e;
+@define-color destructive_fg_color #ffffff;
 @define-color borders            rgba(255,255,255,0.14);
 ";
 
@@ -573,7 +573,7 @@ pub const DOT_PALETTE_LIGHT: &str = "
 @define-color row_hover  rgba(0,0,0,0.035);
 @define-color row_sel    rgba(0,0,0,0.065);
 @define-color secondary  #5c5c5a;
-@define-color danger     #111111;
+@define-color danger     #b3141c;
 @define-color warn       #5c5c5a;
 @define-color info       #5c5c5a;
 @define-color accent     #111111;
@@ -595,9 +595,9 @@ pub const DOT_PALETTE_LIGHT: &str = "
 @define-color dialog_bg_color    #f7f7f5;
 @define-color popover_bg_color   #f7f7f5;
 @define-color popover_fg_color   #111111;
-@define-color destructive_color  #111111;
-@define-color destructive_bg_color #111111;
-@define-color destructive_fg_color #eeeeec;
+@define-color destructive_color  #b3141c;
+@define-color destructive_bg_color #b3141c;
+@define-color destructive_fg_color #ffffff;
 @define-color borders            rgba(0,0,0,0.14);
 ";
 
@@ -1068,6 +1068,9 @@ mod tests {
             let users: Vec<&str> = css.lines().filter(|l| l.contains("@red_mark") && !l.contains("@define-color")).collect();
             assert_eq!(users.len(), 2, "{users:?}");
             assert!(users.iter().all(|l| l.contains("list.nizho-nav")));
+            // Errors and destructive buttons keep a red of their own, so they still stand out.
+            let danger = css.lines().find(|l| l.starts_with("@define-color danger")).unwrap();
+            assert!(danger.contains("#ff6b66") || danger.contains("#b3141c"), "{danger}");
         }
     }
 
