@@ -63,6 +63,10 @@ than the machine uses. For the idle desktop budget, use `total` minus `available
 
 Results go in a table on this page, one row per run, with a link to the JSON file.
 
+## The app in front
+
+The app in front gets a larger share of the processor and disk when apps compete (weight 300 against 100 for the others); background apps keep running.
+
 ## Results
 
 ### 7 December 2026: 2 GB clean-up, in a VM
