@@ -405,7 +405,7 @@ fn dot_clock_on() -> bool {
     std::fs::read_to_string(p).map(|s| s.trim() != "off").unwrap_or(true)
 }
 
-const DOT_ACCENT_NOTE: &str = "Dot uses black, white and one red mark. Your accent comes back when you switch to Nizho.";
+const DOT_ACCENT_NOTE: &str = "Dot uses black and white, with red only for small marks and errors. Your accent comes back when you switch to Nizho.";
 
 /// True for a stored wallpaper path that is one of Nizho's own defaults (old single PNGs or the
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
