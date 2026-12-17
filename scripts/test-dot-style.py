@@ -325,6 +325,8 @@ class DotDataWidgets(unittest.TestCase):
     WIDGETS = {
         "plasma-dot-battery": dict(id="org.nizho.dot.battery", name="Dot battery", var="bat",
                                    module="org/kde/plasma/private/battery", type="BatteryControlModel"),
+        "plasma-dot-powermode": dict(id="org.nizho.dot.powermode", name="Dot power mode", var="ppc",
+                                     module="org/kde/plasma/private/batterymonitor", type="PowerProfilesControl"),
     }
 
     def qmltypes(self):
@@ -388,6 +390,15 @@ class DotDataWidgets(unittest.TestCase):
             qml = "\n".join(p.read_text() for p in (self.ROOT / "desktop" / folder).rglob("*.qml"))
             for name in re.findall(r"DotIcon\s*\{[^}]*?\bname:\s*\"([\w-]+)\"", qml):
                 self.assertTrue((self.COMMON / "icons" / (name + ".svg")).is_file(), name)
+
+    def test_power_mode_acts_only_on_reported_state(self):
+        qml = (self.ROOT / "desktop/plasma-dot-powermode/contents/ui/main.qml").read_text()
+        self.assertIn("ppc.setProfile(upcoming)", qml)
+        self.assertIn("interactive: root.usable", qml)
+        self.assertIn("kind: \"k\"", qml)
+        self.assertIn("Accessible.role: Accessible.Button", qml)
+        self.assertIn("text: ModeText.label(ppc.activeProfile, i18n)", qml)
+        self.assertEqual(qml.count("ppc.setProfile("), 1)
 
     def test_battery_status_words_are_translated_by_the_caller(self):
         js = (self.ROOT / "desktop/plasma-dot-battery/contents/ui/text.js").read_text()

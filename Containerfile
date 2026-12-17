@@ -688,6 +688,7 @@ COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
 COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quicksettings
 COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock
 COPY desktop/plasma-dot-battery /usr/share/plasma/plasmoids/org.nizho.dot.battery
+COPY desktop/plasma-dot-powermode /usr/share/plasma/plasmoids/org.nizho.dot.powermode
 # Shared Dot widget components (QML module org.nizho.dot) and their Phosphor glyphs.
 COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml /usr/lib64/qt6/qml/org/nizho/dot/
 COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/

@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Power Management",
+        "Description": "Shows the power mode and switches to the next one, as Plasma's power profiles report it",
+        "Icon": "speedometer",
+        "Id": "org.nizho.dot.powermode",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot power mode",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
