@@ -77,7 +77,7 @@ FROM docker.io/library/fedora:${FEDORA_VERSION} AS gestures-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
 COPY desktop/kwin-gestures/ /build-gestures/
 RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
-    (cd /build-gestures/out && ./test_decision) && \
+    (cd /build-gestures/out && ./test_decision && QT_QPA_PLATFORM=offscreen ./check_load ./nizho-gestures.so) && \
     rpm -q kwin-devel --qf '%{VERSION}-%{RELEASE}' > /build-gestures/out/kwin-version
 
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built
