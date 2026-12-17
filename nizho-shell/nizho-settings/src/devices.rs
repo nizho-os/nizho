@@ -66,6 +66,96 @@ pub fn available<'a>(devices: &'a [Device], installed: impl Fn(&str) -> bool) ->
     devices.iter().filter(|d| installed(d.module)).collect()
 }
 
+// ---- Touchpad gestures -------------------------------------------------------------------
+//
+// The Nizho KWin plugin (desktop/kwin-gestures) turns three-finger up into the overview and
+// three-finger down into "show desktop". It reads kwinrc [NizhoGestures] Enabled, true when
+// the key is missing. The switch below only writes that key; the plugin watches the file.
+
+/// What the Devices page shows for touchpad gestures.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum TouchpadState {
+    /// No touchpad: no row.
+    None,
+    /// Touchpads exist but none reports three fingers: say so, no switch.
+    TwoFingersOnly,
+    /// At least one touchpad reports three or more fingers: show the switch.
+    ThreeFingers,
+}
+
+pub const GESTURES_TITLE: &str = "Touchpad gestures";
+pub const GESTURES_SUBTITLE: &str = "Three fingers up shows all windows. Three fingers down shows the desktop. Left and right switch desktops, as in Plasma.";
+pub const GESTURES_TWO_FINGERS: &str = "This touchpad reports only two fingers.";
+
+const ABS_X: usize = 0;
+const ABS_Y: usize = 1;
+const BTN_TOOL_PEN: usize = 0x140;
+const BTN_TOOL_FINGER: usize = 0x145;
+const BTN_TOOL_TRIPLETAP: usize = 0x14e;
+const INPUT_PROP_DIRECT: usize = 1;
+
+/// Bit `n` of a /proc/bus/input/devices bitmap: 64-bit hex words, most significant first.
+fn bit(map: &str, n: usize) -> bool {
+    let words: Vec<&str> = map.split_whitespace().collect();
+    let Some(idx) = words.len().checked_sub(1 + n / 64) else { return false };
+    u64::from_str_radix(words[idx], 16).map(|w| (w >> (n % 64)) & 1 == 1).unwrap_or(false)
+}
+
+/// Classify the touchpads in the text of /proc/bus/input/devices.
+///
+/// A touchpad has ABS_X/ABS_Y and BTN_TOOL_FINGER, is not a direct (touchscreen) device and is
+/// not a pen tablet. "Three fingers" means BTN_TOOL_TRIPLETAP is in its key bitmap, which is
+/// how the kernel says the device can count three touches. The slot count is not in this file.
+pub fn touchpad_state(proc_devices: &str) -> TouchpadState {
+    let mut state = TouchpadState::None;
+    for block in proc_devices.split("\n\n") {
+        let field = |prefix: &str| {
+            block.lines().find_map(|l| l.strip_prefix(prefix)).map(str::trim).unwrap_or("")
+        };
+        let (prop, key, abs) = (field("B: PROP="), field("B: KEY="), field("B: ABS="));
+        let is_pad = bit(abs, ABS_X)
+            && bit(abs, ABS_Y)
+            && bit(key, BTN_TOOL_FINGER)
+            && !bit(key, BTN_TOOL_PEN)
+            && !bit(prop, INPUT_PROP_DIRECT);
+        if !is_pad {
+            continue;
+        }
+        if bit(key, BTN_TOOL_TRIPLETAP) {
+            return TouchpadState::ThreeFingers;
+        }
+        state = TouchpadState::TwoFingersOnly;
+    }
+    state
+}
+
+/// Read the Enabled key of [NizhoGestures] from kwinrc text; true when it is missing.
+pub fn gestures_enabled(kwinrc: &str) -> bool {
+    let mut in_group = false;
+    let mut enabled = true;
+    for line in kwinrc.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_group = line == "[NizhoGestures]";
+        } else if in_group {
+            if let Some(v) = line.strip_prefix("Enabled") {
+                if let Some(v) = v.trim_start().strip_prefix('=') {
+                    enabled = !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off");
+                }
+            }
+        }
+    }
+    enabled
+}
+
+/// The kwriteconfig6 arguments that store the switch; the plugin watches kwinrc.
+pub fn gestures_write_args(on: bool) -> Vec<String> {
+    ["--notify", "--file", "kwinrc", "--group", "NizhoGestures", "--key", "Enabled", if on { "true" } else { "false" }]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +237,74 @@ mod tests {
             assert!(d.module.starts_with("kcm_"), "{}", d.module);
             assert!(!d.title.is_empty() && d.subtitle.ends_with('.'));
         }
+    }
+
+    // Fixtures copied in shape from /proc/bus/input/devices on x86_64.
+    const KEYBOARD: &str = "I: Bus=0011 Vendor=0001 Product=0001 Version=ab41\nN: Name=\"AT Translated Set 2 keyboard\"\nH: Handlers=sysrq kbd event3\nB: PROP=0\nB: EV=120013\nB: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe\nB: MSC=10\nB: LED=7\n";
+    // Three-finger touchpad: PROP=5 (pointer, buttonpad), KEY has BTN_TOOL_FINGER..QUADTAP, ABS has X, Y, MT.
+    const PAD3: &str = "I: Bus=0018 Vendor=04f3 Product=3140 Version=0100\nN: Name=\"ELAN1201:00 04F3:3140 Touchpad\"\nH: Handlers=mouse1 event5\nB: PROP=5\nB: EV=b\nB: KEY=e520 10000 0 0 0 0\nB: ABS=260800000000003\n";
+    // Two-finger touchpad: KEY lacks BTN_TOOL_TRIPLETAP (bit 0x14e).
+    const PAD2: &str = "I: Bus=0011 Vendor=0002 Product=0007 Version=01b1\nN: Name=\"SynPS/2 Synaptics TouchPad\"\nH: Handlers=mouse2 event6\nB: PROP=9\nB: EV=b\nB: KEY=2420 10000 0 0 0 0\nB: ABS=260800000000003\n";
+    // Touchscreen: PROP=2 (direct); must not count.
+    const TOUCHSCREEN: &str = "I: Bus=0003 Vendor=222a Product=0001 Version=0111\nN: Name=\"ILITEK touch\"\nH: Handlers=mouse3 event7\nB: PROP=2\nB: EV=b\nB: KEY=420 30000 0 0 0 0\nB: ABS=260800000000003\n";
+
+    fn join(parts: &[&str]) -> String {
+        parts.join("\n")
+    }
+
+    #[test]
+    fn no_touchpad_no_row() {
+        assert_eq!(touchpad_state(&join(&[KEYBOARD, TOUCHSCREEN])), TouchpadState::None);
+        assert_eq!(touchpad_state(""), TouchpadState::None);
+    }
+
+    #[test]
+    fn three_finger_touchpad_gets_the_switch() {
+        assert_eq!(touchpad_state(&join(&[KEYBOARD, PAD3])), TouchpadState::ThreeFingers);
+    }
+
+    #[test]
+    fn two_finger_touchpad_gets_the_notice() {
+        assert_eq!(touchpad_state(&join(&[KEYBOARD, PAD2])), TouchpadState::TwoFingersOnly);
+    }
+
+    #[test]
+    fn any_three_finger_pad_wins_over_a_two_finger_one() {
+        assert_eq!(touchpad_state(&join(&[PAD2, PAD3])), TouchpadState::ThreeFingers);
+        assert_eq!(touchpad_state(&join(&[PAD3, PAD2])), TouchpadState::ThreeFingers);
+    }
+
+    #[test]
+    fn bitmap_words_count_from_the_right() {
+        assert!(bit("e520 10000 0 0 0 0", 0x145));
+        assert!(bit("e520 10000 0 0 0 0", 0x14e));
+        assert!(!bit("2420 10000 0 0 0 0", 0x14e));
+        assert!(!bit("", 0));
+        assert!(!bit("1", 64));
+    }
+
+    #[test]
+    fn gestures_default_to_on() {
+        assert!(gestures_enabled(""));
+        assert!(gestures_enabled("[General]\nEnabled=false\n"));
+        assert!(gestures_enabled("[NizhoGestures]\nOther=1\n"));
+    }
+
+    #[test]
+    fn gestures_read_the_right_group() {
+        assert!(!gestures_enabled("[Compositing]\nEnabled=true\n[NizhoGestures]\nEnabled=false\n"));
+        assert!(gestures_enabled("[NizhoGestures]\nEnabled=true\n[Other]\nEnabled=false\n"));
+    }
+
+    #[test]
+    fn switch_writes_the_key_the_plugin_watches() {
+        assert_eq!(gestures_write_args(false).join(" "), "--notify --file kwinrc --group NizhoGestures --key Enabled false");
+        assert_eq!(gestures_write_args(true).last().unwrap(), "true");
+    }
+
+    #[test]
+    fn gesture_text_is_the_agreed_wording() {
+        assert!(GESTURES_SUBTITLE.contains("as in Plasma"));
+        assert!(GESTURES_TWO_FINGERS.ends_with("two fingers."));
     }
 }
