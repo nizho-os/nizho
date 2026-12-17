@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::error::NizhodError;
@@ -42,10 +45,36 @@ const SSH_PORTS: &[&str] = &["22/tcp"];
 
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
+/// The full firewall-cmd check runs when firewalld reports a change and at least this often.
+pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(600);
+
+/// The last full check: when it ran, what it found, and which exceptions the flag files allowed then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LastCheck {
+    at: Instant,
+    confirmed: bool,
+    allowed: Option<Vec<&'static str>>,
+}
+
+/// Does this minute's observation need the full firewall-cmd check? Yes when firewalld reported a
+/// change, there is no earlier result, the earlier result was not a confirmation (keep retrying),
+/// the flag files now say something else, or the earlier check is `every` old.
+fn needs_full_check(last: Option<&LastCheck>, now: Instant, changed: bool,
+                    allowed: &Option<Vec<&'static str>>, every: Duration) -> bool {
+    match last {
+        None => true,
+        Some(l) => changed || !l.confirmed || &l.allowed != allowed || now.duration_since(l.at) >= every,
+    }
+}
+
 pub struct FirewallEnforcer {
     firewall_cmd: String,
     exceptions: Vec<Exception>,
     log: EventLog,
+    /// Set when firewalld reported a change; the next observation runs the full check.
+    changed: Arc<AtomicBool>,
+    last: Mutex<Option<LastCheck>>,
+    full_every: Duration,
 }
 
 /// What a flag file says. Only the word `on` (surrounding whitespace
@@ -89,8 +118,12 @@ impl FirewallEnforcer {
                 found_away: "A rule opening the remote login port was found on networks that are not marked as home, so it was removed",
             },
         ];
-        Self { firewall_cmd: firewall_cmd.into(), exceptions, log }
+        Self { firewall_cmd: firewall_cmd.into(), exceptions, log,
+               changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY }
     }
+
+    /// The flag the firewalld watcher sets to say "check now".
+    pub fn changed_flag(&self) -> Arc<AtomicBool> { self.changed.clone() }
 
     async fn fw(&self, args: &[&str]) -> Result<String, NizhodError> {
         let out = crate::command::run_patient(&self.firewall_cmd, args).await?;
@@ -220,13 +253,27 @@ impl AsyncEnforcer for FirewallEnforcer {
     fn name(&self) -> &'static str { "firewall" }
 
     async fn enforce(&self) -> Result<(), NizhodError> {
+        // We are about to change the firewall: the check that follows must be a full one.
+        self.changed.store(true, Ordering::SeqCst);
         self.enforce_zone().await?;
         self.enforce_exceptions().await
     }
 
     async fn update_state(&self, state: &SharedState) {
-        let on = self.check().await;
-        let at_home = self.allowed_at_home().unwrap_or_default();
+        // The flag files are read every time (cheap). The firewall-cmd checks run only when needed.
+        let allowed_now = self.allowed_at_home();
+        let changed = self.changed.swap(false, Ordering::SeqCst);
+        let now = Instant::now();
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let on = if needs_full_check(last.as_ref(), now, changed, &allowed_now, self.full_every) {
+            let confirmed = self.check().await;
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(LastCheck { at: Instant::now(), confirmed, allowed: allowed_now.clone() });
+            confirmed
+        } else {
+            true
+        };
+        let at_home = allowed_now.unwrap_or_default();
         let mut s = state.write().await;
         s.firewall = on;
         s.phone_link_at_home = on && at_home.contains(&KDECONNECT);
@@ -711,6 +758,86 @@ esac
             f.enforcer.update_state(&state).await;
             let s = state.read().await;
             assert!(s.firewall && s.phone_link_at_home && !s.remote_login_at_home);
+        }
+
+        fn calls(f: &Fixture) -> usize {
+            std::fs::read_to_string(f.dir.join("calls")).map(|t| t.lines().count()).unwrap_or(0)
+        }
+
+        // Real time with a short interval: paused time would also fast-forward the timeouts
+        // around the firewall-cmd child processes. The ten-minute figure itself is tested below.
+        #[tokio::test]
+        async fn the_full_check_runs_when_signalled_and_when_the_interval_has_passed() {
+            let mut f = Fixture::new("fallback", "", "");
+            f.enforcer.full_every = Duration::from_millis(400);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            let first = calls(&f);
+            assert!(first > 0 && state.read().await.firewall);
+
+            // Quiet observations: no firewall-cmd at all, and the last result stands.
+            for _ in 0..5 { f.enforcer.update_state(&state).await; }
+            assert_eq!(calls(&f), first, "no firewall-cmd call inside the interval");
+            assert!(state.read().await.firewall);
+
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first * 2, "a full check once the interval has passed");
+
+            // A change reported by firewalld forces a check now, and the flag is spent.
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first * 3);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first * 3);
+        }
+
+        #[test]
+        fn the_shipped_fallback_is_ten_minutes() {
+            assert_eq!(FULL_CHECK_EVERY, Duration::from_secs(600));
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn ten_minutes_pass_on_a_paused_clock() {
+            let ten = FULL_CHECK_EVERY;
+            let l = LastCheck { at: Instant::now(), confirmed: true, allowed: Some(vec![]) };
+            for _ in 0..9 {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                assert!(!needs_full_check(Some(&l), Instant::now(), false, &Some(vec![]), ten));
+            }
+            tokio::time::advance(Duration::from_secs(60)).await;
+            assert!(needs_full_check(Some(&l), Instant::now(), false, &Some(vec![]), ten));
+        }
+
+        #[tokio::test]
+        async fn a_changed_flag_file_or_a_failed_check_is_looked_at_again_at_once() {
+            let f = Fixture::new("flagchange", "", "");
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            let first = calls(&f);
+            // The user turns phone linking on: the exceptions differ, so the full check runs.
+            f.flag("on");
+            f.enforcer.update_state(&state).await;
+            assert!(calls(&f) > first);
+            assert!(!state.read().await.firewall, "service not open yet, so not confirmed");
+            // Not confirmed: every observation checks again until it is.
+            let before = calls(&f);
+            f.enforcer.update_state(&state).await;
+            assert!(calls(&f) > before);
+        }
+
+        #[test]
+        fn the_decision_is_pure() {
+            let now = Instant::now();
+            let ten = Duration::from_secs(600);
+            let l = LastCheck { at: now, confirmed: true, allowed: Some(vec![]) };
+            assert!(needs_full_check(None, now, false, &Some(vec![]), ten));
+            assert!(!needs_full_check(Some(&l), now, false, &Some(vec![]), ten));
+            assert!(needs_full_check(Some(&l), now, true, &Some(vec![]), ten));
+            assert!(needs_full_check(Some(&l), now, false, &None, ten));
+            assert!(needs_full_check(Some(&l), now + ten, false, &Some(vec![]), ten));
+            assert!(!needs_full_check(Some(&l), now + ten - Duration::from_secs(1), false, &Some(vec![]), ten));
+            assert!(needs_full_check(Some(&LastCheck { confirmed: false, ..l }), now, false, &Some(vec![]), ten));
         }
     }
 }

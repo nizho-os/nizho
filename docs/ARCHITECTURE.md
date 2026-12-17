@@ -70,7 +70,8 @@ nizho-firstboot         — first-boot TUI: user creation, autologin choice
 ## How nizhod works
 
 A Tokio loop attempts configuration on startup and checks each control on a
-bounded 10–60 second interval. Manual and periodic reconciliation share a mutex;
+bounded 10–60 second interval; the firewall control runs its full check when firewalld
+reports a change (debounced for one second) and at least every 10 minutes. Manual and periodic reconciliation share a mutex;
 subprocesses have timeouts. Failures stay unconfirmed and are retried. Selected
 enforcement/drift/recovery events are appended to
 `/var/log/nizho/privacy.jsonl` — that file supplies the
