@@ -372,7 +372,7 @@ battery() {
     local dir first=1 v
     printf '['
     for dir in /sys/class/power_supply/*; do
-        [ -r "$dir/type" ] && [ "$(cat "$dir/type" 2>/dev/null)" = Battery ] || continue
+        if [ ! -r "$dir/type" ] || [ "$(cat "$dir/type" 2>/dev/null)" != Battery ]; then continue; fi
         [ $first = 1 ] || printf ','
         first=0
         printf '{"name":%s' "$(js "${dir##*/}")"
