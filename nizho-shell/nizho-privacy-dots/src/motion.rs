@@ -135,6 +135,15 @@ pub fn run_screen(connectors: &[String], override_: Option<&str>) -> Option<Stri
     None
 }
 
+/// While meeting mode is on there is no run: the dots appear in place, without the slide.
+pub fn run_screen_for(meeting_on: bool, connectors: &[String], override_: Option<&str>) -> Option<String> {
+    if meeting_on {
+        None
+    } else {
+        run_screen(connectors, override_)
+    }
+}
+
 /// After a bar lets go of its screen, wait this long before showing corner dots there (it may only be moving).
 pub const GRACE_MS: u64 = 800;
 /// After startup, wait this long for the bars to report in before showing any corner dots.
@@ -267,6 +276,14 @@ mod tests {
         assert_eq!(run_screen(&l, Some("HDMI-A-1")), Some("HDMI-A-1".into()));
         assert_eq!(run_screen(&l, Some("DP-9")), Some("eDP-1".into()));
         assert_eq!(run_screen(&l, Some("none")), None);
+    }
+
+    #[test]
+    fn meeting_mode_turns_the_run_off() {
+        let l = names(&["eDP-1", "HDMI-A-1"]);
+        assert_eq!(run_screen_for(false, &l, None), Some("eDP-1".into()));
+        assert_eq!(run_screen_for(true, &l, None), None);
+        assert_eq!(run_screen_for(true, &l, Some("HDMI-A-1")), None);
     }
 
     #[test]

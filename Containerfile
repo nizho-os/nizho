@@ -221,6 +221,18 @@ COPY apps/apps.json /usr/share/nizho/apps.json
 COPY backup/nizho-backup /usr/bin/nizho-backup
 COPY system/systemd/nizho-backup.service /usr/lib/systemd/user/nizho-backup.service
 COPY system/systemd/nizho-backup.timer /usr/lib/systemd/user/nizho-backup.timer
+# Meeting mode: an agent that Settings starts and stops (system/systemd/nizho-meeting.service).
+COPY system/systemd/nizho-meeting.service /usr/lib/systemd/user/nizho-meeting.service
+# Meeting mode: update and upkeep jobs that have not started wait while it is on (system/nizho-meeting-wait).
+# Left out on purpose: nizho-bootc-status, systemd-tmpfiles-clean, grub-boot-success, greenboot, unbound-anchor.
+COPY system/nizho-meeting-wait /usr/libexec/nizho-meeting-wait
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/fstrim.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/logrotate.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/plocate-updatedb.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/raid-check.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/rpm-ostree-countme.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/user/nizho-backup.service.d/50-nizho-meeting.conf
 COPY import/nizho-import /usr/bin/nizho-import
 COPY hardware/nizho-hwreport /usr/bin/nizho-hwreport
 COPY convert/nizho-convert-image.desktop /usr/share/kio/servicemenus/nizho-convert-image.desktop
@@ -276,6 +288,7 @@ COPY --from=shell-builder /build/target/release/nizho-welcome  /usr/bin/nizho-we
 COPY --from=shell-builder /build/target/release/nizho-sound      /usr/bin/nizho-sound
 COPY --from=shell-builder /build/target/release/nizho-bluetooth  /usr/bin/nizho-bluetooth
 COPY --from=shell-builder /build/target/release/nizho-privacy-tray /usr/bin/nizho-privacy-tray
+COPY --from=shell-builder /build/target/release/nizho-meeting /usr/bin/nizho-meeting
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
 COPY --from=shell-builder /build/target/release/nizho-privacy-dots /usr/bin/nizho-privacy-dots
 COPY --from=shell-builder /build/target/release/nizho-priority /usr/bin/nizho-priority
@@ -883,7 +896,7 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
@@ -939,7 +952,7 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the

@@ -10,6 +10,7 @@ mod desktop;
 mod battery_saver;
 mod devices;
 mod home;
+mod meeting;
 mod phone;
 mod restore_browser;
 
@@ -32,6 +33,7 @@ const PAGES: &[Page] = &[
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
+    Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle", group_start: false },
     Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
     Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power", group_start: false },
     Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
@@ -236,6 +238,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_devices(),    Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&page_backup(&window), Some("Backup"));
+    stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(&window), Some("Advanced"));
 
@@ -2054,7 +2057,7 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Internet", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Internet", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
