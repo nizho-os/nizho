@@ -687,6 +687,10 @@ COPY desktop/plasma-search /usr/share/plasma/plasmoids/org.nizho.search
 COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
 COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quicksettings
 COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock
+# Shared Dot widget components (QML module org.nizho.dot) and their Phosphor glyphs.
+COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml /usr/lib64/qt6/qml/org/nizho/dot/
+COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/
+COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
 # Apps pinned in the launcher for a new account. Fedora's kde-settings pins
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
