@@ -18,7 +18,7 @@ if(NIZHO_GESTURES_PLUGIN)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_AUTOMOC ON)
 
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui DBus)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets DBus)
     find_package(KF6Config REQUIRED)
     find_package(KWin REQUIRED)
 
