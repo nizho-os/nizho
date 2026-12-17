@@ -154,9 +154,10 @@ fn build_ui(app: &adw::Application) {
     sidebar_list.set_margin_end(12);
 
     // The Battery page is listed only when UPower reports a laptop battery.
-    let battery = battery::find_battery();
+    // Listed from sysfs so the window opens at once even when UPower is not running.
+    let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
-        PAGES.iter().filter(|p| p.name != "Battery" || battery.is_some()).collect());
+        PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
     for page in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         row.add_css_class("nizho-nav-row");
@@ -223,7 +224,7 @@ fn build_ui(app: &adw::Application) {
 
     // Content stack
     let stack = gtk4::Stack::new();
-    if let Some(path) = &battery { stack.add_named(&page_battery(path), Some("Battery")); }
+    if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
@@ -846,84 +847,88 @@ fn page_privacy() -> gtk4::Widget {
     b.upcast()
 }
 
-fn page_battery(path: &str) -> gtk4::Widget {
+fn page_battery() -> gtk4::Widget {
     let b = page_box("Battery", "Charging, as your laptop reports it.");
     let group = adw::PreferencesGroup::new();
-    let path = path.to_string();
     let row = adw::SwitchRow::new();
     row.set_title(battery::TITLE);
+    row.set_visible(false);
     group.add(&row);
+    let note_row = adw::ActionRow::new();
+    note_row.set_visible(false);
+    group.add(&note_row);
     b.append(&group);
 
-    // True while the code, not the user, moves the switch.
+    // The batteries that can limit charging, as of the last read.
+    let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    // True while the code, not the user, moves the switch (or a call is in flight).
     let busy = std::rc::Rc::new(std::cell::Cell::new(false));
-    // Show what UPower says right now; the switch never shows a state that was not read back.
-    let show = {
-        let (row, path, busy) = (row.clone(), path.clone(), busy.clone());
+
+    // One UPower read decides everything: the switch, or the plain note. The switch never shows a
+    // state that was not read back, and UPower is only asked here, off the main thread.
+    let refresh: std::rc::Rc<dyn Fn(Option<String>)> = {
+        let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
         std::rc::Rc::new(move |note: Option<String>| {
-            let (row, path, busy) = (row.clone(), path.clone(), busy.clone());
+            let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
             glib::spawn_future_local(async move {
-                let state = gtk4::gio::spawn_blocking(move || battery::read(&path)).await.ok().flatten();
+                let found = gtk4::gio::spawn_blocking(|| {
+                    battery::find_batteries().into_iter()
+                        .filter_map(|p| battery::read(&p).map(|l| (p, l)))
+                        .collect::<Vec<_>>()
+                }).await.unwrap_or_default();
                 busy.set(true);
-                match state.map(|l| battery::view(&l)) {
-                    Some(battery::View::Switch { active, subtitle }) => {
-                        row.set_visible(true);
-                        row.set_sensitive(true);
-                        row.set_active(active);
-                        row.set_subtitle(&note.unwrap_or(subtitle));
-                    }
-                    Some(battery::View::Unsupported) => {
-                        // A plain row, no switch.
-                        row.set_visible(false);
-                    }
-                    None => {
-                        row.set_sensitive(false);
-                        row.set_subtitle("Couldn't read the charging state from the system.");
+                if found.is_empty() {
+                    note_row.set_visible(false);
+                    row.set_visible(true);
+                    row.set_sensitive(false);
+                    row.set_subtitle(battery::UNREADABLE_TEXT);
+                } else {
+                    let limits: Vec<_> = found.iter().map(|(_, l)| *l).collect();
+                    *targets.borrow_mut() = found.iter().filter(|(_, l)| l.supported).map(|(p, _)| p.clone()).collect();
+                    match battery::view_many(&limits) {
+                        battery::View::Switch { active, subtitle } => {
+                            note_row.set_visible(false);
+                            row.set_visible(true);
+                            row.set_sensitive(true);
+                            row.set_active(active);
+                            row.set_subtitle(&note.unwrap_or(subtitle));
+                        }
+                        battery::View::Unsupported => {
+                            row.set_visible(false);
+                            note_row.set_title(battery::UNSUPPORTED_TEXT);
+                            note_row.set_visible(true);
+                        }
                     }
                 }
                 busy.set(false);
             });
         })
     };
-    let note_row = adw::ActionRow::new();
-    note_row.set_title(battery::UNSUPPORTED_TEXT);
-    note_row.set_visible(false);
-    group.add(&note_row);
-
-    let initial = {
-        let (row, note_row, path) = (row.clone(), note_row.clone(), path.clone());
-        move || {
-            let (row, note_row, path) = (row.clone(), note_row.clone(), path.clone());
-            glib::spawn_future_local(async move {
-                let state = gtk4::gio::spawn_blocking(move || battery::read(&path)).await.ok().flatten();
-                if matches!(state.map(|l| battery::view(&l)), Some(battery::View::Unsupported)) {
-                    row.set_visible(false);
-                    note_row.set_visible(true);
-                }
-            });
-        }
-    };
-    initial();
-    show(None);
 
     {
-        let (show, path, busy) = (show.clone(), path.clone(), busy.clone());
+        let (refresh, targets, busy) = (refresh.clone(), targets.clone(), busy.clone());
         row.connect_active_notify(move |row| {
             if busy.get() { return; }
             let want = row.is_active();
             busy.set(true);   // until the answer is read back
             row.set_sensitive(false);
-            let (show, path) = (show.clone(), path.clone());
+            let (refresh, paths) = (refresh.clone(), targets.borrow().clone());
             glib::spawn_future_local(async move {
-                let p = path.clone();
-                let res = gtk4::gio::spawn_blocking(move || battery::set(&p, want)).await
+                let res = gtk4::gio::spawn_blocking(move || battery::set_all(&paths, want)).await
                     .unwrap_or_else(|_| Err(battery::DENIED_TEXT.to_string()));
                 // Read again either way: on error the switch flips back to what UPower reports.
-                show(res.err());
+                refresh(res.err());
             });
         });
     }
-    b.upcast()
+
+    // Read when the page is shown, so a change made elsewhere is not stale.
+    let out = b.upcast::<gtk4::Widget>();
+    {
+        let (refresh, busy) = (refresh.clone(), busy.clone());
+        out.connect_map(move |_| { if !busy.get() { refresh(None); } });
+    }
+    out
 }
 
 fn page_devices() -> gtk4::Widget {
