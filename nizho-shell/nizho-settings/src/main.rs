@@ -84,6 +84,12 @@ fn build_ui(app: &adw::Application) {
        on a sunken track. The accent is kept for small marks, not for fills like this. */
     .linked > button { background-color: @bg_sunken; color: @text_lo; border: 1px solid @border_ui; box-shadow: none; }
     .linked > button:checked { background-color: @seg_on; color: @text_hi; border-color: @border_emph; }
+    /* Wallpaper pictures: a hairline ring on hover, a firmer one on the chosen one. */
+    .wp-tile { padding: 4px; background: none; box-shadow: none; font-weight: normal; }
+    .wp-tile .wp-frame { border-radius: 8px; padding: 2px; border: 2px solid transparent; }
+    .wp-tile:hover .wp-frame { border-color: @border_ui; }
+    .wp-tile.chosen .wp-frame { border-color: @border_emph; }
+    .wp-pic { border-radius: 6px; background: @bg_sunken; }
     /* Sidebar (Quiet): its own surface, small neutral rows; the accent appears only as a 3x16 bar on the selected row. */
     .nizho-sidebar { background-color: @bg_side; border-right: 1px solid @border_sub; }
     .nizho-side-title { font-size: 13px; font-weight: 600; color: @text_hi; }
@@ -414,7 +420,33 @@ fn default_wallpaper(look: &str) -> String {
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
 fn is_default_wallpaper(p: &str) -> bool {
     let p = p.trim();
-    p.starts_with("/usr/share/nizho/wallpapers/default") || p.starts_with("/usr/share/wallpapers/Nizho-")
+    // Not the Ribbon moods (Nizho-Ribbon-*): picking one of those is a choice, kept across look changes.
+    p.starts_with("/usr/share/nizho/wallpapers/default")
+        || p.starts_with("/usr/share/wallpapers/Nizho-Light")
+        || p.starts_with("/usr/share/wallpapers/Nizho-Dark")
+}
+
+/// The wallpaper picked here: a file, RIBBON, or empty for the Nizho one that follows the look.
+fn recorded_wallpaper() -> String {
+    let p = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+    let r = std::fs::read_to_string(p).unwrap_or_default();
+    let r = r.trim();
+    if is_default_wallpaper(r) { String::new() } else { r.to_string() }
+}
+
+/// What is recorded when the Ribbon that changes through the day is picked by hand: no file name,
+/// so nizho-apply-look and nizho-wallpaper leave the choice alone when the look changes.
+const RIBBON: &str = "ribbon";
+const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day (sunrise and sunset estimated from your time zone)";
+
+/// What Settings shows for the Nizho wallpaper: the dynamic Ribbon when the plugin is installed,
+/// otherwise the package path as before.
+fn default_wallpaper_label(look: &str) -> String {
+    if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+        RIBBON_LABEL.to_string()
+    } else {
+        default_wallpaper(look)
+    }
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
@@ -423,23 +455,22 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
 
-    // Read current/custom wallpaper path
-    let saved_wp = gtk4::glib::user_config_dir()
-        .join("nizho").join("wallpaper");
-    let current_path = std::fs::read_to_string(&saved_wp)
-        .ok()
-        .unwrap_or_else(|| default_wallpaper(current_look()));
+    let current_path = match recorded_wallpaper().as_str() {
+        "" => default_wallpaper_label(current_look()),
+        RIBBON => RIBBON_LABEL.to_string(),
+        file => wallpaper_label(file),
+    };
 
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
-    wp_row.set_title("Current wallpaper");
+    wp_row.set_title("Wallpaper set here");
     wp_row.set_subtitle(&current_path);
     let wp_img = gtk4::Image::from_icon_name("image-x-generic-symbolic");
     wp_row.add_prefix(&wp_img);
     group.add(&wp_row);
 
     let custom_row = adw::ActionRow::new();
-    custom_row.set_title("Choose a wallpaper");
+    custom_row.set_title("Use your own picture");
     custom_row.set_subtitle("Pick any image from your files.");
     let choose_btn = gtk4::Button::with_label("Browse…");
     choose_btn.add_css_class("suggested-action");
@@ -450,12 +481,13 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let reset_row = adw::ActionRow::new();
     reset_row.set_title("Use the Nizho wallpaper");
-    reset_row.set_subtitle("The one that matches your look.");
+    reset_row.set_subtitle("The Ribbon that changes through the day, the same for Light and Dark.");
     let reset_btn = gtk4::Button::with_label("Reset");
     reset_btn.add_css_class("pill");
     reset_btn.set_valign(gtk4::Align::Center);
     reset_row.add_suffix(&reset_btn);
     group.add(&reset_row);
+    let gallery = wallpaper_gallery(&wp_row);
 
     let theme_group = adw::PreferencesGroup::new();
     theme_group.set_title("Look");
@@ -547,9 +579,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 note.set_subtitle(ACCENT_NOTE);
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                if recorded_wallpaper().is_empty() {
+                    wp.set_subtitle(&default_wallpaper_label(look));
                 }
             });
         });
@@ -572,9 +603,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                if recorded_wallpaper().is_empty() {
+                    wp.set_subtitle(&default_wallpaper_label(look));
                 }
             });
         });
@@ -610,8 +640,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wire up Reset button
     let wp_row_ref2 = wp_row.clone();
     reset_btn.connect_clicked(move |_| {
-        let default = default_wallpaper(current_look());
-        apply_wallpaper(default, wp_row_ref2.clone());
+        reset_wallpaper(wp_row_ref2.clone());
     });
 
     // Motion: KDE's own animation setting, which windows, menus and the shell
@@ -727,10 +756,11 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     dock_group.add(&dock_row);
 
     b.append(&theme_group);
+    b.append(&gallery);
+    b.append(&group);
     b.append(&motion_group);
     b.append(&night_group);
     b.append(&dock_group);
-    b.append(&group);
     b.upcast()
 }
 
@@ -1999,6 +2029,212 @@ fn run_in_terminal(cmd: &str) {
     let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
 }
 
+/// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.
+fn reset_wallpaper(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let look = current_look();
+        let ok = gtk4::gio::spawn_blocking(move || {
+            let rec = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+            match std::fs::remove_file(rec) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+            }
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            row.set_subtitle(&default_wallpaper_label(look));
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
+}
+
+/// A wallpaper in the list: its name, what picking it records, and the pictures that show it.
+#[derive(Clone, Debug, PartialEq)]
+struct Wall {
+    name: String,
+    pick: String,
+    shows: Vec<String>,
+}
+
+/// Nizho's own wallpapers in `dir`: the Ribbon that changes through the day (when `through_day`:
+/// its Plasma plugin is here), its four pictures, then the other Nizho ones by name. The
+/// Light and Dark defaults are left out: they are what Reset gives back.
+fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
+    // Folder suffix, name people see ("Day" is shown as early afternoon).
+    const MOODS: [(&str, &str); 4] = [("Morning", "Morning"), ("Day", "Early afternoon"), ("Evening", "Evening"), ("Night", "Night")];
+    let picture = |id: &str| -> Option<String> {
+        let files = std::fs::read_dir(dir.join(id).join("contents/images")).ok()?;
+        let mut found: Vec<String> = files.flatten().map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jpg" || e == "png"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found.into_iter().next()
+    };
+    let mut walls = Vec::new();
+    let moods: Vec<Wall> = MOODS.iter()
+        .filter_map(|(id, label)| picture(&format!("Nizho-Ribbon-{id}")).map(|p| Wall { name: format!("Ribbon, {}", label.to_lowercase()), pick: p.clone(), shows: vec![p] }))
+        .collect();
+    if through_day && moods.len() == MOODS.len() && dir.join("Nizho-Ribbon/contents/images/dynamic.avif").exists() {
+        walls.push(Wall {
+            name: "Ribbon, through the day".into(),
+            pick: RIBBON.into(),
+            shows: moods.iter().flat_map(|w| w.shows.clone()).collect(),
+        });
+    }
+    walls.extend(moods);
+    let mut rest: Vec<Wall> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| id.starts_with("Nizho-") && !id.starts_with("Nizho-Ribbon")
+            && !["Nizho-Light", "Nizho-Dark"].iter().any(|d| id.starts_with(d)))
+        .filter_map(|id| {
+            let p = picture(&id)?;
+            let name = id.trim_start_matches("Nizho-").replace('-', " ");
+            Some(Wall { name, pick: p.clone(), shows: vec![p] })
+        })
+        .collect();
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    walls.extend(rest);
+    walls
+}
+
+/// What a picked file is called: the name in the list for Nizho's own, the path for yours.
+fn wallpaper_label(path: &str) -> String {
+    nizho_wallpapers(std::path::Path::new("/usr/share/wallpapers"), false).into_iter()
+        .find(|w| w.pick == path)
+        .map_or_else(|| path.to_string(), |w| w.name)
+}
+
+/// A small copy of a picture, as RGB(A) bytes: width, height, row length, has alpha, bytes.
+fn small_picture(path: &str, width: i32) -> Option<(i32, i32, i32, bool, Vec<u8>)> {
+    let p = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, width, -1, true).ok()?;
+    Some((p.width(), p.height(), p.rowstride(), p.has_alpha(), p.read_pixel_bytes().to_vec()))
+}
+
+const TILE: (i32, i32) = (168, 95);
+
+/// The wallpapers that come with Nizho, as pictures to click.
+fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Nizho wallpapers");
+    let flow = gtk4::FlowBox::new();
+    flow.set_selection_mode(gtk4::SelectionMode::None);
+    flow.set_homogeneous(true);
+    flow.set_min_children_per_line(2);
+    flow.set_max_children_per_line(6);
+    flow.set_column_spacing(4);
+    flow.set_row_spacing(4);
+    group.add(&flow);
+
+    let through_day = std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir();
+    let dir = std::env::var("NIZHO_WALLPAPERS").unwrap_or_else(|_| "/usr/share/wallpapers".into());
+    let walls = nizho_wallpapers(std::path::Path::new(&dir), through_day || std::env::var_os("NIZHO_WALLPAPERS").is_some());
+    if walls.is_empty() {
+        flow.set_visible(false);
+        group.set_description(Some("None found on this computer."));
+        return group;
+    }
+    let tiles: std::rc::Rc<Vec<(String, gtk4::Button)>> =
+        std::rc::Rc::new(walls.iter().map(|w| (w.pick.clone(), gtk4::Button::new())).collect());
+    // The ring goes by the row below it, so a picture from your files or a reset moves it too.
+    let mark = {
+        let tiles = tiles.clone();
+        move || {
+            let mut now = recorded_wallpaper();
+            if now.is_empty() {
+                now = RIBBON.into();
+            }
+            for (pick, b) in tiles.iter() {
+                let on = *pick == now;
+                if on { b.add_css_class("chosen") } else { b.remove_css_class("chosen") }
+                b.update_state(&[gtk4::accessible::State::Selected(Some(on))]);
+            }
+        }
+    };
+    let mut pictures = Vec::new();
+    for (w, (_, b)) in walls.iter().zip(tiles.iter()) {
+        // The one that changes is shown as strips of all its pictures side by side.
+        let strips = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        strips.set_homogeneous(true);
+        strips.set_overflow(gtk4::Overflow::Hidden);
+        strips.add_css_class("wp-pic");
+        strips.set_size_request(TILE.0, TILE.1);
+        for path in &w.shows {
+            let p = gtk4::Picture::new();
+            p.set_content_fit(gtk4::ContentFit::Cover);
+            p.set_can_shrink(true);
+            p.set_size_request(TILE.0 / w.shows.len() as i32, TILE.1);
+            strips.append(&p);
+            pictures.push((path.clone(), p));
+        }
+        let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        frame.add_css_class("wp-frame");
+        frame.set_halign(gtk4::Align::Center);
+        // A loaded picture asks for its own width; four side by side would make this tile wider.
+        frame.append(&adw::Clamp::builder().maximum_size(TILE.0).tightening_threshold(TILE.0).child(&strips).build());
+        let name = gtk4::Label::new(Some(&w.name));
+        name.add_css_class("caption");
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        col.append(&frame);
+        col.append(&name);
+        b.set_child(Some(&col));
+        b.add_css_class("flat");
+        b.add_css_class("wp-tile");
+        b.set_tooltip_text(Some(&w.name));
+        b.update_property(&[gtk4::accessible::Property::Label(&w.name)]);
+        let (pick, row) = (w.pick.clone(), row.clone());
+        b.connect_clicked(move |_| {
+            if pick == RIBBON { apply_ribbon(row.clone()) } else { apply_wallpaper(pick.clone(), row.clone()) }
+        });
+        flow.append(b);
+    }
+    mark();
+    row.connect_subtitle_notify(move |_| mark());
+
+    // One at a time and off the main thread: they are full-size pictures.
+    glib::spawn_future_local(async move {
+        for (path, p) in pictures {
+            let scale = p.scale_factor();
+            let small = gtk4::gio::spawn_blocking(move || small_picture(&path, TILE.0 * scale)).await.ok().flatten();
+            if let Some((w, h, stride, alpha, bytes)) = small {
+                let format = if alpha { gtk4::gdk::MemoryFormat::R8g8b8a8 } else { gtk4::gdk::MemoryFormat::R8g8b8 };
+                let t = gtk4::gdk::MemoryTexture::new(w, h, format, &glib::Bytes::from_owned(bytes), stride as usize);
+                p.set_paintable(Some(&t));
+            }
+        }
+    });
+    group
+}
+
+/// Set the Ribbon that changes through the day, and remember it as a choice.
+fn apply_ribbon(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let look = current_look();
+        let ok = gtk4::gio::spawn_blocking(move || {
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            let conf = gtk4::glib::user_config_dir().join("nizho");
+            let _ = std::fs::create_dir_all(&conf);
+            let _ = std::fs::write(conf.join("wallpaper"), RIBBON);
+            row.set_subtitle(RIBBON_LABEL);
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
+}
+
 fn apply_wallpaper(path: String, row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let selected = path.clone();
@@ -2009,7 +2245,7 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), &path);
-            row.set_subtitle(&path);
+            row.set_subtitle(&wallpaper_label(&path));
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -2064,6 +2300,8 @@ mod accent_tests {
         assert!(is_default_wallpaper("/usr/share/wallpapers/Nizho-Light"));
         assert!(is_default_wallpaper("/usr/share/wallpapers/Nizho-Dark\n"));
         assert!(is_default_wallpaper("/usr/share/nizho/wallpapers/default-light-blue.png"));
+        assert!(!is_default_wallpaper("/usr/share/wallpapers/Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
+        assert!(!is_default_wallpaper("ribbon"));
         assert!(!is_default_wallpaper("/home/ram/Pictures/me.png"));
         assert!(!is_default_wallpaper(""));
     }
@@ -2108,5 +2346,38 @@ mod sidebar_tests {
             assert!(dir.join(format!("{p}.svg")).is_file(), "{p}");
         }
         assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/PHOSPHOR-LICENSE.txt").is_file());
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_tests {
+    use super::{nizho_wallpapers, RIBBON};
+
+    #[test]
+    fn the_changing_one_comes_first_and_needs_its_plugin() {
+        let dir = std::env::temp_dir().join(format!("nizho-walls-{}", std::process::id()));
+        let add = |id: &str, file: &str| {
+            let d = dir.join(id).join("contents/images");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), "x").unwrap();
+        };
+        for m in ["Night", "Morning", "Day", "Evening"] {
+            add(&format!("Nizho-Ribbon-{m}"), "3840x2160.jpg");
+        }
+        add("Nizho-Ribbon", "dynamic.avif");
+        add("Nizho-Light", "3840x2160.jpg");
+        add("Nizho-Dark-Blue", "3840x2160.png");
+        add("Nizho-Lake-Dusk", "2880x1620.jpg");
+        add("Next", "1920x1080.png");
+
+        let names = |through| nizho_wallpapers(&dir, through).into_iter().map(|w| w.name).collect::<Vec<_>>();
+        let walls = nizho_wallpapers(&dir, true);
+        assert_eq!(walls[0].pick, RIBBON);
+        assert_eq!(walls[0].shows.len(), 4);
+        assert!(walls[1].pick.ends_with("Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
+        assert_eq!(names(true), ["Ribbon, through the day", "Ribbon, morning", "Ribbon, early afternoon", "Ribbon, evening", "Ribbon, night", "Lake Dusk"]);
+        assert_eq!(names(false)[0], "Ribbon, morning");
+        assert!(nizho_wallpapers(&dir.join("none"), true).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

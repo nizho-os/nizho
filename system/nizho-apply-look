@@ -18,8 +18,9 @@
 #
 # Applies colours, Plasma style and icons only, not a whole global theme, so
 # Nizho icons/cursor/sounds stay. A wallpaper the user picked themselves (Settings
-# records it in ~/.config/nizho/wallpaper) is kept; otherwise the matching
-# Nizho wallpaper is used. The login screen is system-wide and needs an
+# records it in ~/.config/nizho/wallpaper) is kept; otherwise the Nizho Ribbon
+# that changes through the day is used (nizho-wallpaper decides, and keeps a
+# wallpaper chosen in Plasma's own dialog). The login screen is system-wide and needs an
 # administrator, so it is not changed here.
 set -u
 
@@ -58,11 +59,12 @@ set_icons() {
         kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
 }
 
-# The default desktop wallpaper is a Plasma wallpaper package (a folder of
-# screen-shaped images); Plasma picks the closest one for each screen.
-if [ "$LOOK" = light ]; then WALL=/usr/share/wallpapers/Nizho-Light; else WALL=/usr/share/wallpapers/Nizho-Dark; fi
+# A wallpaper the user picked in Settings is recorded here. Empty or one of the Nizho
+# defaults means not picked: nizho-wallpaper then sets the default (the Ribbon that changes
+# through the day, the same for every accent and for Light and Dark). The Ribbon picked by
+# hand is recorded as "ribbon" and the single moods as their picture, so those stay.
 CUSTOM=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
-case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
+case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-Light*|/usr/share/wallpapers/Nizho-Dark*) CUSTOM= ;; esac
 
 # Applying a scheme can rewrite the accent. With no accent argument, put back what the user had.
 KEEP_ACCENT=$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)
@@ -155,5 +157,9 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
-[ -e "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
+if [ -n "$CUSTOM" ]; then
+    [ -e "$CUSTOM" ] && plasma-apply-wallpaperimage "$CUSTOM" >/dev/null 2>&1
+else
+    /usr/libexec/nizho-wallpaper apply "$LOOK" >/dev/null 2>&1
+fi
 exit 0
