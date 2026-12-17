@@ -69,6 +69,17 @@ RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake 
 COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/nizho-paste
 
+# Stage 2c2: Nizho touchpad gestures, a KWin binary plugin (desktop/kwin-gestures/).
+# KWin loads binary plugins only when built for its exact release, so the version of
+# kwin-devel used here is written down and the final stage refuses to ship the plugin
+# if its kwin differs.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS gestures-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
+COPY desktop/kwin-gestures/ /build-gestures/
+RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
+    (cd /build-gestures/out && ./test_decision) && \
+    rpm -q kwin-devel --qf '%{VERSION}-%{RELEASE}' > /build-gestures/out/kwin-version
+
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built
 # from its v0.4.4 release, with the web files of its Hub. The checkout must be
 # exactly the release commit, so a moved tag fails the build instead of
@@ -892,6 +903,12 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
       /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
+
+# The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for
+# another release, so the build stops if this image's kwin is not the one the plugin was built for.
+RUN --mount=type=bind,from=gestures-builder,source=/build-gestures/out,target=/tmp/gestures \
+    test "$(rpm -q kwin --qf '%{VERSION}-%{RELEASE}')" = "$(cat /tmp/gestures/kwin-version)" && \
+    install -D -m 755 /tmp/gestures/nizho-gestures.so /usr/lib64/qt6/plugins/kwin/plugins/nizho-gestures.so
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the
 # files that no Fedora package owns a piece of their own (the script says why). Must stay last.
