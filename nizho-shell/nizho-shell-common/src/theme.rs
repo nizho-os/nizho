@@ -502,9 +502,9 @@ fn stylesheet_base_dark(accent: &Rgb) -> String {
 }
 
 
-// ── The Dot style: grey, hairlines, dot-matrix type, one red mark ──────────
+// ── The Dot style: grey, hairlines, dot-matrix type, one cobalt mark ──────────
 // Chosen with `nizho-apply-look --style dot` (saved in ~/.config/nizho-style). It has no accent:
-// every accent token is ink, and the only colour is `red_mark`, on the selected-row bar and focus marks.
+// every accent token is ink, and the only colour is `mark`, on the selected-row bar and focus marks.
 // Palette from arka-design-system's dot mock: bg, surface, sunk, ink, ink2, ink3 and the line.
 
 /// Dot palette, Dark look. Same token names as [`PALETTE_DARK`], so every app keeps working.
@@ -534,7 +534,7 @@ pub const DOT_PALETTE_DARK: &str = "
 @define-color accent_color       #f2f2f0;
 @define-color accent_bg_color    #f2f2f0;
 @define-color accent_fg_color    #0a0a0a;
-@define-color red_mark #d71921;
+@define-color mark #5B7CFF;
 @define-color window_bg_color    #0a0a0a;
 @define-color window_fg_color    #f2f2f0;
 @define-color view_bg_color      #141414;
@@ -581,7 +581,7 @@ pub const DOT_PALETTE_LIGHT: &str = "
 @define-color accent_color       #111111;
 @define-color accent_bg_color    #111111;
 @define-color accent_fg_color    #eeeeec;
-@define-color red_mark #d71921;
+@define-color mark #1F3FD1;
 @define-color window_bg_color    #eeeeec;
 @define-color window_fg_color    #111111;
 @define-color view_bg_color      #f7f7f5;
@@ -602,7 +602,7 @@ pub const DOT_PALETTE_LIGHT: &str = "
 ";
 
 /// What the Dot style changes on top of [`TOKENS`]: dot-matrix type for titles, hairline borders, and the one
-/// red mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
+/// cobalt mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
 /// than the apps' own, so these win whatever order the providers load in.
 pub const DOT_TOKENS: &str = "
 /* ── Dot style ───────────────────────────────────────── */
@@ -669,13 +669,13 @@ fn install(css: &str, priority: u32) {
 }
 
 /// Dot rules that must beat an app's own stylesheet (apps add theirs at APPLICATION priority, above
-/// the shared theme): the red mark on the selected sidebar row and its keyboard focus ring. Loaded by
+/// the shared theme): the cobalt mark on the selected sidebar row and its keyboard focus ring. Loaded by
 /// follow_look() into a second provider just above APPLICATION; empty for the Nizho style.
 pub fn dot_overrides(style: Style) -> &'static str {
     match style {
         Style::Nizho => "",
-        Style::Dot => "list.nizho-nav > row:selected .side-bar { background-color: @red_mark; }\n\
-                       list.nizho-nav > row:focus-visible { outline: 2px solid @red_mark; outline-offset: -2px; }\n",
+        Style::Dot => "list.nizho-nav > row:selected .side-bar { background-color: @mark; }\n\
+                       list.nizho-nav > row:focus-visible { outline: 2px solid @mark; outline-offset: -2px; }\n",
     }
 }
 
@@ -1073,15 +1073,15 @@ mod tests {
     }
 
     #[test]
-    fn red_only_marks_the_selected_bar_and_focus() {
+    fn mark_only_marks_the_selected_bar_and_focus() {
         for dark in [true, false] {
             let css = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
-            let red_lines: Vec<&str> = css.lines().filter(|l| l.contains("#d71921")).collect();
-            assert_eq!(red_lines.len(), 1, "{red_lines:?}");
-            assert!(red_lines[0].contains("@define-color red_mark"));
+            let mark_lines: Vec<&str> = css.lines().filter(|l| l.contains(if dark { "#5B7CFF" } else { "#1F3FD1" })).collect();
+            assert_eq!(mark_lines.len(), 1, "{mark_lines:?}");
+            assert!(mark_lines[0].contains("@define-color mark"));
             // The rules that use it sit in dot_overrides(), above the apps' own stylesheets.
-            assert!(!css.lines().any(|l| l.contains("@red_mark") && !l.contains("@define-color")));
-            let users: Vec<&str> = dot_overrides(Style::Dot).lines().filter(|l| l.contains("@red_mark")).collect();
+            assert!(!css.lines().any(|l| l.contains("@mark") && !l.contains("@define-color")));
+            let users: Vec<&str> = dot_overrides(Style::Dot).lines().filter(|l| l.contains("@mark")).collect();
             assert_eq!(users.len(), 2, "{users:?}");
             assert!(users.iter().all(|l| l.contains("list.nizho-nav")));
             assert_eq!(dot_overrides(Style::Nizho), "");

@@ -1057,7 +1057,7 @@ class ApplyLookTests(unittest.TestCase):
                 self.assertEqual(writes[0][-1], bg)
                 dots = [c[-1] for c in self.calls('kwriteconfig6') if 'activeIndicatorColor2D' in ' '.join(c)]
                 if style == 'dot':
-                    self.assertEqual(dots, ['#d71921', '#d71921'])
+                    self.assertEqual(dots, ['#1F3FD1' if look == 'light' else '#5B7CFF'] * 2)
 
 if __name__ == '__main__':
     unittest.main()

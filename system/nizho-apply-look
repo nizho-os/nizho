@@ -8,7 +8,7 @@
 #   nizho-apply-look [--style nizho|dot] light|dark [<preset-name>|#rrggbb]
 #
 # The style is the one given, else the one saved in ~/.config/nizho-style, else nizho.
-# The Dot style is grey with one red mark: the NizhoDot and NizhoDotLight schemes, the
+# The Dot style is grey with one cobalt mark: the NizhoDot and NizhoDotLight schemes, the
 # Nizho-Dot wallpapers, a matching dock, and Nizho Dot (Doto, heavy and round) on the top-bar clock (unless
 # ~/.config/nizho/dot-clock says "off"). It has no accent: going into it saves the
 # accent keys in ~/.config/nizho/accent-before-dot and deletes them; going back to the
@@ -139,9 +139,9 @@ fi
 # The dock (Crystal Dock) has its own colour settings: match the look, and
 # restart it if it is running so it picks them up.
 if [ "$STYLE" = dot ] && [ "$LOOK" = light ]; then
-    dock_bg='#edf6f6f4' dock_border='#24000000' dock_dot='#d71921'
+    dock_bg='#edf6f6f4' dock_border='#24000000' dock_dot='#1F3FD1'
 elif [ "$STYLE" = dot ]; then
-    dock_bg='#eb101010' dock_border='#24ffffff' dock_dot='#d71921'
+    dock_bg='#eb101010' dock_border='#24ffffff' dock_dot='#5B7CFF'
 elif [ "$LOOK" = light ]; then
     dock_bg='#99f6f7f9' dock_border='#33000000' dock_dot='#3c4148'
 else

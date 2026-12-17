@@ -6,7 +6,7 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 
 ### Added
 - Dot style (Settings > Appearance > Style), next to the usual Nizho style and working
-  with Light and Dark: black and white with red only for small marks, errors and delete
+  with Light and Dark: black and white with a cobalt mark; red only for errors and delete
   buttons, the ribbon wallpaper drawn in dots, a dot-matrix clock in the top bar (Nizho
   Dot, a heavy round-dot version of the OFL font Doto) and a Dot desktop clock. Going
   back to Nizho restores your accent and the top-bar clock's earlier font and size, and

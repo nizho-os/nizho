@@ -11,6 +11,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAIRS = {"NizhoDot": "Nizho", "NizhoDotLight": "NizhoLight"}
 GREEN, RED = "77,180,145", "215,25,33"
+MARK = {"NizhoDot": "91,124,255", "NizhoDotLight": "31,63,209"}
 SEMANTIC = {"ForegroundNegative", "ForegroundNeutral", "ForegroundPositive"}
 RGB = re.compile(r"^\d{1,3},\d{1,3},\d{1,3}$")
 
@@ -37,12 +38,13 @@ class DotSchemes(unittest.TestCase):
                 for k, v in load(dot)[sec].items():
                     self.assertNotEqual(v, GREEN, (dot, sec, k))
 
-    def test_red_only_on_decoration_focus(self):
+    def test_mark_only_on_decoration_focus_and_no_old_red(self):
         for dot in PAIRS:
             cp = load(dot)
             for sec in cp.sections():
                 for k, v in cp[sec].items():
-                    if v == RED:
+                    self.assertNotEqual(v, RED, (dot, sec, k))
+                    if v == MARK[dot]:
                         self.assertEqual(k, "DecorationFocus", (dot, sec, k))
 
     def test_everything_else_is_grey(self):
@@ -50,7 +52,7 @@ class DotSchemes(unittest.TestCase):
             cp = load(dot)
             for sec in cp.sections():
                 for k, v in cp[sec].items():
-                    if not RGB.match(v) or k in SEMANTIC or v == RED:
+                    if not RGB.match(v) or k in SEMANTIC or v == MARK[dot]:
                         continue
                     r, g, b = (int(x) for x in v.split(","))
                     self.assertLessEqual(abs(r - g), 6, (dot, sec, k, v))

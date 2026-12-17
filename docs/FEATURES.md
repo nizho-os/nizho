@@ -132,7 +132,7 @@ exactly that: we haven't tried it.
 ### Desktop
 
 - **Dot style** (Settings > Appearance > Style, 17 Dec 2026). A second look next to the usual Nizho
-  one, in Light and Dark: black and white with red only for small marks, errors and delete buttons,
+  one, in Light and Dark: black and white with a cobalt mark; red only for errors and delete buttons,
   the ribbon wallpaper drawn in dots, the top-bar clock in Nizho Dot (a heavy round-dot version of the
   OFL font Doto) and a Dot desktop clock. Going back to Nizho restores the accent, the clock's earlier
   font and size, and removes the desktop clock. How each part was checked:

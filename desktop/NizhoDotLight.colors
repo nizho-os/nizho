@@ -30,7 +30,7 @@ IntensityEffect=0
 [Colors:View]
 BackgroundAlternate=230,230,227
 BackgroundNormal=247,247,245
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -44,7 +44,7 @@ ForegroundVisited=92,92,90
 [Colors:Window]
 BackgroundAlternate=247,247,245
 BackgroundNormal=238,238,236
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -58,7 +58,7 @@ ForegroundVisited=92,92,90
 [Colors:Header]
 BackgroundAlternate=247,247,245
 BackgroundNormal=238,238,236
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -72,7 +72,7 @@ ForegroundVisited=92,92,90
 [Colors:Header][Inactive]
 BackgroundAlternate=247,247,245
 BackgroundNormal=238,238,236
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -86,7 +86,7 @@ ForegroundVisited=92,92,90
 [Colors:Button]
 BackgroundAlternate=247,247,245
 BackgroundNormal=230,230,227
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -100,7 +100,7 @@ ForegroundVisited=92,92,90
 [Colors:Selection]
 BackgroundAlternate=17,17,17
 BackgroundNormal=17,17,17
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=238,238,236
 ForegroundActive=238,238,236
 ForegroundInactive=238,238,236
@@ -114,7 +114,7 @@ ForegroundVisited=238,238,236
 [Colors:Tooltip]
 BackgroundAlternate=247,247,245
 BackgroundNormal=230,230,227
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
@@ -128,7 +128,7 @@ ForegroundVisited=92,92,90
 [Colors:Complementary]
 BackgroundAlternate=247,247,245
 BackgroundNormal=238,238,236
-DecorationFocus=215,25,33
+DecorationFocus=31,63,209
 DecorationHover=92,92,90
 ForegroundActive=17,17,17
 ForegroundInactive=92,92,90

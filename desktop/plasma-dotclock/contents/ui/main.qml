@@ -55,7 +55,7 @@ PlasmoidItem {
                     Layout.preferredWidth: 7
                     Layout.preferredHeight: 7
                     radius: 3.5
-                    color: "#d71921"
+                    color: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? "#5B7CFF" : "#1F3FD1"
                 }
                 Text {
                     Layout.fillWidth: true
