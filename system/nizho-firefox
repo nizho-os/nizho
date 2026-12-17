@@ -16,8 +16,9 @@
 #   - /home entirely hidden (tmpfs); ~/Downloads is re-exposed via bind, and
 #     files you have picked in the file dialog appear through the document portal
 #   - Saved profile: ~/.local/share/nizho/firefox-profile is bound read-write
-#     at ~/.mozilla. With --private-session it is not bound and ~/.mozilla
-#     lives on the tmpfs, so it is gone when Firefox exits.
+#     at ~/.mozilla, and its cache ~/.cache/nizho-firefox at ~/.cache/mozilla.
+#     With --private-session neither is bound: both live on the tmpfs, so they
+#     are gone when Firefox exits.
 #   - The host session D-Bus socket is never bound into the sandbox. When
 #     xdg-dbus-proxy and the session bus are present, the browser gets a socket
 #     from a filtering proxy instead. The proxy runs in its own small bubblewrap
@@ -40,6 +41,13 @@
 #     NM profiles, no nizhod config, no machine-id
 #   - /run: tmpfs (the host session and system D-Bus sockets are not bound; the
 #     system bus is never reachable)
+#   - /dev is bubblewrap's small set plus one graphics card's render node, so pages
+#     are drawn by the card and not the processor. /sys stays hidden except the few
+#     files that tell the driver which card it is. The render node can draw and
+#     decode video; it cannot read the screen or change the display.
+#   - Light or dark is read from the desktop when Firefox starts and passed in. The
+#     browser itself cannot ask: the portal that answers would also hand it the rest
+#     of the desktop's settings. After switching looks, reopen Firefox.
 #   - New PID, IPC, UTS namespaces; die-with-parent
 
 set -euo pipefail
@@ -61,33 +69,95 @@ if [[ "${1:-}" == "--private-session" ]]; then
     shift
 fi
 
-# Saved profile. Firefox keeps bookmarks, logins, history and extensions in
-# ~/.mozilla; without a host folder behind it they are lost on every exit.
-PROFILE_PARENT="$HOME/.local/share/nizho"
-PROFILE="$PROFILE_PARENT/firefox-profile"
-PROFILE_ARGS=()
-if (( ! PRIVATE )); then
+# private_dir NAME PATH: make PATH (below the home) a folder only this user can read.
+private_dir() {
+    local name="$1" dir="$HOME/$2"
     # A link here could point the browser's writable folder at any other folder.
-    [[ ! -L "$PROFILE" ]] || { echo 'The Firefox profile folder must be a real folder, not a link' >&2; exit 1; }
-    if [[ ! -e "$PROFILE" ]]; then
-        mkdir -p -- "$PROFILE_PARENT"
-        mkdir -m 0700 -- "$PROFILE" 2>/dev/null || [[ -d "$PROFILE" ]] || {
-            echo 'The Firefox profile folder could not be created' >&2; exit 1;
+    [[ ! -L "$dir" ]] || { echo "The Firefox $name folder must be a real folder, not a link" >&2; exit 1; }
+    if [[ ! -e "$dir" ]]; then
+        mkdir -p -- "$(dirname -- "$dir")"
+        mkdir -m 0700 -- "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
+            echo "The Firefox $name folder could not be created" >&2; exit 1;
         }
     fi
-    [[ -d "$PROFILE" ]] || { echo 'The Firefox profile path exists but is not a folder' >&2; exit 1; }
-    [[ "$(realpath -e -- "$PROFILE")" = "$(realpath -e -- "$HOME")/.local/share/nizho/firefox-profile" ]] || {
-        echo 'The Firefox profile folder resolves outside its expected place' >&2; exit 1;
+    [[ -d "$dir" ]] || { echo "The Firefox $name path exists but is not a folder" >&2; exit 1; }
+    [[ "$(realpath -e -- "$dir")" = "$(realpath -e -- "$HOME")/$2" ]] || {
+        echo "The Firefox $name folder resolves outside its expected place" >&2; exit 1;
     }
-    [[ "$(stat -c %u -- "$PROFILE")" = "$(id -u)" ]] || {
-        echo 'The Firefox profile folder belongs to another user' >&2; exit 1;
+    [[ "$(stat -c %u -- "$dir")" = "$(id -u)" ]] || {
+        echo "The Firefox $name folder belongs to another user" >&2; exit 1;
     }
-    PROFILE_ARGS=(--bind "$PROFILE" "$HOME/.mozilla")
+}
+
+# Saved profile. Firefox keeps bookmarks, logins, history and extensions in
+# ~/.mozilla; without a host folder behind it they are lost on every exit.
+PROFILE_ARGS=()
+if (( ! PRIVATE )); then
+    private_dir profile .local/share/nizho/firefox-profile
+    # On disk, so pages Firefox saves for next time don't fill the memory.
+    private_dir cache .cache/nizho-firefox
+    PROFILE_ARGS=(--bind "$HOME/.local/share/nizho/firefox-profile" "$HOME/.mozilla"
+                  --bind "$HOME/.cache/nizho-firefox" "$HOME/.cache/mozilla")
 fi
 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 [[ "$WAYLAND_DISPLAY" =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ ]] || {
     echo 'Unsupported Wayland socket name' >&2; exit 1;
 }
+
+# The graphics card (see the header). Sets GPU_ARGS; without a card we can pass in,
+# it stays empty and Firefox draws with the processor.
+# On a laptop with two, this is the one the computer started on: the other can stay
+# asleep. NVIDIA's own driver needs more device files than this and is left out.
+GPU_ARGS=()
+find_gpu() {
+    local node dev slot best='' f
+    for node in /dev/dri/renderD*; do
+        [[ -r "$node" && -w "$node" ]] || continue
+        dev="$(readlink -e -- "/sys/class/drm/${node##*/}/device")" || continue
+        [[ "$(readlink -- "$dev/subsystem")" = */bus/pci ]] || continue
+        [[ "$(readlink -- "$dev/driver")" != */nvidia ]] || continue
+        if [[ "$(cat -- "$dev/boot_vga" 2>/dev/null)" = 1 ]]; then
+            best="$node"
+            break
+        fi
+        best="${best:-$node}"
+    done
+    [[ -n "$best" ]] || return 0
+    node="${best##*/}"
+    dev="$(readlink -e -- "/sys/class/drm/$node/device")"
+    slot="${dev##*/}"
+    GPU_ARGS=(--dev-bind "$best" "$best")
+    for f in uevent vendor device subsystem_vendor subsystem_device revision class; do
+        GPU_ARGS+=(--ro-bind-try "$dev/$f" "$dev/$f")
+    done
+    # Only the link's name is read ("this is a PCI device"). /sys/bus/pci must not exist: Firefox's
+    # graphics test would look for a list of every device there, fail, and turn the card off.
+    GPU_ARGS+=(--symlink /sys/bus/pci "$dev/subsystem")
+    # The compositor names the card by its display node (cardN). The driver looks that up to find
+    # the render node, so the display node is there to be seen; "nodev" on the mount (--ro-bind,
+    # not --dev-bind) means it can't be opened.
+    for f in "$dev"/drm/card[0-9]* "$dev/drm/$node"; do
+        f="${f##*/}"
+        [[ "$f" = "$node" ]] || GPU_ARGS+=(--ro-bind-try "/dev/dri/$f" "/dev/dri/$f")
+        # The same links the real /sys has, so the driver finds the files from the device number.
+        GPU_ARGS+=(
+            --dir "$dev/drm/$f" --symlink "../../../$slot" "$dev/drm/$f/device"
+            --symlink "$dev/drm/$f" "/sys/dev/char/$(cat -- "/sys/class/drm/$f/dev")"
+        )
+    done
+}
+find_gpu
+
+# Light or dark, from the desktop's own answer; the look chosen in Nizho if it gives none.
+LOOK_ARGS=()
+scheme="$(timeout 2 busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop \
+    org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme 2>/dev/null || true)"
+case "$scheme" in
+    *'u 1') LOOK_ARGS=(--setenv GTK_THEME Adwaita:dark) ;;
+    *'u '[02]) ;;
+    *) [[ "$(cat -- "$HOME/.config/nizho-look" 2>/dev/null)" != dark ]] ||
+           LOOK_ARGS=(--setenv GTK_THEME Adwaita:dark) ;;
+esac
 
 # Desktop portal access through a filtering D-Bus proxy (see the header).
 # Sets PORTAL_ARGS (extra sandbox arguments) and PROXY_PID. Any failure leaves
@@ -293,6 +363,7 @@ BWRAP_ARGS=(
     # Devices, proc
     --dev /dev
     --proc /proc
+    "${GPU_ARGS[@]}"
     # Writable scratch areas
     --tmpfs /tmp
     # /run: fresh tmpfs, then thread the Wayland socket back through so Firefox
@@ -320,11 +391,12 @@ BWRAP_ARGS=(
     --setenv XDG_RUNTIME_DIR /run/user/"${UID}"
     --setenv WAYLAND_DISPLAY "${WAYLAND_DISPLAY:-wayland-0}"
     --setenv MOZ_ENABLE_WAYLAND 1
+    "${LOOK_ARGS[@]}"
     # Firefox 147 and later keep the profile in ~/.config/mozilla unless told
     # to use ~/.mozilla. The saved profile is bound at ~/.mozilla.
     --setenv MOZ_LEGACY_HOME 1
     # Home isolation: tmpfs hides all of /home, then re-expose Downloads and,
-    # unless this is a private session, the saved profile folder at ~/.mozilla
+    # unless this is a private session, the saved profile at ~/.mozilla and its cache
     --tmpfs /home
     --tmpfs /root
     --dir "$HOME"
@@ -370,4 +442,25 @@ if [[ "${1:-}" == "--shell" ]]; then
     exit
 fi
 
+# A double click starts Firefox twice. The second one can only open a window in the first once
+# the first has its name on the bus; before that it stopped with "Firefox is already running".
+# (Firefox has a lock for this in /tmp, but every sandbox has its own /tmp.) So each start
+# holds a lock until a Firefox can be reached, for 20 seconds at most, and the next one waits.
+wait_for_start() {
+    [[ -n "$PROXY_PID" && ! -L "$PROXY_DIR/start.lock" ]] || return 0
+    exec 5>"$PROXY_DIR/start.lock" || return 0
+    flock -w 20 5 || true
+    (
+        for (( i = 0; i < 100; i++ )); do
+            # The wrapper is gone, so its Firefox is too.
+            kill -0 "$$" 2>/dev/null || break
+            ! busctl --user --acquired --no-legend list 2>/dev/null | grep -q '^org\.mozilla\.firefox\.' || break
+            sleep 0.2
+        done
+    ) </dev/null >/dev/null 2>&1 7<&- &
+    exec 5>&-
+}
+
+# A private session never joins another window, so it has nothing to wait for.
+(( PRIVATE )) || wait_for_start
 launch "${BROWSER}" "$@"

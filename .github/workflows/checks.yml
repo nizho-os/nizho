@@ -10,7 +10,11 @@ on:
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/test-showdesktop.py"
+      - "scripts/test-unstick.py"
+      - "desktop/kwin-scripts/**"
       - "scripts/test-dock-start.py"
+      - "desktop/clipboard/**"
+      - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
       - ".github/workflows/pages.yml"
       - "nizhod/**"
@@ -69,7 +73,11 @@ on:
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/test-showdesktop.py"
+      - "scripts/test-unstick.py"
+      - "desktop/kwin-scripts/**"
       - "scripts/test-dock-start.py"
+      - "desktop/clipboard/**"
+      - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
       - ".github/workflows/pages.yml"
       - "nizhod/**"
@@ -137,8 +145,12 @@ jobs:
         run: python3 -I scripts/test-signing.py
       - name: Test the Meta+D Show Desktop that keeps the dock
         run: python3 -I scripts/test-showdesktop.py
+      - name: Test that a stuck browser is freed and nothing else is touched
+        run: python3 -I scripts/test-unstick.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
+      - name: Test the change that makes the clipboard history paste
+        run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
         run: python3 -I scripts/test-qml-accent-copies.py
       - name: Test that the repository layout matches what the image build copies

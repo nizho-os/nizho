@@ -45,22 +45,29 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 
 # Stage 2b: the dock. Fedora's crystal-dock source package rebuilt with
 # crystal-dock/nizho-look.patch (blurred background, label bubble, divider
-# before Trash) and nizho-per-user.patch (one dock per account, not per
-# computer).
+# before Trash), nizho-per-user.patch (one dock per account, not per
+# computer), nizho-discovery.patch (new apps and their icons found while the
+# dock runs), nizho-scopes.patch (each app runs apart from the dock) and
+# nizho-windows.patch (a click shows all the windows of an app that has several).
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
-COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/build-rpm.sh /build/
+COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
+     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS wheel-builder
-RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
+    wayland-devel wayland-protocols-devel plasma-wayland-protocols
 COPY convert/wheel/ /build/
 RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build/out -j"$(nproc)"
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, beep.
 COPY convert/edit/ /build-edit/
 RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-edit/out -j"$(nproc)"
+# Pastes what was picked in the clipboard history, Meta + V (desktop/clipboard/).
+COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
+RUN sh /build-paste/build.sh /build-paste/nizho-paste
 
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built
 # from its v0.4.4 release, with the web files of its Hub. The checkout must be
@@ -134,6 +141,11 @@ COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
 COPY desktop/kwin-scripts/nizho-showdesktop /usr/share/kwin/scripts/nizho-showdesktop
 COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-keys
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
+# A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
+# browser. Restart just the graphics process instead.
+COPY desktop/kwin-scripts/nizho-unstick-helper /usr/libexec/nizho-unstick
+COPY desktop/kwin-scripts/nizho-unstick@.service /usr/lib/systemd/user/nizho-unstick@.service
+COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
@@ -198,6 +210,7 @@ COPY convert/nizho-edit-video.desktop /usr/share/kio/servicemenus/nizho-edit-vid
 COPY convert/nizho-edit-media-join.desktop /usr/share/kio/servicemenus/nizho-edit-media-join.desktop
 COPY convert/org.nizho.edit.desktop /usr/share/applications/org.nizho.edit.desktop
 COPY convert/org.nizho.wheel.desktop /usr/share/applications/org.nizho.wheel.desktop
+COPY desktop/clipboard/org.nizho.paste.desktop /usr/share/applications/org.nizho.paste.desktop
 COPY convert/nizho-wheel-autostart.desktop /etc/xdg/autostart/nizho-wheel.desktop
 COPY system/systemd/vara-hub.service /usr/lib/systemd/user/vara-hub.service
 COPY desktop/plasma-style/panel /usr/share/plasma/desktoptheme/nizho-dark
@@ -239,11 +252,16 @@ COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-
 COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
 COPY --from=wheel-builder /build/out/nizho-wheel /usr/bin/nizho-wheel
 COPY --from=wheel-builder /build-edit/out/nizho-edit /usr/bin/nizho-edit
+COPY --from=wheel-builder /build-paste/nizho-paste /usr/libexec/nizho-paste
 COPY --from=vara-builder /out/vara /usr/bin/vara
 COPY --from=vara-builder /out/hub /usr/share/vara/hub
 
 # Stage 3: bootc image
 FROM quay.io/fedora/fedora-bootc:${FEDORA_VERSION}
+
+# A newer kernel than this Fedora release has, when system/kernel/newer-kernel.txt names one.
+COPY system/kernel/newer-kernel.sh system/kernel/newer-kernel.txt /tmp/
+RUN bash /tmp/newer-kernel.sh /tmp/newer-kernel.txt && rm /tmp/newer-kernel.sh /tmp/newer-kernel.txt
 
 RUN mkdir -p /etc/NetworkManager/conf.d && \
     printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n' \
@@ -479,8 +497,10 @@ RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
 # ffmpegthumbs for file previews. Only the plymouth script engine is missing.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 plymouth-plugin-script
 
-# NizhoCursor: white pointer with green outline, generated at build; every
-# other shape inherits from breeze_cursors. NizhoSound: soft sine-based event
+# NizhoCursor: white pointer with green outline and a white text cursor with a dark
+# one, generated at build; every other shape (the hand over links, ...) inherits from
+# Breeze_Light, white with a dark outline: the dark Breeze hand got lost on a dark
+# desktop. NizhoSound: soft sine-based event
 # sounds. Both need ImageMagick/xcursorgen/sox once. The boot splash comes ready-made from the
 # plymouth-builder stage.
 COPY --from=plymouth-builder /out/ /usr/share/plymouth/themes/nizho/
@@ -496,9 +516,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     done && \
     printf '24 3 2 ptr_24.png\n32 4 3 ptr_32.png\n48 6 4 ptr_48.png\n' > ptr.cfg && \
     xcursorgen ptr.cfg /usr/share/icons/NizhoCursor/cursors/left_ptr && \
-    magick -size 96x96 xc:none \
-      -stroke "#f5f7fa" -strokewidth 6 -fill none \
-      -draw "line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
+    magick -size 96x96 xc:none -fill none \
+      -stroke "#14181d" -strokewidth 15 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" \
+      -stroke "#f5f7fa" -strokewidth 7 \
+      -draw "stroke-linecap square line 48,14 48,82 line 36,14 60,14 line 36,82 60,82" ibeam96.png && \
     for s in 24 32 48; do \
       magick ibeam96.png -resize ${s}x${s} ibeam_${s}.png; \
     done && \
@@ -507,7 +529,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     cd /usr/share/icons/NizhoCursor/cursors && \
     for a in default arrow top_left_arrow left_arrow; do ln -sf left_ptr $a; done && \
     for a in xterm ibeam; do ln -sf text $a; done && \
-    printf '[Icon Theme]\nName=NizhoCursor\nComment=Nizho cursor theme\nInherits=breeze_cursors\n' \
+    printf '[Icon Theme]\nName=NizhoCursor\nComment=Nizho cursor theme\nInherits=Breeze_Light,breeze_cursors\n' \
       > /usr/share/icons/NizhoCursor/index.theme && \
     # -- sounds ---------------------------------------------------------------
     mkdir -p /usr/share/sounds/Nizho/stereo && cd /usr/share/sounds/Nizho/stereo && \
@@ -557,18 +579,6 @@ COPY desktop/grub-theme-nizho/nizho-grub-theme.service /usr/lib/systemd/system/n
 # Keep kernel and udev chatter off the boot screen.
 RUN systemctl enable nizho-grub-theme.service && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-nizho-quiet.toml
-
-# Build the UKI only after the final initramfs and OS identity are ready.
-# Build UKI from the final installed kernel+initramfs — no embedded cmdline
-RUN set -e; \
-    KVER=$(ls /usr/lib/modules | head -1); \
-    ukify build \
-      --linux  /usr/lib/modules/${KVER}/vmlinuz \
-      --initrd /usr/lib/modules/${KVER}/initramfs.img \
-      --stub   /usr/lib/systemd/boot/efi/linuxx64.efi.stub \
-      --os-release /etc/os-release \
-      --output /usr/lib/modules/${KVER}/${KVER}.efi; \
-    echo "UKI built: $(ls -lh /usr/lib/modules/${KVER}/${KVER}.efi)"
 
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of
 # Nizho's OOBE, so new users were asked to set up the machine twice. Mask it:
@@ -740,6 +750,8 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 # A late layer: the big package layers above stay cached.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked --mount=type=bind,from=dock-builder,source=/build/out,target=/tmp/dock \
     dnf install --setopt=keepcache=True -y -q gtk4-layer-shell /tmp/dock/crystal-dock-*.rpm
+# Picking an item in the clipboard history (Meta + V) pastes it, as on Windows.
+RUN --mount=type=bind,from=wheel-builder,source=/build-paste,target=/tmp/paste sh /tmp/paste/patch-popup.sh
 # "Convert to" in the Dolphin right-click menu (convert/nizho-convert): ffmpeg for
 # sound and video (Fedora's build includes MP3, AAC and H.264 through OpenH264),
 # Pillow for pictures, poppler for PDF pages, mat2 for "Remove hidden details".
@@ -879,5 +891,11 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
       /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
-      /usr/libexec/nizho-install /usr/bin/nizho-install-ui && \
+      /usr/libexec/nizho-install /usr/bin/nizho-install-ui
+
+# Keep updates small: leave out the package manager's logs, which differ on every build, and give the
+# files that no Fedora package owns a piece of their own (the script says why). Must stay last.
+RUN --mount=type=bind,source=scripts/mark-own-files.py,target=/tmp/mark-own-files.py \
+    rm -f /var/log/dnf5.log* && \
+    python3 -I /tmp/mark-own-files.py && \
     bootc container lint

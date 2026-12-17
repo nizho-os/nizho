@@ -122,6 +122,9 @@ def _file_sentence(entry):
         path = "home"
     elif path.startswith("home/"):
         path = "~/" + path[len("home/"):]
+    if path in ("host-os", "host-etc"):
+        # An app runs as you, and only an administrator can change the system's own files.
+        verb = "Read"
     if path in FILES:
         return f"{verb} {FILES[path]}", path in WIDE_FILES
     base, _, sub = path.partition("/")
@@ -256,6 +259,11 @@ def find(query, catalog):
     return None
 
 
+def quiet():
+    """Flatpak shows how far it is only without --noninteractive. -y still answers its questions."""
+    return [] if sys.stdout.isatty() else ["--noninteractive"]
+
+
 def flatpak(*args, capture=False):
     cmd = ["flatpak", *args]
     try:
@@ -323,7 +331,7 @@ def cmd_install(args):
         if input(f"Install {app['name']}? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing installed.")
             sys.exit(3)   # declined: not a failure, but not a success either
-    sys.exit(flatpak("install", "--user", "-y", "--noninteractive", REMOTE, app["id"])[0])
+    sys.exit(flatpak("install", "--user", "-y", *quiet(), REMOTE, app["id"])[0])
 
 
 def cmd_remove(args):
@@ -348,7 +356,7 @@ def cmd_update(args):
     if args:
         target = [(find(args[0], load_catalog()) or {"id": args[0]})["id"]]
     ensure_remote()
-    sys.exit(flatpak("update", "--user", "-y", "--noninteractive", *target)[0])
+    sys.exit(flatpak("update", "--user", "-y", *quiet(), *target)[0])
 
 
 def cmd_search(args):

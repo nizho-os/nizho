@@ -51,6 +51,18 @@ class Permissions(unittest.TestCase):
         self.assertEqual(nizho.parse_permissions(""), ([], []))
         self.assertIn("asks for no extra access", nizho.describe("X", "", ""))
 
+    def test_system_files_are_only_read(self):
+        # The app runs as the user, so Flatpak's read-write grant can't change them.
+        wide, _ = nizho.parse_permissions("[Context]\nfilesystems=host-etc;host-os;\n")
+        self.assertEqual(wide, ["Read the system's settings in /etc", "Read the system's files"])
+
+    def test_progress_is_shown_in_a_terminal_only(self):
+        with mock.patch.object(nizho.sys, "stdout") as out:
+            out.isatty.return_value = True
+            self.assertEqual(nizho.quiet(), [])
+            out.isatty.return_value = False
+            self.assertEqual(nizho.quiet(), ["--noninteractive"])
+
     NO_ACCESS = "asks for no extra access"
 
     def said(self, text):

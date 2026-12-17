@@ -38,6 +38,8 @@ awk -v W="$W" -v H="$H" -v sw="$(( H / 900 + 1 ))" -v path="$NPATH" 'BEGIN {
   printf "push graphic-context fill none translate %.2f,%.2f scale %.5f,%.5f stroke-width %.4f path \x27%s\x27 pop graphic-context", tx, ty, S, S, sw / S, path }' > "$OUT.accent.mvg"
 
 # Distance from every point to the mark. ImageMagick stores about 100 units per pixel.
+# One thread and a fixed seed: the same grain, so the same file, on every image build.
+export MAGICK_THREAD_LIMIT=1
 magick -size "${W}x${H}" xc:black -alpha off -draw "@$OUT.mvg" -colorspace Gray -depth 16 -negate -threshold 50% \
   -morphology Distance Euclidean:1 "$OUT.dist.png"
 HW=$(awk -v H="$H" 'BEGIN { printf "%d", (H / 900 + 1) * 50 }')   # half the line width, in distance units
@@ -52,7 +54,7 @@ magick -size "${W}x${H}" gradient:"$TOP"-"$BOTTOM" \
   \( -size "${W}x${H}" xc:"$LINE" "$OUT.rings.png" -compose CopyOpacity -composite \) -compose Over -composite \
   \( -size "${W}x${H}" xc:none -fill none -stroke "$LINE_ACCENT" -draw "@$OUT.accent.mvg" \
      -channel A -evaluate multiply "$GREEN_A" +channel \) -compose Over -composite \
-  \( -size "${W}x${H}" xc:gray50 -attenuate 0.05 +noise Gaussian -colorspace gray \) \
+  \( -size "${W}x${H}" xc:gray50 -seed 1 -attenuate 0.05 +noise Gaussian -colorspace gray \) \
   -compose Overlay -composite \
-  -depth 8 -strip "$OUT"
+  -depth 8 -strip -define png:exclude-chunks=date,time "$OUT"
 rm -f "$OUT.mvg" "$OUT.accent.mvg" "$OUT.dist.png" "$OUT.rings.png"

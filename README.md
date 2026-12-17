@@ -119,9 +119,12 @@ don't write our own compositor.
 There is no single gatekeeper. These are three separate pieces.
 
 **The browser has a restricted view of the filesystem.** The wrapper hides your
-real home, except `~/Downloads` and its own profile folder
-(`~/.local/share/nizho/firefox-profile`), which the browser can read and write.
-`firefox --private-session` leaves out the profile folder and saves nothing. It
+real home, except `~/Downloads`, its own profile folder
+(`~/.local/share/nizho/firefox-profile`) and its cache (`~/.cache/nizho-firefox`),
+which the browser can read and write.
+`firefox --private-session` leaves out the profile and the cache; files it
+downloads still go to `~/Downloads`. The sandbox also gets one graphics card to
+draw with, unless it runs on NVIDIA's own driver. It
 exposes a short list of system files plus the Wayland and audio sockets. Audio
 access can include microphone recording. The session D-Bus is hidden. The
 network is shared, so services on this computer's loopback address are

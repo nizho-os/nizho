@@ -37,9 +37,10 @@ The Firefox wrapper constructs a bubblewrap filesystem with read-only system
 files, limited `/etc`, temporary home directories and writable Downloads.
 Downloads symlinks are rejected. By default it also binds a saved profile folder,
 `~/.local/share/nizho/firefox-profile`, read and write at `~/.mozilla`, so
-bookmarks, logins, history and extensions persist. It refuses a profile path that
+bookmarks, logins, history and extensions persist, and its cache,
+`~/.cache/nizho-firefox`. It refuses a path for either that
 is a symlink, not a folder, or owned by another user. `firefox --private-session`
-binds no profile folder and nothing the browser stores outlives it. The inherited environment is cleared; only
+binds neither, and only what it downloads outlives it. The inherited environment is cleared; only
 locale, home, path and Wayland runtime variables are explicitly restored. API
 keys and arbitrary launcher environment variables are not passed to the browser.
 Environment-based proxy settings must instead be configured in the browser.
@@ -57,6 +58,13 @@ names (how a second launch reaches the running Firefox); other bus calls are
 refused. Because that proxy is the only thing between the browser and the host
 session bus, a flaw in its filter would expose the bus. There is no seccomp filter and no
 separate user namespace from the wrapper.
+
+The browser can use one graphics card: its render node (`/dev/dri/renderD*`) and seven
+small `/sys` files that identify it. A render node can draw and decode video; it can't
+read the screen or change the display, and the display node beside it is visible but
+can't be opened. It does let a compromised browser talk to the kernel's graphics
+driver, so a flaw there is a way out that drawing with the processor didn't have.
+We accept that because without it every page was drawn by the processor.
 
 Two limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
 hand a URL to any other Firefox on the session bus, including a Flathub one; that
