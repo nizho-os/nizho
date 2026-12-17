@@ -47,6 +47,8 @@ type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 /// The full firewall-cmd check runs when firewalld reports a change and at least this often.
 pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(600);
+/// While nobody is listening for firewalld's signals, the full check runs this often instead.
+pub const UNWATCHED_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 /// The last full check: when it ran, what it found, and which exceptions the flag files allowed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,9 @@ pub struct FirewallEnforcer {
     changed: Arc<AtomicBool>,
     last: Mutex<Option<LastCheck>>,
     full_every: Duration,
+    /// True while the watcher is subscribed to firewalld's signals.
+    watching: Arc<AtomicBool>,
+    unwatched_every: Duration,
 }
 
 /// What a flag file says. Only the word `on` (surrounding whitespace
@@ -119,10 +124,19 @@ impl FirewallEnforcer {
             },
         ];
         Self { firewall_cmd: firewall_cmd.into(), exceptions, log,
-               changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY }
+               changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
+               watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY }
     }
 
     /// The flag the firewalld watcher sets to say "check now".
+    /// The flag the watcher keeps true while it is subscribed.
+    pub fn watching_flag(&self) -> Arc<AtomicBool> { self.watching.clone() }
+
+    /// How old the last full check may get: ten minutes with the watcher up, a minute without it.
+    fn check_every(&self) -> Duration {
+        if self.watching.load(Ordering::SeqCst) { self.full_every } else { self.unwatched_every }
+    }
+
     pub fn changed_flag(&self) -> Arc<AtomicBool> { self.changed.clone() }
 
     async fn fw(&self, args: &[&str]) -> Result<String, NizhodError> {
@@ -265,7 +279,7 @@ impl AsyncEnforcer for FirewallEnforcer {
         let changed = self.changed.swap(false, Ordering::SeqCst);
         let now = Instant::now();
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let on = if needs_full_check(last.as_ref(), now, changed, &allowed_now, self.full_every) {
+        let on = if needs_full_check(last.as_ref(), now, changed, &allowed_now, self.check_every()) {
             let confirmed = self.check().await;
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(LastCheck { at: Instant::now(), confirmed, allowed: allowed_now.clone() });
@@ -770,6 +784,7 @@ esac
         async fn the_full_check_runs_when_signalled_and_when_the_interval_has_passed() {
             let mut f = Fixture::new("fallback", "", "");
             f.enforcer.full_every = Duration::from_millis(400);
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
             let state: SharedState = Default::default();
             f.enforcer.update_state(&state).await;
             let first = calls(&f);
@@ -792,8 +807,29 @@ esac
             assert_eq!(calls(&f), first * 3);
         }
 
+        #[tokio::test]
+        async fn without_the_watcher_the_full_check_runs_every_interval_of_the_unwatched_kind() {
+            let mut f = Fixture::new("unwatched", "", "");
+            f.enforcer.full_every = Duration::from_secs(3600);
+            f.enforcer.unwatched_every = Duration::from_millis(200);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            let first = calls(&f);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first, "inside the short interval nothing runs");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first * 2, "not watching: the short interval applies");
+            // Watching again: back to the long one.
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), first * 2, "watching: the long interval applies");
+        }
+
         #[test]
         fn the_shipped_fallback_is_ten_minutes() {
+            assert_eq!(UNWATCHED_CHECK_EVERY, Duration::from_secs(60));
             assert_eq!(FULL_CHECK_EVERY, Duration::from_secs(600));
         }
 
