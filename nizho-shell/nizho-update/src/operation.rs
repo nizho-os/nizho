@@ -138,7 +138,7 @@ mod tests {
         let _ = std::fs::remove_file(&log);
         assert_eq!(
             calls,
-            "bootc upgrade --check\n-n systemctl start --no-block nizho-bootc-status.service\n"
+            "/usr/libexec/nizho-upgrade check\n-n systemctl start --no-block nizho-bootc-status.service\n"
         );
         assert!(output.status.success());
     }
