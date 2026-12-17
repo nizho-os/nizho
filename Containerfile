@@ -117,7 +117,20 @@ RUN python3 /src/make-assets.py /src /out && \
        /out/lineL.png /out/lineR.png /out/o0.png /out/s0.png /out/s27.png /out/a152.png && \
     ! grep -q '@FRAMES@' /out/nizho.script
 
+# The Dot style's wallpapers: the two ribbons drawn as round dots (desktop/wallpapers/make-dot.py), one picture per
+# screen shape, as KDE wallpaper packages. Only Pillow is needed. Each package must hold exactly 8 jpg and no symlink.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS dot-wallpaper-builder
+RUN dnf install -y -q --setopt=retries=25 python3-pillow
+COPY desktop/wallpapers/make-dot.py /src/make-dot.py
+RUN for look in Light Dark; do \
+      l=$(echo $look | tr A-Z a-z); d=/out/Nizho-Dot-$look; \
+      python3 -I /src/make-dot.py $d/contents/images $l && \
+      printf '{"KPlugin":{"Id":"Nizho-Dot-%s","Name":"Nizho Dot %s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$look" "$look" > $d/metadata.json && \
+      [ "$(find $d/contents/images -maxdepth 1 -name '*.jpg' | wc -l)" = 8 ] && [ -z "$(find $d -type l)" ] || { echo "wallpaper package Nizho-Dot-$look: want exactly 8 jpg and no symlink" >&2; exit 1; }; \
+    done
+
 FROM scratch AS files
+COPY --from=dot-wallpaper-builder /out/ /usr/share/wallpapers/
 COPY --from=archon-builder /archon/target/release/archon /usr/bin/archon
 COPY --from=archon-builder /service/target/release/nizho-archon-service /usr/libexec/nizho-archon-service
 COPY archon-service/archon-service.service /usr/lib/systemd/system/archon-service.service
