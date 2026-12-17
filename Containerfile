@@ -725,6 +725,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
 COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
+# Tamil and Hindi typing: the helper setup runs, and the Tamil by-sound table for m17n.
+COPY system/nizho-typing /usr/bin/nizho-typing
+COPY system/typing/ta-nizho.mim /usr/share/m17n/ta-nizho.mim
 COPY system/nizho-plasma-firstrun /usr/libexec/nizho-plasma-firstrun
 COPY system/nizho-layout.js /usr/share/nizho/nizho-layout.js
 COPY desktop/plasma-launcher /usr/share/plasma/plasmoids/org.nizho.launcher
@@ -905,6 +908,13 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
       cups cups-filters \
       default-fonts-ta default-fonts-hi default-fonts-cjk-sans \
       sane-backends-drivers-scanners skanpage
+# Typing Tamil and Hindi: fcitx5 and its m17n tables. Nothing runs until nizho-typing turns it on.
+# Without the weak dependencies: its GTK and Qt modules are not needed on Wayland.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q fcitx5 fcitx5-m17n && \
+    test -f /usr/share/applications/fcitx5-wayland-launcher.desktop && \
+    test ! -e /etc/xdg/autostart/org.fcitx.Fcitx5.desktop && \
+    test -f /usr/share/m17n/ta-tamil99.mim && test -f /usr/share/m17n/hi-itrans.mim && test -f /usr/share/m17n/hi-inscript2.mim
 # Remove two Fedora packages that only fail on Nizho:
 #  - PackageKit-command-not-found: PackageKit never runs on an image-based system, so every mistyped
 #    command in a terminal printed a "PackageKit unit failed" error.

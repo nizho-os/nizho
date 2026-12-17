@@ -63,6 +63,9 @@ on:
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
+      - "scripts/test-tamil-typing.py"
+      - "system/nizho-typing"
+      - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
@@ -150,6 +153,9 @@ on:
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
+      - "scripts/test-tamil-typing.py"
+      - "system/nizho-typing"
+      - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
@@ -214,7 +220,7 @@ jobs:
       - name: Test nizho-hwreport on fake system trees
         run: cd hardware && python3 -I test_nizho_hwreport.py
       - name: Check shell helpers
-        run: shellcheck system/nizho-oobe-apply system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
+        run: shellcheck system/nizho-oobe-apply system/nizho-typing system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
       - name: Check first-run shell syntax
         run: bash -n system/nizho-oobe-apply && bash -n system/nizho-firstboot && bash -n scripts/measure-baseline.sh
       - name: Test setup with isolated accounts and paths
@@ -286,9 +292,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Install desktop build dependencies
-        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig
+        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig m17n-lib m17n-db
       - name: Test the on-screen keyboard login step with the real KConfig tools
         run: python3 -I scripts/test-virtual-keyboard.py
+      - name: Test Tamil and Hindi typing with the real m17n library
+        run: python3 -I scripts/test-tamil-typing.py
       - name: Test every desktop crate including first-run setup
         run: cargo test --locked --manifest-path nizho-shell/Cargo.toml --workspace
       - name: Test the meeting mode agent on a private session bus with fake servers

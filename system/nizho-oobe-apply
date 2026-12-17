@@ -10,7 +10,7 @@
 #
 #   usage: nizho-oobe-apply <username> <autologin:0|1> [light|dark
 #                            [<computer-name> [<tools> <commit-name> <commit-email>
-#                            [<time-zone> [<accent> [<language> [<keyboard> [<phone>]]]]]]]]
+#                            [<time-zone> [<accent> [<language> [<keyboard> [<phone> [<typing>]]]]]]]]]
 #          (password on stdin; look defaults to dark, the image default;
 #           the computer name defaults to nizho, the privacy default;
 #           the time zone is a tz database name such as Europe/Berlin, and when
@@ -19,9 +19,12 @@
 #           the accent is a preset name from /usr/share/nizho/accents.list (green,
 #           teal, blue, indigo, purple, pink, red or orange), green when left out, and a caller that
 #           picks one but no time zone passes an empty string for the zone;
-#           the last argument, phone, is yes or no: yes opens the firewall rule for
+#           phone is yes or no: yes opens the firewall rule for
 #           KDE Connect and starts it at login for the new account. When it is left
-#           out or empty the answer is no, and nothing about phones is changed)
+#           out or empty the answer is no, and nothing about phones is changed;
+#           the last argument, typing, adds Tamil or Hindi typing for the new account:
+#           ta-sound, ta-tamil99, hi-sound or hi-inscript, see nizho-typing. Left out or
+#           empty, only the normal keyboard is set up)
 #
 # tools is the optional version control from setup's Advanced options: a comma
 # list of vara and git, each set up with the name and email for commits.
@@ -39,8 +42,8 @@
 # interrupted run set and this run leaves out.
 set -euo pipefail
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 12 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ]; then
-    echo "nizho-oobe-apply: expected username, autologin flag, optional look, computer name, version control, time zone, accent, language, keyboard and phone link" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 13 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ]; then
+    echo "nizho-oobe-apply: expected username, autologin flag, optional look, computer name, version control, time zone, accent, language, keyboard, phone link and typing" >&2
     exit 2
 fi
 user="$1"
@@ -56,6 +59,7 @@ locale="${10:-}"
 keyboard="${11:-}"
 phone="${12:-no}"
 [ -n "$phone" ] || phone=no
+typing="${13:-}"
 
 # Serialize account creation, including retries from the graphical and TUI paths.
 exec 9>/run/nizho-oobe.lock
@@ -131,6 +135,11 @@ if [[ "$phone" != "yes" && "$phone" != "no" ]]; then
     echo "nizho-oobe-apply: invalid phone link answer" >&2
     exit 2
 fi
+
+case "$typing" in
+    ""|ta-sound|ta-tamil99|hi-sound|hi-inscript) ;;
+    *) echo "nizho-oobe-apply: invalid typing choice" >&2; exit 2 ;;
+esac
 
 if [ -n "$tools" ]; then
     for tool in ${tools//,/ }; do
@@ -285,6 +294,14 @@ if [ -n "$keyboard" ]; then
         kwriteconfig6 --file "$f" --group Layout --key LayoutList "$2"
     ' nizho-setup-keyboard "/home/$user" "$keyboard" ||
         echo "nizho-oobe-apply: warning: could not set the keyboard for the desktop" >&2
+fi
+
+# Tamil or Hindi typing, when chosen. After the keyboard, because it keeps that layout for normal typing.
+# A continued run that leaves it out undoes what the interrupted run set.
+if [ -n "$typing" ] || [ -e "/home/$user/.config/fcitx5/profile" ]; then
+    runuser -u "$user" -- env HOME="/home/$user" XDG_CONFIG_HOME="/home/$user/.config" \
+        /usr/bin/nizho-typing "${typing:-off}" ||
+        echo "nizho-oobe-apply: warning: could not set up ${typing:-normal} typing" >&2
 fi
 
 # Phone link, only when the user said yes. The helper opens the firewall rule (this script
