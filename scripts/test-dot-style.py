@@ -6,7 +6,11 @@ import json
 import os
 import pathlib
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAIRS = {"NizhoDot": "Nizho", "NizhoDotLight": "NizhoLight"}
@@ -98,6 +102,67 @@ class GeistFonts(unittest.TestCase):
         self.assertIn("fc-list : family | grep -qx 'Geist' &&", run)
         self.assertIn("! fc-match -f '%{family}' sans-serif", run)
         self.assertIn("! fc-match -f '%{family}' monospace", run)
+
+
+class DotIcons(unittest.TestCase):
+    LOOKS = {"Nizho-Dot": ("#F4F4F2", "#000", "#141414", "Nizho-Light"),
+             "Nizho-Dot-Dark": ("#1B1B1B", "#fff", "#EDEDEB", "Nizho")}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.src = pathlib.Path(ROOT) / "desktop/nizho-icons-dot"
+        subprocess.run([sys.executable, "-I", str(cls.src / "make-dot-icons.py"), str(cls.src / "glyphs"),
+                        str(cls.src / "icons.tsv"), cls.dir.name], check=True)
+        cls.out = pathlib.Path(cls.dir.name)
+        cls.rows = [l.split("\t") for l in (cls.src / "icons.tsv").read_text().splitlines() if l.strip()]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def test_index_theme(self):
+        for theme, (_, _, _, inherits) in self.LOOKS.items():
+            cp = configparser.ConfigParser(interpolation=None)
+            cp.read(self.out / theme / "index.theme")
+            self.assertEqual(cp["Icon Theme"]["Inherits"], inherits)
+            self.assertEqual(cp["Icon Theme"]["Directories"], "scalable/apps,scalable/places")
+
+    def test_every_name_exists_in_both_themes_and_parses(self):
+        for theme, (tile, stroke, glyph, _) in self.LOOKS.items():
+            for _, names in self.rows:
+                for name in names.split():
+                    sub = "places" if name.startswith("user-trash") else "apps"
+                    f = self.out / theme / "scalable" / sub / (name + ".svg")
+                    self.assertTrue(f.is_file() and not f.is_symlink(), f)
+                    root = ET.parse(f).getroot()
+                    self.assertEqual(root.get("viewBox"), "0 0 64 64")
+                    text = f.read_text()
+                    self.assertIn('rx="15"', text)
+                    self.assertIn(f'fill="{tile}"', text)
+                    self.assertIn(f'stroke="{stroke}"', text)
+                    self.assertIn(f'fill="{glyph}"', text)
+                    self.assertNotIn("currentColor", text)
+
+    def test_glyphs_vendored_with_licence_and_source(self):
+        for glyph, _ in self.rows:
+            self.assertTrue((self.src / "glyphs" / (glyph + ".svg")).is_file(), glyph)
+        self.assertIn("MIT", (self.src / "glyphs/LICENSE").read_text())
+        self.assertIn("sha512-", (self.src / "glyphs/SOURCE").read_text())
+
+    def test_no_third_party_brand_names(self):
+        for f in self.out.rglob("*"):
+            self.assertNotRegex(f.name.lower(), r"firefox|mozilla")
+        self.assertFalse([f for f in self.out.rglob("*") if f.is_symlink()])
+
+    def test_containerfile(self):
+        text = (pathlib.Path(ROOT) / "Containerfile").read_text()
+        self.assertIn("AS dot-icons-builder", text)
+        self.assertIn("python3 -I /src/make-dot-icons.py", text)
+        self.assertIn("COPY --from=dot-icons-builder /out/ /usr/share/icons/", text)
+        self.assertIn("COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PHOSPHOR-LICENSE.txt", text)
+        self.assertIn("gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot &&", text)
+        self.assertIn("gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot-Dark", text)
 
 
 if __name__ == "__main__":
