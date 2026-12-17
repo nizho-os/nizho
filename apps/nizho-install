@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """nizho: install apps from Flathub, after showing what each one can reach.
 
-    nizho install APP [--yes] [--any]   show what APP can reach, ask, then install it
+    nizho install APP [--yes] [--any] [--progress]
+                                        show what APP can reach, ask, then install it
     nizho remove APP [--data] [--yes]   ask, then remove APP (--data also deletes its saved data)
     nizho update [APP]                  update your apps, or just APP, to the newest version from Flathub
     nizho search [WORDS]                list the apps Nizho suggests
@@ -12,7 +13,8 @@ Apps come from Flathub and install for your account only, so no password is need
 and nothing in the system image changes. The suggested list (/usr/share/nizho/apps.json)
 is a selection by Nizho, not an audit: nobody here has reviewed these apps' code.
 APP is a name from that list or a Flathub id such as org.videolan.VLC; an id that
-isn't on the list needs --any. Exit codes: 0 done, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
+isn't on the list needs --any. --progress (used by App Library) also prints lines
+"NIZHO-PROGRESS <bytes done> <bytes total> <step> <steps> <name>" while it downloads. Exit codes: 0 done, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
 they don't make an app safe.
 """
 
@@ -319,9 +321,76 @@ def cmd_info(args):
     print(describe(app["name"], app["about"], permissions_text(app["id"])))
 
 
+PROGRESS_TAG = "NIZHO-PROGRESS"
+
+
+def install_with_progress(app_id):
+    """Install through libflatpak so the download can be reported as it happens.
+
+    Prints PROGRESS_TAG lines: bytes done, bytes expected, step, steps, and what is being
+    fetched. The expected total is the sum of what Flathub says each part downloads; an app
+    that fetches its own files from its maker (extra data) can go past it, so the total is
+    raised to match. Returns None when libflatpak can't be loaded; the caller then uses the
+    flatpak command instead.
+    """
+    try:
+        import gi
+        gi.require_version("Flatpak", "1.0")
+        from gi.repository import Flatpak, GLib
+    except (ImportError, ValueError):
+        return None
+    code, out, err = flatpak("remote-info", "--user", REMOTE, app_id, capture=True)
+    ref = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Ref:")), "")
+    if code != 0 or not ref:
+        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+    inst = Flatpak.Installation.new_user()
+    tr = Flatpak.Transaction.new_for_installation(inst)
+    tr.set_no_interaction(True)
+    state = {"done": 0, "total": 0, "steps": 0, "step": 0, "error": "", "current": None}
+
+    def report(current, name):
+        done = state["done"] + current
+        state["total"] = max(state["total"], done)
+        print(f"{PROGRESS_TAG} {done} {state['total']} {state['step']} {state['steps']} {name}", flush=True)
+
+    def ready(t):
+        ops = t.get_operations()
+        state["steps"] = len(ops)
+        state["total"] = sum(op.get_download_size() for op in ops)
+        report(0, "")
+        return True
+
+    def new_operation(t, op, progress):
+        # The step before this one has finished: count all of it as done. (operation-done
+        # isn't used: PyGObject warns while converting its result flags.)
+        if state["current"] is not None:
+            state["done"] += state["current"].get_download_size()
+        state["current"] = op
+        state["step"] += 1
+        name = op.get_ref().split("/")[1] if "/" in op.get_ref() else op.get_ref()
+        progress.set_update_frequency(400)
+        progress.connect("changed", lambda p: report(p.get_bytes_transferred(), name))
+        report(0, name)
+
+    def operation_error(t, op, error, details):
+        state["error"] = error.message
+        return False   # stop: App Library shows what failed
+
+    tr.connect("ready", ready)
+    tr.connect("new-operation", new_operation)
+    tr.connect("operation-error", operation_error)
+    try:
+        tr.add_install(REMOTE, ref, None)
+        tr.run(None)
+    except GLib.Error as e:
+        print("error: " + (state["error"] or e.message), file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_install(args):
     if not args or args[0].startswith("-"):
-        die("usage: nizho install APP [--yes] [--any]")
+        die("usage: nizho install APP [--yes] [--any] [--progress]")
     app = resolve(args[0], "--any" in args)
     print(describe(app["name"], app["about"], permissions_text(app["id"])))
     print(f"\nSource: Flathub, {app['id']}. Installed for your account only.\n")
@@ -331,6 +400,11 @@ def cmd_install(args):
         if input(f"Install {app['name']}? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing installed.")
             sys.exit(3)   # declined: not a failure, but not a success either
+    if "--progress" in args:
+        ensure_remote()
+        code = install_with_progress(app["id"])
+        if code is not None:
+            sys.exit(code)
     sys.exit(flatpak("install", "--user", "-y", *quiet(), REMOTE, app["id"])[0])
 
 
