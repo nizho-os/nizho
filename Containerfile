@@ -29,7 +29,7 @@ WORKDIR /build
 RUN cargo build --locked --release
 
 # App Library (binary nizho-capsule) is its own public repository, built from an exact commit.
-# The commit is on branch feat/open-app and has no tag; source-ref there is for people only.
+# The commit is on main and has no tag; source-ref there is for people only.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS applib-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel libadwaita-devel rust cargo gcc git pkgconf-pkg-config
 COPY integrations/app-library/source-revision /integration/source-revision
