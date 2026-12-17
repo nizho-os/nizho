@@ -1,11 +1,19 @@
 #!/bin/bash
 # nizho-apply-look — switch the current user's desktop to the Nizho Light or
-# Dark look. Used by the first-login script (the look chosen in setup) and by
+# Dark look, in the Nizho style or the Dot style. Used by the first-login script (the look chosen in setup) and by
 # Nizho Settings > Appearance. Runs as the user inside their Plasma session;
 # changes only that user's settings, and every one stays changeable in
 # System Settings.
 #
-#   nizho-apply-look light|dark [<preset-name>|#rrggbb]
+#   nizho-apply-look [--style nizho|dot] light|dark [<preset-name>|#rrggbb]
+#
+# The style is the one given, else the one saved in ~/.config/nizho-style, else nizho.
+# The Dot style is grey with one red mark: the NizhoDot and NizhoDotLight schemes, the
+# Nizho-Dot wallpapers, a matching dock, and Doto on the top-bar clock (unless
+# ~/.config/nizho/dot-clock says "off"). It has no accent: going into it saves the
+# accent keys in ~/.config/nizho/accent-before-dot and deletes them; going back to the
+# Nizho style restores them exactly. An accent given while in the Dot style is saved
+# there and applied on the way back, not now.
 #
 # Without an accent argument the accent is left alone: a colour the user picked
 # in KDE (or a wallpaper accent) survives light/dark switches. With one, a preset
@@ -23,7 +31,18 @@
 # administrator, so it is not changed here.
 set -u
 
-USAGE="usage: nizho-apply-look light|dark [<preset-name>|#rrggbb]"
+USAGE="usage: nizho-apply-look [--style nizho|dot] light|dark [<preset-name>|#rrggbb]"
+STYLE=
+if [ "${1:-}" = --style ]; then
+    [ "$#" -ge 3 ] || { echo "$USAGE" >&2; exit 2; }
+    STYLE=$2
+    shift 2
+fi
+case "$STYLE" in ""|nizho|dot) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
+if [ -z "$STYLE" ]; then
+    STYLE=$(cat "$HOME/.config/nizho-style" 2>/dev/null || true)
+    [ "$STYLE" = dot ] || STYLE=nizho
+fi
 LOOK=${1:-}
 case "$LOOK" in light|dark) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 [ "$#" -le 2 ] || { echo "$USAGE" >&2; exit 2; }
@@ -50,8 +69,10 @@ before="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(k
 
 mkdir -p "$HOME/.config"
 printf '%s\n' "$LOOK" > "$HOME/.config/nizho-look"
+printf '%s\n' "$STYLE" > "$HOME/.config/nizho-style"
 
 # Fedora ships the icon switcher in libexec; other distros in lib.
+# shellcheck disable=SC2012
 CHANGEICONS=$(ls /usr/libexec/plasma-changeicons /usr/lib/plasma-changeicons 2>/dev/null | head -1)
 set_icons() {
     { [ -n "$CHANGEICONS" ] && "$CHANGEICONS" "$1" >/dev/null 2>&1; } ||
@@ -60,21 +81,50 @@ set_icons() {
 
 # The default desktop wallpaper is a Plasma wallpaper package (a folder of
 # screen-shaped images); Plasma picks the closest one for each screen.
-if [ "$LOOK" = light ]; then WALL=/usr/share/wallpapers/Nizho-Light; else WALL=/usr/share/wallpapers/Nizho-Dark; fi
+if [ "$STYLE" = dot ]; then WALLPREFIX=Nizho-Dot-; else WALLPREFIX=Nizho-; fi
+if [ "$LOOK" = light ]; then WALL=/usr/share/wallpapers/${WALLPREFIX}Light; else WALL=/usr/share/wallpapers/${WALLPREFIX}Dark; fi
 CUSTOM=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
 case "$CUSTOM" in ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-*) DESK_WALL=$WALL ;; *) DESK_WALL=$CUSTOM ;; esac
+
+# The Dot style has no accent. Going in: keep the user's accent keys (exactly, including "not set") in
+# a file and delete them. Going back: restore them from that file. See the header.
+SAVED_ACCENT="$HOME/.config/nizho/accent-before-dot"
+accent_key() { kreadconfig6 --file kdeglobals --group General --key "$1" --default __absent__ 2>/dev/null; }
+drop_accent() {
+    kwriteconfig6 --file kdeglobals --group General --key AccentColor --delete
+    kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper --delete
+}
+if [ "$STYLE" = dot ]; then
+    mkdir -p "$HOME/.config/nizho"
+    [ -e "$SAVED_ACCENT" ] ||
+        printf 'AccentColor=%s\naccentColorFromWallpaper=%s\n' "$(accent_key AccentColor)" "$(accent_key accentColorFromWallpaper)" > "$SAVED_ACCENT"
+    [ -z "$ACCENT_RGB" ] || printf 'AccentColor=%s\naccentColorFromWallpaper=false\n' "$ACCENT_RGB" > "$SAVED_ACCENT"
+    drop_accent
+elif [ -f "$SAVED_ACCENT" ]; then
+    while IFS='=' read -r k v; do
+        case "$k" in AccentColor|accentColorFromWallpaper)
+            if [ "$v" = __absent__ ]; then
+                kwriteconfig6 --file kdeglobals --group General --key "$k" --delete
+            else
+                kwriteconfig6 --file kdeglobals --group General --key "$k" "$v"
+            fi ;;
+        esac
+    done < "$SAVED_ACCENT"
+    rm -f "$SAVED_ACCENT"
+fi
 
 # Applying a scheme can rewrite the accent. With no accent argument, put back what the user had.
 KEEP_ACCENT=$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)
 KEEP_WALLACCENT=$(kreadconfig6 --file kdeglobals --group General --key accentColorFromWallpaper 2>/dev/null)
 
+if [ "$STYLE" = dot ]; then SCHEME_LIGHT=NizhoDotLight SCHEME_DARK=NizhoDot; else SCHEME_LIGHT=NizhoLight SCHEME_DARK=Nizho; fi
 if [ "$LOOK" = light ]; then
-    plasma-apply-colorscheme NizhoLight >/dev/null 2>&1 || true
+    plasma-apply-colorscheme "$SCHEME_LIGHT" >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-light >/dev/null 2>&1 || true
     set_icons Nizho-Light
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.light.desktop
 else
-    plasma-apply-colorscheme Nizho >/dev/null 2>&1 || true
+    plasma-apply-colorscheme "$SCHEME_DARK" >/dev/null 2>&1 || true
     plasma-apply-desktoptheme nizho-dark >/dev/null 2>&1 || true
     set_icons Nizho
     kwriteconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage org.nizho.dark.desktop
@@ -82,7 +132,11 @@ fi
 
 # The dock (Crystal Dock) has its own colour settings: match the look, and
 # restart it if it is running so it picks them up.
-if [ "$LOOK" = light ]; then
+if [ "$STYLE" = dot ] && [ "$LOOK" = light ]; then
+    dock_bg='#edf6f6f4' dock_border='#24000000' dock_dot='#d71921'
+elif [ "$STYLE" = dot ]; then
+    dock_bg='#eb101010' dock_border='#24ffffff' dock_dot='#d71921'
+elif [ "$LOOK" = light ]; then
     dock_bg='#99f6f7f9' dock_border='#33000000' dock_dot='#3c4148'
 else
     dock_bg='#a61c2027' dock_border='#33ffffff' dock_dot='#e6e8eb'
@@ -109,7 +163,10 @@ fi
 # The accent. None given: whatever the user has stays (restored if applying the scheme moved it).
 # Given: live through plasma-apply-colorscheme when it can, else written to kdeglobals. It stays
 # changeable in System Settings either way.
-if [ -z "$ACCENT_RGB" ]; then
+if [ "$STYLE" = dot ]; then
+    # No accent in this style; applying the scheme may have written one.
+    drop_accent
+elif [ -z "$ACCENT_RGB" ]; then
     [ "$(kreadconfig6 --file kdeglobals --group General --key AccentColor 2>/dev/null)" = "$KEEP_ACCENT" ] ||
         { [ -n "$KEEP_ACCENT" ] && kwriteconfig6 --file kdeglobals --group General --key AccentColor "$KEEP_ACCENT"; }
     [ "$(kreadconfig6 --file kdeglobals --group General --key accentColorFromWallpaper 2>/dev/null)" = "$KEEP_WALLACCENT" ] ||
@@ -155,5 +212,16 @@ if [ "$before" != "$after" ]; then
         sleep 0.5
     done
 fi
+# The top-bar clock: Doto in the Dot style (unless the user turned that off), and back to the
+# default font in the Nizho style, but only if Doto is what it has, so a font the user chose stays.
+if [ "$STYLE" = dot ] && ! grep -q off "$HOME/.config/nizho/dot-clock" 2>/dev/null; then
+    CLOCK_SET="w.writeConfig('fontFamily','Doto');"
+else
+    CLOCK_SET="if (w.readConfig('fontFamily','') == 'Doto') { w.writeConfig('fontFamily',''); }"
+fi
+dbus-send --session --type=method_call --dest=org.kde.plasmashell \
+    /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+    string:"var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets('org.kde.plasma.digitalclock'); for (var j = 0; j < ws.length; j++) { var w = ws[j]; w.currentConfigGroup = ['Appearance']; $CLOCK_SET w.reloadConfig(); } }" \
+    >/dev/null 2>&1 || true
 [ -e "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
 exit 0
