@@ -180,6 +180,8 @@ COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d
 COPY system/greenboot/check/ /usr/lib/greenboot/check/
 COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-unit-check
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
+COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
+COPY system/autostart/nizho-wallpaper-location.desktop /etc/xdg/autostart/nizho-wallpaper-location.desktop
 COPY convert/nizho-convert /usr/bin/nizho-convert
 COPY apps/nizho-install /usr/bin/nizho
 COPY apps/apps.json /usr/share/nizho/apps.json
@@ -619,6 +621,41 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
     done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=Nizho-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
+# One Nizho artwork (the ribbon) lit for morning, early afternoon, evening and night. Plasma's
+# dynamic wallpaper plugin blends between the lightings following the sun, and the same four are
+# also installed as plain wallpapers. The plugin's automatic location is off by default because it
+# asks the system location service, which can look the computer up over the network; nizho-wallpaper
+# fills the coordinates from the time zone instead. As shipped, the plugin also starts that service
+# every time the wallpaper loads, even with automatic location off; patch-location.py stops that.
+# The dynamic package has no metadata.json, like the plugin's own sample, so the Image plugin does
+# not list it as a picture it cannot show. Frame order in the AVIF: night, morning, day, evening.
+# The "Day" picture is shown to people as "Early afternoon".
+COPY desktop/wallpapers/dynamic/nizho-ribbon.avif /tmp/nizho-ribbon.avif
+COPY desktop/wallpapers/dynamic/patch-location.py /tmp/patch-location.py
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
+    d=/usr/share/wallpapers/Nizho-Ribbon && mkdir -p $d/contents/images && \
+    cp /tmp/nizho-ribbon.avif $d/contents/images/dynamic.avif && \
+    for m in Night:0:Night Morning:1:Morning Day:2:"Early afternoon" Evening:3:Evening; do \
+      name=${m%%:*}; rest=${m#*:}; n=${rest%%:*}; label=${rest#*:}; d=/usr/share/wallpapers/Nizho-Ribbon-$name; \
+      mkdir -p $d/contents/images && \
+      magick "/tmp/nizho-ribbon.avif[$n]" -quality 92 $d/contents/images/3840x2160.jpg && \
+      printf '{"KPlugin":{"Id":"Nizho-Ribbon-%s","Name":"Nizho Ribbon, %s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$name" "$label" > $d/metadata.json || exit 1; \
+    done && \
+    python3 -I /tmp/patch-location.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/ui && \
+    k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
+    python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
+    python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
+    for p in Nizho-Ribbon/contents/images/dynamic.avif Nizho-Ribbon-Night/contents/images/3840x2160.jpg Nizho-Ribbon-Morning/contents/images/3840x2160.jpg Nizho-Ribbon-Day/contents/images/3840x2160.jpg Nizho-Ribbon-Evening/contents/images/3840x2160.jpg; do \
+      test -s /usr/share/wallpapers/$p || exit 1; \
+    done && \
+    for n in Night Morning Day Evening; do \
+      test -s /usr/share/wallpapers/Nizho-Ribbon-$n/metadata.json || exit 1; \
+    done && \
+    test ! -e /usr/share/wallpapers/Nizho-Ribbon/metadata.json && \
+    rm /tmp/nizho-ribbon.avif /tmp/patch-location.py && \
+    dnf remove -y -q ImageMagick ImageMagick-heic && \
+    rpm -q plasma-wallpapers-dynamic
+
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
 COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
 COPY system/nizho-plasma-firstrun /usr/libexec/nizho-plasma-firstrun
@@ -834,7 +871,7 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
