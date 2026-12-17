@@ -131,6 +131,17 @@ exactly that: we haven't tried it.
 
 ### Desktop
 
+- **Dot style** (Settings > Appearance > Style, 17 Dec 2026). A second look next to the usual Nizho
+  one, in Light and Dark: black and white with red only for small marks, errors and delete buttons,
+  the ribbon wallpaper drawn in dots, the top-bar clock in Nizho Dot (a heavy round-dot version of the
+  OFL font Doto) and a Dot desktop clock. Going back to Nizho restores the accent, the clock's earlier
+  font and size, and removes the desktop clock. How each part was checked:
+  - top-bar clock font and the desktop clock: in a Nizho VM, with the font and widget copied in by hand;
+  - the Settings page: in a preview window on the development machine, not yet in a VM;
+  - the switch itself (`nizho-apply-look --style`), the colour schemes and the wallpapers: scripted tests
+    with stand-ins for the KDE tools;
+  - the whole switch on a built image: not yet.
+
 - **New setup and a Light/Dark look (Fedora 44 candidate).** A rewritten
   first-boot setup: choose Light or Dark, create your account, see where each
   privacy setting stands right now, then sign in. The login screen, desktop,

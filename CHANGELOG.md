@@ -6,12 +6,12 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 
 ### Added
 - Dot style (Settings > Appearance > Style), next to the usual Nizho style and working
-  with Light and Dark: black and white colours with red only for small marks and errors,
-  the ribbon wallpaper drawn in dots, a dot-matrix clock in the top bar (Nizho Dot, a
-  heavy round-dot version of the OFL font Doto) and a Dot clock on the desktop. Switching
-  back to Nizho restores your accent, wallpaper choice and clock font. Checked with
-  scripted tests and, for the top-bar clock, the desktop clock and the Settings page, in
-  a VM or a preview window; the whole switch has not yet run in a booted image.
+  with Light and Dark: black and white with red only for small marks, errors and delete
+  buttons, the ribbon wallpaper drawn in dots, a dot-matrix clock in the top bar (Nizho
+  Dot, a heavy round-dot version of the OFL font Doto) and a Dot desktop clock. Going
+  back to Nizho restores your accent and the top-bar clock's earlier font and size, and
+  removes the desktop clock. Which part was checked where is in docs/FEATURES.md; the
+  whole switch has not yet run on a built image.
 - Backup page in Settings and `nizho-backup`: encrypted backups of your files to a
   drive you choose. Tested on a development computer and, for the page, in a VM; not
   with a real drive.
