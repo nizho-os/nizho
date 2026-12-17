@@ -611,8 +611,6 @@ pub const DOT_TOKENS: &str = "
 .row-flat { border-bottom: 1px solid @border_ui; }
 list.boxed-list { border-top: 1px solid @border_ui; border-bottom: 1px solid @border_ui; }
 list.boxed-list > row { border-bottom: 1px solid @border_ui; }
-window list.nizho-nav > row:selected .side-bar { background-color: @red_mark; }
-window list.nizho-nav > row:focus-visible { outline: 2px solid @red_mark; outline-offset: -2px; }
 ";
 
 /// The two styles of Nizho's own apps. Nizho is the default; Dot is grey with dot-matrix type.
@@ -670,6 +668,17 @@ fn install(css: &str, priority: u32) {
     }
 }
 
+/// Dot rules that must beat an app's own stylesheet (apps add theirs at APPLICATION priority, above
+/// the shared theme): the red mark on the selected sidebar row and its keyboard focus ring. Loaded by
+/// follow_look() into a second provider just above APPLICATION; empty for the Nizho style.
+pub fn dot_overrides(style: Style) -> &'static str {
+    match style {
+        Style::Nizho => "",
+        Style::Dot => "list.nizho-nav > row:selected .side-bar { background-color: @red_mark; }\n\
+                       list.nizho-nav > row:focus-visible { outline: 2px solid @red_mark; outline-offset: -2px; }\n",
+    }
+}
+
 /// Follow the desktop's Light or Dark look (chosen in setup, changeable in
 /// Settings) and repaint live when it changes. Call once from an adwaita app's
 /// activate handler, instead of forcing dark. NIZHO_LOOK=light|dark overrides
@@ -689,12 +698,17 @@ pub fn follow_look() {
     let provider = gtk4::CssProvider::new();
     provider.load_from_data(&stylesheet_for(current_style(), manager.is_dark(), resolve_accent()));
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+    let overrides = gtk4::CssProvider::new();
+    overrides.load_from_data(dot_overrides(current_style()));
+    gtk4::style_context_add_provider_for_display(&display, &overrides, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     {
         let provider = provider.clone();
         manager.connect_dark_notify(move |m| provider.load_from_data(&stylesheet_for(current_style(), m.is_dark(), resolve_accent())));
     }
     watch_kdeglobals(move || {
-        provider.load_from_data(&stylesheet_for(current_style(), adw::StyleManager::default().is_dark(), resolve_accent()));
+        let style = current_style();
+        provider.load_from_data(&stylesheet_for(style, adw::StyleManager::default().is_dark(), resolve_accent()));
+        overrides.load_from_data(dot_overrides(style));
         crate::motion::apply();
     });
 }
@@ -1065,9 +1079,12 @@ mod tests {
             let red_lines: Vec<&str> = css.lines().filter(|l| l.contains("#d71921")).collect();
             assert_eq!(red_lines.len(), 1, "{red_lines:?}");
             assert!(red_lines[0].contains("@define-color red_mark"));
-            let users: Vec<&str> = css.lines().filter(|l| l.contains("@red_mark") && !l.contains("@define-color")).collect();
+            // The rules that use it sit in dot_overrides(), above the apps' own stylesheets.
+            assert!(!css.lines().any(|l| l.contains("@red_mark") && !l.contains("@define-color")));
+            let users: Vec<&str> = dot_overrides(Style::Dot).lines().filter(|l| l.contains("@red_mark")).collect();
             assert_eq!(users.len(), 2, "{users:?}");
             assert!(users.iter().all(|l| l.contains("list.nizho-nav")));
+            assert_eq!(dot_overrides(Style::Nizho), "");
             // Errors and destructive buttons keep a red of their own, so they still stand out.
             let danger = css.lines().find(|l| l.starts_with("@define-color danger")).unwrap();
             assert!(danger.contains("#ff6b66") || danger.contains("#b3141c"), "{danger}");
