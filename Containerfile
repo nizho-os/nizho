@@ -169,7 +169,6 @@ COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-
 COPY desktop/kwin-scripts/nizho-focus /usr/share/kwin/scripts/nizho-focus
 COPY system/systemd/nizho-priority.service /usr/lib/systemd/user/nizho-priority.service
 COPY system/dbus-1-org.nizho.Priority.service /usr/share/dbus-1/services/org.nizho.Priority.service
-RUN systemctl --global enable nizho-priority.service
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
 # browser. Restart just the graphics process instead.
@@ -224,7 +223,6 @@ COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf
 # the last successful download is over 3 days old (system/nizho-update-gate).
 COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
 COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf
-RUN chmod 755 /usr/libexec/nizho-update-gate
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
 # display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads
@@ -963,8 +961,8 @@ RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 # above. Fail the build if the package's own checks are missing.
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
-RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport && \
-    systemctl --global enable nizho-backup.timer
+RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate && \
+    systemctl --global enable nizho-backup.timer nizho-priority.service
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
     chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \

@@ -34,7 +34,7 @@ system_on() {
                 Name=*) name=${line#Name=} ;;
             esac
         done
-        [ "$active" = yes ] && [ "$remote" = no ] && [ "$seat" = seat0 ] && [ "$class" = user ] || continue
+        if [ "$active" != yes ] || [ "$remote" != no ] || [ "$seat" != seat0 ] || [ "$class" != user ]; then continue; fi
         [ -n "$name" ] || continue
         if $SYSTEMCTL --user --machine="$name@.host" is-active --quiet "$UNIT" 2>/dev/null; then
             return 0
