@@ -102,6 +102,9 @@ class NizhoGesturesFactory : public KWin::PluginFactory
 {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID NIZHO_PLUGIN_IID FILE "metadata.json")
+    // Without this, KWin's qobject_cast to PluginFactory fails and it refuses the plugin
+    // ("Failed to get plugin factory"), the same as KWin's own plugins declare it.
+    Q_INTERFACES(KWin::PluginFactory)
 
 public:
     std::unique_ptr<KWin::Plugin> create() const override

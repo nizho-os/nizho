@@ -33,6 +33,12 @@ if(NIZHO_GESTURES_PLUGIN)
     set_target_properties(nizho-gestures PROPERTIES PREFIX "")
     target_link_libraries(nizho-gestures PRIVATE KWin::kwin Qt6::Core Qt6::Gui Qt6::DBus KF6::ConfigCore)
 
+    # Loads the built plugin the way KWin does (QPluginLoader, then a cast to PluginFactory),
+    # so a plugin KWin would refuse fails the build instead of shipping.
+    add_executable(check_load check_load.cpp)
+    target_link_libraries(check_load PRIVATE KWin::kwin Qt6::Core)
+    add_dependencies(check_load nizho-gestures)
+
     # KWin loads binary plugins from <qt plugin dir>/kwin/plugins.
     install(TARGETS nizho-gestures DESTINATION ${KDE_INSTALL_QTPLUGINDIR}/kwin/plugins)
 endif()
