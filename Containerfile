@@ -137,6 +137,7 @@ COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-
 # window in front, nizho-priority marks its cgroup, uresourced does the weighting.
 COPY desktop/kwin-scripts/nizho-focus /usr/share/kwin/scripts/nizho-focus
 COPY system/systemd/nizho-priority.service /usr/lib/systemd/user/nizho-priority.service
+COPY system/dbus-1-org.nizho.Priority.service /usr/share/dbus-1/services/org.nizho.Priority.service
 RUN systemctl --global enable nizho-priority.service
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
