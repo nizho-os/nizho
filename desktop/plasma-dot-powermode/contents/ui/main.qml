@@ -41,64 +41,65 @@ PlasmoidItem {
             ppc.setProfile(upcoming)
     }
 
-    fullRepresentation: DotTile {
-        id: tile
-        kind: "k"
-        interactive: root.usable
-        implicitWidth: Dot.tile
-        implicitHeight: Dot.tile
-
-        Accessible.role: Accessible.Button
-        Accessible.name: ModeText.accessible(ppc.isPowerProfileDaemonInstalled, ppc.profiles, ppc.activeProfile,
-                                             root.upcoming, i18n)
-        Accessible.onPressAction: root.activate()
-
-        Text {
-            x: Dot.padding
-            y: Dot.padding
-            width: parent.width - Dot.padding * 2
-            text: root.notice !== "" ? root.notice : i18n("POWER MODE")
-            color: tile.fg
-            font.family: Dot.textFont
-            font.pixelSize: Dot.captionSize
-            font.letterSpacing: root.notice !== "" ? 0 : 0.8
-            wrapMode: Text.WordWrap
-            maximumLineCount: 3
-            elide: Text.ElideRight
-        }
-
-        DotIcon {
-            x: Dot.padding
-            anchors.bottom: valueText.top
-            anchors.bottomMargin: 6
-            name: "gauge"
-            fg: tile.fg
-        }
-
-        Text {
-            id: valueText
-            visible: root.usable
-            x: Dot.padding
-            width: parent.width - Dot.padding * 2
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Dot.padding
-            text: ModeText.label(ppc.activeProfile, i18n)
-            color: tile.fg
-            font.family: Dot.numberFont
-            font.pixelSize: 15
-            fontSizeMode: Text.HorizontalFit
-            minimumPixelSize: 10
-        }
-
-        MouseArea {
+    fullRepresentation: DotFrame {
+        DotTile {
+            id: tile
             anchors.fill: parent
-            enabled: root.usable
-            cursorShape: root.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
-            onClicked: { tile.forceActiveFocus(); root.activate() }
-        }
+            kind: "k"
+            interactive: root.usable
 
-        Keys.onSpacePressed: root.activate()
-        Keys.onReturnPressed: root.activate()
-        Keys.onEnterPressed: root.activate()
+            Accessible.role: Accessible.Button
+            Accessible.name: ModeText.accessible(ppc.isPowerProfileDaemonInstalled, ppc.profiles, ppc.activeProfile,
+                                                 root.upcoming, i18n)
+            Accessible.onPressAction: root.activate()
+
+            Text {
+                x: Dot.padding
+                y: Dot.padding
+                width: parent.width - Dot.padding * 2
+                text: root.notice !== "" ? root.notice : i18n("POWER MODE")
+                color: tile.fg
+                font.family: Dot.textFont
+                font.pixelSize: Dot.captionSize
+                font.letterSpacing: root.notice !== "" ? 0 : 0.8
+                wrapMode: Text.WordWrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+
+            DotIcon {
+                x: Dot.padding
+                anchors.bottom: valueText.top
+                anchors.bottomMargin: 6
+                name: "gauge"
+                fg: tile.fg
+            }
+
+            Text {
+                id: valueText
+                visible: root.usable
+                x: Dot.padding
+                width: parent.width - Dot.padding * 2
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Dot.padding
+                text: ModeText.label(ppc.activeProfile, i18n)
+                color: tile.fg
+                font.family: Dot.numberFont
+                font.pixelSize: 15
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.usable
+                cursorShape: root.usable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: { tile.forceActiveFocus(); root.activate() }
+            }
+
+            Keys.onSpacePressed: root.activate()
+            Keys.onReturnPressed: root.activate()
+            Keys.onEnterPressed: root.activate()
+        }
     }
 }

@@ -1,6 +1,7 @@
 module org.nizho.dot
 Dot 1.0 Dot.js
 DotTile 1.0 DotTile.qml
+DotFrame 1.0 DotFrame.qml
 DotPill 1.0 DotPill.qml
 DotCircle 1.0 DotCircle.qml
 DotIcon 1.0 DotIcon.qml

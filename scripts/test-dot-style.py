@@ -241,8 +241,22 @@ class DotWidgetCommon(unittest.TestCase):
     def test_sizes(self):
         js = (self.COMMON / "Dot.js").read_text()
         for name, value in (("tile", 118), ("radius", 26), ("pillHeight", 52), ("circleButton", 52),
-                            ("padding", 14), ("captionSize", "10.5"), ("dotMid", 26), ("dotBig", 44)):
+                            ("padding", 14), ("gap", 14), ("captionSize", "10.5"), ("dotMid", 26), ("dotBig", 44)):
             self.assertRegex(js, r"var %s = %s\b" % (name, value))
+
+    def test_frame_sizes_come_from_tile_and_gap(self):
+        js = (self.COMMON / "Dot.js").read_text()
+        self.assertIn("function frameSize(cols, rows)", js)
+        self.assertIn("{ w: cols * tile + (cols - 1) * gap, h: rows * tile + (rows - 1) * gap }", js)
+        frame = (self.COMMON / "DotFrame.qml").read_text()
+        self.assertIn("Layout.minimumWidth: baseW * 0.75", frame)
+        self.assertIn("readonly property real s: Math.min(width / baseW, height / baseH)", frame)
+
+    def test_every_dot_widget_draws_on_a_dot_frame(self):
+        mains = sorted(self.ROOT.glob("desktop/plasma-dot-*/contents/ui/main.qml"))
+        self.assertTrue(mains)
+        for qml in mains:
+            self.assertRegex(qml.read_text(), r"fullRepresentation: DotFrame \{", str(qml))
 
     def test_text_contrast_is_at_least_4_5(self):
         for key, (bg, fg) in self.TABLE.items():

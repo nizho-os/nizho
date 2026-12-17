@@ -6,6 +6,7 @@ var radius = 26
 var pillHeight = 52
 var circleButton = 52
 var padding = 14
+var gap = 14
 var captionSize = 10.5
 var dotMid = 26
 var dotBig = 44
@@ -31,4 +32,9 @@ function mark(kind, dark) {
         return colours("c", dark).fg
     var tileIsDark = (kind === "k") ? !dark : dark
     return tileIsDark ? "#5B7CFF" : "#1F3FD1"
+}
+
+// Size of a widget frame that spans cols x rows tiles, with the wall's gap between them.
+function frameSize(cols, rows) {
+    return { w: cols * tile + (cols - 1) * gap, h: rows * tile + (rows - 1) * gap }
 }
