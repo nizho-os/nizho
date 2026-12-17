@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "The time in the Nizho Dot dot-matrix font, with the date",
+        "Icon": "preferences-system-time",
+        "Id": "org.nizho.dotclock",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

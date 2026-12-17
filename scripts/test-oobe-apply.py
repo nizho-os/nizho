@@ -972,6 +972,31 @@ class ApplyLookTests(unittest.TestCase):
         self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
         self.assertNotIn("writeConfig('fontSize',16)", script)
 
+    def widget_scripts(self):
+        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dotclock' in a]
+
+    def test_the_desktop_clock_is_added_once_and_removed_on_return(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        added = self.widget_scripts()
+        self.assertEqual(len(added), 1, added)
+        self.assertIn("addWidget('org.nizho.dotclock'", added[0])
+        self.assertIn("widgets('org.nizho.dotclock').length == 0", added[0])
+        # A light/dark switch inside Dot doesn't add it again (a clock the user removed stays removed).
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(self.widget_scripts(), [])
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
+        removed = self.widget_scripts()
+        self.assertEqual(len(removed), 1, removed)
+        self.assertIn("widgets('org.nizho.dotclock')", removed[0])
+        self.assertIn(".remove()", removed[0])
+        self.assertNotIn("addWidget", removed[0])
+        # Nizho to Nizho touches no widget.
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.assertEqual(self.widget_scripts(), [])
+
     def test_the_dot_clock_can_be_turned_off(self):
         (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
         (self.root / 'home/alice/.config/nizho/dot-clock').write_text('off\n')

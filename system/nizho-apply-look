@@ -69,6 +69,8 @@ before="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(k
 
 mkdir -p "$HOME/.config"
 printf '%s\n' "$LOOK" > "$HOME/.config/nizho-look"
+OLD_STYLE=$(cat "$HOME/.config/nizho-style" 2>/dev/null || true)
+[ "$OLD_STYLE" = dot ] || OLD_STYLE=nizho
 printf '%s\n' "$STYLE" > "$HOME/.config/nizho-style"
 
 # Fedora ships the icon switcher in libexec; other distros in lib.
@@ -227,5 +229,19 @@ dbus-send --session --type=method_call --dest=org.kde.plasmashell \
     /PlasmaShell org.kde.PlasmaShell.evaluateScript \
     string:"var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets('org.kde.plasma.digitalclock'); for (var j = 0; j < ws.length; j++) { var w = ws[j]; w.currentConfigGroup = ['Appearance']; $CLOCK_SET w.reloadConfig(); } }" \
     >/dev/null 2>&1 || true
+# The Dot clock widget on the desktop: added once, on the first screen, when the style changes to Dot
+# (not on light/dark or accent re-runs, so a clock the user removed stays removed), and every one of
+# them removed when the style changes back to Nizho. No other widget is touched.
+if [ "$STYLE" = dot ] && [ "$OLD_STYLE" != dot ]; then
+    dbus-send --session --type=method_call --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+        string:"var d = desktopForScreen(0); if (d && d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 380, 190); }" \
+        >/dev/null 2>&1 || true
+elif [ "$STYLE" = nizho ] && [ "$OLD_STYLE" = dot ]; then
+    dbus-send --session --type=method_call --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+        string:"var ds = desktops(); for (var i = 0; i < ds.length; i++) { var ws = ds[i].widgets('org.nizho.dotclock'); for (var j = 0; j < ws.length; j++) { ws[j].remove(); } }" \
+        >/dev/null 2>&1 || true
+fi
 [ -e "$DESK_WALL" ] && plasma-apply-wallpaperimage "$DESK_WALL" >/dev/null 2>&1
 exit 0

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Checks the Dot style colour schemes: same layout as their sources, no green, red only on focus, plain grey."""
+"""Checks the Dot style: colour schemes (same layout as their sources, no green, red only on focus, plain
+grey), the Nizho Dot font, and the desktop clock widget's wiring."""
 import configparser
+import json
 import os
+import pathlib
 import re
 import unittest
 
@@ -67,6 +70,17 @@ class DotFont(unittest.TestCase):
         self.assertEqual(font["name"].getDebugName(1), "Nizho Dot")
         self.assertNotIn("fvar", font)
 
+
+
+class DotClockWidget(unittest.TestCase):
+    def test_the_widget_id_matches_where_the_image_installs_it(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        meta = json.loads((root / "desktop/plasma-dotclock/metadata.json").read_text())
+        self.assertEqual(meta["KPlugin"]["Id"], "org.nizho.dotclock")
+        self.assertIn("COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock",
+                      (root / "Containerfile").read_text())
+        qml = (root / "desktop/plasma-dotclock/contents/ui/main.qml").read_text()
+        self.assertIn('font.family: "Nizho Dot"', qml)
 
 if __name__ == "__main__":
     unittest.main()
