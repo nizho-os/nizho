@@ -183,7 +183,7 @@ class DotWidgetCommon(unittest.TestCase):
     TABLE = {("w", False): ("#ffffff", "#111111"), ("w", True): ("#1c1c1c", "#f2f2f0"),
              ("k", False): ("#141414", "#f2f2f0"), ("k", True): ("#f2f2f0", "#111111"),
              ("c", False): ("#1F3FD1", "#ffffff"), ("c", True): ("#3D5AFE", "#ffffff")}
-    MARK = {False: "#1F3FD1", True: "#5B7CFF"}
+    MARK_ON_DARK_TILE, MARK_ON_LIGHT_TILE = "#5B7CFF", "#1F3FD1"
 
     @classmethod
     def folders(cls):
@@ -201,7 +201,7 @@ class DotWidgetCommon(unittest.TestCase):
         m = re.search(r'return dark \? %s : %s\s*\}' % (pair, pair), js)
         assert m
         out[("w", True)], out[("w", False)] = m.group(1, 2), m.group(3, 4)
-        return out, re.search(r'function mark\(dark\)\s*\{\s*return dark \? "(#\w+)" : "(#\w+)"', js).group(1, 2)
+        return out
 
     def test_every_org_kde_import_is_in_imports(self):
         listed = set((self.COMMON / "IMPORTS").read_text().split())
@@ -227,10 +227,16 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertTrue((self.COMMON / "Dot.js").read_text().startswith(".pragma library"))
 
     def test_colours_equal_the_approved_table(self):
-        got, mark = self.colours_from_source()
+        got = self.colours_from_source()
         for key, want in self.TABLE.items():
             self.assertEqual(tuple(c.lower() for c in got[key]), tuple(c.lower() for c in want), key)
-        self.assertEqual(tuple(m.lower() for m in mark), (self.MARK[True].lower(), self.MARK[False].lower()))
+
+    def test_mark_is_chosen_by_tile_not_by_theme(self):
+        js = (self.COMMON / "Dot.js").read_text()
+        self.assertIn("function mark(kind, dark)", js)
+        self.assertIn('var tileIsDark = (kind === "k") ? !dark : dark', js)
+        self.assertIn('return tileIsDark ? "%s" : "%s"' % (self.MARK_ON_DARK_TILE, self.MARK_ON_LIGHT_TILE), js)
+        self.assertNotIn("mark(dark)", js)
 
     def test_sizes(self):
         js = (self.COMMON / "Dot.js").read_text()
@@ -243,8 +249,27 @@ class DotWidgetCommon(unittest.TestCase):
             self.assertGreaterEqual(contrast(bg, fg), 4.5, key)
 
     def test_mark_contrast_on_its_tiles_is_at_least_3(self):
-        for dark in (False, True):
-            self.assertGreaterEqual(contrast(self.MARK[dark], self.TABLE[("w", dark)][0]), 3, dark)
+        pairs = [("#5B7CFF", "#141414"), ("#5B7CFF", "#1c1c1c"), ("#1F3FD1", "#ffffff"), ("#1F3FD1", "#f2f2f0")]
+        for mark, tile in pairs:
+            self.assertGreaterEqual(contrast(mark, tile), 3, (mark, tile))
+        # The pairs are the tiles the rule picks: w/Dark and k/Light are dark tiles, w/Light and k/Dark are light.
+        self.assertEqual(self.TABLE[("k", False)][0], "#141414")
+        self.assertEqual(self.TABLE[("w", True)][0], "#1c1c1c")
+        self.assertEqual(self.TABLE[("w", False)][0], "#ffffff")
+        self.assertEqual(self.TABLE[("k", True)][0], "#f2f2f0")
+
+    def test_toggles_are_black_when_on_and_icons_use_file_urls(self):
+        for name in ("DotCircle.qml", "DotPill.qml"):
+            text = (self.COMMON / name).read_text()
+            self.assertIn('property string checkedKind: "k"', text, name)
+            self.assertIn("Dot.colours(checked ? checkedKind : kind, dark)", text, name)
+            self.assertNotIn('checked ? "c"', text, name)
+        self.assertIn('"file:///usr/share/nizho/dot-glyphs/"', (self.COMMON / "DotIcon.qml").read_text())
+
+    def test_only_interactive_tiles_take_focus(self):
+        text = (self.COMMON / "DotTile.qml").read_text()
+        self.assertIn("property bool interactive: false", text)
+        self.assertIn("activeFocusOnTab: interactive", text)
 
     def test_every_icon_a_qml_file_names_exists(self):
         icons = self.COMMON / "icons"
@@ -284,13 +309,12 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertNotIn("icons", copy[0])
         self.assertIn("COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/\n", text)
         self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt\n", text)
-        self.assertIn("COPY desktop/plasma-dot-common/IMPORTS /tmp/dot-imports\n", text)
-        run = text[text.index("COPY desktop/plasma-dot-common/IMPORTS"):]
+        self.assertIn("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports", text)
+        run = text[text.index("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS"):]
         run = run[:run.index("\n# ")] if "\n# " in run else run
         self.assertIn("/usr/lib64/qt6/qml/$m/qmldir", run)
         self.assertIn("exit 1", run)
         self.assertIn("/usr/share/dbus-1/services/org.kde.kscreen.osdService.service", run)
-        self.assertIn("rm -f /tmp/dot-imports", run)
 
 
 if __name__ == "__main__":

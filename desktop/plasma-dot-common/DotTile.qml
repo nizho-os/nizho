@@ -8,6 +8,8 @@ Rectangle {
 
     property string kind: "w"
     property string shape: "square"
+    // True only on a tile that can be clicked: then it joins the Tab order and shows the focus ring.
+    property bool interactive: false
     readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
     readonly property color bg: Dot.colours(kind, dark).bg
     readonly property color fg: Dot.colours(kind, dark).fg
@@ -16,7 +18,7 @@ Rectangle {
     implicitHeight: Dot.tile
     radius: shape === "circle" ? Math.min(width, height) / 2 : Dot.radius
     color: bg
-    activeFocusOnTab: true
+    activeFocusOnTab: interactive
 
     Accessible.role: Accessible.Pane
 
@@ -27,6 +29,6 @@ Rectangle {
         color: "transparent"
         border.width: 2
         border.color: tile.fg
-        visible: tile.activeFocus
+        visible: tile.interactive && tile.activeFocus
     }
 }

@@ -23,7 +23,12 @@ function colours(kind, dark) {
     return dark ? { bg: "#1c1c1c", fg: "#f2f2f0" } : { bg: "#ffffff", fg: "#111111" }
 }
 
-// Cobalt for small accents (second hand, chart dots) on the tiles.
-function mark(dark) {
-    return dark ? "#5B7CFF" : "#1F3FD1"
+// Cobalt for small accents (second hand, chart dots) on a tile of the given kind. It must read on that tile:
+// the light cobalt on dark tiles (w in Dark, k in Light), the deep cobalt on light tiles (w in Light, k in Dark).
+// A cobalt tile (c) never takes a mark; it gets its own text colour.
+function mark(kind, dark) {
+    if (kind === "c")
+        return colours("c", dark).fg
+    var tileIsDark = (kind === "k") ? !dark : dark
+    return tileIsDark ? "#5B7CFF" : "#1F3FD1"
 }

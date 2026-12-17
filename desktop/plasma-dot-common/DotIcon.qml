@@ -10,7 +10,7 @@ Kirigami.Icon {
 
     implicitWidth: 22
     implicitHeight: 22
-    source: name.length > 0 ? "/usr/share/nizho/dot-glyphs/" + name + ".svg" : ""
+    source: name.length > 0 ? "file:///usr/share/nizho/dot-glyphs/" + name + ".svg" : ""
     isMask: true
     color: fg
 }

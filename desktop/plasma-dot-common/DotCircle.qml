@@ -8,14 +8,16 @@ Rectangle {
 
     property string kind: "w"
     property bool checked: false
+    // An ON toggle is black (kind "k"); only mic off, focus running and recording use "c".
+    property string checkedKind: "k"
     property alias text: label.text
     default property alias content: row.data
     required property string accessibleName
     signal clicked()
 
     readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
-    readonly property color bg: Dot.colours(checked ? "c" : kind, dark).bg
-    readonly property color fg: Dot.colours(checked ? "c" : kind, dark).fg
+    readonly property color bg: Dot.colours(checked ? checkedKind : kind, dark).bg
+    readonly property color fg: Dot.colours(checked ? checkedKind : kind, dark).fg
 
     implicitWidth: Dot.circleButton
     implicitHeight: Dot.circleButton
