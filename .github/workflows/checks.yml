@@ -58,6 +58,8 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-nizho-wallpaper.py"
+      - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
@@ -121,6 +123,8 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-nizho-wallpaper.py"
+      - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
@@ -187,6 +191,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test the wallpaper helper's arguments and the place it picks from the time zone
+        run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Check the udev rule that starts ModemManager when a modem appears
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
       - name: Check that the on-screen keyboard login step is plain POSIX shell
