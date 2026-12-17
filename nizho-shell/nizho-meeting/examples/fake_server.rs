@@ -22,6 +22,42 @@ impl Fake {
 struct Notif(Fake);
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notif {
+    /// Prints what was asked for. With FAKE_ACTION=1 it then answers with the
+    /// "turn-off" action after a moment, as a click on the button would.
+    #[allow(clippy::too_many_arguments)]
+    async fn notify(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        app: String,
+        _replaces: u32,
+        icon: String,
+        summary: String,
+        body: String,
+        actions: Vec<String>,
+        hints: HashMap<String, OwnedValue>,
+        _expire: i32,
+    ) -> u32 {
+        let mut k: Vec<_> = hints.iter().map(|(k, v)| format!("{k}={v:?}")).collect();
+        k.sort();
+        println!("notif NOTIFY app={app:?} icon={icon:?} summary={summary:?} body={body:?} actions={actions:?} hints={k:?}");
+        if std::env::var_os("FAKE_ACTION").is_some() {
+            let c = conn.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let _ = c
+                    .emit_signal(
+                        None::<&str>,
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "ActionInvoked",
+                        &(42u32, "turn-off"),
+                    )
+                    .await;
+            });
+        }
+        42
+    }
+
     fn inhibit(&mut self, app: String, reason: String, hints: HashMap<String, OwnedValue>) -> u32 {
         let k: Vec<_> = hints.keys().cloned().collect();
         self.0.inhibit(&format!("app={app:?} reason={reason:?} hints={k:?}"))
