@@ -1108,6 +1108,29 @@ fn page_devices() -> gtk4::Widget {
     }
 
     b.append(&group);
+
+    // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
+    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+    if pads != devices::TouchpadState::None {
+        let g = adw::PreferencesGroup::new();
+        if pads == devices::TouchpadState::TwoFingersOnly {
+            let row = adw::ActionRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_TWO_FINGERS);
+            g.add(&row);
+        } else {
+            let row = adw::SwitchRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_SUBTITLE);
+            let kwinrc = glib::home_dir().join(".config/kwinrc");
+            row.set_active(devices::gestures_enabled(&std::fs::read_to_string(&kwinrc).unwrap_or_default()));
+            row.connect_active_notify(|row| {
+                let _ = Command::new("kwriteconfig6").args(devices::gestures_write_args(row.is_active())).status();
+            });
+            g.add(&row);
+        }
+        b.append(&g);
+    }
     b.upcast()
 }
 

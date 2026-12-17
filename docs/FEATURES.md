@@ -212,6 +212,13 @@ exactly that: we haven't tried it.
   Alt+`, Ctrl+F3 and Meta+Ctrl+Shift+arrows were not pressed, and two more were
   pressed without checking the result. The list is in
   [docs/SHORTCUTS.md](SHORTCUTS.md). Not yet on hardware.
+- **Touchpad gestures: three fingers up for the overview, down for the desktop.**
+  A small KWin plugin (`desktop/kwin-gestures`) handles those two swipes. Left and
+  right, and four-finger gestures, stay Plasma's own. Settings > Devices has a switch
+  that appears only when a touchpad is found; on a touchpad that reports two fingers it
+  says so instead. Unit tests cover the decision and the Settings logic. It has not been
+  run in a VM or on a touchpad yet; `scripts/vm/touchpad-swipe.py` is the VM test.
+  Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not
