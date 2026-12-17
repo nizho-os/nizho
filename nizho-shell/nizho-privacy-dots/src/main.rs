@@ -166,6 +166,8 @@ struct Anchor {
 struct Shared {
     anchors: HashMap<String, Anchor>,
     run_screen: String,
+    /// Meeting mode is on (org.nizho.Meeting1 has an owner): no run animation.
+    meeting_on: bool,
     slowmo: u32,
     watchers: HashMap<String, Box<dyn FnOnce()>>,
     // For the corner dots on screens whose bar shows none.
@@ -356,7 +358,8 @@ fn monitors_of(display: &gdk::Display) -> Vec<gdk::Monitor> {
 /// Work out which screen runs the animation; announce it only when it changes.
 fn update_run_screen(display: &gdk::Display, shared: &SharedRef, conn: &ConnRef) {
     let connectors: Vec<String> = monitors_of(display).iter().filter_map(|m| m.connector()).map(|c| c.to_string()).collect();
-    let chosen = motion::run_screen(&connectors, std::env::var("NIZHO_DOTS_RUN_SCREEN").ok().as_deref()).unwrap_or_default();
+    let meeting_on = shared.borrow().meeting_on;
+    let chosen = motion::run_screen_for(meeting_on, &connectors, std::env::var("NIZHO_DOTS_RUN_SCREEN").ok().as_deref()).unwrap_or_default();
     if shared.borrow().run_screen == chosen {
         return;
     }
@@ -575,6 +578,7 @@ fn build(app: &gtk4::Application) {
     let shared: SharedRef = Rc::new(RefCell::new(Shared {
         anchors: HashMap::new(),
         run_screen: String::new(),
+        meeting_on: false,
         slowmo,
         watchers: HashMap::new(),
         app: app.clone(),
@@ -636,10 +640,31 @@ fn build(app: &gtk4::Application) {
     {
         let (shared, conn) = (shared.clone(), published.conn.clone());
         let display2 = display.clone();
+        let shared_meeting = shared.clone();
         let refresh: Rc<dyn Fn()> = Rc::new(move || {
             update_run_screen(&display2, &shared, &conn);
             update_corners(&shared);
         });
+        // Meeting mode (org.nizho.Meeting1 owned): publish no run screen, so every bar shows its dots
+        // at once instead of the slide. Plays no part in detecting anything.
+        {
+            let (on, off) = (refresh.clone(), refresh.clone());
+            let (shared_on, shared_off) = (shared_meeting.clone(), shared_meeting);
+            let id = gio::bus_watch_name(
+                gio::BusType::Session,
+                "org.nizho.Meeting1",
+                gio::BusNameWatcherFlags::NONE,
+                move |_, _, _| {
+                    shared_on.borrow_mut().meeting_on = true;
+                    on();
+                },
+                move |_, _| {
+                    shared_off.borrow_mut().meeting_on = false;
+                    off();
+                },
+            );
+            let _ = id; // watched for as long as the process runs
+        }
         // A screen that was just plugged in is listed before its connector name is known (seen in a VM
         // with a hot-plugged second output), so look again when the name arrives.
         let watch_connector = {
