@@ -6,8 +6,8 @@ particular app works.
 
 ## What the read-only system changes
 
-- Apps come from Flathub through Capsule or `nizho install`. Windows `.exe` files and `.deb`
-  packages do not install.
+- Apps come from Flathub through App Library or `nizho install`. `.deb` packages do not install. Windows
+  programs (`.exe`, `.msi`) are not installed on the system either; see Windows programs below.
 - Nizho does not support adding other system packages. Use a Flatpak app, or ask us.
 - A browser extension that talks to a password manager on the computer may not be able to reach it
   when the browser is a Flatpak. Nizho's own Firefox is not a Flatpak.
@@ -43,6 +43,26 @@ particular app works.
 - **Command-line tools.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
 
 If an app you need is not on this page, assume it is untested.
+
+## Windows programs
+
+- **Opening a .exe or .msi.** If Bottles (`com.usebottles.bottles` on Flathub) is installed, the
+  file opens in Bottles, where you choose which bottle (Windows environment) to use. If Bottles is
+  not installed, Nizho shows a dialog that explains this and offers to show Bottles in App Library.
+  Nothing is installed for you. The first time Bottles starts, it downloads the Windows parts it
+  needs, so open the file again after that.
+- **Other Windows files.** Files ending in .dll, .sys, .efi, .ocx, .cpl, .drv or .scr are parts of
+  Windows programs, not programs. They cannot be opened on their own.
+- **Many programs run, not all.** Games with anti-cheat, programs that install drivers and programs
+  that need parts of the Windows kernel generally do not run. To check one program, search the
+  Wine AppDB (appdb.winehq.org) or, for games, ProtonDB (protondb.com). Nizho has no list of its own.
+- **Permissions.** Bottles runs as a Flatpak with wide permissions (all devices, X11, developer
+  features). Nizho does not treat that as a security boundary, and Wine does not make a program
+  safe. Do not run a program you would not run on Windows.
+- **Changing the choice.** In Dolphin, right-click the file, choose Open With, pick another
+  program and tick Remember. Or use System Settings, Default Applications. Your choice
+  replaces Nizho's default.
+- Tested: (to be filled after the VM test)
 
 ## What was checked for the Office fonts
 

@@ -20,7 +20,7 @@ Discover, Installed, Updates, Repositories, History and Settings. Existing Apps,
 Running and Favorites views are preserved. Apps retains the previous per-user
 Flatpak workflow; the new service manages the system Flatpak installation.
 These scopes are displayed explicitly. Per-user package migration is not done.
-The desktop launcher is named Archon Package Center.
+The desktop launcher is named App Library.
 
 On Nizho, the Archon CLI routes search, list, info, repositories, history,
 capabilities, install, remove, plan and application upgrades through the same
