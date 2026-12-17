@@ -387,13 +387,25 @@ fn current_accent() -> &'static str {
 /// The default Nizho wallpaper for a look: the Plasma wallpaper package folder (Nizho-Light /
 /// Nizho-Dark), from which Plasma picks the image for each screen. It is the same for every
 /// accent, as in nizho-apply-look; the old -blue pictures stay installed but are not used.
-fn default_wallpaper(look: &str) -> String {
-    if look == "light" {
-        "/usr/share/wallpapers/Nizho-Light".to_string()
-    } else {
-        "/usr/share/wallpapers/Nizho-Dark".to_string()
-    }
+fn default_wallpaper(style: &str, look: &str) -> String {
+    let base = if style == "dot" { "Nizho-Dot-" } else { "Nizho-" };
+    let shade = if look == "light" { "Light" } else { "Dark" };
+    format!("/usr/share/wallpapers/{base}{shade}")
 }
+
+/// The style in use: "dot" or "nizho". nizho-apply-look keeps it in ~/.config/nizho-style.
+fn current_style() -> &'static str {
+    let p = gtk4::glib::user_config_dir().join("nizho-style");
+    if std::fs::read_to_string(p).map(|s| s.trim() == "dot").unwrap_or(false) { "dot" } else { "nizho" }
+}
+
+/// Whether the Dot style shows the clock in the dot font (~/.config/nizho/dot-clock; on unless "off").
+fn dot_clock_on() -> bool {
+    let p = gtk4::glib::user_config_dir().join("nizho").join("dot-clock");
+    std::fs::read_to_string(p).map(|s| s.trim() != "off").unwrap_or(true)
+}
+
+const DOT_ACCENT_NOTE: &str = "Dot uses black, white and one red mark. Your accent comes back when you switch to Nizho.";
 
 /// True for a stored wallpaper path that is one of Nizho's own defaults (old single PNGs or the
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
@@ -403,7 +415,7 @@ fn is_default_wallpaper(p: &str) -> bool {
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Appearance", "Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
+    let b = page_box("Appearance", "A style, light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
@@ -413,7 +425,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         .join("nizho").join("wallpaper");
     let current_path = std::fs::read_to_string(&saved_wp)
         .ok()
-        .unwrap_or_else(|| default_wallpaper(current_look()));
+        .unwrap_or_else(|| default_wallpaper(current_style(), current_look()));
 
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
@@ -469,6 +481,10 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     const ACCENT_NOTE: &str = "The boot screen stays green.";
     const CUSTOM_NOTE: &str = "A custom accent is set. The boot screen stays green.";
     accent_row.set_subtitle(if current_accent() == "custom" { CUSTOM_NOTE } else { ACCENT_NOTE });
+    if current_style() == "dot" {
+        accent_row.set_subtitle(DOT_ACCENT_NOTE);
+        accent_row.set_sensitive(false);
+    }
     let swatch_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     swatch_box.set_valign(gtk4::Align::Center);
     let presets = nizho_shell_common::theme::listed_accents();
@@ -534,7 +550,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 note.set_subtitle(ACCENT_NOTE);
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                    wp.set_subtitle(&default_wallpaper(current_style(), look));
                 }
             });
         });
@@ -559,7 +575,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 // Show the wallpaper that is now in use (unless the user picked their own).
                 let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
                 if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                    wp.set_subtitle(&default_wallpaper(current_style(), look));
                 }
             });
         });
@@ -595,9 +611,136 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wire up Reset button
     let wp_row_ref2 = wp_row.clone();
     reset_btn.connect_clicked(move |_| {
-        let default = default_wallpaper(current_look());
+        let default = default_wallpaper(current_style(), current_look());
         apply_wallpaper(default, wp_row_ref2.clone());
     });
+
+    // Style: Nizho (the ribbon, an accent colour) or Dot (black and white, a dot-matrix clock,
+    // one red mark). Both work with Light and Dark; nizho-apply-look does the switching.
+    let style_group = adw::PreferencesGroup::new();
+    style_group.set_title("Style");
+    style_group.set_description(Some("Changes the look of the desktop and Nizho's own apps. Your files and apps stay the same."));
+    let style_css = gtk4::CssProvider::new();
+    style_css.load_from_data(
+        ".style-card { padding: 6px; border-radius: 14px; background: none; }\n\
+         .style-card:checked { box-shadow: 0 0 0 2px @window_fg_color; }\n\
+         .style-preview { min-width: 168px; min-height: 96px; border-radius: 10px; border: 1px solid alpha(@window_fg_color, 0.14); }\n\
+         .style-preview-nizho { background-image: linear-gradient(160deg, #f4f1ea, #d9e8cf 55%, #eae6df); }\n\
+         .style-preview-dot { background-color: #eeeeec; background-image: radial-gradient(circle, rgba(0,0,0,0.16) 1px, transparent 1.5px); background-size: 6px 6px; }\n\
+         .style-preview-dot label { font-family: \"Nizho Dot\"; font-size: 26px; color: #111111; }\n\
+         .style-mark { min-width: 6px; min-height: 6px; border-radius: 3px; background: #d71921; }\n",
+    );
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(&display, &style_css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    }
+    let card = |name: &str, label_text: &str| -> gtk4::ToggleButton {
+        let btn = gtk4::ToggleButton::new();
+        btn.add_css_class("style-card");
+        btn.add_css_class("flat");
+        let v = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let preview = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        preview.add_css_class("style-preview");
+        preview.add_css_class(&format!("style-preview-{name}"));
+        if name == "dot" {
+            let clock = gtk4::Label::new(Some("14:52"));
+            clock.set_halign(gtk4::Align::Start);
+            clock.set_valign(gtk4::Align::Center);
+            clock.set_vexpand(true);
+            clock.set_margin_start(12);
+            preview.append(&clock);
+        }
+        v.append(&preview);
+        let caption = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        if name == "dot" {
+            let mark = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            mark.add_css_class("style-mark");
+            mark.set_valign(gtk4::Align::Center);
+            caption.append(&mark);
+        }
+        caption.append(&gtk4::Label::new(Some(label_text)));
+        v.append(&caption);
+        btn.set_child(Some(&v));
+        btn.update_property(&[gtk4::accessible::Property::Label(&format!("{label_text} style"))]);
+        btn
+    };
+    let nizho_card = card("nizho", "Nizho");
+    let dot_card = card("dot", "Dot");
+    dot_card.set_group(Some(&nizho_card));
+    if current_style() == "dot" { dot_card.set_active(true) } else { nizho_card.set_active(true) }
+    let cards = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    cards.set_margin_top(4);
+    cards.set_margin_bottom(4);
+    cards.append(&nizho_card);
+    cards.append(&dot_card);
+    cards.set_margin_start(6);
+    let cards_row = gtk4::ListBoxRow::new();
+    cards_row.set_activatable(false);
+    cards_row.set_selectable(false);
+    cards_row.set_child(Some(&cards));
+    style_group.add(&cards_row);
+
+    let clock_row = adw::SwitchRow::new();
+    clock_row.set_title("Dot clock in the top bar");
+    clock_row.set_subtitle("Shows the time in the Nizho Dot dot-matrix font.");
+    clock_row.set_active(dot_clock_on());
+    clock_row.set_visible(current_style() == "dot");
+    style_group.add(&clock_row);
+    clock_row.connect_active_notify(|row| {
+        let want = row.is_active();
+        if want == dot_clock_on() { return; }
+        let row = row.clone();
+        row.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let ok = gtk4::gio::spawn_blocking(move || {
+                let dir = gtk4::glib::user_config_dir().join("nizho");
+                std::fs::create_dir_all(&dir).is_ok()
+                    && std::fs::write(dir.join("dot-clock"), if want { "on\n" } else { "off\n" }).is_ok()
+                    && Command::new("/usr/libexec/nizho-apply-look").arg(current_look()).status().map(|s| s.success()).unwrap_or(false)
+            }).await.unwrap_or(false);
+            row.set_active(dot_clock_on());
+            row.set_sensitive(true);
+            if !ok { row.set_subtitle("Couldn't change the clock. Try again, or sign out and back in."); }
+        });
+    });
+
+    for (btn, style) in [(&nizho_card, "nizho"), (&dot_card, "dot")] {
+        let (wp, note, clock) = (wp_row.clone(), accent_row.clone(), clock_row.clone());
+        let (nc, dc) = (nizho_card.clone(), dot_card.clone());
+        btn.connect_toggled(move |b| {
+            if !b.is_active() || current_style() == style { return; }
+            let (wp, note, clock, nc, dc) = (wp.clone(), note.clone(), clock.clone(), nc.clone(), dc.clone());
+            nc.set_sensitive(false);
+            dc.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let look = current_look();
+                let ok = gtk4::gio::spawn_blocking(move || {
+                    Command::new("/usr/libexec/nizho-apply-look").args(["--style", style, look]).status().map(|s| s.success()).unwrap_or(false)
+                }).await.unwrap_or(false);
+                nc.set_sensitive(true);
+                dc.set_sensitive(true);
+                // Show the style that is now in use, not the one that was asked for.
+                let now = current_style();
+                if now == "dot" { dc.set_active(true) } else { nc.set_active(true) }
+                if !ok {
+                    wp.set_subtitle("Couldn't switch the style. Try again, or sign out and back in.");
+                    return;
+                }
+                clock.set_visible(now == "dot");
+                note.set_sensitive(now != "dot");
+                note.set_subtitle(if now == "dot" {
+                    DOT_ACCENT_NOTE
+                } else if current_accent() == "custom" {
+                    "A custom accent is set. The boot screen stays green."
+                } else {
+                    "The boot screen stays green."
+                });
+                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
+                if custom.is_empty() || is_default_wallpaper(&custom) {
+                    wp.set_subtitle(&default_wallpaper(now, look));
+                }
+            });
+        });
+    }
 
     // Motion: KDE's own animation setting, which windows, menus and the shell
     // all follow. 0 turns the animations off; unset means normal speed.
@@ -711,6 +854,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     dock_row.add_suffix(&dock_box);
     dock_group.add(&dock_row);
 
+    b.append(&style_group);
     b.append(&theme_group);
     b.append(&motion_group);
     b.append(&night_group);
@@ -1787,8 +1931,11 @@ mod accent_tests {
 
     #[test]
     fn default_wallpaper_follows_the_look_only() {
-        assert_eq!(default_wallpaper("light"), "/usr/share/wallpapers/Nizho-Light");
-        assert_eq!(default_wallpaper("dark"), "/usr/share/wallpapers/Nizho-Dark");
+        assert_eq!(default_wallpaper("nizho", "light"), "/usr/share/wallpapers/Nizho-Light");
+        assert_eq!(default_wallpaper("nizho", "dark"), "/usr/share/wallpapers/Nizho-Dark");
+        assert_eq!(default_wallpaper("dot", "light"), "/usr/share/wallpapers/Nizho-Dot-Light");
+        assert_eq!(default_wallpaper("dot", "dark"), "/usr/share/wallpapers/Nizho-Dot-Dark");
+        assert!(is_default_wallpaper(&default_wallpaper("dot", "dark")));
     }
 
     #[test]
