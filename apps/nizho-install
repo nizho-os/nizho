@@ -7,6 +7,7 @@
     nizho update [APP]                  update your apps, or just APP, to the newest version from Flathub
     nizho search [WORDS]                list the apps Nizho suggests
     nizho info APP                      show what APP can reach, change nothing
+    nizho size APP [--any]              print "NIZHO-SIZE <total> <app>": bytes installing APP downloads now
     nizho list                          list the apps you installed
 
 Apps come from Flathub and install for your account only, so no password is needed
@@ -26,6 +27,7 @@ import sys
 
 CATALOG = os.environ.get("NIZHO_APPS_CATALOG", "/usr/share/nizho/apps.json")
 REMOTE = "flathub"
+LOCALE_CONF = os.environ.get("NIZHO_LOCALE_CONF", "/etc/locale.conf")
 REMOTE_FILE = "/usr/share/nizho/flathub.flatpakrepo"   # shipped in the image, carries Flathub's signing key
 
 # Plain words for what a Flatpak permission lets an app do, after flatpak-metadata(5).
@@ -322,17 +324,50 @@ def cmd_info(args):
 
 
 PROGRESS_TAG = "NIZHO-PROGRESS"
+SIZE_TAG = "NIZHO-SIZE"
 
 
-def install_with_progress(app_id):
-    """Install through libflatpak so the download can be reported as it happens.
+def _expected(op):
+    """Bytes an operation is expected to download. A translations extension fetched for a few
+    languages only (it has subpaths) downloads a small part of what libflatpak states for the
+    whole of it, so it is left out rather than shown as hundreds of MB."""
+    ref = op.get_ref()
+    if ref.split("/")[1:2] and ref.split("/")[1].endswith(".Locale") and op.get_subpaths():
+        return 0
+    return op.get_download_size()
 
-    Prints PROGRESS_TAG lines: bytes done, bytes expected, step, steps, and what is being
-    fetched. The expected total is the sum of what Flathub says each part downloads; an app
-    that fetches its own files from its maker (extra data) can go past it, so the total is
-    raised to match. Returns None when libflatpak can't be loaded; the caller then uses the
-    flatpak command instead.
+
+def download_languages():
+    """Make Flatpak fetch translations for the computer's language only.
+
+    For apps installed per account, Flatpak takes the languages from this process's locale. A
+    "C" locale (App Library runs nizho with LC_ALL=C so messages stay in English) means no
+    language, and Flatpak then fetches translations for every language: several hundred MB more
+    per runtime. In that case LANGUAGE is set from the system language chosen in setup
+    (/etc/locale.conf), or English if there is none. Messages stay in English, since gettext
+    ignores LANGUAGE under a C locale. Nothing changes when a real locale is set, or when
+    `flatpak config --user --set languages` is.
     """
+    def lang(v):
+        v = (v or "").split(".")[0].split("@")[0]
+        return "" if v in ("", "C", "POSIX") else v
+    env = os.environ
+    if lang(env.get("LANGUAGE", "").split(":")[0]) or lang(env.get("LC_ALL") or env.get("LC_MESSAGES") or env.get("LANG")):
+        return
+    system = ""
+    try:
+        with open(LOCALE_CONF) as f:
+            for line in f:
+                if line.strip().startswith("LANG="):
+                    system = lang(line.split("=", 1)[1].strip().strip('"'))
+    except OSError:
+        pass
+    env["LANGUAGE"] = system or "en"
+
+
+def _transaction(app_id):
+    """(transaction, GLib, ref) for installing app_id for the user, or None without libflatpak.
+    The caller adds the ref, since that raises if the app is already installed."""
     try:
         import gi
         gi.require_version("Flatpak", "1.0")
@@ -343,10 +378,61 @@ def install_with_progress(app_id):
     ref = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Ref:")), "")
     if code != 0 or not ref:
         die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
-    inst = Flatpak.Installation.new_user()
-    tr = Flatpak.Transaction.new_for_installation(inst)
+    tr = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user())
     tr.set_no_interaction(True)
-    state = {"done": 0, "total": 0, "steps": 0, "step": 0, "error": "", "current": None}
+    return tr, GLib, ref
+
+
+def cmd_size(args):
+    """Print "NIZHO-SIZE <total bytes> <app bytes>": what installing APP would download on this
+    computer now, in all and for the app itself.
+
+    That is the app plus every runtime and extension it needs that isn't installed yet, and
+    files the app fetches from its maker (extra data), as Flathub states them. Nothing is
+    downloaded: the transaction is stopped once it knows what it would fetch.
+    """
+    if not args or args[0].startswith("-"):
+        die("usage: nizho size APP [--any]")
+    app = resolve(args[0], "--any" in args)
+    ensure_remote()
+    made = _transaction(app["id"])
+    if made is None:
+        die("libflatpak isn't available, so the size can't be worked out.")
+    tr, GLib, ref = made
+    sizes = []
+
+    def ready(t):
+        for op in t.get_operations():
+            sizes.append((op.get_ref() == ref, _expected(op)))
+        return False   # stop here: only the size was wanted
+
+    tr.connect("ready", ready)
+    try:
+        tr.add_install(REMOTE, ref, None)
+        tr.run(None)
+    except GLib.Error as e:
+        if e.matches(GLib.quark_from_string("flatpak-error-quark"), 0):   # FLATPAK_ERROR_ALREADY_INSTALLED
+            sizes = []
+        elif not sizes:
+            die(f"couldn't work out the size of {app['id']}: {e.message}")
+    print(f"{SIZE_TAG} {sum(s for _, s in sizes)} {sum(s for own, s in sizes if own)}")
+
+
+def install_with_progress(app_id):
+    """Install through libflatpak so the download can be reported as it happens.
+
+    Prints PROGRESS_TAG lines: bytes done, bytes expected, step, steps, and what is being
+    fetched. The expected total is the sum of what Flathub says each part downloads (without
+    translations fetched for a few languages, see _expected); an app that fetches its own files
+    from its maker (extra data) can go past it, so the total is raised to match. A finished part
+    counts the bytes it really fetched, which is less when some of it was already here. Returns None when libflatpak can't be loaded; the caller then uses the
+    flatpak command instead.
+    """
+    made = _transaction(app_id)
+    if made is None:
+        return None
+    tr, GLib, ref = made
+    state = {"done": 0, "total": 0, "steps": 0, "step": 0, "error": "", "current": None, "moved": 0}
 
     def report(current, name):
         done = state["done"] + current
@@ -356,7 +442,7 @@ def install_with_progress(app_id):
     def ready(t):
         ops = t.get_operations()
         state["steps"] = len(ops)
-        state["total"] = sum(op.get_download_size() for op in ops)
+        state["total"] = sum(_expected(op) for op in ops)
         report(0, "")
         return True
 
@@ -364,12 +450,16 @@ def install_with_progress(app_id):
         # The step before this one has finished: count all of it as done. (operation-done
         # isn't used: PyGObject warns while converting its result flags.)
         if state["current"] is not None:
-            state["done"] += state["current"].get_download_size()
+            state["done"] += state["moved"]
         state["current"] = op
+        state["moved"] = 0
         state["step"] += 1
         name = op.get_ref().split("/")[1] if "/" in op.get_ref() else op.get_ref()
         progress.set_update_frequency(400)
-        progress.connect("changed", lambda p: report(p.get_bytes_transferred(), name))
+        def changed(p):
+            state["moved"] = max(state["moved"], p.get_bytes_transferred())
+            report(state["moved"], name)
+        progress.connect("changed", changed)
         report(0, name)
 
     def operation_error(t, op, error, details):
@@ -450,7 +540,7 @@ def cmd_list(_args):
     print(out.strip() or "No apps installed with nizho yet.")
 
 
-COMMANDS = {"install": cmd_install, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list}
+COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list}
 
 
 def main(argv):
@@ -459,6 +549,7 @@ def main(argv):
         return 0 if not argv or argv[0] in ("-h", "--help", "help") else 2
     if argv[0] == "info" and len(argv) < 2:
         die("usage: nizho info APP")
+    download_languages()
     COMMANDS[argv[0]](argv[1:])
     return 0
 
