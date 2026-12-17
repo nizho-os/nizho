@@ -181,6 +181,17 @@ COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
 # Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
+# The developer container: compilers and languages in one distrobox container (system/nizho-dev).
+COPY system/nizho-dev /usr/bin/nizho-dev
+# In an interactive bash, dnf install goes to the developer container instead of failing (system/profile.d/nizho-dnf.sh).
+COPY system/profile.d/nizho-dnf.sh /etc/profile.d/nizho-dnf.sh
+# Adding packages to the system image, only when asked: nizho-dev system-add, through pkexec (system/nizho-system-add).
+COPY system/nizho-system-add /usr/libexec/nizho-system-add
+# Double-clicking a .rpm asks, then installs it into the developer container (system/nizho-open-rpm).
+COPY system/nizho-open-rpm /usr/libexec/nizho-open-rpm
+# Updates: bootc upgrade, or rpm-ostree upgrade once packages were added to the system (system/nizho-upgrade).
+COPY system/nizho-upgrade /usr/libexec/nizho-upgrade
+COPY system/polkit/org.nizho.system-add.policy /usr/share/polkit-1/actions/org.nizho.system-add.policy
 # App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
 COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
 COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
@@ -350,7 +361,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     --setopt=max_parallel_downloads=10 --exclude=rootfiles \
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
-    libadwaita flatpak flatpak-libs toolbox python3-gobject xdg-user-dirs brightnessctl \
+    libadwaita flatpak flatpak-libs toolbox distrobox python3-gobject xdg-user-dirs brightnessctl \
     bluez bluez-tools zram-generator-defaults
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
@@ -832,7 +843,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 #  - updates download in the background but never restart the computer on
 #    their own: Fedora's bootc-fetch-apply-updates timer runs `bootc upgrade
 #    --apply`, which reboots. Keep the timer, drop --apply; the Updates app
-#    shows "Restart needed" and the user picks the moment.
+#    shows "Restart needed" and the user picks the moment. The timer runs
+#    nizho-upgrade, which is `bootc upgrade` unless packages were added to the
+#    system image, and then `rpm-ostree upgrade`.
 #  - light login screen: the same SDDM theme with look=light and the light
 #    wallpaper; nizho-oobe-apply selects it when the user picks Light.
 #  - Firefox runs through the bubblewrap sandbox wrapper.
@@ -932,7 +945,7 @@ RUN systemctl disable rsyslog.service atd.service && \
 # Windows programs open with Nizho's handler (Bottles if installed, else a short explanation). Users can
 # override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
 # ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
-RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' > /etc/xdg/mimeapps.list
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' 'application/x-rpm=org.nizho.rpm.desktop' > /etc/xdg/mimeapps.list
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
@@ -944,9 +957,9 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
-    printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
+    printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
     cp -a /usr/share/sddm/themes/nizho /usr/share/sddm/themes/nizho-light && \
     sed -i -e 's/^look=.*/look=light/' \

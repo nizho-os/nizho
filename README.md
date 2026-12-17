@@ -84,7 +84,7 @@ says exactly what was and was not tested. The full list is in [docs/FEATURES.md]
 - **Working with files:** the format wheel, the edit wheel, make smaller, ZIP, hide private details.
 - **Your files:** a Backup page in Settings and `nizho-import` (see the gaps below for what was tested).
 - **For developers:** VARA and Git in setup.
-- **Toolbx:** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
+- **Toolbx and the developer container:** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](docs/INSTALLING-SOFTWARE.md).
 
 Still a developer preview: the Nizho installer is new and VM-tested only, only two
 laptops have run ArkaOS builds, and the known rough edges are in the release validation notes and the field notes.

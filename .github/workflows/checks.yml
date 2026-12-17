@@ -66,6 +66,18 @@ on:
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
+      - "system/nizho-dev"
+      - "scripts/test-nizho-dev.py"
+      - "system/profile.d/**"
+      - "scripts/test-dnf-hook.py"
+      - "system/nizho-system-add"
+      - "system/polkit/org.nizho.system-add.policy"
+      - "scripts/test-system-add.py"
+      - "system/nizho-open-rpm"
+      - "desktop/desktop-files/org.nizho.rpm.desktop"
+      - "scripts/test-open-rpm.py"
+      - "system/nizho-upgrade"
+      - "scripts/test-nizho-upgrade.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
@@ -141,6 +153,18 @@ on:
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
+      - "system/nizho-dev"
+      - "scripts/test-nizho-dev.py"
+      - "system/profile.d/**"
+      - "scripts/test-dnf-hook.py"
+      - "system/nizho-system-add"
+      - "system/polkit/org.nizho.system-add.policy"
+      - "scripts/test-system-add.py"
+      - "system/nizho-open-rpm"
+      - "desktop/desktop-files/org.nizho.rpm.desktop"
+      - "scripts/test-open-rpm.py"
+      - "system/nizho-upgrade"
+      - "scripts/test-nizho-upgrade.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
@@ -211,6 +235,16 @@ jobs:
         run: python3 -I scripts/test-display-scale.py
       - name: Test the Windows program handler against a fake flatpak
         run: python3 -m py_compile system/nizho-windows-app && python3 -I scripts/test-windows-app.py
+      - name: Test nizho-dev against a fake distrobox and podman
+        run: python3 -m py_compile system/nizho-dev && python3 -I scripts/test-nizho-dev.py
+      - name: Test the system-add helper against a fake rpm-ostree
+        run: python3 -m py_compile system/nizho-system-add && python3 -I scripts/test-system-add.py
+      - name: Test the .rpm dialog logic against a fake rpm
+        run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
+      - name: Test the update helper against a fake rpm-ostree and bootc
+        run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Check and test the dnf hook for interactive bash
+        run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Test the phone-link, home-network and remote-login helpers against fakes
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users

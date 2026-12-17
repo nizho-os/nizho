@@ -40,7 +40,7 @@ particular app works.
   laptop and has no list of tested machines yet. Try it from a USB stick before you install.
 - **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file
   does not play, tell us which format it was.
-- **Command-line tools.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
+- **Command-line tools.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).
 
 If an app you need is not on this page, assume it is untested.
 

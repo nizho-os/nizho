@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""Nizho: open a .rpm file with a dialog that installs it into the developer container.
+
+    nizho-open-rpm FILE
+
+Double-clicking a .rpm shows what the package says about itself and offers two things: install it into the
+developer container (nizho-dev add), or add it to the system image (nizho-dev system-add, which asks for an
+administrator password). Nothing is installed without a click. The file is read as the user, with rpm -qp, and is
+never run. No shell is used: FILE stays one argument whatever its name, and a name with spaces or a leading dash
+inside the package is refused.
+
+The container shares your home folder and network and is not a sandbox. The package's install scripts run there.
+Nizho does not check who made the file.
+
+Test hooks (environment): NIZHO_OPEN_RPM_DEV names the nizho-dev program (default /usr/bin/nizho-dev). With
+NIZHO_SHOT=FILE.png the dialog is drawn to that PNG and closed after a moment. NIZHO_SHOT_STATE (ask, installing,
+done, failed, stopped, system-warning, system-busy, system-done) shows that state without running anything, using
+NIZHO_SHOT_INFO as "name<TAB>version<TAB>summary"; NIZHO_SHOT_DARK=1 forces the dark look.
+Exit codes: 0 finished, 2 wrong arguments, 3 a message was shown instead of the dialog (file missing or not a package).
+"""
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+
+DEV = os.environ.get("NIZHO_OPEN_RPM_DEV", "/usr/bin/nizho-dev")
+PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
+DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
+
+# Every word the dialogs show, in one place so it is easy to check.
+TEXT = {
+    "missing": {"heading": "This file can't be found", "body": "It may have been moved or deleted.",
+                "close": "Close"},
+    "invalid": {"heading": "This file isn't a package that can be installed",
+                "body": "Nizho can't read a package name and version from it.", "close": "Close"},
+    "ask_heading": "Install {name}?",
+    "ask_body": ("Version {version}. The package describes itself as: {summary}.\n\n"
+                 "It installs into your developer container, in your account. The container shares your home "
+                 "folder and network; it is not a sandbox. The package's install scripts run there and can "
+                 "change files in your home folder. Nizho doesn't check who made this file."),
+    "install": "Install",
+    "system": "Add to the system…",
+    "cancel": "Cancel",
+    "installing_heading": "Installing {name}",
+    "installing_start": "Starting…",
+    "done_heading": "Installed",
+    "done_body": "{name} is installed in your developer container.",
+    "done_commands": "Commands: {commands}.",
+    "open": "Open",
+    "close": "Close",
+    "failed_heading": "Not installed",
+    "failed_body": "{name} could not be installed.",
+    "retry": "Try again",
+    "stopped_heading": "Stopped",
+    "stopped_body": "Stopped. Some of it may already be in the container; installing again finishes it.",
+    "system_heading": "Add {name} to the system?",
+    "system_confirm": "Add to the system",
+    "system_busy_heading": "Adding {name} to the system",
+    "system_busy_body": "Waiting for permission and for the change to be staged.",
+    "system_done_heading": "Added",
+    "system_done_body": "Added to the system image. Restart the computer to use it.",
+    "system_denied": "Not added: permission was not given.",
+    "system_failed_heading": "Not added",
+}
+
+
+def dev_text(key):
+    """A sentence from nizho-dev's own TEXT table, so the warning is never copied here."""
+    loader = importlib.machinery.SourceFileLoader("nizho_dev_text", DEV)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module.TEXT[key]
+
+
+def system_warning(name):
+    return dev_text("system_warning").format(names=name)
+
+
+def install_argv(path):
+    return [DEV, "add", "--progress", path]
+
+
+def system_argv(path):
+    return [DEV, "system-add", path]
+
+
+def _rpm(run, *args):
+    try:
+        result = run(["rpm", *args])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if getattr(result, "returncode", 1) == 0 else None
+
+
+def query(path, run=None):
+    """Read a package file with rpm -qp. Returns a dict with name, version, summary, apps, commands, or None."""
+    run = run or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, timeout=30,
+                                             stdin=subprocess.DEVNULL))
+    head = _rpm(run, "-qp", "--qf", "%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\n", path)
+    if not head:
+        return None
+    parts = head.strip().splitlines()[-1].split("\t", 2)
+    if len(parts) != 3 or not PLAIN.match(parts[0]):
+        return None
+    listing = _rpm(run, "-qpl", path) or ""
+    files = listing.splitlines()
+    return {"name": parts[0], "version": parts[1], "summary": parts[2],
+            "apps": sorted({m.group(1) for f in files for m in [DESKTOP_FILE.match(f)] if m}),
+            "commands": sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})}
+
+
+def plan(path, run=None):
+    """What to show: ("missing", None), ("invalid", None) or ("ask", info)."""
+    if not os.path.isfile(path):
+        return ("missing", None)
+    if not path.lower().endswith(".rpm"):
+        return ("invalid", None)
+    info = query(path, run)
+    return ("ask", info) if info else ("invalid", None)
+
+
+def parse_progress(line):
+    """The text of a `progress: STAGE TEXT` line, else None."""
+    parts = line.split(" ", 2)
+    if len(parts) == 3 and parts[0] == "progress:" and parts[2].strip():
+        return parts[2].strip()
+    return None
+
+
+def install_outcome(code):
+    """'done' for 0, 'stopped' for 143 (SIGTERM), else 'failed'."""
+    return "done" if code == 0 else "stopped" if code == 143 else "failed"
+
+
+def system_outcome(code):
+    """'added' for 0, 'denied' for 3 (permission not given), else 'failed'."""
+    return "added" if code == 0 else "denied" if code == 3 else "failed"
+
+
+def done_text(info):
+    body = TEXT["done_body"].format(name=info["name"])
+    if not info["apps"] and info["commands"]:
+        body += "\n" + TEXT["done_commands"].format(commands=", ".join(info["commands"]))
+    return body
+
+
+def _fallback(message):
+    print("nizho-open-rpm: " + message, file=sys.stderr)
+    return 3
+
+
+def _save_shot(path, Gtk):
+    for win in Gtk.Window.list_toplevels():
+        if win.get_visible() and win.get_width() > 0:
+            paintable = Gtk.WidgetPaintable.new(win)
+            snap = Gtk.Snapshot()
+            paintable.snapshot(snap, win.get_width(), win.get_height())
+            win.get_native().get_renderer().render_texture(snap.to_node(), None).save_to_png(path)
+            break
+    return False
+
+
+def run_ui(what, path, info):
+    """Show the dialogs. Returns 0 when the user is done, 3 if the toolkit or a display is missing."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gio, GLib, Gtk
+        Adw.init()
+        if os.environ.get("NIZHO_SHOT_DARK"):
+            Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+    except Exception:
+        return _fallback(TEXT[what]["heading"] + ". " + TEXT[what]["body"] if what in ("missing", "invalid")
+                         else "a display and GTK 4 with libadwaita are needed")
+    app = Adw.Application(application_id="org.nizho.OpenRpm", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    ui = {"dialog": None, "handler": None, "job": None, "progress": None}
+
+    def show(heading, body, buttons, default=None, close=None, extra=None, on_response=None):
+        """Replace the open dialog. buttons is a list of (id, label, appearance or None)."""
+        old, old_handler = ui["dialog"], ui["handler"]
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        for rid, label, appearance in buttons:
+            dialog.add_response(rid, label)
+            if appearance:
+                dialog.set_response_appearance(rid, appearance)
+        if default:
+            dialog.set_default_response(default)
+        if close:
+            dialog.set_close_response(close)
+        if extra is not None:
+            dialog.set_extra_child(extra)
+        ui["handler"] = dialog.connect("response", lambda d, rid: on_response(rid)) if on_response else None
+        ui["dialog"] = dialog
+        dialog.present(None)
+        if old is not None:
+            if old_handler is not None:
+                old.disconnect(old_handler)
+            old.force_close()
+
+    SUGGESTED, DESTRUCTIVE = Adw.ResponseAppearance.SUGGESTED, Adw.ResponseAppearance.DESTRUCTIVE
+
+    def quit_app(*_):
+        app.quit()
+
+    def message(key, heading, body, buttons=None, on_response=None):
+        show(heading, body, buttons or [("close", TEXT["close"], None)], default="close", close="close",
+             on_response=on_response or quit_app_on_any)
+
+    def quit_app_on_any(_rid):
+        app.quit()
+
+    # -- running nizho-dev
+    def start_job(argv, on_progress, on_finish):
+        try:
+            proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE)
+        except GLib.Error:
+            on_finish(127, "")
+            return None
+        state = {"pending": 3, "err": ""}
+
+        def settle():
+            state["pending"] -= 1
+            if state["pending"] == 0:
+                if proc.get_if_signaled():
+                    code = 143 if proc.get_term_sig() == 15 else 128 + proc.get_term_sig()
+                else:
+                    code = proc.get_exit_status()
+                on_finish(code, state["err"])
+
+        def pump(stream, on_line):
+            reader = Gio.DataInputStream.new(stream)
+
+            def step():
+                reader.read_line_async(GLib.PRIORITY_DEFAULT, None, got)
+
+            def got(source, result):
+                try:
+                    line, _ = source.read_line_finish_utf8(result)
+                except GLib.Error:
+                    line = None
+                if line is None:
+                    settle()
+                    return
+                on_line(line)
+                step()
+            step()
+
+        def on_err(line):
+            if line.strip():
+                state["err"] = line.strip()
+
+        pump(proc.get_stdout_pipe(), on_progress)
+        pump(proc.get_stderr_pipe(), on_err)
+        proc.wait_async(None, lambda p, r: (p.wait_finish(r), settle()))
+        return proc
+
+    # -- states
+    def on_ask(rid):
+        if rid == "install":
+            installing()
+        elif rid == "system":
+            system_ask()
+        else:
+            quit_app()
+
+    def ask():
+        show(TEXT["ask_heading"].format(name=info["name"]),
+             TEXT["ask_body"].format(version=info["version"], summary=info["summary"].rstrip(".")),
+             [("cancel", TEXT["cancel"], None), ("system", TEXT["system"], None),
+              ("install", TEXT["install"], SUGGESTED)],
+             default="install", close="cancel", on_response=on_ask)
+
+    def installing(simulate=False):
+        label = Gtk.Label(label=TEXT["installing_start"], wrap=True, xalign=0.5)
+        spinner = Gtk.Spinner(spinning=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.append(spinner)
+        box.append(label)
+
+        def on_response(_rid):
+            if ui["job"] is not None:
+                ui["job"].send_signal(15)
+            elif not simulate:
+                quit_app()
+
+        show(TEXT["installing_heading"].format(name=info["name"]), "", [("cancel", TEXT["cancel"], None)],
+             default="cancel", close="cancel", extra=box, on_response=on_response)
+        if simulate:
+            label.set_label("Adding packages to the developer container")
+            return
+
+        def on_progress(line):
+            text = parse_progress(line)
+            if text:
+                label.set_label(text)
+
+        def on_finish(code, err):
+            ui["job"] = None
+            outcome = install_outcome(code)
+            if outcome == "done":
+                done()
+            elif outcome == "stopped":
+                message("stopped", TEXT["stopped_heading"], TEXT["stopped_body"],
+                        [("close", TEXT["close"], None), ("retry", TEXT["retry"], SUGGESTED)],
+                        lambda rid: installing() if rid == "retry" else quit_app())
+            else:
+                failed(err)
+
+        ui["job"] = start_job(install_argv(path), on_progress, on_finish)
+
+    def done():
+        launcher = None
+        for app_name in info["apps"]:
+            launcher = Gio.DesktopAppInfo.new(f"nizho-dev-{app_name}.desktop")
+            if launcher:
+                break
+        buttons = [("close", TEXT["close"], None)]
+        if launcher:
+            buttons.append(("open", TEXT["open"], SUGGESTED))
+
+        def on_response(rid):
+            if rid == "open" and launcher:
+                try:
+                    launcher.launch([], None)
+                except GLib.Error:
+                    pass
+            quit_app()
+        show(TEXT["done_heading"], done_text({**info, "apps": info["apps"] if launcher else []}), buttons,
+             default="open" if launcher else "close", close="close", on_response=on_response)
+
+    def failed(err):
+        body = TEXT["failed_body"].format(name=info["name"])
+        if err:
+            body += "\n\n" + err
+        show(TEXT["failed_heading"], body,
+             [("close", TEXT["close"], None), ("retry", TEXT["retry"], SUGGESTED)], default="retry", close="close",
+             on_response=lambda rid: installing() if rid == "retry" else quit_app())
+
+    def system_ask():
+        show(TEXT["system_heading"].format(name=info["name"]), system_warning(info["name"]),
+             [("cancel", TEXT["cancel"], None), ("add", TEXT["system_confirm"], DESTRUCTIVE)],
+             default="cancel", close="cancel",
+             on_response=lambda rid: system_run() if rid == "add" else quit_app())
+
+    def system_busy():
+        show(TEXT["system_busy_heading"].format(name=info["name"]), TEXT["system_busy_body"], [],
+             extra=Gtk.Spinner(spinning=True), on_response=None)
+
+    def system_run():
+        system_busy()
+
+        def on_finish(code, err):
+            outcome = system_outcome(code)
+            if outcome == "added":
+                message("system", TEXT["system_done_heading"], TEXT["system_done_body"])
+            elif outcome == "denied":
+                message("system", TEXT["system_failed_heading"], TEXT["system_denied"])
+            else:
+                message("system", TEXT["system_failed_heading"], err or TEXT["failed_body"].format(name=info["name"]))
+        start_job(system_argv(path), lambda line: None, on_finish)
+
+    shots = {
+        "ask": ask,
+        "installing": lambda: installing(simulate=True),
+        "done": done,
+        "failed": lambda: failed("The packages could not be added to the developer container. Check the names "
+                                 "and your network, then try again."),
+        "stopped": lambda: message("stopped", TEXT["stopped_heading"], TEXT["stopped_body"],
+                                   [("close", TEXT["close"], None), ("retry", TEXT["retry"], SUGGESTED)]),
+        "system-warning": system_ask,
+        "system-busy": system_busy,
+        "system-done": lambda: message("system", TEXT["system_done_heading"], TEXT["system_done_body"]),
+    }
+
+    def on_activate(application):
+        application.hold()
+        shot_state = os.environ.get("NIZHO_SHOT_STATE")
+        if what in ("missing", "invalid"):
+            message(what, TEXT[what]["heading"], TEXT[what]["body"])
+        elif shot_state in shots:
+            shots[shot_state]()
+        else:
+            ask()
+        shot = os.environ.get("NIZHO_SHOT")
+        if shot:
+            def take():
+                _save_shot(shot, Gtk)
+                application.quit()
+                return False
+            GLib.timeout_add(1500, take)
+
+    app.connect("activate", on_activate)
+    try:
+        app.run([sys.argv[0]])
+    except Exception:
+        return _fallback("a display is needed")
+    return 0
+
+
+def main(argv):
+    if len(argv) != 1:
+        print("usage: nizho-open-rpm FILE", file=sys.stderr)
+        return 2
+    path = os.path.abspath(argv[0])
+    what, info = plan(path)
+    if os.environ.get("NIZHO_SHOT_INFO"):
+        name, version, summary = (os.environ["NIZHO_SHOT_INFO"].split("\t") + ["", ""])[:3]
+        what, info = "ask", {"name": name, "version": version, "summary": summary,
+                             "apps": os.environ.get("NIZHO_SHOT_APPS", "").split(), "commands": ["foo"]}
+    code = run_ui(what, path, info)
+    return 3 if what in ("missing", "invalid") else code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

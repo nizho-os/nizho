@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""Test system/nizho-dev with a fake distrobox and a fake podman, offline.
+
+    python3 -I scripts/test-nizho-dev.py
+
+The fakes only write their argument lists to a log file. Real distrobox and podman are never called.
+"""
+import json
+import os
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "system" / "nizho-dev"
+
+CREATE = ["distrobox", "create", "--yes", "--no-entry", "--name", "nizho-dev",
+          "--image", "registry.fedoraproject.org/fedora-toolbox:44"]
+
+# The fakes use shell built-ins (and `sleep` for the hang test). FAKE_FAIL names the distrobox verb that should fail.
+FAKE_DISTROBOX = """#!/bin/sh
+printf '%s\\n' "distrobox $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_HANG" ] && { [ "$FAKE_HANG" = "$1" ] || [ "$FAKE_HANG" = any ]; }; then
+  sleep 300 &
+  echo $! > "$FAKE_DIR/grandchild"
+  wait
+fi
+case "$FAKE_FAIL" in
+  "$1") echo "fake: $1 failed" >&2; exit 1;;
+  "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
+esac
+if [ "$1" = create ]; then : > "$FAKE_DIR/container"; fi
+gone=""
+if [ -e "$FAKE_DIR/gone" ]; then while IFS= read -r l; do gone="$gone $l"; done < "$FAKE_DIR/gone"; fi
+wp=""; last=""; prevw=""
+for a in "$@"; do
+  [ "$prevw" = --whatprovides ] && wp=$a
+  prevw=$a; last=$a
+done
+case "$*" in *"dnf remove -y "*) printf '%s\\n' "$last" >> "$FAKE_DIR/gone";; esac
+case "$*" in
+  *"sh -c "*)
+    for a in "$@"; do
+      case $a in
+        bin:*) n=${a#bin:}; case "$gone " in *" $n "*) echo "no $a";; *) echo "ok $a";; esac;;
+        pkg:*) n=${a#pkg:}; case " $FAKE_NOPROVIDE$gone " in *" $n "*) echo "no $a";; *) echo "ok $a";; esac;;
+      esac
+    done
+    exit 0;;
+esac
+case "$*" in
+  *"test -s "*) [ -n "$FAKE_EMPTY_REPO" ] && exit 1; exit 0;;
+  *"test -e /usr/bin/"*) case "$gone " in *" ${last##*/} "*) exit 1;; esac; exit 0;;
+  *"rpm -q --whatprovides"*) case " $FAKE_NOPROVIDE$gone " in *" $wp "*) exit 1;; esac; printf '%s\\n' "${FAKE_PROVIDES:-$wp}"; exit 0;;
+  *"rpm -q "*) case " $FAKE_INSTALLED " in *" $last "*) printf '%s\\n' "$last-1.0"; exit 0;; esac; exit 1;;
+esac
+case "$*" in
+  *"rpm -ql "*) if [ -e "$FAKE_DIR/rpmql" ]; then while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmql"; fi;;
+  *"rpm -qp "*) printf '%s\\n' "$FAKE_RPM_NAME";;
+esac
+prev=""; b=""; p=""; app=""
+for a in "$@"; do
+  case "$prev" in
+    --bin) b=${a##*/};;
+    --export-path) p=$a;;
+  esac
+  prev=$a
+done
+if [ -n "$b" ] && [ -n "$p" ]; then printf '# distrobox_binary\\n# name: nizho-dev\\n' > "$p/$b"; fi
+exit 0
+"""
+FAKE_PKEXEC = """#!/bin/sh
+printf '%s\\n' "pkexec $*" >> "$FAKE_LOG"
+if [ -n "$FAKE_PKEXEC_READ" ]; then
+  IFS= read -r line
+  printf '%s\\n' "stdin=$line" >> "$FAKE_LOG"
+  read -r _ _ _ _ _ mysession _ < /proc/$$/stat
+  read -r _ _ _ _ _ parentsession _ < /proc/$PPID/stat
+  printf '%s\\n' "sessions=$mysession,$parentsession" >> "$FAKE_LOG"
+fi
+exit "${FAKE_PKEXEC_EXIT:-0}"
+"""
+FAKE_RPMOSTREE = """#!/bin/sh
+printf '%s\\n' "rpm-ostree $*" >> "$FAKE_LOG"
+[ -e "$FAKE_DIR/rpmostree.json" ] || exit 1
+while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/rpmostree.json"
+"""
+FAKE_PODMAN = """#!/bin/sh
+printf '%s\\n' "podman $*" >> "$FAKE_LOG"
+if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
+  [ -e "$FAKE_DIR/container" ] && exit 0
+  exit 1
+fi
+exit 0
+"""
+
+
+NO_SYSTEM = {"packages": [], "after_restart": [], "source": "record"}
+
+
+class Env:
+    def __init__(self, test):
+        self.tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.home = self.dir / "home"
+        self.home.mkdir()
+        self.bin = self.dir / "fakes"
+        self.bin.mkdir()
+        self.hostbin = self.dir / "hostbin"
+        self.hostbin.mkdir()
+        os.symlink(shutil.which("sleep"), self.hostbin / "sleep")
+        self.log = self.dir / "log"
+        self.log.write_text("")
+        for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN), ("pkexec", FAKE_PKEXEC),
+                           ("rpm-ostree", FAKE_RPMOSTREE)):
+            (self.bin / name).write_text(body)
+            (self.bin / name).chmod(0o755)
+        self.extra = {}
+
+    def host_has(self, name):
+        path = self.hostbin / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+
+    def run(self, *args, **extra):
+        env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
+               "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
+               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file")}
+        env.update(self.extra)
+        env.update(extra)
+        env = {k: v for k, v in env.items() if v is not None}
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+
+    def calls(self):
+        return [line.replace(str(self.bin) + "/", "") for line in self.log.read_text().splitlines()]
+
+    def state(self):
+        return json.loads((self.home / ".local/state/nizho-dev/state.json").read_text())
+
+
+class SetupTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_create_uses_the_exact_arguments(self):
+        result = self.env.run("setup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_installs_git_inside_the_container_only(self):
+        self.env.run("setup")
+        self.assertIn("distrobox enter --no-tty nizho-dev -- sudo -n dnf install -y git-core", self.env.calls())
+        # The only sudo is inside the container; nothing ran sudo on the host.
+        for call in self.env.calls():
+            self.assertTrue(call.startswith(("distrobox", "podman")), call)
+
+    def test_git_is_exported_when_the_host_has_none(self):
+        self.env.run("setup")
+        export = f"distrobox enter --no-tty nizho-dev -- distrobox-export --bin /usr/bin/git --export-path {self.env.home}/.local/bin"
+        self.assertIn(export, self.env.calls())
+        self.assertEqual(self.env.state()["commands"]["base"], ["git"])
+
+    def test_git_is_not_exported_when_the_host_has_it(self):
+        self.env.host_has("git")
+        self.env.run("setup")
+        self.assertFalse([c for c in self.env.calls() if "distrobox-export" in c])
+        self.assertEqual(self.env.state()["commands"]["base"], [])
+
+    def test_a_git_in_local_bin_does_not_count_as_the_host_having_git(self):
+        local = self.env.home / ".local" / "bin"
+        local.mkdir(parents=True)
+        (local / "git").write_text("#!/bin/sh\n")
+        (local / "git").chmod(0o755)
+        self.env.run("setup", PATH=f"{self.env.bin}:{local}")
+        self.assertTrue([c for c in self.env.calls() if "distrobox-export" in c])
+
+    def test_setup_twice_makes_the_container_once(self):
+        self.assertEqual(self.env.run("setup").returncode, 0)
+        before = self.env.calls()
+        again = self.env.run("setup", "--progress")
+        self.assertEqual(again.returncode, 0)
+        self.assertEqual(len([c for c in self.env.calls() if c.startswith("distrobox create")]), 1)
+        self.assertEqual(self.env.calls()[len(before):], ["podman container exists nizho-dev"])
+        self.assertIn("progress: done ", again.stdout)
+
+    def test_progress_lines(self):
+        result = self.env.run("setup", "--progress")
+        lines = [l for l in result.stdout.splitlines() if l.startswith("progress: ")]
+        stages = [l.split()[1] for l in lines]
+        self.assertEqual(stages, ["image", "create", "create", "packages", "export", "done"])
+        for line in lines:
+            self.assertGreater(len(line.split(maxsplit=2)), 2, line)
+
+    def test_no_progress_lines_without_the_flag(self):
+        self.assertNotIn("progress:", self.env.run("setup").stdout)
+
+    def test_create_failure_ends_with_one_plain_stderr_line_and_no_state(self):
+        result = self.env.run("setup", FAKE_FAIL="create")
+        self.assertEqual(result.returncode, 1)
+        last = result.stderr.strip().splitlines()[-1]
+        self.assertTrue(last.startswith("The developer container could not be made."), last)
+        self.assertNotIn("fake:", result.stderr)
+        self.assertFalse((self.env.home / ".local/state/nizho-dev/state.json").exists())
+
+    def test_failed_package_install_writes_no_state(self):
+        result = self.env.run("setup", FAKE_FAIL="enter")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.env.home / ".local/state/nizho-dev/state.json").exists())
+
+    def test_not_enough_space_stops_before_creating(self):
+        result = self.env.run("setup", NIZHO_DEV_FREE_BYTES=str(1024 ** 3))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("enough free disk space", result.stderr)
+        self.assertFalse([c for c in self.env.calls() if c.startswith("distrobox")])
+
+    def test_missing_distrobox_is_explained(self):
+        (self.env.bin / "distrobox").unlink()
+        result = self.env.run("setup")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("distrobox is missing", result.stderr)
+
+
+class FreshContainerTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_a_new_container_starts_from_empty_state_and_old_exports_go(self):
+        self.env.run("setup")
+        old = self.env.home / ".local/bin/go"
+        old.write_text("# distrobox_binary\n# name: nizho-dev\n")
+        foreign = self.env.home / ".local/bin/mine"
+        foreign.write_text("my own script\n")
+        state = self.env.state()
+        state["languages"] = ["go"]
+        state["commands"]["go"] = ["go", "mine"]
+        (self.env.home / ".local/state/nizho-dev/state.json").write_text(json.dumps(state))
+        (self.env.dir / "container").unlink()
+        self.assertEqual(self.env.run("setup").returncode, 0)
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertNotIn("go", self.env.state()["commands"])
+        self.assertFalse(old.exists())
+        self.assertTrue(foreign.exists(), "a file without distrobox's mark must be left alone")
+
+    def test_first_start_progress_line_comes_after_create(self):
+        lines = self.env.run("setup", "--progress").stdout.splitlines()
+        text = [l for l in lines if l.startswith("progress:")]
+        self.assertIn("progress: create Starting the developer container for the first time", text)
+        self.assertLess(text.index("progress: create Developer container made"),
+                        text.index("progress: create Starting the developer container for the first time"))
+
+    def test_space_is_only_checked_when_the_container_is_missing(self):
+        self.env.run("setup")
+        (self.env.home / ".local/state/nizho-dev/state.json").unlink()
+        result = self.env.run("setup", NIZHO_DEV_FREE_BYTES="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_path_entries_are_compared_by_real_path(self):
+        real = self.env.home / ".local" / "bin"
+        real.mkdir(parents=True)
+        (real / "git").write_text("#!/bin/sh\n")
+        (real / "git").chmod(0o755)
+        link = self.env.dir / "linkbin"
+        link.symlink_to(real)
+        self.env.run("setup", PATH=f"{self.env.bin}:{link}")
+        self.assertTrue([c for c in self.env.calls() if "distrobox-export" in c])
+
+
+class StopTest(unittest.TestCase):
+    def test_sigterm_stops_the_whole_download(self):
+        env = Env(self)
+        run_env = {"PATH": f"{env.bin}:{env.hostbin}", "HOME": str(env.home), "FAKE_LOG": str(env.log),
+                   "FAKE_DIR": str(env.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
+                   "NIZHO_DEV_CONTAINER_MARKS": str(env.dir / "none"), "FAKE_HANG": "create"}
+        proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "setup"], env=run_env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        pidfile = env.dir / "grandchild"
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.05)
+        grandchild = int(pidfile.read_text())
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143)
+        self.assertEqual(err.strip().splitlines()[-1], "Stopped.")
+        for _ in range(60):
+            try:
+                os.kill(grandchild, 0)
+                state = Path(f"/proc/{grandchild}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                if state == "Z":
+                    break
+            except (ProcessLookupError, FileNotFoundError):
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(grandchild, signal.SIGKILL)
+            self.fail("the process the download started is still running")
+        self.assertIn("podman exec --user root nizho-dev pkill -INT -x dnf5", env.calls())
+
+
+class Prepared(unittest.TestCase):
+    """A test with the container already set up and the call log cleared."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.assertEqual(self.env.run("setup").returncode, 0)
+        self.env.log.write_text("")
+
+    def rpm_files(self, *lines):
+        (self.env.dir / "rpmql").write_text("\n".join(lines) + "\n")
+
+    def enter(self, *words):
+        return "distrobox enter --no-tty nizho-dev -- " + " ".join(words)
+
+
+class LanguageTest(Prepared):
+    def test_c_cpp_installs_and_exports_its_commands(self):
+        result = self.env.run("lang", "c-cpp")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf install -y gcc gcc-c++ make cmake gdb ninja-build"), self.env.calls())
+        self.assertEqual(self.env.state()["languages"], ["c-cpp"])
+        self.assertEqual(self.env.state()["commands"]["c-cpp"], ["gcc", "g++", "cc", "c++", "make", "cmake", "gdb", "ninja"])
+        self.assertTrue((self.env.home / ".local/bin/g++").exists())
+
+    def test_the_host_python3_is_never_exported(self):
+        self.env.host_has("python3")
+        self.env.run("lang", "python")
+        exported = [c for c in self.env.calls() if "distrobox-export" in c]
+        self.assertEqual(len(exported), 2)
+        self.assertTrue(all(c.endswith(f"--bin /usr/bin/{n} --export-path {self.env.home}/.local/bin")
+                            for c, n in zip(exported, ("pip", "pip3"))), exported)
+        self.assertFalse([c for c in exported if "python" in c])
+        self.assertFalse((self.env.home / ".local/bin/python3").exists())
+
+    def test_commands_the_host_already_has_are_not_exported(self):
+        self.env.host_has("make")
+        self.env.host_has("gcc")
+        self.env.run("lang", "c-cpp")
+        self.assertNotIn("make", self.env.state()["commands"]["c-cpp"])
+        self.assertNotIn("gcc", self.env.state()["commands"]["c-cpp"])
+        self.assertIn("cmake", self.env.state()["commands"]["c-cpp"])
+
+    def test_unknown_language_exits_two_and_runs_nothing(self):
+        result = self.env.run("lang", "cobol")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.env.calls(), [])
+
+    def test_failed_install_writes_no_state(self):
+        result = self.env.run("lang", "go", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y golang")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr.strip().splitlines()[-1],
+                         "Go could not be installed in the developer container. Check your network and try again.")
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertNotIn("go", self.env.state()["commands"])
+
+    def test_dotnet_falls_back_and_turns_telemetry_off(self):
+        result = self.env.run("lang", "dotnet", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y dotnet-sdk-10.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        self.assertIn(self.enter("sudo -n dnf install -y dotnet-sdk-9.0"), calls)
+        self.assertTrue([c for c in calls if "DOTNET_CLI_TELEMETRY_OPTOUT=1" in c and "/etc/profile.d/nizho-dotnet.sh" in c])
+
+    def test_a_missing_container_is_made_first(self):
+        (self.env.dir / "container").unlink()
+        self.assertEqual(self.env.run("lang", "go").returncode, 0)
+        self.assertIn(" ".join(CREATE), self.env.calls())
+
+
+class AddRemoveTest(Prepared):
+    def test_rejects_names_that_are_not_plain(self):
+        for bad in ("-y", "--best", "a b", "a;b", "$(x)", "../x", "a\nb"):
+            result = self.env.run("add", bad)
+            self.assertEqual(result.returncode, 2, bad)
+        self.assertEqual(self.env.calls(), [])
+
+    def test_a_package_is_installed_and_its_commands_and_menu_entry_exported(self):
+        self.rpm_files("/usr/bin/foo", "/usr/bin/python3", "/usr/share/applications/foo.desktop", "/usr/lib/x")
+        host = self.env.run("add", "foo")
+        self.assertEqual(host.returncode, 0, host.stderr)
+        calls = self.env.calls()
+        self.assertIn(self.enter("sudo -n dnf install -y foo"), calls)
+        self.assertIn(self.enter("distrobox-export --app foo"), calls)
+        self.assertTrue((self.env.home / ".local/bin/foo").exists())
+        self.assertFalse((self.env.home / ".local/bin/python3").exists())
+        self.assertEqual(self.env.state()["packages"]["foo"], {"commands": ["foo"], "apps": ["foo"]})
+
+    def test_failed_dnf_writes_no_state(self):
+        result = self.env.run("add", "foo", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y foo")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("foo", self.env.state()["packages"])
+
+    def test_a_file_outside_home_is_copied_into_the_cache(self):
+        outside = self.env.dir / "tool.rpm"
+        outside.write_text("rpm")
+        result = self.env.run("add", str(outside), FAKE_RPM_NAME="tool")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        copy = self.env.home / ".cache" / "nizho-dev" / "tool.rpm"
+        self.assertTrue(copy.exists())
+        self.assertIn(self.enter(f"sudo -n dnf install -y {copy}"), self.env.calls())
+        self.assertIn("tool", self.env.state()["packages"])
+
+    def test_a_file_inside_home_is_used_where_it_is(self):
+        inside = self.env.home / "Downloads" / "tool.rpm"
+        inside.parent.mkdir()
+        inside.write_text("rpm")
+        self.env.run("add", str(inside), FAKE_RPM_NAME="tool")
+        self.assertIn(self.enter(f"sudo -n dnf install -y {inside}"), self.env.calls())
+        self.assertFalse((self.env.home / ".cache" / "nizho-dev").exists())
+
+    def test_a_missing_rpm_file_exits_two(self):
+        self.assertEqual(self.env.run("add", "/nope/x.rpm").returncode, 2)
+
+    def test_remove_deletes_the_exports(self):
+        self.rpm_files("/usr/bin/foo", "/usr/share/applications/foo.desktop")
+        self.env.run("add", "foo")
+        desktop = self.env.home / ".local/share/applications/nizho-dev-foo.desktop"
+        desktop.parent.mkdir(parents=True)
+        desktop.write_text("[Desktop Entry]\nExec=distrobox-enter -n nizho-dev\n")
+        result = self.env.run("remove", "foo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf remove -y foo"), self.env.calls())
+        self.assertFalse((self.env.home / ".local/bin/foo").exists())
+        self.assertFalse(desktop.exists())
+        self.assertNotIn("foo", self.env.state()["packages"])
+        self.assertNotIn("foo", self.env.state()["commands"])
+
+    def test_a_command_provided_by_another_package_is_found_through_whatprovides(self):
+        self.rpm_files("/usr/bin/foo")
+        result = self.env.run("add", "cc", FAKE_PROVIDES="gcc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        self.assertIn(self.enter("rpm -q --whatprovides cc --qf %{NAME}"), calls)
+        self.assertIn(self.enter("rpm -ql gcc"), calls)
+        self.assertEqual(self.env.state()["packages"]["cc"]["commands"], ["foo"])
+
+    def test_an_export_without_the_container_name_is_left_alone(self):
+        self.env.run("add", "foo")
+        mark = self.env.home / ".local/bin/foo"
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.write_text("# distrobox_binary\n# name: another-box\n")
+        self.env.run("remove", "foo")
+        self.assertTrue(mark.exists())
+
+    def test_setup_run_for_a_job_prints_done_only_once(self):
+        (self.env.dir / "container").unlink()
+        out = self.env.run("lang", "go", "--progress").stdout
+        self.assertEqual(out.count("progress: done "), 1)
+        self.assertTrue(out.strip().splitlines()[-1].startswith("progress: done "))
+
+    def test_remove_of_something_never_added_exits_one(self):
+        result = self.env.run("remove", "bash")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("nothing to remove", result.stderr)
+        self.assertFalse([c for c in self.env.calls() if "dnf remove" in c])
+
+    def test_list_names_languages_and_packages(self):
+        self.env.run("lang", "go")
+        self.rpm_files("/usr/bin/foo")
+        self.env.run("add", "foo")
+        data = json.loads(self.env.run("list", "--json").stdout)
+        self.assertEqual(data["languages"], ["go"])
+        self.assertEqual(data["packages"]["foo"]["commands"], ["foo"])
+        self.assertIn("foo: foo", self.env.run("list").stdout)
+
+    def test_update_upgrades_in_the_container(self):
+        self.assertEqual(self.env.run("update").returncode, 0)
+        self.assertIn(self.enter("sudo -n dnf upgrade -y --refresh"), self.env.calls())
+
+    def test_sigterm_during_dnf_stops_it_and_asks_dnf5_to_stop(self):
+        proc = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "lang", "go"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                env={"PATH": f"{self.env.bin}:{self.env.hostbin}", "HOME": str(self.env.home),
+                                     "FAKE_LOG": str(self.env.log), "FAKE_DIR": str(self.env.dir),
+                                     "NIZHO_DEV_CONTAINER_MARKS": str(self.env.dir / "none"), "FAKE_HANG": "enter"})
+        pidfile = self.env.dir / "grandchild"
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143)
+        self.assertEqual(err.strip().splitlines()[-1], "Stopped.")
+        calls = self.env.calls()
+        self.assertEqual(calls[-1], "podman exec --user root nizho-dev pkill -INT -x dnf5")
+        self.assertEqual(self.env.state()["languages"], [])
+
+
+class DnfMappingTest(Prepared):
+    def setUp(self):
+        super().setUp()
+        (self.env.hostbin / "dnf").write_text('#!/bin/sh\nprintf \'%s\\n\' "hostdnf $*" >> "$FAKE_LOG"\n')
+        (self.env.hostbin / "dnf").chmod(0o755)
+        (self.env.hostbin / "rpm").write_text('#!/bin/sh\ncase " $FAKE_HOST_RPM " in *" $2 "*) exit 0;; esac\nexit 1\n')
+        (self.env.hostbin / "rpm").chmod(0o755)
+
+    def test_install_goes_into_the_container_and_says_so_in_one_line(self):
+        self.rpm_files("/usr/bin/foo")
+        result = self.env.run("dnf", "-y", "install", "foo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf install -y foo"), self.env.calls())
+        last = result.stdout.strip().splitlines()[-1]
+        self.assertEqual(last, "foo went into your developer container, because Nizho's system is read-only. "
+                               "Commands: foo in ~/.local/bin. To add it to the system itself: nizho-dev system-add foo.")
+
+    def test_install_synonyms_all_add(self):
+        for verb in ("in", "reinstall", "localinstall"):
+            self.env.log.write_text("")
+            self.assertEqual(self.env.run("dnf", verb, "foo").returncode, 0, verb)
+            self.assertIn(self.enter("sudo -n dnf install -y foo"), self.env.calls(), verb)
+
+    def test_install_without_a_name_exits_two(self):
+        self.assertEqual(self.env.run("dnf", "install").returncode, 2)
+        self.assertEqual(self.env.run("dnf").returncode, 2)
+
+    def test_remove_of_a_container_package_removes_it_there(self):
+        self.env.run("add", "foo")
+        for verb in ("remove", "rm", "erase"):
+            self.env.log.write_text("")
+            if verb != "remove":
+                self.env.run("add", "foo")
+                self.env.log.write_text("")
+            result = self.env.run("dnf", verb, "foo")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(self.enter("sudo -n dnf remove -y foo"), self.env.calls())
+
+    def test_remove_of_a_system_package_explains(self):
+        result = self.env.run("dnf", "remove", "bash", FAKE_HOST_RPM="bash", FAKE_NOPROVIDE="bash")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "bash is part of Nizho's system image; dnf can't remove it.")
+        self.assertFalse([c for c in self.env.calls() if "remove" in c])
+
+    def test_remove_of_something_installed_nowhere_says_so(self):
+        result = self.env.run("dnf", "remove", "zzz", FAKE_NOPROVIDE="zzz")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "zzz is not installed.")
+
+    def test_remove_finds_a_provided_name_that_rpm_q_does_not_know(self):
+        # `rpm -q nodejs` fails in the fake (nodejs is only a provide); --whatprovides answers.
+        result = self.env.run("dnf", "remove", "nodejs")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("not installed", result.stdout)
+        self.assertIn(self.enter("sudo -n dnf remove -y nodejs"), self.env.calls())
+
+    def test_remove_of_a_language_package_keeps_commands_still_installed(self):
+        self.env.run("lang", "c-cpp")
+        (self.env.dir / "gone").write_text("cc\n")
+        self.env.log.write_text("")
+        result = self.env.run("dnf", "remove", "gcc")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf remove -y gcc"), self.env.calls())
+        self.assertEqual(self.env.state()["languages"], [])
+        self.assertFalse((self.env.home / ".local/bin/gcc").exists())
+        self.assertFalse((self.env.home / ".local/bin/cc").exists())
+        self.assertTrue((self.env.home / ".local/bin/make").exists())
+        self.assertNotIn("gcc", self.env.state()["commands"]["c-cpp"])
+        self.assertIn("make", self.env.state()["commands"]["c-cpp"])
+
+    def test_removing_one_package_of_every_java_list_drops_the_language(self):
+        self.env.run("lang", "java")
+        # maven is in every Java package list, so no list is complete any more.
+        self.env.run("dnf", "remove", "maven")
+        self.assertNotIn("java", self.env.state()["languages"])
+
+    def test_a_remove_checks_commands_and_packages_in_one_call(self):
+        self.env.run("lang", "c-cpp")
+        self.env.log.write_text("")
+        self.env.run("dnf", "remove", "gcc")
+        checks = [c for c in self.env.calls() if " -- sh -c " in c]
+        self.assertEqual(len(checks), 1, checks)
+        # Names are arguments after "sh", not part of the script text.
+        self.assertIn(" sh bin:gcc ", checks[0])
+        self.assertIn(" pkg:gcc-c++", checks[0])
+        self.assertFalse([c for c in self.env.calls() if c.endswith("-- test -e /usr/bin/gcc")
+                          or c.endswith("-- rpm -q --whatprovides gcc-c++")])
+
+    def test_a_group_goes_to_the_container_instead_of_being_rejected(self):
+        result = self.env.run("dnf", "install", "@development-tools")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(self.enter("sudo -n dnf install -y @development-tools"), self.env.calls())
+        self.assertEqual(self.env.run("add", "@development-tools").returncode, 0)
+
+    def test_remove_of_a_system_added_package_points_to_system_remove(self):
+        state = self.env.state()
+        state["system"] = ["htop"]
+        (self.env.home / ".local/state/nizho-dev/state.json").write_text(json.dumps(state))
+        result = self.env.run("dnf", "remove", "htop", FAKE_NOPROVIDE="htop")
+        self.assertIn("nizho-dev system-remove htop", result.stdout)
+
+    def test_upgrade_updates_the_container_and_points_to_system_updates(self):
+        for verb in ("upgrade", "update"):
+            self.env.log.write_text("")
+            result = self.env.run("dnf", verb)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(self.enter("sudo -n dnf upgrade -y --refresh"), self.env.calls())
+            self.assertEqual(result.stdout.strip().splitlines()[-1], "The system itself is updated in System Updates.")
+
+    def test_search_runs_in_the_container_when_it_exists(self):
+        self.env.run("dnf", "search", "ripgrep")
+        self.assertIn(self.enter("dnf search ripgrep"), self.env.calls())
+        self.assertFalse([c for c in self.env.calls() if c.startswith("hostdnf")])
+
+    def test_search_runs_on_the_host_when_there_is_no_container(self):
+        (self.env.dir / "container").unlink()
+        self.env.run("dnf", "info", "ripgrep")
+        self.assertEqual([c for c in self.env.calls() if c.startswith("hostdnf")], ["hostdnf info ripgrep"])
+        self.assertFalse([c for c in self.env.calls() if c.startswith("distrobox")])
+
+    def test_copr_makes_the_container_first_and_runs_there(self):
+        (self.env.dir / "container").unlink()
+        self.env.run("dnf", "copr", "enable", "x/y")
+        calls = self.env.calls()
+        self.assertIn(" ".join(CREATE), calls)
+        self.assertIn(self.enter("sudo -n dnf copr enable x/y -y"), calls)
+
+    def test_system_upgrade_is_explained_and_runs_nothing(self):
+        result = self.env.run("dnf", "system-upgrade", "download", "--releasever=45")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("System Updates", result.stdout)
+        self.assertEqual([c for c in self.env.calls() if "dnf" in c], [])
+
+    def test_other_verbs_run_in_the_container(self):
+        self.env.run("dnf", "makecache")
+        self.assertIn(self.enter("sudo -n dnf makecache -y"), self.env.calls())
+
+    def test_it_refuses_root(self):
+        self.assertEqual(self.env.run("dnf", "install", "foo", NIZHO_DEV_EUID="0").returncode, 1)
+
+
+class VscodeTest(Prepared):
+    REPO = ("[code]\nname=Visual Studio Code\nbaseurl=https://packages.microsoft.com/yumrepos/vscode\n"
+            "enabled=1\nautorefresh=1\ntype=rpm-md\ngpgcheck=1\n"
+            "gpgkey=https://packages.microsoft.com/keys/microsoft.asc\n")
+
+    def test_installs_through_the_container_in_order(self):
+        result = self.env.run("vscode")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        wanted = [self.enter("sudo -n tee /etc/yum.repos.d/vscode.repo"),
+                  self.enter("sudo -n rpm --import https://packages.microsoft.com/keys/microsoft.asc"),
+                  self.enter("sudo -n dnf install -y code"),
+                  self.enter("distrobox-export --app code")]
+        positions = [calls.index(w) for w in wanted]
+        self.assertEqual(positions, sorted(positions))
+        for call in calls:
+            self.assertTrue(call.startswith(("distrobox enter --no-tty nizho-dev -- ", "podman")), call)
+
+    def test_the_repo_file_text_is_exact_and_checks_signatures(self):
+        self.assertEqual(self.REPO, self.read_repo())
+        self.assertIn("gpgcheck=1", self.REPO)
+
+    def read_repo(self):
+        # The fake tee does not write; ask the tool's own constant instead of a second copy.
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("nizho_dev", str(SCRIPT))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module.VSCODE_REPO
+
+    def test_the_repo_text_reaches_tee_on_stdin(self):
+        (self.env.bin / "distrobox").write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"distrobox $*\" >> \"$FAKE_LOG\"\n"
+            "case \"$*\" in *tee*) while IFS= read -r l; do printf '%s\\n' \"$l\" >> \"$FAKE_DIR/repo\"; done;; esac\n")
+        self.env.run("vscode")
+        self.assertEqual((self.env.dir / "repo").read_text(), self.REPO)
+
+    def test_state_records_vscode_and_status_shows_it(self):
+        self.env.run("vscode")
+        self.assertIs(self.env.state()["vscode"], True)
+        self.assertEqual(self.env.state()["packages"]["code"], {"commands": ["code"], "apps": ["code"]})
+        self.assertIs(json.loads(self.env.run("status", "--json").stdout)["vscode"], True)
+
+    def test_code_is_not_exported_over_a_host_command(self):
+        self.env.host_has("code")
+        self.env.run("vscode")
+        self.assertFalse([c for c in self.env.calls() if "--bin /usr/bin/code" in c])
+        self.assertEqual(self.env.state()["packages"]["code"], {"commands": [], "apps": ["code"]})
+
+    def test_a_failed_step_writes_no_state(self):
+        for failing in ("every enter fails", "dnf install -y code"):
+            result = self.env.run("vscode", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y code") \
+                if failing.startswith("dnf") else self.env.run("vscode", FAKE_FAIL="enter")
+            self.assertEqual(result.returncode, 1, failing)
+            self.assertEqual(result.stderr.strip().splitlines()[-1],
+                             "VS Code could not be installed in the developer container. Check your network and try again.")
+            self.assertIs(self.env.state()["vscode"], False)
+            self.assertNotIn("code", self.env.state()["packages"])
+
+    def test_an_empty_repo_file_fails_plainly(self):
+        result = self.env.run("vscode", FAKE_EMPTY_REPO="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("VS Code could not be installed", result.stderr)
+        self.assertIs(self.env.state()["vscode"], False)
+        self.assertIn(self.enter("test -s /etc/yum.repos.d/vscode.repo"), self.env.calls())
+
+    def test_a_missing_container_is_made_first(self):
+        (self.env.dir / "container").unlink()
+        self.assertEqual(self.env.run("vscode").returncode, 0)
+        self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_removing_code_clears_the_flag(self):
+        self.env.run("vscode")
+        self.assertEqual(self.env.run("dnf", "remove", "code").returncode, 0)
+        self.assertIs(self.env.state()["vscode"], False)
+
+
+WARNING = ("Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
+           "to apply. A package that conflicts with a future Nizho update can stop updates until it is removed "
+           "(nizho-dev system-remove).")
+HELPER = "pkexec /usr/libexec/nizho-system-add"
+
+
+class SystemAddTest(Prepared):
+    def pkexec_calls(self):
+        return [c for c in self.env.calls() if c.startswith("pkexec")]
+
+    def test_adds_through_pkexec_after_the_exact_warning(self):
+        result = self.env.run("system-add", "htop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install htop"])
+        self.assertEqual(result.stdout.strip(), WARNING.format(names="htop"))
+        self.assertEqual(self.env.state()["system"], ["htop"])
+
+    def test_several_names_are_one_pkexec_call(self):
+        result = self.env.run("system-add", "htop", "tmux")
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install htop tmux"])
+        self.assertIn(WARNING.format(names="htop, tmux"), result.stdout)
+        self.assertEqual(self.env.state()["system"], ["htop", "tmux"])
+
+    def test_a_rpm_file_is_passed_by_its_real_path_and_named_from_the_file(self):
+        (self.env.hostbin / "rpm").write_text("#!/bin/sh\nprintf '%s\\n' \"$FAKE_RPM_NAME\"\n")
+        (self.env.hostbin / "rpm").chmod(0o755)
+        rpm = self.env.dir / "tool.rpm"
+        rpm.write_text("rpm")
+        link = self.env.dir / "link"
+        link.symlink_to(self.env.dir)
+        result = self.env.run("system-add", str(link / "tool.rpm"), FAKE_RPM_NAME="tool")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} install {os.path.realpath(rpm)}"])
+        self.assertEqual(self.env.state()["system"], ["tool"])
+
+    def test_permission_not_given_is_one_plain_line_and_no_state(self):
+        for code in ("126", "127"):
+            result = self.env.run("system-add", "htop", FAKE_PKEXEC_EXIT=code)
+            self.assertEqual(result.returncode, 3, code)
+            self.assertEqual(result.stderr.strip().splitlines()[-1], "Not added: permission was not given.")
+            self.assertEqual(self.env.state()["system"], [])
+
+    def test_a_failed_install_writes_no_state(self):
+        result = self.env.run("system-add", "htop", FAKE_PKEXEC_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be added to the system image", result.stderr)
+        self.assertEqual(self.env.state()["system"], [])
+
+    def test_pkexec_keeps_our_stdin_and_session_so_its_password_prompt_works(self):
+        env = dict(os.environ)
+        env.update({"PATH": f"{self.env.bin}:{self.env.hostbin}", "HOME": str(self.env.home),
+                    "FAKE_LOG": str(self.env.log), "FAKE_DIR": str(self.env.dir), "FAKE_PKEXEC_READ": "1",
+                    "NIZHO_DEV_CONTAINER_MARKS": str(self.env.dir / "none")})
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "system-add", "htop"], env=env,
+                                input="typed-here\n", capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        self.assertIn("stdin=typed-here", calls)
+        (sessions,) = [c for c in calls if c.startswith("sessions=")]
+        mine, parent = sessions.split("=")[1].split(",")
+        self.assertEqual(mine, parent, "pkexec must not start in a new session")
+
+    def test_odd_names_and_files_are_refused_before_pkexec(self):
+        for bad in ("a b", "a;b", "../x", "$(x)", "a\nb", "/nope/x.rpm", "/etc/passwd"):
+            self.assertEqual(self.env.run("system-add", bad).returncode, 2, bad)
+        for option in ("-y", "--best"):
+            self.assertEqual(self.env.run("system-add", option).returncode, 2, option)
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_system_remove_uninstalls_and_clears_the_record(self):
+        self.env.run("system-add", "htop", "tmux")
+        self.env.log.write_text("")
+        result = self.env.run("system-remove", "htop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pkexec_calls(), [f"{HELPER} uninstall htop"])
+        self.assertEqual(self.env.state()["system"], ["tmux"])
+
+    def test_system_remove_of_something_not_added_this_way_is_refused(self):
+        result = self.env.run("system-remove", "bash")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_system_remove_without_permission_keeps_the_record(self):
+        self.env.run("system-add", "htop")
+        result = self.env.run("system-remove", "htop", FAKE_PKEXEC_EXIT="126")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.env.state()["system"], ["htop"])
+
+    def test_nothing_else_ever_calls_pkexec(self):
+        self.env.run("dnf", "install", "foo")
+        self.env.run("add", "foo")
+        self.env.run("lang", "go")
+        self.env.run("update")
+        self.env.run("vscode")
+        self.assertEqual(self.pkexec_calls(), [])
+
+    def test_the_record_survives_a_new_container_and_dnf_remove_points_to_system_remove(self):
+        self.env.run("system-add", "htop")
+        (self.env.dir / "container").unlink()
+        self.env.run("setup")
+        self.assertEqual(self.env.state()["system"], ["htop"])
+        (self.env.dir / "container").unlink()
+        result = self.env.run("dnf", "remove", "htop", FAKE_NOPROVIDE="htop")
+        self.assertIn("nizho-dev system-remove htop", result.stdout)
+
+    def test_refuses_root(self):
+        self.assertEqual(self.env.run("system-add", "htop", NIZHO_DEV_EUID="0").returncode, 1)
+        self.assertEqual(self.pkexec_calls(), [])
+
+
+class RpmOstreeStatusTest(Prepared):
+    DEPLOYMENTS = {"deployments": [
+        {"booted": True, "staged": False, "requested-packages": ["htop"], "requested-local-packages": []},
+        {"booted": False, "staged": True, "requested-packages": ["htop", "tmux"],
+         "requested-local-packages": ["tool-1.0-1.fc44.x86_64", "python3-foo-2.1-3.fc44.noarch"]},
+        {"booted": False, "staged": False, "requested-packages": ["old-rollback-only"]},
+    ]}
+
+    def write_status(self, data):
+        (self.env.dir / "rpmostree.json").write_text(json.dumps(data) + "\n")
+
+    def status(self):
+        return json.loads(self.env.run("status", "--json").stdout)["system"]
+
+    def test_status_reads_booted_and_staged_requested_packages(self):
+        self.write_status(self.DEPLOYMENTS)
+        self.assertEqual(self.status(), {"packages": ["htop", "python3-foo", "tmux", "tool"],
+                                         "after_restart": ["python3-foo", "tmux", "tool"],
+                                         "source": "rpm-ostree"})
+
+    def test_without_a_staged_deployment_nothing_is_pending(self):
+        self.write_status({"deployments": [{"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": [], "source": "rpm-ostree"})
+
+    def test_a_staged_deployment_that_adds_a_package_lists_it_as_pending(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": ["htop"]},
+            {"booted": True, "staged": False, "requested-packages": []}]})
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": ["htop"], "source": "rpm-ostree"})
+
+    def test_a_staged_deployment_that_drops_a_package_lists_it_as_pending_removal(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": []},
+            {"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.status(), {"packages": [], "after_restart": ["htop"], "source": "rpm-ostree"})
+
+    def test_a_package_already_being_removed_is_not_offered_for_removal_again(self):
+        self.write_status({"deployments": [
+            {"booted": False, "staged": True, "requested-packages": []},
+            {"booted": True, "staged": False, "requested-packages": ["htop"]}]})
+        self.assertEqual(self.env.run("system-remove", "htop").returncode, 1)
+
+    def test_status_is_empty_when_nothing_is_layered(self):
+        self.write_status({"deployments": [{"booted": True, "staged": False, "requested-packages": []}]})
+        self.assertEqual(self.status(), {"packages": [], "after_restart": [], "source": "rpm-ostree"})
+
+    def test_the_record_is_not_trusted_when_rpm_ostree_can_be_read(self):
+        self.env.run("system-add", "htop")
+        self.write_status({"deployments": [{"booted": True, "requested-packages": []}]})
+        self.assertEqual(self.status()["packages"], [])
+
+    def test_the_record_is_used_only_when_rpm_ostree_cannot_be_read(self):
+        self.env.run("system-add", "htop")
+        self.assertEqual(self.status(), {"packages": ["htop"], "after_restart": [], "source": "record"})
+        (self.env.dir / "rpmostree.json").write_text("not json")
+        self.assertEqual(self.status()["source"], "record")
+
+    def test_system_remove_accepts_what_rpm_ostree_lists_even_if_nizho_dev_did_not_add_it(self):
+        self.write_status(self.DEPLOYMENTS)
+        result = self.env.run("system-remove", "tmux")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{HELPER} uninstall tmux", self.env.calls())
+
+    def test_system_remove_refuses_what_rpm_ostree_does_not_list(self):
+        self.env.run("system-add", "htop")
+        self.write_status({"deployments": [{"booted": True, "requested-packages": []}]})
+        self.env.log.write_text("")
+        result = self.env.run("system-remove", "htop")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse([c for c in self.env.calls() if c.startswith("pkexec")])
+
+    def test_dnf_remove_of_a_layered_package_points_to_system_remove(self):
+        self.write_status(self.DEPLOYMENTS)
+        result = self.env.run("dnf", "remove", "tmux", FAKE_NOPROVIDE="tmux")
+        self.assertIn("nizho-dev system-remove tmux", result.stdout)
+
+
+class RefusalTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_refuses_root(self):
+        result = self.env.run("setup", NIZHO_DEV_EUID="0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without sudo or root", result.stderr)
+        self.assertEqual(self.env.calls(), [])
+
+    def test_refuses_inside_a_container(self):
+        mark = self.env.dir / "containerenv"
+        mark.write_text("")
+        result = self.env.run("setup", NIZHO_DEV_CONTAINER_MARKS=f"{self.env.dir}/none:{mark}")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not inside a container", result.stderr)
+        self.assertEqual(self.env.calls(), [])
+
+
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_missing_container_is_empty_and_exits_zero(self):
+        result = self.env.run("status", "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout),
+                         {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                          "system": NO_SYSTEM})
+
+    def test_present_after_setup(self):
+        self.env.run("setup")
+        data = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual(data["container"], "present")
+        self.assertEqual(data["commands"], {"base": ["git"]})
+        self.assertEqual(data["languages"], [])
+        self.assertIs(data["vscode"], False)
+
+    def test_state_is_ignored_when_the_container_is_gone(self):
+        self.env.run("setup")
+        (self.env.dir / "container").unlink()
+        data = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                          "system": NO_SYSTEM})
+
+    def test_broken_state_file_counts_as_empty(self):
+        self.env.run("setup")
+        (self.env.home / ".local/state/nizho-dev/state.json").write_text("{not json")
+        data = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual(data["container"], "present")
+        self.assertEqual(data["commands"], {})
+
+    def test_no_podman_means_missing(self):
+        (self.env.bin / "podman").unlink()
+        data = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual(data["container"], "missing")
+
+
+class ArgumentsTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_bad_arguments_exit_two(self):
+        for args in ([], ["frobnicate"], ["status", "--nope"], ["setup", "extra"]):
+            self.assertEqual(self.env.run(*args).returncode, 2, args)
+        self.assertEqual(self.env.calls(), [])
+
+    def test_script_is_executable(self):
+        self.assertTrue(SCRIPT.stat().st_mode & stat.S_IXUSR)
+
+
+if __name__ == "__main__":
+    unittest.main()
