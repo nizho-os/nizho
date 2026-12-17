@@ -62,7 +62,12 @@ If an app you need is not on this page, assume it is untested.
 - **Changing the choice.** In Dolphin, right-click the file, choose Open With, pick another
   program and tick Remember. Or use System Settings, Default Applications. Your choice
   replaces Nizho's default.
-- Tested: (to be filled after the VM test)
+- Tested: in a VM on a test build of the USB stick image, 5 December 2026. Bottles 67.7
+  installed from the App Library. Opening the 64-bit putty.exe from Dolphin showed KDE's "launch
+  this file?" question, then Bottles asked which bottle to use, and PuTTY opened. The first time,
+  Bottles runs its own setup (it downloads Wine) and needs a bottle before it can run anything; a
+  program opened during that setup is not run, so open it again afterwards. Not tested: other
+  programs, .msi installers, real hardware.
 
 ## What was checked for the Office fonts
 
