@@ -405,7 +405,8 @@ fn dot_clock_on() -> bool {
     std::fs::read_to_string(p).map(|s| s.trim() != "off").unwrap_or(true)
 }
 
-const DOT_ACCENT_NOTE: &str = "Dot uses black and white, with red only for small marks and errors. Your accent comes back when you switch to Nizho.";
+const STYLE_GROUP_NOTE: &str = "Changes the look of the desktop and Nizho's own apps. Your files and apps stay the same.";
+const DOT_ACCENT_NOTE: &str = "Dot uses black and white, with red only for small marks, errors and delete buttons. Your accent comes back when you switch to Nizho.";
 
 /// True for a stored wallpaper path that is one of Nizho's own defaults (old single PNGs or the
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
@@ -619,7 +620,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // one red mark). Both work with Light and Dark; nizho-apply-look does the switching.
     let style_group = adw::PreferencesGroup::new();
     style_group.set_title("Style");
-    style_group.set_description(Some("Changes the look of the desktop and Nizho's own apps. Your files and apps stay the same."));
+    style_group.set_description(Some(STYLE_GROUP_NOTE));
     let style_css = gtk4::CssProvider::new();
     style_css.load_from_data(
         ".style-card { padding: 6px; border-radius: 14px; background: none; }\n\
@@ -704,11 +705,11 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     });
 
     for (btn, style) in [(&nizho_card, "nizho"), (&dot_card, "dot")] {
-        let (wp, note, clock) = (wp_row.clone(), accent_row.clone(), clock_row.clone());
+        let (wp, note, clock, group) = (wp_row.clone(), accent_row.clone(), clock_row.clone(), style_group.clone());
         let (nc, dc) = (nizho_card.clone(), dot_card.clone());
         btn.connect_toggled(move |b| {
             if !b.is_active() || current_style() == style { return; }
-            let (wp, note, clock, nc, dc) = (wp.clone(), note.clone(), clock.clone(), nc.clone(), dc.clone());
+            let (wp, note, clock, group, nc, dc) = (wp.clone(), note.clone(), clock.clone(), group.clone(), nc.clone(), dc.clone());
             nc.set_sensitive(false);
             dc.set_sensitive(false);
             glib::spawn_future_local(async move {
@@ -721,10 +722,12 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 // Show the style that is now in use, not the one that was asked for.
                 let now = current_style();
                 if now == "dot" { dc.set_active(true) } else { nc.set_active(true) }
-                if !ok {
-                    wp.set_subtitle("Couldn't switch the style. Try again, or sign out and back in.");
-                    return;
-                }
+                // The rows below follow the style in use either way: a failed switch may have got part way.
+                group.set_description(Some(if ok {
+                    STYLE_GROUP_NOTE
+                } else {
+                    "Couldn't switch the style completely. Try again, or sign out and back in."
+                }));
                 clock.set_visible(now == "dot");
                 note.set_sensitive(now != "dot");
                 note.set_subtitle(if now == "dot" {
