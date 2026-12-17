@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use nizho_shell_common::{BrowserSandbox, SandboxStatus};
@@ -25,6 +26,44 @@ pub struct SandboxEnforcer {
     /// The reason last written to the event log, so one cause is logged once
     /// and not on every 60 second check.
     last_reason: Mutex<Option<String>>,
+    /// The bubblewrap file that last ran `--version` successfully.
+    bwrap_ok: BwrapCache,
+}
+
+/// Identifies a file by device, inode, modification time and size. A package update
+/// replaces the file and changes at least one of them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FileKey { dev: u64, ino: u64, mtime: i64, mtime_nsec: i64, size: u64 }
+
+fn file_key(path: &Path) -> Option<FileKey> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(FileKey { dev: m.dev(), ino: m.ino(), mtime: m.mtime(), mtime_nsec: m.mtime_nsec(), size: m.size() })
+}
+
+/// Where `name` is found: itself when it has a slash, else the first match on PATH.
+fn find_program(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if name.contains('/') {
+        return Some(PathBuf::from(name));
+    }
+    std::env::split_paths(path_var?).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Remembers that one exact bubblewrap file ran. Only a success is kept, so a
+/// failure is tried again at the next check.
+#[derive(Default)]
+struct BwrapCache(Mutex<Option<(PathBuf, FileKey)>>);
+
+impl BwrapCache {
+    fn is_current(&self, path: &Path) -> bool {
+        let Some(key) = file_key(path) else { return false };
+        let kept = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        matches!(&*kept, Some((p, k)) if p == path && *k == key)
+    }
+
+    fn remember(&self, path: &Path) {
+        let kept = file_key(path).map(|k| (path.to_path_buf(), k));
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = kept;
+    }
 }
 
 impl SandboxEnforcer {
@@ -46,6 +85,7 @@ impl SandboxEnforcer {
             unwrapped: unwrapped.into(),
             log,
             last_reason: Mutex::new(None),
+            bwrap_ok: BwrapCache::default(),
         }
     }
 
@@ -83,10 +123,22 @@ impl SandboxEnforcer {
         }
     }
 
+    /// Runs `bwrap --version` once per bubblewrap file. While the file's device, inode,
+    /// modification time and size stay the same, the earlier success stands and no
+    /// process starts.
     async fn check_bwrap(&self) -> Result<(), String> {
+        let file = find_program(&self.bwrap, std::env::var_os("PATH").as_deref());
+        if let Some(file) = &file {
+            if self.bwrap_ok.is_current(file) {
+                return Ok(());
+            }
+        }
         crate::command::run(&self.bwrap, &["--version"]).await
-            .map(|_| ())
-            .map_err(|e| format!("bubblewrap ({}) did not run: {e}", self.bwrap))
+            .map_err(|e| format!("bubblewrap ({}) did not run: {e}", self.bwrap))?;
+        if let Some(file) = &file {
+            self.bwrap_ok.remember(file);
+        }
+        Ok(())
     }
 
     /// Writes the reason to the event log when it is new.
@@ -348,5 +400,59 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert!(events[1].contains("--cap-drop ALL"));
         assert!(events[2].contains("is missing"));
+    }
+
+    #[test]
+    fn the_bwrap_cache_hits_until_the_file_changes() {
+        let bin = Bin::new();
+        let file = bin.0.join("bwrap");
+        std::fs::write(&file, "one").unwrap();
+        let cache = BwrapCache::default();
+        assert!(!cache.is_current(&file), "nothing remembered yet");
+        cache.remember(&file);
+        assert!(cache.is_current(&file));
+        assert!(cache.is_current(&file));
+    }
+
+    #[test]
+    fn the_bwrap_cache_is_invalidated_when_the_modification_time_changes() {
+        let bin = Bin::new();
+        let file = bin.0.join("bwrap");
+        std::fs::write(&file, "one").unwrap();
+        let cache = BwrapCache::default();
+        cache.remember(&file);
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        let later = std::fs::metadata(&file).unwrap().modified().unwrap() + std::time::Duration::from_secs(60);
+        f.set_modified(later).unwrap();
+        assert!(!cache.is_current(&file));
+        cache.remember(&file);
+        assert!(cache.is_current(&file));
+    }
+
+    #[test]
+    fn the_bwrap_cache_is_invalidated_when_the_file_is_replaced_or_removed() {
+        let bin = Bin::new();
+        let file = bin.0.join("bwrap");
+        std::fs::write(&file, "one").unwrap();
+        let cache = BwrapCache::default();
+        cache.remember(&file);
+        // A new file with the same name has another inode.
+        let other = bin.0.join("bwrap.new");
+        std::fs::write(&other, "one").unwrap();
+        std::fs::rename(&other, &file).unwrap();
+        assert!(!cache.is_current(&file));
+        cache.remember(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert!(!cache.is_current(&file));
+    }
+
+    #[test]
+    fn a_program_is_found_by_path_or_by_name() {
+        let bin = Bin::new();
+        let dirs = std::env::join_paths([bin.0.join("nothing-here"), bin.0.clone()]).unwrap();
+        assert_eq!(find_program("firefox-unwrapped", Some(&dirs)), Some(bin.0.join("firefox-unwrapped")));
+        assert_eq!(find_program("absent", Some(&dirs)), None);
+        assert_eq!(find_program("bwrap", None), None);
+        assert_eq!(find_program("/opt/bwrap", None), Some(PathBuf::from("/opt/bwrap")));
     }
 }

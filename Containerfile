@@ -190,6 +190,13 @@ COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-sh
 COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
 COPY system/udev/90-nizho-modemmanager.rules /usr/lib/udev/rules.d/90-nizho-modemmanager.rules
 COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
+COPY system/systemd/plocate-updatedb.service.d/10-nizho-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-nizho-ac-power.conf
+COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf
+# Gentler background updates: idle priority, skipped on battery or a metered network unless
+# the last successful download is over 3 days old (system/nizho-update-gate).
+COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
+COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf
+RUN chmod 755 /usr/libexec/nizho-update-gate
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
 # display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads

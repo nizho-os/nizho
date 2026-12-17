@@ -5,6 +5,8 @@ use adw::prelude::*;
 use std::process::Command;
 
 mod backup;
+mod battery;
+mod desktop;
 mod devices;
 mod home;
 mod phone;
@@ -26,9 +28,11 @@ const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
     Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard printer printers mouse", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
+    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
     Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
+    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power", group_start: false },
     Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
     Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
     Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc", group_start: false },
@@ -151,8 +155,12 @@ fn build_ui(app: &adw::Application) {
     sidebar_list.set_margin_start(12);
     sidebar_list.set_margin_end(12);
 
-    let pages = PAGES;
-    for page in pages {
+    // The Battery page is listed only when UPower reports a laptop battery.
+    // Listed from sysfs so the window opens at once even when UPower is not running.
+    let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
+    let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
+        PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
+    for page in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         row.add_css_class("nizho-nav-row");
         if page.group_start { row.add_css_class("group-start"); }
@@ -183,8 +191,8 @@ fn build_ui(app: &adw::Application) {
     // Search: filter the rows by name and keywords.
     let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
     {
-        let query = query.clone();
-        sidebar_list.set_filter_func(move |row| page_matches(&PAGES[row.index() as usize], &query.borrow()));
+        let (query, pages) = (query.clone(), pages.clone());
+        sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
         let (query, list) = (query.clone(), sidebar_list.clone());
@@ -203,9 +211,9 @@ fn build_ui(app: &adw::Application) {
             else { glib::Propagation::Proceed }
         });
         search.add_controller(key);
-        let (query, list) = (query.clone(), sidebar_list.clone());
+        let (query, list, pages) = (query.clone(), sidebar_list.clone(), pages.clone());
         search.connect_activate(move |_| {
-            let hits: Vec<usize> = (0..PAGES.len()).filter(|i| page_matches(&PAGES[*i], &query.borrow())).collect();
+            let hits: Vec<usize> = (0..pages.len()).filter(|i| page_matches(pages[*i], &query.borrow())).collect();
             if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
         });
     }
@@ -218,8 +226,10 @@ fn build_ui(app: &adw::Application) {
 
     // Content stack
     let stack = gtk4::Stack::new();
+    if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
+    stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(&window), Some("Internet"));
     stack.add_named(&page_devices(),    Some("Devices"));
@@ -230,9 +240,10 @@ fn build_ui(app: &adw::Application) {
 
     // Wire sidebar selection → stack
     let stack_ref = stack.clone();
+    let pages_sel = pages.clone();
     sidebar_list.connect_row_selected(move |_, row| {
         if let Some(row) = row {
-            let name = pages.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
+            let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
             stack_ref.set_visible_child_name(name);
         }
     });
@@ -820,6 +831,64 @@ fn set_motion_reduced(on: bool) -> bool {
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
 }
 
+fn page_desktop() -> gtk4::Widget {
+    let b = page_box("Desktop", "Nizho's own desktop programs and helpers. Each switch changes only the one thing it names.");
+
+    let programs = adw::PreferencesGroup::new();
+    programs.set_title("Programs");
+    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
+        let row = adw::SwitchRow::new();
+        row.set_title(a.title);
+        row.set_subtitle(a.subtitle);
+        row.set_active(desktop::is_on(a));
+        row.connect_active_notify(move |row| {
+            let want = row.is_active();
+            if want == desktop::is_on(&desktop::AUTOSTARTS[i]) { return; }
+            let row = row.clone();
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || desktop::set(&desktop::AUTOSTARTS[i], want)).await.unwrap_or(false);
+                // The switch shows what is now set, not what was asked.
+                row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
+                row.set_sensitive(true);
+                row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
+            });
+        });
+        programs.add(&row);
+    }
+    b.append(&programs);
+
+    let helpers_now = desktop::scripts_now();
+    if !helpers_now.is_empty() {
+        let helpers = adw::PreferencesGroup::new();
+        helpers.set_title("Window helpers");
+        for (script, on) in helpers_now {
+            let id = script.id;
+            let row = adw::SwitchRow::new();
+            row.set_title(script.title);
+            row.set_subtitle(script.subtitle);
+            row.set_active(on);
+            row.connect_active_notify(move |row| {
+                let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                let want = row.is_active();
+                if want == desktop::script_state(s) { return; }
+                let row = row.clone();
+                row.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                    let ok = gtk4::gio::spawn_blocking(move || desktop::set_script(s, want)).await.unwrap_or(false);
+                    row.set_active(desktop::script_state(s));
+                    row.set_sensitive(true);
+                    row.set_subtitle(if ok { s.subtitle } else { "Couldn't change this." });
+                });
+            });
+            helpers.add(&row);
+        }
+        b.append(&helpers);
+    }
+    b.upcast()
+}
+
 fn page_privacy() -> gtk4::Widget {
     let b = page_box("Privacy", "What Nizho has set up, and what your apps may use.");
     let group = adw::PreferencesGroup::new();
@@ -837,6 +906,90 @@ fn page_privacy() -> gtk4::Widget {
     }
     b.append(&group);
     b.upcast()
+}
+
+fn page_battery() -> gtk4::Widget {
+    let b = page_box("Battery", "Charging, as your laptop reports it.");
+    let group = adw::PreferencesGroup::new();
+    let row = adw::SwitchRow::new();
+    row.set_title(battery::TITLE);
+    row.set_visible(false);
+    group.add(&row);
+    let note_row = adw::ActionRow::new();
+    note_row.set_visible(false);
+    group.add(&note_row);
+    b.append(&group);
+
+    // The batteries that can limit charging, as of the last read.
+    let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    // True while the code, not the user, moves the switch (or a call is in flight).
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+
+    // One UPower read decides everything: the switch, or the plain note. The switch never shows a
+    // state that was not read back, and UPower is only asked here, off the main thread.
+    let refresh: std::rc::Rc<dyn Fn(Option<String>)> = {
+        let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+        std::rc::Rc::new(move |note: Option<String>| {
+            let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+            glib::spawn_future_local(async move {
+                let found = gtk4::gio::spawn_blocking(|| {
+                    battery::find_batteries().into_iter()
+                        .filter_map(|p| battery::read(&p).map(|l| (p, l)))
+                        .collect::<Vec<_>>()
+                }).await.unwrap_or_default();
+                busy.set(true);
+                if found.is_empty() {
+                    note_row.set_visible(false);
+                    row.set_visible(true);
+                    row.set_sensitive(false);
+                    row.set_subtitle(battery::UNREADABLE_TEXT);
+                } else {
+                    let limits: Vec<_> = found.iter().map(|(_, l)| *l).collect();
+                    *targets.borrow_mut() = found.iter().filter(|(_, l)| l.supported).map(|(p, _)| p.clone()).collect();
+                    match battery::view_many(&limits) {
+                        battery::View::Switch { active, subtitle } => {
+                            note_row.set_visible(false);
+                            row.set_visible(true);
+                            row.set_sensitive(true);
+                            row.set_active(active);
+                            row.set_subtitle(&note.unwrap_or(subtitle));
+                        }
+                        battery::View::Unsupported => {
+                            row.set_visible(false);
+                            note_row.set_title(battery::UNSUPPORTED_TEXT);
+                            note_row.set_visible(true);
+                        }
+                    }
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    {
+        let (refresh, targets, busy) = (refresh.clone(), targets.clone(), busy.clone());
+        row.connect_active_notify(move |row| {
+            if busy.get() { return; }
+            let want = row.is_active();
+            busy.set(true);   // until the answer is read back
+            row.set_sensitive(false);
+            let (refresh, paths) = (refresh.clone(), targets.borrow().clone());
+            glib::spawn_future_local(async move {
+                let res = gtk4::gio::spawn_blocking(move || battery::set_all(&paths, want)).await
+                    .unwrap_or_else(|_| Err(battery::DENIED_TEXT.to_string()));
+                // Read again either way: on error the switch flips back to what UPower reports.
+                refresh(res.err());
+            });
+        });
+    }
+
+    // Read when the page is shown, so a change made elsewhere is not stale.
+    let out = b.upcast::<gtk4::Widget>();
+    {
+        let (refresh, busy) = (refresh.clone(), busy.clone());
+        out.connect_map(move |_| { if !busy.get() { refresh(None); } });
+    }
+    out
 }
 
 fn page_devices() -> gtk4::Widget {
@@ -1813,7 +1966,7 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Internet", "Devices", "Appearance", "Privacy", "Backup", "Updates", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Internet", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
