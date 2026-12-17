@@ -146,6 +146,7 @@ COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
 # unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
 COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
+COPY system/kactivitymanagerd-pluginsrc /etc/xdg/kactivitymanagerd-pluginsrc
 COPY system/autostart/nizho-privacy-dots.desktop /etc/xdg/autostart/nizho-privacy-dots.desktop
 COPY desktop/crystal-dock/nizho-dock.desktop /etc/xdg/autostart/nizho-dock.desktop
 COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start

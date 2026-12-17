@@ -1,0 +1,5 @@
+# Nizho default: Plasma's activity manager does not record which files you open.
+# Pinned apps keep working; they are stored separately in the same local database.
+[Plugin-org.kde.ActivityManager.Resources.Scoring]
+what-to-remember=2
+keep-history-for=1
