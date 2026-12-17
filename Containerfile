@@ -803,9 +803,12 @@ RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imse
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
 # sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
-# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first).
-RUN dnf mark user -y -q gdb-headless && \
-    dnf remove -y -q $(rpm -qa 'abrt*' --qf '%{NAME}\n') && \
+# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
+# a Fedora release that no longer pulls in abrt or gdb gets gdb installed here, and nothing to remove).
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    { rpm -q gdb-headless >/dev/null || dnf install --setopt=keepcache=True -y -q gdb-headless; } && \
+    dnf mark user -y -q gdb-headless && \
+    abrt=$(rpm -qa 'abrt*' --qf '%{NAME}\n') && { [ -z "$abrt" ] || dnf remove -y -q $abrt; } && \
     ! rpm -qa '*abrt*' | grep -q . && \
     test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
     rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
