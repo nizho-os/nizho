@@ -38,7 +38,7 @@ PlasmoidItem {
 
             Row {
                 x: Dot.padding
-                y: Dot.padding
+                y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
                 spacing: 4
                 DotLabel {
                     text: i18n("BATTERY %")

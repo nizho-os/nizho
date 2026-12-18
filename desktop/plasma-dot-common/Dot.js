@@ -8,8 +8,10 @@ var circleButton = 52
 var padding = 20
 var gap = 16
 var captionSize = 22
-var dotMid = 26
-var dotBig = 44
+// Rows of a 192 px tile, from the wall: caption, number, foot (top of each box). Pass them through snap().
+var capY = 20
+var numY = 58
+var footY = 158
 
 var numberFont = "Nizho Dot"
 var textFont = "Geist"

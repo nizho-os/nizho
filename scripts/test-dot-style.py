@@ -79,8 +79,6 @@ class DotFont(unittest.TestCase):
 
 
 
-Dot_JS_NUMBER_FONT = re.search(r'var numberFont = "([^"]+)"', (pathlib.Path(ROOT) / 'desktop/plasma-dot-common/Dot.js').read_text()).group(1)
-
 
 class DotCrispLint(unittest.TestCase):
     """No smudge: nothing in the Dot widgets may scale, blur, fade or resample pixels. ALLOWED lists the few
@@ -96,7 +94,6 @@ class DotCrispLint(unittest.TestCase):
         "DotLabel.qml": "the fallback for characters DotFont has no cells for (for example Tamil)",
         "plasma-dot-date/contents/ui/main.qml": "serif day number; the date tile is redone in a later step",
         "plasma-dot-powermode/contents/ui/main.qml": "Nizho Dot mode name; replaced by the dot columns in step 9",
-        "plasma-dotclock/contents/ui/main.qml": "Nizho Dot time; replaced by the dot-matrix numerals in a later step",
     }
     RULES = {
         "scale": re.compile(r"(?<![\w.])scale\s*:"),
@@ -297,12 +294,21 @@ class DotClockWidget(unittest.TestCase):
         self.assertIn("COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock",
                       (root / "Containerfile").read_text())
         qml = (root / "desktop/plasma-dotclock/contents/ui/main.qml").read_text()
-        self.assertIn("font.family: Dot.numberFont", qml)
         self.assertIn("fullRepresentation: DotFrame {", qml)
-        self.assertRegex(qml, r"cols: 3\s+rows: 1")
-        self.assertIn("fontSizeMode: Text.Fit", qml)
-        self.assertIn('Dot.mark("w", tile.dark)', qml)
-        self.assertEqual(Dot_JS_NUMBER_FONT, "Nizho Dot")
+        self.assertRegex(qml, r"cols: 2\s+rows: 1")
+        self.assertNotRegex(qml, r"\bText\s*\{")
+        for needle in ("DotNumber {", "maxWidth: parent.width - Dot.padding * 2", "Dot.snap(Dot.capY,",
+                       "Dot.snap(Dot.numY,", "Dot.snap(Dot.footY,", "ClockText.city(clock.timeZone)",
+                       "Clock { id: clock; trackSeconds: false }"):
+            self.assertIn(needle, qml)
+        for gone in ("Dot.mark(", "numberFont", "Dot.dotMid", "Dot.dotBig", "new Date()", "Timer {"):
+            self.assertNotIn(gone, qml)
+        js = (root / "desktop/plasma-dot-common/Dot.js").read_text()
+        for name, v in (("capY", 20), ("numY", 58), ("footY", 158)):
+            self.assertRegex(js, r"var %s = %d\b" % (name, v))
+        for gone in ("dotMid", "dotBig"):
+            self.assertNotIn(gone, js)
+
 
 class DotTimeWidgets(unittest.TestCase):
     """The Dot clock and date widgets: package ids, install lines, the Clock members they use, config and
@@ -658,7 +664,7 @@ class DotWidgetCommon(unittest.TestCase):
     def test_sizes(self):
         js = (self.COMMON / "Dot.js").read_text()
         for name, value in (("tile", 192), ("radius", 26), ("pillHeight", 52), ("circleButton", 52),
-                            ("padding", 20), ("gap", 16), ("captionSize", "22"), ("dotMid", 26), ("dotBig", 44)):
+                            ("padding", 20), ("gap", 16), ("captionSize", "22")):
             self.assertRegex(js, r"var %s = %s\b" % (name, value))
 
     def test_frame_sizes_come_from_tile_and_gap(self):

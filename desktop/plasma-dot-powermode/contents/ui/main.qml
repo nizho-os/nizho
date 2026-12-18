@@ -55,7 +55,7 @@ PlasmoidItem {
 
             DotLabel {
                 x: Dot.padding
-                y: Dot.padding
+                y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
                 width: parent.width - Dot.padding * 2
                 text: root.notice !== "" ? root.notice : i18n("POWER MODE")
                 color: tile.fg

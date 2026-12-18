@@ -3,7 +3,7 @@
     "KPlugin": {
         "Authors": [{ "Name": "Nizho" }],
         "Category": "Date and Time",
-        "Description": "The time in the Nizho Dot dot-matrix font, with the date",
+        "Description": "The time as a dot-matrix number, with the city and the date",
         "Icon": "preferences-system-time",
         "Id": "org.nizho.dotclock",
         "License": "GPL-3.0-or-later",

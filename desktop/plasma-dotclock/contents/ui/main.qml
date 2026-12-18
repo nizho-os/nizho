@@ -1,10 +1,10 @@
-// Dot clock: the desktop clock of the Dot style. Big hours and minutes in "Nizho Dot"
-// (the round-dot Doto instance in /usr/share/fonts/nizho-doto) and a date line, on a
-// Dot tile (3 tiles wide, 382 x 118). Follows the locale's 12/24-hour choice. Shows nothing
-// else: no weather or other lookups.
+// Dot clock: the desktop clock of the Dot style, 2 tiles wide (400 x 192). The city of the system's time zone,
+// the time as a dot-matrix number and the date, at the rows of the approved wall. Follows the locale's
+// 12/24-hour choice. Shows nothing else: no weather or other lookups.
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.clock
 import org.nizho.dot
 import "text.js" as ClockText
 
@@ -13,19 +13,14 @@ PlasmoidItem {
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     preferredRepresentation: fullRepresentation
 
-    property date now: new Date()
-    readonly property bool twelveHour: /a/i.test(Qt.locale().timeFormat(Locale.ShortFormat).replace(/'[^']*'/g, ""))
+    Clock { id: clock; trackSeconds: false }
 
-    Timer {
-        interval: 1000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: root.now = new Date()
-    }
+    readonly property var now: clock.dateTime
+    readonly property bool twelveHour: /a/i.test(Qt.locale().timeFormat(Locale.ShortFormat).replace(/'[^']*'/g, ""))
+    readonly property string timeText: ClockText.timeText(now, twelveHour)
 
     fullRepresentation: DotFrame {
-        cols: 3
+        cols: 2
         rows: 1
 
         DotTile {
@@ -33,37 +28,29 @@ PlasmoidItem {
             anchors.fill: parent
             kind: "w"
 
-            Text {
+            Accessible.role: Accessible.StaticText
+            Accessible.name: i18n("Clock, %1, %2", root.timeText, Qt.formatDate(root.now, Locale.LongFormat))
+
+            DotLabel {
                 x: Dot.padding
-                y: Dot.padding - 4
-                width: parent.width - Dot.padding * 2
-                height: parent.height - Dot.padding * 2 - 14
-                text: ClockText.timeText(root.now, root.twelveHour)
-                font.family: Dot.numberFont
-                font.pixelSize: 200
-                minimumPixelSize: 24
-                fontSizeMode: Text.Fit
-                horizontalAlignment: Text.AlignLeft
-                verticalAlignment: Text.AlignVCenter
+                y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
+                text: ClockText.city(clock.timeZone) + (root.twelveHour ? " " + Qt.formatTime(root.now, "AP") : "")
                 color: tile.fg
+                elide: Text.ElideRight
+                width: parent.width - Dot.padding * 2
             }
-            Row {
+            DotNumber {
                 x: Dot.padding
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: Dot.padding
-                spacing: 8
-                Rectangle {
-                    width: 7
-                    height: 7
-                    radius: 3.5
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Dot.mark("w", tile.dark)
-                }
-                DotLabel {
-                    text: Qt.formatDate(root.now, "ddd d MMM").toUpperCase()
-                          + (root.twelveHour ? "  " + Qt.formatTime(root.now, "AP") : "")
-                    color: tile.fg
-                }
+                y: Dot.snap(Dot.numY, Screen.devicePixelRatio)
+                value: root.timeText
+                maxWidth: parent.width - Dot.padding * 2
+                fg: tile.fg
+            }
+            DotLabel {
+                x: Dot.padding
+                y: Dot.snap(Dot.footY, Screen.devicePixelRatio)
+                text: Qt.formatDate(root.now, "ddd d MMM")
+                color: tile.fg
             }
         }
     }

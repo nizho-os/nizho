@@ -68,7 +68,7 @@ PlasmoidItem {
 
             DotLabel {
                 x: Dot.padding
-                y: Dot.padding
+                y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
                 width: parent.width - Dot.padding * 2
                 text: root.configured
                     ? root.cityName.toUpperCase() + (root.twelveHour ? " " + Qt.formatTime(root.zoneNow, "AP").toUpperCase() : "")
