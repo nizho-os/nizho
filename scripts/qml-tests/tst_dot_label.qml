@@ -30,7 +30,7 @@ TestCase {
             property int maxLines: 0
             width: 400; height: 120
             Rectangle { anchors.fill: parent; color: "#ff00ff" }
-            DotLabel { id: l; x: 10; y: 10; text: parent.text; color: parent.color
+            DotLabel { id: l; x: 8; y: 8; text: parent.text; color: parent.color
                        wrapMode: parent.wrapWidth > 0 ? Text.WordWrap : Text.NoWrap
                        maximumLineCount: parent.maxLines
                        elide: parent.maxLines > 0 ? Text.ElideRight : Text.ElideNone
@@ -48,7 +48,7 @@ TestCase {
     function test_power_is_70_logical_pixels_wide_at_1x() {
         var l = make("POWER").label
         compare(l.implicitWidth, 5 * 7 * l.unit)
-        compare(l.implicitHeight, 14 * l.unit)
+        compare(l.implicitHeight, 11 * l.unit)
         if (Screen.devicePixelRatio === 1)
             compare(l.implicitWidth, 70)
     }
@@ -71,9 +71,12 @@ TestCase {
         waitForRendering(s)
         var img = grabImage(s)
         var odd = 0, text = 0
-        var k = img.width / s.width        // device pixels per logical pixel
-        for (var y = Math.round(10 * k); y < Math.round((10 + s.label.implicitHeight) * k); y++)
-            for (var x = Math.round(10 * k); x < Math.round((10 + s.label.implicitWidth) * k); x++) {
+        var k = Screen.devicePixelRatio    // device pixels per logical pixel; grabImage is cropped to the logical size
+        var yEnd = Math.min(img.height, Math.round((8 + s.label.implicitHeight + 3 * s.label.unit) * k))
+        var xEnd = Math.min(img.width, Math.round((8 + s.label.implicitWidth) * k))
+        verify(xEnd >= Math.round((8 + s.label.implicitWidth) * k) - 1, "the whole label is inside the grabbed area")
+        for (var y = Math.round(8 * k); y < yEnd; y++)
+            for (var x = Math.round(8 * k); x < xEnd; x++) {
                 var isText = img.red(x, y) === 0 && img.green(x, y) === 255 && img.blue(x, y) === 0
                 var isBack = img.red(x, y) === 255 && img.green(x, y) === 0 && img.blue(x, y) === 255
                 if (isText) text++
@@ -84,20 +87,63 @@ TestCase {
         compare(odd, 0, "pixels that are neither colour")
     }
 
+    // Width, in logical pixels, of n characters.
+    function chars(l, n) { return n * 7 * l.unit }
+
     function test_wrap_and_line_count() {
-        var l = make("HELLO WORLD AGAIN", { wrapWidth: 14 * 12 }).label    // 12 chars per line at unit 2
-        if (l.unit !== 2) skip("unit is not 2 on this display")
+        var u = make("X").label.unit
+        var l = make("HELLO WORLD AGAIN", { wrapWidth: 12 * 7 * u }).label   // 12 characters per line
+        compare(l.maxChars, 12)
         compare(l.lines.length, 2)
         compare(l.lines[0].join(""), "HELLO WORLD")
-        compare(l.implicitHeight, 2 * 14 * l.unit)
+        compare(l.implicitHeight, 2 * 11 * l.unit)
     }
 
     function test_elide_adds_an_ellipsis_and_respects_the_line_limit() {
-        var l = make("ABOUT 1 H 40 MIN LEFT AND SOME MORE", { wrapWidth: 11 * 14, maxLines: 2 }).label
-        if (l.unit !== 2) skip("unit is not 2 on this display")
+        var u = make("X").label.unit
+        var l = make("ABOUT 1 H 40 MIN LEFT AND SOME MORE", { wrapWidth: 11 * 7 * u, maxLines: 2 }).label
+        compare(l.maxChars, 11)
         compare(l.lines.length, 2)
         compare(l.lines[1][l.lines[1].length - 1], "\u2026")
         verify(l.lines[1].length <= 11)
+    }
+
+    // First image row (device pixels) that holds a text pixel, scanning a label's box and its overflow.
+    function firstTextRow(s, from) {
+        var img = grabImage(s)
+        var k = Screen.devicePixelRatio     // grabImage returns device pixels, cropped to the logical size
+        for (var y = Math.round(from * k); y < img.height; y++)
+            for (var x = Math.round(8 * k); x < Math.min(img.width, Math.round((8 + s.label.implicitWidth) * k)); x++)
+                if (img.green(x, y) === 255 && img.red(x, y) === 0)
+                    return y / k
+        return -1
+    }
+
+    function test_the_line_box_is_eleven_cells_with_caps_three_px_below_its_top_at_1x() {
+        var s = make("P")
+        waitForRendering(s)
+        var l = s.label
+        compare(l.implicitHeight, 11 * l.unit)
+        var top = firstTextRow(s, 0) - 8
+        fuzzyCompare(top, 3 * l.unit + l.gridOffset, 0.0001, "top of P below the line top")
+        if (Screen.devicePixelRatio === 1) {
+            compare(l.implicitHeight, 22)
+            compare(top, 3)
+        }
+        fuzzyCompare(l.gridOffset * Screen.devicePixelRatio, Math.round(l.gridOffset * Screen.devicePixelRatio), 0.0001)
+    }
+
+    function test_two_lines_are_one_line_box_apart() {
+        var u = make("X").label.unit
+        var s = make("P P", { wrapWidth: 7 * u })
+        waitForRendering(s)
+        compare(s.label.lines.length, 2)
+        compare(s.label.implicitHeight, 2 * 11 * u)
+        // Both lines draw a P: the second one's first run is one line box below the first's.
+        var runs = s.label.runs, first = runs[0][1], second = -1
+        for (var i = 0; i < runs.length; i++)
+            if (runs[i][1] >= 11) { second = runs[i][1]; break }
+        compare(second - first, 11)
     }
 
     function test_text_the_font_cannot_draw_uses_native_text() {

@@ -1,6 +1,8 @@
 // A Dot label drawn as Departure Mono's own pixel cells: each lit cell is a square Rectangle on whole device
 // pixels, so every stem is exactly one cell wide. Upper case. One glyph is 7 x 14 cells (DotFont.js); a cell is
-// Dot.cellPx(2, dpr) = 2 px at 1x and 2x. Text with a character the font has no cells for (for example Tamil) is
+// Dot.cellPx(2, dpr) = 2 px at 1x and 2x. The line box is the still's `22px/1`: 11 cells tall, the 14-cell grid
+// sits 1.5 cells above the line top (caps start 3 px below it, the baseline is 19 px below it at 1x), so
+// descenders may overflow the box; nothing is clipped. Text with a character the font has no cells for (for example Tamil) is
 // drawn by an ordinary Text with native rendering instead.
 import QtQuick
 
@@ -15,6 +17,9 @@ Item {
     property int elide: Text.ElideNone
 
     readonly property real unit: Dot.cellPx(2, Screen.devicePixelRatio)
+    readonly property int lineCells: 11
+    // The glyph grid's offset from its line top, on a whole device pixel.
+    readonly property real gridOffset: Math.round(-1.5 * unit * Screen.devicePixelRatio) / Screen.devicePixelRatio
     readonly property string upper: text.toUpperCase()
     readonly property var chars: Array.from(upper)
     readonly property bool supported: {
@@ -29,7 +34,7 @@ Item {
     readonly property var lines: supported ? layout() : []
 
     implicitWidth: supported ? naturalCols * unit : fallback.implicitWidth
-    implicitHeight: supported ? Math.max(1, lines.length) * DotFont.rows * unit : fallback.implicitHeight
+    implicitHeight: supported ? Math.max(1, lines.length) * lineCells * unit : fallback.implicitHeight
     width: implicitWidth
     height: implicitHeight
 
@@ -84,7 +89,7 @@ Item {
                 if (g === undefined)
                     continue
                 for (var r = 0; r < g.length; r++)
-                    all.push([c * DotFont.cols + g[r][0], l * DotFont.rows + g[r][1], g[r][2]])
+                    all.push([c * DotFont.cols + g[r][0], l * label.lineCells + g[r][1], g[r][2]])
             }
         }
         return all
@@ -95,7 +100,7 @@ Item {
         Rectangle {
             required property var modelData
             x: modelData[0] * label.unit
-            y: modelData[1] * label.unit
+            y: modelData[1] * label.unit + label.gridOffset
             width: modelData[2] * label.unit
             height: label.unit
             color: label.color
