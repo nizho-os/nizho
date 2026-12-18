@@ -1006,6 +1006,7 @@ class ApplyLookTests(unittest.TestCase):
         self.assertEqual(len(added), 1, added)
         self.assertIn("addWidget('org.nizho.dotclock'", added[0])
         self.assertIn("widgets('org.nizho.dotclock').length == 0", added[0])
+        self.assertIn("64, 80, 382, 118)", added[0])
         self.assertTrue(mark.exists())
         # A light/dark switch inside Dot doesn't add it again (a clock the user removed stays removed).
         (self.root / 'calls').unlink()

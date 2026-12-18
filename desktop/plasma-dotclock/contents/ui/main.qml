@@ -1,12 +1,11 @@
 // Dot clock: the desktop clock of the Dot style. Big hours and minutes in "Nizho Dot"
 // (the round-dot Doto instance in /usr/share/fonts/nizho-doto) and a date line, on a
-// card with a hairline border. Follows the locale's 12/24-hour choice. Shows nothing
+// Dot tile (3 tiles wide, 382 x 118). Follows the locale's 12/24-hour choice. Shows nothing
 // else: no weather or other lookups.
 import QtQuick
-import QtQuick.Layouts
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
-import org.kde.kirigami as Kirigami
+import org.nizho.dot
 
 PlasmoidItem {
     id: root
@@ -24,48 +23,48 @@ PlasmoidItem {
         onTriggered: root.now = new Date()
     }
 
-    fullRepresentation: Rectangle {
-        Layout.minimumWidth: Kirigami.Units.gridUnit * 14
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 7
-        radius: 22
-        color: Qt.alpha(Kirigami.Theme.backgroundColor, 0.93)
-        border.width: 1
-        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.14)
+    fullRepresentation: DotFrame {
+        cols: 3
+        rows: 1
 
-        ColumnLayout {
+        DotTile {
+            id: tile
             anchors.fill: parent
-            anchors.margins: 22
-            spacing: 10
+            kind: "w"
 
             Text {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                x: Dot.padding
+                y: Dot.padding - 4
+                width: parent.width - Dot.padding * 2
+                height: parent.height - Dot.padding * 2 - 14
                 text: Qt.formatTime(root.now, root.twelveHour ? "h:mm" : "HH:mm")
-                font.family: "Nizho Dot"
+                font.family: Dot.numberFont
                 font.pixelSize: 200
                 minimumPixelSize: 24
                 fontSizeMode: Text.Fit
+                horizontalAlignment: Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
-                color: Kirigami.Theme.textColor
+                color: tile.fg
             }
-            RowLayout {
-                Layout.fillWidth: true
+            Row {
+                x: Dot.padding
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: Dot.padding
                 spacing: 8
                 Rectangle {
-                    Layout.preferredWidth: 7
-                    Layout.preferredHeight: 7
+                    width: 7
+                    height: 7
                     radius: 3.5
-                    color: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? "#5B7CFF" : "#1F3FD1"
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Dot.mark("w", tile.dark)
                 }
                 Text {
-                    Layout.fillWidth: true
                     text: Qt.formatDate(root.now, "ddd d MMM").toUpperCase()
                           + (root.twelveHour ? "  " + Qt.formatTime(root.now, "AP") : "")
-                    font.family: "monospace"
-                    font.pixelSize: 11
+                    font.family: Dot.monoFont
+                    font.pixelSize: Dot.captionSize
                     font.letterSpacing: 0.6
-                    color: Qt.alpha(Kirigami.Theme.textColor, 0.65)
-                    elide: Text.ElideRight
+                    color: tile.fg
                 }
             }
         }

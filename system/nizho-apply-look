@@ -249,7 +249,7 @@ plasma_script "var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws =
 DESK_CLOCK_MARK="$HOME/.config/nizho/dot-desktop-clock"
 if [ "$STYLE" = dot ] && [ ! -e "$DESK_CLOCK_MARK" ]; then
     mkdir -p "$HOME/.config/nizho"
-    if plasma_script "var d = desktopForScreen(0); if (d) { if (d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 380, 190); } print('nizho-ok'); }"; then
+    if plasma_script "var d = desktopForScreen(0); if (d) { if (d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 382, 118); } print('nizho-ok'); }"; then
         : > "$DESK_CLOCK_MARK"
     fi
 elif [ "$STYLE" = nizho ] && [ -e "$DESK_CLOCK_MARK" ]; then

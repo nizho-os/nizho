@@ -78,6 +78,9 @@ class DotFont(unittest.TestCase):
 
 
 
+Dot_JS_NUMBER_FONT = re.search(r'var numberFont = "([^"]+)"', (pathlib.Path(ROOT) / 'desktop/plasma-dot-common/Dot.js').read_text()).group(1)
+
+
 class DotClockWidget(unittest.TestCase):
     def test_the_widget_id_matches_where_the_image_installs_it(self):
         root = pathlib.Path(__file__).resolve().parent.parent
@@ -86,7 +89,12 @@ class DotClockWidget(unittest.TestCase):
         self.assertIn("COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock",
                       (root / "Containerfile").read_text())
         qml = (root / "desktop/plasma-dotclock/contents/ui/main.qml").read_text()
-        self.assertIn('font.family: "Nizho Dot"', qml)
+        self.assertIn("font.family: Dot.numberFont", qml)
+        self.assertIn("fullRepresentation: DotFrame {", qml)
+        self.assertRegex(qml, r"cols: 3\s+rows: 1")
+        self.assertIn("fontSizeMode: Text.Fit", qml)
+        self.assertIn('Dot.mark("w", tile.dark)', qml)
+        self.assertEqual(Dot_JS_NUMBER_FONT, "Nizho Dot")
 
 class DotTimeWidgets(unittest.TestCase):
     """The Dot clock and date widgets: package ids, install lines, the Clock members they use, config and
