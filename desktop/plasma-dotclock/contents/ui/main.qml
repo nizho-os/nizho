@@ -6,6 +6,7 @@ import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.nizho.dot
+import "text.js" as ClockText
 
 PlasmoidItem {
     id: root
@@ -37,7 +38,7 @@ PlasmoidItem {
                 y: Dot.padding - 4
                 width: parent.width - Dot.padding * 2
                 height: parent.height - Dot.padding * 2 - 14
-                text: Qt.formatTime(root.now, root.twelveHour ? "h:mm" : "HH:mm")
+                text: ClockText.timeText(root.now, root.twelveHour)
                 font.family: Dot.numberFont
                 font.pixelSize: 200
                 minimumPixelSize: 24
