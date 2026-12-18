@@ -42,7 +42,7 @@ TestCase {
         var f = make(1, 1, 250, 192)
         compare(f.s, 1)
         var canvas = f.inner.parent
-        compare(canvas.x, 29)       // round((250 - 192) / 2)
+        fuzzyCompare(canvas.x, Dot.snap(29, Screen.devicePixelRatio), 0.0001)   // (250 - 192) / 2, on a device pixel
         compare(canvas.y, 0)
         compare(f.inner.width, 192)
     }
@@ -69,11 +69,23 @@ TestCase {
         var f = make(1, 1, 90, 90)
         compare(f.s, 1)
     }
-    function test_canvas_position_is_a_whole_number_for_odd_leftovers() {
-        var f = make(1, 1, 257, 193)
-        var c = f.inner.parent
-        compare(c.x, Math.round(c.x))
-        compare(c.y, Math.round(c.y))
+    function test_canvas_position_is_a_whole_device_pixel_for_odd_leftovers() {
+        var dpr = Screen.devicePixelRatio
+        var sizes = [[257, 193], [250, 192], [263, 211], [400, 400], [301, 199]]
+        for (var i = 0; i < sizes.length; i++) {
+            var c = make(1, 1, sizes[i][0], sizes[i][1]).inner.parent
+            fuzzyCompare(c.x * dpr, Math.round(c.x * dpr), 0.0001, "x of " + sizes[i])
+            fuzzyCompare(c.y * dpr, Math.round(c.y * dpr), 0.0001, "y of " + sizes[i])
+        }
+    }
+    function test_snap_rounds_to_a_device_pixel() {
+        compare(Dot.snap(158, 1), 158)
+        compare(Dot.snap(158, 2), 158)
+        fuzzyCompare(Dot.snap(158, 1.25), 198 / 1.25, 0.0001)   // 197.5 device px rounds up to 198
+        fuzzyCompare(Dot.snap(157.6, 1.25), 157.6, 0.0001)
+        fuzzyCompare(Dot.snap(20, 1.5), 20, 0.0001)
+        for (var d = 1; d <= 3; d += 0.25)
+            fuzzyCompare(Dot.snap(158, d) * d, Math.round(Dot.snap(158, d) * d), 0.0001, "dpr " + d)
     }
     function test_layout_hints_are_the_base_size() {
         var f = make(3, 1, 608, 192)

@@ -15,6 +15,9 @@ var numberFont = "Nizho Dot"
 var textFont = "Geist"
 var labelFont = "Departure Mono"
 
+// A logical position moved to the nearest whole device pixel, in logical pixels.
+function snap(v, dpr) { return Math.round(v * dpr) / dpr }
+
 // A glyph cell of `cell` logical pixels, rounded to whole device pixels (at least one), in logical pixels.
 function cellPx(cell, dpr) { return Math.max(1, Math.round(cell * dpr)) / dpr }
 var monoFont = "Geist Mono"

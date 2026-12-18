@@ -28,8 +28,8 @@ Item {
         width: frame.baseW
         height: frame.baseH
         transformOrigin: Item.TopLeft
-        x: Math.round((frame.width - frame.baseW * frame.s) / 2)
-        y: Math.round((frame.height - frame.baseH * frame.s) / 2)
+        x: Dot.snap((frame.width - frame.baseW * frame.s) / 2, Screen.devicePixelRatio)
+        y: Dot.snap((frame.height - frame.baseH * frame.s) / 2, Screen.devicePixelRatio)
         scale: frame.s
     }
 }

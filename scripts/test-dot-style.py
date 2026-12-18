@@ -670,7 +670,7 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertIn("Layout.minimumHeight: baseH\n", frame)
         self.assertIn("readonly property int s: Math.max(1, Math.floor(Math.min(width / baseW, height / baseH)))", frame)
         self.assertIn("transformOrigin: Item.TopLeft", frame)
-        self.assertIn("x: Math.round((frame.width - frame.baseW * frame.s) / 2)", frame)
+        self.assertIn("x: Dot.snap((frame.width - frame.baseW * frame.s) / 2, Screen.devicePixelRatio)", frame)
         self.assertNotIn("anchors.centerIn", frame)
 
     def test_every_dot_widget_draws_on_a_dot_frame(self):
