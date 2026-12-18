@@ -64,8 +64,9 @@ Item {
         model: num.plan.cells
         Rectangle {
             required property var modelData
-            x: modelData.x * num.pitch + num.pitch / 2 - num.dotRadius
-            y: modelData.y * num.pitch + num.pitch / 2 - num.dotRadius
+            // Whole pixels: an odd pitch leaves half a pixel over, which goes below and right.
+            x: modelData.x * num.pitch + Math.floor((num.pitch - num.dotRadius * 2) / 2)
+            y: modelData.y * num.pitch + Math.floor((num.pitch - num.dotRadius * 2) / 2)
             width: num.dotRadius * 2
             height: width
             radius: num.dotRadius

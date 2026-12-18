@@ -43,8 +43,8 @@ PlasmoidItem {
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
+                font.hintingPreference: Font.PreferFullHinting
                 font.pixelSize: Dot.captionSize
-                font.letterSpacing: 0.8
             }
         }
     }

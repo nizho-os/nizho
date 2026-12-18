@@ -64,8 +64,8 @@ PlasmoidItem {
                           + (root.twelveHour ? "  " + Qt.formatTime(root.now, "AP") : "")
                     font.family: Dot.labelFont
                     font.capitalization: Font.AllUppercase
+                    font.hintingPreference: Font.PreferFullHinting
                     font.pixelSize: Dot.captionSize
-                    font.letterSpacing: 0.6
                     color: tile.fg
                 }
             }

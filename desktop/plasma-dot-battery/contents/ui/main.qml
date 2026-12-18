@@ -45,17 +45,14 @@ PlasmoidItem {
                     color: tile.fg
                     font.family: Dot.labelFont
                     font.capitalization: Font.AllUppercase
+                    font.hintingPreference: Font.PreferFullHinting
                     font.pixelSize: Dot.captionSize
-                    font.letterSpacing: 0.8
                 }
                 DotIcon {
                     visible: root.charging
                     name: "zap"
                     fg: tile.fg
-                    implicitWidth: 12
-                    implicitHeight: 12
-                    width: 12
-                    height: 12
+                    cell: 1
                     y: -1
                 }
             }
@@ -79,6 +76,7 @@ PlasmoidItem {
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
+                font.hintingPreference: Font.PreferFullHinting
                 font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2

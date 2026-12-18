@@ -76,8 +76,8 @@ PlasmoidItem {
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
+                font.hintingPreference: Font.PreferFullHinting
                 font.pixelSize: Dot.captionSize
-                font.letterSpacing: root.configured ? 0.8 : 0
                 elide: Text.ElideRight
             }
 
@@ -101,6 +101,7 @@ PlasmoidItem {
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
+                font.hintingPreference: Font.PreferFullHinting
                 font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3

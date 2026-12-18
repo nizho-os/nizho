@@ -32,12 +32,14 @@ Item {
         visible: tile.interactive && tile.activeFocus
         Rectangle {
             visible: tile.square
+            antialiasing: false
             color: tile.fg
             x: -tile.ringWidth; width: tile.width + tile.ringWidth * 2
             y: tile.step - tile.ringWidth; height: tile.height - tile.step * 2 + tile.ringWidth * 2
         }
         Rectangle {
             visible: tile.square
+            antialiasing: false
             color: tile.fg
             x: tile.step - tile.ringWidth; width: tile.width - tile.step * 2 + tile.ringWidth * 2
             y: -tile.ringWidth; height: tile.height + tile.ringWidth * 2
@@ -54,6 +56,7 @@ Item {
     Rectangle {
         objectName: "bodyWide"
         visible: tile.square
+        antialiasing: false
         color: tile.bg
         x: 0; width: tile.width
         y: tile.step; height: tile.height - tile.step * 2
@@ -61,6 +64,7 @@ Item {
     Rectangle {
         objectName: "bodyTall"
         visible: tile.square
+        antialiasing: false
         color: tile.bg
         x: tile.step; width: tile.width - tile.step * 2
         y: 0; height: tile.height

@@ -81,6 +81,117 @@ class DotFont(unittest.TestCase):
 Dot_JS_NUMBER_FONT = re.search(r'var numberFont = "([^"]+)"', (pathlib.Path(ROOT) / 'desktop/plasma-dot-common/Dot.js').read_text()).group(1)
 
 
+class DotCrispLint(unittest.TestCase):
+    """No smudge: nothing in the Dot widgets may scale, blur, fade or resample pixels. ALLOWED lists the few
+    places that need one of these, each with its reason."""
+    ROOT = pathlib.Path(ROOT)
+    ALLOWED = {
+        ("DotFrame.qml", "scale"): "the frame fits the 192 px wall tile to the widget size the user chose",
+    }
+    RULES = {
+        "scale": re.compile(r"(?<![\w.])scale\s*:"),
+        "MultiEffect": re.compile(r"\bMultiEffect\b|\bShaderEffect\b|\bGaussianBlur\b|\bDropShadow\b"),
+        "layer": re.compile(r"\blayer\.(enabled|effect)\b"),
+        "Image": re.compile(r"\bImage\s*\{|\bQtQuick\.Effects\b"),
+    }
+
+    @classmethod
+    def files(cls):
+        return sorted(p for pat in ("plasma-dot*/**/*.qml",) for p in (cls.ROOT / "desktop").glob(pat))
+
+    @staticmethod
+    def text_blocks(text):
+        """Bodies of every `Text { ... }` block, braces matched."""
+        for m in re.finditer(r"\bText\s*\{", text):
+            depth, i = 1, m.end()
+            while depth and i < len(text):
+                depth += {"{": 1, "}": -1}.get(text[i], 0)
+                i += 1
+            yield text[m.end():i]
+
+    def test_no_scaling_blur_layers_or_images(self):
+        self.assertTrue(self.files())
+        for qml in self.files():
+            text = qml.read_text()
+            for name, rx in self.RULES.items():
+                if rx.search(text):
+                    self.assertIn((qml.name, name), self.ALLOWED, f"{qml.name} uses {name}")
+
+    def test_allow_list_entries_are_still_needed_and_explained(self):
+        for (fname, rule), why in self.ALLOWED.items():
+            self.assertTrue(why)
+            hits = [q for q in self.files() if q.name == fname and self.RULES[rule].search(q.read_text())]
+            self.assertTrue(hits, f"{fname}/{rule} is allowed but no longer used: remove it")
+
+    def test_text_has_no_opacity_and_no_fractional_letter_spacing(self):
+        for qml in self.files():
+            text = qml.read_text()
+            for body in self.text_blocks(text):
+                self.assertNotRegex(body, r"\bopacity\s*:", qml.name)
+            for m in re.finditer(r"letterSpacing\s*:\s*([^\n]+)", text):
+                self.assertRegex(m.group(1).strip(), r"^-?\d+$", qml.name)
+
+    def test_departure_mono_text_uses_full_hinting(self):
+        for qml in self.files():
+            text = qml.read_text()
+            for body in self.text_blocks(text):
+                if "Dot.labelFont" in body:
+                    self.assertIn("font.hintingPreference: Font.PreferFullHinting", body, qml.name)
+
+    def test_square_rectangles_are_not_antialiased(self):
+        for name in ("DotIcon.qml", "DotTile.qml"):
+            text = (self.ROOT / "desktop/plasma-dot-common" / name).read_text()
+            self.assertIn("antialiasing: false", text, name)
+
+
+class DotIconGlyphs(unittest.TestCase):
+    COMMON = pathlib.Path(ROOT) / "desktop/plasma-dot-common"
+
+    @classmethod
+    def generator(cls):
+        import importlib.util
+        sys.dont_write_bytecode = True
+        spec = importlib.util.spec_from_file_location("make_glyphs", cls.COMMON / "make-glyphs.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_committed_glyphs_equal_a_fresh_run_of_the_generator(self):
+        fresh = self.generator().build(self.COMMON / "icons")
+        self.assertEqual((self.COMMON / "DotGlyphs.js").read_text(), fresh)
+        self.assertTrue(fresh.startswith(".pragma library"))
+        self.assertRegex((self.COMMON / "qmldir").read_text(), r"(?m)^DotGlyphs 1\.0 DotGlyphs\.js$")
+
+    def test_generator_refuses_what_it_does_not_understand(self):
+        mod = self.generator()
+        for bad in ('<svg viewBox="0 0 24 24"><path d="M0 0C1 1 2 2 3 3z"/></svg>',
+                    '<svg viewBox="0 0 24 24"><circle cx="1" cy="1" r="1"/></svg>',
+                    '<svg viewBox="0 0 16 16"><path d="M0 0h1v1z"/></svg>'):
+            with self.assertRaises(SystemExit):
+                mod.glyph("bad", bad)
+
+    def test_every_glyph_matches_an_rsvg_render_at_half_alpha(self):
+        import shutil
+        if shutil.which("rsvg-convert") is None:
+            self.skipTest("rsvg-convert is not installed")
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow is not installed")
+        import io
+        glyphs = json.loads(re.search(r"var glyphs = (\{.*\})", (self.COMMON / "DotGlyphs.js").read_text(), re.S).group(1))
+        svgs = sorted((self.COMMON / "icons").glob("*.svg"))
+        self.assertEqual(sorted(g for g in glyphs), [s.stem for s in svgs])
+        for svg in svgs:
+            png = subprocess.run(["rsvg-convert", "-w", "24", "-h", "24", "-f", "png", "--stylesheet=/dev/null", str(svg)],
+                                 check=True, capture_output=True).stdout
+            im = Image.open(io.BytesIO(png)).convert("RGBA")
+            want = {(x, y) for y in range(24) for x in range(24) if im.getpixel((x, y))[3] >= 128}
+            got = {(x + i, y) for x, y, w in glyphs[svg.stem] for i in range(w)}
+            self.assertEqual(got, want, svg.name)
+            self.assertTrue(got, svg.name)
+
+
 class DotMatrixGlyphs(unittest.TestCase):
     """The glyph table in DotNumber.qml equals the approved wall's (make3.py) for digits and the colon."""
     def test_glyph_rows_equal_the_wall_source(self):
@@ -509,7 +620,10 @@ class DotWidgetCommon(unittest.TestCase):
             self.assertIn('property string checkedKind: "inv"', text, name)
             self.assertIn("Dot.colours(checked ? checkedKind : kind, dark)", text, name)
             self.assertNotIn('checked ? "c"', text, name)
-        self.assertIn('"file:///usr/share/nizho/dot-glyphs/"', (self.COMMON / "DotIcon.qml").read_text())
+        icon = (self.COMMON / "DotIcon.qml").read_text()
+        self.assertIn("DotGlyphs.glyphs[name]", icon)
+        for banned in ("Image {", "MultiEffect", "renderScale", "dot-glyphs"):
+            self.assertNotIn(banned, icon)
 
     def test_only_interactive_tiles_take_focus(self):
         text = (self.COMMON / "DotTile.qml").read_text()
@@ -557,10 +671,10 @@ class DotWidgetCommon(unittest.TestCase):
         copy = [l for l in text.splitlines() if l.startswith("COPY desktop/plasma-dot-common/qmldir")]
         self.assertEqual(len(copy), 1)
         self.assertTrue(copy[0].endswith(" " + dest))
-        for f in ["qmldir", "Dot.js"] + [p.name for p in self.COMMON.glob("*.qml")]:
+        for f in ["qmldir", "Dot.js", "DotGlyphs.js"] + [p.name for p in self.COMMON.glob("*.qml")]:
             self.assertIn("desktop/plasma-dot-common/" + f + " ", copy[0])
         self.assertNotIn("icons", copy[0])
-        self.assertIn("COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/\n", text)
+        self.assertNotIn("/usr/share/nizho/dot-glyphs", text)
         self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PIXELARTICONS-LICENSE.txt\n", text)
         self.assertIn("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports", text)
         run = text[text.index("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS"):]

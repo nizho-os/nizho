@@ -61,8 +61,8 @@ PlasmoidItem {
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
+                font.hintingPreference: Font.PreferFullHinting
                 font.pixelSize: Dot.captionSize
-                font.letterSpacing: root.notice !== "" ? 0 : 0.8
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
@@ -73,8 +73,7 @@ PlasmoidItem {
                 anchors.bottom: valueText.top
                 anchors.bottomMargin: 6
                 name: "speed-medium"
-                width: 24
-                height: 24
+                cell: 1
                 fg: tile.fg
             }
 
