@@ -95,6 +95,14 @@ class DotMatrixGlyphs(unittest.TestCase):
         self.assertEqual(set(mine) - set(wall), {"-", " "})
         self.assertEqual(mine["-"].split()[3], "11111")
 
+    def test_bar_is_registered_and_uses_the_wall_geometry(self):
+        common = pathlib.Path(ROOT) / "desktop/plasma-dot-common"
+        self.assertRegex((common / "qmldir").read_text(), r"(?m)^DotBar 1\.0 DotBar\.qml$")
+        qml = (common / "DotBar.qml").read_text()
+        self.assertIn("readonly property int pitch: 12", qml)
+        self.assertIn("readonly property int dotRadius: 4", qml)
+        self.assertIn("Accessible.role: Accessible.ProgressBar", qml)
+
     def test_every_glyph_has_seven_rows_of_equal_width(self):
         qml = (pathlib.Path(ROOT) / "desktop/plasma-dot-common/DotNumber.qml").read_text()
         for ch, rows in re.findall(r'"(.)": "([01 ]+)"', qml):
