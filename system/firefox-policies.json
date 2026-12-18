@@ -28,6 +28,14 @@
       "browser.newtabpage.pinned": {
         "Value": "[]",
         "Status": "default"
+      },
+      "browser.sessionstore.interval": {
+        "Value": 60000,
+        "Status": "default"
+      },
+      "browser.tabs.unloadOnLowMemory": {
+        "Value": true,
+        "Status": "default"
       }
     },
     "NoDefaultBookmarks": true

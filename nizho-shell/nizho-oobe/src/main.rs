@@ -53,11 +53,11 @@ fn main() {
 // `dev` is the optional version control from Advanced options: the tools
 // ("vara", "git" or "vara,git") plus the name and email for commits. `zone` is the time
 // zone the user picked, a tz database name such as Europe/Berlin. `accent` is "green" or "blue".
-/// The arguments for `sudo -n nizho-oobe-apply`, in the order the helper reads them. The last one is
-/// the phone link answer, "yes" or "no". Everything is passed, so a missing answer cannot mean yes.
+/// The arguments for `sudo -n nizho-oobe-apply`, in the order the helper reads them. The phone
+/// link answer is "yes" or "no". Everything is passed, so a missing answer cannot mean yes.
 fn apply_args(user: &str, autologin: bool, dark: bool, host: &str,
               dev: Option<(String, String, String)>, zone: &str, accent: &str, locale: &str, keyboard: &str,
-              phone: bool) -> Vec<String> {
+              phone: bool, typing: &str) -> Vec<String> {
     let mut args = vec![
         "-n".to_string(),
         "/usr/libexec/nizho-oobe-apply".to_string(),
@@ -77,14 +77,15 @@ fn apply_args(user: &str, autologin: bool, dark: bool, host: &str,
     args.push(locale.to_string());
     args.push(keyboard.to_string());
     args.push(if phone { "yes" } else { "no" }.to_string());
+    args.push(typing.to_string());
     args
 }
 
 fn create_account(user: &str, pass: &str, autologin: bool, dark: bool, host: &str,
                   dev: Option<(String, String, String)>, zone: &str, accent: &str, locale: &str, keyboard: &str,
-                  phone: bool) -> Result<(), String> {
+                  phone: bool, typing: &str) -> Result<(), String> {
     use std::io::Write;
-    let args = apply_args(user, autologin, dark, host, dev, zone, accent, locale, keyboard, phone);
+    let args = apply_args(user, autologin, dark, host, dev, zone, accent, locale, keyboard, phone, typing);
     let mut child = std::process::Command::new("sudo")
         .args(&args)
         .stdin(std::process::Stdio::piped())
@@ -239,8 +240,7 @@ async fn read_privacy() -> Option<Privacy> {
 // No cards, gradients, glows or blurred shapes. Every colour used is set here
 // (both looks), so nothing from the host theme can leak through.
 /// The languages the setup offers, as (name in that language, locale, keyboard layout to suggest).
-/// Indian languages suggest the US layout: the "in" layout types Devanagari unless a variant is chosen,
-/// and variants can be added in Settings.
+/// Tamil and Hindi keep the US layout, for passwords and commands, and get their letters from TYPING.
 const LANGUAGES: &[(&str, &str, &str)] = &[
     ("English (United States)", "en_US.UTF-8", "us"),
     ("English (United Kingdom)", "en_GB.UTF-8", "gb"),
@@ -259,6 +259,30 @@ const LANGUAGES: &[(&str, &str, &str)] = &[
     ("한국어 (Korean)", "ko_KR.UTF-8", "kr"),
     ("简体中文 (Chinese)", "zh_CN.UTF-8", "cn"),
 ];
+
+/// Typing next to the normal keyboard, as (what the list shows, the helper's name for it, what to know).
+const TYPING: &[(&str, &str, &str)] = &[
+    ("Nothing else", "", ""),
+    ("Tamil, by sound", "ta-sound", "Type vanakkam for வணக்கம். Capitals pick the other letter: N is ண, L is ள, R is ற."),
+    ("Tamil, Tamil99 keyboard", "ta-tamil99", "Each key types the Tamil letter it has on a Tamil99 keyboard."),
+    ("Hindi, by sound", "hi-sound", "Type namaste for नमस्ते. Write a final a too: bhaarata for भारत."),
+    ("Hindi, InScript keyboard", "hi-inscript", "Each key types the Hindi letter it has on an InScript keyboard."),
+];
+
+/// The place in TYPING to suggest for a language.
+fn typing_for(locale: &str) -> u32 {
+    let code = match locale { "ta_IN.UTF-8" => "ta-sound", "hi_IN.UTF-8" => "hi-sound", _ => "" };
+    TYPING.iter().position(|t| t.1 == code).unwrap_or(0) as u32
+}
+
+/// The line under the typing list. It says how to switch only when there is something to switch to.
+fn typing_note(at: u32) -> String {
+    match TYPING.get(at as usize) {
+        Some((_, code, about)) if !code.is_empty() =>
+            format!("{about} Windows key + Space switches to it and back. Each app starts in your normal keyboard."),
+        _ => String::new(),
+    }
+}
 
 /// A locale as the helper accepts it: `ta_IN.UTF-8`.
 fn valid_locale(l: &str) -> bool {
@@ -983,10 +1007,34 @@ fn build_ui(app: &adw::Application) {
         Rc::new(move |code: &str| if let Some(i) = layouts.iter().position(|(c, _)| c == code) { kb_drop.set_selected(i as u32); })
     };
     pick_layout("us");
+    let typing_labels: Vec<&str> = TYPING.iter().map(|t| t.0).collect();
+    let typing_drop = gtk4::DropDown::from_strings(&typing_labels);
+    typing_drop.add_css_class("oobe-field");
     {
         let pick = pick_layout.clone();
-        lang_drop.connect_selected_notify(move |d| if let Some(l) = LANGUAGES.get(d.selected() as usize) { pick(l.2) });
+        let typing_drop = typing_drop.clone();
+        lang_drop.connect_selected_notify(move |d| if let Some(l) = LANGUAGES.get(d.selected() as usize) {
+            pick(l.2);
+            typing_drop.set_selected(typing_for(l.1));
+        });
     }
+    // One note at a time, so the page fits a 768 pixel high screen.
+    let lang_note = label("These apply from your first sign-in. You can change the language and layout later in Settings. How much of the desktop is translated depends on the language.", "oobe-note");
+    let typing_hint = label("", "oobe-note");
+    typing_hint.set_visible(false);
+    {
+        let (hint, note) = (typing_hint.clone(), lang_note.clone());
+        typing_drop.connect_selected_notify(move |d| {
+            let text = typing_note(d.selected());
+            hint.set_visible(!text.is_empty());
+            note.set_visible(text.is_empty());
+            hint.set_text(&text);
+        });
+    }
+    let typing_value: Rc<dyn Fn() -> &'static str> = {
+        let d = typing_drop.clone();
+        Rc::new(move || TYPING.get(d.selected() as usize).map(|t| t.1).unwrap_or(""))
+    };
     let language_value: Rc<dyn Fn() -> String> = {
         let d = lang_drop.clone();
         Rc::new(move || LANGUAGES.get(d.selected() as usize).map(|l| l.1).unwrap_or("en_US.UTF-8").to_string())
@@ -995,12 +1043,16 @@ fn build_ui(app: &adw::Application) {
         let (d, layouts) = (kb_drop.clone(), layouts.clone());
         Rc::new(move || layouts.get(d.selected() as usize).map(|l| l.0.clone()).unwrap_or_else(|| "us".to_string()))
     };
-    let lang_body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    let lang_body = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    let row_label = |text: &str| { let l = label(text, "oobe-row-title"); l.set_margin_top(10); l };
     lang_body.append(&label("Language", "oobe-row-title"));
     lang_body.append(&lang_drop);
-    lang_body.append(&label("Keyboard layout", "oobe-row-title"));
+    lang_body.append(&row_label("Keyboard layout"));
     lang_body.append(&kb_drop);
-    lang_body.append(&label("Both apply from your first sign-in, and you can change them later in Settings. How much of the desktop is translated depends on the language.", "oobe-note"));
+    lang_body.append(&row_label("Also type in"));
+    lang_body.append(&typing_drop);
+    lang_body.append(&typing_hint);
+    lang_body.append(&lang_note);
     pages.add_named(
         &page(&label("Language and keyboard", "oobe-title"),
               &label("Choose what you read and what you type. Nothing is looked up: you choose.", "oobe-sub"), &lang_body),
@@ -1448,7 +1500,7 @@ fn build_ui(app: &adw::Application) {
         let (name_entry, pass_entry, conf_entry, ask, dark, host_name) =
             (name_entry.clone(), pass_entry.clone(), conf_entry.clone(), ask.clone(), dark.clone(), host_name.clone());
         let zone_name = zone_name.clone();
-        let (language_value, keyboard_value) = (language_value.clone(), keyboard_value.clone());
+        let (language_value, keyboard_value, typing_value) = (language_value.clone(), keyboard_value.clone(), typing_value.clone());
         let accent_name = accent_name.clone();
         let phone_wanted = phone_wanted.clone();
         let (vara_cb, git_cb, commit_name, commit_email) =
@@ -1500,7 +1552,7 @@ fn build_ui(app: &adw::Application) {
                 show(11);
                 let host = host_name();
                 let zone = zone_name();
-                let (locale, keyboard) = (language_value(), keyboard_value());
+                let (locale, keyboard, typing) = (language_value(), keyboard_value(), typing_value());
                 let accent = accent_name();
                 let phone = phone_wanted();
                 let user = name_entry.text().to_string();
@@ -1517,7 +1569,7 @@ fn build_ui(app: &adw::Application) {
                     let res = if preview {
                         Ok(())
                     } else {
-                        gio::spawn_blocking(move || create_account(&u, &p, autologin, d, &host, dev, &zone, accent, &locale, &keyboard, phone))
+                        gio::spawn_blocking(move || create_account(&u, &p, autologin, d, &host, dev, &zone, accent, &locale, &keyboard, phone, typing))
                             .await
                             .unwrap_or_else(|_| Err("account helper crashed".into()))
                     };
@@ -1753,26 +1805,47 @@ mod language_tests {
             assert!(super::valid_layout(layout), "{name}");
         }
     }
+
+    #[test]
+    fn tamil_and_hindi_suggest_typing_by_sound_and_others_suggest_nothing() {
+        for (name, locale, _) in super::LANGUAGES {
+            let expected = match *locale { "ta_IN.UTF-8" => "ta-sound", "hi_IN.UTF-8" => "hi-sound", _ => "" };
+            assert_eq!(super::TYPING[super::typing_for(locale) as usize].1, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_typing_note_names_the_switch_only_when_there_is_one() {
+        assert_eq!(super::typing_note(0), "");
+        assert_eq!(super::typing_note(99), "");
+        for at in 1..super::TYPING.len() as u32 { assert!(super::typing_note(at).contains("Windows key + Space")); }
+    }
+
+    #[test]
+    fn the_typing_choice_is_the_helpers_last_argument() {
+        let args = super::apply_args("alice", true, true, "nizho", None, "", "green", "ta_IN.UTF-8", "us", false, "ta-sound");
+        assert_eq!(args[args.len() - 4..], ["ta_IN.UTF-8", "us", "no", "ta-sound"]);
+    }
 }
 
 #[cfg(test)]
 mod phone_tests {
     fn args(phone: bool) -> Vec<String> {
-        super::apply_args("alice", true, true, "nizho", None, "", "green", "", "", phone)
+        super::apply_args("alice", true, true, "nizho", None, "", "green", "", "", phone, "")
     }
 
     #[test]
-    fn the_phone_answer_is_the_last_argument_and_defaults_to_no() {
-        assert_eq!(args(false).last().map(String::as_str), Some("no"));
-        assert_eq!(args(true).last().map(String::as_str), Some("yes"));
+    fn the_phone_answer_has_its_place_and_defaults_to_no() {
+        assert_eq!(args(false)[13], "no");
+        assert_eq!(args(true)[13], "yes");
     }
 
     #[test]
     fn the_old_arguments_keep_their_places() {
         let a = args(true);
         assert_eq!(&a[..6], ["-n", "/usr/libexec/nizho-oobe-apply", "alice", "1", "dark", "nizho"]);
-        // tools, name, email, zone, accent, language, keyboard, then phone
-        assert_eq!(a.len(), 6 + 3 + 4 + 1);
+        // tools, name, email, zone, accent, language, keyboard, phone, then typing
+        assert_eq!(a.len(), 6 + 3 + 4 + 2);
         assert_eq!(a[9..13], ["", "green", "", ""]);
     }
 

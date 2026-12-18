@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Nizho: download a system update with the right tool. Runs as root.
+
+    nizho-upgrade upgrade [--quiet]
+    nizho-upgrade check
+
+Normally this is `bootc upgrade`. Once packages have been added to the system image (nizho-dev system-add, which
+uses rpm-ostree install), the booted or the staged deployment lists them under requested-packages or
+requested-local-packages in `rpm-ostree status --json`. Such a system has to be updated with `rpm-ostree
+upgrade`, which carries the added packages over, so that is what runs then. If the status cannot be read, bootc
+is used, as before.
+
+Not touched here: /etc/containers/policy.json and every signature setting. The image is still only taken from the
+registry through the policy that is on the computer. Both points below must be confirmed in a VM before release:
+that bootc really refuses (or silently drops the packages) on a system with layered packages, and that
+rpm-ostree upgrade enforces the same signature policy as bootc does.
+
+Called by the update timer (bootc-fetch-apply-updates.service drop-in) and by the Updates app. Test hook: with
+NIZHO_UPGRADE_TEST=1 and a user id other than root, NIZHO_UPGRADE_RPMOSTREE and NIZHO_UPGRADE_BOOTC name the
+programs to run. As root they are ignored.
+Exit codes: the exit status of the program that ran; 2 for wrong arguments.
+"""
+import json
+import os
+import subprocess
+import sys
+
+RPM_OSTREE = "/usr/bin/rpm-ostree"
+BOOTC = "/usr/bin/bootc"
+if os.environ.get("NIZHO_UPGRADE_TEST") == "1" and os.geteuid() != 0:
+    RPM_OSTREE = os.environ.get("NIZHO_UPGRADE_RPMOSTREE", RPM_OSTREE)
+    BOOTC = os.environ.get("NIZHO_UPGRADE_BOOTC", BOOTC)
+
+
+def has_layered_packages(status):
+    """True when the booted or the staged deployment lists packages added on top of the image."""
+    try:
+        deployments = status["deployments"]
+        return any(
+            (d.get("booted") is True or d.get("staged") is True)
+            and (d.get("requested-packages") or d.get("requested-local-packages"))
+            for d in deployments if isinstance(d, dict))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def read_status():
+    try:
+        result = subprocess.run([RPM_OSTREE, "status", "--json"], capture_output=True, text=True, timeout=60,
+                                stdin=subprocess.DEVNULL)
+        return json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def command(action, quiet):
+    """The argument list to run for `check` or `upgrade`."""
+    layered = has_layered_packages(read_status())
+    if layered:
+        return [RPM_OSTREE, "upgrade", "--check"] if action == "check" else [RPM_OSTREE, "upgrade"]
+    argv = [BOOTC, "upgrade"]
+    if action == "check":
+        argv.append("--check")
+    if quiet:
+        argv.append("--quiet")
+    return argv
+
+
+def main(argv):
+    quiet = "--quiet" in argv
+    rest = [a for a in argv if a != "--quiet"]
+    if len(rest) != 1 or rest[0] not in ("check", "upgrade") or (quiet and rest[0] != "upgrade"):
+        print("Usage: nizho-upgrade upgrade [--quiet] | check", file=sys.stderr)
+        return 2
+    try:
+        return subprocess.run(command(rest[0], quiet)).returncode
+    except OSError as error:
+        print(f"nizho-upgrade: could not run the update tool: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

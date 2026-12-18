@@ -5,8 +5,12 @@ use adw::prelude::*;
 use std::process::Command;
 
 mod backup;
+mod battery;
+mod desktop;
+mod battery_saver;
 mod devices;
 mod home;
+mod meeting;
 mod phone;
 mod restore_browser;
 
@@ -26,9 +30,12 @@ const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
     Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard printer printers mouse", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
+    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
+    Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle", group_start: false },
     Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
+    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power", group_start: false },
     Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
     Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
     Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc", group_start: false },
@@ -77,6 +84,12 @@ fn build_ui(app: &adw::Application) {
        on a sunken track. The accent is kept for small marks, not for fills like this. */
     .linked > button { background-color: @bg_sunken; color: @text_lo; border: 1px solid @border_ui; box-shadow: none; }
     .linked > button:checked { background-color: @seg_on; color: @text_hi; border-color: @border_emph; }
+    /* Wallpaper pictures: a hairline ring on hover, a firmer one on the chosen one. */
+    .wp-tile { padding: 4px; background: none; box-shadow: none; font-weight: normal; }
+    .wp-tile .wp-frame { border-radius: 8px; padding: 2px; border: 2px solid transparent; }
+    .wp-tile:hover .wp-frame { border-color: @border_ui; }
+    .wp-tile.chosen .wp-frame { border-color: @border_emph; }
+    .wp-pic { border-radius: 6px; background: @bg_sunken; }
     /* Sidebar (Quiet): its own surface, small neutral rows; the accent appears only as a 3x16 bar on the selected row. */
     .nizho-sidebar { background-color: @bg_side; border-right: 1px solid @border_sub; }
     .nizho-side-title { font-size: 13px; font-weight: 600; color: @text_hi; }
@@ -151,8 +164,12 @@ fn build_ui(app: &adw::Application) {
     sidebar_list.set_margin_start(12);
     sidebar_list.set_margin_end(12);
 
-    let pages = PAGES;
-    for page in pages {
+    // The Battery page is listed only when UPower reports a laptop battery.
+    // Listed from sysfs so the window opens at once even when UPower is not running.
+    let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
+    let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
+        PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
+    for page in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         row.add_css_class("nizho-nav-row");
         if page.group_start { row.add_css_class("group-start"); }
@@ -183,8 +200,8 @@ fn build_ui(app: &adw::Application) {
     // Search: filter the rows by name and keywords.
     let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
     {
-        let query = query.clone();
-        sidebar_list.set_filter_func(move |row| page_matches(&PAGES[row.index() as usize], &query.borrow()));
+        let (query, pages) = (query.clone(), pages.clone());
+        sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
         let (query, list) = (query.clone(), sidebar_list.clone());
@@ -203,9 +220,9 @@ fn build_ui(app: &adw::Application) {
             else { glib::Propagation::Proceed }
         });
         search.add_controller(key);
-        let (query, list) = (query.clone(), sidebar_list.clone());
+        let (query, list, pages) = (query.clone(), sidebar_list.clone(), pages.clone());
         search.connect_activate(move |_| {
-            let hits: Vec<usize> = (0..PAGES.len()).filter(|i| page_matches(&PAGES[*i], &query.borrow())).collect();
+            let hits: Vec<usize> = (0..pages.len()).filter(|i| page_matches(pages[*i], &query.borrow())).collect();
             if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
         });
     }
@@ -218,21 +235,25 @@ fn build_ui(app: &adw::Application) {
 
     // Content stack
     let stack = gtk4::Stack::new();
+    if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
+    stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_privacy(),    Some("Privacy"));
     stack.add_named(&page_internet(&window), Some("Internet"));
     stack.add_named(&page_devices(),    Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&page_backup(&window), Some("Backup"));
+    stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(&window), Some("Advanced"));
 
     // Wire sidebar selection → stack
     let stack_ref = stack.clone();
+    let pages_sel = pages.clone();
     sidebar_list.connect_row_selected(move |_, row| {
         if let Some(row) = row {
-            let name = pages.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
+            let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
             stack_ref.set_visible_child_name(name);
         }
     });
@@ -399,7 +420,33 @@ fn default_wallpaper(look: &str) -> String {
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
 fn is_default_wallpaper(p: &str) -> bool {
     let p = p.trim();
-    p.starts_with("/usr/share/nizho/wallpapers/default") || p.starts_with("/usr/share/wallpapers/Nizho-")
+    // Not the Ribbon moods (Nizho-Ribbon-*): picking one of those is a choice, kept across look changes.
+    p.starts_with("/usr/share/nizho/wallpapers/default")
+        || p.starts_with("/usr/share/wallpapers/Nizho-Light")
+        || p.starts_with("/usr/share/wallpapers/Nizho-Dark")
+}
+
+/// The wallpaper picked here: a file, RIBBON, or empty for the Nizho one that follows the look.
+fn recorded_wallpaper() -> String {
+    let p = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+    let r = std::fs::read_to_string(p).unwrap_or_default();
+    let r = r.trim();
+    if is_default_wallpaper(r) { String::new() } else { r.to_string() }
+}
+
+/// What is recorded when the Ribbon that changes through the day is picked by hand: no file name,
+/// so nizho-apply-look and nizho-wallpaper leave the choice alone when the look changes.
+const RIBBON: &str = "ribbon";
+const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day (sunrise and sunset estimated from your time zone)";
+
+/// What Settings shows for the Nizho wallpaper: the dynamic Ribbon when the plugin is installed,
+/// otherwise the package path as before.
+fn default_wallpaper_label(look: &str) -> String {
+    if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+        RIBBON_LABEL.to_string()
+    } else {
+        default_wallpaper(look)
+    }
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
@@ -408,23 +455,22 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
 
-    // Read current/custom wallpaper path
-    let saved_wp = gtk4::glib::user_config_dir()
-        .join("nizho").join("wallpaper");
-    let current_path = std::fs::read_to_string(&saved_wp)
-        .ok()
-        .unwrap_or_else(|| default_wallpaper(current_look()));
+    let current_path = match recorded_wallpaper().as_str() {
+        "" => default_wallpaper_label(current_look()),
+        RIBBON => RIBBON_LABEL.to_string(),
+        file => wallpaper_label(file),
+    };
 
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
-    wp_row.set_title("Current wallpaper");
+    wp_row.set_title("Wallpaper set here");
     wp_row.set_subtitle(&current_path);
     let wp_img = gtk4::Image::from_icon_name("image-x-generic-symbolic");
     wp_row.add_prefix(&wp_img);
     group.add(&wp_row);
 
     let custom_row = adw::ActionRow::new();
-    custom_row.set_title("Choose a wallpaper");
+    custom_row.set_title("Use your own picture");
     custom_row.set_subtitle("Pick any image from your files.");
     let choose_btn = gtk4::Button::with_label("Browse…");
     choose_btn.add_css_class("suggested-action");
@@ -435,12 +481,13 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let reset_row = adw::ActionRow::new();
     reset_row.set_title("Use the Nizho wallpaper");
-    reset_row.set_subtitle("The one that matches your look.");
+    reset_row.set_subtitle("The Ribbon that changes through the day, the same for Light and Dark.");
     let reset_btn = gtk4::Button::with_label("Reset");
     reset_btn.add_css_class("pill");
     reset_btn.set_valign(gtk4::Align::Center);
     reset_row.add_suffix(&reset_btn);
     group.add(&reset_row);
+    let gallery = wallpaper_gallery(&wp_row);
 
     let theme_group = adw::PreferencesGroup::new();
     theme_group.set_title("Look");
@@ -532,9 +579,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 note.set_subtitle(ACCENT_NOTE);
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                if recorded_wallpaper().is_empty() {
+                    wp.set_subtitle(&default_wallpaper_label(look));
                 }
             });
         });
@@ -557,9 +603,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                let custom = std::fs::read_to_string(gtk4::glib::user_config_dir().join("nizho").join("wallpaper")).unwrap_or_default();
-                if custom.is_empty() || is_default_wallpaper(&custom) {
-                    wp.set_subtitle(&default_wallpaper(look));
+                if recorded_wallpaper().is_empty() {
+                    wp.set_subtitle(&default_wallpaper_label(look));
                 }
             });
         });
@@ -595,8 +640,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Wire up Reset button
     let wp_row_ref2 = wp_row.clone();
     reset_btn.connect_clicked(move |_| {
-        let default = default_wallpaper(current_look());
-        apply_wallpaper(default, wp_row_ref2.clone());
+        reset_wallpaper(wp_row_ref2.clone());
     });
 
     // Motion: KDE's own animation setting, which windows, menus and the shell
@@ -712,10 +756,11 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     dock_group.add(&dock_row);
 
     b.append(&theme_group);
+    b.append(&gallery);
+    b.append(&group);
     b.append(&motion_group);
     b.append(&night_group);
     b.append(&dock_group);
-    b.append(&group);
     b.upcast()
 }
 
@@ -820,6 +865,64 @@ fn set_motion_reduced(on: bool) -> bool {
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
 }
 
+fn page_desktop() -> gtk4::Widget {
+    let b = page_box("Desktop", "Nizho's own desktop programs and helpers. Each switch changes only the one thing it names.");
+
+    let programs = adw::PreferencesGroup::new();
+    programs.set_title("Programs");
+    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
+        let row = adw::SwitchRow::new();
+        row.set_title(a.title);
+        row.set_subtitle(a.subtitle);
+        row.set_active(desktop::is_on(a));
+        row.connect_active_notify(move |row| {
+            let want = row.is_active();
+            if want == desktop::is_on(&desktop::AUTOSTARTS[i]) { return; }
+            let row = row.clone();
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || desktop::set(&desktop::AUTOSTARTS[i], want)).await.unwrap_or(false);
+                // The switch shows what is now set, not what was asked.
+                row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
+                row.set_sensitive(true);
+                row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
+            });
+        });
+        programs.add(&row);
+    }
+    b.append(&programs);
+
+    let helpers_now = desktop::scripts_now();
+    if !helpers_now.is_empty() {
+        let helpers = adw::PreferencesGroup::new();
+        helpers.set_title("Window helpers");
+        for (script, on) in helpers_now {
+            let id = script.id;
+            let row = adw::SwitchRow::new();
+            row.set_title(script.title);
+            row.set_subtitle(script.subtitle);
+            row.set_active(on);
+            row.connect_active_notify(move |row| {
+                let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                let want = row.is_active();
+                if want == desktop::script_state(s) { return; }
+                let row = row.clone();
+                row.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
+                    let ok = gtk4::gio::spawn_blocking(move || desktop::set_script(s, want)).await.unwrap_or(false);
+                    row.set_active(desktop::script_state(s));
+                    row.set_sensitive(true);
+                    row.set_subtitle(if ok { s.subtitle } else { "Couldn't change this." });
+                });
+            });
+            helpers.add(&row);
+        }
+        b.append(&helpers);
+    }
+    b.upcast()
+}
+
 fn page_privacy() -> gtk4::Widget {
     let b = page_box("Privacy", "What Nizho has set up, and what your apps may use.");
     let group = adw::PreferencesGroup::new();
@@ -837,6 +940,177 @@ fn page_privacy() -> gtk4::Widget {
     }
     b.append(&group);
     b.upcast()
+}
+
+fn page_battery() -> gtk4::Widget {
+    let b = page_box("Battery", "Charging, as your laptop reports it.");
+    let group = adw::PreferencesGroup::new();
+    let row = adw::SwitchRow::new();
+    row.set_title(battery::TITLE);
+    row.set_visible(false);
+    group.add(&row);
+    let note_row = adw::ActionRow::new();
+    note_row.set_visible(false);
+    group.add(&note_row);
+    b.append(&group);
+
+    // The batteries that can limit charging, as of the last read.
+    let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    // True while the code, not the user, moves the switch (or a call is in flight).
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+
+    // One UPower read decides everything: the switch, or the plain note. The switch never shows a
+    // state that was not read back, and UPower is only asked here, off the main thread.
+    let refresh: std::rc::Rc<dyn Fn(Option<String>)> = {
+        let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+        std::rc::Rc::new(move |note: Option<String>| {
+            let (row, note_row, targets, busy) = (row.clone(), note_row.clone(), targets.clone(), busy.clone());
+            glib::spawn_future_local(async move {
+                let found = gtk4::gio::spawn_blocking(|| {
+                    battery::find_batteries().into_iter()
+                        .filter_map(|p| battery::read(&p).map(|l| (p, l)))
+                        .collect::<Vec<_>>()
+                }).await.unwrap_or_default();
+                busy.set(true);
+                if found.is_empty() {
+                    note_row.set_visible(false);
+                    row.set_visible(true);
+                    row.set_sensitive(false);
+                    row.set_subtitle(battery::UNREADABLE_TEXT);
+                } else {
+                    let limits: Vec<_> = found.iter().map(|(_, l)| *l).collect();
+                    *targets.borrow_mut() = found.iter().filter(|(_, l)| l.supported).map(|(p, _)| p.clone()).collect();
+                    match battery::view_many(&limits) {
+                        battery::View::Switch { active, subtitle } => {
+                            note_row.set_visible(false);
+                            row.set_visible(true);
+                            row.set_sensitive(true);
+                            row.set_active(active);
+                            row.set_subtitle(&note.unwrap_or(subtitle));
+                        }
+                        battery::View::Unsupported => {
+                            row.set_visible(false);
+                            note_row.set_title(battery::UNSUPPORTED_TEXT);
+                            note_row.set_visible(true);
+                        }
+                    }
+                }
+                busy.set(false);
+            });
+        })
+    };
+
+    {
+        let (refresh, targets, busy) = (refresh.clone(), targets.clone(), busy.clone());
+        row.connect_active_notify(move |row| {
+            if busy.get() { return; }
+            let want = row.is_active();
+            busy.set(true);   // until the answer is read back
+            row.set_sensitive(false);
+            let (refresh, paths) = (refresh.clone(), targets.borrow().clone());
+            glib::spawn_future_local(async move {
+                let res = gtk4::gio::spawn_blocking(move || battery::set_all(&paths, want)).await
+                    .unwrap_or_else(|_| Err(battery::DENIED_TEXT.to_string()));
+                // Read again either way: on error the switch flips back to what UPower reports.
+                refresh(res.err());
+            });
+        });
+    }
+    b.append(&saver_group());
+
+    // Read when the page is shown, so a change made elsewhere is not stale.
+    let out = b.upcast::<gtk4::Widget>();
+    {
+        let (refresh, busy) = (refresh.clone(), busy.clone());
+        out.connect_map(move |_| { if !busy.get() { refresh(None); } });
+    }
+    out
+}
+
+/// The "Battery saver" group. Hidden while org.nizho.Priority is neither on the session bus nor startable.
+fn saver_group() -> adw::PreferencesGroup {
+    use gtk4::gio;
+    const NAME: &str = "org.nizho.Priority";
+    const IFACE: &str = "org.nizho.Priority";
+    let group = adw::PreferencesGroup::new();
+    group.set_title(battery_saver::GROUP_TITLE);
+    group.set_visible(false);
+    let row = adw::SwitchRow::new();
+    row.set_title(battery_saver::ROW_TITLE);
+    group.add(&row);
+
+    let on_battery = std::rc::Rc::new(std::cell::Cell::new(true)); // unknown counts as battery
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false)); // the code, not the user, moves the switch
+    let note: std::rc::Rc<std::cell::RefCell<Option<&'static str>>> = Default::default();
+    let svc: std::rc::Rc<std::cell::RefCell<Option<gio::DBusProxy>>> = Default::default();
+
+    let refresh = {
+        let (row, on_battery, busy, note, svc) = (row.clone(), on_battery.clone(), busy.clone(), note.clone(), svc.clone());
+        std::rc::Rc::new(move || {
+            let Some(p) = svc.borrow().clone() else { return };
+            let flag = |n: &str| p.cached_property(n).and_then(|v| v.get::<bool>()).unwrap_or(false);
+            let v = battery_saver::view(on_battery.get(), flag("Active"), flag("BatterySaver"));
+            busy.set(true);
+            row.set_active(v.active);
+            row.set_sensitive(v.sensitive);
+            row.set_subtitle(note.borrow_mut().take().unwrap_or(v.subtitle));
+            busy.set(false);
+        })
+    };
+
+    // The service: load it (this starts it through D-Bus activation when it is not running).
+    {
+        let (group, svc, refresh) = (group.clone(), svc.clone(), refresh.clone());
+        glib::spawn_future_local(async move {
+            let Ok(p) = gio::DBusProxy::for_bus_future(
+                gio::BusType::Session, gio::DBusProxyFlags::NONE, None, NAME, "/org/nizho/Priority", IFACE,
+            ).await else { return };
+            if p.name_owner().is_none() { return; }
+            let r = refresh.clone();
+            p.connect_local("g-properties-changed", false, move |_| { r(); None });
+            *svc.borrow_mut() = Some(p);
+            group.set_visible(true);
+            refresh();
+        });
+    }
+    // UPower: OnBattery.
+    {
+        let (on_battery, refresh) = (on_battery.clone(), refresh.clone());
+        glib::spawn_future_local(async move {
+            let Ok(u) = gio::DBusProxy::for_bus_future(
+                gio::BusType::System, gio::DBusProxyFlags::DO_NOT_AUTO_START, None,
+                "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower",
+            ).await else { return };
+            let read = {
+                let (u, on_battery) = (u.clone(), on_battery.clone());
+                move || if let Some(v) = u.cached_property("OnBattery").and_then(|v| v.get::<bool>()) { on_battery.set(v) }
+            };
+            read();
+            let (r2, read2) = (refresh.clone(), read.clone());
+            u.connect_local("g-properties-changed", false, move |_| { read2(); r2(); None });
+            refresh();
+        });
+    }
+    // The user flips the switch.
+    {
+        let (busy, svc, refresh, note) = (busy.clone(), svc.clone(), refresh.clone(), note.clone());
+        row.connect_active_notify(move |row| {
+            if busy.get() { return; }
+            let Some(p) = svc.borrow().clone() else { return };
+            let want = row.is_active();
+            let (refresh, note) = (refresh.clone(), note.clone());
+            glib::spawn_future_local(async move {
+                let args = (IFACE, "BatterySaver", glib::Variant::from(want).to_variant()).to_variant();
+                let res = p.call_future(
+                    "org.freedesktop.DBus.Properties.Set", Some(&args), gio::DBusCallFlags::NONE, 3000,
+                ).await;
+                if res.is_err() { *note.borrow_mut() = Some(battery_saver::ERROR_TEXT); }
+                // Show what the service reports, not what was asked for.
+                refresh();
+            });
+        });
+    }
+    group
 }
 
 fn page_devices() -> gtk4::Widget {
@@ -864,6 +1138,29 @@ fn page_devices() -> gtk4::Widget {
     }
 
     b.append(&group);
+
+    // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
+    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+    if pads != devices::TouchpadState::None {
+        let g = adw::PreferencesGroup::new();
+        if pads == devices::TouchpadState::TwoFingersOnly {
+            let row = adw::ActionRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_TWO_FINGERS);
+            g.add(&row);
+        } else {
+            let row = adw::SwitchRow::new();
+            row.set_title(devices::GESTURES_TITLE);
+            row.set_subtitle(devices::GESTURES_SUBTITLE);
+            let kwinrc = glib::home_dir().join(".config/kwinrc");
+            row.set_active(devices::gestures_enabled(&std::fs::read_to_string(&kwinrc).unwrap_or_default()));
+            row.connect_active_notify(|row| {
+                let _ = Command::new("kwriteconfig6").args(devices::gestures_write_args(row.is_active())).status();
+            });
+            g.add(&row);
+        }
+        b.append(&g);
+    }
     b.upcast()
 }
 
@@ -1732,6 +2029,212 @@ fn run_in_terminal(cmd: &str) {
     let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
 }
 
+/// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.
+fn reset_wallpaper(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let look = current_look();
+        let ok = gtk4::gio::spawn_blocking(move || {
+            let rec = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+            match std::fs::remove_file(rec) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
+            }
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            row.set_subtitle(&default_wallpaper_label(look));
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
+}
+
+/// A wallpaper in the list: its name, what picking it records, and the pictures that show it.
+#[derive(Clone, Debug, PartialEq)]
+struct Wall {
+    name: String,
+    pick: String,
+    shows: Vec<String>,
+}
+
+/// Nizho's own wallpapers in `dir`: the Ribbon that changes through the day (when `through_day`:
+/// its Plasma plugin is here), its four pictures, then the other Nizho ones by name. The
+/// Light and Dark defaults are left out: they are what Reset gives back.
+fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
+    // Folder suffix, name people see ("Day" is shown as early afternoon).
+    const MOODS: [(&str, &str); 4] = [("Morning", "Morning"), ("Day", "Early afternoon"), ("Evening", "Evening"), ("Night", "Night")];
+    let picture = |id: &str| -> Option<String> {
+        let files = std::fs::read_dir(dir.join(id).join("contents/images")).ok()?;
+        let mut found: Vec<String> = files.flatten().map(|f| f.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jpg" || e == "png"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        found.into_iter().next()
+    };
+    let mut walls = Vec::new();
+    let moods: Vec<Wall> = MOODS.iter()
+        .filter_map(|(id, label)| picture(&format!("Nizho-Ribbon-{id}")).map(|p| Wall { name: format!("Ribbon, {}", label.to_lowercase()), pick: p.clone(), shows: vec![p] }))
+        .collect();
+    if through_day && moods.len() == MOODS.len() && dir.join("Nizho-Ribbon/contents/images/dynamic.avif").exists() {
+        walls.push(Wall {
+            name: "Ribbon, through the day".into(),
+            pick: RIBBON.into(),
+            shows: moods.iter().flat_map(|w| w.shows.clone()).collect(),
+        });
+    }
+    walls.extend(moods);
+    let mut rest: Vec<Wall> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|id| id.starts_with("Nizho-") && !id.starts_with("Nizho-Ribbon")
+            && !["Nizho-Light", "Nizho-Dark"].iter().any(|d| id.starts_with(d)))
+        .filter_map(|id| {
+            let p = picture(&id)?;
+            let name = id.trim_start_matches("Nizho-").replace('-', " ");
+            Some(Wall { name, pick: p.clone(), shows: vec![p] })
+        })
+        .collect();
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    walls.extend(rest);
+    walls
+}
+
+/// What a picked file is called: the name in the list for Nizho's own, the path for yours.
+fn wallpaper_label(path: &str) -> String {
+    nizho_wallpapers(std::path::Path::new("/usr/share/wallpapers"), false).into_iter()
+        .find(|w| w.pick == path)
+        .map_or_else(|| path.to_string(), |w| w.name)
+}
+
+/// A small copy of a picture, as RGB(A) bytes: width, height, row length, has alpha, bytes.
+fn small_picture(path: &str, width: i32) -> Option<(i32, i32, i32, bool, Vec<u8>)> {
+    let p = gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, width, -1, true).ok()?;
+    Some((p.width(), p.height(), p.rowstride(), p.has_alpha(), p.read_pixel_bytes().to_vec()))
+}
+
+const TILE: (i32, i32) = (168, 95);
+
+/// The wallpapers that come with Nizho, as pictures to click.
+fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Nizho wallpapers");
+    let flow = gtk4::FlowBox::new();
+    flow.set_selection_mode(gtk4::SelectionMode::None);
+    flow.set_homogeneous(true);
+    flow.set_min_children_per_line(2);
+    flow.set_max_children_per_line(6);
+    flow.set_column_spacing(4);
+    flow.set_row_spacing(4);
+    group.add(&flow);
+
+    let through_day = std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir();
+    let dir = std::env::var("NIZHO_WALLPAPERS").unwrap_or_else(|_| "/usr/share/wallpapers".into());
+    let walls = nizho_wallpapers(std::path::Path::new(&dir), through_day || std::env::var_os("NIZHO_WALLPAPERS").is_some());
+    if walls.is_empty() {
+        flow.set_visible(false);
+        group.set_description(Some("None found on this computer."));
+        return group;
+    }
+    let tiles: std::rc::Rc<Vec<(String, gtk4::Button)>> =
+        std::rc::Rc::new(walls.iter().map(|w| (w.pick.clone(), gtk4::Button::new())).collect());
+    // The ring goes by the row below it, so a picture from your files or a reset moves it too.
+    let mark = {
+        let tiles = tiles.clone();
+        move || {
+            let mut now = recorded_wallpaper();
+            if now.is_empty() {
+                now = RIBBON.into();
+            }
+            for (pick, b) in tiles.iter() {
+                let on = *pick == now;
+                if on { b.add_css_class("chosen") } else { b.remove_css_class("chosen") }
+                b.update_state(&[gtk4::accessible::State::Selected(Some(on))]);
+            }
+        }
+    };
+    let mut pictures = Vec::new();
+    for (w, (_, b)) in walls.iter().zip(tiles.iter()) {
+        // The one that changes is shown as strips of all its pictures side by side.
+        let strips = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        strips.set_homogeneous(true);
+        strips.set_overflow(gtk4::Overflow::Hidden);
+        strips.add_css_class("wp-pic");
+        strips.set_size_request(TILE.0, TILE.1);
+        for path in &w.shows {
+            let p = gtk4::Picture::new();
+            p.set_content_fit(gtk4::ContentFit::Cover);
+            p.set_can_shrink(true);
+            p.set_size_request(TILE.0 / w.shows.len() as i32, TILE.1);
+            strips.append(&p);
+            pictures.push((path.clone(), p));
+        }
+        let frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        frame.add_css_class("wp-frame");
+        frame.set_halign(gtk4::Align::Center);
+        // A loaded picture asks for its own width; four side by side would make this tile wider.
+        frame.append(&adw::Clamp::builder().maximum_size(TILE.0).tightening_threshold(TILE.0).child(&strips).build());
+        let name = gtk4::Label::new(Some(&w.name));
+        name.add_css_class("caption");
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        col.append(&frame);
+        col.append(&name);
+        b.set_child(Some(&col));
+        b.add_css_class("flat");
+        b.add_css_class("wp-tile");
+        b.set_tooltip_text(Some(&w.name));
+        b.update_property(&[gtk4::accessible::Property::Label(&w.name)]);
+        let (pick, row) = (w.pick.clone(), row.clone());
+        b.connect_clicked(move |_| {
+            if pick == RIBBON { apply_ribbon(row.clone()) } else { apply_wallpaper(pick.clone(), row.clone()) }
+        });
+        flow.append(b);
+    }
+    mark();
+    row.connect_subtitle_notify(move |_| mark());
+
+    // One at a time and off the main thread: they are full-size pictures.
+    glib::spawn_future_local(async move {
+        for (path, p) in pictures {
+            let scale = p.scale_factor();
+            let small = gtk4::gio::spawn_blocking(move || small_picture(&path, TILE.0 * scale)).await.ok().flatten();
+            if let Some((w, h, stride, alpha, bytes)) = small {
+                let format = if alpha { gtk4::gdk::MemoryFormat::R8g8b8a8 } else { gtk4::gdk::MemoryFormat::R8g8b8 };
+                let t = gtk4::gdk::MemoryTexture::new(w, h, format, &glib::Bytes::from_owned(bytes), stride as usize);
+                p.set_paintable(Some(&t));
+            }
+        }
+    });
+    group
+}
+
+/// Set the Ribbon that changes through the day, and remember it as a choice.
+fn apply_ribbon(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let look = current_look();
+        let ok = gtk4::gio::spawn_blocking(move || {
+            Command::new("timeout")
+                .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }).await.unwrap_or(false);
+        if ok {
+            let conf = gtk4::glib::user_config_dir().join("nizho");
+            let _ = std::fs::create_dir_all(&conf);
+            let _ = std::fs::write(conf.join("wallpaper"), RIBBON);
+            row.set_subtitle(RIBBON_LABEL);
+        } else {
+            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        }
+    });
+}
+
 fn apply_wallpaper(path: String, row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let selected = path.clone();
@@ -1742,7 +2245,7 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), &path);
-            row.set_subtitle(&path);
+            row.set_subtitle(&wallpaper_label(&path));
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -1797,6 +2300,8 @@ mod accent_tests {
         assert!(is_default_wallpaper("/usr/share/wallpapers/Nizho-Light"));
         assert!(is_default_wallpaper("/usr/share/wallpapers/Nizho-Dark\n"));
         assert!(is_default_wallpaper("/usr/share/nizho/wallpapers/default-light-blue.png"));
+        assert!(!is_default_wallpaper("/usr/share/wallpapers/Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
+        assert!(!is_default_wallpaper("ribbon"));
         assert!(!is_default_wallpaper("/home/ram/Pictures/me.png"));
         assert!(!is_default_wallpaper(""));
     }
@@ -1813,7 +2318,7 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Internet", "Devices", "Appearance", "Privacy", "Backup", "Updates", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Internet", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
@@ -1841,5 +2346,38 @@ mod sidebar_tests {
             assert!(dir.join(format!("{p}.svg")).is_file(), "{p}");
         }
         assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/PHOSPHOR-LICENSE.txt").is_file());
+    }
+}
+
+#[cfg(test)]
+mod wallpaper_tests {
+    use super::{nizho_wallpapers, RIBBON};
+
+    #[test]
+    fn the_changing_one_comes_first_and_needs_its_plugin() {
+        let dir = std::env::temp_dir().join(format!("nizho-walls-{}", std::process::id()));
+        let add = |id: &str, file: &str| {
+            let d = dir.join(id).join("contents/images");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), "x").unwrap();
+        };
+        for m in ["Night", "Morning", "Day", "Evening"] {
+            add(&format!("Nizho-Ribbon-{m}"), "3840x2160.jpg");
+        }
+        add("Nizho-Ribbon", "dynamic.avif");
+        add("Nizho-Light", "3840x2160.jpg");
+        add("Nizho-Dark-Blue", "3840x2160.png");
+        add("Nizho-Lake-Dusk", "2880x1620.jpg");
+        add("Next", "1920x1080.png");
+
+        let names = |through| nizho_wallpapers(&dir, through).into_iter().map(|w| w.name).collect::<Vec<_>>();
+        let walls = nizho_wallpapers(&dir, true);
+        assert_eq!(walls[0].pick, RIBBON);
+        assert_eq!(walls[0].shows.len(), 4);
+        assert!(walls[1].pick.ends_with("Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
+        assert_eq!(names(true), ["Ribbon, through the day", "Ribbon, morning", "Ribbon, early afternoon", "Ribbon, evening", "Ribbon, night", "Lake Dusk"]);
+        assert_eq!(names(false)[0], "Ribbon, morning");
+        assert!(nizho_wallpapers(&dir.join("none"), true).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,0 +1,963 @@
+#!/usr/bin/python3 -I
+"""Nizho: a developer container for compilers, languages and extra programs.
+
+    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | system-add X... | system-remove X... | dnf ARGS...
+
+Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
+account. The container shares your home folder and network. It is not a sandbox.
+
+This file only talks to distrobox and podman by argument list, never through a shell on the host. It never uses sudo on the
+host; the one sudo it will ever run is inside the container, through `distrobox enter`. It refuses to run as root
+and inside a container.
+
+Output: with --progress, lines on stdout of the form `progress: STAGE TEXT`, where STAGE is one of image, create,
+packages, export, done. Any other stdout is a log. The last line on stderr is a plain-words reason when
+something failed.
+Exit codes: 0 done, 1 failed, 2 bad arguments, 3 the user said no, 143 stopped by SIGTERM.
+
+State lives in ~/.local/state/nizho-dev/state.json. It is written only after a step worked, and it is ignored
+when the container is gone.
+
+Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the programs to run; NIZHO_DEV_EUID
+replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
+that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
+replaces the space needed; NIZHO_DEV_PKEXEC and NIZHO_DEV_RPMOSTREE name those programs.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+NAME = "nizho-dev"
+IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
+MIN_FREE_BYTES = 4 * 1024 ** 3
+CONTAINER_MARKS = ("/run/.containerenv", "/run/.toolboxenv")
+STAGES = ("image", "create", "packages", "export", "done")
+
+OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
+
+PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
+DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
+# Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it.
+NEVER_EXPORT = frozenset({"python", "python3"})
+
+# Languages. "tries" is a list of package lists; the first list dnf can install is used.
+# The package names are known from Fedora's naming, not from a repository query here: the Java and .NET names
+# (and whether Fedora 44's system JDK is 21 or 25) are to be checked in the VM before release.
+LANGS = {
+    "c-cpp": {"label": "C and C++", "tries": [["gcc", "gcc-c++", "make", "cmake", "gdb", "ninja-build"]],
+              "commands": ["gcc", "g++", "cc", "c++", "make", "cmake", "gdb", "ninja"]},
+    "python": {"label": "Python tools", "tries": [["python3", "python3-pip", "python3-devel", "gcc"]],
+               "commands": ["pip", "pip3"]},
+    "node": {"label": "Node.js", "tries": [["nodejs", "npm"]], "commands": ["node", "npm", "npx"]},
+    "java": {"label": "Java", "tries": [["java-25-openjdk-devel", "maven"], ["java-21-openjdk-devel", "maven"]],
+             "commands": ["java", "javac", "jar", "jshell", "mvn"]},
+    "rust": {"label": "Rust", "tries": [["rust", "cargo", "rustfmt", "clippy"]],
+             "commands": ["rustc", "cargo", "rustfmt"]},
+    "go": {"label": "Go", "tries": [["golang"]], "commands": ["go", "gofmt"]},
+    "dotnet": {"label": ".NET", "tries": [["dotnet-sdk-10.0"], ["dotnet-sdk-9.0"], ["dotnet-sdk-8.0"]],
+               "commands": ["dotnet"]},
+}
+
+ADD_VERBS = frozenset({"install", "in", "reinstall", "localinstall"})
+GROUP_VERBS = frozenset({"group"})
+REMOVE_VERBS = frozenset({"remove", "rm", "erase"})
+UPDATE_VERBS = frozenset({"upgrade", "update", "up", "upgrade-minimal"})
+SYSTEM_UPGRADE_VERBS = frozenset({"system-upgrade", "offline-upgrade", "offline-distrosync", "offline"})
+READ_VERBS = frozenset({"search", "info", "list", "provides", "repoquery", "repolist", "repo", "whatprovides"})
+
+# Every sentence the command prints for people, in one place so it is easy to check.
+TEXT = {
+    "root": "nizho-dev is for your own account. Run it without sudo or root.",
+    "inside": "nizho-dev runs on the host, not inside a container.",
+    "no_distrobox": "distrobox is missing, so the developer container can't be made.",
+    "space": "There isn't enough free disk space to make the developer container. It needs about {need}, and {have} is free.",
+    "create_failed": "The developer container could not be made. Check your network and free disk space, then try again.",
+    "packages_failed": "The developer container was made, but git could not be installed in it. Try again.",
+    "export_failed": "{name} is installed in the developer container, but it could not be added to your commands or menu. Try again.",
+    "first_start": "Starting the developer container for the first time",
+    "lang_failed": "{label} could not be installed in the developer container. Check your network and try again.",
+    "add_failed": "The packages could not be added to the developer container. Check the names and your network, then try again.",
+    "add_packages": "Adding packages to the developer container",
+    "remove_packages": "Removing from the developer container",
+    "remove_failed": "{name} could not be removed from the developer container.",
+    "not_added": "{name} was not added to the developer container, so there is nothing to remove.",
+    "updating": "Updating the developer container",
+    "update_failed": "The developer container could not be updated. Check your network and try again.",
+    "bad_name": "{item} is not a plain package name or a .rpm file.",
+    "bad_file": "{item} is not a .rpm file that can be read.",
+    "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
+    "went_into": "{names} went into your developer container, because Nizho's system is read-only.",
+    "commands": " Commands: {commands} in ~/.local/bin.",
+    "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
+    "group_added": "The group went into your developer container, because Nizho's system is read-only.",
+    "system_warning": "Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
+                      "to apply. A package that conflicts with a future Nizho update can stop updates until it is "
+                      "removed (nizho-dev system-remove).",
+    "system_removing": "Removes {names} from Nizho's system image. It needs a restart to apply.",
+    "system_denied": "Not added: permission was not given.",
+    "system_denied_remove": "Not removed: permission was not given.",
+    "system_add_failed": "{names} could not be added to the system image.",
+    "system_remove_failed": "{names} could not be removed from the system image.",
+    "system_not_ours": "{name} is not one of the packages added to the system image, so there is nothing to remove.",
+    "not_installed": "{name} is not installed.",
+    "vscode_failed": "VS Code could not be installed in the developer container. Check your network and try again.",
+    "vscode_progress": "Installing VS Code from Microsoft in the developer container",
+    "system_added": "{name} was added to the system image. To remove it: nizho-dev system-remove {name}.",
+    "system_part": "{name} is part of Nizho's system image; dnf can't remove it.",
+    "system_updates": "The system itself is updated in System Updates.",
+    "system_upgrade": "Nizho's system is updated as a whole image in System Updates. dnf system-upgrade does not apply to it.",
+    "stopped": "Stopped.",
+    "image": "Getting the Fedora developer image",
+    "create": "Developer container made",
+    "packages": "Installing git in the container",
+    "export": "Adding commands to ~/.local/bin",
+    "done": "Developer container is ready",
+    "already": "Developer container is already set up",
+}
+
+
+class Fail(Exception):
+    """A step failed; the message is the plain-words reason and the code is the exit status."""
+
+    def __init__(self, message, code=FAILED):
+        super().__init__(message)
+        self.code = code
+
+
+class Context:
+    """Everything that depends on the environment, so tests can replace it."""
+
+    def __init__(self, progress=False):
+        env = os.environ
+        self.progress = progress
+        self.home = Path(env.get("HOME") or os.path.expanduser("~"))
+        self.distrobox = env.get("NIZHO_DEV_DISTROBOX", "distrobox")
+        self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
+        self.pkexec = env.get("NIZHO_DEV_PKEXEC", "pkexec")
+        self.rpm_ostree = env.get("NIZHO_DEV_RPMOSTREE", "rpm-ostree")
+        self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
+        marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
+        self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
+        self.min_free = int(env.get("NIZHO_DEV_MIN_FREE_BYTES", MIN_FREE_BYTES))
+        self.free_override = env.get("NIZHO_DEV_FREE_BYTES")
+        self.state_file = self.home / ".local" / "state" / NAME / "state.json"
+        self.bin_dir = self.home / ".local" / "bin"
+        self.apps_dir = self.home / ".local" / "share" / "applications"
+        self.storage = self.home / ".local" / "share" / "containers"
+        self.child = None
+        self.lines = []
+
+    # -- output
+    def say(self, stage, key=None, text=None):
+        if self.progress:
+            print(f"progress: {stage} {text or TEXT[key or stage]}", flush=True)
+
+    # -- running programs
+    def run(self, argv, log=True, stdin_text=None):
+        """Run argv (a list, never a shell) in its own process group, so a stop reaches every process it started.
+
+        Its output goes to stdout as log (unless log is False) and is kept in self.lines.
+        Returns (code, last output line)."""
+        self.lines = []
+        try:
+            self.child = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                          errors="replace", start_new_session=True)
+            if stdin_text is not None:
+                try:
+                    self.child.stdin.write(stdin_text)
+                    self.child.stdin.close()
+                except OSError:
+                    pass
+        except OSError as error:
+            return 127, str(error)
+        last = ""
+        for line in self.child.stdout:
+            if log:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            self.lines.append(line.rstrip("\n"))
+            if line.strip():
+                last = line.strip()
+        code = self.child.wait()
+        self.child = None
+        return code, last
+
+    def stop_child(self):
+        """SIGTERM the child's whole group, wait about 5 seconds, then SIGKILL what is left."""
+        child = self.child
+        if child is None:
+            return
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except OSError:
+            return
+        for _ in range(50):
+            try:
+                os.killpg(child.pid, 0)
+            except OSError:
+                return
+            try:
+                child.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def container_exists(self):
+        try:
+            return subprocess.run([self.podman, "container", "exists", NAME], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except OSError:
+            return False
+
+    def free_bytes(self):
+        if self.free_override is not None:
+            return int(self.free_override)
+        probe = self.storage
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        return shutil.disk_usage(probe).free
+
+    # -- state
+    def read_state(self):
+        try:
+            data = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            return empty_state()
+        if not isinstance(data, dict):
+            return empty_state()
+        state = empty_state()
+        state["languages"] = [x for x in data.get("languages", []) if isinstance(x, str)]
+        state["vscode"] = data.get("vscode") is True
+        # Packages added to the system image itself (written by system-add, a later step).
+        state["system"] = [x for x in data.get("system", []) if isinstance(x, str)]
+        for key in ("commands", "packages"):
+            value = data.get(key)
+            if isinstance(value, dict):
+                state[key] = {k: v for k, v in value.items() if isinstance(k, str)}
+        state["commands"] = {k: [c for c in v if isinstance(c, str)] for k, v in state["commands"].items()
+                             if isinstance(v, list)}
+        state["packages"] = {k: {"commands": [c for c in v.get("commands", []) if isinstance(c, str)],
+                                 "apps": [c for c in v.get("apps", []) if isinstance(c, str)]}
+                             for k, v in state["packages"].items() if isinstance(v, dict)}
+        return state
+
+    def write_state(self, state):
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.state_file.with_name(self.state_file.name + ".tmp")
+        temp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+        os.replace(temp, self.state_file)
+
+
+def empty_state():
+    return {"languages": [], "vscode": False, "commands": {}, "packages": {}, "system": []}
+
+
+def package_name(item):
+    """The name in a requested-local-packages entry such as tool-1.0-1.fc44.x86_64; other entries are names."""
+    match = re.match(r"^(.+)-[0-9][^-]*-[^-]+$", item)
+    return match.group(1) if match else item
+
+
+def system_packages(ctx):
+    """Packages added to the system image, from `rpm-ostree status --json`.
+
+    Returns {"booted": set, "staged": set, "has_staged": bool} (requested-packages and requested-local-packages of
+    the booted and of the staged deployment), or None if rpm-ostree cannot be asked. Without a staged deployment
+    nothing is pending. With one, a name only in "staged" is being added and a name only in "booted" is being
+    removed, and both apply after the next restart."""
+    try:
+        result = subprocess.run([ctx.rpm_ostree, "status", "--json"], capture_output=True, text=True, timeout=60,
+                                stdin=subprocess.DEVNULL)
+        if result.returncode != 0:
+            return None
+        deployments = json.loads(result.stdout)["deployments"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    found = {"booted": set(), "staged": set(), "has_staged": False}
+    for deployment in deployments if isinstance(deployments, list) else []:
+        if not isinstance(deployment, dict):
+            continue
+        items = [*deployment.get("requested-packages", []), *deployment.get("requested-local-packages", [])]
+        names = {package_name(i) for i in items if isinstance(i, str)}
+        for key in ("booted", "staged"):
+            if deployment.get(key) is True:
+                found[key] |= names
+        if deployment.get("staged") is True:
+            found["has_staged"] = True
+    return found
+
+
+def system_added(ctx, state):
+    """(sorted names, names that change after a restart, where the answer came from).
+
+    The names are what the system will have: the staged deployment if there is one, else the booted one.
+
+    rpm-ostree is asked first. Only if it cannot be read is nizho-dev's own record used."""
+    found = system_packages(ctx)
+    if found is None:
+        return sorted(state["system"]), [], "record"
+    if not found["has_staged"]:
+        return sorted(found["booted"]), [], "rpm-ostree"
+    return sorted(found["staged"]), sorted(found["booted"] ^ found["staged"]), "rpm-ostree"
+
+
+def human(size):
+    return f"{size / 1024 ** 3:.1f} GB"
+
+
+def refuse_root_or_container(ctx):
+    if ctx.euid == 0:
+        raise Fail(TEXT["root"])
+    if any(os.path.exists(mark) for mark in ctx.container_marks):
+        raise Fail(TEXT["inside"])
+
+
+def host_path_dirs(ctx):
+    """The host's PATH folders as real paths, without ~/.local/bin (our own export folder)."""
+    own = os.path.realpath(ctx.bin_dir)
+    dirs = [os.path.realpath(p) for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    return [d for d in dirs if d != own]
+
+
+def on_host_path(ctx, command):
+    """True when the host provides `command` somewhere other than ~/.local/bin."""
+    return shutil.which(command, path=os.pathsep.join(host_path_dirs(ctx))) is not None
+
+
+def enter(ctx, *argv):
+    return [ctx.distrobox, "enter", "--no-tty", NAME, "--", *argv]
+
+
+def plain_name(name):
+    return isinstance(name, str) and PLAIN.match(name) is not None
+
+
+def export_bin(ctx, name):
+    """Export /usr/bin/NAME to ~/.local/bin, but never over a command the host already has.
+
+    python3 and python are never exported: Nizho's own tools run on the host's python3."""
+    if name in NEVER_EXPORT or not plain_name(name) or on_host_path(ctx, name):
+        return False
+    ctx.bin_dir.mkdir(parents=True, exist_ok=True)
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--bin", f"/usr/bin/{name}", "--export-path", str(ctx.bin_dir)))
+    if code != 0:
+        raise Fail(TEXT["export_failed"].format(name=name))
+    return True
+
+
+def export_app(ctx, app):
+    code, _ = ctx.run(enter(ctx, "distrobox-export", "--app", app))
+    if code != 0:
+        raise Fail(TEXT["export_failed"].format(name=app))
+
+
+def made_by_us(path):
+    """True for a file distrobox-export wrote for this container (it names the container inside: "name: nizho-dev" in a command, "-n nizho-dev" in a menu entry)."""
+    text = path.read_text(errors="replace")
+    return "distrobox" in text and re.search(rf"(name: |-n |--name ){NAME}\b", text) is not None
+
+
+def delete_exports(ctx, commands, apps):
+    """Remove export files we made. Only files that carry distrobox's mark and this container's name are deleted."""
+    for name in commands:
+        path = ctx.bin_dir / name
+        if plain_name(name) and path.is_file() and made_by_us(path):
+            path.unlink()
+    for app in apps:
+        path = ctx.apps_dir / f"{NAME}-{app}.desktop"
+        if plain_name(app) and path.is_file() and made_by_us(path):
+            path.unlink()
+
+
+def state_exports(state):
+    commands = [c for names in state["commands"].values() for c in names]
+    apps = [a for info in state["packages"].values() for a in info["apps"]]
+    return commands, apps
+
+
+def dnf_in_container(ctx, *args):
+    return ctx.run(enter(ctx, "sudo", "-n", "dnf", *args))
+
+
+def ensure_container(ctx):
+    if not ctx.container_exists():
+        cmd_setup(ctx, argparse.Namespace(quiet=True))
+
+
+# -- subcommands: each takes (ctx, args) and returns an exit code -------------------------------------------
+
+def cmd_setup(ctx, args):
+    refuse_root_or_container(ctx)
+    exists = ctx.container_exists()
+    if exists and ctx.state_file.exists():
+        if not getattr(args, "quiet", False):
+            ctx.say("done", "already")
+        return OK
+    if shutil.which(ctx.distrobox) is None:
+        raise Fail(TEXT["no_distrobox"])
+    state = ctx.read_state()
+    if not exists:
+        have = ctx.free_bytes()
+        if have < ctx.min_free:
+            raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
+        ctx.say("image")
+        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", IMAGE])
+        if code != 0:
+            raise Fail(TEXT["create_failed"])
+        ctx.say("create")
+        # A new container starts empty: whatever the old state listed is gone with the old container.
+        delete_exports(ctx, *state_exports(state))
+        system = state["system"]  # this list is about the system image, not the container
+        state = empty_state()
+        state["system"] = system
+        ctx.say("create", text=TEXT["first_start"])
+    ctx.say("packages")
+    code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
+    if code != 0:
+        raise Fail(TEXT["packages_failed"])
+    ctx.say("export")
+    state["commands"]["base"] = ["git"] if export_bin(ctx, "git") else []
+    ctx.write_state(state)
+    if not getattr(args, "quiet", False):
+        ctx.say("done")
+    return OK
+
+
+def cmd_status(ctx, args):
+    present = ctx.container_exists()
+    state = ctx.read_state() if present else empty_state()
+    if args.json:
+        names, later, source = system_added(ctx, ctx.read_state())
+        print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
+                          "vscode": state["vscode"], "commands": state["commands"],
+                          "system": {"packages": names, "after_restart": later, "source": source}}))
+    else:
+        print("Developer container: " + ("set up" if present else "not set up"))
+    return OK
+
+
+def install_first_that_works(ctx, tries):
+    """tries is a list of package lists; the first one dnf can install wins."""
+    for packages in tries:
+        code, _ = dnf_in_container(ctx, "install", "-y", *packages)
+        if code == 0:
+            return True
+    return False
+
+
+def cmd_lang(ctx, args):
+    refuse_root_or_container(ctx)
+    lang = LANGS[args.key]
+    ensure_container(ctx)
+    ctx.say("packages", text=f"Installing {lang['label']}")
+    if not install_first_that_works(ctx, lang["tries"]):
+        raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+    if args.key == "dotnet":
+        # Microsoft's tools send usage data unless this is set; we turn it off for every login in the container.
+        code, _ = ctx.run(enter(ctx, "sudo", "-n", "sh", "-c",
+                                "printf '%s\\n' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1' > /etc/profile.d/nizho-dotnet.sh"))
+        if code != 0:
+            raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+    ctx.say("export")
+    exported = [c for c in lang["commands"] if export_bin(ctx, c)]
+    state = ctx.read_state()
+    if args.key not in state["languages"]:
+        state["languages"].append(args.key)
+    state["commands"][args.key] = exported
+    ctx.write_state(state)
+    ctx.say("done")
+    return OK
+
+
+def prepare_rpm(ctx, item):
+    """Return an absolute path the container can read. A file outside the home folder is copied into the cache."""
+    path = Path(item).expanduser()
+    if not path.is_file() or path.suffix.lower() != ".rpm":
+        raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
+    real = Path(os.path.realpath(path))
+    home = Path(os.path.realpath(ctx.home))
+    if home in real.parents:
+        return real
+    cache = ctx.home / ".cache" / NAME
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / real.name
+    shutil.copy2(real, target)
+    return target
+
+
+def package_files(ctx, package):
+    """The files of the package that provides `package` (a name like `gcc` or a provide like `cc`)."""
+    code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", package, "--qf", "%{NAME}\n"), log=False)
+    found = [l.strip() for l in ctx.lines if l.strip()] if code == 0 else []
+    real = found[0] if found and plain_name(found[0]) else package
+    code, _ = ctx.run(enter(ctx, "rpm", "-ql", real), log=False)
+    return ctx.lines if code == 0 else []
+
+
+def add_packages(ctx, items):
+    """Install packages or .rpm files into the container, export their commands and menu entries.
+
+    Returns {package name: [exported commands]}."""
+    targets, names = [], []
+    for item in items:
+        if item.startswith("@") and plain_name(item[1:]):
+            targets.append(item)
+            names.append(False)  # a group: installed as is, nothing to export or track
+        elif item.lower().endswith(".rpm") or "/" in item:
+            targets.append(str(prepare_rpm(ctx, item)))
+            names.append(None)
+        elif plain_name(item):
+            targets.append(item)
+            names.append(item)
+        else:
+            raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["add_packages"])
+    code, _ = dnf_in_container(ctx, "install", "-y", *targets)
+    if code != 0:
+        raise Fail(TEXT["add_failed"])
+    for index, name in enumerate(names):
+        if name is None:
+            code, _ = ctx.run(enter(ctx, "rpm", "-qp", "--qf", "%{NAME}\n", targets[index]), log=False)
+            found = [l.strip() for l in ctx.lines if l.strip()]
+            if code != 0 or not found or not plain_name(found[-1]):
+                raise Fail(TEXT["add_failed"])
+            names[index] = found[-1]
+    ctx.say("export")
+    result = {}
+    state = ctx.read_state()
+    names = [n for n in names if n]
+    for name in names:
+        files = package_files(ctx, name)
+        bins = sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})
+        apps = sorted({m.group(1) for f in files for m in [DESKTOP_FILE.match(f)] if m})
+        commands = [b for b in bins if export_bin(ctx, b)]
+        for app in apps:
+            export_app(ctx, app)
+        state["packages"][name] = {"commands": commands, "apps": apps}
+        state["commands"][name] = commands
+        result[name] = commands
+    ctx.write_state(state)
+    ctx.say("done")
+    return result
+
+
+def cmd_add(ctx, args):
+    refuse_root_or_container(ctx)
+    add_packages(ctx, args.items)
+    return OK
+
+
+def remove_package(ctx, name):
+    state = ctx.read_state()
+    info = state["packages"].get(name)
+    if info is None:
+        raise Fail(TEXT["not_added"].format(name=name))
+    ctx.say("packages", text=TEXT["remove_packages"])
+    code, _ = dnf_in_container(ctx, "remove", "-y", name)
+    if code != 0:
+        raise Fail(TEXT["remove_failed"].format(name=name))
+    ctx.say("export")
+    for app in info["apps"]:
+        ctx.run(enter(ctx, "distrobox-export", "--app", app, "--delete"))
+    delete_exports(ctx, info["commands"], info["apps"])
+    del state["packages"][name]
+    if name == "code":
+        state["vscode"] = False
+    state["commands"].pop(name, None)
+    ctx.write_state(state)
+    ctx.say("done")
+
+
+def language_packages(key):
+    return {p for packages in LANGS[key]["tries"] for p in packages}
+
+
+def in_container(ctx, *argv):
+    code, _ = ctx.run(enter(ctx, *argv), log=False)
+    return code == 0
+
+
+CHECK_SCRIPT = (
+    'for a in "$@"; do case $a in '
+    'bin:*) if test -e "/usr/bin/${a#bin:}"; then echo "ok $a"; else echo "no $a"; fi;; '
+    'pkg:*) if rpm -q --whatprovides "${a#pkg:}" >/dev/null 2>&1; then echo "ok $a"; else echo "no $a"; fi;; '
+    'esac; done'
+)
+
+
+def check_in_container(ctx, commands, packages):
+    """Ask the container, in one call, which commands and packages are there. Names are arguments, never script text.
+
+    Returns the set of "bin:X" and "pkg:Y" answers that were ok, or None if the call did not work."""
+    items = [f"bin:{c}" for c in commands if plain_name(c)] + [f"pkg:{p}" for p in packages if plain_name(p)]
+    if not items:
+        return set()
+    code, _ = ctx.run(enter(ctx, "sh", "-c", CHECK_SCRIPT, "sh", *items), log=False)
+    if code != 0:
+        return None
+    return {line[3:] for line in ctx.lines if line.startswith("ok ")}
+
+
+def trim_language(ctx, state, key):
+    """After a package went away: forget the exports of commands that are gone, keep the ones still installed.
+
+    The language counts as installed only while all packages of one of its package lists are still there.
+    If the container cannot be asked, nothing is changed."""
+    commands = state["commands"].get(key, [])
+    packages = sorted(language_packages(key))
+    ok = check_in_container(ctx, commands, packages)
+    if ok is None:
+        return
+    gone = [c for c in commands if f"bin:{c}" not in ok]
+    delete_exports(ctx, gone, [])
+    state["commands"][key] = [c for c in commands if c not in gone]
+    still = any(all(f"pkg:{p}" in ok for p in packages) for packages in LANGS[key]["tries"])
+    if not still:
+        state["languages"].remove(key)
+    if not state["commands"][key] and not still:
+        del state["commands"][key]
+
+
+def remove_by_name(ctx, name):
+    """dnf remove NAME. Looks in the container first, then at the system image. Prints the answer.
+
+    Returns "removed" when the container's package went away, otherwise "system" or "none"."""
+    state = ctx.read_state()
+    if not ctx.container_exists():
+        state = {**empty_state(), "system": state["system"]}
+    if name in state["packages"]:
+        remove_package(ctx, name)
+        return "removed"
+    if ctx.container_exists():
+        # --whatprovides, so that names such as nodejs, npm or java-devel (provides, not packages) are found too.
+        code, _ = ctx.run(enter(ctx, "rpm", "-q", "--whatprovides", name, "--qf", "%{NAME}\n"), log=False)
+        if code == 0:
+            ctx.say("packages", text=TEXT["remove_packages"])
+            code, _ = dnf_in_container(ctx, "remove", "-y", name)
+            if code != 0:
+                raise Fail(TEXT["remove_failed"].format(name=name))
+            for key in [k for k in state["languages"] if name in language_packages(k)]:
+                trim_language(ctx, state, key)
+            ctx.write_state(state)
+            ctx.say("done")
+            return "removed"
+    if name in system_added(ctx, state)[0]:
+        print(TEXT["system_added"].format(name=name))
+        return "system"
+    try:
+        on_host = subprocess.run(["rpm", "-q", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        on_host = False
+    print(TEXT["system_part" if on_host else "not_installed"].format(name=name))
+    return "system" if on_host else "none"
+
+
+VSCODE_REPO = """[code]
+name=Visual Studio Code
+baseurl=https://packages.microsoft.com/yumrepos/vscode
+enabled=1
+autorefresh=1
+type=rpm-md
+gpgcheck=1
+gpgkey=https://packages.microsoft.com/keys/microsoft.asc
+"""
+VSCODE_KEY = "https://packages.microsoft.com/keys/microsoft.asc"
+
+
+def cmd_vscode(ctx, args):
+    """VS Code from Microsoft's own repository, inside the container so it sees the compilers there."""
+    refuse_root_or_container(ctx)
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["vscode_progress"])
+    steps = [
+        (enter(ctx, "sudo", "-n", "tee", "/etc/yum.repos.d/vscode.repo"), VSCODE_REPO),
+        (enter(ctx, "sudo", "-n", "rpm", "--import", VSCODE_KEY), None),
+        (enter(ctx, "sudo", "-n", "dnf", "install", "-y", "code"), None),
+    ]
+    for argv, text in steps:
+        code, _ = ctx.run(argv, stdin_text=text)
+        if code != 0:
+            raise Fail(TEXT["vscode_failed"])
+        if text is not None and not in_container(ctx, "test", "-s", "/etc/yum.repos.d/vscode.repo"):
+            raise Fail(TEXT["vscode_failed"])
+    ctx.say("export")
+    export_app(ctx, "code")
+    commands = ["code"] if export_bin(ctx, "code") else []
+    state = ctx.read_state()
+    state["vscode"] = True
+    state["packages"]["code"] = {"commands": commands, "apps": ["code"]}
+    state["commands"]["code"] = commands
+    ctx.write_state(state)
+    ctx.say("done")
+    return OK
+
+
+SYSTEM_HELPER = "/usr/libexec/nizho-system-add"
+
+
+def run_helper(ctx, action, targets):
+    """Run the root helper through pkexec. Returns its exit status; 126 and 127 mean no permission was given."""
+    # Not through ctx.run: pkexec may ask for the password in this terminal, so it keeps our stdin, stdout and
+    # stderr and stays in our session and process group.
+    sys.stdout.flush()
+    try:
+        return subprocess.run([ctx.pkexec, SYSTEM_HELPER, action, *targets]).returncode
+    except OSError:
+        return 127
+
+
+def rpm_name(ctx, path):
+    code, _ = ctx.run(["rpm", "-qp", "--qf", "%{NAME}\n", str(path)], log=False)
+    found = [l.strip() for l in ctx.lines if l.strip()]
+    if code != 0 or not found or not plain_name(found[-1]):
+        raise Fail(TEXT["bad_file"].format(item=path), BAD_ARGS)
+    return found[-1]
+
+
+def cmd_system_add(ctx, args):
+    """Add packages to the system image. Only on request: nothing else in nizho-dev ever calls this."""
+    refuse_root_or_container(ctx)
+    targets, names = [], []
+    for item in args.items:
+        if item.lower().endswith(".rpm") or "/" in item:
+            path = Path(item).expanduser()
+            if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".rpm":
+                raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
+            real = Path(os.path.realpath(path))
+            targets.append(str(real))
+            names.append(rpm_name(ctx, real))
+        elif plain_name(item):
+            targets.append(item)
+            names.append(item)
+        else:
+            raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
+    print(TEXT["system_warning"].format(names=", ".join(names)), flush=True)
+    code = run_helper(ctx, "install", targets)
+    if code in (126, 127):
+        raise Fail(TEXT["system_denied"], DECLINED)
+    if code != 0:
+        raise Fail(TEXT["system_add_failed"].format(names=", ".join(names)))
+    state = ctx.read_state()
+    state["system"] = sorted(set(state["system"]) | set(names))
+    ctx.write_state(state)
+    return OK
+
+
+def cmd_system_remove(ctx, args):
+    refuse_root_or_container(ctx)
+    for name in args.names:
+        if not plain_name(name):
+            raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
+    state = ctx.read_state()
+    added = system_added(ctx, state)[0]
+    for name in args.names:
+        if name not in added:
+            raise Fail(TEXT["system_not_ours"].format(name=name))
+    print(TEXT["system_removing"].format(names=", ".join(args.names)), flush=True)
+    code = run_helper(ctx, "uninstall", args.names)
+    if code in (126, 127):
+        raise Fail(TEXT["system_denied_remove"], DECLINED)
+    if code != 0:
+        raise Fail(TEXT["system_remove_failed"].format(names=", ".join(args.names)))
+    state["system"] = [n for n in state["system"] if n not in args.names]
+    ctx.write_state(state)
+    return OK
+
+
+def cmd_remove(ctx, args):
+    refuse_root_or_container(ctx)
+    if not plain_name(args.name):
+        raise Fail(TEXT["bad_name"].format(item=args.name), BAD_ARGS)
+    ensure_container(ctx)
+    remove_package(ctx, args.name)
+    return OK
+
+
+def cmd_list(ctx, args):
+    state = ctx.read_state() if ctx.container_exists() else empty_state()
+    if args.json:
+        print(json.dumps({"languages": state["languages"], "packages": state["packages"]}))
+        return OK
+    if not state["languages"] and not state["packages"]:
+        print("Nothing has been added to the developer container yet.")
+    for key in state["languages"]:
+        print(f"{key}: {', '.join(state['commands'].get(key, [])) or 'no new commands'}")
+    for name, info in sorted(state["packages"].items()):
+        print(f"{name}: {', '.join(info['commands']) or 'no new commands'}")
+    return OK
+
+
+def update_container(ctx):
+    ensure_container(ctx)
+    ctx.say("packages", text=TEXT["updating"])
+    code, _ = dnf_in_container(ctx, "upgrade", "-y", "--refresh")
+    if code != 0:
+        raise Fail(TEXT["update_failed"])
+    ctx.say("done")
+
+
+def cmd_update(ctx, args):
+    refuse_root_or_container(ctx)
+    update_container(ctx)
+    return OK
+
+
+# -- dnf mapping ------------------------------------------------------------------------------------------
+
+def split_dnf(args):
+    """Return (verb words, plain arguments, option words). Options start with a dash."""
+    options = [a for a in args if a.startswith("-")]
+    words = [a for a in args if not a.startswith("-")]
+    return words, options
+
+
+def dnf_raw_in_container(ctx, args, sudo=True):
+    args = list(args)
+    if sudo and "-y" not in args and "--assumeyes" not in args:
+        args.append("-y")
+    argv = ["sudo", "-n", "dnf", *args] if sudo else ["dnf", *args]
+    code, _ = ctx.run(enter(ctx, *argv))
+    return code
+
+
+def cmd_dnf(ctx, args):
+    refuse_root_or_container(ctx)
+    rest = list(args.rest)
+    words, options = split_dnf(rest)
+    if not words:
+        raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+    verb, names = words[0], words[1:]
+    if verb in ADD_VERBS or (verb in GROUP_VERBS and names[:1] == ["install"]) or verb == "groupinstall":
+        if verb in GROUP_VERBS or verb == "groupinstall":
+            ensure_container(ctx)
+            code = dnf_raw_in_container(ctx, rest)
+            if code != 0:
+                raise Fail(TEXT["add_failed"])
+            print(TEXT["group_added"])
+            return OK
+        if not names:
+            raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+        result = add_packages(ctx, names)
+        if not result:
+            print(TEXT["group_added"])
+            return OK
+        commands = [c for cs in result.values() for c in cs]
+        line = TEXT["went_into"].format(names=", ".join(result))
+        if commands:
+            line += TEXT["commands"].format(commands=", ".join(commands))
+        line += TEXT["system_add"].format(names=" ".join(result))
+        print(line)
+        return OK
+    if verb in REMOVE_VERBS:
+        if not names:
+            raise Fail(TEXT["dnf_usage"], BAD_ARGS)
+        code = OK
+        for name in names:
+            if not plain_name(name):
+                raise Fail(TEXT["bad_name"].format(item=name), BAD_ARGS)
+            if remove_by_name(ctx, name) != "removed":
+                code = FAILED
+        return code
+    if verb in UPDATE_VERBS:
+        update_container(ctx)
+        print(TEXT["system_updates"])
+        return OK
+    if verb in SYSTEM_UPGRADE_VERBS:
+        print(TEXT["system_upgrade"])
+        return FAILED
+    if verb in READ_VERBS:
+        if ctx.container_exists():
+            return OK if dnf_raw_in_container(ctx, rest, sudo=False) == 0 else FAILED
+        code, _ = ctx.run(["dnf", *rest])
+        return OK if code == 0 else FAILED
+    # copr, config-manager and everything else run in the container, which is made first if needed.
+    ensure_container(ctx)
+    return OK if dnf_raw_in_container(ctx, rest) == 0 else FAILED
+
+
+COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
+            "list": cmd_list, "update": cmd_update, "vscode": cmd_vscode,
+            "system-add": cmd_system_add, "system-remove": cmd_system_remove, "dnf": cmd_dnf}
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: {message}", file=sys.stderr)
+        raise SystemExit(BAD_ARGS)
+
+
+def build_parser():
+    parser = Parser(prog=NAME, description="Developer container for Nizho.")
+    sub = parser.add_subparsers(dest="command", parser_class=Parser, required=True)
+
+    def command(name, help_text, progress=True):
+        p = sub.add_parser(name, help=help_text)
+        if progress:
+            p.add_argument("--progress", action="store_true", help="print progress: lines")
+        return p
+
+    command("setup", "make the developer container")
+    command("status", "show what is set up", progress=False).add_argument("--json", action="store_true",
+                                                                          help="print one JSON object")
+    command("lang", "install a language and its compilers").add_argument("key", choices=sorted(LANGS))
+    command("add", "add packages or .rpm files").add_argument("items", nargs="+")
+    command("remove", "remove a package added earlier").add_argument("name")
+    command("list", "list what was added", progress=False).add_argument("--json", action="store_true")
+    command("update", "update the packages in the container")
+    command("vscode", "install VS Code in the container")
+    command("system-add", "add packages to the system image, on request", progress=False).add_argument(
+        "items", nargs="+")
+    command("system-remove", "take packages added with system-add out again", progress=False).add_argument(
+        "names", nargs="+")
+    command("dnf", "run a dnf command, mapped onto the container", progress=False).add_argument(
+        "rest", nargs=argparse.REMAINDER)
+    return parser
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["dnf"]:
+        # dnf's own options (-y, --refresh) must reach dnf untouched, so argparse does not see them.
+        args = argparse.Namespace(command="dnf", rest=argv[1:], progress=False)
+    else:
+        args = build_parser().parse_args(argv)
+    ctx = Context(progress=getattr(args, "progress", False))
+
+    def on_term(signum, frame):
+        running = ctx.child is not None
+        ctx.stop_child()
+        if running:
+            # Ask a dnf that is still running inside the container to stop (podman exec is not in the group).
+            try:
+                subprocess.run([ctx.podman, "exec", "--user", "root", NAME, "pkill", "-INT", "-x", "dnf5"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        sys.stdout.flush()
+        print(TEXT["stopped"], file=sys.stderr, flush=True)
+        os._exit(TERMINATED)
+
+    signal.signal(signal.SIGTERM, on_term)
+    try:
+        return COMMANDS[args.command](ctx, args)
+    except Fail as failure:
+        print(str(failure), file=sys.stderr)
+        return failure.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

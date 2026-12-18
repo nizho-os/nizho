@@ -212,10 +212,30 @@ exactly that: we haven't tried it.
   Alt+`, Ctrl+F3 and Meta+Ctrl+Shift+arrows were not pressed, and two more were
   pressed without checking the result. The list is in
   [docs/SHORTCUTS.md](SHORTCUTS.md). Not yet on hardware.
+- **Touchpad gestures: three fingers up for the overview, down for the desktop.**
+  A small KWin plugin (`desktop/kwin-gestures`) handles those two swipes. Left and
+  right, and four-finger gestures, stay Plasma's own. Settings > Devices has a switch
+  that appears only when a touchpad is found; on a touchpad that reports two fingers it
+  says so instead. Unit tests cover the decision and the Settings logic. It has not been
+  run in a VM or on a touchpad yet; `scripts/vm/touchpad-swipe.py` is the VM test.
+  Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not
   tested in a VM or on hardware.
+- **Tamil and Hindi typing.** Setup's language page can add a second way to type: Tamil by
+  sound, Tamil99, Hindi by sound or Hindi InScript. Picking Tamil or Hindi as the language
+  suggests the by-sound one. The Windows key and Space switch to it and back. Tamil by sound
+  is our own table (`system/typing/ta-nizho.mim`), because m17n's turn "vanakkam" into
+  வனக்கம். It is a fixed set of rules: it does not learn or suggest words, so a short "pesu"
+  gives பெசு and பேசு needs "pEsu". It uses fcitx5, which runs only for people who chose one of
+  these (about 25 MB in our test). fcitx5's own clipboard history is off. Each app starts in the
+  normal keyboard, so an administrator password window opened while Tamil was on took English
+  letters. A password box in the same app can still take Tamil letters. To change it later, run
+  `nizho-typing` in a terminal and sign in again; there is no Settings page for it yet. With
+  typing on, Plasma's on-screen keyboard does not start. Tested on 2026-12-13 with Fedora 44's
+  KWin 6.8.4 in a hidden desktop with simulated key presses, in GTK and Qt text boxes. Not yet
+  tried in a booted image, on the lock screen, in Firefox or on hardware.
 - **Language and keyboard in setup.** Setup has a page where you pick a language
   and a keyboard layout from lists on the computer; picking a language suggests a
   layout. The choice is applied at account creation with `localectl` and the
@@ -351,4 +371,4 @@ exactly that: we haven't tried it.
   a web view of your repositories that only this computer can reach. The Hub is
   off until you switch it on. VARA is built from its v0.4.4 release. Tested in a
   VM (2026-10-20). Not yet on hardware.
-- **Toolbx.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
+- **Toolbx and the developer container.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).

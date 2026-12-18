@@ -73,7 +73,7 @@ class ApplyTests(unittest.TestCase):
             'NIZHO_OOBE_HELPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-oobe-apply',
         )).read_text()
-        for prefix in ('/run/', '/etc/', '/var/lib/', '/home/', '/usr/share/zoneinfo/', '/usr/share/color-schemes/', '/usr/share/nizho/', '/usr/share/X11/', '/usr/libexec/'):
+        for prefix in ('/run/', '/etc/', '/var/lib/', '/home/', '/usr/share/zoneinfo/', '/usr/share/color-schemes/', '/usr/share/nizho/', '/usr/share/X11/', '/usr/libexec/', '/usr/bin/nizho-'):
             source = source.replace(prefix, str(self.root) + prefix)
         self.helper = self.root / 'helper'
         self.helper.write_text(source)
@@ -85,13 +85,17 @@ class ApplyTests(unittest.TestCase):
         phone.parent.mkdir(parents=True, exist_ok=True)
         phone.write_text(MOCK_COMMAND)
         phone.chmod(0o755)
+        typing = self.root / 'usr/bin/nizho-typing'
+        typing.parent.mkdir(parents=True, exist_ok=True)
+        typing.write_text(MOCK_COMMAND)
+        typing.chmod(0o755)
         self.env = dict(os.environ, OOBE_TEST_ROOT=str(self.root))
         self.env['PATH'] = str(self.root / 'bin') + os.pathsep + '/usr/bin:/bin'
 
     def run_helper(self, user='alice', autologin='1', password='test-password\n', look=None, dev=None, host=None, zone=None,
-                   accent=None, locale=None, keyboard=None, phone=None):
+                   accent=None, locale=None, keyboard=None, phone=None, typing=None):
         args = ['bash', str(self.helper), user, autologin]
-        later = (host, dev, zone, accent, locale, keyboard, phone)
+        later = (host, dev, zone, accent, locale, keyboard, phone, typing)
         if look is None and any(a is not None for a in later):
             look = 'dark'          # later arguments are positional: the look must come first
         if look is not None:
@@ -100,18 +104,20 @@ class ApplyTests(unittest.TestCase):
             args.append(host or 'nizho')
         if dev is not None:
             args.extend(dev)
-        elif any(a is not None for a in (zone, accent, locale, keyboard, phone)):
+        elif any(a is not None for a in (zone, accent, locale, keyboard, phone, typing)):
             args.extend(['', '', ''])      # no version control, then the time zone
-        if any(a is not None for a in (zone, accent, locale, keyboard, phone)):
+        if any(a is not None for a in (zone, accent, locale, keyboard, phone, typing)):
             args.append(zone or '')
-        if any(a is not None for a in (accent, locale, keyboard, phone)):
+        if any(a is not None for a in (accent, locale, keyboard, phone, typing)):
             args.append(accent or 'green')
-        if any(a is not None for a in (locale, keyboard, phone)):
+        if any(a is not None for a in (locale, keyboard, phone, typing)):
             args.append(locale or '')
-        if any(a is not None for a in (keyboard, phone)):
+        if any(a is not None for a in (keyboard, phone, typing)):
             args.append(keyboard or '')
-        if phone is not None:
-            args.append(phone)
+        if any(a is not None for a in (phone, typing)):
+            args.append(phone or '')
+        if typing is not None:
+            args.append(typing)
         return subprocess.run(
             args, input=password,
             text=True, capture_output=True, env=self.env, timeout=5,
@@ -499,8 +505,40 @@ class ApplyTests(unittest.TestCase):
         self.assertIn('warning', result.stderr)
         self.assertTrue((self.root / 'var/lib/nizho-firstboot-done').exists())
 
-    def test_twelve_arguments_are_one_too_many(self):
-        result = subprocess.run(['bash', str(self.helper), 'alice', '1', 'dark', 'nizho', '', '', '', '', 'green', 'ta_IN.UTF-8', 'de', 'extra'],
+    def typing_calls(self):
+        return [c[1:] for c in self.calls_to('nizho-typing')]
+
+    def test_a_typing_choice_is_set_up_as_the_new_account(self):
+        for choice in ('ta-sound', 'ta-tamil99', 'hi-sound', 'hi-inscript'):
+            with self.subTest(typing=choice):
+                self.setUp()
+                result = self.run_helper(locale='ta_IN.UTF-8', keyboard='us', typing=choice)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.typing_calls(), [[choice]])
+                runs = [c for c in self.calls_to('runuser') if any(a.endswith('nizho-typing') for a in c)]
+                self.assertEqual(runs[0][1:4], ['-u', 'alice', '--'])
+
+    def test_no_typing_choice_runs_nothing(self):
+        result = self.run_helper(locale='ta_IN.UTF-8', typing='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.typing_calls(), [])
+
+    def test_an_unknown_typing_choice_is_refused_before_any_change(self):
+        for bad in ('off', 'ta', 'ta-sound;reboot', '../ta-sound', 'TA-SOUND'):
+            with self.subTest(typing=bad):
+                result = self.run_helper(typing=bad)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assert_no_account_changes()
+
+    def test_failed_typing_setup_still_finishes_the_account(self):
+        self.env['OOBE_TEST_FAIL'] = 'nizho-typing'
+        result = self.run_helper(typing='ta-sound')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('warning', result.stderr)
+        self.assertTrue((self.root / 'var/lib/nizho-firstboot-done').exists())
+
+    def test_fourteen_arguments_are_one_too_many(self):
+        result = subprocess.run(['bash', str(self.helper), 'alice', '1', 'dark', 'nizho', '', '', '', '', 'green', 'ta_IN.UTF-8', 'de', 'no', 'ta-sound', 'extra'],
                                 input='x\n', text=True, capture_output=True, env=self.env, timeout=5)
         self.assertEqual(result.returncode, 2)
         self.assert_no_account_changes()

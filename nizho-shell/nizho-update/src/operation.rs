@@ -38,8 +38,8 @@ pub fn space_refusal(operation: Operation, free_bytes: Option<u64>) -> Option<St
 impl Operation {
     pub fn script(self) -> String {
         let (command, success) = match self {
-            Self::Check => ("sudo bootc upgrade --check", "Check finished. Review the result above."),
-            Self::Upgrade => ("sudo bootc upgrade", "Update command finished. Review the result above; reboot to apply a staged update."),
+            Self::Check => ("sudo /usr/libexec/nizho-upgrade check", "Check finished. Review the result above."),
+            Self::Upgrade => ("sudo /usr/libexec/nizho-upgrade upgrade", "Update command finished. Review the result above; reboot to apply a staged update."),
             Self::Rollback => ("sudo bootc rollback", "Previous deployment selected. Reboot to apply. User data is not rolled back."),
         };
         // These are fixed commands, never interpolated user input. Keep both
@@ -112,7 +112,16 @@ mod tests {
         assert!(output.status.success());
         assert!(String::from_utf8(output.stdout)
             .unwrap()
-            .contains("requested: bootc upgrade --check\n"));
+            .contains("requested: /usr/libexec/nizho-upgrade check\n"));
+    }
+
+    #[test]
+    fn upgrade_goes_through_nizho_upgrade_not_bootc_directly() {
+        let output = run(Operation::Upgrade, 0);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("requested: /usr/libexec/nizho-upgrade upgrade\n"), "{text}");
+        assert!(!text.contains("requested: bootc"), "{text}");
     }
 
     #[test]
@@ -129,7 +138,7 @@ mod tests {
         let _ = std::fs::remove_file(&log);
         assert_eq!(
             calls,
-            "bootc upgrade --check\n-n systemctl start --no-block nizho-bootc-status.service\n"
+            "/usr/libexec/nizho-upgrade check\n-n systemctl start --no-block nizho-bootc-status.service\n"
         );
         assert!(output.status.success());
     }

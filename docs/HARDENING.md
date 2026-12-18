@@ -98,6 +98,9 @@ transactional first-run flow remains future work.
 - Firefox clears the inherited environment, drops capabilities, rejects
   Downloads symlinks and limits the Wayland socket name. Direct audio access
   still includes recording capability; it is not a microphone privacy barrier.
+- Firefox's policies save the session every 60 seconds (up to a minute of open tabs can
+  be lost after a crash) and turn on tab unloading when memory runs low; both are
+  defaults the user can change in about:config.
 - KWin scripts use private temporary directories and validate window UUIDs
   before interpolation, including values obtained through journal parsing.
 - The daemon and desktop lockfiles move `event-listener` to 5.4.2 for

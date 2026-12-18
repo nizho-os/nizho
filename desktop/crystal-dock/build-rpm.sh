@@ -3,8 +3,10 @@
 # nizho-per-user.patch, nizho-discovery.patch, nizho-scopes.patch and nizho-windows.patch. Runs in the dock-builder stage of the Containerfile;
 # the RPM lands in /build/out/.
 set -eu
+# The patches are written for crystal-dock 2.16.0; take that version from
+# whichever Fedora release builds the image (1.fc44, 2.fc45, ...).
 cd /build
-dnf --setopt=zchunk=False --setopt=retries=10 download -q --source crystal-dock-2.16.0-1.fc44
+dnf --setopt=zchunk=False --setopt=retries=10 download -q --source crystal-dock-2.16.0
 # The Fedora keyring is provisioned by the signed base image/repository packages.
 # Download-only commands do not enforce source-RPM signatures themselves.
 for source in crystal-dock-*.src.rpm; do

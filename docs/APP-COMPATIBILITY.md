@@ -40,7 +40,7 @@ particular app works.
   laptop and has no list of tested machines yet. Try it from a USB stick before you install.
 - **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file
   does not play, tell us which format it was.
-- **Command-line tools.** Toolbx gives you a Fedora container for command-line tools; it shares your home folder and is not a sandbox. Added to the image, not yet tested in a VM.
+- **Command-line tools.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).
 
 If an app you need is not on this page, assume it is untested.
 
@@ -62,7 +62,12 @@ If an app you need is not on this page, assume it is untested.
 - **Changing the choice.** In Dolphin, right-click the file, choose Open With, pick another
   program and tick Remember. Or use System Settings, Default Applications. Your choice
   replaces Nizho's default.
-- Tested: (to be filled after the VM test)
+- Tested: in a VM on a test build of the USB stick image, 5 December 2026. Bottles 67.7
+  installed from the App Library. Opening the 64-bit putty.exe from Dolphin showed KDE's "launch
+  this file?" question, then Bottles asked which bottle to use, and PuTTY opened. The first time,
+  Bottles runs its own setup (it downloads Wine) and needs a bottle before it can run anything; a
+  program opened during that setup is not run, so open it again afterwards. Not tested: other
+  programs, .msi installers, real hardware.
 
 ## What was checked for the Office fonts
 

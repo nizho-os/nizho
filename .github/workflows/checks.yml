@@ -12,6 +12,7 @@ on:
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
+      - "scripts/test-focus.py"
       - "scripts/test-dock-start.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
@@ -58,15 +59,38 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-nizho-wallpaper.py"
+      - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
+      - "scripts/test-tamil-typing.py"
+      - "system/nizho-typing"
+      - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
+      - "system/nizho-dev"
+      - "scripts/test-nizho-dev.py"
+      - "system/profile.d/**"
+      - "scripts/test-dnf-hook.py"
+      - "system/nizho-system-add"
+      - "system/polkit/org.nizho.system-add.policy"
+      - "scripts/test-system-add.py"
+      - "system/nizho-open-rpm"
+      - "desktop/desktop-files/org.nizho.rpm.desktop"
+      - "scripts/test-open-rpm.py"
+      - "system/nizho-upgrade"
+      - "scripts/test-nizho-upgrade.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
+      - "system/nizho-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "scripts/test-meeting-agent.sh"
+      - "system/systemd/nizho-meeting.service"
+      - "system/systemd/meeting-gate/**"
   pull_request:
     paths:
       - "scripts/test-build-context.py"
@@ -78,6 +102,7 @@ on:
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
+      - "scripts/test-focus.py"
       - "scripts/test-dock-start.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
@@ -124,15 +149,38 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-nizho-wallpaper.py"
+      - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
+      - "scripts/test-tamil-typing.py"
+      - "system/nizho-typing"
+      - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
       - "scripts/test-windows-app.py"
+      - "system/nizho-dev"
+      - "scripts/test-nizho-dev.py"
+      - "system/profile.d/**"
+      - "scripts/test-dnf-hook.py"
+      - "system/nizho-system-add"
+      - "system/polkit/org.nizho.system-add.policy"
+      - "scripts/test-system-add.py"
+      - "system/nizho-open-rpm"
+      - "desktop/desktop-files/org.nizho.rpm.desktop"
+      - "scripts/test-open-rpm.py"
+      - "system/nizho-upgrade"
+      - "scripts/test-nizho-upgrade.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
+      - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
+      - "system/nizho-meeting-wait"
+      - "scripts/test-meeting-wait.py"
+      - "scripts/test-meeting-agent.sh"
+      - "system/systemd/nizho-meeting.service"
+      - "system/systemd/meeting-gate/**"
   workflow_dispatch:
 
 permissions:
@@ -153,6 +201,8 @@ jobs:
         run: python3 -I scripts/test-showdesktop.py
       - name: Test that a stuck browser is freed and nothing else is touched
         run: python3 -I scripts/test-unstick.py
+      - name: Test the focus script that tells the priority service which window is in front
+        run: python3 -I scripts/test-focus.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
       - name: Test the change that makes the clipboard history paste
@@ -170,7 +220,7 @@ jobs:
       - name: Test nizho-hwreport on fake system trees
         run: cd hardware && python3 -I test_nizho_hwreport.py
       - name: Check shell helpers
-        run: shellcheck system/nizho-oobe-apply system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
+        run: shellcheck system/nizho-oobe-apply system/nizho-typing system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
       - name: Check first-run shell syntax
         run: bash -n system/nizho-oobe-apply && bash -n system/nizho-firstboot && bash -n scripts/measure-baseline.sh
       - name: Test setup with isolated accounts and paths
@@ -191,16 +241,34 @@ jobs:
         run: python3 -I scripts/test-display-scale.py
       - name: Test the Windows program handler against a fake flatpak
         run: python3 -m py_compile system/nizho-windows-app && python3 -I scripts/test-windows-app.py
+      - name: Test nizho-dev against a fake distrobox and podman
+        run: python3 -m py_compile system/nizho-dev && python3 -I scripts/test-nizho-dev.py
+      - name: Test the system-add helper against a fake rpm-ostree
+        run: python3 -m py_compile system/nizho-system-add && python3 -I scripts/test-system-add.py
+      - name: Test the .rpm dialog logic against a fake rpm
+        run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
+      - name: Test the update helper against a fake rpm-ostree and bootc
+        run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Check and test the dnf hook for interactive bash
+        run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Test the phone-link, home-network and remote-login helpers against fakes
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test the wallpaper helper's arguments and the place it picks from the time zone
+        run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Check the udev rule that starts ModemManager when a modem appears
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
+      - name: Test the measurement script's window report against fake /proc and /sys trees
+        run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
+      - name: Test the update gate (battery, metered network, 3-day rule) against fakes
+        run: shellcheck system/nizho-update-gate && sh -n system/nizho-update-gate && python3 -I scripts/test-update-gate.py
       - name: Check that the on-screen keyboard login step is plain POSIX shell
         run: shellcheck system/plasma-env/nizho-virtual-keyboard.sh && sh -n system/plasma-env/nizho-virtual-keyboard.sh
       - name: Test nizho install (permission wording and the app list)
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
+      - name: Test that update and upkeep jobs wait for meeting mode, against fakes
+        run: shellcheck system/nizho-meeting-wait && sh -n system/nizho-meeting-wait && python3 -I scripts/test-meeting-wait.py
 
   rust:
     runs-on: ubuntu-24.04
@@ -224,11 +292,18 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Install desktop build dependencies
-        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig
+        run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig m17n-lib m17n-db
       - name: Test the on-screen keyboard login step with the real KConfig tools
         run: python3 -I scripts/test-virtual-keyboard.py
+      - name: Test Tamil and Hindi typing with the real m17n library
+        run: python3 -I scripts/test-tamil-typing.py
       - name: Test every desktop crate including first-run setup
         run: cargo test --locked --manifest-path nizho-shell/Cargo.toml --workspace
+      - name: Test the meeting mode agent on a private session bus with fake servers
+        run: |
+          dnf install -y -q dbus-daemon systemd procps-ng
+          cargo build --locked --manifest-path nizho-shell/Cargo.toml -p nizho-meeting --bins --examples
+          sh scripts/test-meeting-agent.sh nizho-shell/target
       - name: Test desktop backends without a display or host services
         run: |
           rustc --edition=2021 --test nizho-shell/nizho-perms/src/permissions.rs -o /tmp/perms-tests

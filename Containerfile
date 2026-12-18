@@ -81,6 +81,17 @@ RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake 
 COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/nizho-paste
 
+# Stage 2c2: Nizho touchpad gestures, a KWin binary plugin (desktop/kwin-gestures/).
+# KWin loads binary plugins only when built for its exact release, so the version of
+# kwin-devel used here is written down and the final stage refuses to ship the plugin
+# if its kwin differs.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS gestures-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
+COPY desktop/kwin-gestures/ /build-gestures/
+RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
+    (cd /build-gestures/out && ./test_decision && QT_QPA_PLATFORM=offscreen ./check_load ./nizho-gestures.so) && \
+    rpm -q kwin-devel --qf '%{VERSION}-%{RELEASE}' > /build-gestures/out/kwin-version
+
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built
 # from its v0.4.4 release, with the web files of its Hub. The checkout must be
 # exactly the release commit, so a moved tag fails the build instead of
@@ -153,6 +164,11 @@ COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
 # and a login step hands it the key.
 COPY desktop/kwin-scripts/nizho-showdesktop /usr/share/kwin/scripts/nizho-showdesktop
 COPY desktop/kwin-scripts/nizho-showdesktop-keys /usr/libexec/nizho-showdesktop-keys
+# The app in front gets a larger share of the processor and disk when apps compete: a KWin script reports the
+# window in front, nizho-priority marks its cgroup, uresourced does the weighting.
+COPY desktop/kwin-scripts/nizho-focus /usr/share/kwin/scripts/nizho-focus
+COPY system/systemd/nizho-priority.service /usr/lib/systemd/user/nizho-priority.service
+COPY system/dbus-1-org.nizho.Priority.service /usr/share/dbus-1/services/org.nizho.Priority.service
 COPY system/autostart/nizho-showdesktop-keys.desktop /etc/xdg/autostart/nizho-showdesktop-keys.desktop
 # A browser whose graphics process is stuck freezes with all its tabs, and KDE only offers to end the whole
 # browser. Restart just the graphics process instead.
@@ -164,6 +180,17 @@ COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
 # Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
+# The developer container: compilers and languages in one distrobox container (system/nizho-dev).
+COPY system/nizho-dev /usr/bin/nizho-dev
+# In an interactive bash, dnf install goes to the developer container instead of failing (system/profile.d/nizho-dnf.sh).
+COPY system/profile.d/nizho-dnf.sh /etc/profile.d/nizho-dnf.sh
+# Adding packages to the system image, only when asked: nizho-dev system-add, through pkexec (system/nizho-system-add).
+COPY system/nizho-system-add /usr/libexec/nizho-system-add
+# Double-clicking a .rpm asks, then installs it into the developer container (system/nizho-open-rpm).
+COPY system/nizho-open-rpm /usr/libexec/nizho-open-rpm
+# Updates: bootc upgrade, or rpm-ostree upgrade once packages were added to the system (system/nizho-upgrade).
+COPY system/nizho-upgrade /usr/libexec/nizho-upgrade
+COPY system/polkit/org.nizho.system-add.policy /usr/share/polkit-1/actions/org.nizho.system-add.policy
 # App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
 COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
 COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
@@ -190,6 +217,12 @@ COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-sh
 COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
 COPY system/udev/90-nizho-modemmanager.rules /usr/lib/udev/rules.d/90-nizho-modemmanager.rules
 COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
+COPY system/systemd/plocate-updatedb.service.d/10-nizho-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-nizho-ac-power.conf
+COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf
+# Gentler background updates: idle priority, skipped on battery or a metered network unless
+# the last successful download is over 3 days old (system/nizho-update-gate).
+COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
+COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon
 # run (a failure counts toward going back to the previous version). wanted.d: a
 # display, NetworkManager and firewalld (reported only). greenboot 0.16.4 reads
@@ -198,6 +231,8 @@ COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d
 COPY system/greenboot/check/ /usr/lib/greenboot/check/
 COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-unit-check
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
+COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
+COPY system/autostart/nizho-wallpaper-location.desktop /etc/xdg/autostart/nizho-wallpaper-location.desktop
 COPY convert/nizho-convert /usr/bin/nizho-convert
 COPY apps/nizho-install /usr/bin/nizho
 COPY apps/apps.json /usr/share/nizho/apps.json
@@ -208,6 +243,18 @@ COPY apps/apps.json /usr/share/nizho/apps.json
 COPY backup/nizho-backup /usr/bin/nizho-backup
 COPY system/systemd/nizho-backup.service /usr/lib/systemd/user/nizho-backup.service
 COPY system/systemd/nizho-backup.timer /usr/lib/systemd/user/nizho-backup.timer
+# Meeting mode: an agent that Settings starts and stops (system/systemd/nizho-meeting.service).
+COPY system/systemd/nizho-meeting.service /usr/lib/systemd/user/nizho-meeting.service
+# Meeting mode: update and upkeep jobs that have not started wait while it is on (system/nizho-meeting-wait).
+# Left out on purpose: nizho-bootc-status, systemd-tmpfiles-clean, grub-boot-success, greenboot, unbound-anchor.
+COPY system/nizho-meeting-wait /usr/libexec/nizho-meeting-wait
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/fstrim.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/logrotate.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/plocate-updatedb.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/raid-check.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/rpm-ostree-countme.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/user/nizho-backup.service.d/50-nizho-meeting.conf
 COPY import/nizho-import /usr/bin/nizho-import
 COPY hardware/nizho-hwreport /usr/bin/nizho-hwreport
 COPY convert/nizho-convert-image.desktop /usr/share/kio/servicemenus/nizho-convert-image.desktop
@@ -263,8 +310,10 @@ COPY --from=shell-builder /build/target/release/nizho-welcome  /usr/bin/nizho-we
 COPY --from=shell-builder /build/target/release/nizho-sound      /usr/bin/nizho-sound
 COPY --from=shell-builder /build/target/release/nizho-bluetooth  /usr/bin/nizho-bluetooth
 COPY --from=shell-builder /build/target/release/nizho-privacy-tray /usr/bin/nizho-privacy-tray
+COPY --from=shell-builder /build/target/release/nizho-meeting /usr/bin/nizho-meeting
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
 COPY --from=shell-builder /build/target/release/nizho-privacy-dots /usr/bin/nizho-privacy-dots
+COPY --from=shell-builder /build/target/release/nizho-priority /usr/bin/nizho-priority
 COPY --from=builder /nizho-install/target/x86_64-unknown-linux-musl/release/nizho-install /usr/libexec/nizho-install
 COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-install-ui
 COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
@@ -310,7 +359,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     --setopt=max_parallel_downloads=10 --exclude=rootfiles \
     @kde-desktop-environment sddm \
     pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
-    libadwaita flatpak flatpak-libs toolbox python3-gobject xdg-user-dirs brightnessctl \
+    libadwaita flatpak flatpak-libs toolbox distrobox python3-gobject xdg-user-dirs brightnessctl \
     bluez bluez-tools zram-generator-defaults
 
 # Enable SDDM (started once firstboot flips the default to graphical.target).
@@ -637,8 +686,46 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
     done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=Nizho-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
+# One Nizho artwork (the ribbon) lit for morning, early afternoon, evening and night. Plasma's
+# dynamic wallpaper plugin blends between the lightings following the sun, and the same four are
+# also installed as plain wallpapers. The plugin's automatic location is off by default because it
+# asks the system location service, which can look the computer up over the network; nizho-wallpaper
+# fills the coordinates from the time zone instead. As shipped, the plugin also starts that service
+# every time the wallpaper loads, even with automatic location off; patch-location.py stops that.
+# The dynamic package has no metadata.json, like the plugin's own sample, so the Image plugin does
+# not list it as a picture it cannot show. Frame order in the AVIF: night, morning, day, evening.
+# The "Day" picture is shown to people as "Early afternoon".
+COPY desktop/wallpapers/dynamic/nizho-ribbon.avif /tmp/nizho-ribbon.avif
+COPY desktop/wallpapers/dynamic/patch-location.py /tmp/patch-location.py
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
+    d=/usr/share/wallpapers/Nizho-Ribbon && mkdir -p $d/contents/images && \
+    cp /tmp/nizho-ribbon.avif $d/contents/images/dynamic.avif && \
+    for m in Night:0:Night Morning:1:Morning Day:2:"Early afternoon" Evening:3:Evening; do \
+      name=${m%%:*}; rest=${m#*:}; n=${rest%%:*}; label=${rest#*:}; d=/usr/share/wallpapers/Nizho-Ribbon-$name; \
+      mkdir -p $d/contents/images && \
+      magick "/tmp/nizho-ribbon.avif[$n]" -quality 92 $d/contents/images/3840x2160.jpg && \
+      printf '{"KPlugin":{"Id":"Nizho-Ribbon-%s","Name":"Nizho Ribbon, %s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$name" "$label" > $d/metadata.json || exit 1; \
+    done && \
+    python3 -I /tmp/patch-location.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/ui && \
+    k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
+    python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
+    python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
+    for p in Nizho-Ribbon/contents/images/dynamic.avif Nizho-Ribbon-Night/contents/images/3840x2160.jpg Nizho-Ribbon-Morning/contents/images/3840x2160.jpg Nizho-Ribbon-Day/contents/images/3840x2160.jpg Nizho-Ribbon-Evening/contents/images/3840x2160.jpg; do \
+      test -s /usr/share/wallpapers/$p || exit 1; \
+    done && \
+    for n in Night Morning Day Evening; do \
+      test -s /usr/share/wallpapers/Nizho-Ribbon-$n/metadata.json || exit 1; \
+    done && \
+    test ! -e /usr/share/wallpapers/Nizho-Ribbon/metadata.json && \
+    rm /tmp/nizho-ribbon.avif /tmp/patch-location.py && \
+    dnf remove -y -q ImageMagick ImageMagick-heic && \
+    rpm -q plasma-wallpapers-dynamic
+
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
 COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
+# Tamil and Hindi typing: the helper setup runs, and the Tamil by-sound table for m17n.
+COPY system/nizho-typing /usr/bin/nizho-typing
+COPY system/typing/ta-nizho.mim /usr/share/m17n/ta-nizho.mim
 COPY system/nizho-plasma-firstrun /usr/libexec/nizho-plasma-firstrun
 COPY system/nizho-layout.js /usr/share/nizho/nizho-layout.js
 COPY desktop/plasma-launcher /usr/share/plasma/plasmoids/org.nizho.launcher
@@ -683,7 +770,10 @@ RUN printf '[Module-kded_accounts]\nautoload=false\n' > /etc/xdg/kded5rc
 # anything is installed. Other registries keep Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/nizho.pub
 COPY system/containers/nizho.yaml /etc/containers/registries.d/nizho.yaml
-RUN python3 -c 'import json; p="/etc/containers/policy.json"; c=json.load(open(p)); \
+# Fedora 46 moves the default policy to /usr/share/containers; a file in
+# /etc still overrides it, so start from whichever one the release ships.
+RUN python3 -c 'import json, os; p="/etc/containers/policy.json"; \
+s=p if os.path.exists(p) else "/usr/share/containers/policy.json"; c=json.load(open(s)); \
 c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/nizho-os/nizho"] = \
 [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub", "signedIdentity": {"type": "matchRepository"}}]; \
 json.dump(c, open(p, "w"), indent=4)'
@@ -754,7 +844,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 #  - updates download in the background but never restart the computer on
 #    their own: Fedora's bootc-fetch-apply-updates timer runs `bootc upgrade
 #    --apply`, which reboots. Keep the timer, drop --apply; the Updates app
-#    shows "Restart needed" and the user picks the moment.
+#    shows "Restart needed" and the user picks the moment. The timer runs
+#    nizho-upgrade, which is `bootc upgrade` unless packages were added to the
+#    system image, and then `rpm-ostree upgrade`.
 #  - light login screen: the same SDDM theme with look=light and the light
 #    wallpaper; nizho-oobe-apply selects it when the user picks Light.
 #  - Firefox runs through the bubblewrap sandbox wrapper.
@@ -814,6 +906,13 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
       cups cups-filters \
       default-fonts-ta default-fonts-hi default-fonts-cjk-sans \
       sane-backends-drivers-scanners skanpage
+# Typing Tamil and Hindi: fcitx5 and its m17n tables. Nothing runs until nizho-typing turns it on.
+# Without the weak dependencies: its GTK and Qt modules are not needed on Wayland.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True --setopt=install_weak_deps=False -y -q fcitx5 fcitx5-m17n && \
+    test -f /usr/share/applications/fcitx5-wayland-launcher.desktop && \
+    test ! -e /etc/xdg/autostart/org.fcitx.Fcitx5.desktop && \
+    test -f /usr/share/m17n/ta-tamil99.mim && test -f /usr/share/m17n/hi-itrans.mim && test -f /usr/share/m17n/hi-inscript2.mim
 # Remove two Fedora packages that only fail on Nizho:
 #  - PackageKit-command-not-found: PackageKit never runs on an image-based system, so every mistyped
 #    command in a terminal printed a "PackageKit unit failed" error.
@@ -825,9 +924,12 @@ RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imse
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
 # sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
-# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first).
-RUN dnf mark user -y -q gdb-headless && \
-    dnf remove -y -q $(rpm -qa 'abrt*' --qf '%{NAME}\n') && \
+# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
+# a Fedora release that no longer pulls in abrt or gdb gets gdb installed here, and nothing to remove).
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    { rpm -q gdb-headless >/dev/null || dnf install --setopt=keepcache=True -y -q gdb-headless; } && \
+    dnf mark user -y -q gdb-headless && \
+    abrt=$(rpm -qa 'abrt*' --qf '%{NAME}\n') && { [ -z "$abrt" ] || dnf remove -y -q $abrt; } && \
     ! rpm -qa '*abrt*' | grep -q . && \
     test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
     rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
@@ -851,7 +953,7 @@ RUN systemctl disable rsyslog.service atd.service && \
 # Windows programs open with Nizho's handler (Bottles if installed, else a short explanation). Users can
 # override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
 # ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
-RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' > /etc/xdg/mimeapps.list
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' 'application/x-rpm=org.nizho.rpm.desktop' > /etc/xdg/mimeapps.list
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
@@ -859,13 +961,13 @@ RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 # above. Fail the build if the package's own checks are missing.
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
-RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport && \
-    systemctl --global enable nizho-backup.timer
+RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate && \
+    systemctl --global enable nizho-backup.timer nizho-priority.service
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
-    printf '[Service]\nExecStart=\nExecStart=/usr/bin/bootc upgrade --quiet\n' \
+    printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
     cp -a /usr/share/sddm/themes/nizho /usr/share/sddm/themes/nizho-light && \
     sed -i -e 's/^look=.*/look=light/' \
@@ -919,8 +1021,14 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
+
+# The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for
+# another release, so the build stops if this image's kwin is not the one the plugin was built for.
+RUN --mount=type=bind,from=gestures-builder,source=/build-gestures/out,target=/tmp/gestures \
+    test "$(rpm -q kwin --qf '%{VERSION}-%{RELEASE}')" = "$(cat /tmp/gestures/kwin-version)" && \
+    install -D -m 755 /tmp/gestures/nizho-gestures.so /usr/lib64/qt6/plugins/kwin/plugins/nizho-gestures.so
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the
 # files that no Fedora package owns a piece of their own (the script says why). Must stay last.

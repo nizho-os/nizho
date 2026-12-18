@@ -25,7 +25,7 @@ It is off by default, and when on it works only on networks you marked as home (
 The rule applies to the home zone only. Turning the link off removes the rule and the file and stops
 the daemon.
 
-Nizho's privacy daemon (`nizhod`) checks about every minute. It removes the rule from `nizho` always, removes
+Nizho's privacy daemon (`nizhod`) reads the setting file about every minute and checks the firewall when firewalld reports a change and at least every 10 minutes. It removes the rule from `nizho` always, removes
 it from `nizho-home` when the file is missing, and adds it back to `nizho-home` when the file says `on`.
 A machine that had the rule in `nizho` from an older Nizho gets it moved to `nizho-home` on the first
 check.

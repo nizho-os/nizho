@@ -68,7 +68,21 @@ class DockStart(unittest.TestCase):
         conf = self.account("org.kde.dolphin;org.mozilla.firefox;org.kde.konsole;org.kde.discover;nizho-dashboard;org.kde.kcalc;systemsettings")
         self.start()
         self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.mozilla.firefox", "org.kde.konsole",
-                                                 "org.kde.discover", "org.nizho.dashboard", "org.kde.kcalc", "systemsettings"])
+                                                 "org.nizho.capsule", "org.nizho.dashboard", "org.kde.kcalc", "systemsettings"])
+
+    def test_discover_becomes_app_library_once(self):
+        conf = self.account("org.kde.dolphin;org.kde.discover;org.nizho.settings")
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.nizho.capsule", "org.nizho.settings"])
+        # A user who pins Discover again afterwards keeps it.
+        conf.write_text(conf.read_text().replace("org.nizho.capsule", "org.kde.discover"))
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.kde.discover", "org.nizho.settings"])
+
+    def test_app_library_already_pinned_is_not_doubled(self):
+        conf = self.account("org.kde.discover;org.nizho.capsule")
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.nizho.capsule"])
 
     def test_every_renamed_app_is_covered(self):
         names = "bluetooth capsule dashboard hotkeys perms settings sound update wifi".split()
