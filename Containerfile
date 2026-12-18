@@ -695,7 +695,7 @@ COPY desktop/plasma-dot-analogclock /usr/share/plasma/plasmoids/org.nizho.dot.an
 COPY desktop/plasma-dot-date /usr/share/plasma/plasmoids/org.nizho.dot.date
 COPY desktop/plasma-dot-worldclock /usr/share/plasma/plasmoids/org.nizho.dot.worldclock
 # Shared Dot widget components (QML module org.nizho.dot); DotGlyphs.js holds the pixelarticons glyph cells.
-COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml desktop/plasma-dot-common/DotFrame.qml desktop/plasma-dot-common/DotBar.qml desktop/plasma-dot-common/DotGlyphs.js /usr/lib64/qt6/qml/org/nizho/dot/
+COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml desktop/plasma-dot-common/DotFrame.qml desktop/plasma-dot-common/DotBar.qml desktop/plasma-dot-common/DotLabel.qml desktop/plasma-dot-common/DotGlyphs.js /usr/lib64/qt6/qml/org/nizho/dot/
 COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PIXELARTICONS-LICENSE.txt
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
 # The Dot widgets import private Plasma QML modules. Fail the build, naming the module (and the type or member), if

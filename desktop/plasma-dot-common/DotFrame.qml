@@ -1,6 +1,6 @@
 // The frame of a Dot widget: lays its content out at the widget wall's size for cols x rows tiles and
-// scales it to fit, so a tile keeps its shape and spacing at any size. A size with the wrong proportions
-// leaves transparent margins; it never stretches the tile.
+// scales it by a whole number, so every dot and tile edge stays on whole device pixels. Extra space stays
+// transparent; the content is never stretched and never scaled by a fraction.
 import QtQuick
 import QtQuick.Layouts
 
@@ -11,8 +11,8 @@ Item {
     property int rows: 1
     readonly property real baseW: Dot.frameSize(cols, rows).w
     readonly property real baseH: Dot.frameSize(cols, rows).h
-    // Content is drawn in the base size, then scaled by s.
-    readonly property real s: Math.min(width / baseW, height / baseH)
+    // Content is drawn in the base size, then scaled by the whole number s (at least 1).
+    readonly property int s: Math.max(1, Math.floor(Math.min(width / baseW, height / baseH)))
     readonly property bool isDotFrame: true
     default property alias content: canvas.data
 
@@ -20,14 +20,16 @@ Item {
     implicitHeight: baseH
     Layout.preferredWidth: baseW
     Layout.preferredHeight: baseH
-    Layout.minimumWidth: baseW * 0.75
-    Layout.minimumHeight: baseH * 0.75
+    Layout.minimumWidth: baseW
+    Layout.minimumHeight: baseH
 
     Item {
         id: canvas
         width: frame.baseW
         height: frame.baseH
-        anchors.centerIn: parent
+        transformOrigin: Item.TopLeft
+        x: Math.round((frame.width - frame.baseW * frame.s) / 2)
+        y: Math.round((frame.height - frame.baseH * frame.s) / 2)
         scale: frame.s
     }
 }

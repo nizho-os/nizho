@@ -40,13 +40,9 @@ PlasmoidItem {
                 x: Dot.padding
                 y: Dot.padding
                 spacing: 4
-                Text {
+                DotLabel {
                     text: i18n("BATTERY %")
                     color: tile.fg
-                    font.family: Dot.labelFont
-                    font.capitalization: Font.AllUppercase
-                    font.hintingPreference: Font.PreferFullHinting
-                    font.pixelSize: Dot.captionSize
                 }
                 DotIcon {
                     visible: root.charging
@@ -66,7 +62,7 @@ PlasmoidItem {
                 fg: tile.fg
             }
 
-            Text {
+            DotLabel {
                 x: Dot.padding
                 width: parent.width - Dot.padding * 2
                 anchors.bottom: parent.bottom
@@ -74,10 +70,6 @@ PlasmoidItem {
                 text: BatteryText.status(bat.hasInternalBatteries, root.stateName, bat.pluggedIn,
                                    bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold, i18n)
                 color: tile.fg
-                font.family: Dot.labelFont
-                font.capitalization: Font.AllUppercase
-                font.hintingPreference: Font.PreferFullHinting
-                font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight

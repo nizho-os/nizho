@@ -35,16 +35,12 @@ PlasmoidItem {
                 lineHeightMode: Text.FixedHeight
                 lineHeight: 54
             }
-            Text {
+            DotLabel {
                 x: Dot.padding
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Dot.padding
                 text: Qt.locale().dayName(root.now.getDay(), Locale.LongFormat).toUpperCase()
                 color: tile.fg
-                font.family: Dot.labelFont
-                font.capitalization: Font.AllUppercase
-                font.hintingPreference: Font.PreferFullHinting
-                font.pixelSize: Dot.captionSize
             }
         }
     }

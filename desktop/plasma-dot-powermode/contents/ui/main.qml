@@ -53,16 +53,12 @@ PlasmoidItem {
                                                  root.upcoming, i18n)
             Accessible.onPressAction: root.activate()
 
-            Text {
+            DotLabel {
                 x: Dot.padding
                 y: Dot.padding
                 width: parent.width - Dot.padding * 2
                 text: root.notice !== "" ? root.notice : i18n("POWER MODE")
                 color: tile.fg
-                font.family: Dot.labelFont
-                font.capitalization: Font.AllUppercase
-                font.hintingPreference: Font.PreferFullHinting
-                font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight

@@ -86,7 +86,16 @@ class DotCrispLint(unittest.TestCase):
     places that need one of these, each with its reason."""
     ROOT = pathlib.Path(ROOT)
     ALLOWED = {
-        ("DotFrame.qml", "scale"): "the frame fits the 192 px wall tile to the widget size the user chose",
+        ("DotFrame.qml", "scale"): "whole-number scale only: its expression must use Math.floor (checked below)",
+    }
+    # Bare `Text {` blocks that are not labels yet. Each goes when its widget is redone.
+    BARE_TEXT = {
+        "DotPill.qml": "Geist 13 px control label; the toggles are redone in a later step",
+        "DotCircle.qml": "Geist 13 px control label; the toggles are redone in a later step",
+        "DotLabel.qml": "this is the label component itself",
+        "plasma-dot-date/contents/ui/main.qml": "serif day number; the date tile is redone in a later step",
+        "plasma-dot-powermode/contents/ui/main.qml": "Nizho Dot mode name; replaced by the dot columns in step 9",
+        "plasma-dotclock/contents/ui/main.qml": "Nizho Dot time; replaced by the dot-matrix numerals in a later step",
     }
     RULES = {
         "scale": re.compile(r"(?<![\w.])scale\s*:"),
@@ -117,6 +126,11 @@ class DotCrispLint(unittest.TestCase):
                 if rx.search(text):
                     self.assertIn((qml.name, name), self.ALLOWED, f"{qml.name} uses {name}")
 
+    def test_the_frame_scale_is_a_whole_number(self):
+        frame = (self.ROOT / "desktop/plasma-dot-common/DotFrame.qml").read_text()
+        self.assertRegex(frame, r"readonly property int s: Math\.max\(1, Math\.floor\(")
+        self.assertIn("scale: frame.s", frame)
+
     def test_allow_list_entries_are_still_needed_and_explained(self):
         for (fname, rule), why in self.ALLOWED.items():
             self.assertTrue(why)
@@ -130,6 +144,14 @@ class DotCrispLint(unittest.TestCase):
                 self.assertNotRegex(body, r"\bopacity\s*:", qml.name)
             for m in re.finditer(r"letterSpacing\s*:\s*([^\n]+)", text):
                 self.assertRegex(m.group(1).strip(), r"^-?\d+$", qml.name)
+
+    def test_no_bare_text_outside_the_allow_list(self):
+        for qml in self.files():
+            rel = qml.name if qml.parent.name == "plasma-dot-common" else str(qml.relative_to(self.ROOT / "desktop"))
+            if list(self.text_blocks(qml.read_text())):
+                self.assertIn(rel, self.BARE_TEXT, f"{rel} has a bare Text; use DotLabel")
+            else:
+                self.assertNotIn(rel, self.BARE_TEXT, f"{rel} no longer needs its allow-list entry")
 
     def test_departure_mono_text_uses_full_hinting(self):
         for qml in self.files():
@@ -561,16 +583,18 @@ class DotWidgetCommon(unittest.TestCase):
             for qml in folder.rglob("*.qml"):
                 self.assertNotRegex(qml.read_text(), r'kind: "[kc]"|checkedKind: "[kc]"|Kind\(\s*"[kc]"', qml.name)
 
-    def test_label_font_is_departure_mono_uppercase_22(self):
+    def test_label_is_one_shared_component_on_device_pixels(self):
         js = (self.COMMON / "Dot.js").read_text()
         self.assertIn('var labelFont = "Departure Mono"', js)
-        self.assertIn("var captionSize = 22", js)
+        self.assertIn("function labelPx(dpr) { return 11 * Math.round(2 * dpr) / dpr }", js)
+        label = (self.COMMON / "DotLabel.qml").read_text()
+        for needle in ("font.family: Dot.labelFont", "font.capitalization: Font.AllUppercase",
+                       "font.hintingPreference: Font.PreferFullHinting", "renderType: Text.CurveRendering",
+                       "Dot.labelPx(Screen.devicePixelRatio)"):
+            self.assertIn(needle, label)
         for qml in self.COMMON.parent.glob("plasma-dot*/**/*.qml"):
-            text = qml.read_text()
-            for m in re.finditer(r"font\.pixelSize: [^\n]*Dot\.captionSize", text):
-                block = text[max(0, m.start() - 200):m.end()]
-                self.assertIn("font.family: Dot.labelFont", block, qml.name)
-                self.assertIn("font.capitalization: Font.AllUppercase", block, qml.name)
+            if qml.name != "DotLabel.qml":
+                self.assertNotIn("Dot.labelFont", qml.read_text(), qml.name)
 
     def test_the_old_cobalt_is_gone_from_the_dot_files(self):
         old = re.compile(r"3D5AFE|1F3FD1|5B7CFF|91,\s*124,\s*255|31,\s*63,\s*209|61,\s*90,\s*254", re.I)
@@ -597,8 +621,12 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertIn("function frameSize(cols, rows)", js)
         self.assertIn("{ w: cols * tile + (cols - 1) * gap, h: rows * tile + (rows - 1) * gap }", js)
         frame = (self.COMMON / "DotFrame.qml").read_text()
-        self.assertIn("Layout.minimumWidth: baseW * 0.75", frame)
-        self.assertIn("readonly property real s: Math.min(width / baseW, height / baseH)", frame)
+        self.assertIn("Layout.minimumWidth: baseW\n", frame)
+        self.assertIn("Layout.minimumHeight: baseH\n", frame)
+        self.assertIn("readonly property int s: Math.max(1, Math.floor(Math.min(width / baseW, height / baseH)))", frame)
+        self.assertIn("transformOrigin: Item.TopLeft", frame)
+        self.assertIn("x: Math.round((frame.width - frame.baseW * frame.s) / 2)", frame)
+        self.assertNotIn("anchors.centerIn", frame)
 
     def test_every_dot_widget_draws_on_a_dot_frame(self):
         mains = sorted(self.ROOT.glob("desktop/plasma-dot-*/contents/ui/main.qml"))
