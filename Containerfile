@@ -97,7 +97,7 @@ RUN git clone --quiet --depth 1 --branch "$VARA_TAG" https://github.com/thulasir
 # Staging stages for the small, often-edited files and the built binaries,
 # laid out at their final paths. Each COPY into the 11 GB bootc image costs
 # about a minute and a half (the layer diff walks the whole image), so the
-# The Dot style's icons: rounded monochrome tiles (desktop/nizho-icons-dot/make-dot-icons.py) from vendored Phosphor
+# The Dot style's icons: rounded monochrome tiles (desktop/nizho-icons-dot/make-dot-icons.py) from vendored pixelarticons
 # glyphs (MIT), as two icon themes. Only python3 is needed. No Firefox/Mozilla name and no symlink may appear.
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS dot-icons-builder
 RUN dnf install -y -q --setopt=retries=25 python3
@@ -652,9 +652,9 @@ RUN cp -a /usr/share/icons/Nizho /usr/share/icons/Nizho-Light && \
            /usr/share/icons/Nizho-Light/index.theme && \
     gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Light 2>/dev/null || true
 
-# The Dot style's icon themes (Nizho-Dot light, Nizho-Dot-Dark), kept out of hicolor. Phosphor's MIT licence text ships with them.
+# The Dot style's icon themes (Nizho-Dot light, Nizho-Dot-Dark), kept out of hicolor. The pixelarticons MIT licence text ships with them.
 COPY --from=dot-icons-builder /out/ /usr/share/icons/
-COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PHOSPHOR-LICENSE.txt
+COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PIXELARTICONS-LICENSE.txt
 RUN gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot && gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot-Dark
 
 # Update status for unprivileged apps (bootc status needs root): written to

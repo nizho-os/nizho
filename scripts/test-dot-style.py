@@ -267,7 +267,25 @@ class DotIcons(unittest.TestCase):
         for glyph, _ in self.rows:
             self.assertTrue((self.src / "glyphs" / (glyph + ".svg")).is_file(), glyph)
         self.assertIn("MIT", (self.src / "glyphs/LICENSE").read_text())
-        self.assertIn("sha512-", (self.src / "glyphs/SOURCE").read_text())
+        source = (self.src / "glyphs/SOURCE").read_text()
+        self.assertIn("pixelarticons 2.4.2", source)
+        self.assertIn("Integrity: sha512-BZKSU5ckLuioZCzES4fEmdQfnI8XEiQlHljdIVk+N6+KH7vTBQJNtMs+V0LQF7nC7cZbKT0qBXFOsT35sl8uhg==", source)
+        self.assertIn("Gerrit Halfmann", (self.src / "glyphs/LICENSE").read_text())
+        self.assertEqual(len(list((self.src / "glyphs").glob("*.svg"))), len({g for g, _ in self.rows}))
+        self.assertEqual(len(self.rows), 23)
+
+    def test_logo_icons_are_never_overridden(self):
+        names = {n for _, names in self.rows for n in names.split()}
+        for logo in ("nizho-dashboard", "start-here", "nizho", "nizho-mark"):
+            self.assertNotIn(logo, names)
+        self.assertFalse([n for n in names if n.startswith(("distributor-logo", "start-here"))])
+        self.assertNotIn("nizho-bluetooth", names)  # pixelarticons has no Bluetooth glyph
+
+    def test_glyphs_are_drawn_crisp_at_whole_scale(self):
+        for theme in self.LOOKS:
+            text = (self.out / theme / "scalable/apps/nizho-settings.svg").read_text()
+            self.assertIn('transform="translate(8 8) scale(2)"', text)
+            self.assertIn('shape-rendering="crispEdges"', text)
 
     def test_no_third_party_brand_names(self):
         for f in self.out.rglob("*"):
@@ -279,7 +297,7 @@ class DotIcons(unittest.TestCase):
         self.assertIn("AS dot-icons-builder", text)
         self.assertIn("python3 -I /src/make-dot-icons.py", text)
         self.assertIn("COPY --from=dot-icons-builder /out/ /usr/share/icons/", text)
-        self.assertIn("COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PHOSPHOR-LICENSE.txt", text)
+        self.assertIn("COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PIXELARTICONS-LICENSE.txt", text)
         self.assertIn("gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot &&", text)
         self.assertIn("gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot-Dark", text)
 

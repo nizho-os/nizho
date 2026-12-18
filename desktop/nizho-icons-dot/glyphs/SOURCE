@@ -1,5 +1,6 @@
-Phosphor Icons, regular weight, MIT licence (see LICENSE).
-URL: https://registry.npmjs.org/@phosphor-icons/core/-/core-2.1.1.tgz
-Version: @phosphor-icons/core 2.1.1
-Integrity: sha512-v4ARvrip4qBCImOE5rmPUylOEK4iiED9ZyKjcvzuezqMaiRASCHKcRIuvvxL/twvLpkfnEODCOJp5dM4eZilxQ==
-Files: assets/regular/<name>.svg, copied unmodified.
+pixelarticons, MIT licence (see LICENSE), by Gerrit Halfmann.
+URL: https://registry.npmjs.org/pixelarticons/-/pixelarticons-2.4.2.tgz
+Repository: https://github.com/halfmage/pixelarticons
+Version: pixelarticons 2.4.2
+Integrity: sha512-BZKSU5ckLuioZCzES4fEmdQfnI8XEiQlHljdIVk+N6+KH7vTBQJNtMs+V0LQF7nC7cZbKT0qBXFOsT35sl8uhg==
+Files: svg/<name>.svg (24x24 grid), copied unmodified.

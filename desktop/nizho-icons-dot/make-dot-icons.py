@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Makes the Nizho Dot icon themes: a rounded tile with one monochrome glyph, in a light and a dark theme.
+"""Makes the Nizho Dot icon themes: a rounded tile with one monochrome pixel glyph, in a light and a dark theme.
+The 24x24 pixel glyph sits on the 64 tile at exactly 2x (48), so one glyph pixel is a whole number of tile units;
+it is sharpest at sizes that are a multiple of 32.
 Usage: make-dot-icons.py <glyph dir> <icons.tsv> <out dir>. Standard library only."""
 import pathlib
 import re
@@ -46,7 +48,7 @@ def tile(body, look):
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">'
         f'<rect x="4" y="4" width="56" height="56" rx="15" fill="{look["tile"]}"/>'
         f'<rect x="4.5" y="4.5" width="55" height="55" rx="14.5" fill="none" stroke="{look["stroke"]}" stroke-opacity=".12"/>'
-        f'<g transform="translate(15 15) scale(0.1328)" fill="{look["glyph"]}">{body}</g></svg>\n'
+        f'<g transform="translate(8 8) scale(2)" shape-rendering="crispEdges" fill="{look["glyph"]}">{body}</g></svg>\n'
     )
 
 

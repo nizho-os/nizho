@@ -1,25 +1,23 @@
-folder-simple	system-file-manager org.kde.dolphin
-terminal-window	utilities-terminal
-storefront	nizho-capsule
-shield-check	nizho-dashboard
+folder	system-file-manager org.kde.dolphin
+terminal	utilities-terminal
+store	nizho-capsule
 calculator	accessories-calculator
-gear-six	nizho-settings preferences-system systemsettings
+settings-cog	nizho-settings preferences-system systemsettings
 image	gwenview
 file-text	okular
-pulse	utilities-system-monitor
-note-pencil	kwrite
-file-zip	ark
-selection	spectacle
-music-notes	elisa
-film-strip	dragonplayer
-file-doc	libreoffice-writer
-file-xls	libreoffice-calc
-file-ppt	libreoffice-impress
-bluetooth	nizho-bluetooth
-wifi-high	nizho-wifi
-speaker-high	nizho-sound
+chart-line	utilities-system-monitor
+notes	kwrite
+archive	ark
+crop	spectacle
+music	elisa
+clapperboard	dragonplayer
+file	libreoffice-writer
+grid-3x3	libreoffice-calc
+presentation	libreoffice-impress
+wifi	nizho-wifi
+volume-3	nizho-sound
 keyboard	nizho-hotkeys
-lock-key	nizho-perms
-arrows-clockwise	nizho-update
-hand-waving	nizho-welcome
+lock	nizho-perms
+reload	nizho-update
+hand	nizho-welcome
 trash	user-trash user-trash-full
