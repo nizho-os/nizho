@@ -96,6 +96,7 @@ class DotTimeWidgets(unittest.TestCase):
     WIDGETS = {
         "plasma-dot-analogclock": ("org.nizho.dot.analogclock", "Dot analog clock"),
         "plasma-dot-date": ("org.nizho.dot.date", "Dot date"),
+        "plasma-dot-worldclock": ("org.nizho.dot.worldclock", "Dot world clock"),
     }
 
     def clock_members(self):
@@ -129,13 +130,13 @@ class DotTimeWidgets(unittest.TestCase):
             used = set()
             for b in blocks:
                 used.update(re.findall(r"(\w+):", b.replace("id:", "")))
-            used.update(re.findall(r"\bclock\.(\w+)", qml))
+            used.update(re.findall(r"\b(?:clock|zoneClock|localClock)\.(\w+)", qml))
             self.assertLessEqual(used, allowed, (folder, used - allowed))
 
     def test_widgets_are_labelled_text_and_not_tab_stops(self):
         for folder in self.WIDGETS:
             qml = (self.ROOT / "desktop" / folder / "contents/ui/main.qml").read_text()
-            self.assertIn("Accessible.role: Accessible.StaticText", qml, folder)
+            self.assertRegex(qml, r"Accessible\.role: .*Accessible\.StaticText", folder)
             self.assertIn("Accessible.name:", qml, folder)
             self.assertNotIn("interactive: true", qml, folder)
 
@@ -163,6 +164,31 @@ class DotTimeWidgets(unittest.TestCase):
         self.assertIn("Dot.mark(tile.kind, tile.dark)", qml)
         self.assertIn('shape: "circle"', qml)
         self.assertEqual(qml.count("transformOrigin: Item.Bottom"), 3)
+
+    def test_world_clock_settings_and_empty_state(self):
+        base = self.ROOT / "desktop/plasma-dot-worldclock/contents"
+        root = ET.parse(base / "config/main.xml").getroot()
+        ns = {"k": "http://www.kde.org/standards/kcfg/1.0"}
+        for name in ("timeZone", "label"):
+            entry = root.find(".//k:entry[@name='%s']" % name, ns)
+            self.assertEqual(entry.get("type"), "String", name)
+            self.assertEqual(entry.find("k:default", ns).text or "", "", name)
+        self.assertIn("configGeneral.qml", (base / "config/config.qml").read_text())
+        cfg = (base / "ui/configGeneral.qml").read_text()
+        for needle in ("import org.kde.plasma.workspace.timezoneselector", "TimeZoneUtils.availableTimeZoneIds()",
+                       "Zones.filter(allIds, search.text)", "Kirigami.SearchField", "cfg_timeZone", "cfg_label",
+                       'i18n("Name to show:")'):
+            self.assertIn(needle, cfg)
+        qml = (base / "ui/main.qml").read_text()
+        self.assertIn('Plasmoid.internalAction("configure")', qml)
+        self.assertIn("Accessible.role: root.configured ? Accessible.StaticText : Accessible.Button", qml)
+        self.assertIn("interactive: !root.configured", qml)
+        self.assertIn('i18n("Pick a city")', qml)
+        self.assertIn('i18n("Click to choose")', qml)
+        self.assertIn("Clock { id: zoneClock; timeZone:", qml)
+        self.assertIn("Clock { id: localClock }", qml)
+        self.assertIn("font.family: Dot.numberFont", (self.COMMON / "DotNumber.qml").read_text())
+        self.assertIn("size: Dot.dotMid", qml)
 
     def test_date_tile_uses_a_serif_day_number_and_the_long_weekday(self):
         qml = (self.ROOT / "desktop/plasma-dot-date/contents/ui/main.qml").read_text()

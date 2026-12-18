@@ -1,3 +1,4 @@
 org/kde/plasma/private/battery BatteryControlModel hasInternalBatteries percent state pluggedIn smoothedRemainingMsec chargeStopThreshold
 org/kde/plasma/private/batterymonitor PowerProfilesControl isPowerProfileDaemonInstalled profiles activeProfile profileHolds degradationReason inhibitionReason profileError setProfile
-org/kde/plasma/clock Clock dateTime trackSeconds
+org/kde/plasma/clock Clock dateTime trackSeconds timeZone timeZoneOffset
+org/kde/plasma/workspace/timezoneselector TimeZoneUtils availableTimeZoneIds

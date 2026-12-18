@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "The time in one city you choose, and how far it is from your own",
+        "Icon": "preferences-system-time",
+        "Id": "org.nizho.dot.worldclock",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot world clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
