@@ -13,6 +13,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT_PATH = pathlib.Path(ROOT)
 PAIRS = {"NizhoDot": "Nizho", "NizhoDotLight": "NizhoLight"}
 GREEN, RED = "77,180,145", "215,25,33"
 MARK = {"NizhoDot": "240,90,36", "NizhoDotLight": "240,90,36"}
@@ -92,7 +93,7 @@ class DotCrispLint(unittest.TestCase):
     BARE_TEXT = {
         "DotPill.qml": "Geist 13 px control label; the toggles are redone in a later step",
         "DotCircle.qml": "Geist 13 px control label; the toggles are redone in a later step",
-        "DotLabel.qml": "this is the label component itself",
+        "DotLabel.qml": "the fallback for characters DotFont has no cells for (for example Tamil)",
         "plasma-dot-date/contents/ui/main.qml": "serif day number; the date tile is redone in a later step",
         "plasma-dot-powermode/contents/ui/main.qml": "Nizho Dot mode name; replaced by the dot columns in step 9",
         "plasma-dotclock/contents/ui/main.qml": "Nizho Dot time; replaced by the dot-matrix numerals in a later step",
@@ -212,6 +213,50 @@ class DotIconGlyphs(unittest.TestCase):
             got = {(x + i, y) for x, y, w in glyphs[svg.stem] for i in range(w)}
             self.assertEqual(got, want, svg.name)
             self.assertTrue(got, svg.name)
+
+
+class DotFontCells(unittest.TestCase):
+    COMMON = pathlib.Path(ROOT) / "desktop/plasma-dot-common"
+    EXPECTED_P = [[1, 3, 4], [1, 4, 1], [5, 4, 1], [1, 5, 1], [5, 5, 1], [1, 6, 1], [5, 6, 1], [1, 7, 4],
+                  [1, 8, 1], [1, 9, 1], [1, 10, 1]]
+
+    def glyphs(self):
+        text = (self.COMMON / "DotFont.js").read_text()
+        return json.loads(re.search(r"var glyphs = (\{.*\})", text, re.S).group(1))
+
+    def test_committed_cells_for_P_and_the_licence_header(self):
+        self.assertEqual(self.glyphs()["P"], self.EXPECTED_P)
+        head = (self.COMMON / "DotFont.js").read_text().split("var cols")[0]
+        self.assertIn("Copyright 2022-2024 Helena Zhang", head)
+        self.assertIn("SIL Open Font License 1.1, see desktop/fonts/departure-mono/OFL.txt", head)
+        ofl = (ROOT_PATH / "desktop/fonts/departure-mono/OFL.txt").read_text()
+        self.assertNotRegex(ofl, r"(?i)with Reserved Font Name")
+
+    def test_charset_and_grid(self):
+        g = self.glyphs()
+        for cp in list(range(0x20, 0x7F)) + list(range(0xA0, 0x100)) + [0xB7, 0xB0, 0x25, 0x2026]:
+            self.assertIn(chr(cp), g, hex(cp))
+        for ch, runs in g.items():
+            for x, y, w in runs:
+                self.assertTrue(0 <= x and x + w <= 7 and 0 <= y < 14, ch)
+
+    def test_glyphs_are_registered_and_installed(self):
+        self.assertRegex((self.COMMON / "qmldir").read_text(), r"(?m)^DotFont 1\.0 DotFont\.js$")
+        self.assertIn("desktop/plasma-dot-common/DotFont.js ", (ROOT_PATH / "Containerfile").read_text())
+        self.assertIn("DotFont.js", (ROOT_PATH / "NOTICE.md").read_text())
+
+    def test_a_fresh_run_of_the_generator_equals_the_committed_file(self):
+        try:
+            import fontTools  # noqa: F401
+        except ImportError:
+            self.skipTest("fontTools is not installed")
+        sys.dont_write_bytecode = True
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("make_glyphs", self.COMMON / "make-glyphs.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fresh = mod.build_font(ROOT_PATH / "desktop/fonts/departure-mono/DepartureMono-Regular.otf")
+        self.assertEqual((self.COMMON / "DotFont.js").read_text(), fresh)
 
 
 class DotMatrixGlyphs(unittest.TestCase):
@@ -583,15 +628,15 @@ class DotWidgetCommon(unittest.TestCase):
             for qml in folder.rglob("*.qml"):
                 self.assertNotRegex(qml.read_text(), r'kind: "[kc]"|checkedKind: "[kc]"|Kind\(\s*"[kc]"', qml.name)
 
-    def test_label_is_one_shared_component_on_device_pixels(self):
+    def test_label_is_one_shared_component_of_whole_pixel_cells(self):
         js = (self.COMMON / "Dot.js").read_text()
         self.assertIn('var labelFont = "Departure Mono"', js)
-        self.assertIn("function labelPx(dpr) { return 11 * Math.round(2 * dpr) / dpr }", js)
+        self.assertNotIn("labelPx", js)
         label = (self.COMMON / "DotLabel.qml").read_text()
-        for needle in ("font.family: Dot.labelFont", "font.capitalization: Font.AllUppercase",
-                       "font.hintingPreference: Font.PreferFullHinting", "renderType: Text.CurveRendering",
-                       "Dot.labelPx(Screen.devicePixelRatio)"):
+        for needle in ("DotFont.glyphs", "Dot.cellPx(2, Screen.devicePixelRatio)", "antialiasing: false",
+                       "text.toUpperCase()", "Accessible.name: text", "renderType: Text.NativeRendering"):
             self.assertIn(needle, label)
+        self.assertNotIn("CurveRendering", label)
         for qml in self.COMMON.parent.glob("plasma-dot*/**/*.qml"):
             if qml.name != "DotLabel.qml":
                 self.assertNotIn("Dot.labelFont", qml.read_text(), qml.name)

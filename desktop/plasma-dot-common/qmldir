@@ -9,3 +9,4 @@ DotNumber 1.0 DotNumber.qml
 DotBar 1.0 DotBar.qml
 DotGlyphs 1.0 DotGlyphs.js
 DotLabel 1.0 DotLabel.qml
+DotFont 1.0 DotFont.js

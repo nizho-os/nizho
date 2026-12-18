@@ -15,10 +15,6 @@ var numberFont = "Nizho Dot"
 var textFont = "Geist"
 var labelFont = "Departure Mono"
 
-// Departure Mono is drawn on a 2x grid: 22 px is 11 cells of 2. At a screen scale that is not a whole
-// number the size is rounded to whole device pixels: 11 * round(2 * dpr) device pixels, in logical pixels.
-function labelPx(dpr) { return 11 * Math.round(2 * dpr) / dpr }
-
 // A glyph cell of `cell` logical pixels, rounded to whole device pixels (at least one), in logical pixels.
 function cellPx(cell, dpr) { return Math.max(1, Math.round(cell * dpr)) / dpr }
 var monoFont = "Geist Mono"
