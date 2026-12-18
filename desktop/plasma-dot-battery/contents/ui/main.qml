@@ -41,7 +41,7 @@ PlasmoidItem {
                 y: Dot.padding
                 spacing: 4
                 Text {
-                    text: i18n("BATTERY")
+                    text: i18n("BATTERY %")
                     color: tile.fg
                     font.family: Dot.labelFont
                     font.capitalization: Font.AllUppercase
@@ -63,11 +63,9 @@ PlasmoidItem {
             DotNumber {
                 visible: bat.hasInternalBatteries
                 x: Dot.padding
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -2
+                y: 48
                 value: String(bat.percent)
-                unit: "%"
-                size: Dot.dotBig
+                maxWidth: parent.width - Dot.padding * 2
                 fg: tile.fg
             }
 

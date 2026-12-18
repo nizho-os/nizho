@@ -81,6 +81,28 @@ class DotFont(unittest.TestCase):
 Dot_JS_NUMBER_FONT = re.search(r'var numberFont = "([^"]+)"', (pathlib.Path(ROOT) / 'desktop/plasma-dot-common/Dot.js').read_text()).group(1)
 
 
+class DotMatrixGlyphs(unittest.TestCase):
+    """The glyph table in DotNumber.qml equals the approved wall's (make3.py) for digits and the colon."""
+    def test_glyph_rows_equal_the_wall_source(self):
+        src = pathlib.Path("/home/Ram/arkaos/design-sources/dot-theme/pixel-v3/make3.py")
+        if not src.exists():
+            self.skipTest("the wall's make3.py is not on this machine")
+        wall = dict(re.findall(r"'(.)':\"([01 ]+)\"", src.read_text()))
+        qml = (pathlib.Path(ROOT) / "desktop/plasma-dot-common/DotNumber.qml").read_text()
+        mine = dict(re.findall(r'"(.)": "([01 ]+)"', qml))
+        for ch, rows in wall.items():
+            self.assertEqual(mine[ch], rows, ch)
+        self.assertEqual(set(mine) - set(wall), {"-", " "})
+        self.assertEqual(mine["-"].split()[3], "11111")
+
+    def test_every_glyph_has_seven_rows_of_equal_width(self):
+        qml = (pathlib.Path(ROOT) / "desktop/plasma-dot-common/DotNumber.qml").read_text()
+        for ch, rows in re.findall(r'"(.)": "([01 ]+)"', qml):
+            rows = rows.split()
+            self.assertEqual(len(rows), 7, ch)
+            self.assertEqual(len({len(r) for r in rows}), 1, ch)
+
+
 class DotClockWidget(unittest.TestCase):
     def test_the_widget_id_matches_where_the_image_installs_it(self):
         root = pathlib.Path(__file__).resolve().parent.parent
@@ -195,8 +217,10 @@ class DotTimeWidgets(unittest.TestCase):
         self.assertIn('i18n("Click to choose")', qml)
         self.assertIn("Clock { id: zoneClock; timeZone:", qml)
         self.assertIn("Clock { id: localClock }", qml)
-        self.assertIn("font.family: Dot.numberFont", (self.COMMON / "DotNumber.qml").read_text())
-        self.assertIn("size: Dot.dotMid", qml)
+        self.assertIn("maxWidth: parent.width - Dot.padding * 2", qml)
+        matrix = (self.COMMON / "DotNumber.qml").read_text()
+        self.assertIn("5x7 dot matrix", matrix)
+        self.assertNotIn("Dot.numberFont", matrix)
 
     def test_date_tile_uses_a_serif_day_number_and_the_long_weekday(self):
         qml = (self.ROOT / "desktop/plasma-dot-date/contents/ui/main.qml").read_text()

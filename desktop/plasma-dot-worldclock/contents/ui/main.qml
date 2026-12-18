@@ -70,7 +70,9 @@ PlasmoidItem {
                 x: Dot.padding
                 y: Dot.padding
                 width: parent.width - Dot.padding * 2
-                text: root.configured ? root.cityName.toUpperCase() : i18n("Pick a city")
+                text: root.configured
+                    ? root.cityName.toUpperCase() + (root.twelveHour ? " " + Qt.formatTime(root.zoneNow, "AP").toUpperCase() : "")
+                    : i18n("Pick a city")
                 color: tile.fg
                 font.family: Dot.labelFont
                 font.capitalization: Font.AllUppercase
@@ -82,10 +84,9 @@ PlasmoidItem {
             DotNumber {
                 visible: root.configured
                 x: Dot.padding
-                y: 30
+                y: 62
                 value: root.timeText
-                unit: root.twelveHour ? Qt.formatTime(root.zoneNow, "AP") : ""
-                size: Dot.dotMid
+                maxWidth: parent.width - Dot.padding * 2
                 fg: tile.fg
             }
 
