@@ -49,12 +49,12 @@ PlasmoidItem {
                 }
                 DotIcon {
                     visible: root.charging
-                    name: "battery-charging"
+                    name: "zap"
                     fg: tile.fg
-                    implicitWidth: 14
-                    implicitHeight: 14
-                    width: 14
-                    height: 14
+                    implicitWidth: 12
+                    implicitHeight: 12
+                    width: 12
+                    height: 12
                     y: -1
                 }
             }

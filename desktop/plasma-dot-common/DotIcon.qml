@@ -1,4 +1,4 @@
-// A Dot icon: a Phosphor glyph from /usr/share/nizho/dot-glyphs, painted in the tile's text colour.
+// A Dot icon: a pixelarticons glyph (24 x 24 grid) from /usr/share/nizho/dot-glyphs, painted in the tile's text colour.
 // Inside a DotFrame the glyph is drawn at the scaled size and scaled back by the same factor, so it stays
 // sharp when the frame scales the tile up.
 import QtQuick
@@ -14,8 +14,9 @@ Item {
     property Item frame: null
     readonly property real renderScale: frame ? Math.max(1, Math.min(frame.s, 6)) : 1
 
-    implicitWidth: 22
-    implicitHeight: 22
+    // 24 is one glyph pixel per device pixel; 12 and 48 keep every glyph pixel a whole number of pixels too.
+    implicitWidth: 24
+    implicitHeight: 24
 
     Component.onCompleted: {
         var p = icon.parent
@@ -37,6 +38,8 @@ Item {
         scale: 1 / icon.renderScale
         transformOrigin: Item.TopLeft
         visible: false
+        smooth: false
+        mipmap: false
         sourceSize: Qt.size(width * Screen.devicePixelRatio, height * Screen.devicePixelRatio)
         source: icon.name.length > 0 ? "file:///usr/share/nizho/dot-glyphs/" + icon.name + ".svg" : ""
     }

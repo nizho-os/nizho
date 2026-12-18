@@ -71,7 +71,9 @@ PlasmoidItem {
                 x: Dot.padding
                 anchors.bottom: valueText.top
                 anchors.bottomMargin: 6
-                name: "gauge"
+                name: "speed-medium"
+                width: 24
+                height: 24
                 fg: tile.fg
             }
 

@@ -459,7 +459,7 @@ class DotWidgetCommon(unittest.TestCase):
             self.assertIn("desktop/plasma-dot-common/" + f + " ", copy[0])
         self.assertNotIn("icons", copy[0])
         self.assertIn("COPY desktop/plasma-dot-common/icons/ /usr/share/nizho/dot-glyphs/\n", text)
-        self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PHOSPHOR-LICENSE.txt\n", text)
+        self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PIXELARTICONS-LICENSE.txt\n", text)
         self.assertIn("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports", text)
         run = text[text.index("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS"):]
         run = run[:run.index("\n# ")] if "\n# " in run else run
