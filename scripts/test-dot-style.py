@@ -223,6 +223,30 @@ class GeistFonts(unittest.TestCase):
         self.assertIn("! fc-match -f '%{family}' monospace", run)
 
 
+class DepartureMonoFont(unittest.TestCase):
+    ROOT = pathlib.Path(__file__).resolve().parent.parent
+    DIR = ROOT / "desktop/fonts/departure-mono"
+
+    def test_font_licence_and_source_are_vendored(self):
+        otf = self.DIR / "DepartureMono-Regular.otf"
+        self.assertGreater(otf.stat().st_size, 10000)
+        self.assertEqual(otf.read_bytes()[:4], b"OTTO")
+        self.assertIn("SIL OPEN FONT LICENSE Version 1.1", (self.DIR / "OFL.txt").read_text())
+        src = (self.DIR / "SOURCE").read_text()
+        self.assertIn("rektdeckard/departure-mono", src)
+        self.assertRegex(src, r"sha256: [0-9a-f]{64}")
+
+    def test_notice_row_exists(self):
+        notice = (self.ROOT / "NOTICE.md").read_text()
+        self.assertRegex(notice, r"\| Departure Mono \| `desktop/fonts/departure-mono/`.*SIL Open Font License 1\.1")
+
+    def test_containerfile_copies_font_and_licence_and_refreshes_the_cache(self):
+        text = (self.ROOT / "Containerfile").read_text()
+        self.assertIn("COPY desktop/fonts/departure-mono/DepartureMono-Regular.otf /usr/share/fonts/nizho-departure-mono/", text)
+        self.assertIn("COPY desktop/fonts/departure-mono/OFL.txt /usr/share/licenses/nizho-departure-mono/OFL.txt", text)
+        self.assertIn("fc-cache -s /usr/share/fonts/nizho-doto /usr/share/fonts/nizho-departure-mono && fc-list : family | grep -qx 'Departure Mono'", text)
+
+
 class DotIcons(unittest.TestCase):
     LOOKS = {"Nizho-Dot": ("#F4F4F2", "#000", "#141414", "Nizho-Light"),
              "Nizho-Dot-Dark": ("#1B1B1B", "#fff", "#EDEDEB", "Nizho")}

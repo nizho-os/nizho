@@ -273,6 +273,8 @@ COPY system/firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY desktop/fonts/doto/Doto.ttf /usr/share/fonts/nizho-doto/Doto.ttf
 COPY desktop/fonts/doto/NizhoDot.ttf /usr/share/fonts/nizho-doto/NizhoDot.ttf
 COPY desktop/fonts/doto/OFL.txt /usr/share/licenses/nizho-doto/OFL.txt
+COPY desktop/fonts/departure-mono/DepartureMono-Regular.otf /usr/share/fonts/nizho-departure-mono/DepartureMono-Regular.otf
+COPY desktop/fonts/departure-mono/OFL.txt /usr/share/licenses/nizho-departure-mono/OFL.txt
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/nizhod /usr/bin/nizhod
@@ -900,7 +902,7 @@ RUN dnf mark user -y -q gdb-headless && \
     test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
     rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
 COPY --from=files / /
-RUN fc-cache -s /usr/share/fonts/nizho-doto
+RUN fc-cache -s /usr/share/fonts/nizho-doto /usr/share/fonts/nizho-departure-mono && fc-list : family | grep -qx 'Departure Mono'
 # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
 # (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.
