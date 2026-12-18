@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAIRS = {"NizhoDot": "Nizho", "NizhoDotLight": "NizhoLight"}
 GREEN, RED = "77,180,145", "215,25,33"
-MARK = {"NizhoDot": "91,124,255", "NizhoDotLight": "31,63,209"}
+MARK = {"NizhoDot": "240,90,36", "NizhoDotLight": "240,90,36"}
 SEMANTIC = {"ForegroundNegative", "ForegroundNeutral", "ForegroundPositive"}
 RGB = re.compile(r"^\d{1,3},\d{1,3},\d{1,3}$")
 
@@ -341,27 +341,27 @@ class DotWidgetCommon(unittest.TestCase):
     """The shared Dot components (org.nizho.dot) and the Plasma modules the Dot widgets import."""
     ROOT = pathlib.Path(ROOT)
     COMMON = ROOT / "desktop/plasma-dot-common"
-    TABLE = {("w", False): ("#ffffff", "#111111"), ("w", True): ("#1c1c1c", "#f2f2f0"),
-             ("k", False): ("#141414", "#f2f2f0"), ("k", True): ("#f2f2f0", "#111111"),
-             ("c", False): ("#1F3FD1", "#ffffff"), ("c", True): ("#3D5AFE", "#ffffff")}
-    MARK_ON_DARK_TILE, MARK_ON_LIGHT_TILE = "#5B7CFF", "#1F3FD1"
+    TABLE = {("w", False): ("#FFFFFF", "#0A0A0A"), ("w", True): ("#161616", "#F2F2F0"),
+             ("inv", False): ("#0A0A0A", "#F2F2F0"), ("inv", True): ("#F2F2F0", "#0A0A0A"),
+             ("acc", False): ("#F05A24", "#0A0A0A"), ("acc", True): ("#F05A24", "#0A0A0A")}
+    SUB = {("w", False): "#5C5C5C", ("w", True): "#9C9C9C", ("inv", False): "#A8A8A8", ("inv", True): "#555555"}
 
     @classmethod
     def folders(cls):
         return [p for p in sorted((cls.ROOT / "desktop").glob("plasma-dot*")) if p.is_dir()]
 
     @classmethod
-    def colours_from_source(cls):
+    def objects_from_source(cls):
         js = (cls.COMMON / "Dot.js").read_text()
-        pair = r'\{ bg: "(#\w+)", fg: "(#\w+)" \}'
-        out = {}
-        for kind in "kc":
-            m = re.search(r'kind === "%s"\)\s*return dark \? %s : %s' % (kind, pair, pair), js)
-            assert m, kind
-            out[(kind, True)], out[(kind, False)] = m.group(1, 2), m.group(3, 4)
-        m = re.search(r'return dark \? %s : %s\s*\}' % (pair, pair), js)
-        assert m
-        out[("w", True)], out[("w", False)] = m.group(1, 2), m.group(3, 4)
+        found = re.findall(r'\{ bg: "(#\w+)", fg: "(#\w+)", sub: "([^"]+)", dim: "([^"]+)" \}', js)
+        assert len(found) == 5, found
+        keys = [("inv", True), ("inv", False), ("acc", False), ("w", True), ("w", False)]
+        return dict(zip(keys, found))
+
+    @classmethod
+    def colours_from_source(cls):
+        out = {k: v[:2] for k, v in cls.objects_from_source().items()}
+        out[("acc", True)] = out[("acc", False)]
         return out
 
     def test_every_org_kde_import_is_in_imports(self):
@@ -392,17 +392,58 @@ class DotWidgetCommon(unittest.TestCase):
         for key, want in self.TABLE.items():
             self.assertEqual(tuple(c.lower() for c in got[key]), tuple(c.lower() for c in want), key)
 
-    def test_mark_is_chosen_by_tile_not_by_theme(self):
+    def test_sub_and_dim_equal_the_wall(self):
+        got = self.objects_from_source()
+        for key, sub in self.SUB.items():
+            self.assertEqual(got[key][2].lower(), sub.lower(), key)
+        self.assertEqual(got[("acc", False)][2:], ("#9E0A0A0A", "#330A0A0A"))
+        self.assertEqual(got[("w", False)][3], "#210A0A0A")
+        self.assertEqual(got[("w", True)][3], "#26F2F2F0")
+        self.assertEqual(got[("inv", False)][3], "#33F2F2F0")
+        self.assertEqual(got[("inv", True)][3], "#260A0A0A")
+
+    def test_no_rgba_strings_in_dot_js(self):
+        self.assertNotIn("rgba(", (self.COMMON / "Dot.js").read_text())
+
+    def test_page_colours(self):
         js = (self.COMMON / "Dot.js").read_text()
-        self.assertIn("function mark(kind, dark)", js)
-        self.assertIn('var tileIsDark = (kind === "k") ? !dark : dark', js)
-        self.assertIn('return tileIsDark ? "%s" : "%s"' % (self.MARK_ON_DARK_TILE, self.MARK_ON_LIGHT_TILE), js)
-        self.assertNotIn("mark(dark)", js)
+        self.assertIn('function page(dark) { return dark ? "#000000" : "#D6D6D0" }', js)
+
+    def test_mark_is_the_plain_text_colour_of_the_tile(self):
+        js = (self.COMMON / "Dot.js").read_text()
+        self.assertRegex(js, r"function mark\(kind, dark\)\s*\{\s*return colours\(kind, dark\)\.fg\s*\}")
+
+    def test_no_tile_kind_uses_the_old_names(self):
+        for folder in self.folders():
+            for qml in folder.rglob("*.qml"):
+                self.assertNotRegex(qml.read_text(), r'kind: "[kc]"|checkedKind: "[kc]"|Kind\(\s*"[kc]"', qml.name)
+
+    def test_label_font_is_departure_mono_uppercase_22(self):
+        js = (self.COMMON / "Dot.js").read_text()
+        self.assertIn('var labelFont = "Departure Mono"', js)
+        self.assertIn("var captionSize = 22", js)
+        for qml in self.COMMON.parent.glob("plasma-dot*/**/*.qml"):
+            text = qml.read_text()
+            for m in re.finditer(r"font\.pixelSize: [^\n]*Dot\.captionSize", text):
+                block = text[max(0, m.start() - 200):m.end()]
+                self.assertIn("font.family: Dot.labelFont", block, qml.name)
+                self.assertIn("font.capitalization: Font.AllUppercase", block, qml.name)
+
+    def test_the_old_cobalt_is_gone_from_the_dot_files(self):
+        old = re.compile(r"3D5AFE|1F3FD1|5B7CFF|91,\s*124,\s*255|31,\s*63,\s*209|61,\s*90,\s*254", re.I)
+        files = [self.ROOT / "desktop/NizhoDot.colors", self.ROOT / "desktop/NizhoDotLight.colors",
+                 self.ROOT / "scripts/qml-tests"]
+        for folder in self.folders():
+            files.append(folder)
+        for f in files:
+            for p in ([f] if f.is_file() else [x for x in f.rglob("*") if x.is_file()]):
+                if p.suffix in (".qml", ".js", ".colors", ".json", ".xml", ".svg", ".tsv"):
+                    self.assertIsNone(old.search(p.read_text()), str(p))
 
     def test_sizes(self):
         js = (self.COMMON / "Dot.js").read_text()
-        for name, value in (("tile", 118), ("radius", 26), ("pillHeight", 52), ("circleButton", 52),
-                            ("padding", 14), ("gap", 14), ("captionSize", "10.5"), ("dotMid", 26), ("dotBig", 44)):
+        for name, value in (("tile", 192), ("radius", 26), ("pillHeight", 52), ("circleButton", 52),
+                            ("padding", 20), ("gap", 16), ("captionSize", "22"), ("dotMid", 26), ("dotBig", 44)):
             self.assertRegex(js, r"var %s = %s\b" % (name, value))
 
     def test_frame_sizes_come_from_tile_and_gap(self):
@@ -423,20 +464,14 @@ class DotWidgetCommon(unittest.TestCase):
         for key, (bg, fg) in self.TABLE.items():
             self.assertGreaterEqual(contrast(bg, fg), 4.5, key)
 
-    def test_mark_contrast_on_its_tiles_is_at_least_3(self):
-        pairs = [("#5B7CFF", "#141414"), ("#5B7CFF", "#1c1c1c"), ("#1F3FD1", "#ffffff"), ("#1F3FD1", "#f2f2f0")]
-        for mark, tile in pairs:
-            self.assertGreaterEqual(contrast(mark, tile), 3, (mark, tile))
-        # The pairs are the tiles the rule picks: w/Dark and k/Light are dark tiles, w/Light and k/Dark are light.
-        self.assertEqual(self.TABLE[("k", False)][0], "#141414")
-        self.assertEqual(self.TABLE[("w", True)][0], "#1c1c1c")
-        self.assertEqual(self.TABLE[("w", False)][0], "#ffffff")
-        self.assertEqual(self.TABLE[("k", True)][0], "#f2f2f0")
+    def test_secondary_text_contrast_is_at_least_4_5_on_plain_tiles(self):
+        for key, sub in self.SUB.items():
+            self.assertGreaterEqual(contrast(self.TABLE[key][0], sub), 4.5, key)
 
     def test_toggles_are_black_when_on_and_icons_use_file_urls(self):
         for name in ("DotCircle.qml", "DotPill.qml"):
             text = (self.COMMON / name).read_text()
-            self.assertIn('property string checkedKind: "k"', text, name)
+            self.assertIn('property string checkedKind: "inv"', text, name)
             self.assertIn("Dot.colours(checked ? checkedKind : kind, dark)", text, name)
             self.assertNotIn('checked ? "c"', text, name)
         self.assertIn('"file:///usr/share/nizho/dot-glyphs/"', (self.COMMON / "DotIcon.qml").read_text())
@@ -570,7 +605,7 @@ class DotDataWidgets(unittest.TestCase):
         qml = (self.ROOT / "desktop/plasma-dot-powermode/contents/ui/main.qml").read_text()
         self.assertIn("ppc.setProfile(upcoming)", qml)
         self.assertIn("interactive: root.usable", qml)
-        self.assertIn("kind: \"k\"", qml)
+        self.assertIn("kind: \"inv\"", qml)
         self.assertIn("Accessible.role: Accessible.Button", qml)
         self.assertIn("text: ModeText.label(ppc.activeProfile, i18n)", qml)
         self.assertEqual(qml.count("ppc.setProfile("), 1)

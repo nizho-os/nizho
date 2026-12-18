@@ -43,7 +43,8 @@ PlasmoidItem {
                 Text {
                     text: i18n("BATTERY")
                     color: tile.fg
-                    font.family: Dot.textFont
+                    font.family: Dot.labelFont
+                    font.capitalization: Font.AllUppercase
                     font.pixelSize: Dot.captionSize
                     font.letterSpacing: 0.8
                 }
@@ -78,7 +79,8 @@ PlasmoidItem {
                 text: BatteryText.status(bat.hasInternalBatteries, root.stateName, bat.pluggedIn,
                                    bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold, i18n)
                 color: tile.fg
-                font.family: Dot.textFont
+                font.family: Dot.labelFont
+                font.capitalization: Font.AllUppercase
                 font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2

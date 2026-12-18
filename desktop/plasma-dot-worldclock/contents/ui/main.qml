@@ -72,8 +72,9 @@ PlasmoidItem {
                 width: parent.width - Dot.padding * 2
                 text: root.configured ? root.cityName.toUpperCase() : i18n("Pick a city")
                 color: tile.fg
-                font.family: Dot.textFont
-                font.pixelSize: root.configured ? Dot.captionSize : 15
+                font.family: Dot.labelFont
+                font.capitalization: Font.AllUppercase
+                font.pixelSize: Dot.captionSize
                 font.letterSpacing: root.configured ? 0.8 : 0
                 elide: Text.ElideRight
             }
@@ -97,7 +98,8 @@ PlasmoidItem {
                     ? Zones.relation(root.zoneOffset, root.localOffset, Zones.dayDifference(root.zoneNow, root.localNow), i18n)
                     : i18n("Click to choose")
                 color: tile.fg
-                font.family: Dot.textFont
+                font.family: Dot.labelFont
+                font.capitalization: Font.AllUppercase
                 font.pixelSize: Dot.captionSize
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3

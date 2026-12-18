@@ -41,7 +41,8 @@ PlasmoidItem {
                 anchors.bottomMargin: Dot.padding
                 text: Qt.locale().dayName(root.now.getDay(), Locale.LongFormat).toUpperCase()
                 color: tile.fg
-                font.family: Dot.textFont
+                font.family: Dot.labelFont
+                font.capitalization: Font.AllUppercase
                 font.pixelSize: Dot.captionSize
                 font.letterSpacing: 0.8
             }

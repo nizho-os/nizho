@@ -8,8 +8,8 @@ Rectangle {
 
     property string kind: "w"
     property bool checked: false
-    // An ON toggle is black (kind "k"); only mic off, focus running and recording use "c".
-    property string checkedKind: "k"
+    // An ON toggle is black (kind "inv"); only mic off, focus running and recording use "acc".
+    property string checkedKind: "inv"
     property alias text: label.text
     default property alias content: row.data
     required property string accessibleName

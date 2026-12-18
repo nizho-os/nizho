@@ -62,7 +62,8 @@ PlasmoidItem {
                 Text {
                     text: Qt.formatDate(root.now, "ddd d MMM").toUpperCase()
                           + (root.twelveHour ? "  " + Qt.formatTime(root.now, "AP") : "")
-                    font.family: Dot.monoFont
+                    font.family: Dot.labelFont
+                    font.capitalization: Font.AllUppercase
                     font.pixelSize: Dot.captionSize
                     font.letterSpacing: 0.6
                     color: tile.fg

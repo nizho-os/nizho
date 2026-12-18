@@ -1,37 +1,40 @@
 .pragma library
 // Sizes, colours and fonts of the Dot widgets. Values come from the approved widget wall.
 
-var tile = 118
+var tile = 192
 var radius = 26
 var pillHeight = 52
 var circleButton = 52
-var padding = 14
-var gap = 14
-var captionSize = 10.5
+var padding = 20
+var gap = 16
+var captionSize = 22
 var dotMid = 26
 var dotBig = 44
 
 var numberFont = "Nizho Dot"
 var textFont = "Geist"
+var labelFont = "Departure Mono"
 var monoFont = "Geist Mono"
 
-// kind: "w" white/charcoal, "k" black/off-white, "c" cobalt.
+// kind: "w" tile, "inv" inverted tile, "acc" signal orange. Values are the wall's (wall3.css).
+// sub is the caption/secondary colour, dim the unlit parts (off dots, track).
 function colours(kind, dark) {
-    if (kind === "k")
-        return dark ? { bg: "#f2f2f0", fg: "#111111" } : { bg: "#141414", fg: "#f2f2f0" }
-    if (kind === "c")
-        return dark ? { bg: "#3D5AFE", fg: "#ffffff" } : { bg: "#1F3FD1", fg: "#ffffff" }
-    return dark ? { bg: "#1c1c1c", fg: "#f2f2f0" } : { bg: "#ffffff", fg: "#111111" }
+    if (kind === "inv")
+        return dark ? { bg: "#F2F2F0", fg: "#0A0A0A", sub: "#555555", dim: "#260A0A0A" }
+                    : { bg: "#0A0A0A", fg: "#F2F2F0", sub: "#A8A8A8", dim: "#33F2F2F0" }
+    if (kind === "acc")
+        return { bg: "#F05A24", fg: "#0A0A0A", sub: "#9E0A0A0A", dim: "#330A0A0A" }
+    return dark ? { bg: "#161616", fg: "#F2F2F0", sub: "#9C9C9C", dim: "#26F2F2F0" }
+                : { bg: "#FFFFFF", fg: "#0A0A0A", sub: "#5C5C5C", dim: "#210A0A0A" }
 }
 
-// Cobalt for small accents (second hand, chart dots) on a tile of the given kind. It must read on that tile:
-// the light cobalt on dark tiles (w in Dark, k in Light), the deep cobalt on light tiles (w in Light, k in Dark).
-// A cobalt tile (c) never takes a mark; it gets its own text colour.
+// Page colour behind the wall.
+function page(dark) { return dark ? "#000000" : "#D6D6D0" }
+
+// Small marks (second hand, chart dots) are the tile's plain text colour. The signal orange is kept for
+// the acc tile and a running timer.
 function mark(kind, dark) {
-    if (kind === "c")
-        return colours("c", dark).fg
-    var tileIsDark = (kind === "k") ? !dark : dark
-    return tileIsDark ? "#5B7CFF" : "#1F3FD1"
+    return colours(kind, dark).fg
 }
 
 // Size of a widget frame that spans cols x rows tiles, with the wall's gap between them.

@@ -45,7 +45,7 @@ PlasmoidItem {
         DotTile {
             id: tile
             anchors.fill: parent
-            kind: "k"
+            kind: "inv"
             interactive: root.usable
 
             Accessible.role: Accessible.Button
@@ -59,7 +59,8 @@ PlasmoidItem {
                 width: parent.width - Dot.padding * 2
                 text: root.notice !== "" ? root.notice : i18n("POWER MODE")
                 color: tile.fg
-                font.family: Dot.textFont
+                font.family: Dot.labelFont
+                font.capitalization: Font.AllUppercase
                 font.pixelSize: Dot.captionSize
                 font.letterSpacing: root.notice !== "" ? 0 : 0.8
                 wrapMode: Text.WordWrap

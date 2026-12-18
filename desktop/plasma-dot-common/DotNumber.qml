@@ -22,7 +22,8 @@ Row {
         visible: num.unit.length > 0
         text: num.unit
         color: num.fg
-        font.family: Dot.monoFont
+        font.family: Dot.labelFont
+        font.capitalization: Font.AllUppercase
         font.pixelSize: Dot.captionSize
         topPadding: Math.max(0, (num.size - Dot.captionSize) * 0.7)
     }
