@@ -14,8 +14,13 @@ Item {
     readonly property int dotRadius: 4
     readonly property real lit: Math.max(0, Math.min(count, on))
 
-    implicitWidth: Math.max(0, (count - 1) * pitch + dotRadius * 2)
-    implicitHeight: dotRadius * 2
+    // Whole device pixels at any display factor; the pitch and the diameter are rounded there.
+    readonly property real dpr: Screen.devicePixelRatio
+    readonly property int pitchDevice: Math.max(1, Math.round(pitch * dpr))
+    readonly property int diameterDevice: Math.max(1, Math.min(pitchDevice, 2 * Math.round(dotRadius * dpr)))
+
+    implicitWidth: Math.max(0, (count - 1) * pitchDevice + diameterDevice) / dpr
+    implicitHeight: diameterDevice / dpr
     width: implicitWidth
     height: implicitHeight
 
@@ -27,10 +32,11 @@ Item {
         model: Math.max(0, bar.count)
         Rectangle {
             required property int index
-            x: index * bar.pitch
-            width: bar.dotRadius * 2
+            x: (index * bar.pitchDevice + 0.002) / bar.dpr
+            y: 0.002 / bar.dpr
+            width: bar.diameterDevice / bar.dpr
             height: width
-            radius: bar.dotRadius
+            radius: width / 2
             color: index < bar.lit ? bar.fg : bar.dim
         }
     }

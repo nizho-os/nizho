@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "DotPx.js" as DotPx
 import "../../desktop/plasma-dot-common"
 
 TestCase {
@@ -77,8 +78,9 @@ TestCase {
         verify(xEnd >= Math.round((8 + s.label.implicitWidth) * k) - 1, "the whole label is inside the grabbed area")
         for (var y = Math.round(8 * k); y < yEnd; y++)
             for (var x = Math.round(8 * k); x < xEnd; x++) {
-                var isText = img.red(x, y) === 0 && img.green(x, y) === 255 && img.blue(x, y) === 0
-                var isBack = img.red(x, y) === 255 && img.green(x, y) === 0 && img.blue(x, y) === 255
+                var pix = DotPx.dev(img, x, y)
+                var isText = DotPx.same(pix, "#00ff00")
+                var isBack = DotPx.same(pix, "#ff00ff")
                 if (isText) text++
                 if (!isText && !isBack)
                     odd++
@@ -114,7 +116,7 @@ TestCase {
         var k = Screen.devicePixelRatio     // grabImage returns device pixels, cropped to the logical size
         for (var y = Math.round(from * k); y < img.height; y++)
             for (var x = Math.round(8 * k); x < Math.min(img.width, Math.round((8 + s.label.implicitWidth) * k)); x++)
-                if (img.green(x, y) === 255 && img.red(x, y) === 0)
+                if (DotPx.same(DotPx.dev(img, x, y), "#00ff00"))
                     return y / k
         return -1
     }
@@ -157,7 +159,7 @@ TestCase {
         var lit = 0
         for (var y = 10; y < 10 + Math.min(40, s.label.implicitHeight); y++)
             for (var x = 10; x < 10 + Math.min(120, s.label.implicitWidth); x++)
-                if (img.green(x, y) > 100 && img.red(x, y) < 160) lit++
+                if (DotPx.dev(img, x, y).g > 100 && DotPx.dev(img, x, y).r < 160) lit++
         verify(lit > 10, "fallback text painted " + lit + " pixels")
     }
 

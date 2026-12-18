@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
+import "DotPx.js" as DotPx
 import "../../desktop/plasma-dot-common"
 
 // The Dot clock's layout (desktop/plasma-dotclock/contents/ui/main.qml) rebuilt from the same shared pieces.
@@ -88,7 +89,7 @@ TestCase {
         var d = Screen.devicePixelRatio
         var img = grabImage(s)
         var bg = s.tile.bg, fg = s.tile.fg
-        function is(x, y, c) { return Math.abs(img.red(x, y) - c.r * 255) <= 1 && Math.abs(img.green(x, y) - c.g * 255) <= 1 && Math.abs(img.blue(x, y) - c.b * 255) <= 1 }
+        function is(x, y, c) { return DotPx.same(DotPx.dev(img, x, y), c) }
         var x0 = Math.round(label.x * d), x1 = Math.min(img.width, Math.round((label.x + label.implicitWidth) * d))
         var y0 = Math.round(label.y * d), y1 = Math.min(img.height, Math.round((label.y + label.implicitHeight + 3 * label.unit) * d))
         var odd = 0, text = 0

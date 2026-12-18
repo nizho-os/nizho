@@ -711,7 +711,7 @@ class DotWidgetCommon(unittest.TestCase):
 
     def test_square_tile_is_two_crossing_rectangles_with_a_4px_step(self):
         text = (self.COMMON / "DotTile.qml").read_text()
-        self.assertIn("readonly property int step: 4", text)
+        self.assertIn("readonly property real step: Dot.snap(4, Screen.devicePixelRatio)", text)
         self.assertIn("y: tile.step; height: tile.height - tile.step * 2", text)
         self.assertIn("x: tile.step; width: tile.width - tile.step * 2", text)
         self.assertNotIn("Shape", text)

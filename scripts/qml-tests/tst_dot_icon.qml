@@ -1,12 +1,13 @@
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
+import "DotPx.js" as DotPx
 import "../../desktop/plasma-dot-common"
 
 TestCase {
     name: "DotIcon"
-    width: 200
-    height: 100
+    width: 400
+    height: 300
     when: windowShown
     visible: true
 
@@ -16,34 +17,31 @@ TestCase {
         Item {
             property bool darkMode: false
             property alias icon: i
-            width: 100; height: 100
+            width: DotPx.stage(100, Screen.devicePixelRatio); height: DotPx.stage(100, Screen.devicePixelRatio)
             Kirigami.Theme.inherit: false
             Kirigami.Theme.colorSet: Kirigami.Theme.Window
             Kirigami.Theme.backgroundColor: darkMode ? "#1b1b1b" : "#fafafa"
             Rectangle { anchors.fill: parent; color: "#ff00ff" }
             DotTile { id: t; x: 0; y: 0; width: 100; height: 100
-                DotIcon { id: i; name: "wifi"; fg: t.fg; cell: 2; x: 10; y: 10 } }
+                DotIcon { id: i; name: "wifi"; fg: t.fg; cell: 2; x: 8; y: 8 } }
             property alias tile: t
         }
-    }
-
-    function near(a, b) { return Math.abs(a - b) <= 1 }
-    function colourIs(img, x, y, c) {
-        return near(img.red(x, y), c.r * 255) && near(img.green(x, y), c.g * 255) && near(img.blue(x, y), c.b * 255)
     }
 
     function check(dark, fgWant, bgWant) {
         var s = createTemporaryObject(stageC, this, { darkMode: dark })
         verify(s)
         compare(s.tile.dark, dark)
-        compare(s.icon.width, 48)
+        compare(s.icon.width, 24 * s.icon.unit)
         waitForRendering(s)
-        var img = grabImage(s)
-        // wifi row 4 (y 4) has cells x 7..16 lit; row 4 x 0..6 are empty. Cell (8, 4) -> pixel (10+16+1, 10+8+1).
-        verify(colourIs(img, 10 + 8 * 2 + 1, 10 + 4 * 2 + 1, fgWant), "lit cell is the tile's text colour")
+        var img = grabImage(s), d = Screen.devicePixelRatio, u = s.icon.unit
+        // wifi row 4 has cells x 7..16 lit; row 12 has only x 6, 7, 16, 17. A cell's centre is 8 + (n + 0.5) * unit.
+        var lit = DotPx.px(img, 8 + 8.5 * u, 8 + 4.5 * u, d)
+        verify(DotPx.same(lit, fgWant), "lit cell is the tile's text colour, got " + DotPx.text(lit))
         // an empty cell inside the glyph box shows the tile, not the icon colour
-        verify(colourIs(img, 10 + 0 * 2 + 1, 10 + 12 * 2 + 1, bgWant), "empty cell is transparent")
-        verify(!colourIs(img, 10 + 0 * 2 + 1, 10 + 12 * 2 + 1, fgWant), "empty cell is not drawn in fg")
+        var empty = DotPx.px(img, 8 + 0.5 * u, 8 + 12.5 * u, d)
+        verify(DotPx.same(empty, bgWant), "empty cell is transparent, got " + DotPx.text(empty))
+        verify(!DotPx.same(empty, fgWant), "empty cell is not drawn in fg")
     }
 
     function test_lit_cell_is_light_on_dark_and_dark_on_light() {
@@ -60,8 +58,11 @@ TestCase {
     function test_size_follows_the_whole_cell() {
         var c = Qt.createComponent("../../desktop/plasma-dot-common/DotIcon.qml")
         var i = createTemporaryObject(c, this, { name: "wifi", cell: 1 })
-        compare(i.width, 24)
+        compare(i.width, 24 * i.unit)
+        fuzzyCompare(i.width * Screen.devicePixelRatio, Math.round(i.width * Screen.devicePixelRatio), 0.0001)
         i = createTemporaryObject(c, this, { name: "wifi" })
-        compare(i.width, 48)
+        compare(i.width, 24 * i.unit)
+        if (Screen.devicePixelRatio === 1)
+            compare(i.width, 48)
     }
 }

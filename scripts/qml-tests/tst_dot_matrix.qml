@@ -1,11 +1,12 @@
 import QtQuick
 import QtTest
+import "DotPx.js" as DotPx
 import "../../desktop/plasma-dot-common"
 
 TestCase {
     name: "DotMatrix"
-    width: 400
-    height: 200
+    width: 800
+    height: 400
     when: windowShown
     visible: true
 
@@ -15,9 +16,9 @@ TestCase {
             property alias num: n
             property string value: "8"
             property real maxWidth: -1
-            width: 320; height: 100
+            width: DotPx.stage(320, Screen.devicePixelRatio); height: DotPx.stage(100, Screen.devicePixelRatio)
             Rectangle { anchors.fill: parent; color: "#ff00ff" }
-            DotNumber { id: n; x: 10; y: 10; value: parent.value; fg: "#00ff00"; maxWidth: parent.maxWidth }
+            DotNumber { id: n; x: 8; y: 8; value: parent.value; fg: "#00ff00"; maxWidth: parent.maxWidth }
         }
     }
 
@@ -26,8 +27,12 @@ TestCase {
         verify(s)
         return s
     }
-    function near(a, b) { return Math.abs(a - b) <= 1 }
-    function isColour(img, x, y, r, g, b) { return near(img.red(x, y), r) && near(img.green(x, y), g) && near(img.blue(x, y), b) }
+    readonly property color lit: "#00ff00"
+    readonly property color backdrop: "#ff00ff"
+    function at(img, x, y, c, what) {
+        var p = DotPx.px(img, x, y, Screen.devicePixelRatio)
+        verify(DotPx.same(p, c), what + ": got " + DotPx.text(p))
+    }
 
     function test_dot_counts() {
         compare(make("8").num.dotCount, 17)
@@ -47,9 +52,45 @@ TestCase {
         waitForRendering(s)
         var img = grabImage(s)
         // Row 0 of "8" is 01110: column 1 is lit, column 0 is not.
-        verify(isColour(img, 10 + 18, 10 + 6, 0, 255, 0), "dot centre")
-        verify(isColour(img, 10 + 6, 10 + 6, 255, 0, 255), "unlit cell")
-        verify(isColour(img, 10 + 12, 10 + 6, 255, 0, 255), "gap between two lit dots")
+        at(img, 8 + 18, 8 + 6, lit, "dot centre")
+        at(img, 8 + 6, 8 + 6, backdrop, "unlit cell")
+        at(img, 8 + 24, 8 + 6, backdrop, "gap between two lit dots")
+    }
+
+    // A round dot has antialiased edge pixels, so "only two colours" cannot hold. What proves every dot sits on
+    // whole device pixels is that they all rasterise to the same block of pixels.
+    function test_every_dot_rasterises_to_the_same_pixels() {
+        var s = make("16:32")
+        waitForRendering(s)
+        var img = grabImage(s), n = s.num
+        var D = n.diameterDevice, P = n.pitchDevice, off = Math.floor((P - D) / 2)
+        var ox = Math.round(8 * Screen.devicePixelRatio), oy = ox
+        function block(cell) {
+            var x0 = ox + cell.x * P + off, y0 = oy + cell.y * P + off, key = ""
+            for (var y = 0; y < D; y++)
+                for (var x = 0; x < D; x++) {
+                    var p = DotPx.dev(img, x0 + x, y0 + y)
+                    key += p.g + "," + p.r + ";"
+                }
+            return key
+        }
+        var cells = n.plan.cells, first = block(cells[0])
+        verify(cells.length > 20)
+        for (var i = 1; i < cells.length; i++)
+            if (block(cells[i]) !== first)
+                fail("dot " + i + " at cell " + cells[i].x + "," + cells[i].y + " is not rasterised like the first dot")
+        // The centre pixel is solid text colour and the pixel just outside the block is the backdrop.
+        var c = cells[0], mid = Math.floor(D / 2)
+        verify(DotPx.same(DotPx.dev(img, ox + c.x * P + off + mid, oy + c.y * P + off + mid), lit))
+        verify(DotPx.same(DotPx.dev(img, ox + c.x * P + off - 1, oy + c.y * P + off + mid), backdrop))
+    }
+
+    function test_dots_are_whole_device_pixels() {
+        var n = make("16:32").num, d = Screen.devicePixelRatio
+        fuzzyCompare(n.implicitWidth * d, Math.round(n.implicitWidth * d), 0.0001)
+        fuzzyCompare(n.implicitHeight * d, Math.round(n.implicitHeight * d), 0.0001)
+        fuzzyCompare(n.diameterDevice, Math.round(n.diameterDevice), 0.0001)
+        verify(n.diameterDevice <= n.pitchDevice)
     }
 
     function test_unknown_character_warns_and_is_skipped() {

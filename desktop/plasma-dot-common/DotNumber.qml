@@ -54,8 +54,14 @@ Item {
                                  ? Math.max(1, Math.floor(maxWidth / plan.columns)) : naturalPitch
     readonly property real dotRadius: Math.round(pitch * 5 / 12)
 
-    implicitWidth: plan.columns * pitch
-    implicitHeight: 7 * pitch
+    // Everything is laid out in whole device pixels: the pitch and the dot diameter are rounded at the screen's
+    // scale (at 1.25x: pitch 15, diameter 12 for a 12 / 10 logical px dot), then converted back.
+    readonly property real dpr: Screen.devicePixelRatio
+    readonly property int pitchDevice: Math.max(1, Math.round(pitch * dpr))
+    readonly property int diameterDevice: Math.max(1, Math.min(pitchDevice, 2 * Math.round(dotRadius * dpr)))
+
+    implicitWidth: plan.columns * pitchDevice / dpr
+    implicitHeight: 7 * pitchDevice / dpr
 
     Accessible.role: Accessible.StaticText
     Accessible.name: value
@@ -64,12 +70,13 @@ Item {
         model: num.plan.cells
         Rectangle {
             required property var modelData
-            // Whole pixels: an odd pitch leaves half a pixel over, which goes below and right.
-            x: modelData.x * num.pitch + Math.floor((num.pitch - num.dotRadius * 2) / 2)
-            y: modelData.y * num.pitch + Math.floor((num.pitch - num.dotRadius * 2) / 2)
-            width: num.dotRadius * 2
+            // Whole device pixels: an odd leftover goes below and right. The 0.002 device px keeps float error in the
+            // logical-to-device conversion from landing a hair below the pixel edge, which would draw the dot 1 px wider.
+            x: (modelData.x * num.pitchDevice + Math.floor((num.pitchDevice - num.diameterDevice) / 2) + 0.002) / num.dpr
+            y: (modelData.y * num.pitchDevice + Math.floor((num.pitchDevice - num.diameterDevice) / 2) + 0.002) / num.dpr
+            width: num.diameterDevice / num.dpr
             height: width
-            radius: num.dotRadius
+            radius: width / 2
             color: num.fg
         }
     }

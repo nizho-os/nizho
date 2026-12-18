@@ -1,12 +1,13 @@
 import QtQuick
 import QtTest
 import org.kde.kirigami as Kirigami
+import "DotPx.js" as DotPx
 import "../../desktop/plasma-dot-common"
 
 TestCase {
     name: "DotTile"
-    width: 260
-    height: 260
+    width: 600
+    height: 600
     when: windowShown
     visible: true
 
@@ -21,7 +22,7 @@ TestCase {
             property string kind: "w"
             property string shape: "square"
             property alias tile: t
-            width: 200; height: 200
+            width: DotPx.stage(200, Screen.devicePixelRatio); height: DotPx.stage(200, Screen.devicePixelRatio)
             Kirigami.Theme.inherit: false
             Kirigami.Theme.colorSet: Kirigami.Theme.Window
             Kirigami.Theme.backgroundColor: darkMode ? "#1b1b1b" : "#fafafa"
@@ -30,11 +31,10 @@ TestCase {
         }
     }
 
-    function near(a, b) { return Math.abs(a - b) <= 1 }
     function isColour(img, x, y, c) {
-        return near(img.red(x, y), c.r * 255) && near(img.green(x, y), c.g * 255) && near(img.blue(x, y), c.b * 255)
+        return DotPx.same(DotPx.px(img, x, y, Screen.devicePixelRatio), c)
     }
-    // Tile pixel (x, y) is stage pixel (x + 4, y + 4).
+    // Tile pixel (x, y) is stage pixel (x + 4, y + 4), in logical pixels.
     function at(x, y) { return [x + 4, y + 4] }
 
     function test_stepped_corner_and_body_in_every_kind_and_mode() {
@@ -67,6 +67,7 @@ TestCase {
         waitForRendering(s)
         var img = grabImage(s)
         verify(isColour(img, 4, 4, backdrop))
+        compare(DotPx.px(img, 4 + 96, 4 + 96, Screen.devicePixelRatio).a, 255)
         verify(isColour(img, 100, 100, s.tile.bg))
     }
 }
