@@ -22,8 +22,6 @@ PlasmoidItem {
         default: return "idle"
         }
     }
-    readonly property bool charging: bat.hasInternalBatteries && stateName === "charging"
-
 
     fullRepresentation: DotFrame {
         DotTile {
@@ -36,43 +34,31 @@ PlasmoidItem {
                                               bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold,
                                               i18n, i18np)
 
-            Row {
+            // Rows of the wall's tile: the number is 84 tall at full size, 56 when "100" is fitted.
+            readonly property var rows: Dot.cardRows(num.implicitHeight, Screen.devicePixelRatio)
+
+            DotLabel {
                 x: Dot.padding
                 y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
-                spacing: 4
-                DotLabel {
-                    text: i18n("BATTERY %")
-                    color: tile.sub
-                }
-                DotIcon {
-                    visible: root.charging
-                    name: "zap"
-                    fg: tile.fg
-                    cell: 1
-                    y: -1
-                }
+                text: i18n("BATTERY %")
+                color: tile.sub
             }
 
             DotNumber {
-                visible: bat.hasInternalBatteries
+                id: num
                 x: Dot.padding
-                y: 48
-                value: String(bat.percent)
+                y: tile.rows.numY
+                value: bat.hasInternalBatteries ? String(bat.percent) : "--"
                 maxWidth: parent.width - Dot.padding * 2
                 fg: tile.fg
             }
 
             DotLabel {
                 x: Dot.padding
-                width: parent.width - Dot.padding * 2
-                anchors.bottom: parent.bottom
-                anchors.bottomMargin: Dot.padding
-                text: BatteryText.status(bat.hasInternalBatteries, root.stateName, bat.pluggedIn,
-                                   bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold, i18n)
+                y: tile.rows.footY
+                text: BatteryText.short(bat.hasInternalBatteries, root.stateName, bat.pluggedIn,
+                                        bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold, i18n)
                 color: tile.sub
-                wrapMode: Text.WordWrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
             }
         }
     }

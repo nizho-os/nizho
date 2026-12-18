@@ -13,6 +13,15 @@ var capY = 20
 var numY = 58
 var footY = 158
 
+// Rows of a tile whose number is numH tall, as the wall lays them out (wall3.css: the number area is flex:1 between
+// the caption and the foot, 152 px inside). A number of 76 or more starts at numY and pushes the foot down
+// (84 -> foot 158); a shorter one is centred in the 76 px band above a foot that stays at 150.
+function cardRows(numH, dpr) {
+    if (numH >= 76)
+        return { numY: snap(numY, dpr), footY: snap(numY + numH + gap, dpr) }
+    return { numY: snap(numY + (76 - numH) / 2, dpr), footY: snap(150, dpr) }
+}
+
 var numberFont = "Nizho Dot"
 var textFont = "Geist"
 var labelFont = "Departure Mono"

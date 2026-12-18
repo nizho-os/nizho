@@ -866,7 +866,14 @@ class DotDataWidgets(unittest.TestCase):
         self.assertNotIn("Nothing", js)
         qml = (self.ROOT / "desktop/plasma-dot-battery/contents/ui/main.qml").read_text()
         self.assertIn("i18n", qml)
-        self.assertIn('visible: bat.hasInternalBatteries', qml)
+        self.assertIn('bat.hasInternalBatteries ? String(bat.percent) : "--"', qml)
+        self.assertIn("BatteryText.short(", qml)
+        self.assertIn("Dot.cardRows(num.implicitHeight", qml)
+        self.assertNotIn("DotIcon", qml)
+        self.assertNotRegex(qml, r"\bRow\s*\{")
+        for gone in ("battery-full", "battery-low", "battery-medium", "zap"):
+            self.assertFalse((self.ROOT / f"desktop/plasma-dot-common/icons/{gone}.svg").exists(), gone)
+            self.assertNotIn(f'"{gone}"', (self.COMMON / "DotGlyphs.js").read_text(), gone)
 
 
 if __name__ == "__main__":

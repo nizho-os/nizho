@@ -39,6 +39,32 @@ function status(hasInternal, state, pluggedIn, remainingMsec, percent, threshold
     return i18n("Not charging")
 }
 
+// The short line under the number on the tile: at most 10 characters, upper case. The time is PowerDevil's own
+// smoothed estimate passed in as remainingMsec, shown with a leading ~ because it is an estimate; 0 or missing never turns into a guess, it says "ON BATTERY".
+function short(hasInternal, state, pluggedIn, remainingMsec, percent, threshold, i18n) {
+    if (!hasInternal)
+        return i18n("NO BATTERY")
+    if (state === "discharging") {
+        if (!(remainingMsec > 0))
+            return i18n("ON BATTERY")
+        var p = parts(remainingMsec)
+        if (p.total < 1)
+            return i18n("UNDER 1M")
+        if (p.hours === 0)
+            return i18n("~%1M", p.minutes)
+        if (p.minutes === 0)
+            return i18n("~%1H", p.hours)
+        return i18n("~%1H %2M", p.hours, p.minutes)
+    }
+    if (state === "charging")
+        return i18n("CHARGING")
+    if (state === "full")
+        return i18n("FULL")
+    if (pluggedIn)
+        return keptAtThreshold(pluggedIn, threshold, percent) ? i18n("LIMIT %1%", threshold) : i18n("PLUGGED IN")
+    return i18n("ON BATTERY")
+}
+
 // The same thing in full words for a screen reader.
 function accessible(hasInternal, state, pluggedIn, remainingMsec, percent, threshold, i18n, i18np) {
     if (!hasInternal)
