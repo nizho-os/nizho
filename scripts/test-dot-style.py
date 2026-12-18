@@ -86,6 +86,8 @@ class DotCrispLint(unittest.TestCase):
     ROOT = pathlib.Path(ROOT)
     ALLOWED = {
         ("DotFrame.qml", "scale"): "whole-number scale only: its expression must use Math.floor (checked below)",
+        ("DotLabel.qml", "scale"): "device-pixel canvas: the scale is exactly 1 / devicePixelRatio (checked below)",
+        ("DotIcon.qml", "scale"): "device-pixel canvas: the scale is exactly 1 / devicePixelRatio (checked below)",
     }
     # Bare `Text {` blocks that are not labels yet. Each goes when its widget is redone.
     BARE_TEXT = {
@@ -123,6 +125,12 @@ class DotCrispLint(unittest.TestCase):
             for name, rx in self.RULES.items():
                 if rx.search(text):
                     self.assertIn((qml.name, name), self.ALLOWED, f"{qml.name} uses {name}")
+
+    def test_device_pixel_canvases_scale_by_exactly_one_over_dpr(self):
+        for name in ("DotLabel.qml", "DotIcon.qml"):
+            text = (self.ROOT / "desktop/plasma-dot-common" / name).read_text()
+            self.assertRegex(text, r"scale: 1 / (label\.dpr|Screen\.devicePixelRatio)\n", name)
+            self.assertIn("transformOrigin: Item.TopLeft", text, name)
 
     def test_the_frame_scale_is_a_whole_number(self):
         frame = (self.ROOT / "desktop/plasma-dot-common/DotFrame.qml").read_text()
@@ -612,11 +620,17 @@ class DotWidgetCommon(unittest.TestCase):
         got = self.objects_from_source()
         for key, sub in self.SUB.items():
             self.assertEqual(got[key][2].lower(), sub.lower(), key)
-        self.assertEqual(got[("acc", False)][2:], ("#9E0A0A0A", "#330A0A0A"))
-        self.assertEqual(got[("w", False)][3], "#210A0A0A")
-        self.assertEqual(got[("w", True)][3], "#26F2F2F0")
-        self.assertEqual(got[("inv", False)][3], "#33F2F2F0")
-        self.assertEqual(got[("inv", True)][3], "#260A0A0A")
+        # Solid colours measured from the still (wall3-orange.png, light wall on top, dark wall below).
+        self.assertEqual(got[("acc", False)][2:], ("#612813", "#C24A1F"))
+        self.assertEqual(got[("w", False)][3], "#DFDFDF")
+        self.assertEqual(got[("w", True)][3], "#363636")
+        self.assertEqual(got[("inv", False)][3], "#383838")
+        self.assertEqual(got[("inv", True)][3], "#CFCFCD")
+
+    def test_no_colour_token_has_alpha(self):
+        for key, vals in self.objects_from_source().items():
+            for v in vals:
+                self.assertRegex(v, r"^#[0-9A-Fa-f]{6}$", f"{key}: {v} is not a solid #RRGGBB")
 
     def test_no_rgba_strings_in_dot_js(self):
         self.assertNotIn("rgba(", (self.COMMON / "Dot.js").read_text())
@@ -639,7 +653,7 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertIn('var labelFont = "Departure Mono"', js)
         self.assertNotIn("labelPx", js)
         label = (self.COMMON / "DotLabel.qml").read_text()
-        for needle in ("DotFont.glyphs", "Dot.cellPx(2, Screen.devicePixelRatio)", "antialiasing: false",
+        for needle in ("DotFont.glyphs", "Math.round(2 * Screen.devicePixelRatio)", "antialiasing: false",
                        "text.toUpperCase()", "Accessible.name: text", "renderType: Text.NativeRendering"):
             self.assertIn(needle, label)
         self.assertNotIn("CurveRendering", label)

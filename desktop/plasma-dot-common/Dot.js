@@ -24,16 +24,18 @@ function snap(v, dpr) { return Math.round(v * dpr) / dpr }
 function cellPx(cell, dpr) { return Math.max(1, Math.round(cell * dpr)) / dpr }
 var monoFont = "Geist Mono"
 
-// kind: "w" tile, "inv" inverted tile, "acc" signal orange. Values are the wall's (wall3.css).
-// sub is the caption/secondary colour, dim the unlit parts (off dots, track).
+// kind: "w" tile, "inv" inverted tile, "acc" signal orange. Values are measured from the wall render
+// (wall3-orange.png, light only: there is no dark still, so the dark values are the same rule on the dark
+// tiles). sub is the caption/secondary colour, dim the unlit parts (off dots, track). Both are SOLID: the wall's
+// translucent colours blended over their tile, so no token has alpha and text never changes with what is behind.
 function colours(kind, dark) {
     if (kind === "inv")
-        return dark ? { bg: "#F2F2F0", fg: "#0A0A0A", sub: "#555555", dim: "#260A0A0A" }
-                    : { bg: "#0A0A0A", fg: "#F2F2F0", sub: "#A8A8A8", dim: "#33F2F2F0" }
+        return dark ? { bg: "#F2F2F0", fg: "#0A0A0A", sub: "#555555", dim: "#CFCFCD" }
+                    : { bg: "#0A0A0A", fg: "#F2F2F0", sub: "#A8A8A8", dim: "#383838" }
     if (kind === "acc")
-        return { bg: "#F05A24", fg: "#0A0A0A", sub: "#9E0A0A0A", dim: "#330A0A0A" }
-    return dark ? { bg: "#161616", fg: "#F2F2F0", sub: "#9C9C9C", dim: "#26F2F2F0" }
-                : { bg: "#FFFFFF", fg: "#0A0A0A", sub: "#5C5C5C", dim: "#210A0A0A" }
+        return { bg: "#F05A24", fg: "#0A0A0A", sub: "#612813", dim: "#C24A1F" }
+    return dark ? { bg: "#161616", fg: "#F2F2F0", sub: "#9C9C9C", dim: "#363636" }
+                : { bg: "#FFFFFF", fg: "#0A0A0A", sub: "#5C5C5C", dim: "#DFDFDF" }
 }
 
 // Page colour behind the wall.

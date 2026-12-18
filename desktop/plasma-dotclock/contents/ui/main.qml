@@ -35,7 +35,7 @@ PlasmoidItem {
                 x: Dot.padding
                 y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
                 text: ClockText.city(clock.timeZone) + (root.twelveHour ? " " + Qt.formatTime(root.now, "AP") : "")
-                color: tile.fg
+                color: tile.sub
                 elide: Text.ElideRight
                 width: parent.width - Dot.padding * 2
             }
@@ -50,7 +50,7 @@ PlasmoidItem {
                 x: Dot.padding
                 y: Dot.snap(Dot.footY, Screen.devicePixelRatio)
                 text: Qt.formatDate(root.now, "ddd d MMM")
-                color: tile.fg
+                color: tile.sub
             }
         }
     }

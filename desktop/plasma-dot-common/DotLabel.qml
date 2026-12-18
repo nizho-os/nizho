@@ -16,10 +16,13 @@ Item {
     property int maximumLineCount: 0
     property int elide: Text.ElideNone
 
-    readonly property real unit: Dot.cellPx(2, Screen.devicePixelRatio)
+    readonly property int unitDevice: Math.max(1, Math.round(2 * Screen.devicePixelRatio))
+    readonly property real unit: unitDevice / Screen.devicePixelRatio
+    readonly property real dpr: Screen.devicePixelRatio
     readonly property int lineCells: 11
     // The glyph grid's offset from its line top, on a whole device pixel.
-    readonly property real gridOffset: Math.round(-1.5 * unit * Screen.devicePixelRatio) / Screen.devicePixelRatio
+    readonly property int gridOffsetDevice: Math.round(-1.5 * unitDevice)
+    readonly property real gridOffset: gridOffsetDevice / Screen.devicePixelRatio
     readonly property string upper: text.toUpperCase()
     readonly property var chars: Array.from(upper)
     readonly property bool supported: {
@@ -95,16 +98,25 @@ Item {
         return all
     }
 
-    Repeater {
-        model: label.supported ? label.runs : []
-        Rectangle {
-            required property var modelData
-            x: modelData[0] * label.unit
-            y: modelData[1] * label.unit + label.gridOffset
-            width: modelData[2] * label.unit
-            height: label.unit
-            color: label.color
-            antialiasing: false
+    // The cells live in a canvas of whole device pixels (scale is exactly 1 / devicePixelRatio, so a canvas pixel is
+    // a device pixel). Qt snaps a Rectangle's edges to whole units of the item it sits in; in logical units that
+    // draws some cells one device pixel too wide at 125 % and 150 %.
+    Item {
+        id: canvas
+        visible: label.supported
+        scale: 1 / label.dpr
+        transformOrigin: Item.TopLeft
+        Repeater {
+            model: label.supported ? label.runs : []
+            Rectangle {
+                required property var modelData
+                x: modelData[0] * label.unitDevice
+                y: modelData[1] * label.unitDevice + label.gridOffsetDevice
+                width: modelData[2] * label.unitDevice
+                height: label.unitDevice
+                color: label.color
+                antialiasing: false
+            }
         }
     }
 

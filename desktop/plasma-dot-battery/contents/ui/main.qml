@@ -42,7 +42,7 @@ PlasmoidItem {
                 spacing: 4
                 DotLabel {
                     text: i18n("BATTERY %")
-                    color: tile.fg
+                    color: tile.sub
                 }
                 DotIcon {
                     visible: root.charging
@@ -69,7 +69,7 @@ PlasmoidItem {
                 anchors.bottomMargin: Dot.padding
                 text: BatteryText.status(bat.hasInternalBatteries, root.stateName, bat.pluggedIn,
                                    bat.smoothedRemainingMsec, bat.percent, bat.chargeStopThreshold, i18n)
-                color: tile.fg
+                color: tile.sub
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight

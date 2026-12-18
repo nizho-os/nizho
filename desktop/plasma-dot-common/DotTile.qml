@@ -15,6 +15,9 @@ Item {
     readonly property bool dark: Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark
     readonly property color bg: Dot.colours(kind, dark).bg
     readonly property color fg: Dot.colours(kind, dark).fg
+    // Caption/foot colour and the unlit colour of bars: solid, already blended over the tile.
+    readonly property color sub: Dot.colours(kind, dark).sub
+    readonly property color dim: Dot.colours(kind, dark).dim
     // The step and the ring are whole device pixels (at 1.25x: 5 and 3 device px).
     readonly property real step: Dot.snap(4, Screen.devicePixelRatio)
     readonly property real ringWidth: Dot.snap(2, Screen.devicePixelRatio)

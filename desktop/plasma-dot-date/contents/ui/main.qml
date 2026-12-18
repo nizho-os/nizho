@@ -40,7 +40,7 @@ PlasmoidItem {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: Dot.padding
                 text: Qt.locale().dayName(root.now.getDay(), Locale.LongFormat).toUpperCase()
-                color: tile.fg
+                color: tile.sub
             }
         }
     }

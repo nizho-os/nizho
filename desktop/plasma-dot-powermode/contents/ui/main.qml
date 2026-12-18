@@ -58,7 +58,7 @@ PlasmoidItem {
                 y: Dot.snap(Dot.capY, Screen.devicePixelRatio)
                 width: parent.width - Dot.padding * 2
                 text: root.notice !== "" ? root.notice : i18n("POWER MODE")
-                color: tile.fg
+                color: tile.sub
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight

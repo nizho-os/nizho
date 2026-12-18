@@ -73,7 +73,7 @@ PlasmoidItem {
                 text: root.configured
                     ? root.cityName.toUpperCase() + (root.twelveHour ? " " + Qt.formatTime(root.zoneNow, "AP").toUpperCase() : "")
                     : i18n("Pick a city")
-                color: tile.fg
+                color: tile.sub
                 elide: Text.ElideRight
             }
 
@@ -94,7 +94,7 @@ PlasmoidItem {
                 text: root.configured
                     ? Zones.relation(root.zoneOffset, root.localOffset, Zones.dayDifference(root.zoneNow, root.localNow), i18n)
                     : i18n("Click to choose")
-                color: tile.fg
+                color: tile.sub
                 wrapMode: Text.WordWrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
