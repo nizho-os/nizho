@@ -433,11 +433,14 @@ class DotWidgetCommon(unittest.TestCase):
         old = re.compile(r"3D5AFE|1F3FD1|5B7CFF|91,\s*124,\s*255|31,\s*63,\s*209|61,\s*90,\s*254", re.I)
         files = [self.ROOT / "desktop/NizhoDot.colors", self.ROOT / "desktop/NizhoDotLight.colors",
                  self.ROOT / "scripts/qml-tests"]
+        files += [self.ROOT / "nizho-shell/nizho-shell-common/src/theme.rs",
+                  self.ROOT / "nizho-shell/nizho-settings/src/main.rs",
+                  self.ROOT / "system/nizho-apply-look", self.ROOT / "scripts/test-oobe-apply.py"]
         for folder in self.folders():
             files.append(folder)
         for f in files:
             for p in ([f] if f.is_file() else [x for x in f.rglob("*") if x.is_file()]):
-                if p.suffix in (".qml", ".js", ".colors", ".json", ".xml", ".svg", ".tsv"):
+                if p.suffix in (".qml", ".js", ".colors", ".json", ".xml", ".svg", ".tsv", ".rs", ".py") or p.name == "nizho-apply-look":
                     self.assertIsNone(old.search(p.read_text()), str(p))
 
     def test_sizes(self):

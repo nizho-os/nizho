@@ -406,7 +406,7 @@ fn dot_clock_on() -> bool {
 }
 
 const STYLE_GROUP_NOTE: &str = "Changes the look of the desktop and Nizho's own apps. Your files and apps stay the same.";
-const DOT_ACCENT_NOTE: &str = "Dot uses black and white with one cobalt mark. Errors and delete buttons stay red. Your accent comes back when you switch to Nizho.";
+const DOT_ACCENT_NOTE: &str = "Dot uses black and white with one signal-orange mark. Errors and delete buttons stay red. Your accent comes back when you switch to Nizho.";
 
 /// True for a stored wallpaper path that is one of Nizho's own defaults (old single PNGs or the
 /// wallpaper packages), which follow the look, as opposed to a picture the user chose.
@@ -617,7 +617,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     });
 
     // Style: Nizho (the ribbon, an accent colour) or Dot (black and white, a dot-matrix clock,
-    // one cobalt mark). Both work with Light and Dark; nizho-apply-look does the switching.
+    // one signal-orange mark). Both work with Light and Dark; nizho-apply-look does the switching.
     let style_group = adw::PreferencesGroup::new();
     style_group.set_title("Style");
     style_group.set_description(Some(STYLE_GROUP_NOTE));
@@ -629,7 +629,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
          .style-preview-nizho { background-image: linear-gradient(160deg, #f4f1ea, #d9e8cf 55%, #eae6df); }\n\
          .style-preview-dot { background-color: #eeeeec; background-image: radial-gradient(circle, rgba(0,0,0,0.16) 1px, transparent 1.5px); background-size: 6px 6px; }\n\
          .style-preview-dot label { font-family: \"Nizho Dot\"; font-size: 26px; color: #111111; }\n\
-         .style-mark { min-width: 6px; min-height: 6px; border-radius: 3px; background: #1F3FD1; }\n",
+         .style-mark { min-width: 6px; min-height: 6px; border-radius: 3px; background: #F05A24; }\n",
     );
     if let Some(display) = gtk4::gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(&display, &style_css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);

@@ -1,5 +1,5 @@
 // Dot analog clock: hour, minute and an optional second hand on a round Dot tile, local time.
-// The second hand takes the cobalt mark of the tile; it is off when "Show the seconds hand" is off.
+// The second hand is the tile's plain text colour; it is off when "Show the seconds hand" is off.
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore

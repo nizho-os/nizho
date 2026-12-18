@@ -502,7 +502,7 @@ fn stylesheet_base_dark(accent: &Rgb) -> String {
 }
 
 
-// ── The Dot style: grey, hairlines, dot-matrix type, one cobalt mark ──────────
+// ── The Dot style: grey, hairlines, dot-matrix type, one signal-orange mark ──────────
 // Chosen with `nizho-apply-look --style dot` (saved in ~/.config/nizho-style). It has no accent:
 // every accent token is ink, and the only colour is `mark`, on the selected-row bar and focus marks.
 // Palette from arka-design-system's dot mock: bg, surface, sunk, ink, ink2, ink3 and the line.
@@ -534,7 +534,7 @@ pub const DOT_PALETTE_DARK: &str = "
 @define-color accent_color       #f2f2f0;
 @define-color accent_bg_color    #f2f2f0;
 @define-color accent_fg_color    #0a0a0a;
-@define-color mark #5B7CFF;
+@define-color mark #F05A24;
 @define-color window_bg_color    #0a0a0a;
 @define-color window_fg_color    #f2f2f0;
 @define-color view_bg_color      #141414;
@@ -581,7 +581,7 @@ pub const DOT_PALETTE_LIGHT: &str = "
 @define-color accent_color       #111111;
 @define-color accent_bg_color    #111111;
 @define-color accent_fg_color    #eeeeec;
-@define-color mark #1F3FD1;
+@define-color mark #F05A24;
 @define-color window_bg_color    #eeeeec;
 @define-color window_fg_color    #111111;
 @define-color view_bg_color      #f7f7f5;
@@ -604,7 +604,7 @@ pub const DOT_PALETTE_LIGHT: &str = "
 /// What the Dot style changes on top of [`TOKENS`]: dot-matrix type for titles, Geist for text and Geist Mono
 /// for `.mono` (named on windows, popovers and dialogs only, never `*`, so titles and the setup apps keep their
 /// fonts), hairline borders, and the one
-/// cobalt mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
+/// signal-orange mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
 /// than the apps' own, so these win whatever order the providers load in.
 pub const DOT_TOKENS: &str = "
 /* ── Dot style ───────────────────────────────────────── */
@@ -673,7 +673,7 @@ fn install(css: &str, priority: u32) {
 }
 
 /// Dot rules that must beat an app's own stylesheet (apps add theirs at APPLICATION priority, above
-/// the shared theme): the cobalt mark on the selected sidebar row and its keyboard focus ring. Loaded by
+/// the shared theme): the signal-orange mark on the selected sidebar row and its keyboard focus ring. Loaded by
 /// follow_look() into a second provider just above APPLICATION; empty for the Nizho style.
 pub fn dot_overrides(style: Style) -> &'static str {
     match style {
@@ -1081,7 +1081,7 @@ mod tests {
     fn mark_only_marks_the_selected_bar_and_focus() {
         for dark in [true, false] {
             let css = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
-            let mark_lines: Vec<&str> = css.lines().filter(|l| l.contains(if dark { "#5B7CFF" } else { "#1F3FD1" })).collect();
+            let mark_lines: Vec<&str> = css.lines().filter(|l| l.contains("#F05A24")).collect();
             assert_eq!(mark_lines.len(), 1, "{mark_lines:?}");
             assert!(mark_lines[0].contains("@define-color mark"));
             // The rules that use it sit in dot_overrides(), above the apps' own stylesheets.
