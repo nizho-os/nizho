@@ -9,8 +9,12 @@ function fill(s) {
     return s.replace(/%(\d)/g, function (m, n) { return args[n - 1] })
 }
 
-// "Asia/Kolkata" -> "Kolkata", "America/Argentina/Buenos_Aires" -> "Buenos Aires", "Etc/GMT+5" -> "GMT+5".
+// "Asia/Kolkata" -> "Kolkata", "America/Argentina/Buenos_Aires" -> "Buenos Aires". The Etc zones use the POSIX
+// sign, which is reversed: "Etc/GMT+5" is five hours BEHIND UTC, so it is named "GMT\u22125"; "Etc/GMT-9" -> "GMT+9".
 function city(id) {
+    var etc = /^Etc\/GMT([+\-])(\d{1,2})$/.exec(String(id))
+    if (etc)
+        return "GMT" + (etc[1] === "+" ? MINUS : "+") + Number(etc[2])
     var parts = String(id).split("/")
     return parts[parts.length - 1].replace(/_/g, " ")
 }

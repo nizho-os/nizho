@@ -20,7 +20,10 @@ TestCase {
         compare(Z.city("America/Argentina/Buenos_Aires"), "Buenos Aires")
         compare(Z.city("America/Port-au-Prince"), "Port-au-Prince")
         compare(Z.city("America/St_Johns"), "St Johns")
-        compare(Z.city("Etc/GMT+5"), "GMT+5")
+        compare(Z.city("Etc/GMT+5"), "GMT\u22125")
+        compare(Z.city("Etc/GMT-9"), "GMT+9")
+        compare(Z.city("Etc/GMT+12"), "GMT\u221212")
+        compare(Z.city("Etc/GMT-14"), "GMT+14")
         compare(Z.city("UTC"), "UTC")
     }
     function test_filter() {
