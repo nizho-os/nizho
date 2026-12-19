@@ -67,7 +67,7 @@ The order matters. Signing with the new key first locks out every computer that 
 learned it.
 
 1. Publish an image, signed with the current key, whose policy trusts the current and the new key.
-2. Wait. There is no telemetry, so nobody can know how many computers have taken that image.
+2. Wait. We can't tell how many computers have taken that image: registry pull counts show downloads, not installs.
    Choose a period and write it in the release notes.
 3. During the wait, sign each image with both keys. A computer with the old policy accepts it
    through the old signature. This needs a second `cosign sign` in `image.yml`.
