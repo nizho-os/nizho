@@ -13,12 +13,13 @@
 #       the zone if it is "nizho-home"; a zone the user set some other way is left alone.
 #
 # Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set unprivileged and honours NIZHO_NMCLI. Without that
-# variable it is ignored.
+# variable (or when run as root) it is ignored.
 
 HOME_ZONE=nizho-home
 NMCLI=nmcli
 
-if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ]; then
+# The test variables are ignored when run as root.
+if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     NMCLI=${NIZHO_NMCLI:-$NMCLI}
 fi
 
