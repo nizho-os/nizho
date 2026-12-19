@@ -61,7 +61,7 @@ jobs:
           sudo mount --bind /mnt/containers /var/lib/containers
           df -h / /mnt
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
       # When only scripts/live-iso changed since an ISO this branch already built, test that
       # ISO instead of building the same one again (about 12 minutes instead of 33).
@@ -85,7 +85,7 @@ jobs:
 
       - name: Download that ISO
         if: steps.reuse.outputs.run != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: nizho-live-iso
           path: /mnt/out
@@ -137,7 +137,7 @@ jobs:
 
       - name: Download the image
         if: steps.reuse.outputs.run == '' && steps.image.outputs.run != ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: nizho-build-image
           path: /mnt/handoff
@@ -195,7 +195,7 @@ jobs:
       # earlier ISO it is uploaded again, so the test jobs always take it from here.
       - name: Keep the ISO
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: nizho-live-iso
           path: /mnt/out/
@@ -221,10 +221,10 @@ jobs:
           sudo chown "$USER" /mnt/out
           df -h / /mnt
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
       - name: Download the ISO
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (v4.3.0)
         with:
           name: nizho-live-iso
           path: /mnt/out
@@ -267,7 +267,7 @@ jobs:
 
       - name: Keep the test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: live-iso-test-${{ matrix.layout }}
           path: /mnt/test-out/
