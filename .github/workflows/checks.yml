@@ -43,6 +43,9 @@ on:
       - "system/zram/60-nizho-low-memory.conf"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/nizho-crest/**"
+      - "system/nizho-crest-switch"
+      - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
@@ -133,6 +136,9 @@ on:
       - "system/zram/60-nizho-low-memory.conf"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/nizho-crest/**"
+      - "system/nizho-crest-switch"
+      - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
@@ -269,6 +275,8 @@ jobs:
         run: python3 -I -m unittest discover -s apps -p 'test_*.py'
       - name: Test that update and upkeep jobs wait for meeting mode, against fakes
         run: shellcheck system/nizho-meeting-wait && sh -n system/nizho-meeting-wait && python3 -I scripts/test-meeting-wait.py
+      - name: Check that the Crest on/off switch is plain POSIX shell
+        run: shellcheck system/nizho-crest-switch && sh -n system/nizho-crest-switch
 
   rust:
     runs-on: ubuntu-24.04
@@ -341,6 +349,8 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
+      - name: Test Crest's contour maths
+        run: QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
