@@ -80,6 +80,10 @@ RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake 
 # Pastes what was picked in the clipboard history, Meta + V (desktop/clipboard/).
 COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/nizho-paste
+# Crest, the tab at the top edge of each screen (desktop/nizho-crest). QML is read from /usr/share/nizho-crest/qml at run time.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q qt6-qtsvg-devel
+COPY desktop/nizho-crest/ /build-crest/
+RUN cmake -S /build-crest -B /build-crest/out -DCMAKE_BUILD_TYPE=Release -DCREST_QML_DIR=/usr/share/nizho-crest/qml && cmake --build /build-crest/out -j"$(nproc)"
 
 # Stage 2c2: Nizho touchpad gestures, a KWin binary plugin (desktop/kwin-gestures/).
 # KWin loads binary plugins only when built for its exact release, so the version of
@@ -178,6 +182,13 @@ COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
+# Crest: its QML, the KWin script that reports full-screen windows (on by default), a hidden launcher entry
+# for the portal and shortcut ids, the user service that runs it, and the switch that turns it off.
+COPY desktop/nizho-crest/qml/ /usr/share/nizho-crest/qml/
+COPY desktop/nizho-crest/kwin-script /usr/share/kwin/scripts/nizho-crest-cover
+COPY desktop/nizho-crest/org.nizho.crest.desktop /usr/share/applications/org.nizho.crest.desktop
+COPY system/systemd/nizho-crest.service /usr/lib/systemd/user/nizho-crest.service
+COPY system/nizho-crest-switch /usr/libexec/nizho-crest-switch
 # Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
 # The developer container: compilers and languages in one distrobox container (system/nizho-dev).
@@ -320,6 +331,7 @@ COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizh
 COPY --from=wheel-builder /build/out/nizho-wheel /usr/bin/nizho-wheel
 COPY --from=wheel-builder /build-edit/out/nizho-edit /usr/bin/nizho-edit
 COPY --from=wheel-builder /build-paste/nizho-paste /usr/libexec/nizho-paste
+COPY --from=wheel-builder /build-crest/out/nizho-crest /usr/bin/nizho-crest
 COPY --from=vara-builder /out/vara /usr/bin/vara
 COPY --from=vara-builder /out/hub /usr/share/vara/hub
 
@@ -891,6 +903,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     dnf install --setopt=keepcache=True -y -q google-carlito-fonts google-crosextra-caladea-fonts \
       liberation-sans-fonts liberation-serif-fonts liberation-mono-fonts
+# The setup titles use Noto Serif (Crest will, once its pages have text); named here so it stays installed.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True -y -q google-noto-serif-fonts
 # Packages a mainstream desktop ships. In Fedora 44 the KDE environment above already pulls in all of
 # these except the scanner ones; naming them keeps them if Fedora's groups change.
 #  - accessibility: the Orca screen reader, its speech service and voice, and Plasma's on-screen keyboard.
@@ -962,10 +977,10 @@ RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate && \
-    systemctl --global enable nizho-backup.timer nizho-priority.service
+    systemctl --global enable nizho-backup.timer nizho-priority.service nizho-crest.service
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
@@ -1021,7 +1036,7 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-crest \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
 # The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for
