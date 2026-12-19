@@ -52,12 +52,19 @@ struct NizhoTray {
     drifts_today: usize,
     recent: Vec<Event>,
     nizhod_up: bool,
+    /// nizhod answered, but its last check is too old to trust (shown as "Not recently checked").
+    stale: bool,
 }
 
 impl NizhoTray {
     fn header(&self) -> String {
         if !self.nizhod_up {
-            return "Status unknown — no fresh privacy check".to_string();
+            // Same words as the dashboard: an old check is "Not recently checked"; no answer is "Unavailable".
+            return if self.stale {
+                "Not recently checked — no fresh privacy check".to_string()
+            } else {
+                "Unavailable — no fresh privacy check".to_string()
+            };
         }
         if self.level == Level::Warn && self.enf.dns_user_off {
             return "DNS isn't encrypted on this network — you allowed it".to_string();
@@ -471,12 +478,17 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
 
 /// One reading of nizhod and the event log: what the tray shows right now.
 async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
-    let enf = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let (enf, stale) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let sys = zbus::Connection::system().await.ok()?;
         let proxy = NizhodProxy::builder(&sys)
             .cache_properties(zbus::proxy::CacheProperties::No).build().await.ok()?;
-        read_enforcement(&proxy).await
-    }).await.ok().flatten();
+        let enf = read_enforcement(&proxy).await;
+        // An answer that is too old is a stale check; no answer at all is unavailable.
+        let stale = enf.is_none()
+            && proxy.last_check().await.ok()
+                .is_some_and(|last| last != 0 && !check_is_fresh(Some(last), t, POLL_SECS));
+        Some((enf, stale))
+    }).await.ok().flatten().unwrap_or((None, false));
     let events = read_events();
     let drifts_today = drifts_since(&events, utc_midnight(t));
     let recent_drift = events.iter().any(|e| e.is_drift() && e.ts >= t.saturating_sub(RECENT_DRIFT_WINDOW));
@@ -486,7 +498,7 @@ async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
         None => (Enforcement::default(), false),
     };
     let lvl = if nizhod_up { level(&enf_now, recent_drift) } else { Level::Critical };
-    let tray = NizhoTray { enf: enf_now, level: lvl, drifts_today, recent: events.clone(), nizhod_up };
+    let tray = NizhoTray { enf: enf_now, level: lvl, drifts_today, recent: events.clone(), nizhod_up, stale };
     (tray, events)
 }
 
@@ -561,14 +573,16 @@ mod tests {
     fn unknown_status_hides_positive_rows_and_uses_neutral_icon() {
         let tray = NizhoTray::default();
         assert_eq!(tray.icon_name(), "dialog-question-symbolic");
-        assert!(tray.header().starts_with("Status unknown"));
+        assert!(tray.header().starts_with("Unavailable"));
+        let stale = NizhoTray { stale: true, ..NizhoTray::default() };
+        assert!(stale.header().starts_with("Not recently checked"));
         assert_eq!(tray.menu().len(), 3);
     }
 
     #[test]
     fn status_line_never_reports_ok_without_a_fresh_check() {
         let tray = NizhoTray::default();
-        assert!(status_line(&tray).starts_with("unknown\tStatus unknown"));
+        assert!(status_line(&tray).starts_with("unknown\tUnavailable"));
         let up = NizhoTray { nizhod_up: true, ..NizhoTray::default() };
         assert_eq!(status_line(&up), "ok\tPrivacy settings are in place");
     }
