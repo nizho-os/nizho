@@ -34,7 +34,8 @@ TIMER=nizho-remote-login-off
 OFFAT=/etc/nizho/remote-login-off-at
 NOW=
 
-if [ "${NIZHO_REMOTE_LOGIN_TEST:-}" = 1 ]; then
+# The test variables are ignored when run as root.
+if [ "${NIZHO_REMOTE_LOGIN_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     STATE=${NIZHO_REMOTE_LOGIN_STATE:-$STATE}
     DROPIN=${NIZHO_REMOTE_LOGIN_DROPIN:-$DROPIN}
     OFFAT=${NIZHO_REMOTE_LOGIN_OFFAT:-$OFFAT}

@@ -97,6 +97,9 @@ impl Enforcement {
                     DNS_UNREACHABLE_TEXT.into()
                 } else if self.dns_offline {
                     DNS_OFFLINE_TEXT.into()
+                } else if self.dns_detail == "Unknown" {
+                    // "Unknown" is the internal value for an unreadable status; people see "Unavailable".
+                    "Unavailable".into()
                 } else {
                     self.dns_detail.clone()
                 },

@@ -294,7 +294,7 @@ fn value_row(title: &str, icon: &str) -> (adw::ActionRow, gtk4::Label) {
 fn build_health_group() -> (adw::PreferencesGroup, HealthRows) {
     let group = adw::PreferencesGroup::new();
     group.set_title("System Health");
-    group.set_description(Some("Your machine's reliability — watched locally, shared with no one"));
+    group.set_description(Some("Your computer's reliability, measured on this computer. Nizho doesn't send it anywhere."));
 
     let verdict = adw::ActionRow::new();
     verdict.set_title("Checking system health…");
@@ -382,9 +382,9 @@ fn apply_health(r: &crate::state::ReliabilityState, rows: &HealthRows) {
     // When the numbers above were taken, so they are never mistaken for "right now".
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     rows.group.set_description(Some(&if r.sampled_at > 0 && r.sampled_at <= now {
-        format!("Your machine's reliability, watched locally and shared with no one. Sampled {}.", ago(now - r.sampled_at))
+        format!("Your computer's reliability, measured on this computer. Nizho doesn't send it anywhere. Sampled {}.", ago(now - r.sampled_at))
     } else {
-        "Your machine's reliability, watched locally and shared with no one.".to_string()
+        "Your computer's reliability, measured on this computer. Nizho doesn't send it anywhere.".to_string()
     }));
 
     // Predictions are a HEURISTIC — always framed as *possible*, never certain.
@@ -737,7 +737,7 @@ pub fn build(
     // ── Activity ─────────────────────────────────────────────────────────────
     let timeline_content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     populate_timeline(&timeline_content);
-    let activity = page("Activity", "What Nizho recorded on this computer. Nothing here leaves it.", &timeline_content);
+    let activity = page("Activity", "What Nizho recorded on this computer. It stays here: Nizho doesn't send it anywhere.", &timeline_content);
 
     // ── Health (nizho-pulse: read-only, estimates labelled as such) ───────────
     let (health_group, health_rows) = build_health_group();
