@@ -1,0 +1,316 @@
+// Crest shell: the window logic (states, springs, sizes, masks, input). No colours, sizes or page
+// lists here: they come from the look (`Look`, Frame.qml). Springs: `td` = depth of the tide tab
+// (0 flat .. tideDepth), `p` = open morph (0 tab .. 1 panel). Hidden = window unmapped.
+import QtQuick
+import QtQuick.Window
+import "Motion.js" as Motion
+import "Contour.js" as Contour
+
+Window {
+    id: win
+    property string screenName: ""
+    readonly property var look: Look
+    readonly property var geo: Look.geo
+    readonly property var tm: Look.timing
+    readonly property real dpr: Screen.devicePixelRatio
+    readonly property var bnd: Contour.bounds(geo)
+    readonly property bool reduced: Host.reduced
+    readonly property real slow: Host.slow
+
+    // state
+    property bool live: false
+    property bool wantOpen: false
+    property bool pinned: false
+    property bool covered: false
+    property bool mapped: false
+    property bool big: false
+    property bool moving: false
+    property bool growing: false
+    property string label: ""
+    property real td: 0
+    property real p: 0
+    property real tdT: 0
+    property real pT: 0
+    property real xf: 1           // reduced-motion cross-fade progress, 0 old .. 1 new
+    property bool xfOn: false     // an old shape is still drawn
+    property var oldFace: facePts   // first value only; crossFade() assigns snapshots
+    property var oldEdge: edgePts
+    property int oldSize: 0       // 0 nothing, 1 tab, 2 panel
+    property real lastTick: 0     // 0 = first frame of a motion, 1 after it
+    property var vel: ({ td: 0, p: 0 })
+    readonly property real pc: Math.max(0, Math.min(1, p))
+    readonly property real dEff: td * (1 - pc) + geo.openDepth * pc
+
+    readonly property var outline: Contour.shape(geo, pc, dEff, dpr, width / 2)
+    readonly property var facePts: toPoints(outline.points, false)
+    readonly property var edgePts: toPoints(outline.points, true)
+    readonly property int mainSize: pc > 0.5 ? 2 : (td > 0.01 ? 1 : 0)
+    // Cross-fade: the bigger shape carries the fade, the smaller one stays whole under or over it, so the
+    // overlap never thins out (the tab lies inside the panel and both faces are one colour).
+    readonly property real mainOpacity: !xfOn ? 1 : (mainSize >= oldSize ? xf : 1)
+    readonly property real oldOpacity: !xfOn ? 0 : (oldSize > mainSize ? 1 - xf : 1)
+    readonly property bool oldOnTop: xfOn && oldSize > mainSize
+    function toPoints(pts, edge) {
+        var a = [], o = 0.5 / dpr
+        for (var i = 0; i < pts.length; i++) a.push(Qt.point(pts[i].x, edge && pts[i].y > 0 ? pts[i].y - o : pts[i].y))
+        return a
+    }
+
+    visible: mapped
+    color: "transparent"
+    title: "Crest"
+    width: (big || Host.fixedSizing) ? bnd.open.w : bnd.compact.w
+    height: (big || Host.fixedSizing) ? bnd.open.h : bnd.compact.h
+
+    // ---- masks ----
+    function tidePoly() {
+        var cx = ((big || Host.fixedSizing) ? bnd.open.w : bnd.compact.w) / 2
+        var c = Contour.tide(geo.tabHalfW, geo.tideDepth, geo.tideShoulder, dpr, cx)
+        var a = []
+        for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
+        return a
+    }
+    function openPoly() {
+        var c = Contour.shape(geo, 1, geo.openDepth, dpr, bnd.open.w / 2)
+        var a = []
+        for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
+        return a
+    }
+
+    // ---- motion bookkeeping: every begin has exactly one frames event (settled or interrupted) ----
+    function begin(name) {
+        if (moving) Host.endMotion(win, label, "interrupted")
+        if (!moving) lastTick = 0
+        else { Host.log("retarget", { vtd: vel.td, vp: vel.p, to: name }); retargetLog = true }
+        label = name
+        Host.beginMotion(win, name)
+        moving = true
+    }
+    function finish(reason) {
+        if (!moving) return
+        moving = false
+        Host.endMotion(win, label, reason)
+    }
+    function map() {
+        if (mapped || covered) return
+        awaitFirst = true; firstTimer.restart()
+        mapped = true
+    }
+    function unmapIfIdle() {
+        if (!live && !wantOpen && td < 0.01 && p < 0.001 && !growing) {
+            big = false
+            if (!Host.idleHidden && !covered) Host.setMask(win, [], "idle")   // masked idle: stays mapped, no input
+            else mapped = false
+        }
+    }
+
+    // ---- public operations ----
+    function setLive(on) {
+        if (on === live) return
+        live = on
+        if (covered) { td = on ? geo.tideDepth : 0; tdT = td; return }
+        if (on) {
+            map()
+            if (reduced) {
+                if (wantOpen) { td = tdT = geo.tideDepth; vel.td = 0 }
+                else crossFade("fade-in", function () { td = tdT = geo.tideDepth; vel.td = 0; Host.setMask(win, tidePoly(), "tab") }, null)
+            } else {
+                tdT = geo.tideDepth
+                if (!wantOpen) Host.setMask(win, tidePoly(), "before-swell")
+                begin("swell")
+            }
+        } else {
+            if (wantOpen) { closePanel(); return }
+            if (reduced) crossFade("fade-out", function () { td = tdT = 0; vel.td = 0; Host.setMask(win, [], "idle") }, function () { unmapIfIdle() })
+            else { tdT = 0; begin("ebb") }
+        }
+    }
+    function togglePanel(openWhenIdle) {
+        if (covered) return
+        if (wantOpen) { closePanel(); return }
+        if (!live && !openWhenIdle) return
+        openPanel(true)
+    }
+    function openPanel(pin) {
+        if (covered || wantOpen) return
+        wantOpen = true; pinned = pin
+        map()
+        growing = true
+        big = true
+        Host.setMask(win, live ? tidePoly() : [], "grow")
+        if (Host.fixedSizing) Qt.callLater(startOpen); else growTimer.restart()
+    }
+    function checkGrow() {
+        if (growing && width === bnd.open.w && height === bnd.open.h) Qt.callLater(startOpen)
+    }
+    function startOpen() {
+        if (!growing) return
+        growing = false
+        growTimer.stop()
+        Host.setMask(win, openPoly(), "before-open")
+        if (pinned) Host.setKeyboard(win, true)
+        content.forceActiveFocus()
+        if (reduced) {
+            crossFade("fade-in", function () { p = pT = 1; vel.p = 0 }, null)
+        } else {
+            pT = 1
+            begin("open")
+        }
+    }
+    function closePanel() {
+        if (!wantOpen) return
+        wantOpen = false; pinned = false
+        hoverOpenTimer.stop(); hoverCloseTimer.stop()
+        if (growing) { growing = false; growTimer.stop(); p = pT = 0; settleClosed(); return }
+        Host.setKeyboard(win, false)
+        tdT = live ? geo.tideDepth : 0
+        if (reduced) {
+            crossFade("fade-out", function () { p = pT = 0; vel.p = 0; td = tdT; Host.setMask(win, live ? tidePoly() : [], "closing") }, function () { settleClosed() })
+        } else {
+            pT = 0
+            begin("close")
+        }
+    }
+    function settleClosed() {
+        Host.setMask(win, live ? tidePoly() : [], "after-close")
+        big = false
+        if (live) Host.setMask(win, tidePoly(), "compact")
+        unmapIfIdle()
+    }
+    function setCovered(c) {
+        if (c === covered) return
+        covered = c
+        if (c) {
+            finish("covered")
+            xfA.stop(); xfOn = false; xf = 1
+            if (wantOpen || growing) { Host.setKeyboard(win, false) }
+            wantOpen = false; pinned = false; growing = false
+            p = pT = 0; vel.p = 0; td = tdT; vel.td = 0
+            big = false; mapped = false
+        } else if (live) {
+            td = tdT = geo.tideDepth
+            mapped = true
+            Host.setMask(win, tidePoly(), "uncovered")
+        } else if (!Host.idleHidden) {
+            mapped = true
+            Host.setMask(win, [], "idle")
+        }
+    }
+    function growOnly() { big = true; Host.setMask(win, tidePoly(), "grow-only") }
+
+    // ---- reduced motion: cross-fade between the old and the new shape, both drawn, no morph ----
+    property var xfThen: null
+    function crossFade(name, apply, then) {
+        if (xfA.running || xfOn) { xfA.stop(); xfOn = false; finish("interrupted") }
+        oldFace = facePts; oldEdge = edgePts; oldSize = mainSize
+        apply()
+        xfThen = then
+        xf = 0; xfOn = true
+        begin(name)
+        xfA.from = 0; xfA.to = 1
+        xfA.duration = tm.fadeMs * slow
+        if (Host.fadeHoldAt >= 0) { xf = Host.fadeHoldAt; Host.log("fadeHeld", { x: xf }); return }   // test hook
+        xfA.start()
+    }
+    function fadeSeek(x) { if (xfOn && !xfA.running) { xf = x; Host.log("fadeSeek", { x: x }) } }   // test hook, only while held
+    function fadeResume() {
+        if (!xfOn || xfA.running) return
+        xfA.from = xf; xfA.to = 1
+        xfA.duration = tm.fadeMs * slow * (1 - xf)
+        xfA.start()
+    }
+    NumberAnimation {
+        id: xfA
+        target: win
+        property: "xf"
+        onFinished: {
+            win.xf = 1; win.xfOn = false
+            win.finish("settled")
+            var f = win.xfThen; win.xfThen = null
+            if (f) f()
+            else win.unmapIfIdle()
+        }
+    }
+
+    // ---- springs: run only while something moves ----
+    FrameAnimation {
+        id: tick
+        running: win.moving && !win.xfOn && !win.awaitFirst
+        onTriggered: {
+            // frameTime is the gap to the previous frame, so a double tick in one frame cannot give dt 0
+            var dt = (win.lastTick > 0 ? Math.min(0.033, tick.frameTime) : 1 / 60) / win.slow
+            win.lastTick = 1
+            win.td = Math.max(0, Motion.spring(win.vel, "td", win.td, win.tdT, win.tm.swellK, win.tm.swellRatio, dt))
+            win.p = Motion.spring(win.vel, "p", win.p, win.pT, win.tm.openK, win.tm.openRatio, dt)
+            if (win.retargetLog) { win.retargetLog = false; Host.log("afterRetarget", { vtd: win.vel.td, vp: win.vel.p, td: win.td, p: win.p }) }
+            if (Host.trace) Host.traceFrame(win.td, win.p, win.vel.td, win.vel.p)
+            // settled once the move is below a quarter device pixel and a frame of the current speed is too
+            var q = 0.25 / win.dpr
+            if (Math.abs(win.td - win.tdT) < q && Math.abs(win.vel.td) * 0.017 < q
+                    && Math.abs(win.p - win.pT) * win.geo.openDepth < q && Math.abs(win.vel.p) * 0.017 * win.geo.openDepth < q) {
+                win.td = win.tdT; win.p = win.pT; win.vel.td = 0; win.vel.p = 0
+                var was = win.label
+                win.finish("settled")
+                if (was === "close") win.settleClosed()
+                else if (was === "ebb") win.unmapIfIdle()
+            }
+        }
+    }
+    Timer { id: growTimer; interval: 300; onTriggered: win.startOpen() }
+    // called by the host once the layer-shell properties are set
+    function start() {
+        if (covered) return
+        if (!Host.idleHidden) { mapped = true; Host.setMask(win, [], "idle") }
+        else if (Host.prewarm) { prewarming = true; Host.setMask(win, [], "prewarm"); mapped = true }
+    }
+    property bool retargetLog: false
+    property bool prewarming: false
+    // The spring clock starts at the first frame the compositor got after a fresh map, so a late first
+    // frame (window creation) cannot turn into one big time step.
+    property bool awaitFirst: false
+    onFrameSwapped: {
+        if (prewarming) { prewarming = false; mapped = false; Host.log("prewarmed", {}) }
+        if (awaitFirst) { awaitFirst = false; lastTick = 0 }
+    }
+    Timer { id: firstTimer; interval: 400; onTriggered: win.awaitFirst = false }
+    onWidthChanged: checkGrow()
+    onHeightChanged: checkGrow()
+    onActiveChanged: {
+        Host.log("activeChanged", { screen: screenName, active: active })
+        if (!active && pinned && wantOpen) closePanel()
+    }
+
+    // ---- input ----
+    Timer { id: hoverOpenTimer; interval: win.tm.hoverOpenMs; onTriggered: if (win.live && !win.wantOpen) win.openPanel(false) }
+    Timer { id: hoverCloseTimer; interval: win.tm.hoverCloseMs; onTriggered: if (win.wantOpen && !win.pinned) win.closePanel() }
+
+    Item {
+        id: content
+        anchors.fill: parent
+        focus: true
+        Keys.onEscapePressed: { Host.log("esc", {}); win.closePanel() }
+        Keys.onPressed: (e) => { if (Host.trace) Host.log("key", { key: e.key }); e.accepted = false }
+
+        Loader {
+            id: frameLoader
+            anchors.fill: parent
+            Component.onCompleted: setSource(Host.frameUrl, { shell: win })
+        }
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            onEntered: { hoverCloseTimer.stop(); if (win.live && !win.wantOpen && !win.covered) hoverOpenTimer.restart() }
+            onExited: { hoverOpenTimer.stop(); if (win.wantOpen && !win.pinned) hoverCloseTimer.restart() }
+            onClicked: {
+                Host.log("click", { x: mouseX, y: mouseY, open: win.wantOpen })
+                if (!win.wantOpen) { if (win.live) win.openPanel(true) }
+                else if (!win.pinned) { win.pinned = true; hoverCloseTimer.stop(); Host.setKeyboard(win, true) }
+            }
+        }
+        DropArea {
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            onDropped: (d) => { if (Host.trace) Host.log("drop", { count: d.urls.length, open: win.wantOpen }); d.accept() }
+        }
+    }
+}
