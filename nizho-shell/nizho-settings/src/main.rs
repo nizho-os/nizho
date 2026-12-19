@@ -928,7 +928,7 @@ fn page_privacy() -> gtk4::Widget {
     let group = adw::PreferencesGroup::new();
     for (title, subtitle, program) in [
         ("Privacy dashboard", "Which privacy settings are in place right now, as last checked.", "nizho-dashboard"),
-        ("App permissions", "What apps installed with Capsule are allowed to use.", "nizho-perms"),
+        ("App permissions", "What apps installed with App Library are allowed to use.", "nizho-perms"),
     ] {
         let row = adw::ActionRow::new();
         row.set_title(title);
@@ -1740,7 +1740,7 @@ fn page_developer() -> gtk4::Widget {
     let hub_group = adw::PreferencesGroup::new();
     hub_group.set_title("VARA Hub on this computer");
     hub_group.set_description(Some(
-        "A web view of the repositories in your VARA folder. Only this computer can reach it.",
+        "A web view of the repositories in your VARA folder. It listens only on this computer; other computers can't reach it.",
     ));
     let hub_row = adw::SwitchRow::new();
     hub_row.set_title("Run the VARA Hub");

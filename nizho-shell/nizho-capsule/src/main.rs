@@ -171,7 +171,7 @@ fn build_ui(app: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Capsule")
+        .title("App Library")
         .default_width(720)
         .default_height(640)
         .build();
@@ -244,7 +244,7 @@ fn build_apps_tab(
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let header = nizho_shell_common::theme::page_header(
-        "Capsule",
+        "App Library",
         "Install apps from Flathub. Each runs in a Flatpak sandbox with the permissions its developers \
          request; review or change them in App permissions.",
     );
