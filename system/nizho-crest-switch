@@ -1,0 +1,17 @@
+#!/bin/sh
+# Turns Crest on or off for this account: "nizho-crest-switch on|off|status".
+# The image enables Crest for every account (systemctl --global), which a user's own
+# "disable" cannot undo, so off masks the unit for this account: it stops now and stays
+# off at every login. on removes the mask and starts it.
+set -u
+unit=nizho-crest.service
+case "${1:-}" in
+    off) systemctl --user mask --now "$unit" ;;
+    on) systemctl --user unmask "$unit" && systemctl --user start "$unit" ;;
+    status)
+        case "$(systemctl --user is-enabled "$unit" 2>/dev/null)" in
+            masked|masked-runtime) echo off ;;
+            *) echo on ;;
+        esac ;;
+    *) echo "usage: nizho-crest-switch on|off|status" >&2; exit 2 ;;
+esac

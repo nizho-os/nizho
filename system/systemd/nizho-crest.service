@@ -1,0 +1,21 @@
+[Unit]
+Description=Nizho Crest
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# The tab at the top edge of every screen. Starts with the Plasma session and is
+# restarted if it fails. "nizho-crest-switch off" masks it for that account.
+[Service]
+Type=simple
+ExecStart=/usr/bin/nizho-crest
+Slice=session.slice
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=graphical-session.target
