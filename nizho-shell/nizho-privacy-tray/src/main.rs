@@ -37,19 +37,13 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-/// UTC midnight for the current day — the "today" boundary for drift counting.
-/// (Local-tz precision would need a tz dependency; UTC is honest and close.)
-fn utc_midnight(now: u64) -> u64 {
-    now - (now % 86_400)
-}
-
 // ── the tray item ──────────────────────────────────────────────────────────
 
 #[derive(Default)]
 struct NizhoTray {
     enf: Enforcement,
     level: Level,
-    drifts_today: usize,
+    drifts_recent: usize,
     recent: Vec<Event>,
     nizhod_up: bool,
     /// nizhod answered, but its last check is too old to trust (shown as "Not recently checked").
@@ -78,7 +72,7 @@ impl NizhoTray {
         if self.level == Level::Warn && self.enf.dns_offline {
             return DNS_OFFLINE_TEXT.to_string();
         }
-        self.level.header(self.drifts_today)
+        self.level.header(self.drifts_recent)
     }
 }
 
@@ -490,7 +484,7 @@ async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
         Some((enf, stale))
     }).await.ok().flatten().unwrap_or((None, false));
     let events = read_events();
-    let drifts_today = drifts_since(&events, utc_midnight(t));
+    let drifts_recent = drifts_since(&events, t.saturating_sub(RECENT_DRIFT_WINDOW));
     let recent_drift = events.iter().any(|e| e.is_drift() && e.ts >= t.saturating_sub(RECENT_DRIFT_WINDOW));
 
     let (enf_now, nizhod_up) = match enf {
@@ -498,7 +492,7 @@ async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
         None => (Enforcement::default(), false),
     };
     let lvl = if nizhod_up { level(&enf_now, recent_drift) } else { Level::Critical };
-    let tray = NizhoTray { enf: enf_now, level: lvl, drifts_today, recent: events.clone(), nizhod_up, stale };
+    let tray = NizhoTray { enf: enf_now, level: lvl, drifts_recent, recent: events.clone(), nizhod_up, stale };
     (tray, events)
 }
 
