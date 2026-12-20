@@ -21,6 +21,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QSettings>
 #include <QLocale>
 #include <QPalette>
 #include <QPainter>
@@ -189,6 +190,13 @@ public:
         if (f.open(QIODevice::ReadOnly))
             return f.readAll().trimmed() != "light";
         return true;
+    }
+
+    // Settings > Reduce motion writes AnimationDurationFactor = 0: the ring then only fades.
+    Q_INVOKABLE bool reduceMotion() const
+    {
+        QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        return kde.value(QStringLiteral("KDE/AnimationDurationFactor"), 1).toDouble() <= 0.0;
     }
 
     Q_INVOKABLE QStringList formatsFor(const QList<QUrl> &urls) const
@@ -450,6 +458,7 @@ int main(int argc, char **argv)
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor"))
         QIcon::setThemeName(wheel.dark() ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral(":/"));   // org.nizho.motion, compiled in (desktop/nizho-motion)
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     engine.rootContext()->setContextProperty(QStringLiteral("wheel"), &wheel);
     engine.load(QUrl(QStringLiteral("qrc:/Wheel.qml")));
