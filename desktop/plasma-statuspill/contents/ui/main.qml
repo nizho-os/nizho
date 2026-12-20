@@ -49,6 +49,7 @@ PlasmoidItem {
     })
     readonly property int configured: states.filter(function (s) { return s === R.CONFIGURED }).length
     readonly property int total: R.ROWS.length
+    readonly property string singleOut: R.singleOut(states)
     // "ok", "partial" or "none"
     readonly property string level: stale ? "none" : configured === total ? "ok" : "partial"
     readonly property string exceptions: stale ? "" : R.exceptionsNote(values)
@@ -56,6 +57,7 @@ PlasmoidItem {
     readonly property string label: !values ? i18n("Privacy status unavailable")
                                  : stale ? i18n("Privacy check is out of date")
                                  : configured === total ? i18n("Privacy: %1 of %2 settings in place", configured, total) + withExceptions
+                                 : singleOut ? i18n("Privacy: %1 needs attention", singleOut) + withExceptions
                                  : i18n("Privacy: %1 of %2 settings in place, open to see which", configured, total) + withExceptions
     readonly property string heading: !values ? i18n("Can't check right now")
                                    : stale ? i18n("Not recently checked")
