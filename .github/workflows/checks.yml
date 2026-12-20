@@ -363,6 +363,14 @@ jobs:
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
             layer-shell-qt-devel dbus-daemon
+      - name: Allow user namespaces on the runner
+        # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
+        # process without CAP_SYS_ADMIN on the host. mat2 reads pictures through glycin, which starts its own
+        # bubblewrap (user, net and pid namespaces) inside nizho-convert's sandbox, and that needs them. This step
+        # changes only the runner's kernel setting, not nizho-convert's arguments.
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$f" ]; then echo 0 > "$f"; fi
       - name: Test nizho-convert with real files in the real sandbox
         run: python3 scripts/test-nizho-convert.py
       - name: Test the wheel's slots against nizho-convert
