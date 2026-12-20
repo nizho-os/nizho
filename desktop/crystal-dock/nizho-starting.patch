@@ -1,0 +1,16 @@
+The launcher icon is dimmed to half while its app starts (in place of the launch bounce, which is
+turned off in appearance.conf). The dimming ends when a window opens or after the 3 s acknowledgement.
+diff --git a/src/view/program.cc b/src/view/program.cc
+--- a/src/view/program.cc
++++ b/src/view/program.cc
+@@ -140,6 +140,10 @@
+   painter->restore();
+ 
+   painter->save();
++  // Starting: the launcher icon is dimmed to half until its window opens (or 3 s pass), in place of the bounce.
++  if (launching_ && tasks_.empty() && !model_->bouncingLauncherIcon()) {
++    painter->setOpacity(0.5);
++  }
+   if (bouncing_) {
+     float bounceOffset = getBounceOffset();
+     if (isHorizontal()) {
