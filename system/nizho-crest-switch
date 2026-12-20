@@ -10,8 +10,9 @@ case "${1:-}" in
     on) systemctl --user unmask "$unit" && systemctl --user start "$unit" ;;
     status)
         case "$(systemctl --user is-enabled "$unit" 2>/dev/null)" in
+            enabled|enabled-runtime|static|linked|linked-runtime|alias) echo on ;;
             masked|masked-runtime) echo off ;;
-            *) echo on ;;
+            *) echo unavailable; exit 1 ;;
         esac ;;
     *) echo "usage: nizho-crest-switch on|off|status" >&2; exit 2 ;;
 esac

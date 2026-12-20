@@ -2,17 +2,20 @@
 Description=Nizho Crest
 PartOf=graphical-session.target
 After=graphical-session.target
+# Plasma only: the cover script that makes the tab step aside for full-screen windows is a KWin
+# script. NizhoWM and ArkaWM set XDG_CURRENT_DESKTOP to their own names, so Crest stays off there.
+ConditionEnvironment=XDG_CURRENT_DESKTOP=KDE
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 # The tab at the top edge of every screen. Starts with the Plasma session and is
-# restarted if it fails. "nizho-crest-switch off" masks it for that account.
+# restarted if it fails (every 5 s, at most 5 starts in 60 s, then it stays failed). "nizho-crest-switch off" masks it for that account.
 [Service]
 Type=simple
 ExecStart=/usr/bin/nizho-crest
 Slice=session.slice
 Restart=on-failure
-RestartSec=2
+RestartSec=5
 NoNewPrivileges=yes
 LockPersonality=yes
 RestrictRealtime=yes
