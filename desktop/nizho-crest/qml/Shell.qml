@@ -4,7 +4,6 @@
 import QtQuick
 import QtQuick.Window
 import "Motion.js" as Motion
-import "Contour.js" as Contour
 
 Window {
     id: win
@@ -13,7 +12,7 @@ Window {
     readonly property var geo: Look.geo
     readonly property var tm: Look.timing
     readonly property real dpr: Screen.devicePixelRatio
-    readonly property var bnd: Contour.bounds(geo)
+    readonly property var bnd: Look.bounds()
     readonly property bool reduced: Host.reduced
     readonly property real slow: Host.slow
 
@@ -38,10 +37,14 @@ Window {
     property int oldSize: 0       // 0 nothing, 1 tab, 2 panel
     property real lastTick: 0     // 0 = first frame of a motion, 1 after it
     property var vel: ({ td: 0, p: 0 })
+    property var tw: ({})         // timed-tween state (timing kind "measure")
+    readonly property bool measure: tm.kind === "measure"
     readonly property real pc: Math.max(0, Math.min(1, p))
     readonly property real dEff: td * (1 - pc) + geo.openDepth * pc
 
-    readonly property var outline: Contour.shape(geo, pc, dEff, dpr, width / 2)
+    // the frame measure 0..1 (idle .. open) for looks that draw from it; spring overshoot is clamped
+    readonly property real m: Math.max(0, Math.min(1, Math.max(geo.tideDepth > 0 ? td / geo.tideDepth : 0, pc)))
+    readonly property var outline: Look.outline("shape", pc, dEff, m, dpr, width / 2)
     readonly property var facePts: toPoints(outline.points, false)
     readonly property var edgePts: toPoints(outline.points, true)
     readonly property int mainSize: pc > 0.5 ? 2 : (td > 0.01 ? 1 : 0)
@@ -65,13 +68,13 @@ Window {
     // ---- masks ----
     function tidePoly() {
         var cx = ((big || Host.fixedSizing) ? bnd.open.w : bnd.compact.w) / 2
-        var c = Contour.tide(geo.tabHalfW, geo.tideDepth, geo.tideShoulder, dpr, cx)
+        var c = Look.outline("tab", 0, geo.tideDepth, 0, dpr, cx)
         var a = []
         for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
         return a
     }
     function openPoly() {
-        var c = Contour.shape(geo, 1, geo.openDepth, dpr, bnd.open.w / 2)
+        var c = Look.outline("shape", 1, geo.openDepth, 1, dpr, bnd.open.w / 2)
         var a = []
         for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
         return a
@@ -240,13 +243,23 @@ Window {
             // frameTime is the gap to the previous frame, so a double tick in one frame cannot give dt 0
             var dt = (win.lastTick > 0 ? Math.min(0.033, tick.frameTime) : 1 / 60) / win.slow
             win.lastTick = 1
-            win.td = Math.max(0, Motion.spring(win.vel, "td", win.td, win.tdT, win.tm.swellK, win.tm.swellRatio, dt))
-            win.p = Motion.spring(win.vel, "p", win.p, win.pT, win.tm.openK, win.tm.openRatio, dt)
+            if (win.measure) {
+                // timed tweens: td and p are set elsewhere too, so re-seed a tween whose value was moved
+                if (!win.tw.td || win.tw.td.v !== win.td) Motion.tweenSet(win.tw, "td", win.td)
+                if (!win.tw.p || win.tw.p.v !== win.p) Motion.tweenSet(win.tw, "p", win.p)
+                win.td = Math.max(0, Motion.tween(win.tw, "td", win.tdT, Motion.measureMs(win.tm, "swell"), Motion.measureCurve(win.tm), dt))
+                win.p = Motion.tween(win.tw, "p", win.pT, Motion.measureMs(win.tm, win.tw.p.to > win.tw.p.from ? "open" : "close"), Motion.measureCurve(win.tm), dt)
+            } else {
+                win.td = Math.max(0, Motion.spring(win.vel, "td", win.td, win.tdT, win.tm.swellK, win.tm.swellRatio, dt))
+                win.p = Motion.spring(win.vel, "p", win.p, win.pT, win.tm.openK, win.tm.openRatio, dt)
+            }
             if (win.retargetLog) { win.retargetLog = false; Host.log("afterRetarget", { vtd: win.vel.td, vp: win.vel.p, td: win.td, p: win.p }) }
             if (Host.trace) Host.traceFrame(win.td, win.p, win.vel.td, win.vel.p)
             // settled once the move is below a quarter device pixel and a frame of the current speed is too
             var q = 0.25 / win.dpr
-            if (Math.abs(win.td - win.tdT) < q && Math.abs(win.vel.td) * 0.017 < q
+            var tweensDone = !win.measure || (Motion.tweenDone(win.tw, "td", Motion.measureMs(win.tm, "swell"))
+                && Motion.tweenDone(win.tw, "p", Motion.measureMs(win.tm, win.tw.p.to > win.tw.p.from ? "open" : "close")))
+            if (tweensDone && Math.abs(win.td - win.tdT) < q && Math.abs(win.vel.td) * 0.017 < q
                     && Math.abs(win.p - win.pT) * win.geo.openDepth < q && Math.abs(win.vel.p) * 0.017 * win.geo.openDepth < q) {
                 win.td = win.tdT; win.p = win.pT; win.vel.td = 0; win.vel.p = 0
                 var was = win.label

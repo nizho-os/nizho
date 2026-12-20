@@ -1,4 +1,4 @@
-// nizho-crest: the Crest surface at the top of the screen. One layer-shell window per screen,
+// Crest: the Crest surface at the top of the screen. One layer-shell window per screen,
 // unmapped while nothing is live. All colours, sizes and pages come from the QML look
 // (qml/looks/<name>); this file only hosts windows, input masks, shortcuts and D-Bus.
 //   --look NAME          look directory under qml/looks (default: build-time CREST_LOOK)
@@ -8,8 +8,8 @@
 //   --idle masked|hidden idle is a mapped window with an empty input region, or an unmapped one
 //   --prewarm 0|1       hidden idle: map once at start to warm the GPU context, then hide (default 1)
 //   --persist 0|1       keep the GPU context and scene graph while hidden (default 1)
-//   --test-hooks         test builds only (CREST_TEST_HOOKS): exports org.nizho.CrestTest (Live, Toggle)
-// Meeting mode: while org.nizho.Meeting1 has an owner on the session bus, Crest is covered on every
+//   --test-hooks         test builds only (CREST_TEST_HOOKS): exports the test bus name (Live, Toggle)
+// Meeting mode: while the meeting bus name (CREST_MEETING_BUS) has an owner on the session bus, Crest is covered on every
 // output (reason "meeting"), separate from the KWin full-screen cover (reason "kwin").
 //   --renderer rhi|software, --sizing resize|fixed, --margin N, --reduced, --slow N, --trace
 #include <QAction>
@@ -17,8 +17,13 @@
 #include <QCursor>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
+#include <QDBusContext>
+#include <QDBusError>
+#include <QDBusMessage>
 #include <QDBusServiceWatcher>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -100,7 +105,7 @@ public:
     QMap<QQuickWindow *, Rec> recs;
     bool m_systemReduced = false;
     QMap<QString, bool> m_kwinCover;   // reason "kwin": a full-screen window covers the output
-    bool m_meeting = false;            // reason "meeting": org.nizho.Meeting1 has an owner
+    bool m_meeting = false;            // reason "meeting": the meeting bus name has an owner
 
     bool reduced() const { return m_forceReduced || m_systemReduced; }
     void readSystemReduced()
@@ -130,7 +135,7 @@ public:
         auto *ls = LayerShellQt::Window::get(w);
         ls->setLayer(LayerShellQt::Window::LayerTop);
         ls->setAnchors(LayerShellQt::Window::AnchorTop);
-        ls->setScope(QStringLiteral("nizho-crest"));
+        ls->setScope(QStringLiteral(CREST_APP));
         ls->setExclusiveZone(0);
         ls->setMargins(QMargins(0, m_margin, 0, 0));
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
@@ -256,24 +261,54 @@ signals:
     void reducedChanged();
 };
 
-// org.nizho.Crest: the only thing the KWin cover script needs.
-class CoverIface : public QObject
+// Is this the compositor? exe is the target of /proc/PID/exe ("" when it cannot be read), comm is
+// /proc/PID/comm. kwin_wayland carries file capabilities, so the kernel does not let its own user
+// read /proc/PID/exe: then only the short process name is left, which the same user can set.
+// This keeps other programs from calling by accident; it is not a boundary against the same user.
+static bool callerIsKwin(const QString &exe, const QString &comm)
+{
+    if (!exe.isEmpty()) return QFileInfo(exe).fileName() == QLatin1String("kwin_wayland");
+    return comm.trimmed() == QLatin1String("kwin_wayland");
+}
+
+#ifdef CREST_TEST_HOOKS
+static bool g_anyCaller = false;   // --test-hooks: the test harness calls SetCovered itself
+#endif
+
+// CREST_BUS: the only thing the KWin cover script needs. SetCovered is accepted only from KWin.
+class CoverIface : public QObject, protected QDBusContext
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.nizho.Crest")
+    Q_CLASSINFO("D-Bus Interface", CREST_BUS)
 public:
     Host *h;
     explicit CoverIface(Host *host) : h(host) {}
 public slots:
-    Q_SCRIPTABLE void SetCovered(const QString &output, bool covered) { h->setCovered(output, covered); }
+    Q_SCRIPTABLE void SetCovered(const QString &output, bool covered)
+    {
+#ifdef CREST_TEST_HOOKS
+        if (g_anyCaller) { h->setCovered(output, covered); return; }
+#endif
+        const uint pid = connection().interface()->servicePid(message().service());
+        const QString base = QStringLiteral("/proc/%1/").arg(pid);
+        const QString exe = pid ? QFile::symLinkTarget(base + QStringLiteral("exe")) : QString();
+        QFile cf(base + QStringLiteral("comm"));
+        const QString comm = pid && cf.open(QIODevice::ReadOnly) ? QString::fromUtf8(cf.readAll()) : QString();
+        if (!callerIsKwin(exe, comm)) {
+            jlog("setcovered-refused", {{"pid", double(pid)}, {"exe", exe}, {"comm", comm.trimmed()}});
+            sendErrorReply(QDBusError::AccessDenied, QStringLiteral("only the compositor may call this"));
+            return;
+        }
+        h->setCovered(output, covered);
+    }
 };
 
 #ifdef CREST_TEST_HOOKS
-// org.nizho.CrestTest: only with --test-hooks.
+// CREST_TEST_BUS: only with --test-hooks.
 class TestIface : public QObject
 {
     Q_OBJECT
-    Q_CLASSINFO("D-Bus Interface", "org.nizho.CrestTest")
+    Q_CLASSINFO("D-Bus Interface", CREST_TEST_BUS)
 public:
     Host *h;
     explicit TestIface(Host *host) : h(host) {}
@@ -331,8 +366,8 @@ int main(int argc, char **argv)
     }
     if (renderer == "software") qputenv("QT_QUICK_BACKEND", "software");
     QGuiApplication app(argc, argv);
-    app.setDesktopFileName(QStringLiteral("org.nizho.crest"));
-    app.setApplicationName(QStringLiteral("nizho-crest"));
+    app.setDesktopFileName(QStringLiteral(CREST_DESKTOP_ID));
+    app.setApplicationName(QStringLiteral(CREST_APP));
 
     host.m_qmlDir = QStringLiteral(CREST_QML_DIR);
     const QString lookDir = host.m_qmlDir + QStringLiteral("/looks/") + host.m_look;
@@ -356,16 +391,22 @@ int main(int argc, char **argv)
                    {"reduced", host.reduced()}, {"platform", app.platformName()}, {"pid", double(QCoreApplication::applicationPid())}});
 
     auto bus = QDBusConnection::sessionBus();
-    if (!bus.registerService(QStringLiteral("org.nizho.Crest"))) jlog("bus-name-taken");
+    if (!bus.registerService(QStringLiteral(CREST_BUS))) {
+        // Another program owns the name, so the compositor's calls would never reach this Crest.
+        // Quit with an error: systemd shows the failure and retries a few times, then stops.
+        jlog("bus-name-taken");
+        return 1;
+    }
     CoverIface cover(&host);
     bus.registerObject(QStringLiteral("/Crest"), &cover, QDBusConnection::ExportScriptableSlots);
 #ifdef CREST_TEST_HOOKS
     TestIface test(&host);
+    g_anyCaller = testHooks;
     if (testHooks) bus.registerObject(QStringLiteral("/CrestTest"), &test, QDBusConnection::ExportScriptableSlots);
 #endif
 
-    // Meeting mode: nizho-meeting publishes org.nizho.Meeting1 on the session bus while it is on.
-    const QString meetingName = QStringLiteral("org.nizho.Meeting1");
+    // Meeting mode: the meeting service publishes CREST_MEETING_BUS on the session bus while it is on.
+    const QString meetingName = QStringLiteral(CREST_MEETING_BUS);
     QDBusServiceWatcher meetingWatch(meetingName, bus, QDBusServiceWatcher::WatchForOwnerChange);
     QObject::connect(&meetingWatch, &QDBusServiceWatcher::serviceOwnerChanged, &host,
                      [&](const QString &, const QString &, const QString &newOwner) { host.setMeeting(!newOwner.isEmpty()); });

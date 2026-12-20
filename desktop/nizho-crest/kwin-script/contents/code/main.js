@@ -19,7 +19,26 @@ function coveredOutputs() {
     return cov;
 }
 
+// KWin scripts cannot subscribe to NameOwnerChanged, so every update also asks the bus who owns
+// Crest's name. A new owner (Crest restarted) has not been told anything: forget what was sent.
+var owner = "";
+function checkOwner() {
+    callDBus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner",
+             "org.nizho.Crest", function (o) {
+        if (o && o !== owner) {
+            owner = o;
+            last = {};
+            send();
+        }
+    });
+}
+
 function update() {
+    checkOwner();
+    send();
+}
+
+function send() {
     var cov = coveredOutputs();
     var screens = workspace.screens;
     for (var i = 0; i < screens.length; i++) {

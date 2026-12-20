@@ -3,6 +3,7 @@
 // highlight through accentOf, falling back to Nizho green. Solid colours only.
 import QtQuick
 import "accent.js" as A
+import "../../Contour.js" as Contour
 
 QtObject {
     id: look
@@ -21,8 +22,20 @@ QtObject {
     // outline rendering: "curve" (Qt curve renderer) or "geometry"; samples > 1 draws the shape through an MSAA layer
     readonly property string renderer: "geometry"
     readonly property int samples: 4
+    // kind "spring": the shell steps damped springs (swellK/openK); "measure" would use timed tweens
     readonly property var timing: ({
+        kind: "spring",
         swellK: 225, swellRatio: 0.85, openK: 230, openRatio: 1.0,
         hoverOpenMs: 300, hoverCloseMs: 250, fadeMs: 150
     })
+
+    // The outline of the frame: kind "shape" is the whole morph (p 0 tab .. 1 panel, depth d), kind
+    // "tab" is the tab alone (the input mask while the panel is shut). `m` (0..1) is the shell's measure
+    // value; this look does not use it. Points are in window coordinates, centre cx, snapped to 1/dpr.
+    function outline(kind, p, d, m, dpr, cx) {
+        if (kind === "tab") return Contour.tide(geo.tabHalfW, geo.tideDepth, geo.tideShoulder, dpr, cx)
+        return Contour.shape(geo, p, d, dpr, cx)
+    }
+    // Window sizes in logical px: { compact: {w, h}, open: {w, h} }
+    function bounds() { return Contour.bounds(geo) }
 }
