@@ -251,7 +251,14 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     if not bwrap:
         raise RuntimeError("the sandbox (bubblewrap) is not installed")
     hidden = []
-    for d in USER_DATA_DIRS:
+    # The real home is hidden wherever it is (a job container may keep it in /github/home or the like).
+    # A home that is a link is hidden through its target too; a home set to a system folder is not hidden.
+    home = os.environ.get("HOME", "")
+    extra = ()
+    if home.startswith("/"):
+        extra = tuple(dict.fromkeys(h for h in (os.path.normpath(home), os.path.realpath(home))
+                                    if h not in ("/", "/var", "/run", "/tmp") and not (h + "/").startswith(SYSTEM_DIRS)))
+    for d in (*USER_DATA_DIRS, *extra):
         # A link such as /home -> var/home is hidden through its target.
         if os.path.isdir(d) and not os.path.islink(d):
             hidden += ["--tmpfs", d]
@@ -262,6 +269,8 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
     return [bwrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
             "--unshare-uts", "--unshare-cgroup-try",
+            # As root bubblewrap keeps every capability unless told otherwise.
+            "--cap-drop", "ALL",
             "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             # /run is empty: no system message bus, no X socket, no other user's runtime files.
             # Inputs under /run/media are hidden with the rest of the user data and bound back below.
@@ -314,11 +323,23 @@ def write_problem(e, folder):
     return getattr(e, "strerror", None) or str(e) or "it failed"
 
 
+# The programs this script runs inside the sandbox.
+SANDBOX_TOOLS = frozenset({"ffmpeg", "gs", "mat2", "pdfseparate", "pdftoppm", "pdftotext", "pdfunite", "soffice",
+                           "tesseract", "zip", "7z", "python3", os.path.basename(sys.executable)})
+
+
 def explain(e):
     """One plain sentence for a failure. Messages from the sandbox and from converters are matched only for
     what they plainly say; a read-only drive is reported only by put_file, which knows the output folder."""
     import errno
     text = str(e)
+    if text.startswith("bwrap: execvp ") and text.endswith(": No such file or directory"):
+        # The sandbox started but the program it was asked to run is not there (not installed, or kept
+        # somewhere the sandbox hides). Only a program this script runs is named: the last line a converter
+        # printed can carry text from a crafted file, and it must not come back worded as advice.
+        tool = text[len("bwrap: execvp "):-len(": No such file or directory")]
+        if tool in SANDBOX_TOOLS:
+            return f"the tool it needs ({tool}) could not be found"
     if text.startswith("bwrap: "):
         return "the sandbox could not start"
     code = getattr(e, "errno", None) if isinstance(e, OSError) else None

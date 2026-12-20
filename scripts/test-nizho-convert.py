@@ -1873,6 +1873,10 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         from unittest import mock
         mod = load_script()
         self.assertEqual(mod.explain(RuntimeError("bwrap: No permissions to create new namespace")), "the sandbox could not start")
+        self.assertEqual(mod.explain(RuntimeError("bwrap: execvp mat2: No such file or directory")),
+                         "the tool it needs (mat2) could not be found")
+        # A made-up line (it can come from a crafted file) is never reworded as advice.
+        self.assertNotIn("tool it needs", mod.explain(RuntimeError("bwrap: execvp rm -rf ~: No such file or directory")))
         self.assertEqual(mod.explain(PermissionError(errno.EPERM, "Operation not permitted")), "permission was refused for this change")
         self.assertEqual(mod.explain(RuntimeError("PermissionError: [Errno 1] Operation not permitted: 'x'")), "permission was refused for this change")
         self.assertEqual(mod.explain(PermissionError(errno.EACCES, "Permission denied")), "permission was refused")
