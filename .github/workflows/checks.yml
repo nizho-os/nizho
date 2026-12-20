@@ -44,6 +44,7 @@ on:
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "desktop/nizho-crest/**"
+      - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
       - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
@@ -137,6 +138,7 @@ on:
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "desktop/nizho-crest/**"
+      - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
       - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
@@ -338,7 +340,7 @@ jobs:
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
-            layer-shell-qt-devel dbus-daemon
+            layer-shell-qt-devel qt6-qtsvg-devel binutils dbus-daemon
       - name: Test nizho-convert with real files in the real sandbox
         run: python3 scripts/test-nizho-convert.py
       - name: Test the wheel's slots against nizho-convert
@@ -349,8 +351,16 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
-      - name: Test Crest's contour maths
-        run: QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
+      - name: Test Crest's contour and motion maths, and that the shared core matches its manifest and the pinned peer manifest
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
+          python3 -I scripts/test-crest-shared.py
+      - name: Build Crest and check the shipped binary has no test hooks
+        run: |
+          cmake -S desktop/nizho-crest -B /tmp/crest-build -DCMAKE_BUILD_TYPE=Release -DCREST_BRAND=nizho && cmake --build /tmp/crest-build -j"$(nproc)"
+          strings /tmp/crest-build/nizho-crest > /tmp/crest-strings.txt
+          ! grep -q CrestTest /tmp/crest-strings.txt
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
