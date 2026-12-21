@@ -70,6 +70,9 @@ function addClock(bar) {
     // The bar's own size, not the big stock clock.
     clock.writeConfig('autoFontAndSize', false);
     clock.writeConfig('fontSize', 12);
+    // Plasma's own update (migrate_font_weights.js) gives a new clock its weight, but a home switched
+    // from ArkaOS already lists that update as done, so the clock drew light grey (VM, 21 Dec).
+    clock.writeConfig('fontWeight', 400);
     return clock;
 }
 
