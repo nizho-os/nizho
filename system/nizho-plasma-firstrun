@@ -27,7 +27,12 @@ done
 sleep 1
 # New desktops get the Nizho layout from the Nizho global theme; only
 # reshape a desktop that doesn't have it yet (e.g. created before that existed).
-if [ -f "$LAYOUT" ] && ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" 2>/dev/null; then
+# A panel that is not a top bar (Plasma's own bottom panel) means Plasma made its
+# stock layout: an ArkaOS account that never signed in before switching got it,
+# and nizho-panels had already added a Nizho bar beside it (VM, 21 Dec).
+APPLETSRC=$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc
+if [ -f "$LAYOUT" ] && { ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$APPLETSRC" 2>/dev/null ||
+    grep -q -E '^location=[456]$' "$APPLETSRC" 2>/dev/null; }; then
     dbus-send --session --type=method_call --dest=org.kde.plasmashell \
         /PlasmaShell org.kde.PlasmaShell.evaluateScript \
         string:"$(cat "$LAYOUT")" 2>/dev/null || true
