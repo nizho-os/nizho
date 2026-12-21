@@ -58,6 +58,10 @@ last one minimized them all. The mouse wheel and Ctrl+click still go through
 them one by one, and that is also what a click does when KWin's window view is
 turned off.
 
+`nizho-starting.patch` replaces the launch bounce: with `bouncingLauncherIcon=false`
+(set in `appearance.conf`), the icon of an app that is starting is dimmed to half and
+the running dot lights, until the app's window opens or 3 seconds pass.
+
 The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
 so a click on desktop 2 opens the app there instead of jumping to its window on
 desktop 1. Task Manager Settings in the right-click menu changes that.

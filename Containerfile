@@ -60,11 +60,12 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 # before Trash), nizho-per-user.patch (one dock per account, not per
 # computer), nizho-discovery.patch (new apps and their icons found while the
 # dock runs), nizho-scopes.patch (each app runs apart from the dock) and
-# nizho-windows.patch (a click shows all the windows of an app that has several).
+# nizho-windows.patch (a click shows all the windows of an app that has several) and
+# nizho-starting.patch (a starting app's icon dims to half, no bounce).
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
 COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
-     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/build-rpm.sh /build/
+     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
@@ -72,11 +73,12 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-
 FROM docker.io/library/fedora:${FEDORA_VERSION} AS wheel-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
     wayland-devel wayland-protocols-devel plasma-wayland-protocols
+COPY desktop/nizho-motion/ /build-motion/
 COPY convert/wheel/ /build/
-RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build/out -j"$(nproc)"
+RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release -DNIZHO_MOTION_DIR=/build-motion && cmake --build /build/out -j"$(nproc)"
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, beep.
 COPY convert/edit/ /build-edit/
-RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-edit/out -j"$(nproc)"
+RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release -DNIZHO_MOTION_DIR=/build-motion && cmake --build /build-edit/out -j"$(nproc)"
 # Pastes what was picked in the clipboard history, Meta + V (desktop/clipboard/).
 COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/nizho-paste
@@ -513,6 +515,8 @@ RUN printf '[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec
       > /etc/skel/.config/autostart/nizho-privacy-tray.desktop
 
 # Custom Nizho SDDM login theme (dark, green accent, fade-in animation).
+# The shared spring (desktop/nizho-motion) as the QML module org.nizho.motion: the bar widgets import it. (The sign-in theme carries its own copy in motion/, so it never depends on this.)
+COPY desktop/nizho-motion/qmldir desktop/nizho-motion/Spring.qml desktop/nizho-motion/Motion.js /usr/lib64/qt6/qml/org/nizho/motion/
 COPY desktop/sddm-theme-nizho/ /usr/share/sddm/themes/nizho/
 RUN printf '[Theme]\nCurrent=nizho\n' > /etc/sddm.conf.d/30-nizho-theme.conf && \
     printf '[Users]\nHideUsers=nizhosetup\n' > /etc/sddm.conf.d/31-nizho-hide-setup.conf

@@ -48,11 +48,12 @@ Rectangle {
     SequentialAnimation {
         id: fadeIn
         PauseAnimation { duration: dot.runsHere ? dot.runInMs : 0 }
-        NumberAnimation { target: dot; property: "opacity"; to: 1; duration: dot.runsHere ? Kirigami.Units.shortDuration : Kirigami.Units.longDuration }
+        // Opacity animators run on the render thread: plasmashell's one GUI thread is shared by every widget.
+        OpacityAnimator { target: dot; to: 1; duration: dot.runsHere ? Kirigami.Units.shortDuration : Kirigami.Units.longDuration }
     }
     SequentialAnimation {
         id: fadeOut
-        NumberAnimation { target: dot; property: "opacity"; to: 0; duration: Kirigami.Units.longDuration }
+        OpacityAnimator { target: dot; to: 0; duration: Kirigami.Units.longDuration }
         ScriptAction { script: dot.held = false }
     }
     Timer { id: hideLater; onTriggered: dot.held = false }

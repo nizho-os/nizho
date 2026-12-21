@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Shapes
+import org.nizho.motion
 
 Window {
     id: win
@@ -20,6 +21,8 @@ Window {
     property bool clickMode: false
     property bool levelMode: false      // the second ring of "Make smaller": how much to give up
     property bool closing: false
+    readonly property real shown: pop.value   // 0 hidden .. 1 fully open (the tests read it)
+    property bool reduceMotion: false   // read when the ring opens: Settings > Reduce motion
     property bool edit: false
     property var files: []
     // The theme icons come from the program's image provider; a test harness without one shows words only.
@@ -200,14 +203,19 @@ Window {
     }
 
     function open(urls, editMode) {
-        closing = false; fade.stop(); enter.stop(); leaveTimer.stop(); ring.opacity = 0; ring.scale = 0.6
+        // Opened again while it was fading out: carry on from where the ring is, never jump back to the start.
+        const again = closing && visible && placed
+        closing = false; leaveTimer.stop()
+        reduceMotion = typeof wheel.reduceMotion === "function" && wheel.reduceMotion()
+        pop.reduced = reduceMotion
+        if (!again) pop.snapTo(0)
         dark = wheel.dark()
         edit = editMode
         levelMode = false
         clickMode = urls.length > 0
         files = urls
         setFormats(clickMode ? listFor(urls) : [])
-        hover = -1; placed = false
+        hover = -1; placed = again
         visible = true
         requestActivate()
         // The pointer may not move: fall back to the middle. With a file the ring is wanted at once;
@@ -215,6 +223,7 @@ Window {
         // instead of leaving an invisible full-screen window.
         placeTimer.interval = clickMode ? 150 : 700
         placeTimer.restart()
+        if (again) pop.go(1, "standard")
     }
     function place(x, y) {
         if (placed) return
@@ -224,7 +233,7 @@ Window {
         cy = Math.max(outerR + 8, Math.min(height - outerR - dockClear, y))
         placed = true
         wheel.setBlur(cx, cy, shapeR, innerR)
-        enter.restart()
+        pop.go(1, "standard")
     }
     function indexAt(x, y) {
         const n = formats.length
@@ -250,7 +259,7 @@ Window {
     function close() {
         if (closing || !visible) return
         closing = true; placeTimer.stop(); leaveTimer.stop()
-        fade.restart()
+        pop.go(0, "quick")
     }
     function handleDragExit() {
         // A drop on More (or a late URI list) has become click mode. Do not
@@ -370,15 +379,12 @@ Window {
     Timer { id: placeTimer; interval: 150; onTriggered: win.place(win.width / 2, win.height / 2) }
     Timer { id: leaveTimer; interval: 300; onTriggered: win.close() }
 
-    ParallelAnimation {
-        id: enter
-        NumberAnimation { target: ring; property: "scale"; from: 0.6; to: 1; duration: 150; easing.type: Easing.OutCubic }
-        NumberAnimation { target: ring; property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.OutCubic }
-    }
-    SequentialAnimation {
-        id: fade
-        NumberAnimation { target: ring; property: "opacity"; to: 0; duration: 100 }
-        ScriptAction { script: { wheel.clearBlur(); win.visible = false; win.closing = false } }
+    // One spring for the ring: it opens from a small step (scale 0.94) with the Standard spring, closes with the
+    // Quick one, and opening again mid-close carries the speed over. Reduced motion: a 150 ms fade, no scale.
+    Spring {
+        id: pop
+        epsilon: 0.004
+        onSettled: if (win.closing) { wheel.clearBlur(); win.visible = false; win.closing = false }
     }
 
     Shortcut { sequence: "Escape"; onActivated: win.close() }
@@ -428,7 +434,8 @@ Window {
         x: win.cx - win.outerR; y: win.cy - win.outerR
         width: 2 * win.outerR; height: 2 * win.outerR
         visible: win.placed
-        opacity: 0
+        opacity: pop.reduced ? (pop.target > 0 ? pop.fade : 1 - pop.fade) : Math.max(0, Math.min(1, pop.value))
+        scale: pop.reduced ? 1 : 0.94 + 0.06 * pop.value
         transformOrigin: Item.Center
 
         // A soft shadow under the ring, so it sits above the windows behind it. Stacked translucent

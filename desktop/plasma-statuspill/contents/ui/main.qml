@@ -18,6 +18,7 @@ import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.workspace.dbus as DBus
+import org.nizho.motion
 import "Rows.js" as R
 import "Captures.js" as C
 import "Anchor.js" as A
@@ -203,10 +204,17 @@ PlasmoidItem {
             readonly property real fullW: pill.gap + 1 + pill.gap + row.implicitWidth
             readonly property real targetW: anyVisible ? fullW : 0
             x: capsule.width; height: pill.h
-            width: targetW
+            width: widthSpring.value
             visible: anyVisible
             clip: true
-            Behavior on width { enabled: !root.reduceMotion; NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            // The dot area opens and closes with the Standard spring: a change in mid-flight keeps its speed.
+            // Reduced motion: it jumps (the dots themselves still fade).
+            Spring {
+                id: widthSpring
+                reduced: root.reduceMotion
+                Component.onCompleted: snapTo(dots.targetW)
+            }
+            onTargetWChanged: widthSpring.go(targetW, "standard")
             Component.onCompleted: dots.tip = root.captureTip
             Connections {
                 target: root
