@@ -9,6 +9,7 @@ runs directly (no setpriv), so the privilege drop is NOT exercised here.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -17,7 +18,8 @@ import sys
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "system" / "nizho-from-arkaos"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "system" / "nizho-from-arkaos"
 NOW = "2026-12-20T10:00:00+0530"
 
 STUBS = {
@@ -902,10 +904,73 @@ class FromArkaosTest(unittest.TestCase):
         put(Path(tmp), "accents.list", "# name hex\ngreen #4DB491\nblue #4F86FF\n")
         return home, stubs
 
-    def run_session(self, tmp, home, stubs, utc="20261220T100000Z"):
+    def run_session(self, tmp, home, stubs, utc="20261220T100000Z", arg="--session"):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "NIZHO_FROM_ARKAOS_UTC": utc, "NIZHO_PLASMA_FIRSTRUN": str(stubs / "firstrun"),
                "NIZHO_APPLY_LOOK": str(stubs / "apply"), "NIZHO_ACCENTS_LIST": str(Path(tmp) / "accents.list")}
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), "--session"], env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), arg], env=env, capture_output=True, text=True)
+
+    def test_files_saved_before_plasma_starts_are_kept_when_plasmashell_rewrites_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, stubs = self.session_home(tmp)
+            config = home / ".config"
+            originals = {rel: sha(config / rel) for rel in ("plasma-org.kde.plasma.desktop-appletsrc", "plasmashellrc")}
+            proc = self.run_session(tmp, home, stubs, arg="--session-save")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            state = home / ".local/share/nizho/from-arkaos"
+            name = "config-20261220T100000Z"
+            self.assertEqual(os.readlink(state / "config-latest"), name)
+            self.assertEqual((state / (name + ".saved")).read_text(), name + "\n")
+            self.assertEqual((state / "run-open").read_text(), name + "\n")
+            self.assertFalse((state / "session.done").exists())
+            self.assertFalse((Path(tmp) / "log").exists())  # the look is not applied before Plasma starts
+            # plasmashell starts: it rewrites its files and makes a new one
+            (config / "plasma-org.kde.plasma.desktop-appletsrc").write_text("[Containments][1][Applets][9]\nplugin=org.nizho.statuspill\n")
+            (config / "plasmashellrc").write_text("[PlasmaViews]\nnizho=1\n")
+            (config / "kwinrc").unlink()
+            (config / "kwinrc").write_text("[Nizho]\nmade=by kwin\n")
+            proc = self.run_session(tmp, home, stubs)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            saved = state / name
+            for rel, digest in originals.items():
+                self.assertEqual(sha(saved / rel), digest, rel)
+            self.assertNotIn("made=by kwin", (saved / "kwinrc").read_text())
+            self.assertEqual((Path(tmp) / "log").read_text().splitlines(), ["firstrun", "apply light blue"])
+            self.assertEqual((state / "session.done").read_text(), name + "\n")
+            self.assertFalse((state / "run-open").exists())
+
+    def test_a_file_plasma_makes_after_the_early_save_is_not_copied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, stubs = self.session_home(tmp)
+            (home / ".config/kscreenlockerrc").unlink()
+            self.assertEqual(self.run_session(tmp, home, stubs, arg="--session-save").returncode, 0)
+            state = home / ".local/share/nizho/from-arkaos"
+            self.assertFalse((state / "config-latest/kscreenlockerrc").exists())
+            (home / ".config/kscreenlockerrc").write_text("[Greeter]\nTheme=nizho\n")
+            self.assertEqual(self.run_session(tmp, home, stubs).returncode, 0)
+            # saved before Plasma: a file Plasma made afterwards is Nizho's, not ArkaOS's, so it is not copied
+            self.assertFalse((state / "config-latest/kscreenlockerrc").exists())
+
+    def test_session_save_does_nothing_on_a_nizho_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, stubs = self.session_home(tmp)
+            (home / ".config/kdeglobals").write_text("[KDE]\nLookAndFeelPackage=org.nizho.dark\n")
+            before = snapshot(home)
+            self.assertEqual(self.run_session(tmp, home, stubs, arg="--session-save").returncode, 0)
+            self.assertEqual(snapshot(home), before)
+
+    def test_plasma_env_script_is_quiet_guarded_and_installed(self):
+        env = (ROOT / "system/plasma-env/nizho-from-arkaos.sh").read_text()
+        self.assertIn("[ -e /var/lib/arkaos-firstboot-done ]", env)
+        self.assertIn("/usr/libexec/nizho-from-arkaos --session-save </dev/null >/dev/null 2>&1 || :", env)
+        code = [l for l in env.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertFalse([l for l in code if re.match(r"\s*(export\s+)?[A-Za-z_][A-Za-z0-9_]*=", l)], "sets a variable")
+        self.assertIn("COPY system/plasma-env/nizho-from-arkaos.sh /etc/xdg/plasma-workspace/env/nizho-from-arkaos.sh",
+                      (ROOT / "Containerfile").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(["sh", "-c", ". \"$1\"; env -0 | wc -c", "sh", str(ROOT / "system/plasma-env/nizho-from-arkaos.sh")],
+                                 capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+            self.assertEqual(out.returncode, 0)
+            self.assertEqual(out.stderr, "")
 
     def test_session_copies_then_applies_then_marks(self):
         with tempfile.TemporaryDirectory() as tmp:

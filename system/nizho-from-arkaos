@@ -802,7 +802,24 @@ def point_latest(state, name):
 SESSION_NAME = re.compile(r"config-[0-9A-Za-z]+(-[0-9]+)?")
 
 
-def session():
+def save_session_files(config, saved):
+    """Copy the ArkaOS desktop files into the folder `saved` (never replaces a file already there)."""
+    for fname in SESSION_FILES:
+        src = config / fname
+        if src.is_file() and not src.is_symlink():
+            copy_new_file(src, saved / fname)
+    dock = config / "crystal-dock"
+    if dock.is_dir() and not dock.is_symlink():
+        for f in sorted(dock.rglob("*")):
+            if f.is_file() and not f.is_symlink():
+                copy_new_file(f, saved / "crystal-dock" / f.relative_to(dock))
+    for f in sorted((config / "autostart").glob("arka-*.desktop")) if (config / "autostart").is_dir() else []:
+        if f.is_file() and not f.is_symlink():
+            copy_new_file(f, saved / "autostart" / f.name)
+            print("left in place (its program is not in Nizho, so it does not start): %s" % f)
+
+
+def session(save_only=False):
     """Once per switch: save the ArkaOS desktop files into a NEW folder state/config-<UTC stamp>/, point
     state/config-latest at it, apply Nizho's look, then write state/session.done (the folder name). Old folders
     are never changed or deleted. Whether to run is decided by names, never by file times:
@@ -810,7 +827,10 @@ def session():
       last     = state/session.done   (the last finished session)
       open     = state/run-open       (an unfinished session; only a valid folder name counts)
     open set and not restored: continue that run in its folder. Otherwise run in a new folder when the desktop
-    is ArkaOS's and there was no session yet, or ArkaOS restored the last (or the open) one. Else do nothing."""
+    is ArkaOS's and there was no session yet, or ArkaOS restored the last (or the open) one. Else do nothing.
+    save_only (--session-save) runs from /etc/xdg/plasma-workspace/env before KWin and plasmashell start,
+    because plasmashell rewrites its files when it starts: it saves the files, writes state/<folder>.saved
+    and stops there. The later run (autostart) continues the same open run and copies nothing more."""
     home = Path(os.environ.get("HOME", "~")).expanduser()
     config = home / ".config"
     state = home / ".local/share/nizho/from-arkaos"
@@ -836,20 +856,16 @@ def session():
         write_atomic(open_marker, name + "\n", mode=0o644)
     saved = state / name
     saved.mkdir(exist_ok=True)
-    for fname in SESSION_FILES:
-        src = config / fname
-        if src.is_file() and not src.is_symlink():
-            copy_new_file(src, saved / fname)
-    dock = config / "crystal-dock"
-    if dock.is_dir() and not dock.is_symlink():
-        for f in sorted(dock.rglob("*")):
-            if f.is_file() and not f.is_symlink():
-                copy_new_file(f, saved / "crystal-dock" / f.relative_to(dock))
-    for f in sorted((config / "autostart").glob("arka-*.desktop")) if (config / "autostart").is_dir() else []:
-        if f.is_file() and not f.is_symlink():
-            copy_new_file(f, saved / "autostart" / f.name)
-            print("left in place (its program is not in Nizho, so it does not start): %s" % f)
+    saved_marker = state / (name + ".saved")
+    if saved_marker.is_file():
+        print("the ArkaOS desktop files were saved before Plasma started: %s" % saved)
+    else:
+        save_session_files(config, saved)
+        if save_only:
+            write_atomic(saved_marker, name + "\n", mode=0o644)
     point_latest(state, name)
+    if save_only:
+        return 0
     look_file = config / "nizho-look"
     look = look_file.read_text().strip() if look_file.is_file() else "dark"
     look = look if look in ("light", "dark") else "dark"
@@ -1048,6 +1064,8 @@ def main_users(force=False):
 def main(argv):
     if argv[:1] == ["--user-step"] and len(argv) in (2, 3) and argv[2:] in ([], ["--retry"]):
         return user_step(argv[1], retry=len(argv) == 3)
+    if argv == ["--session-save"]:
+        return session(save_only=True)
     if argv == ["--session"]:
         return session()
     if argv == ["--user-files"]:
