@@ -121,7 +121,7 @@ def put(root, rel, content, mode=0o644):
     return path
 
 
-def build_root(tmp, arkad=ARKAD_TOML, user_zone=USER_ZONE, with_stamp=True):
+def build_root(tmp, arkad=ARKAD_TOML, user_zone=USER_ZONE, with_stamp=True, hostname=None):
     root = Path(tmp) / "root"
     root.mkdir()
     put(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\narkasetup:x:1000:1000::/home/arkasetup:/bin/bash\ntester:x:1001:1001:Tester:/home/tester:/bin/bash\n")
@@ -134,7 +134,10 @@ def build_root(tmp, arkad=ARKAD_TOML, user_zone=USER_ZONE, with_stamp=True):
     put(root, "/usr/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nsysfoo:x:990:990:foo:/:/usr/sbin/nologin\nclash:x:1001:1001:x:/:/sbin/nologin\n")
     put(root, "/usr/etc/group", "root:x:0:\nsysfoo:x:990:\n")
     put(root, "/usr/etc/shadow", "sysfoo:!!:19000:::::\n", 0o640)
-    put(root, "/etc/arkad/arkad.toml", arkad)
+    if arkad is not None:
+        put(root, "/etc/arkad/arkad.toml", arkad)
+    if hostname is not None:
+        put(root, "/etc/hostname", hostname)
     put(root, "/etc/systemd/resolved.conf.d/99-arkad-dot.conf", "[Resolve]\nDNSOverTLS=yes\n")
     put(root, "/etc/sysctl.d/99-arkad-ipv6-privacy.conf", "net.ipv6.conf.all.use_tempaddr=2\n")
     put(root, "/etc/NetworkManager/conf.d/00-arkaos-mac-random.conf", "[connection]\nwifi.cloned-mac-address=stable-ssid\n")
@@ -361,6 +364,24 @@ class FromArkaosTest(unittest.TestCase):
         root, stubs, _ = self.clean_run(arkad=ARKAD_TOML.replace("mypc", "arka"))
         import tomllib
         self.assertEqual(tomllib.loads((root / "etc/nizhod/nizhod.toml").read_text())["hostname"]["name"], "arka")
+
+    def test_hostname_comes_from_etc_hostname_when_arkad_toml_has_none(self):
+        import tomllib
+        no_name = ARKAD_TOML.replace('[hostname]\nname = "mypc"\n', "")
+        for arkad in (no_name, None):
+            root, stubs, _ = self.clean_run(arkad=arkad, hostname="arka\n")
+            self.assertEqual(tomllib.loads((root / "etc/nizhod/nizhod.toml").read_text())["hostname"]["name"], "arka")
+
+    def test_arkad_toml_name_wins_over_etc_hostname(self):
+        import tomllib
+        root, stubs, _ = self.clean_run(hostname="arka\n")
+        self.assertEqual(tomllib.loads((root / "etc/nizhod/nizhod.toml").read_text())["hostname"]["name"], "mypc")
+
+    def test_a_bad_etc_hostname_is_not_carried(self):
+        import tomllib
+        for bad in ("My_PC\n", "", "a b\n"):
+            root, stubs, _ = self.clean_run(arkad=None, hostname=bad)
+            self.assertEqual(tomllib.loads((root / "etc/nizhod/nizhod.toml").read_text())["hostname"]["name"], "nizho")
 
     def test_bad_values_are_refused(self):
         bad = 'check_interval_secs = 5\n[dns]\nserver = "not-an-ip"\ntls_name = "bad name!"\n[hostname]\nname = "My_PC"\n'

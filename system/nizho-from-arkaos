@@ -468,17 +468,37 @@ def set_key(text, section, key, literal):
     return "\n".join(lines)
 
 
+def current_hostname():
+    """The computer name ArkaOS left in /etc/hostname, if it is one nizhod would accept. This step runs
+    before nizhod starts, so the file still holds the ArkaOS name."""
+    try:
+        name = p("/etc/hostname").read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return name if is_label(name) else None
+
+
 def step_nizhod_toml():
     src = p("/etc/arkad/arkad.toml")
-    if not src.is_file():
-        log("no /etc/arkad/arkad.toml: nizhod.toml stays as it is")
-        return
-    try:
-        cfg = tomllib.loads(src.read_text())
-    except (OSError, ValueError) as err:
-        log("/etc/arkad/arkad.toml cannot be read (%s): nizhod.toml stays as it is" % err)
-        return
+    cfg = {}
+    if src.is_file():
+        try:
+            cfg = tomllib.loads(src.read_text())
+        except (OSError, ValueError) as err:
+            log("/etc/arkad/arkad.toml cannot be read (%s): nizhod.toml stays as it is" % err)
+            return
+    else:
+        log("no /etc/arkad/arkad.toml: only a valid name from /etc/hostname is carried over")
     settings = validated_settings(cfg)
+    host = cfg.get("hostname") if isinstance(cfg.get("hostname"), dict) else {}
+    if "name" not in host:
+        # ArkaOS's setup writes the name into arkad.toml only when it is not the default "arka", and an
+        # unchanged arkad.toml is not carried over by the /etc merge (VM, 21 Dec); without this nizhod would
+        # rename the computer to its own default, "nizho".
+        name = current_hostname()
+        if name:
+            settings[("hostname", "name")] = name
+            log("hostname.name taken from /etc/hostname: %s" % name)
     dest_rel = "/etc/nizhod/nizhod.toml"
     dest = p(dest_rel)
     text = dest.read_text() if dest.is_file() else ""
