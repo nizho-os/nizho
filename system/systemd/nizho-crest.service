@@ -13,6 +13,10 @@ StartLimitBurst=5
 [Service]
 Type=simple
 ExecStart=/usr/bin/nizho-crest
+# Crest uses no portal. Qt registers the app with the host portal twice on one bus connection and
+# prints "Failed to register with host portal ... already associated with an application ID" at every
+# start; opting out of the portal removes the registration (and the warning).
+Environment=QT_NO_XDG_DESKTOP_PORTAL=1
 Slice=session.slice
 Restart=on-failure
 RestartSec=5
