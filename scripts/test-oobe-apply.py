@@ -876,6 +876,20 @@ class ApplyLookTests(unittest.TestCase):
         self.assertEqual((self.root / 'home/alice/.config/nizho-accent').read_text(), 'blue\n')
         self.assertNotIn('Blue', ' '.join(' '.join(c) for c in self.calls('plasma-apply-colorscheme')))
 
+    def test_the_icons_are_nizhos_even_when_the_icon_switcher_changes_nothing(self):
+        import json
+        # A home switched from ArkaOS: plasma-changeicons ran without error and left "Arka" (VM, 21 Dec).
+        (self.root / 'store.json').write_text(json.dumps({'kdeglobals': {'Icons': {'Theme': 'Arka'}}}))
+        changer = self.root / 'usr/libexec/plasma-changeicons'
+        changer.parent.mkdir(parents=True, exist_ok=True)
+        changer.write_text('#!/bin/sh\nexit 0\n')
+        changer.chmod(0o755)
+        for look, theme in (('dark', 'Nizho'), ('light', 'Nizho-Light')):
+            with self.subTest(look=look):
+                self.assertEqual(self.run_look(look).returncode, 0)
+                store = json.loads((self.root / 'store.json').read_text())
+                self.assertEqual(store['kdeglobals']['Icons']['Theme'], theme)
+
 
 if __name__ == '__main__':
     unittest.main()
