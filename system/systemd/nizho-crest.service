@@ -12,7 +12,12 @@ StartLimitBurst=5
 # restarted if it fails (every 5 s, at most 5 starts in 60 s, then it stays failed). "nizho-crest-switch off" masks it for that account.
 [Service]
 Type=simple
-ExecStart=/usr/bin/nizho-crest
+# Idle with no window until the tab or the panel is first needed. Measured 21 Dec on a headless
+# KWin with software rendering (llvmpipe): 93-108 MB PSS idle with a mapped, empty window; 40 MB
+# before any window is made (run with --persist 0, which has no effect before the first map).
+# After the first open the hidden window keeps its graphics (--persist 1), so idle memory is then
+# higher (not measured). First frame after the first open: 41 ms in that run.
+ExecStart=/usr/bin/nizho-crest --idle hidden --prewarm 0
 # Crest uses no portal. Qt registers the app with the host portal twice on one bus connection and
 # prints "Failed to register with host portal ... already associated with an application ID" at every
 # start; opting out of the portal removes the registration (and the warning).
