@@ -151,7 +151,7 @@ snapshot() {
     emit net.nm-conf-files "$(names /etc/NetworkManager/conf.d | flat)"
     emit net.nm-connectivity "$(sum_file /etc/NetworkManager/conf.d/90-arkaos-connectivity-check.conf)"
     cmd net.default-zone firewall-cmd --get-default-zone
-    emit net.zone-open "$(for z in arkaos nizho; do firewall-cmd --permanent --zone=$z --list-services --list-ports 2>/dev/null; done | tr ' ' '\n' | grep -v -e '^$' -e dhcpv6-client | LC_ALL=C sort -u | flat)"
+    emit net.zone-open "$(for z in arkaos nizho; do firewall-cmd --permanent --zone=$z --list-services 2>/dev/null; firewall-cmd --permanent --zone=$z --list-ports 2>/dev/null; done | tr ' ' '\n' | grep -v -e '^$' -e dhcpv6-client | LC_ALL=C sort -u | flat)"
     local zs zp
     if zs=$(firewall-cmd --permanent --zone=nizho --list-services 2>/dev/null) && zp=$(firewall-cmd --permanent --zone=nizho --list-ports 2>/dev/null); then
         emit net.nizho-zone-open "$(printf '%s %s\n' "$zs" "$zp" | tr ' ' '\n' | grep -v -e '^$' -e dhcpv6-client | LC_ALL=C sort -u | flat)"
