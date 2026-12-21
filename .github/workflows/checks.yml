@@ -355,6 +355,7 @@ jobs:
         run: |
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_frame.qml
           python3 -I scripts/test-crest-shared.py
       - name: Build Crest and check the shipped binary has no test hooks
         run: |

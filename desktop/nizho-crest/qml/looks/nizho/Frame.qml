@@ -17,6 +17,8 @@ Item {
         property var face: frame.shell.facePts
         property var edge: frame.shell.edgePts
         anchors.fill: parent
+        // flat idle: the outline collapses to a line along y = 0, which the 1 px edge would still draw
+        visible: frame.live
         preferredRendererType: frame.shell.look.renderer === "curve" ? Shape.CurveRenderer : Shape.GeometryRenderer
         layer.enabled: frame.shell.look.samples > 1 && frame.live
         layer.samples: frame.shell.look.samples
@@ -40,7 +42,7 @@ Item {
         z: frame.shell.oldOnTop ? 0 : 1
     }
     Face {
-        visible: frame.shell.xfOn
+        visible: frame.live && frame.shell.xfOn
         face: frame.shell.oldFace
         edge: frame.shell.oldEdge
         opacity: frame.shell.oldOpacity
