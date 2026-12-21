@@ -420,6 +420,17 @@ COPY system/nizho-firstboot         /usr/libexec/nizho-firstboot
 COPY system/nizho-firstboot.service /usr/lib/systemd/system/nizho-firstboot.service
 RUN chmod 755 /usr/libexec/nizho-firstboot
 
+# Coming from ArkaOS: a computer switched over with `bootc switch` keeps its /etc
+# and /var. This service moves ArkaOS's privacy files aside (nothing is deleted),
+# and copies the settings Nizho can use; the autostart entry does the per-user
+# desktop part at the first login. It runs only if ArkaOS's setup stamp exists.
+COPY system/nizho-from-arkaos /usr/libexec/nizho-from-arkaos
+COPY system/systemd/nizho-from-arkaos.service /usr/lib/systemd/system/nizho-from-arkaos.service
+COPY system/systemd/nizho-from-arkaos-users.service /usr/lib/systemd/system/nizho-from-arkaos-users.service
+COPY system/autostart/nizho-from-arkaos-session.desktop /etc/xdg/autostart/nizho-from-arkaos-session.desktop
+COPY system/from-arkaos/arkaos-zone-default.xml /usr/share/nizho/from-arkaos/arkaos-zone-default.xml
+RUN chmod 755 /usr/libexec/nizho-from-arkaos
+
 # First boot must land on the CONSOLE (multi-user.target) so the first-run flow
 # runs and creates the account BEFORE any display manager. The wizard then flips
 # the default to graphical.target and reboots into SDDM. Without this the image
@@ -1021,7 +1032,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
-    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-remote-login-resume.service
+    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-remote-login-resume.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal.

@@ -55,6 +55,15 @@ on:
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
+      - "system/nizho-from-arkaos"
+      - "system/systemd/nizho-from-arkaos.service"
+      - "system/systemd/nizho-from-arkaos-users.service"
+      - "system/autostart/nizho-from-arkaos-session.desktop"
+      - "system/from-arkaos/**"
+      - "scripts/test-from-arkaos.py"
+      - "scripts/vm-switch-snapshot.sh"
+      - "scripts/vm-switch-compare.py"
+      - "scripts/test-vm-switch-compare.py"
       - "system/nizho-display-scale"
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
@@ -149,6 +158,15 @@ on:
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
+      - "system/nizho-from-arkaos"
+      - "system/systemd/nizho-from-arkaos.service"
+      - "system/systemd/nizho-from-arkaos-users.service"
+      - "system/autostart/nizho-from-arkaos-session.desktop"
+      - "system/from-arkaos/**"
+      - "scripts/test-from-arkaos.py"
+      - "scripts/vm-switch-snapshot.sh"
+      - "scripts/vm-switch-compare.py"
+      - "scripts/test-vm-switch-compare.py"
       - "system/nizho-display-scale"
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
@@ -245,6 +263,10 @@ jobs:
         run: sh -n system/greenboot/nizho-greenboot-unit-check && python3 -I scripts/test-greenboot-checks.py
       - name: Test the update image check against fake bootc status
         run: python3 -I scripts/test-image-ref-check.py
+      - name: Test the ArkaOS carry-over in fake roots (nothing lost, nothing overwritten, every kill point recovers)
+        run: python3 -m py_compile system/nizho-from-arkaos && python3 -I scripts/test-from-arkaos.py
+      - name: Test the switch snapshot and compare tools
+        run: shellcheck scripts/vm-switch-snapshot.sh && bash -n scripts/vm-switch-snapshot.sh && python3 -I scripts/test-vm-switch-compare.py
       - name: Test the display scale step with made-up EDIDs and a fake kscreen-doctor
         run: python3 -I scripts/test-display-scale.py
       - name: Test the Windows program handler against a fake flatpak

@@ -1,0 +1,21 @@
+[Unit]
+Description=Copy ArkaOS Firefox profiles to Nizho before login
+Documentation=file:///usr/share/doc/nizho
+# Step 6 of nizho-from-arkaos. Login is blocked until it is finished, so Firefox
+# cannot start while its profile is being copied. The boot splash shows a message.
+# The ArkaOS profile is only copied, never changed or removed.
+After=basic.target nizho-from-arkaos.service plymouth-start.service
+Before=systemd-user-sessions.service display-manager.service getty@tty1.service
+ConditionPathExists=/var/lib/arkaos-firstboot-done
+ConditionPathExists=!/var/lib/nizho/from-arkaos/steps/6.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-from-arkaos --user-files
+# 75: the copy did not finish; it is tried again at the next boot, twice in all, and never stops the boot.
+# After two tries the program only logs an error with the command to run by hand.
+SuccessExitStatus=75
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

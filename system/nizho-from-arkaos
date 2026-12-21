@@ -1,0 +1,1046 @@
+#!/usr/bin/python3
+"""nizho-from-arkaos: carry an ArkaOS computer over to Nizho. Nothing is deleted.
+
+Runs at boot on a computer that was switched from ArkaOS with `bootc switch`:
+steps 1-5 in nizho-from-arkaos.service, the Firefox profile copy (step 6,
+`--user-files`) in nizho-from-arkaos-users.service before login, and once per
+user at the first login (`--session`, started from /etc/xdg/autostart).
+Exit 75 means a step did not finish and is tried again at the next boot.
+
+Rules this program keeps:
+- Nothing is deleted. A file that would clash is moved aside: copied to
+  /var/lib/nizho/from-arkaos/<same path>, checked with sha256, listed in
+  manifest.json (path, sha256, mode, owner), and only then removed from the
+  Nizho /etc. A file that is edited is copied there first.
+- The user's own files are only ever copied, never moved, and never over an
+  existing Nizho file. They are written as that user (setpriv), not as root.
+- Every step writes its "done" marker only after it has finished, so a power
+  cut means the next run repeats the step that was cut, and nothing else.
+  Steps 2-5 change /etc, so their markers (steps/<n>.done and `done`) live in
+  /etc/nizho/from-arkaos/: every bootc deployment has its own merged /etc, so a
+  NEW switch from ArkaOS starts without them and cleans /etc again, while a
+  Nizho-to-Nizho update carries them over. Steps 1 and 6 (the stamp, the
+  Firefox copy) change /var, which is shared, so their markers and the `done`
+  of /var stay in /var/lib/nizho/from-arkaos/.
+- It does nothing at all unless /var/lib/arkaos-firstboot-done exists.
+
+Test hooks (used by scripts/test-from-arkaos.py, never set on a real computer):
+NIZHO_ROOT, NIZHO_FROM_ARKAOS_NOW, NIZHO_FROM_ARKAOS_DIE_AFTER=<step>,
+NIZHO_FROM_ARKAOS_DIE_BEFORE_MARKER=<step>, NIZHO_FROM_ARKAOS_DIE_IN_COPY=1,
+NIZHO_FROM_ARKAOS_RUNAS (a command prefix; empty means "run directly").
+"""
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+import xml.etree.ElementTree as ET
+
+ROOT = Path(os.environ.get("NIZHO_ROOT") or "/")
+SETUP_USERS = ("nizhosetup", "arkasetup")
+TMP_SUFFIX = ".nfa-tmp"
+EX_TEMPFAIL = 75  # "a step did not finish, try again next boot"; the unit treats it as success
+
+
+def p(path):
+    """A path below the root being worked on (the real / on a real computer)."""
+    return ROOT / str(path).lstrip("/")
+
+
+FROM = p("/var/lib/nizho/from-arkaos")
+ETC_STATE = p("/etc/nizho/from-arkaos")
+VAR_STEPS = (1, 6)  # the steps whose marker lives in /var; the others live in /etc
+LOG_FILE = p("/var/log/nizho/from-arkaos.log")
+
+
+def now():
+    return os.environ.get("NIZHO_FROM_ARKAOS_NOW") or time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def log(message, error=False):
+    line = "%s nizho-from-arkaos: %s" % (now(), message)
+    # "<3>" makes journald store the line at error priority.
+    print(("<3>" if error else "") + line, flush=True)
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG_FILE, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def die_if(name, step):
+    if os.environ.get(name) == str(step):
+        log("test hook %s=%s: stopping here" % (name, step))
+        sys.stdout.flush()
+        os._exit(137)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fsync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def restorecon_cmd():
+    """The relabel command: real restorecon on a real computer, a test stand-in via the hook, none in a fake root."""
+    hook = os.environ.get("NIZHO_FROM_ARKAOS_RESTORECON")
+    if hook:
+        return shlex.split(hook)
+    if os.environ.get("NIZHO_ROOT"):
+        return None
+    return ["restorecon"]
+
+
+def relabel(path):
+    """Give a file written in /etc its default SELinux label (shadow_t, passwd_file_t, ...)."""
+    cmd = restorecon_cmd()
+    if cmd is None:
+        return
+    proc = subprocess.run(cmd + ["-F", "--", str(path)], capture_output=True, text=True)
+    if proc.returncode != 0:
+        log("could not set the SELinux label of %s: %s" % (path, proc.stderr.strip()), error=True)
+
+
+def copy_selinux_label(src, dst):
+    """Copy the security.selinux attribute of an existing file to its replacement."""
+    try:
+        os.setxattr(dst, "security.selinux", os.getxattr(src, "security.selinux"))
+    except (OSError, AttributeError):
+        pass
+
+
+def write_atomic(path, data, mode=None, uid=None, gid=None):
+    """temp + fsync + rename, in the same folder, so a file is either old or complete."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + TMP_SUFFIX)
+    if tmp.exists() or tmp.is_symlink():
+        tmp.unlink()
+    if isinstance(data, str):
+        data = data.encode()
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    if uid is not None:
+        try:
+            os.chown(tmp, uid, gid)
+        except PermissionError:
+            pass
+    if path.exists():
+        copy_selinux_label(path, tmp)
+    os.replace(tmp, path)
+    fsync_dir(path.parent)
+    if str(path).startswith(str(p("/etc")) + "/"):
+        relabel(path)
+
+
+def cp_a(src, dst):
+    subprocess.run(["cp", "-a", "--reflink=auto", "--", str(src), str(dst)], check=True)
+
+
+def run(cmd, check=True):
+    log("run: " + " ".join(shlex.quote(str(c)) for c in cmd))
+    proc = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    if proc.returncode != 0 and check:
+        raise RuntimeError("%s failed: %s" % (cmd[0], proc.stderr.strip()))
+    return proc
+
+
+# ---- manifest ---------------------------------------------------------------
+
+def manifest_path():
+    return FROM / "manifest.json"
+
+
+def load_manifest():
+    try:
+        return json.loads(manifest_path().read_text())
+    except (OSError, ValueError):
+        return {"version": 1, "entries": []}
+
+
+def add_manifest(entry):
+    m = load_manifest()
+    key = (entry["path"], entry["action"], entry.get("backup"), entry.get("sha256"))
+    for old in m["entries"]:
+        if (old["path"], old["action"], old.get("backup"), old.get("sha256")) == key:
+            return
+    entry["time"] = now()
+    m["entries"].append(entry)
+    write_atomic(manifest_path(), json.dumps(m, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def set_manifest_key(key, value):
+    m = load_manifest()
+    if m.get(key) == value:
+        return
+    m[key] = value
+    write_atomic(manifest_path(), json.dumps(m, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def run_stamp():
+    return read_text(FROM / "run-stamp")
+
+
+def backup_root(action, remove):
+    """Moves are kept at FROM/<path>. Edits of a second or later run go under runs/files-<stamp>/, so the
+    state before that run's edit is kept too (the first run's backup is never replaced)."""
+    stamp = run_stamp()
+    if stamp and stamp != read_text(FROM / "first-run-stamp") and action != "moved" and not remove:
+        return FROM / "runs" / ("files-" + stamp)
+    return FROM
+
+
+def save_original(rel, action, remove):
+    """Copy a /etc (or other) file below FROM, check it, list it. remove=True then unlinks the original.
+
+    For an edit (remove=False) the first saved original wins: a later run never
+    replaces it with an already-edited file. For a move, a file that differs from
+    one already saved gets a numbered name, so nothing is ever overwritten.
+    """
+    src = p(rel)
+    if not (src.exists() or src.is_symlink()):
+        return False
+    if src.is_symlink() or not src.is_file():
+        log("left alone (not a plain file): %s" % rel)
+        return False
+    digest = sha256(src)
+    st = src.stat()
+    dest = backup_root(action, remove) / rel.lstrip("/")
+    if dest.exists():
+        if action != "moved" and not remove:
+            digest_dest = sha256(dest)
+            add_manifest({"path": rel, "action": action, "backup": str(dest.relative_to(FROM)), "sha256": digest_dest,
+                          "mode": oct(dest.stat().st_mode & 0o7777), "uid": dest.stat().st_uid, "gid": dest.stat().st_gid})
+            return True
+        if sha256(dest) != digest:
+            n = 1
+            while Path("%s.%d" % (dest, n)).exists():
+                n += 1
+            dest = Path("%s.%d" % (dest, n))
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + TMP_SUFFIX)
+        if tmp.exists():
+            tmp.unlink()
+        cp_a(src, tmp)
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if sha256(tmp) != digest:
+            tmp.unlink()
+            raise RuntimeError("copy of %s differs from the original" % rel)
+        os.replace(tmp, dest)
+        fsync_dir(dest.parent)
+    add_manifest({"path": rel, "action": action, "backup": str(dest.relative_to(FROM)), "sha256": digest,
+                  "mode": oct(st.st_mode & 0o7777), "uid": st.st_uid, "gid": st.st_gid})
+    if remove:
+        src.unlink()
+        fsync_dir(src.parent)
+        log("moved aside: %s -> %s" % (rel, dest))
+    return True
+
+
+def preserved_write(rel, text):
+    """Replace the content of an existing file, keeping its mode and owner."""
+    path = p(rel)
+    st = path.stat()
+    write_atomic(path, text, mode=st.st_mode & 0o7777, uid=st.st_uid, gid=st.st_gid)
+
+
+# ---- steps ------------------------------------------------------------------
+
+def step_stamp():
+    stamp = p("/var/lib/nizho-firstboot-done")
+    if not stamp.exists():
+        write_atomic(stamp, "carried over from ArkaOS\n", mode=0o644)
+        log("wrote /var/lib/nizho-firstboot-done")
+
+
+def read_lines(rel):
+    try:
+        return p(rel).read_text().splitlines()
+    except OSError:
+        return []
+
+
+def passwd_entries():
+    out = []
+    for line in read_lines("/etc/passwd"):
+        parts = line.split(":")
+        if len(parts) >= 7:
+            out.append(parts)
+    return out
+
+
+def sudoers_leftovers():
+    return ["/etc/sudoers.d/95-arkaos-oobe", "/etc/sudoers.d/99-arkaos-settings",
+            "/etc/sudoers.d/95-nizho-oobe"]
+
+
+def sync_missing_ids():
+    """Lines of the image's own /usr/etc/passwd|group that /etc lacks: add them only if their ID is free."""
+    for kind, shadow_kind, id_index in (("passwd", "shadow", 2), ("group", "gshadow", 2)):
+        image = read_lines("/usr/etc/" + kind)
+        current = read_lines("/etc/" + kind)
+        if not image:
+            continue
+        names = {l.split(":")[0] for l in current}
+        ids = {l.split(":")[id_index] for l in current if len(l.split(":")) > id_index}
+        image_shadow = {l.split(":")[0]: l for l in read_lines("/usr/etc/" + shadow_kind)}
+        shadow_names = {l.split(":")[0] for l in read_lines("/etc/" + shadow_kind)}
+        add, add_shadow = [], []
+        for line in image:
+            parts = line.split(":")
+            if len(parts) <= id_index or parts[0] in names:
+                continue
+            if parts[id_index] in ids:
+                log("not added, the ID is taken: %s line %s" % (kind, parts[0]))
+                continue
+            log("adding the image's own %s line %s" % (kind, parts[0]))
+            add.append(line)
+            ids.add(parts[id_index])
+            if parts[0] in image_shadow and parts[0] not in shadow_names:
+                add_shadow.append(image_shadow[parts[0]])
+        for rel, extra in (("/etc/" + kind, add), ("/etc/" + shadow_kind, add_shadow)):
+            if extra and p(rel).exists():
+                save_original(rel, "appended", False)
+                text = p(rel).read_text()
+                if text and not text.endswith("\n"):
+                    text += "\n"
+                preserved_write(rel, text + "\n".join(extra) + "\n")
+
+
+def step_users():
+    for rel in ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"):
+        save_original(rel, "edited", False)
+    names = {e[0] for e in passwd_entries()}
+    if "nizhosetup" not in names:
+        run(["useradd", "-M", "-s", "/bin/bash", "nizhosetup"])
+        run(["passwd", "-l", "nizhosetup"])
+    if "arkasetup" in names:
+        run(["passwd", "-l", "arkasetup"])
+        run(["usermod", "--expiredate", "1", "arkasetup"])
+        write_atomic(p("/etc/sddm.conf.d/32-nizho-hide-arkasetup.conf"),
+                     "[Users]\nHideUsers=nizhosetup,arkasetup\n", mode=0o644)
+    for rel in sudoers_leftovers():
+        save_original(rel, "moved", True)
+    run(["systemd-sysusers"], check=False)
+    sync_missing_ids()
+
+
+ARKAD_FILES = [
+    "/etc/systemd/resolved.conf.d/99-arkad-dot.conf",
+    "/etc/sysctl.d/99-arkad-ipv6-privacy.conf",
+    "/etc/NetworkManager/conf.d/00-arkaos-mac-random.conf",
+]
+
+
+def step_move_aside():
+    for rel in ARKAD_FILES:
+        save_original(rel, "moved", True)
+    for rel in ("/etc/NetworkManager/conf.d/90-arkaos-connectivity-check.conf", "/etc/arkad/arkad.toml",
+                "/etc/firewalld/zones/arkaos.xml"):
+        if p(rel).exists():
+            log("kept in place: %s" % rel)
+    conf = "/etc/sddm.conf.d/kde_settings.conf"
+    if p(conf).is_file() and not p(conf).is_symlink():
+        text = p(conf).read_text()
+        new = re.sub(r"(?m)^(Current\s*=\s*)arkaos-light\s*$",
+                     lambda m: m.group(1) + ("nizho-light" if p("/usr/share/sddm/themes/nizho-light").exists() else "nizho"), text)
+        new = re.sub(r"(?m)^(Current\s*=\s*)arkaos[A-Za-z0-9_-]*\s*$", r"\g<1>nizho", new)
+        if new != text:
+            save_original(conf, "edited", False)
+            preserved_write(conf, new)
+            log("login screen theme in %s points to Nizho's" % conf)
+
+
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def is_label(s):
+    return isinstance(s, str) and LABEL.fullmatch(s) is not None
+
+
+def is_dns_name(s):
+    return isinstance(s, str) and len(s) <= 253 and "." in s and all(
+        re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in s.split("."))
+
+
+def validated_settings(cfg):
+    """Values from arkad.toml that pass arkad's own checks; the rest are left out, with a log line."""
+    out = {}
+    dns = cfg.get("dns") if isinstance(cfg.get("dns"), dict) else {}
+    host = cfg.get("hostname") if isinstance(cfg.get("hostname"), dict) else {}
+    server = dns.get("server")
+    if server is not None:
+        try:
+            if not isinstance(server, str):
+                raise ValueError("not text")
+            ipaddress.ip_address(server)
+            out[("dns", "server")] = server
+        except ValueError:
+            log("dns.server %r is not an IP address: not copied" % (server,))
+    if "tls_name" in dns:
+        if is_dns_name(dns["tls_name"]):
+            out[("dns", "tls_name")] = dns["tls_name"]
+        else:
+            log("dns.tls_name %r is not a host name: not copied" % (dns["tls_name"],))
+    if "name" in host:
+        if is_label(host["name"]):
+            out[("hostname", "name")] = host["name"]
+        else:
+            log("hostname.name %r is not a lower-case host name: not copied" % (host["name"],))
+    interval = cfg.get("check_interval_secs")
+    if interval is not None:
+        if isinstance(interval, int) and not isinstance(interval, bool) and 10 <= interval <= 60:
+            out[(None, "check_interval_secs")] = interval
+        else:
+            log("check_interval_secs %r is not a whole number from 10 to 60: not copied" % (interval,))
+    return out
+
+
+def toml_literal(value):
+    return str(value) if isinstance(value, int) else json.dumps(value)
+
+
+def set_key(text, section, key, literal):
+    lines = text.split("\n")
+    header = re.compile(r"^\s*\[")
+    start = None
+    if section is None:
+        start = -1
+    else:
+        for i, line in enumerate(lines):
+            if line.strip() == "[%s]" % section:
+                start = i
+                break
+    if start is None:
+        sep = "" if text.endswith("\n\n") or not text else ("\n" if text.endswith("\n") else "\n\n")
+        return text + sep + "[%s]\n%s = %s\n" % (section, key, literal)
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if header.match(lines[i]):
+            end = i
+            break
+    pattern = re.compile(r"^\s*%s\s*=" % re.escape(key))
+    for i in range(start + 1, end):
+        if pattern.match(lines[i]):
+            lines[i] = "%s = %s" % (key, literal)
+            return "\n".join(lines)
+    lines.insert(start + 1, "%s = %s" % (key, literal))
+    return "\n".join(lines)
+
+
+def step_nizhod_toml():
+    src = p("/etc/arkad/arkad.toml")
+    if not src.is_file():
+        log("no /etc/arkad/arkad.toml: nizhod.toml stays as it is")
+        return
+    try:
+        cfg = tomllib.loads(src.read_text())
+    except (OSError, ValueError) as err:
+        log("/etc/arkad/arkad.toml cannot be read (%s): nizhod.toml stays as it is" % err)
+        return
+    settings = validated_settings(cfg)
+    dest_rel = "/etc/nizhod/nizhod.toml"
+    dest = p(dest_rel)
+    text = dest.read_text() if dest.is_file() else ""
+    new = text
+    for (section, key), value in sorted(settings.items(), key=lambda kv: (kv[0][0] or "", kv[0][1])):
+        new = set_key(new, section, key, toml_literal(value))
+    if new != text:
+        tomllib.loads(new)  # never write a file nizhod could not read
+        if dest.exists():
+            save_original(dest_rel, "edited", False)
+            preserved_write(dest_rel, new)
+        else:
+            write_atomic(dest, new, mode=0o644)
+        log("nizhod.toml now carries: %s" % ", ".join("%s.%s" % (s, k) if s else k for (s, k) in sorted(settings, key=str)))
+
+
+def zone_items(path):
+    root = ET.parse(path).getroot()
+    services = {e.get("name") for e in root.findall("service")}
+    ports = {(e.get("port"), e.get("protocol")) for e in root.findall("port")}
+    other = sorted({e.tag for e in root if e.tag not in ("service", "port", "short", "description")})
+    return services, ports, other
+
+
+def step_firewall():
+    """Nizho's zone stays closed. Only the default zone name is changed. What ArkaOS had opened is logged and
+    listed in manifest.json under "firewall_openings_not_carried"; nothing is added to the nizho zone."""
+    conf_rel = "/etc/firewalld/firewalld.conf"
+    conf = p(conf_rel)
+    if conf.is_file() and re.search(r"(?m)^DefaultZone=arkaos\s*$", conf.read_text()):
+        save_original(conf_rel, "edited", False)
+        preserved_write(conf_rel, re.sub(r"(?m)^DefaultZone=arkaos\s*$", "DefaultZone=nizho", conf.read_text()))
+        log("firewall default zone is now nizho")
+    user_zone = p("/etc/firewalld/zones/arkaos.xml")
+    default_zone = p("/usr/share/nizho/from-arkaos/arkaos-zone-default.xml")
+    if not user_zone.is_file():
+        return
+    if not default_zone.is_file():
+        log("no copy of ArkaOS's default zone shipped: the firewall openings are not listed")
+        return
+    try:
+        have_s, have_p, other = zone_items(user_zone)
+        base_s, base_p, _ = zone_items(default_zone)
+    except ET.ParseError as err:
+        log("firewall zone file cannot be read (%s): the firewall openings are not listed" % err)
+        return
+    services = sorted(s for s in (have_s - base_s) if s)
+    ports = sorted("%s/%s" % x for x in (have_p - base_p) if x[0] and x[1])
+    if "mdns" in services:
+        log("mdns is not carried over; Nizho's settings have no switch for it yet")
+    for name in services:
+        log("firewall opening not carried over (the nizho zone stays closed): service %s" % name)
+    for spec in ports:
+        log("firewall opening not carried over (the nizho zone stays closed): port %s" % spec)
+    if other:
+        log("firewall rule kinds not carried over: %s" % ", ".join(other))
+    set_manifest_key("firewall_openings_not_carried",
+                     {"from": "/etc/firewalld/zones/arkaos.xml", "services": services, "ports": ports, "other_kinds": other})
+
+
+def real_home(homedir):
+    for candidate in (p(homedir), p("/var" + homedir)):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+RETRY = False  # set by `--user-files --retry`: the user asked for the copy by hand
+ONLY_USER = None  # set by `--user-files --retry --user <name>`: that user only, ignoring their marker
+
+
+def step_user_files():
+    me = Path(__file__).resolve()
+    failed = []
+    for name, _, uid, gid, _, homedir, shell in passwd_entries():
+        if not uid.isdigit() or not (1000 <= int(uid) < 60000) or name in SETUP_USERS:
+            continue
+        home = real_home(homedir)
+        if home is None:
+            log("no home folder for %s: skipped" % name)
+            continue
+        if ONLY_USER is not None and name != ONLY_USER:
+            continue
+        done_marker = FROM / "steps" / ("6.%s.done" % uid)  # root-owned: this user's copy finished or was kept
+        if done_marker.exists() and ONLY_USER is None:
+            log("user files for %s: already copied or kept, not touched again" % name)
+            continue
+        runas = os.environ.get("NIZHO_FROM_ARKAOS_RUNAS")
+        if runas is None:
+            prefix = ["setpriv", "--reuid=" + uid, "--regid=" + gid, "--init-groups", "--"]
+        else:
+            prefix = shlex.split(runas)
+        env = dict(os.environ, HOME=str(home))
+        cmd = prefix + [sys.executable, str(me), "--user-step", str(home)] + (["--retry"] if RETRY else [])
+        log("user files for %s" % name)
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        for line in proc.stdout.splitlines():
+            log("  [%s] %s" % (name, "".join(c if c.isprintable() else "?" for c in line)[:300]))
+        if proc.returncode == 137 and os.environ.get("NIZHO_FROM_ARKAOS_DIE_IN_COPY") == "1":
+            os._exit(137)  # the test hook only; from a real user's process 137 is an ordinary failure
+        if proc.returncode != 0:
+            log("user files for %s failed (exit %d): %s" % (name, proc.returncode,
+                "".join(c if c.isprintable() else "?" for c in proc.stderr.strip())[:300]), error=True)
+            failed.append(name)
+            continue
+        if any(line.startswith(("copied the Firefox profile", "kept the Nizho Firefox profile (it is not empty)"))
+               for line in proc.stdout.splitlines()):
+            # only after this user's copy fully succeeded, or their own Nizho profile was kept
+            write_atomic(done_marker, now() + "\n", mode=0o600)
+    if failed:
+        raise RuntimeError("user files not finished for: %s" % ", ".join(failed))
+
+
+# ---- the part that runs as the user -----------------------------------------
+
+CONFIG_MAP = [
+    ("arka-look", "nizho-look"),
+    ("arkaos/wallpaper", "nizho/wallpaper"),
+    ("arkaoswallpaperrc", "nizhowallpaperrc"),
+    ("arka-showdesktop-keys", "nizho-showdesktop-keys"),
+    ("arka-spaces-done", "nizho-spaces-done"),
+]
+
+
+def copy_new_file(src, dst):
+    """Copy src to dst only if dst does not exist; never replaces anything."""
+    if dst.exists() or dst.is_symlink():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + TMP_SUFFIX)
+    if tmp.exists():
+        tmp.unlink()
+    shutil.copy2(src, tmp)
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        os.link(tmp, dst)  # fails if dst appeared meanwhile: never overwrites
+    except FileExistsError:
+        tmp.unlink()
+        return False
+    tmp.unlink()
+    return True
+
+
+def tree_digest(root):
+    out = {}
+    for path in sorted(Path(root).rglob("*")):
+        rel = str(path.relative_to(root))
+        if path.is_symlink():
+            out[rel] = ("link", os.readlink(path))
+        elif path.is_file():
+            out[rel] = ("file", sha256(path), path.stat().st_size)
+        elif path.is_dir():
+            out[rel] = ("dir",)
+    return out
+
+
+def firefox_profile_in_use(profile):
+    """True only when Firefox really has this profile open: its fcntl lock on .parentlock is held,
+    or its "lock" link names a process that is still running. A leftover file after a crash is not."""
+    for lockfile in profile.glob("firefox/*/.parentlock"):
+        try:
+            fd = os.open(lockfile, os.O_RDWR)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True  # cannot test it, so do not move the profile
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    for link in profile.glob("firefox/*/lock"):
+        if not link.is_symlink():
+            return True
+        m = re.search(r"\+(\d+)$", os.readlink(link))
+        if not m:
+            return True
+        try:
+            os.kill(int(m.group(1)), 0)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            pass  # PermissionError: the process exists
+        return True
+    return False
+
+
+def user_step(home, retry=False):
+    home = Path(home)
+    config = home / ".config"
+    for old, new in CONFIG_MAP:
+        src, dst = config / old, config / new
+        if not src.is_file() or src.is_symlink():
+            continue
+        if old == "arkaos/wallpaper":
+            try:
+                if src.read_text().strip().startswith("/usr/share/arka"):
+                    print("skipped %s: it points at ArkaOS's own wallpaper" % old)
+                    continue
+            except OSError:
+                continue
+        print("copied %s -> %s" % (old, new) if copy_new_file(src, dst) else "kept the Nizho file: %s" % new)
+    src = home / ".local/share/arka-firefox"
+    if src.is_symlink() or not src.is_dir():
+        if src.exists() or src.is_symlink():
+            print("not copied: the ArkaOS Firefox profile is not a plain folder")
+        return 0
+    nizho_dir = home / ".local/share/nizho"
+    dst = nizho_dir / "firefox-profile"
+    aside = None
+    partial = nizho_dir / "firefox-profile.partial"
+    if nizho_dir.is_symlink() or dst.is_symlink():
+        print("not copied: the Nizho Firefox folder is a link")
+        return 0
+    if dst.exists() and any(dst.iterdir()):
+        if not retry:
+            print("kept the Nizho Firefox profile (it is not empty). To replace it with the ArkaOS copy, close Firefox and run: "
+                  "sudo /usr/libexec/nizho-from-arkaos --user-files --retry --user <name>")
+            return 0
+        if firefox_profile_in_use(dst):
+            print("not copied: Nizho's Firefox looks like it is open. Close Firefox first, then run the command again")
+            return 1
+        stamp, n = utc_stamp(), 1
+        aside = nizho_dir / ("firefox-profile.nizho-" + stamp)
+        while aside.exists() or aside.is_symlink():
+            n += 1
+            aside = nizho_dir / ("firefox-profile.nizho-%s-%d" % (stamp, n))
+        os.rename(dst, aside)
+        print("moved the existing Nizho Firefox profile aside to %s (not deleted), in %s" % (aside.name, nizho_dir))
+    nizho_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if partial.exists():
+            shutil.rmtree(partial)  # only ever our own half-finished copy; the ArkaOS profile is untouched
+        subprocess.run(["cp", "-a", "--reflink=auto", "--", str(src), str(partial)], check=True)
+        if os.environ.get("NIZHO_FROM_ARKAOS_DIE_IN_COPY") == "1":
+            sys.stdout.flush()
+            os._exit(137)
+        if tree_digest(src) != tree_digest(partial):
+            raise RuntimeError("the copied Firefox profile differs from the original")
+        os.chmod(partial, 0o700)
+        if dst.exists():
+            dst.rmdir()  # an empty folder the browser wrapper made
+        os.rename(partial, dst)
+    except Exception:
+        shutil.rmtree(partial, ignore_errors=True)  # our own half-finished copy
+        if aside is not None and not dst.exists():
+            os.rename(aside, dst)  # put the Nizho profile back where it was
+            print("the copy failed, so the Nizho Firefox profile was put back where it was")
+        raise
+    print("copied the Firefox profile (bookmarks, logins, history) to Nizho's Firefox")
+    return 0
+
+
+# ---- first login (runs as the user) -------------------------------------------
+
+SESSION_FILES = ["kdeglobals", "plasmarc", "plasma-org.kde.plasma.desktop-appletsrc", "plasmashellrc", "kscreenlockerrc", "kwinrc"]
+ACCENT_RE = re.compile(r"(#[0-9a-fA-F]{6}|[a-z]{3,12})")
+
+
+def has_arkaos_look(kdeglobals):
+    try:
+        text = kdeglobals.read_text()
+    except OSError:
+        return False
+    return bool(re.search(r"(?m)^LookAndFeelPackage=org\.arkaos\.", text) or re.search(r"(?m)^ColorScheme=ArkaOS", text))
+
+
+def accent_known(name):
+    if name.startswith("#"):
+        return True
+    lst = Path(os.environ.get("NIZHO_ACCENTS_LIST") or "/usr/share/nizho/accents.list")
+    try:
+        return any(l.split()[:1] == [name] for l in lst.read_text().splitlines() if l.strip() and not l.lstrip().startswith("#"))
+    except OSError:
+        return False
+
+
+def utc_stamp():
+    return os.environ.get("NIZHO_FROM_ARKAOS_UTC") or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+
+def point_latest(state, name):
+    """Atomically make the link config-latest point at the folder `name` (temporary link, then a rename)."""
+    link = state / "config-latest"
+    if link.exists() and not link.is_symlink():
+        return  # not ours; never replace a real folder
+    tmp = state / ("config-latest" + TMP_SUFFIX)
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    os.symlink(name, tmp)
+    os.replace(tmp, link)
+    fsync_dir(state)
+
+
+SESSION_NAME = re.compile(r"config-[0-9A-Za-z]+(-[0-9]+)?")
+
+
+def session():
+    """Once per switch: save the ArkaOS desktop files into a NEW folder state/config-<UTC stamp>/, point
+    state/config-latest at it, apply Nizho's look, then write state/session.done (the folder name). Old folders
+    are never changed or deleted. Whether to run is decided by names, never by file times:
+      restored = ~/.local/share/arkaos/back-from-nizho.done (the folder ArkaOS last restored from)
+      last     = state/session.done   (the last finished session)
+      open     = state/run-open       (an unfinished session; only a valid folder name counts)
+    open set and not restored: continue that run in its folder. Otherwise run in a new folder when the desktop
+    is ArkaOS's and there was no session yet, or ArkaOS restored the last (or the open) one. Else do nothing."""
+    home = Path(os.environ.get("HOME", "~")).expanduser()
+    config = home / ".config"
+    state = home / ".local/share/nizho/from-arkaos"
+    restored = read_text(home / ".local/share/arkaos/back-from-nizho.done")
+    last = read_text(state / "session.done")
+    open_marker = state / "run-open"
+    open_name = read_text(open_marker)
+    if not SESSION_NAME.fullmatch(open_name) or (state / open_name).is_symlink():
+        open_name = ""
+    if open_name and open_name != restored:
+        name = open_name
+    elif has_arkaos_look(config / "kdeglobals") and (not last or last == restored or (open_name and open_name == restored)):
+        name = ""
+    else:
+        return 0
+    state.mkdir(parents=True, exist_ok=True)
+    if not name:
+        stamp = utc_stamp()
+        name, n = "config-" + stamp, 1
+        while (state / name).exists() or (state / name).is_symlink():
+            n += 1
+            name = "config-%s-%d" % (stamp, n)
+        write_atomic(open_marker, name + "\n", mode=0o644)
+    saved = state / name
+    saved.mkdir(exist_ok=True)
+    for fname in SESSION_FILES:
+        src = config / fname
+        if src.is_file() and not src.is_symlink():
+            copy_new_file(src, saved / fname)
+    dock = config / "crystal-dock"
+    if dock.is_dir() and not dock.is_symlink():
+        for f in sorted(dock.rglob("*")):
+            if f.is_file() and not f.is_symlink():
+                copy_new_file(f, saved / "crystal-dock" / f.relative_to(dock))
+    for f in sorted((config / "autostart").glob("arka-*.desktop")) if (config / "autostart").is_dir() else []:
+        if f.is_file() and not f.is_symlink():
+            copy_new_file(f, saved / "autostart" / f.name)
+            print("left in place (its program is not in Nizho, so it does not start): %s" % f)
+    point_latest(state, name)
+    look_file = config / "nizho-look"
+    look = look_file.read_text().strip() if look_file.is_file() else "dark"
+    look = look if look in ("light", "dark") else "dark"
+    accent = ""
+    try:
+        accent = (config / "arka-accent").read_text().strip()
+    except OSError:
+        pass
+    firstrun = os.environ.get("NIZHO_PLASMA_FIRSTRUN") or "/usr/libexec/nizho-plasma-firstrun"
+    apply_look = os.environ.get("NIZHO_APPLY_LOOK") or "/usr/libexec/nizho-apply-look"
+    subprocess.run([firstrun], timeout=300)
+    if ACCENT_RE.fullmatch(accent) and accent_known(accent):
+        subprocess.run([apply_look, look, accent], timeout=120)
+    write_atomic(state / "session.done", name + "\n", mode=0o644)
+    open_marker.unlink()
+    fsync_dir(state)
+    return 0
+
+
+# ---- main ---------------------------------------------------------------------
+
+STEPS = [
+    (1, "stamp", step_stamp),
+    (2, "users", step_users),
+    (3, "move-aside", step_move_aside),
+    (4, "nizhod-toml", step_nizhod_toml),
+    (5, "firewall", step_firewall),
+    (6, "user-files", step_user_files),
+]
+
+
+def state_dir(n):
+    """Where step n keeps its marker: /var for the steps that change /var, /etc for the ones that change /etc."""
+    return FROM if n in VAR_STEPS else ETC_STATE
+
+
+def marker_of(n):
+    return state_dir(n) / "steps" / ("%d.done" % n)
+
+
+def begin_run():
+    """Called first by the system unit. A run belongs to one /etc: while /etc has no run-id (a new switch from
+    ArkaOS brought a fresh one) a new stamp is made. It is written to /etc first, then copied to /var, so a power
+    cut between the two repeats this and keeps the same stamp. Backups of edits go under runs/files-<stamp>/, except
+    for the very first run ever, whose backups sit directly in /var/lib/nizho/from-arkaos/."""
+    ETC_STATE.mkdir(parents=True, exist_ok=True)
+    stamp = read_text(ETC_STATE / "run-id")
+    if not stamp:
+        base = re.sub(r"[^0-9A-Za-z]", "", now())
+        stamp, n = base, 1
+        while stamp == read_text(FROM / "first-run-stamp") or (FROM / "runs" / ("files-" + stamp)).exists():
+            n += 1
+            stamp = "%s-%d" % (base, n)
+        if (FROM / "manifest.json").exists() and read_text(FROM / "first-run-stamp"):
+            log("ArkaOS files are back after another switch: running again (earlier backups are kept)")
+        write_atomic(ETC_STATE / "run-id", stamp + "\n", mode=0o600)
+    write_atomic(FROM / "run-stamp", stamp + "\n", mode=0o600)
+    if not read_text(FROM / "first-run-stamp"):
+        write_atomic(FROM / "first-run-stamp", stamp + "\n", mode=0o600)
+
+
+def plymouth(*args):
+    """Show or hide a message on the boot splash; never fails the run."""
+    hook = os.environ.get("NIZHO_FROM_ARKAOS_PLYMOUTH")
+    if hook is not None:
+        cmd = shlex.split(hook)
+    elif os.environ.get("NIZHO_ROOT"):
+        return
+    else:
+        cmd = ["plymouth"]
+    if not cmd:
+        return
+    try:
+        subprocess.run(cmd + list(args), capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def finish_if_complete():
+    """`done` in /etc when steps 2-5 are finished; `done` in /var when steps 1 and 6 are finished."""
+    if all(marker_of(n).exists() for n in (2, 3, 4, 5)) and not (ETC_STATE / "done").exists():
+        write_atomic(ETC_STATE / "done", now() + "\n", mode=0o600)
+        log("done (steps 2-5, /etc)")
+    if all(marker_of(n).exists() for n in VAR_STEPS) and not (FROM / "done").exists():
+        write_atomic(FROM / "done", now() + "\n", mode=0o600)
+        log("done (steps 1 and 6, /var)")
+
+
+def run_steps(steps):
+    """Run every given step that has no marker yet; a failure does not stop the others. Returns the failed numbers."""
+    failed = []
+    for n, name, fn in steps:
+        marker = marker_of(n)
+        if marker.exists():
+            continue
+        log("step %d: %s" % (n, name))
+        try:
+            fn()
+        except Exception as err:  # a failed step is logged and tried again at the next boot
+            log("step %d (%s) did not finish: %s" % (n, name, err), error=True)
+            failed.append(n)
+            continue
+        die_if("NIZHO_FROM_ARKAOS_DIE_BEFORE_MARKER", n)
+        write_atomic(marker, now() + "\n", mode=0o600)
+        die_if("NIZHO_FROM_ARKAOS_DIE_AFTER", n)
+    return failed
+
+
+def main_system():
+    """Steps 1-5 (quick, no other users needed). Step 1 is skipped when its /var marker is there; steps 2-5
+    run again whenever this /etc has no markers (a new switch from ArkaOS)."""
+    if not p("/var/lib/arkaos-firstboot-done").exists():
+        return 0
+    FROM.mkdir(parents=True, exist_ok=True)
+    os.chmod(FROM, 0o700)
+    (FROM / "steps").mkdir(exist_ok=True)
+    begin_run()
+    (ETC_STATE / "steps").mkdir(exist_ok=True)
+    failed = run_steps(STEPS[:5])
+    if failed:
+        log("steps not finished: %s. They are tried again at the next boot." % ", ".join(map(str, failed)), error=True)
+        return EX_TEMPFAIL
+    finish_if_complete()
+    return 0
+
+
+MAX_TRIES = 2  # the Firefox copy is tried this many times at boot; after that only by hand
+
+
+def main_one_user(name):
+    """`--user-files --retry --user <name>`: copy for that one user, replacing their Nizho Firefox profile if it has
+    one (renamed to firefox-profile.nizho-<date>, not deleted). The only way to replace a kept profile."""
+    global RETRY, ONLY_USER
+    ok = [e for e in passwd_entries() if e[0] == name and e[2].isdigit() and 1000 <= int(e[2]) < 60000 and name not in SETUP_USERS]
+    if not ok:
+        print("nizho-from-arkaos: %s is not a normal user on this computer (user ID 1000 or higher)" % "".join(
+            c if c.isprintable() else "?" for c in name)[:60], file=sys.stderr)
+        return 2
+    RETRY, ONLY_USER = True, name
+    FROM.mkdir(parents=True, exist_ok=True)
+    os.chmod(FROM, 0o700)
+    (FROM / "steps").mkdir(exist_ok=True)
+    try:
+        step_user_files()
+    except Exception as err:
+        log("did not finish: %s" % err, error=True)
+        return EX_TEMPFAIL
+    return 0
+
+
+def main_users(force=False):
+    """Step 6, the Firefox profile copy: its own unit, before login, with a message on the splash."""
+    global RETRY
+    RETRY = force
+    if not p("/var/lib/arkaos-firstboot-done").exists():
+        return 0
+    FROM.mkdir(parents=True, exist_ok=True)
+    os.chmod(FROM, 0o700)
+    (FROM / "steps").mkdir(exist_ok=True)
+    tries_file = FROM / "user-files-tries"
+    gave_up = FROM / "user-files-gave-up"
+    if marker_of(6).exists():
+        tries_file.unlink(missing_ok=True)
+        gave_up.unlink(missing_ok=True)
+        finish_if_complete()
+        return 0
+    tries = int(read_text(tries_file) or 0) if read_text(tries_file).isdigit() else 0
+    if tries >= MAX_TRIES and not force:
+        first_time = not gave_up.exists()
+        log("the Firefox profile copy did not finish in %d tries, so it is not tried again at boot. Your ArkaOS "
+            "profile is untouched. To try again, close Firefox and run: sudo /usr/libexec/nizho-from-arkaos --user-files --retry "
+            "(this tries again only for users whose copy failed; see /var/log/nizho/from-arkaos.log)" % tries, error=first_time)
+        if first_time:
+            write_atomic(gave_up, now() + "\n", mode=0o600)
+        return 0
+    write_atomic(tries_file, "%d\n" % (tries + 1), mode=0o600)  # counted before the copy, so a power cut or a timeout counts too
+    plymouth("display-message", "--text=Copying your Firefox profile to Nizho")
+    try:
+        failed = run_steps(STEPS[5:])
+    finally:
+        plymouth("hide-message", "--text=Copying your Firefox profile to Nizho")
+    if failed:
+        names = ", ".join(map(str, failed))
+        if force or tries + 1 >= MAX_TRIES:
+            log("steps not finished: %s. Your ArkaOS Firefox profile is untouched. It is not tried again at boot. To try again, "
+                "close Firefox and run: sudo /usr/libexec/nizho-from-arkaos --user-files --retry" % names, error=True)
+        else:
+            log("steps not finished: %s. They are tried again at the next boot." % names, error=True)
+        return EX_TEMPFAIL
+    tries_file.unlink(missing_ok=True)
+    gave_up.unlink(missing_ok=True)
+    finish_if_complete()
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["--user-step"] and len(argv) in (2, 3) and argv[2:] in ([], ["--retry"]):
+        return user_step(argv[1], retry=len(argv) == 3)
+    if argv == ["--session"]:
+        return session()
+    if argv == ["--user-files"]:
+        return main_users()
+    if argv == ["--user-files", "--retry"]:
+        return main_users(force=True)
+    if len(argv) == 4 and argv[:2] == ["--user-files", "--retry"] and argv[2] == "--user":
+        return main_one_user(argv[3])
+    if argv:
+        print("usage: nizho-from-arkaos [--session | --user-files [--retry [--user <name>]]]", file=sys.stderr)
+        return 2
+    return main_system()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
