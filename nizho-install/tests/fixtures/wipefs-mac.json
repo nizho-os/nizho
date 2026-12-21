@@ -1,0 +1,11 @@
+{
+   "signatures": [
+      {
+         "device": "apm.img",
+         "offset": "0x0",
+         "type": "mac",
+         "uuid": null,
+         "label": null
+      }
+   ]
+}

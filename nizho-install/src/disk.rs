@@ -251,6 +251,8 @@ struct LsblkDev {
     #[serde(default)]
     fstype: Option<String>,
     #[serde(default)]
+    pttype: Option<String>,
+    #[serde(default)]
     children: Option<Vec<LsblkDev>>,
 }
 
@@ -354,11 +356,62 @@ fn collect_hashes(path: &Path, root: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Every signature type that `wipefs -n -J` lists (file system, partition table, RAID, LUKS ...).
+/// Empty output means nothing was found. Output that cannot be read is an error.
+pub fn parse_wipefs(out: &str) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        signatures: Vec<Sig>,
+    }
+    #[derive(Deserialize)]
+    struct Sig {
+        #[serde(rename = "type", default)]
+        stype: Option<String>,
+    }
+    if out.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc: Doc = serde_json::from_str(out).map_err(|e| format!("could not read the signature list: {e}"))?;
+    Ok(doc.signatures.into_iter().map(|s| s.stype.unwrap_or_else(|| "unknown".into())).collect())
+}
+
+/// What the whole disk holds, from lsblk's FSTYPE and PTTYPE and the outcome of the signature
+/// probe (Err when the tool could not run or failed). None only when every probe found nothing.
+/// A probe that failed counts as data: "unreadable".
+pub fn combine_signature(fstype: Option<&str>, pttype: Option<&str>, probe: Result<String, String>) -> Option<String> {
+    let clean = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(f) = clean(fstype) {
+        return Some(f);
+    }
+    match probe.and_then(|o| parse_wipefs(&o)) {
+        Ok(types) => types.into_iter().next().or_else(|| clean(pttype)),
+        Err(_) => clean(pttype).or_else(|| Some("unreadable".into())),
+    }
+}
+
+/// Reads what the whole disk holds with `wipefs -n -J` (no-act: nothing is erased).
+pub fn whole_disk_signature(path: &str, fstype: Option<&str>, pttype: Option<&str>) -> Option<String> {
+    let probe = run::capture("wipefs", &["-n", "-J", path]).and_then(|o| if o.ok { Ok(o.stdout) } else { Err(o.stderr) });
+    combine_signature(fstype, pttype, probe)
+}
+
+/// A serial number as compared: trimmed, empty means none.
+pub fn norm_serial(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// The serial number lsblk reports for a disk now, None when it has none or cannot be read.
+pub fn current_serial(path: &str) -> Option<String> {
+    let o = run::stdout("lsblk", &["-dn", "-o", "SERIAL", path]).ok()?;
+    norm_serial(Some(&o))
+}
+
 /// Reads every disk Nizho could be installed on.
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
     let in_use = disks_in_use();
-    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE"])?;
+    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,PTTYPE"])?;
     let doc: LsblkDoc = serde_json::from_str(&out).map_err(|e| format!("could not read the disk list: {e}"))?;
     let mut disks = Vec::new();
     for d in doc.blockdevices {
@@ -372,13 +425,18 @@ pub fn probe() -> Result<Vec<Disk>, String> {
         let mut disk = read_disk(
             &d.path,
             d.model.map(|s| s.trim().to_string()),
-            d.serial,
+            norm_serial(d.serial.as_deref()),
             d.size.unwrap_or(0),
             d.tran,
             d.rm.unwrap_or(false),
             in_use.contains(&d.path),
         );
-        disk.fs = d.fstype;
+        if disk.table.is_none() {
+            // No readable partition table: anything the probes can see on the whole disk is data.
+            disk.fs = whole_disk_signature(&d.path, d.fstype.as_deref(), d.pttype.as_deref());
+        } else {
+            disk.fs = d.fstype;
+        }
         disks.push(disk);
     }
     Ok(disks)
