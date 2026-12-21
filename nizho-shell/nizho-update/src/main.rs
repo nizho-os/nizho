@@ -58,7 +58,7 @@ fn build_ui(app: &adw::Application) {
     col.append(&label("Updates", "nizho-title"));
     let sub = label(
         "A new version is prepared next to the one you're using and only takes over when you \
-         restart. The version you have now is kept, so you can go back to it.",
+         restart. The version you have now is kept, so you can go back\u{a0}to\u{a0}it.",
         "nizho-sub",
     );
     sub.set_margin_top(8);
@@ -107,12 +107,12 @@ fn build_ui(app: &adw::Application) {
     actions.append(&update_btn);
     actions.append(&restart_btn);
     col.append(&actions);
-    let act_note = label(
-        "Checking and downloading open a terminal and ask for your password. Nothing restarts \
-         until you choose to.",
-        "up-note",
-    );
+    // Two short sentences, each its own label, so a narrow window breaks between them and never
+    // leaves a few words of the first one alone at the end of a line.
+    let act_note = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     act_note.set_margin_top(10);
+    act_note.append(&label("Checking and downloading open a terminal that asks for your password.", "up-note"));
+    act_note.append(&label("Nothing restarts until you choose to.", "up-note"));
     col.append(&act_note);
 
     // going back
