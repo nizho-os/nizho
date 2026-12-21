@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nizho after ArkaOS
+Comment=Once per user, keeps a copy of the ArkaOS desktop settings and applies the Nizho desktop
+Exec=/usr/libexec/nizho-from-arkaos --session
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2
+NoDisplay=true

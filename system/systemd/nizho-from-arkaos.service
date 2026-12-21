@@ -1,0 +1,29 @@
+[Unit]
+Description=Carry an ArkaOS computer's settings over to Nizho
+Documentation=file:///usr/share/doc/nizho
+# Runs only on a computer that was switched from ArkaOS (its setup stamp is
+# there). It moves ArkaOS's privacy files aside (nothing is deleted) and copies
+# the settings Nizho can use. The Firefox profile copy has its own unit,
+# nizho-from-arkaos-users.service. Every step can run again after a power cut
+# and repeats only the step that was cut.
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-tmpfiles-setup.service nizhod.service firewalld.service display-manager.service getty@tty1.service systemd-user-sessions.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/var/lib/arkaos-firstboot-done
+# Runs while steps 2-5 have no "done" in this system's /etc (a new switch from ArkaOS starts
+# without it, because every bootc deployment has its own /etc), or while /var has no "done".
+ConditionPathExists=|!/etc/nizho/from-arkaos/done
+ConditionPathExists=|!/var/lib/nizho/from-arkaos/done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-from-arkaos
+# A step that did not finish exits 75; it is logged and tried again at the next boot, and never stops the boot.
+# Any other exit code (a crash) shows as failed.
+SuccessExitStatus=75
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=sysinit.target
