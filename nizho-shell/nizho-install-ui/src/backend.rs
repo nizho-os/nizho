@@ -42,6 +42,16 @@ pub struct Disk {
     pub has_windows: bool,
     #[serde(default)]
     pub in_use: bool,
+    /// A file system, LVM or LUKS signature on the whole disk (no partition table).
+    #[serde(default)]
+    pub fs: Option<String>,
+}
+
+impl Disk {
+    /// Data on the disk that a partition list would not show.
+    pub fn holds_data(&self) -> bool {
+        !self.partitions.is_empty() || self.fs.as_deref().is_some_and(|f| !f.is_empty())
+    }
 }
 
 impl Disk {
@@ -477,7 +487,7 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             destructive: false,
         });
     }
-    if let (Said::Ok(_), false) = (erase, d.partitions.is_empty()) {
+    if let (Said::Ok(_), true) = (erase, d.holds_data()) {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "erase",
@@ -609,6 +619,17 @@ mod tests {
         let c = choices(&disk(false, 0, 0), &Said::Refused("no gpt".into()), &plan(77 * GIB), &plan(77 * GIB));
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].mode, "empty");
+    }
+
+    #[test]
+    fn disk_with_a_signature_is_erase_only() {
+        let mut d = disk(false, 0, 0);
+        d.fs = Some("ext4".into());
+        // The backend refuses "empty" for it; erase is offered, with its confirmation.
+        let c = choices(&d, &Said::Refused("no gpt".into()), &Said::Refused("holds data".into()), &plan(77 * GIB));
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].mode, "erase");
+        assert!(c[0].destructive);
     }
 
     #[test]

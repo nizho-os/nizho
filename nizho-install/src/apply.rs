@@ -310,6 +310,30 @@ fn write_fallback(esp_mount: &std::path::Path, vendor: &str, root_partuuid: Opti
     Ok(disk::sha256(back.as_bytes()))
 }
 
+const DISK_CHANGED: &str = "The disk changed after the plan was made. Nothing was written; plan again.";
+
+/// The disk must still be the one that was planned. For an empty-disk plan it must still have no
+/// partition table and nothing on it (`sig` is the whole-disk probe read again, None = nothing),
+/// and the same serial number when the plan recorded one.
+fn check_unchanged(mode: Mode, planned: &disk::Disk, now_fp: &Option<String>, sig: &Option<String>, serial: &Option<String>) -> Result<(), String> {
+    if mode == Mode::Empty {
+        // No table planned means no table now; an empty table planned means the same table now.
+        if now_fp != &planned.fingerprint {
+            return Err(DISK_CHANGED.into());
+        }
+        if sig.as_deref().is_some_and(|s| !s.is_empty()) {
+            return Err(DISK_CHANGED.into());
+        }
+        let planned_serial = disk::norm_serial(planned.serial.as_deref());
+        if planned_serial.is_some() && disk::norm_serial(serial.as_deref()) != planned_serial {
+            return Err(DISK_CHANGED.into());
+        }
+    } else if now_fp != &planned.fingerprint {
+        return Err(DISK_CHANGED.into());
+    }
+    Ok(())
+}
+
 pub fn apply(p: &Plan) -> Result<Outcome, String> {
     if !run::is_root() {
         return Err("nizho-install apply must run as root. Run it with sudo, or install through Install Nizho.".into());
@@ -319,11 +343,14 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
 
     step("check");
     let now = disk::fingerprint(&p.disk.path);
-    if p.mode != Mode::Empty || p.disk.fingerprint.is_some() {
-        if now != p.disk.fingerprint {
-            return Err("The disk changed after the plan was made. Nothing was written; plan again.".into());
-        }
-    }
+    // A disk planned without a partition table is probed again for any signature on it (a disk with
+    // an empty table would show that table as a signature, so it is not probed).
+    let (sig, serial) = if p.mode == Mode::Empty {
+        (if p.disk.fingerprint.is_none() { disk::whole_disk_signature(&p.disk.path, None, None) } else { None }, disk::current_serial(&p.disk.path))
+    } else {
+        (None, None)
+    };
+    check_unchanged(p.mode, &p.disk, &now, &sig, &serial)?;
     // The definitions live in /run: write them again from the plan's own settings and re-run the
     // dry run; the install goes ahead only if repart still plans exactly what was reviewed.
     if !std::path::Path::new(DEFS_DIR).is_dir() {
@@ -763,6 +790,50 @@ fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn planned_blank() -> disk::Disk {
+        let mut d: disk::Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        d.partitions.clear();
+        d.gaps.clear();
+        d.table = None;
+        d.fingerprint = None;
+        d.fs = None;
+        d.serial = Some("SN1".into());
+        d
+    }
+
+    #[test]
+    fn empty_plan_refuses_a_changed_disk() {
+        let d = planned_blank();
+        let sn = Some("SN1".to_string());
+        assert!(check_unchanged(Mode::Empty, &d, &None, &None, &sn).is_ok());
+        // it gained a partition table
+        assert!(check_unchanged(Mode::Empty, &d, &Some("abc".into()), &None, &sn).is_err());
+        // it gained a signature (found by the wipefs-style probe)
+        assert!(check_unchanged(Mode::Empty, &d, &None, &Some("mac".into()), &sn).is_err());
+        // a different serial, or none readable
+        assert!(check_unchanged(Mode::Empty, &d, &None, &None, &Some("SN2".into())).is_err());
+        assert!(check_unchanged(Mode::Empty, &d, &None, &None, &None).is_err());
+        // the same serial, however it was padded; empty counts as none
+        let mut padded = planned_blank();
+        padded.serial = Some(" ABC ".into());
+        assert!(check_unchanged(Mode::Empty, &padded, &None, &None, &Some("ABC".into())).is_ok());
+        padded.serial = Some("ABC".into());
+        assert!(check_unchanged(Mode::Empty, &padded, &None, &None, &Some(" ABC ".into())).is_ok());
+        padded.serial = Some(String::new());
+        assert!(check_unchanged(Mode::Empty, &padded, &None, &None, &None).is_ok());
+        assert_eq!(disk::norm_serial(Some("")), None);
+        assert_eq!(disk::norm_serial(Some(" ABC ")).as_deref(), Some("ABC"));
+        // no serial recorded in the plan: nothing to compare
+        let mut nos = planned_blank();
+        nos.serial = None;
+        assert!(check_unchanged(Mode::Empty, &nos, &None, &None, &None).is_ok());
+        // other modes still compare the table fingerprint
+        let mut w = planned_blank();
+        w.fingerprint = Some("abc".into());
+        assert!(check_unchanged(Mode::Erase, &w, &Some("abc".into()), &None, &None).is_ok());
+        assert!(check_unchanged(Mode::Erase, &w, &Some("def".into()), &None, &None).is_err());
+    }
 
     #[test]
     fn recovery_key_is_found() {
