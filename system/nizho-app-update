@@ -1,0 +1,186 @@
+#!/bin/sh
+# Nizho: update the user's Flatpak apps in the background (run by nizho-app-update.service).
+# Skips, and records why, when: the setting is off (nothing is recorded), the computer is on
+# battery, the connection is metered, or there is no network. Otherwise runs
+# `flatpak update --user --noninteractive -y` on the apps whose update asks for no new permissions,
+# and on runtimes (see nizho-app-update-perms). The others are held for the user.
+# Setting:  ${XDG_CONFIG_HOME:-~/.config}/nizho/app-update.conf   (a line "auto=off" turns it off)
+# Record:   ${XDG_STATE_HOME:-~/.local/state}/nizho/app-update    (only: time, result, count, apps)
+#   time=<unix seconds>  result=updated|held|updated+held|nothing|battery|metered|offline|failed
+#   count=<apps updated>  held=<apps held>  apps=<names updated>  held_apps=<names held>  (names comma separated)
+# Anything this script cannot tell (no battery, no NetworkManager) counts as "allowed".
+# Test overrides (env): NIZHO_AU_CONF, NIZHO_AU_STATE, NIZHO_AU_PS, NIZHO_AU_PERMS. nmcli and flatpak come from PATH.
+conf=${NIZHO_AU_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/nizho/app-update.conf}
+state=${NIZHO_AU_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/nizho/app-update}
+PS=${NIZHO_AU_PS:-/sys/class/power_supply}
+
+if [ -r "$conf" ] && grep -qx 'auto=off' "$conf"; then
+    exit 0
+fi
+
+record() { # result count held apps held-apps
+    mkdir -p "$(dirname "$state")" 2>/dev/null || return 0
+    {
+        printf 'time=%s\n' "$(date +%s)"
+        printf 'result=%s\n' "$1"
+        printf 'count=%s\n' "$2"
+        printf 'held=%s\n' "$3"
+        printf 'apps=%s\n' "$4"
+        printf 'held_apps=%s\n' "$5"
+    } > "$state.new" && mv -f "$state.new" "$state"
+}
+
+# True only when a battery exists and no mains/USB supply reports online. A supply whose scope is
+# "Device" (a wireless mouse, a game controller) is not the computer's own and is ignored, as systemd
+# and UPower do.
+on_battery() {
+    have_battery=no
+    for d in "$PS"/*; do
+        [ -r "$d/type" ] || continue
+        read -r t < "$d/type" || continue
+        if [ -r "$d/scope" ]; then
+            read -r sc < "$d/scope" || sc=
+            [ "$sc" = Device ] && continue
+        fi
+        case "$t" in
+        Battery) have_battery=yes ;;
+        Mains | USB*)
+            if [ -r "$d/online" ]; then
+                read -r o < "$d/online" || o=
+                [ "$o" = 1 ] && return 1
+            fi
+            ;;
+        esac
+    done
+    [ "$have_battery" = yes ]
+}
+
+# True when NetworkManager reports a metered connection: yes, guess-yes or "yes (guessed)".
+is_metered() {
+    out=$(nmcli -t -f GENERAL.METERED dev show 2>/dev/null) || return 1
+    printf '%s\n' "$out" | grep -qE '^GENERAL\.METERED:(yes|guess-yes)'
+}
+
+# True only when NetworkManager says the connectivity is "none".
+no_network() {
+    c=$(nmcli -t -g CONNECTIVITY general 2>/dev/null) || return 1
+    [ "$c" = none ]
+}
+
+if on_battery; then record battery 0 0 "" ""; exit 0; fi
+if is_metered; then record metered 0 0 "" ""; exit 0; fi
+if no_network; then record offline 0 0 "" ""; exit 0; fi
+
+perms=${NIZHO_AU_PERMS:-/usr/libexec/nizho-app-update-perms}
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+snap() { flatpak list --user --app --columns=application,active,name 2>/dev/null; }
+clean() { tr -d '\000-\011\013-\037,=' | grep -v '^$'; }
+snap > "$tmp/before"
+
+# What is waiting. Apps whose update asks for permissions they do not have yet are held for the
+# user (App Library's Update apps installs them); a runtime has no permissions and always updates.
+# If either side's metadata cannot be read, the app is held.
+# End of life: `flatpak update --noninteractive` follows an end-of-life rebase to a different app ID
+# without asking, and never compares that app's permissions. So an app whose incoming commit is
+# end-of-life or rebased is held too. Flatpak 1.18.6 (Fedora 44) prints that in remote-ls's "options"
+# column as "eol=..." and "eol-rebase=..." (app/flatpak-builtins-remote-ls.c:351-362); without --all
+# remote-ls hides such refs (same file:260-265), so --all is needed to see them. The column comes from
+# the remote's summary; a remote that publishes none shows nothing there. Only the explicit list below
+# is passed to `flatpak update`, so a held app is never touched. An end-of-life runtime is left out of
+# the list and is not counted as an app.
+if ! flatpak remote-ls --user --updates --all --columns=application,ref,origin,options > "$tmp/pending" 2>/dev/null; then
+    record failed 0 0 "" ""
+    exit 1
+fi
+# remote-ls prints a publisher's end-of-life text unescaped, and the table joins cells with tabs, so
+# that text can fake extra rows (a newline, then tabs). So every row is checked against Flatpak's own
+# name rules (common/flatpak-ref-utils.c in 1.18.6: flatpak_is_valid_name :102, _arch :309, _branch :380,
+# _remote_name :589), the ID in the ref must equal the ID column, and an app must be one we have
+# installed. A bad row, an app ID or a ref on more than one row, means the listing cannot be trusted:
+# record failed and update nothing.
+name_re='^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+\.[A-Za-z_-][A-Za-z0-9_-]*$'
+valid_row() { # id ref origin
+    printf '%s\n' "$3" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' || return 1
+    kind=${2%%/*}
+    rest=${2#*/}
+    rid=${rest%%/*}
+    rest=${rest#*/}
+    arch=${rest%%/*}
+    branch=${rest#*/}
+    [ "$rid" = "$1" ] || return 1
+    case "$kind" in app | runtime) ;; *) return 1 ;; esac
+    [ "${#rid}" -le 255 ] && printf '%s\n' "$rid" | grep -Eq "$name_re" || return 1
+    printf '%s\n' "$arch" | grep -Eq '^[A-Za-z0-9_]+$' || return 1
+    printf '%s\n' "$branch" | grep -Eq '^[A-Za-z0-9_-][A-Za-z0-9_.-]*$' || return 1
+    [ "$2" = "$kind/$rid/$arch/$branch" ] || return 1
+    if [ "$kind" = app ]; then
+        awk -F'\t' -v id="$1" '$1 == id { f = 1 } END { exit !f }' "$tmp/before" || return 1
+    fi
+}
+: > "$tmp/ids"
+: > "$tmp/allrefs"
+bad=no
+while IFS="$(printf '\t')" read -r id ref origin _options; do
+    [ -n "$id$ref$origin" ] || continue
+    if ! valid_row "$id" "$ref" "$origin"; then bad=yes; break; fi
+    case "$ref" in app/*) printf '%s\n' "$id" >> "$tmp/ids" ;; esac # runtimes may list several branches
+    printf '%s\n' "$ref" >> "$tmp/allrefs"
+done < "$tmp/pending"
+if [ "$bad" = yes ] || [ -n "$(sort "$tmp/ids" | uniq -d)" ] || [ -n "$(sort "$tmp/allrefs" | uniq -d)" ]; then
+    record failed 0 0 "" ""
+    exit 1
+fi
+: > "$tmp/refs"
+: > "$tmp/held"
+while IFS="$(printf '\t')" read -r id ref origin options; do
+    [ -n "$ref" ] || continue
+    case "$ref" in
+    runtime/*)
+        [ -n "$options" ] || printf '%s\n' "$ref" >> "$tmp/refs"
+        continue
+        ;;
+    esac
+    if [ -n "$options" ]; then
+        printf '%s\n' "$id" >> "$tmp/held"
+        continue
+    fi
+    branch=${ref##*/}
+    if flatpak info --user --show-metadata "$id" "$branch" > "$tmp/old.meta" 2>/dev/null &&
+        flatpak remote-info --user --show-metadata "$origin" "$ref" > "$tmp/new.meta" 2>/dev/null; then
+        python3 -I "$perms" "$tmp/old.meta" "$tmp/new.meta"
+        rc=$?
+    else
+        rc=2
+    fi
+    if [ "$rc" -eq 0 ]; then
+        printf '%s\n' "$ref" >> "$tmp/refs"
+    else
+        printf '%s\n' "$id" >> "$tmp/held"
+    fi
+done < "$tmp/pending"
+
+if [ -s "$tmp/refs" ]; then
+    # shellcheck disable=SC2046 # refs are one word each (no spaces)
+    if ! flatpak update --user --noninteractive -y $(cat "$tmp/refs") > /dev/null 2>&1; then
+        record failed 0 0 "" ""
+        exit 1
+    fi
+fi
+snap > "$tmp/after"
+awk -F'\t' 'NR==FNR { b[$1] = $2; next } !($1 in b) || b[$1] != $2 { print $3 }' \
+    "$tmp/before" "$tmp/after" | clean > "$tmp/names"
+: > "$tmp/held-names"
+while read -r id; do
+    awk -F'\t' -v id="$id" '$1 == id { print $3 }' "$tmp/before"
+done < "$tmp/held" | clean > "$tmp/held-names"
+count=$(wc -l < "$tmp/names" | tr -d ' ')
+held=$(wc -l < "$tmp/held" | tr -d ' ')
+if [ "$count" -gt 0 ] && [ "$held" -gt 0 ]; then result=updated+held
+elif [ "$count" -gt 0 ]; then result=updated
+elif [ "$held" -gt 0 ]; then result=held
+else result=nothing
+fi
+record "$result" "$count" "$held" "$(paste -sd, "$tmp/names")" "$(paste -sd, "$tmp/held-names")"
+exit 0

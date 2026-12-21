@@ -1,0 +1,11 @@
+[Unit]
+Description=Update your apps once a day
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+# Spread over an hour; the job runs at the lowest CPU and disk priority, so a run caught up at login stays out of the way.
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
