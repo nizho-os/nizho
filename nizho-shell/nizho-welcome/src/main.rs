@@ -96,7 +96,7 @@ fn build_ui(app: &adw::Application) {
     let items: &[(&str, &str, &str, &str)] = &[
         ("network-wireless-symbolic", "Connect to Wi-Fi", "Choose a network and sign in.", "nizho-wifi"),
         ("applications-internet-symbolic", "Open Firefox", "Runs in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "firefox"),
-        ("system-software-install-symbolic", "Install apps", "Browse and install apps with Capsule.", "nizho-capsule"),
+        ("system-software-install-symbolic", "Install apps", "Browse and install apps with App Library.", "nizho-capsule"),
         ("security-high-symbolic", "Review privacy settings", "See which privacy settings Nizho has in place right now.", "nizho-dashboard"),
     ];
     for (icon, title, what, cmd) in items {

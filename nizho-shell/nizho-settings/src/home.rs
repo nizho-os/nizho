@@ -14,7 +14,7 @@ const HOME_HELPER: &str = "/usr/libexec/nizho-home-network";
 const REMOTE_HELPER: &str = "/usr/libexec/nizho-remote-login";
 
 pub const HOME_ON: &str = "Home. Phone linking and remote login work here while you have them on.";
-pub const HOME_OFF: &str = "Not home. Nothing on this network can connect to this computer.";
+pub const HOME_OFF: &str = "Not home. The firewall turns away connections from this network.";
 
 pub const REMOTE_OFF: &str = "Off. No other computer can sign in to this one.";
 pub const REMOTE_ON_KEYS: &str = "On, on home networks only. Computers with a key you added can sign in.";

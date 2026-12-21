@@ -1147,7 +1147,7 @@ fn build_ui(app: &adw::Application) {
         b.set_child(Some(&col));
         b
     };
-    let phone_no = phone_choice("No", "Phones on your network cannot find this computer.");
+    let phone_no = phone_choice("No", "KDE Connect's ports stay closed.");
     let phone_yes = phone_choice("Yes, link my phone", "Phones on networks you mark as home can find this computer.");
     phone_yes.set_group(Some(&phone_no));
     phone_no.set_active(true);
