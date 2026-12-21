@@ -1,0 +1,10 @@
+[Unit]
+Description=Update your apps in the background
+ConditionACPower=true
+ConditionUser=!nizhosetup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-app-update
+Nice=19
+IOSchedulingClass=idle

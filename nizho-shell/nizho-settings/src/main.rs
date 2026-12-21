@@ -4,6 +4,7 @@ use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
 
+mod app_update;
 mod backup;
 mod battery;
 mod desktop;
@@ -1396,6 +1397,40 @@ fn page_updates() -> gtk4::Widget {
     open_row.connect_activated(|_| { let _ = Command::new("nizho-update").spawn(); });
     group.add(&open_row);
     b.append(&group);
+
+    // Apps: a daily background job (nizho-app-update.timer) updates the user's Flatpak apps.
+    let apps_group = adw::PreferencesGroup::new();
+    apps_group.set_title("Apps");
+    let auto_row = adw::SwitchRow::new();
+    auto_row.set_title(app_update::ROW_TITLE);
+    auto_row.set_subtitle(app_update::ROW_SUBTITLE);
+    auto_row.set_active(app_update::enabled());
+    auto_row.connect_active_notify(|row| {
+        let want = row.is_active();
+        if want == app_update::enabled() {
+            return; // the change made below, shown back to the switch
+        }
+        let ok = app_update::set_enabled(want);
+        // The switch shows what is now set, not what was asked.
+        row.set_active(app_update::enabled());
+        row.set_subtitle(if ok { app_update::ROW_SUBTITLE } else { app_update::ERROR_TEXT });
+    });
+    apps_group.add(&auto_row);
+    let last_row = adw::ActionRow::new();
+    last_row.set_title("Last check");
+    last_row.set_subtitle(&match app_update::read_record() {
+        Some(r) => {
+            let when = glib::DateTime::from_unix_local(r.time)
+                .ok()
+                .and_then(|d| d.format("%-d %b %H:%M").ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            app_update::last_line(&r, &when)
+        }
+        None => app_update::NEVER_RAN.to_string(),
+    });
+    apps_group.add(&last_row);
+    b.append(&apps_group);
     b.upcast()
 }
 

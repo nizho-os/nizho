@@ -243,6 +243,12 @@ COPY apps/apps.json /usr/share/nizho/apps.json
 COPY backup/nizho-backup /usr/bin/nizho-backup
 COPY system/systemd/nizho-backup.service /usr/lib/systemd/user/nizho-backup.service
 COPY system/systemd/nizho-backup.timer /usr/lib/systemd/user/nizho-backup.timer
+# App updates: a daily user timer runs nizho-app-update (system/nizho-app-update), which updates the user's
+# Flatpak apps on mains power and an unmetered network unless Settings turned it off.
+COPY system/systemd/nizho-app-update.service /usr/lib/systemd/user/nizho-app-update.service
+COPY system/systemd/nizho-app-update.timer /usr/lib/systemd/user/nizho-app-update.timer
+COPY system/nizho-app-update /usr/libexec/nizho-app-update
+COPY system/nizho-app-update-perms /usr/libexec/nizho-app-update-perms
 # Meeting mode: an agent that Settings starts and stops (system/systemd/nizho-meeting.service).
 COPY system/systemd/nizho-meeting.service /usr/lib/systemd/user/nizho-meeting.service
 # Meeting mode: update and upkeep jobs that have not started wait while it is on (system/nizho-meeting-wait).
@@ -255,6 +261,7 @@ COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/p
 COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/raid-check.service.d/50-nizho-meeting.conf
 COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/rpm-ostree-countme.service.d/50-nizho-meeting.conf
 COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/user/nizho-backup.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting-user.conf /usr/lib/systemd/user/nizho-app-update.service.d/50-nizho-meeting.conf
 COPY import/nizho-import /usr/bin/nizho-import
 COPY hardware/nizho-hwreport /usr/bin/nizho-hwreport
 COPY convert/nizho-convert-image.desktop /usr/share/kio/servicemenus/nizho-convert-image.desktop
@@ -975,8 +982,8 @@ RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 # above. Fail the build if the package's own checks are missing.
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
-RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate && \
-    systemctl --global enable nizho-backup.timer nizho-priority.service
+RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
+    systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
     chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \

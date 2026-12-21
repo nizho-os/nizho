@@ -1,0 +1,173 @@
+#!/usr/bin/python3 -I
+"""Nizho: has an app update asked for more permissions than the installed version has?
+
+  nizho-app-update-perms INSTALLED_METADATA INCOMING_METADATA
+
+Both files hold Flatpak metadata (`flatpak info --show-metadata`, `flatpak remote-info --show-metadata`).
+Exit 0: every permission entry is identical. Exit 1: any permission entry differs (added, removed,
+changed or reordered, wider or narrower). Exit 2: either side could not be read exactly as
+GLib.KeyFile (Flatpak's own parser) reads it, or a filesystem entry is not in canonical form (see
+check_fs_normal()); the caller holds the update. It fails closed: any odd line, see strict_ok(),
+counts as unreadable. Everything is compared, unknown groups included, except [Build], [ExtensionOf],
+[Extension *] and the [Application] keys name, runtime, sdk, command, required-flatpak and tags.
+"""
+import re
+import sys
+
+MODES = {"ro": 0, "rw": 1, "create": 2}
+
+GROUP_LINE = re.compile(r"^\[([^\[\]\x00-\x1f]+)\]$")
+KEY_LINE = re.compile(r"^([^\s=\[\];#][^=\x00-\x1f]*?)\s*=")
+
+
+def strict_ok(text):
+    """True only when the text is plain enough that every parser reads it the same way.
+
+    Python's configparser joins an indented line onto the key above it; GLib's KeyFile (what Flatpak
+    uses) reads it as a key of its own. Anything the two could read differently is refused here, so
+    the update is held: no NUL, CR or backslash, no line that starts with whitespace, no [DEFAULT]
+    group, no repeated group or key, no line that is not a comment, a group or key=value.
+    """
+    if "\x00" in text or "\r" in text or "\\" in text:
+        return False
+    groups = set()
+    keys = set()
+    group = None
+    for line in text.split("\n"):
+        if line == "" or line.startswith("#"):
+            continue
+        if line[0].isspace() or line != line.rstrip():
+            return False
+        m = GROUP_LINE.match(line)
+        if m:
+            group = m.group(1)
+            if group == "DEFAULT" or group in groups:
+                return False
+            groups.add(group)
+            continue
+        if group is None:
+            return False
+        m = KEY_LINE.match(line)
+        if not m or (group, m.group(1)) in keys:
+            return False
+        keys.add((group, m.group(1)))
+    return True
+
+
+class Meta:
+    """Metadata read by GLib.KeyFile, the parser Flatpak itself uses: {group: {key: raw value}}."""
+
+    def __init__(self, groups):
+        self.groups = groups
+
+    def has_section(self, group):
+        return group in self.groups
+
+    def items(self, group):
+        return list(self.groups.get(group, {}).items())
+
+    def get(self, group, key):
+        return self.groups.get(group, {}).get(key)
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        if not strict_ok(text):
+            return None
+        from gi.repository import GLib
+        kf = GLib.KeyFile.new()
+        kf.load_from_data(text, len(text.encode("utf-8")), GLib.KeyFileFlags.NONE)
+        groups = {g: {k: kf.get_value(g, k) for k in kf.get_keys(g)[0]} for g in kf.get_groups()[0]}
+    except Exception:  # unreadable, not UTF-8, no gi, a GLib error: all of them hold the update
+        return None
+    meta = Meta(groups)
+    return meta if meta.has_section("Application") or meta.has_section("Runtime") else None
+
+
+class Unreadable(Exception):
+    """The metadata holds something this checker does not read the way Flatpak does."""
+
+
+def items(cp, group, key):
+    """The entries of a ";" list, exactly as written. Flatpak matches them exactly, so an entry with
+    whitespace around it (" all") is not the same as the one without: the update is held."""
+    value = cp.get(group, key)
+    if value is None:
+        return []
+    out = []
+    for i in value.split(";"):
+        if i != i.strip():
+            raise Unreadable(i)
+        if i:
+            out.append(i)
+    return out
+
+
+def split_fs(entry):
+    path, sep, mode = entry.rpartition(":")
+    if sep and mode in MODES:
+        return path, MODES[mode]
+    return entry, MODES["rw"]
+
+
+def check_fs_normal(entries):
+    """Flatpak normalises a filesystem path before it applies it, in order and with "!" entries, so
+    "home" and "~" are one path, "home/x" is "~/x", and "a/", "a/.", "a//b" and "a/./b" are "a", "a",
+    "a/b" and "a/b". This checker compares the text, so a spelling it does not compare the same way
+    could hide a widening ("home;!~;" grants nothing, "home;" grants the home folder). Canonical:
+    "home" and "~/x". Any entry, on either side, in another spelling holds the update (it may hold a
+    harmless one; it never lets a wider one through)."""
+    for e in entries:
+        path = split_fs(e[1:] if e.startswith("!") else e)[0]
+        if (path == "~" or path.startswith("home/") or path.endswith("/") or path.endswith("/.")
+                or "//" in path or "/./" in path):
+            print("nizho-app-update-perms: filesystem entry not in canonical form: " + repr(e),
+                  file=sys.stderr)
+            raise Unreadable(e)
+
+
+# Groups and keys that grant no host access: the only places an update may differ freely.
+APP_FREE_KEYS = ("name", "runtime", "sdk", "command", "required-flatpak", "tags")
+
+
+def canonical(meta):
+    """{(group, key): raw value} for everything that could grant access. Values are compared as whole
+    strings: Flatpak reads some values whole (a bus policy "talk;" is ignored, "talk" is not), and for
+    lists the order matters because the last entry wins. An entry with whitespace around it is
+    unreadable. Unknown groups and keys are included on purpose."""
+    out = {}
+    for group, keys in meta.groups.items():
+        if group in ("Build", "ExtensionOf") or group.startswith("Extension "):
+            continue
+        for key, value in keys.items():
+            if group == "Application" and key in APP_FREE_KEYS:
+                continue
+            parts = value.split(";")
+            if any(i != i.strip() for i in parts):  # " all" is not "all" to Flatpak: unreadable, held
+                raise Unreadable(value)
+            out[(group, key)] = value
+    return out
+
+
+def grew(old, new):
+    for side in (old, new):
+        check_fs_normal(items(side, "Context", "filesystems"))
+    return canonical(old) != canonical(new)
+
+
+def main(argv):
+    if len(argv) != 3:
+        return 2
+    old, new = load(argv[1]), load(argv[2])
+    if old is None or new is None:
+        return 2
+    try:
+        return 1 if grew(old, new) else 0
+    except Unreadable:
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

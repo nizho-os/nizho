@@ -31,6 +31,31 @@ exactly that: we haven't tried it.
 
 ### Installing, updating, rolling back
 
+- **Automatic app updates.** A daily user timer (`nizho-app-update.timer`) runs
+  `flatpak update --user` for the apps you installed and the runtimes they use, at a
+  random time within an hour of its daily slot and at the lowest CPU and disk priority.
+  It runs only on mains power and skips when NetworkManager reports a metered connection
+  or no network. An app is not updated automatically when any permission entry in its update's
+  metadata differs from the installed version (folders, sockets, devices, bus names, USB devices,
+  portal policies, or anything unrecognised), including a change of order; only identical
+  permissions update automatically; App Library's Update apps installs it, and does not list the new
+  permissions yet. If the permissions of either version cannot be read exactly as Flatpak's
+  own parser (GLib KeyFile) reads them, the app waits too. An app whose incoming version is
+  marked end-of-life, or rebased to a different app, waits as well, because Flatpak's
+  unattended update would follow a rebase without comparing the new app's permissions. That
+  mark comes from the remote's summary (`flatpak remote-ls --all`, Flatpak 1.18.6 as in
+  Fedora 44); a remote that publishes none, or a rebase marked only in the commit, is not
+  covered. If the update list itself looks forged or malformed (a bad app ID, a repeated
+  app), nothing is updated that run and the record says it failed. Settings › Updates has
+  an "Update apps automatically" switch (on by default) and a line with the last result.
+  Settings reads that result from a small file in `~/.local/state/nizho/app-update` (time,
+  outcome, counts, app names). Flatpak's own history (`flatpak history`) and the unit's
+  runs in the journal (`journalctl --user -u nizho-app-update`) also record the updates, as for any update. There are no
+  notifications. Apps that are open keep running the old version until they start again.
+  The battery check ignores batteries that belong to a device (a wireless mouse, a game
+  controller). The skip rules, the permission comparison and the record are tested in CI against fake
+  `nmcli` and `flatpak` programs, and the Settings wording with unit tests. Not yet tested
+  in a VM or on hardware.
 - **Installer ISO with disk encryption (first version).** `scripts/make-iso.sh`
   builds an installer from the image using Fedora's installer (Anaconda), set up
   in `system/installer/config.toml`. You pick the disk, nothing is written before
