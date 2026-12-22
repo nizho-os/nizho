@@ -180,6 +180,12 @@ COPY desktop/kwin-scripts/nizho-unstick /usr/share/kwin/scripts/nizho-unstick
 # A display scale once for each new screen from its size in the EDID, for screens KWin left at 100%
 # (system/nizho-display-scale). Runs at every login, acts once per screen, never blocks login.
 COPY system/nizho-display-scale /usr/libexec/nizho-display-scale
+# Settings a few Flatpak apps need, given once per person at sign-in through their own overrides and
+# never against a choice they made (system/nizho-flatpak-defaults; the list and each cost are in
+# system/flatpak-defaults.conf). Today: Brave starts each tab on its own; on the one laptop where Brave
+# froze, it has not frozen since (less than a day when this was written).
+COPY system/nizho-flatpak-defaults /usr/libexec/nizho-flatpak-defaults
+COPY system/flatpak-defaults.conf /usr/share/nizho/flatpak-defaults.conf
 # Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
 # The developer container: compilers and languages in one distrobox container (system/nizho-dev).
@@ -197,6 +203,7 @@ COPY system/polkit/org.nizho.system-add.policy /usr/share/polkit-1/actions/org.n
 COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
 COPY --from=applib-builder /applib/data/org.nizho.capsule.desktop /usr/share/applications/org.nizho.capsule.desktop
 COPY system/autostart/nizho-display-scale.desktop /etc/xdg/autostart/nizho-display-scale.desktop
+COPY system/autostart/nizho-flatpak-defaults.desktop /etc/xdg/autostart/nizho-flatpak-defaults.desktop
 COPY desktop/crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/KDE/panel_1.conf
 COPY desktop/crystal-dock/appearance.conf /etc/skel/.config/crystal-dock/KDE/appearance.conf
 COPY desktop/crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/generic/panel_1.conf
@@ -1006,7 +1013,7 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \

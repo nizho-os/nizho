@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Nizho app settings
+Comment=Gives a few Flatpak apps a setting they need, once each
+Exec=/usr/libexec/nizho-flatpak-defaults
+OnlyShowIn=KDE;
+X-KDE-autostart-phase=2
+NoDisplay=true

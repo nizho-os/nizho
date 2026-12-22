@@ -1,0 +1,52 @@
+#!/bin/sh
+# nizho-flatpak-defaults — at sign-in, give a few Flatpak apps a setting they need to work well
+# here, once each, through the person's own Flatpak overrides.
+#
+# The list is /usr/share/nizho/flatpak-defaults.conf: one "app-id NAME=value" per line. Each line
+# is applied with `flatpak override --user --env=NAME=value app-id`, the same thing a person would
+# type, so it shows up in `flatpak override --user --show app-id` and in tools such as Flatseal.
+#
+# Why per person and not for the whole computer: Nizho installs apps for the person
+# (flatpak --user), and Flatpak reads the computer-wide overrides only for apps installed
+# computer-wide.
+#
+# It never fights a choice. A line is skipped when
+#   - the person's override file for that app already names NAME (set to anything, or unset), or
+#   - this script applied that line before (noted in the state file), so removing the setting,
+#     resetting the app's overrides or changing the value all stay as the person left them.
+# To undo a setting:   flatpak override --user --unset-env=NAME app-id
+#
+# It only writes small text files under the person's home, uses no network, and gives flatpak ten
+# seconds per line so a stuck call cannot hold up sign-in.
+set -u
+CONF=${NIZHO_FLATPAK_DEFAULTS:-/usr/share/nizho/flatpak-defaults.conf}
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/nizho
+STATE=$STATE_DIR/flatpak-defaults
+
+[ -r "$CONF" ] || exit 0
+command -v flatpak >/dev/null 2>&1 || exit 0
+
+while read -r app setting rest; do
+    case $app in ''|'#'*) continue ;; esac
+    name=${setting%%=*}
+    # A line must be "app-id NAME=value" with nothing after it; anything else is skipped, not guessed.
+    if [ -n "$rest" ] || [ "$name" = "$setting" ] || [ -z "$name" ]; then
+        echo "nizho-flatpak-defaults: skipping a line that is not 'app-id NAME=value': $app $setting $rest" >&2
+        continue
+    fi
+    case $app$name in *[!A-Za-z0-9._-]*) echo "nizho-flatpak-defaults: skipping odd names: $app $name" >&2; continue ;; esac
+
+    [ -f "$STATE" ] && grep -qxF "$app $name" "$STATE" && continue
+    override=$DATA/flatpak/overrides/$app
+    if [ -f "$override" ] && grep -qF "$name" "$override"; then
+        continue
+    fi
+    if timeout 10 flatpak override --user "--env=$setting" "$app"; then
+        mkdir -p "$STATE_DIR" && echo "$app $name" >> "$STATE"
+        echo "nizho-flatpak-defaults: set $setting for $app"
+    else
+        echo "nizho-flatpak-defaults: could not set $setting for $app; will try at the next sign-in" >&2
+    fi
+done < "$CONF"
+exit 0
