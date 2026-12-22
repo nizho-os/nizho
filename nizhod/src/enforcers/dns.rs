@@ -614,7 +614,9 @@ impl DnsEnforcer {
         self.vpn_mode.store(want, std::sync::atomic::Ordering::SeqCst);
         if in_vpn_form {
             for link in links.iter().filter(|l| l.strict) {
-                if vpn_profile_sets_tls(tools.nmcli, &link.name).await { continue; }
+                // Only a clear "the saved connection does not ask for it" turns it off. When
+                // NetworkManager cannot be asked, the link is left alone until the next check.
+                if vpn_profile_sets_tls(tools.nmcli, &link.name).await != Some(false) { continue; }
                 if crate::command::run(tools.resolvectl, &["dnsovertls", &link.name, "no"]).await.is_ok() {
                     changed = true;
                 }
@@ -723,14 +725,18 @@ fn is_tunnel(sys: &Path, ifname: &str) -> bool {
 }
 
 /// Whether the saved connection on this VPN device asks for DNS over TLS itself
-/// (connection.dns-over-tls "yes" or "opportunistic"). Then its setting is left alone.
-async fn vpn_profile_sets_tls(nmcli: &str, dev: &str) -> bool {
-    let Ok(out) = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await else { return false };
-    let conn = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if conn.is_empty() { return false; }
-    let Ok(out) = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", &conn]).await else { return false };
+/// (connection.dns-over-tls "yes" or "opportunistic"). None when NetworkManager could not
+/// be asked or gave no value. The connection is looked up by its UUID: `nmcli -g` writes a
+/// ":" in a name as "\:", so a name read there does not find "Work: Berlin" again. A device
+/// without a saved connection (a tunnel NetworkManager did not start) asks for nothing.
+async fn vpn_profile_sets_tls(nmcli: &str, dev: &str) -> Option<bool> {
+    let out = crate::command::run(nmcli, &["-g", "GENERAL.CON-UUID", "device", "show", dev]).await.ok()?;
+    let uuid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if uuid.is_empty() { return Some(false); }
+    let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", &uuid]).await.ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    matches!(v.as_str(), "yes" | "opportunistic" | "1" | "2") || v.starts_with("1 ") || v.starts_with("2 ")
+    if v.is_empty() { return None; }
+    Some(matches!(v.as_str(), "yes" | "opportunistic" | "1" | "2") || v.starts_with("1 ") || v.starts_with("2 "))
 }
 
 /// Whether only the VPN's DNS server is asked: the global scope is set up and strict but has
@@ -1192,10 +1198,15 @@ mod tests {
             ));
             // Called as: -g GENERAL.CONNECTION device show DEV
             //        or: -g connection.dns-over-tls connection show NAME
-            let mut script = String::from("#!/bin/sh\ncase \"$2|$5\" in\n");
+            //        or: -g GENERAL.CON-UUID device show DEV
+            //        or: -g connection.dns-over-tls connection show uuid UUID
+            // As the real one, -g writes a ":" in a name as "\:".
+            let mut script = String::from("#!/bin/sh\ncase \"$2|$5|$6\" in\n");
             for (dev, conn, value) in table {
-                script.push_str(&format!("'GENERAL.CONNECTION|{dev}') echo '{conn}' ;;\n"));
-                script.push_str(&format!("'connection.dns-over-tls|{conn}') echo '{value}' ;;\n"));
+                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') echo '{}' ;;\n", conn.replace(':', "\\:")));
+                script.push_str(&format!("'connection.dns-over-tls|{conn}|') echo '{value}' ;;\n"));
+                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"));
+                script.push_str(&format!("'connection.dns-over-tls|uuid|uuid-{dev}') echo '{value}' ;;\n"));
             }
             script.push_str("*) exit 10 ;;\nesac\n");
             // Written by a child process. A file this process had open for
@@ -1696,6 +1707,30 @@ mod tests {
         std::fs::write(c.dir.join("status"), format!("{GLOBAL_ALL}{WIFI}")).unwrap();
         c.e.check(&c.tools(nm.path()), true, format!("{GLOBAL}{WIFI}")).await;
         assert_eq!(c.events(), ["vpn-dns", "vpn-dns-ended"]);
+    }
+
+    #[tokio::test]
+    async fn dns_over_tls_on_the_vpn_link_is_only_turned_off_on_a_clear_answer() {
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        // A saved connection with a ":" in its name that asks for DNS over TLS keeps it.
+        let b = VpnBench::new("colon");
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        std::fs::write(b.dir.join("status"), &up).unwrap();
+        let nm = FakeNmcli::new(&[("wg9", "Work: Berlin", "2 (yes)")]);
+        let (names, _) = b.e.follow_vpn(&b.tools(nm.path()), up.clone()).await;
+        assert_eq!(names.len(), 1);
+        assert!(!b.calls().contains("dnsovertls"), "{}", b.calls());
+        // NetworkManager cannot be asked: the link is left alone.
+        let c = VpnBench::new("nonm");
+        std::fs::write(&c.conf, c.e.conf_content(false)).unwrap();
+        std::fs::write(c.dir.join("status"), &up).unwrap();
+        let (names, _) = c.e.follow_vpn(&c.tools("/nonexistent/nmcli"), up.clone()).await;
+        assert_eq!(names.len(), 1);
+        assert!(!c.calls().contains("dnsovertls"), "{}", c.calls());
+        // A tunnel NetworkManager knows but did not start has no saved connection: turned off.
+        assert_eq!(vpn_profile_sets_tls(nm.path(), "wg9").await, Some(true));
+        assert_eq!(vpn_profile_sets_tls("/nonexistent/nmcli", "wg9").await, None);
+        assert_eq!(vpn_profile_sets_tls("true", "wg9").await, Some(false));
     }
 
     #[test]
