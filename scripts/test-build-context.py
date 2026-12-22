@@ -79,7 +79,7 @@ class BuildContextTests(unittest.TestCase):
                 if not m or "run:" not in line and not line.strip().startswith("run"):
                     continue
                 for word in shlex.split(m.group(2).split("&&")[0].split("||")[0], comments=True):
-                    if word.startswith("-") or word in ("bash", "-n"):
+                    if word.startswith("-") or word in ("bash", "sh"):    # -s takes the shell's name
                         continue
                     if not (ROOT / word).exists():
                         bad.append(f"{wf.name}: {word}")
