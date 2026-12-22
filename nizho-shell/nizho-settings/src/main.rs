@@ -30,7 +30,7 @@ struct Page {
 
 const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard printer printers mouse", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language printer printers mouse", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
@@ -2694,6 +2694,13 @@ mod sidebar_tests {
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
         assert!(hits("zzzz").is_empty());
+    }
+
+    #[test]
+    fn keyboard_words_find_the_page_with_the_keyboard_row() {
+        for q in ["keyboard", "typing", "layout", "language"] {
+            assert_eq!(hits(q), ["Devices"], "{q}");
+        }
     }
 
     #[test]
