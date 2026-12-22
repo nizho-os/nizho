@@ -232,7 +232,7 @@ for these checks.
 
 Upstream references: [bootc status schema](https://github.com/bootc-dev/bootc/blob/main/crates/lib/src/spec.rs),
 [bootc rollback behavior](https://bootc.dev/bootc/man/bootc-rollback.8.html),
-[PulseAudio client server selection](https://wiki.freedesktop.org/www/Software/PulseAudio/FAQ/),
+[PulseAudio client server selection](https://www.freedesktop.org/wiki/Software/PulseAudio/FAQ/),
 [sgdisk options](https://www.rodsbooks.com/gdisk/sgdisk.html).
 
 ### Nokia evidence obtained later on 2026-10-05
