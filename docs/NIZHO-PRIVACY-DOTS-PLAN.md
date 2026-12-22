@@ -77,9 +77,13 @@ settings.
   printing incomplete JSON); `ok` otherwise. While it is `unknown`, `Captures`
   is `[]` and the start times are forgotten. A reader must show that as "not
   checked", never as "no use". A reader that does not know `State` sees an
-  empty list, as it did before. After a failed read the graph is read again
+  empty list, as it did before. One failed read while a list from a complete
+  read is on show does not empty it yet: the graph is read again after 1 s, and
+  only if that fails too does `State` become `unknown`. In that second the list
+  is the one from the last complete read. After that the graph is read again
   every 10 s until a read succeeds. Unit-tested (`state.rs`); not yet read
-  from a running session with `busctl`.
+  from a running session with `busctl`, and the retry has not been seen with a
+  real failing `pw-dump`. The two bar widgets do not read `State` yet.
 - `RunScreen` (s, read): the connector that plays the run animation, or an empty
   string.
 - `RunInMs` (u, read): 320 times the slow-motion factor.
