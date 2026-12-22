@@ -48,6 +48,10 @@ on:
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
       - "desktop/plasma-quicksettings/**"
+      - "desktop/plasma-launcher/**"
+      - "desktop/plasma-search/**"
+      - "desktop/plasma-brand/**"
+      - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
@@ -70,9 +74,12 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
+      - "system/nizho-shell-run"
+      - "system/systemd/plasmashell/**"
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
       - "system/nizho-typing"
@@ -153,6 +160,10 @@ on:
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
       - "desktop/plasma-quicksettings/**"
+      - "desktop/plasma-launcher/**"
+      - "desktop/plasma-search/**"
+      - "desktop/plasma-brand/**"
+      - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
       - "scripts/test-edit-window.py"
@@ -175,9 +186,12 @@ on:
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
+      - "system/nizho-shell-run"
+      - "system/systemd/plasmashell/**"
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
       - "system/nizho-typing"
@@ -289,6 +303,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test that the bar widgets start programs only through nizho-shell-run
+        run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Test what the first sign-in asks Plasma to do, and which panels it removes
