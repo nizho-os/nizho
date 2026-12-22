@@ -157,6 +157,33 @@ class Report(Fake):
         self.assertIn("Battery present: no", hw.build_report())
 
 
+class NoDesktopSession(Fake):
+    """Over SSH or on a text console kscreen-doctor aborts (no display) and leaves a crash record."""
+
+    def calls(self):
+        seen = []
+        real = hw.run
+        hw.run = lambda cmd: seen.append(cmd[0])
+        self.addCleanup(setattr, hw, "run", real)
+        hw.probe_display()
+        return seen
+
+    def test_kscreen_doctor_is_not_started_without_a_display(self):
+        os.environ.pop("WAYLAND_DISPLAY", None)
+        os.environ.pop("DISPLAY", None)
+        self.assertEqual(self.calls(), [])
+
+    def test_kscreen_doctor_is_asked_inside_a_session(self):
+        os.environ.pop("DISPLAY", None)
+        os.environ["WAYLAND_DISPLAY"] = "wayland-0"
+        self.assertEqual(self.calls(), ["kscreen-doctor"])
+
+    def test_an_empty_display_variable_does_not_count(self):
+        os.environ["WAYLAND_DISPLAY"] = ""
+        os.environ["DISPLAY"] = ""
+        self.assertEqual(self.calls(), [])
+
+
 class RedactCheck(Fake):
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
