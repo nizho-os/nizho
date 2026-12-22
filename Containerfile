@@ -159,6 +159,9 @@ COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
 # with capped output, so nothing a program prints piles up inside plasmashell (system/nizho-shell-run).
 COPY system/nizho-shell-run /usr/libexec/nizho-shell-run
+# Second line only: a ceiling on plasmashell, so a fault there ends in a restart of the bar and not in a
+# full machine (system/systemd/plasmashell/50-nizho-memory.conf).
+COPY system/systemd/plasmashell/50-nizho-memory.conf /usr/lib/systemd/user/plasma-plasmashell.service.d/50-nizho-memory.conf
 # Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
 # unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
 COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
