@@ -90,6 +90,23 @@ class DockStart(unittest.TestCase):
         self.start()
         self.assertEqual(self.launchers(conf), [f"org.nizho.{n}" for n in names])
 
+    def test_a_dock_switched_from_arkaos_gets_the_nizho_apps(self):
+        conf = self.account("org.kde.dolphin;org.mozilla.firefox;org.kde.konsole;org.arka.capsule;org.arka.dashboard;org.kde.kcalc;org.arka.settings")
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.kde.dolphin", "org.mozilla.firefox", "org.kde.konsole", "org.nizho.capsule",
+                                                 "org.nizho.dashboard", "org.kde.kcalc", "org.nizho.settings"])
+
+    def test_every_arkaos_app_is_covered_and_others_are_left(self):
+        names = "bluetooth capsule dashboard hotkeys paste perms settings sound update wifi".split()
+        conf = self.account(";".join(f"org.arka.{n}" for n in names) + ";org.arka.unknown;org.arkaos.thing")
+        self.start()
+        self.assertEqual(self.launchers(conf), [f"org.nizho.{n}" for n in names] + ["org.arka.unknown", "org.arkaos.thing"])
+
+    def test_an_arkaos_pin_next_to_its_nizho_pin_becomes_one(self):
+        conf = self.account("org.arka.dashboard;org.nizho.dashboard;org.kde.kcalc")
+        self.start()
+        self.assertEqual(self.launchers(conf), ["org.nizho.dashboard", "org.kde.kcalc"])
+
     def test_a_pin_listed_under_both_names_becomes_one(self):
         conf = self.account("org.kde.dolphin;nizho-dashboard;org.nizho.dashboard;org.kde.kcalc")
         self.start()

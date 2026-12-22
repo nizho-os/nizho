@@ -57,6 +57,10 @@ CHANGEICONS=$(ls /usr/libexec/plasma-changeicons /usr/lib/plasma-changeicons 2>/
 set_icons() {
     { [ -n "$CHANGEICONS" ] && "$CHANGEICONS" "$1" >/dev/null 2>&1; } ||
         kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
+    # On a desktop switched from ArkaOS the icon switcher left ArkaOS's own theme name (Arka, not on Nizho)
+    # in place although it did not fail (VM, 21 Dec), so the icons fell back to another theme. Check.
+    [ "$(kreadconfig6 --file kdeglobals --group Icons --key Theme 2>/dev/null)" = "$1" ] ||
+        kwriteconfig6 --file kdeglobals --group Icons --key Theme "$1"
 }
 
 # A wallpaper the user picked in Settings is recorded here. Empty or one of the Nizho

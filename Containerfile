@@ -430,6 +430,7 @@ COPY system/nizho-from-arkaos /usr/libexec/nizho-from-arkaos
 COPY system/systemd/nizho-from-arkaos.service /usr/lib/systemd/system/nizho-from-arkaos.service
 COPY system/systemd/nizho-from-arkaos-users.service /usr/lib/systemd/system/nizho-from-arkaos-users.service
 COPY system/autostart/nizho-from-arkaos-session.desktop /etc/xdg/autostart/nizho-from-arkaos-session.desktop
+COPY system/plasma-env/nizho-from-arkaos.sh /etc/xdg/plasma-workspace/env/nizho-from-arkaos.sh
 COPY system/from-arkaos/arkaos-zone-default.xml /usr/share/nizho/from-arkaos/arkaos-zone-default.xml
 RUN chmod 755 /usr/libexec/nizho-from-arkaos
 

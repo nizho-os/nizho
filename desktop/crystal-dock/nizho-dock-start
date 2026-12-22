@@ -19,6 +19,9 @@ if [ -n "${seeded:-}" ] && [ "$(cat "$HOME/.config/nizho-look" 2>/dev/null)" = l
         kwriteconfig6 --file "$f" --group General --key inactiveIndicatorColor2D '#3c4148'
     done
 fi
+# A desktop switched from ArkaOS keeps its own dock, whose pins are ArkaOS's apps (org.arka.dashboard);
+# Nizho has the same apps under org.nizho, so those pins are renamed too (the ArkaOS dock settings were
+# saved before Plasma started and go back when the user returns to ArkaOS).
 # The launchers were renamed to match each app's window id (nizho-dashboard became
 # org.nizho.dashboard) so the dock can tell that a running app is the pinned one. An account
 # made before that still pins the old name, and the dock then shows two icons for one app:
@@ -34,6 +37,7 @@ for d in KDE generic; do
             for (i = 1; i <= n; i++) {
                 it = items[i]
                 if (it ~ /^nizho-(bluetooth|capsule|dashboard|hotkeys|perms|settings|sound|update|wifi)$/) it = "org.nizho." substr(it, 7)
+                if (it ~ /^org\.arka\.(bluetooth|capsule|dashboard|hotkeys|paste|perms|settings|sound|update|wifi)$/) it = "org.nizho." substr(it, 10)
                 if (it == "" || (it in seen)) continue
                 seen[it] = 1; out = out (out == "" ? "" : ";") it
             }

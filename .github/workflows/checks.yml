@@ -24,6 +24,7 @@ on:
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
+      - "scripts/test-plasma-firstrun.py"
       - "Containerfile"
       - "archon-service/**"
       - "integrations/archon/**"
@@ -59,6 +60,7 @@ on:
       - "system/systemd/nizho-from-arkaos.service"
       - "system/systemd/nizho-from-arkaos-users.service"
       - "system/autostart/nizho-from-arkaos-session.desktop"
+      - "system/plasma-env/nizho-from-arkaos.sh"
       - "system/from-arkaos/**"
       - "scripts/test-from-arkaos.py"
       - "scripts/vm-switch-snapshot.sh"
@@ -127,6 +129,7 @@ on:
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
+      - "scripts/test-plasma-firstrun.py"
       - "Containerfile"
       - "archon-service/**"
       - "integrations/archon/**"
@@ -162,6 +165,7 @@ on:
       - "system/systemd/nizho-from-arkaos.service"
       - "system/systemd/nizho-from-arkaos-users.service"
       - "system/autostart/nizho-from-arkaos-session.desktop"
+      - "system/plasma-env/nizho-from-arkaos.sh"
       - "system/from-arkaos/**"
       - "scripts/test-from-arkaos.py"
       - "scripts/vm-switch-snapshot.sh"
@@ -264,7 +268,7 @@ jobs:
       - name: Test the update image check against fake bootc status
         run: python3 -I scripts/test-image-ref-check.py
       - name: Test the ArkaOS carry-over in fake roots (nothing lost, nothing overwritten, every kill point recovers)
-        run: python3 -m py_compile system/nizho-from-arkaos && python3 -I scripts/test-from-arkaos.py
+        run: shellcheck -s sh system/plasma-env/nizho-from-arkaos.sh && python3 -m py_compile system/nizho-from-arkaos && python3 -I scripts/test-from-arkaos.py
       - name: Test the switch snapshot and compare tools
         run: shellcheck scripts/vm-switch-snapshot.sh && bash -n scripts/vm-switch-snapshot.sh && python3 -I scripts/test-vm-switch-compare.py
       - name: Test the display scale step with made-up EDIDs and a fake kscreen-doctor
@@ -287,6 +291,8 @@ jobs:
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
+      - name: Test what the first sign-in asks Plasma to do, and which panels it removes
+        run: python3 -I scripts/test-plasma-firstrun.py
       - name: Check the udev rule that starts ModemManager when a modem appears
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
       - name: Test the measurement script's window report against fake /proc and /sys trees

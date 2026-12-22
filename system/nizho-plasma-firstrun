@@ -16,7 +16,7 @@ LOOK=$(cat "$HOME/.config/nizho-look" 2>/dev/null)
 
 # Reshape the desktop toward the Nizho layout (top bar + floating dock +
 # launcher) via Plasma's scripting API.
-LAYOUT=/usr/share/nizho/nizho-layout.js
+LAYOUT=${NIZHO_LAYOUT:-/usr/share/nizho/nizho-layout.js}
 # nizho-apply-look restarts plasmashell; wait (up to 20 s) until it is back on
 # the session bus before sending it the layout script.
 for _ in $(seq 1 40); do
@@ -27,10 +27,20 @@ done
 sleep 1
 # New desktops get the Nizho layout from the Nizho global theme; only
 # reshape a desktop that doesn't have it yet (e.g. created before that existed).
-if [ -f "$LAYOUT" ] && ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" 2>/dev/null; then
+APPLETSRC=$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc
+# Plasma's own stock panel, made when an ArkaOS account that never signed in before switching
+# first started Plasma; nizho-panels had already added a Nizho bar beside it (VM, 21 Dec).
+# This clean-up removes only a side or bottom panel holding Plasma's stock set and nothing else,
+# so a panel the user made or added a widget to stays.
+STOCK_PANEL_JS="panels().forEach(function (p) { if (p.location == 'top') { return; } var t = p.widgets().map(function (w) { return w.type; }); if (['org.kde.plasma.kickoff', 'org.kde.plasma.pager', 'org.kde.plasma.icontasks', 'org.kde.plasma.showdesktop'].every(function (x) { return t.indexOf(x) >= 0; }) && t.every(function (x) { return ['org.kde.plasma.kickoff', 'org.kde.plasma.pager', 'org.kde.plasma.icontasks', 'org.kde.plasma.marginsseparator', 'org.kde.plasma.systemtray', 'org.kde.plasma.digitalclock', 'org.kde.plasma.showdesktop', 'org.kde.plasma.kimpanel'].indexOf(x) >= 0; })) { p.remove(); } });"
+if [ -f "$LAYOUT" ] && ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$APPLETSRC" 2>/dev/null; then
     dbus-send --session --type=method_call --dest=org.kde.plasmashell \
         /PlasmaShell org.kde.PlasmaShell.evaluateScript \
         string:"$(cat "$LAYOUT")" 2>/dev/null || true
+elif grep -q -E '^location=[456]$' "$APPLETSRC" 2>/dev/null; then
+    dbus-send --session --type=method_call --dest=org.kde.plasmashell \
+        /PlasmaShell org.kde.PlasmaShell.evaluateScript \
+        string:"$STOCK_PANEL_JS" 2>/dev/null || true
 fi
 
 # Fill in the dynamic wallpaper's sunrise/sunset place from the time zone (offline).
