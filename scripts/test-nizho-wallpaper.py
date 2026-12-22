@@ -22,6 +22,36 @@ while [ $# -gt 0 ]; do case "$1" in --file) f=$2; shift 2;; --group) g=$2; shift
 awk -v g="[$g]" -v k="$k" '$0==g{s=1;next} /^\\[/{s=0} s && index($0,k"=")==1{print substr($0,length(k)+2); exit}' "$f"
 """)
 os.chmod(os.path.join(FAKEBIN, "kreadconfig6"), 0o755)
+# kwriteconfig6 --file F --group G --key K VALUE, or --key K --delete: a small INI writer.
+with open(os.path.join(FAKEBIN, "kwriteconfig6"), "w") as _f:
+    _f.write("""#!/usr/bin/env python3
+import sys, configparser
+a = sys.argv[1:]
+# Like the real tool: a value that starts with "-" is an unknown option unless -- comes first.
+opts = a[:a.index("--")] if "--" in a else a
+if any(x.startswith("-") and x not in ("--file", "--group", "--key", "--delete") for x in opts):
+    sys.exit(1)
+f, g, k = a[a.index("--file") + 1], a[a.index("--group") + 1], a[a.index("--key") + 1]
+c = configparser.ConfigParser(interpolation=None)
+c.optionxform = str
+c.read(f)
+if "--delete" in a:
+    if c.has_section(g): c.remove_option(g, k)
+else:
+    if not c.has_section(g): c.add_section(g)
+    c.set(g, k, a[-1])
+with open(f, "w") as o:
+    c.write(o, space_around_delimiters=False)
+""")
+os.chmod(os.path.join(FAKEBIN, "kwriteconfig6"), 0o755)
+# dbus-send: plasmashell is always there; each script sent is appended to $DBUS_RECORD.
+with open(os.path.join(FAKEBIN, "dbus-send"), "w") as _f:
+    _f.write("""#!/bin/sh
+[ -n "$NO_PLASMA" ] && exit 1
+for a in "$@"; do case "$a" in string:org.kde.plasmashell) echo "   boolean true"; exit 0;; string:*) printf '%s\\n' "${a#string:}" >> "$DBUS_RECORD";; esac; done
+exit 0
+""")
+os.chmod(os.path.join(FAKEBIN, "dbus-send"), 0o755)
 
 
 def run(args, env_extra=None, home=None):
@@ -158,6 +188,58 @@ with tempfile.TemporaryDirectory() as home:
     check("env dry-run works for location", rc == 0 and "writeConfig" in js, js)
     rc, js, _ = run(["--print-js", "location"], dict(NIZHO_TZ="UTC"), home)
     check("location with UTC does nothing", rc == 0 and js == "", repr(js))
+
+# A place chosen in Settings wins over the time zone; clearing it goes back to the zone.
+with tempfile.TemporaryDirectory() as home:
+    rec = os.path.join(home, "sent")
+    pe = dict(NIZHO_TZ="Asia/Kolkata", DBUS_RECORD=rec)
+    rc, out, _ = run(["place"], pe, home)
+    check("no place chosen: place exits 1", rc == 1 and out == "", f"rc={rc} {out!r}")
+    rc, out, _ = run(["place", "set", "13.09", "80.28", "Chennai, Tamil Nadu, India"], pe, home)
+    sent = open(rec).read() if os.path.exists(rec) else ""
+    check("place set moves the wallpaper to the place", rc == 0 and "ManualLatitude',13.09" in sent and "ManualLongitude',80.28" in sent, sent)
+    rc, out, _ = run(["coords"], pe, home)
+    check("coords prefer the chosen place", rc == 0 and out.strip() == "13.09 80.28", out)
+    rc, out, _ = run(["place"], pe, home)
+    check("place prints the name, then the coordinates", rc == 0 and out.splitlines() == ["Chennai, Tamil Nadu, India", "13.09 80.28"], repr(out))
+    stamp = open(os.path.join(home, ".config/nizhowallpaperrc")).read()
+    check("location stamp follows the place", "Latitude=13.09" in stamp.split("[Location]")[1], stamp)
+    rc, out, err = run(["place", "set", "91.00", "80.28", "Nowhere"], pe, home)
+    check("a latitude out of range is refused", rc == 2 and "not a latitude" in err, f"rc={rc}")
+    rc, out, _ = run(["place", "set", "13.1", "80.28", "x"], pe, home)
+    check("coordinates need two decimals", rc == 2, f"rc={rc}")
+    rc, out, _ = run(["place", "set", "13.09", "80.28", "Two\nlines"], pe, home)
+    rc, out, _ = run(["place"], pe, home)
+    check("a name is kept to one line", out.splitlines()[0] == "Twolines", repr(out))
+    open(rec, "w").close()
+    rc, out, _ = run(["place", "clear"], pe, home)
+    sent = open(rec).read()
+    check("place clear goes back to the time zone", rc == 0 and "ManualLatitude',22.53" in sent and "-(13.09)" in sent, sent)
+    rc, out, _ = run(["coords"], pe, home)
+    check("after clear coords are the zone's", out.strip() == "22.53 88.37", out)
+    # West of Greenwich and south of the equator: the values start with a minus sign.
+    for name, lat, lon in (("Sydney", "-33.87", "151.21"), ("New York", "40.71", "-74.01"), ("Lima", "-12.04", "-77.03")):
+        open(rec, "w").close()
+        rc, out, _ = run(["place", "set", lat, lon, name], pe, home)
+        sent = open(rec).read()
+        check("place set " + name, rc == 0 and f"ManualLatitude',{lat})" in sent and f"ManualLongitude',{lon})" in sent, sent)
+        check("coords after " + name, run(["coords"], pe, home)[1].strip() == f"{lat} {lon}")
+        check("stamp after " + name, f"Latitude={lat}\nLongitude={lon}" in open(os.path.join(home, ".config/nizhowallpaperrc")).read().split("[Location]")[1])
+    check("a chosen place replaces the desktop's own coordinates", "var force=1;" in sent and "'AutoDetectLocation',false" in sent, sent)
+    rc, out, _ = run(["place", "set", "13.09", "80.28", "Chennai"], dict(pe, NO_PLASMA="1"), home)
+    check("desktop not reachable: stored, exit 3", rc == 3 and run(["coords"], pe, home)[1].strip() == "13.09 80.28", f"rc={rc}")
+    open(rec, "w").close()
+    rc, out, _ = run(["place", "clear"], dict(pe, NIZHO_TZ="UTC"), home)
+    check("clear with no zone place: back to the shipped values", rc == 0 and "ManualLatitude',0.00)" in open(rec).read(), open(rec).read())
+    open(rec, "w").close()
+    run(["location"], pe, home)
+    check("the sign-in run does not force", "var force=0;" in open(rec).read(), open(rec).read())
+    rc, out, _ = run(["--print-js", "place", "set", "13.09", "80.28", "Chennai"], pe, home)
+    check("dry run of place set changes nothing", rc == 0 and out.strip() == "place set 13.09 80.28 Chennai" and run(["coords"], pe, home)[1].strip() == "22.53 88.37", out)
+
+for args in (["place", "set", "1.00"], ["place", "bogus"], ["place", "clear", "x"]):
+    rc, _, err = run(args)
+    check("usage error " + " ".join(args), rc == 2 and "usage" in err, f"rc={rc}")
 
 for args in (["apply"], ["apply", "dim"], ["apply", "green", "dark"], ["apply", "dark", "light"], ["login-place", "/tmp/x"], ["bogus"], []):
     rc, _, err = run(args)

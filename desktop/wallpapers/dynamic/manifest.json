@@ -9,38 +9,66 @@
       "FileName": "Nizho-Ribbon-Night.jpg"
     },
     {
-      "SolarElevation": 4,
+      "SolarElevation": 0,
       "SolarAzimuth": 90,
       "CrossFade": false,
-      "Time": "06:30",
+      "Time": "06:15",
+      "FileName": "Nizho-Ribbon-Sunrise.jpg"
+    },
+    {
+      "SolarElevation": 6,
+      "SolarAzimuth": 90,
+      "CrossFade": true,
+      "Time": "06:45",
+      "FileName": "Nizho-Ribbon-Sunrise.jpg"
+    },
+    {
+      "SolarElevation": 14,
+      "SolarAzimuth": 90,
+      "CrossFade": false,
+      "Time": "07:30",
       "FileName": "Nizho-Ribbon-Morning.jpg"
     },
     {
       "SolarElevation": 30,
       "SolarAzimuth": 90,
       "CrossFade": true,
-      "Time": "08:15",
+      "Time": "08:30",
       "FileName": "Nizho-Ribbon-Morning.jpg"
     },
     {
       "SolarElevation": 42,
       "SolarAzimuth": 90,
       "CrossFade": false,
-      "Time": "09:00",
+      "Time": "09:15",
       "FileName": "Nizho-Ribbon-Day.jpg"
     },
     {
-      "SolarElevation": 30,
+      "SolarElevation": 40,
       "SolarAzimuth": 270,
       "CrossFade": true,
-      "Time": "15:45",
+      "Time": "14:30",
       "FileName": "Nizho-Ribbon-Day.jpg"
     },
     {
-      "SolarElevation": 12,
+      "SolarElevation": 28,
       "SolarAzimuth": 270,
       "CrossFade": false,
-      "Time": "17:00",
+      "Time": "15:30",
+      "FileName": "Nizho-Ribbon-Afternoon.jpg"
+    },
+    {
+      "SolarElevation": 18,
+      "SolarAzimuth": 270,
+      "CrossFade": true,
+      "Time": "16:30",
+      "FileName": "Nizho-Ribbon-Afternoon.jpg"
+    },
+    {
+      "SolarElevation": 10,
+      "SolarAzimuth": 270,
+      "CrossFade": false,
+      "Time": "17:15",
       "FileName": "Nizho-Ribbon-Evening.jpg"
     },
     {

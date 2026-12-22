@@ -14,6 +14,7 @@ mod home;
 mod meeting;
 mod phone;
 mod restore_browser;
+mod sun_place;
 
 const APP_ID: &str = "org.nizho.settings";
 
@@ -438,7 +439,7 @@ fn recorded_wallpaper() -> String {
 /// What is recorded when the Ribbon that changes through the day is picked by hand: no file name,
 /// so nizho-apply-look and nizho-wallpaper leave the choice alone when the look changes.
 const RIBBON: &str = "ribbon";
-const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day (sunrise and sunset estimated from your time zone)";
+const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day";
 
 /// What Settings shows for the Nizho wallpaper: the dynamic Ribbon when the plugin is installed,
 /// otherwise the package path as before.
@@ -488,6 +489,23 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     reset_btn.set_valign(gtk4::Align::Center);
     reset_row.add_suffix(&reset_btn);
     group.add(&reset_row);
+
+    // Where the changing Ribbon takes its sunrise and sunset from (only with the plugin that plays it).
+    if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() || std::env::var_os("NIZHO_CITIES").is_some() {
+        let sun_row = adw::ActionRow::new();
+        sun_row.set_use_markup(false); // place names may contain & or <
+        sun_row.set_title(sun_place::TITLE);
+        sun_row.add_prefix(&gtk4::Image::from_icon_name("nizho-sun-horizon-symbolic"));
+        let change = gtk4::Button::with_label("Change…");
+        change.add_css_class("pill");
+        change.set_valign(gtk4::Align::Center);
+        sun_row.add_suffix(&change);
+        sun_row.set_activatable_widget(Some(&change));
+        group.add(&sun_row);
+        refresh_sun_row(sun_row.clone());
+        let (win, row) = (window.clone(), sun_row.clone());
+        change.connect_clicked(move |_| sun_place_dialog(&win, row.clone()));
+    }
     let gallery = wallpaper_gallery(&wp_row);
 
     let theme_group = adw::PreferencesGroup::new();
@@ -2064,6 +2082,204 @@ fn run_in_terminal(cmd: &str) {
     let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
 }
 
+fn system_zone() -> Option<String> {
+    let link = std::fs::read_link("/etc/localtime").ok()?;
+    let s = link.to_string_lossy();
+    s.split_once("zoneinfo/").map(|(_, z)| z.to_string()).filter(|z| !z.is_empty())
+}
+
+fn nizho_wallpaper(args: &[&str]) -> Option<String> {
+    let out = Command::new("timeout").arg("30").arg("/usr/libexec/nizho-wallpaper").args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Store a place (or go back to the time zone). `Some(true)`: the wallpaper uses it now;
+/// `Some(false)`: stored, but the desktop could not be reached; `None`: not stored.
+fn store_sun_place(args: &[&str]) -> Option<bool> {
+    let status = Command::new("timeout").arg("30").arg("/usr/libexec/nizho-wallpaper").args(args).status().ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(3) => Some(false),
+        // Stopped after 30 seconds: the place may already be stored, so read it back.
+        Some(124) => {
+            let now = Command::new("timeout").arg("30").arg("/usr/libexec/nizho-wallpaper").arg("place").output().ok()?;
+            let stored = match args {
+                ["place", "set", lat, lon, _] => now.status.success()
+                    && String::from_utf8_lossy(&now.stdout).lines().nth(1) == Some(format!("{lat} {lon}").as_str()),
+                // Exit code 1 is its answer "no place is chosen"; any other failure proves nothing.
+                _ => now.status.code() == Some(1),
+            };
+            stored.then_some(false)
+        }
+        _ => None,
+    }
+}
+
+/// Show the chosen place, or the time zone it falls back to.
+fn refresh_sun_row(row: adw::ActionRow) {
+    glib::spawn_future_local(async move {
+        let chosen = gtk4::gio::spawn_blocking(|| nizho_wallpaper(&["place"]).as_deref().and_then(sun_place::chosen_from_output))
+            .await.ok().flatten();
+        row.set_subtitle(&sun_place::subtitle(chosen.as_deref(), system_zone().as_deref()));
+    });
+}
+
+/// Pick a city from the list on this computer; or go back to the time zone.
+fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
+    let win = adw::Window::builder().title(sun_place::TITLE).modal(true).transient_for(parent)
+        .default_width(460).default_height(560).build();
+    let header = adw::HeaderBar::new();
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    body.set_margin_top(12);
+    body.set_margin_bottom(12);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    let entry = gtk4::SearchEntry::new();
+    entry.set_placeholder_text(Some("City or town"));
+    entry.update_property(&[gtk4::accessible::Property::Label("City or town")]);
+    body.append(&entry);
+    let note = gtk4::Label::new(Some("Loading places…"));
+    note.add_css_class("dim-label");
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+    body.append(&note);
+    let list = gtk4::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk4::SelectionMode::None);
+    list.set_visible(false);
+    let scroll = gtk4::ScrolledWindow::builder().child(&list).vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never).build();
+    body.append(&scroll);
+    let zone_btn = gtk4::Button::with_label("Use my time zone");
+    zone_btn.add_css_class("pill");
+    zone_btn.set_halign(gtk4::Align::Start);
+    body.append(&zone_btn);
+    let credit = gtk4::Label::new(Some(sun_place::CREDIT));
+    credit.add_css_class("caption");
+    credit.add_css_class("dim-label");
+    credit.set_wrap(true);
+    credit.set_xalign(0.0);
+    body.append(&credit);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&body));
+    win.set_content(Some(&view));
+    let esc = gtk4::EventControllerKey::new();
+    {
+        let win = win.clone();
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape { win.close(); glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        });
+    }
+    win.add_controller(esc);
+    {
+        // The search field keeps Escape for itself, so the window's own handler never sees it there.
+        let win = win.clone();
+        entry.connect_stop_search(move |_| win.close());
+    }
+
+    let cities: std::rc::Rc<std::cell::RefCell<Vec<sun_place::City>>> = Default::default();
+    let first: std::rc::Rc<std::cell::RefCell<Option<sun_place::City>>> = Default::default();
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+    // Store the choice, then refresh the row; the window closes only when it worked.
+    let choose = {
+        let (win, row, note, busy) = (win.clone(), row.clone(), note.clone(), busy.clone());
+        std::rc::Rc::new(move |pick: Option<sun_place::City>| {
+            if busy.replace(true) { return; }
+            note.set_text("Saving…");
+            note.set_visible(true);
+            let (win, row, note, busy) = (win.clone(), row.clone(), note.clone(), busy.clone());
+            glib::spawn_future_local(async move {
+                let done = gtk4::gio::spawn_blocking(move || match &pick {
+                    Some(c) => store_sun_place(&["place", "set", &c.lat, &c.lon, &c.label()]),
+                    None => store_sun_place(&["place", "clear"]),
+                }).await.ok().flatten();
+                busy.set(false);
+                match done {
+                    Some(true) => {
+                        refresh_sun_row(row);
+                        win.close();
+                    }
+                    Some(false) => {
+                        refresh_sun_row(row);
+                        note.set_text("Saved, but the wallpaper couldn't be changed just now. If it's still the same after you next sign in, choose this again.");
+                        note.set_visible(true);     // typing meanwhile may have hidden it
+                    }
+                    None => {
+                        note.set_text("Couldn't save this. Try again.");
+                        note.set_visible(true);
+                    }
+                }
+            });
+        })
+    };
+    let show = {
+        let (list, note, cities, first, choose) = (list.clone(), note.clone(), cities.clone(), first.clone(), choose.clone());
+        // The computer's own country, from its time zone, so its places come first.
+        let home = system_zone().and_then(|z| {
+            std::fs::read_to_string("/usr/share/zoneinfo/zone.tab").ok().and_then(|t| sun_place::zone_country(&t, &z))
+        });
+        move |typed: &str| {
+            while let Some(child) = list.first_child() { list.remove(&child); }
+            let all = cities.borrow();
+            let found = sun_place::search(&all, typed, 30, home.as_deref());
+            *first.borrow_mut() = found.first().map(|c| (*c).clone());
+            for c in &found {
+                let r = adw::ActionRow::new();
+                r.set_use_markup(false);
+                r.set_title(&c.name);
+                let mut where_ = vec![c.region.as_str(), c.country.as_str()];
+                where_.retain(|p| !p.is_empty() && *p != c.name);
+                where_.dedup();
+                r.set_subtitle(&where_.join(", "));
+                r.set_activatable(true);
+                let (c, choose) = ((*c).clone(), choose.clone());
+                r.connect_activated(move |_| choose(Some(c.clone())));
+                list.append(&r);
+            }
+            let empty = typed.trim().is_empty();
+            list.set_visible(!found.is_empty());
+            note.set_visible(found.is_empty() || empty);
+            note.set_text(&if all.is_empty() {
+                "The list of places is missing on this computer.".to_string()
+            } else if empty && !found.is_empty() {
+                format!("The biggest places in {}. Type to find yours.", found[0].country)
+            } else if empty {
+                "Type the name of your city or town.".to_string()
+            } else if found.is_empty() {
+                "No place by that name. Try a bigger town nearby: the list has places with 15,000 or more people, and some smaller capitals.".to_string()
+            } else {
+                String::new()
+            });
+        }
+    };
+    {
+        let show = show.clone();
+        entry.connect_search_changed(move |e| show(&e.text()));
+    }
+    {
+        let (first, choose, show) = (first.clone(), choose.clone(), show.clone());
+        // Search again first: the list may still be the one for the text before the last key.
+        entry.connect_activate(move |e| { show(&e.text()); if let Some(c) = first.borrow().clone() { choose(Some(c)) } });
+    }
+    {
+        let choose = choose.clone();
+        zone_btn.connect_clicked(move |_| choose(None));
+    }
+    {
+        let (cities, entry) = (cities.clone(), entry.clone());
+        glib::spawn_future_local(async move {
+            let path = std::env::var("NIZHO_CITIES").unwrap_or_else(|_| sun_place::CITIES.into());
+            let parsed = gtk4::gio::spawn_blocking(move || std::fs::read_to_string(path).map(|t| sun_place::parse(&t)).unwrap_or_default())
+                .await.unwrap_or_default();
+            *cities.borrow_mut() = parsed;
+            show(&entry.text());
+        });
+    }
+    win.present();
+    entry.grab_focus();
+}
+
 /// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.
 fn reset_wallpaper(row: adw::ActionRow) {
     glib::spawn_future_local(async move {
@@ -2098,11 +2314,12 @@ struct Wall {
 }
 
 /// Nizho's own wallpapers in `dir`: the Ribbon that changes through the day (when `through_day`:
-/// its Plasma plugin is here), its four pictures, then the other Nizho ones by name. The
+/// its Plasma plugin is here), its six pictures, then the other Nizho ones by name. The
 /// Light and Dark defaults are left out: they are what Reset gives back.
 fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
-    // Folder suffix, name people see ("Day" is shown as early afternoon).
-    const MOODS: [(&str, &str); 4] = [("Morning", "Morning"), ("Day", "Early afternoon"), ("Evening", "Evening"), ("Night", "Night")];
+    // Folder suffix, name people see, in the order of the day.
+    const MOODS: [(&str, &str); 6] = [("Sunrise", "Sunrise"), ("Morning", "Morning"), ("Day", "Day"), ("Afternoon", "Afternoon"),
+                                      ("Evening", "Evening"), ("Night", "Night")];
     let picture = |id: &str| -> Option<String> {
         let files = std::fs::read_dir(dir.join(id).join("contents/images")).ok()?;
         let mut found: Vec<String> = files.flatten().map(|f| f.path())
@@ -2396,7 +2613,7 @@ mod wallpaper_tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join(file), "x").unwrap();
         };
-        for m in ["Night", "Morning", "Day", "Evening"] {
+        for m in ["Night", "Sunrise", "Morning", "Day", "Afternoon", "Evening"] {
             add(&format!("Nizho-Ribbon-{m}"), "3840x2160.jpg");
         }
         add("Nizho-Ribbon", "dynamic.avif");
@@ -2408,10 +2625,11 @@ mod wallpaper_tests {
         let names = |through| nizho_wallpapers(&dir, through).into_iter().map(|w| w.name).collect::<Vec<_>>();
         let walls = nizho_wallpapers(&dir, true);
         assert_eq!(walls[0].pick, RIBBON);
-        assert_eq!(walls[0].shows.len(), 4);
-        assert!(walls[1].pick.ends_with("Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
-        assert_eq!(names(true), ["Ribbon, through the day", "Ribbon, morning", "Ribbon, early afternoon", "Ribbon, evening", "Ribbon, night", "Lake Dusk"]);
-        assert_eq!(names(false)[0], "Ribbon, morning");
+        assert_eq!(walls[0].shows.len(), 6);
+        assert!(walls[1].pick.ends_with("Nizho-Ribbon-Sunrise/contents/images/3840x2160.jpg"));
+        assert_eq!(names(true), ["Ribbon, through the day", "Ribbon, sunrise", "Ribbon, morning", "Ribbon, day", "Ribbon, afternoon",
+                                 "Ribbon, evening", "Ribbon, night", "Lake Dusk"]);
+        assert_eq!(names(false)[0], "Ribbon, sunrise");
         assert!(nizho_wallpapers(&dir.join("none"), true).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
