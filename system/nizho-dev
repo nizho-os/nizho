@@ -20,8 +20,10 @@ when the container is gone.
 
 Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the programs to run; NIZHO_DEV_EUID
 replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
-that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
-replaces the space needed; NIZHO_DEV_PKEXEC and NIZHO_DEV_RPMOSTREE name those programs.
+that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading (NIZHO_DEV_FREE_FILE: a
+file that holds it, read each time, so a fake download can use space up); NIZHO_DEV_MIN_FREE_BYTES
+replaces the space needed; NIZHO_DEV_PKEXEC and NIZHO_DEV_RPMOSTREE name those programs;
+NIZHO_DEV_NVIDIA_PROC replaces the file that shows the NVIDIA driver is loaded.
 """
 import argparse
 import json
@@ -37,6 +39,7 @@ NAME = "nizho-dev"
 IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
 MIN_FREE_BYTES = 4 * 1024 ** 3
 CONTAINER_MARKS = ("/run/.containerenv", "/run/.toolboxenv")
+NVIDIA_PROC = "/proc/driver/nvidia/version"   # there only while NVIDIA's driver is loaded
 STAGES = ("image", "create", "packages", "export", "done")
 
 OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
@@ -120,6 +123,23 @@ TEXT = {
     "export": "Adding commands to ~/.local/bin",
     "done": "Developer container is ready",
     "already": "Developer container is already set up",
+    "gpu_no_driver": "The NVIDIA driver is not loaded on this computer, so there is no NVIDIA card to pass into "
+                     "the developer container. See nizho gpu status.",
+    "gpu_already": "The developer container was already made with the NVIDIA card passed in.",
+    "gpu_ask": "This makes the developer container again, so that it can use the NVIDIA card. Files in your home "
+               "folder stay. Languages, VS Code and packages added with nizho-dev are installed again. Anything "
+               "else changed inside the container is lost.",
+    "gpu_no": "Nothing changed. To go ahead without being asked, add --yes.",
+    "gpu_pull_failed": "The image for the new developer container could not be downloaded, so nothing was "
+                       "changed. The developer container is as it was. Check the connection and run this again.",
+    "gpu_space_after_pull": "After downloading the image there isn't enough free disk space to make the developer "
+                            "container again. It needs about {need}, and {have} is free. The developer "
+                            "container you have was not changed. Free some space, then run this again.",
+    "gpu_remove_failed": "The old developer container could not be removed, so nothing was changed.",
+    "gpu_recreate_failed": "The old developer container was removed, but the new one could not be made. It held: "
+                           "{items}. Run nizho-dev setup, then add these again.",
+    "gpu_missing": "The developer container was made again with the NVIDIA card, but these could not be installed "
+                   "again: {items}. Add them with nizho-dev lang, vscode or add.",
 }
 
 
@@ -147,6 +167,8 @@ class Context:
         self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
         self.min_free = int(env.get("NIZHO_DEV_MIN_FREE_BYTES", MIN_FREE_BYTES))
         self.free_override = env.get("NIZHO_DEV_FREE_BYTES")
+        self.free_file = env.get("NIZHO_DEV_FREE_FILE")
+        self.nvidia_proc = env.get("NIZHO_DEV_NVIDIA_PROC", NVIDIA_PROC)
         self.state_file = self.home / ".local" / "state" / NAME / "state.json"
         self.bin_dir = self.home / ".local" / "bin"
         self.apps_dir = self.home / ".local" / "share" / "applications"
@@ -221,6 +243,9 @@ class Context:
             return False
 
     def free_bytes(self):
+        if self.free_file and os.path.exists(self.free_file):
+            with open(self.free_file, encoding="utf-8") as f:
+                return int(f.read().strip())
         if self.free_override is not None:
             return int(self.free_override)
         probe = self.storage
@@ -239,6 +264,7 @@ class Context:
         state = empty_state()
         state["languages"] = [x for x in data.get("languages", []) if isinstance(x, str)]
         state["vscode"] = data.get("vscode") is True
+        state["gpu"] = data.get("gpu") is True
         # Packages added to the system image itself (written by system-add, a later step).
         state["system"] = [x for x in data.get("system", []) if isinstance(x, str)]
         for key in ("commands", "packages"):
@@ -260,7 +286,7 @@ class Context:
 
 
 def empty_state():
-    return {"languages": [], "vscode": False, "commands": {}, "packages": {}, "system": []}
+    return {"languages": [], "vscode": False, "gpu": False, "commands": {}, "packages": {}, "system": []}
 
 
 def package_name(item):
@@ -399,6 +425,10 @@ def ensure_container(ctx):
 
 def cmd_setup(ctx, args):
     refuse_root_or_container(ctx)
+    if getattr(args, "gpu", False) and ctx.container_exists():
+        return recreate_with_gpu(ctx, args)
+    if getattr(args, "gpu", False) and not os.path.exists(ctx.nvidia_proc):
+        raise Fail(TEXT["gpu_no_driver"])
     exists = ctx.container_exists()
     if exists and ctx.state_file.exists():
         if not getattr(args, "quiet", False):
@@ -412,7 +442,10 @@ def cmd_setup(ctx, args):
         if have < ctx.min_free:
             raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
         ctx.say("image")
-        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", IMAGE])
+        gpu = os.path.exists(ctx.nvidia_proc)
+        # --nvidia makes distrobox pass the host's NVIDIA driver files and devices into the container.
+        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", *(["--nvidia"] if gpu else []),
+                           "--name", NAME, "--image", IMAGE])
         if code != 0:
             raise Fail(TEXT["create_failed"])
         ctx.say("create")
@@ -421,6 +454,7 @@ def cmd_setup(ctx, args):
         system = state["system"]  # this list is about the system image, not the container
         state = empty_state()
         state["system"] = system
+        state["gpu"] = gpu
         ctx.say("create", text=TEXT["first_start"])
     ctx.say("packages")
     code, _ = dnf_in_container(ctx, "install", "-y", "git-core")
@@ -434,13 +468,66 @@ def cmd_setup(ctx, args):
     return OK
 
 
+def recreate_with_gpu(ctx, args):
+    """`setup --gpu` on an existing container: ask, make it again with --nvidia, put back what was recorded."""
+    if not os.path.exists(ctx.nvidia_proc):
+        raise Fail(TEXT["gpu_no_driver"])
+    old = ctx.read_state()
+    if old["gpu"]:
+        print(TEXT["gpu_already"])
+        return OK
+    if shutil.which(ctx.distrobox) is None:
+        raise Fail(TEXT["no_distrobox"])
+    have = ctx.free_bytes()
+    if have < ctx.min_free:   # before anything is removed
+        raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
+    print(TEXT["gpu_ask"], flush=True)
+    if not args.yes:
+        if not sys.stdin.isatty() or input("Make it again? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise Fail(TEXT["gpu_no"], DECLINED)
+    languages = [key for key in old["languages"] if key in LANGS]
+    packages = sorted(name for name in old["packages"] if name != "code" and plain_name(name))
+    held = languages + (["VS Code"] if old["vscode"] else []) + packages
+    # Fetch the image while the old container still exists: if the network is down, nothing is lost.
+    ctx.say("image")
+    code, _ = ctx.run([ctx.podman, "pull", IMAGE])
+    if code != 0:
+        raise Fail(TEXT["gpu_pull_failed"])
+    # The download used disk space. Check again while the old container is still there: once it
+    # is removed, a refusal for lack of space would leave no container at all.
+    have = ctx.free_bytes()
+    if have < ctx.min_free:
+        raise Fail(TEXT["gpu_space_after_pull"].format(need=human(ctx.min_free), have=human(have)))
+    code, _ = ctx.run([ctx.distrobox, "rm", "--force", NAME])
+    if code != 0:
+        raise Fail(TEXT["gpu_remove_failed"])
+    try:
+        cmd_setup(ctx, argparse.Namespace(quiet=True))
+    except Fail:
+        raise Fail(TEXT["gpu_recreate_failed"].format(items=", ".join(held) or "nothing added")) from None
+    again = [(key, lambda key=key: cmd_lang(ctx, argparse.Namespace(key=key))) for key in languages]
+    if old["vscode"]:
+        again.append(("VS Code", lambda: cmd_vscode(ctx, argparse.Namespace())))
+    again += [(name, lambda name=name: add_packages(ctx, [name])) for name in packages]
+    missing = []
+    for what, install in again:
+        try:
+            install()
+        except Fail:
+            missing.append(what)
+    if missing:
+        raise Fail(TEXT["gpu_missing"].format(items=", ".join(missing)))
+    ctx.say("done")
+    return OK
+
+
 def cmd_status(ctx, args):
     present = ctx.container_exists()
     state = ctx.read_state() if present else empty_state()
     if args.json:
         names, later, source = system_added(ctx, ctx.read_state())
         print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
-                          "vscode": state["vscode"], "commands": state["commands"],
+                          "vscode": state["vscode"], "gpu": state["gpu"], "commands": state["commands"],
                           "system": {"packages": names, "after_restart": later, "source": source}}))
     else:
         print("Developer container: " + ("set up" if present else "not set up"))
@@ -910,7 +997,9 @@ def build_parser():
             p.add_argument("--progress", action="store_true", help="print progress: lines")
         return p
 
-    command("setup", "make the developer container")
+    setup = command("setup", "make the developer container")
+    setup.add_argument("--gpu", action="store_true", help="make it again so that it can use the NVIDIA card")
+    setup.add_argument("--yes", action="store_true", help="with --gpu: don't ask")
     command("status", "show what is set up", progress=False).add_argument("--json", action="store_true",
                                                                           help="print one JSON object")
     command("lang", "install a language and its compilers").add_argument("key", choices=sorted(LANGS))

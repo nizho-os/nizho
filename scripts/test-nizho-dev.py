@@ -36,6 +36,7 @@ case "$FAKE_FAIL" in
   "dnf") case "$*" in *"dnf $FAKE_FAIL_DNF"*) echo "fake: dnf failed" >&2; exit 1;; esac;;
 esac
 if [ "$1" = create ]; then : > "$FAKE_DIR/container"; fi
+if [ "$1" = rm ]; then /bin/rm -f "$FAKE_DIR/container"; fi
 gone=""
 if [ -e "$FAKE_DIR/gone" ]; then while IFS= read -r l; do gone="$gone $l"; done < "$FAKE_DIR/gone"; fi
 wp=""; last=""; prevw=""
@@ -97,6 +98,8 @@ if [ "$1 $2 $3" = "container exists nizho-dev" ]; then
   [ -e "$FAKE_DIR/container" ] && exit 0
   exit 1
 fi
+if [ "$1" = pull ] && [ "$FAKE_FAIL" = pull ]; then echo "fake: no network" >&2; exit 1; fi
+if [ "$1" = pull ] && [ -n "$FAKE_PULL_LEAVES" ]; then printf '%s\n' "$FAKE_PULL_LEAVES" > "$NIZHO_DEV_FREE_FILE"; fi
 exit 0
 """
 
@@ -132,7 +135,9 @@ class Env:
     def run(self, *args, **extra):
         env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
-               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file")}
+               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
+               # never this computer's own /proc: it may have an NVIDIA driver loaded
+               "NIZHO_DEV_NVIDIA_PROC": str(self.dir / "nvidia-version")}
         env.update(self.extra)
         env.update(extra)
         env = {k: v for k, v in env.items() if v is not None}
@@ -927,7 +932,7 @@ class StatusTest(unittest.TestCase):
         result = self.env.run("status", "--json")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout),
-                         {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                         {"container": "missing", "languages": [], "vscode": False, "gpu": False, "commands": {},
                           "system": NO_SYSTEM})
 
     def test_present_after_setup(self):
@@ -942,7 +947,7 @@ class StatusTest(unittest.TestCase):
         self.env.run("setup")
         (self.env.dir / "container").unlink()
         data = json.loads(self.env.run("status", "--json").stdout)
-        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "commands": {},
+        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "gpu": False, "commands": {},
                           "system": NO_SYSTEM})
 
     def test_broken_state_file_counts_as_empty(self):
@@ -956,6 +961,111 @@ class StatusTest(unittest.TestCase):
         (self.env.bin / "podman").unlink()
         data = json.loads(self.env.run("status", "--json").stdout)
         self.assertEqual(data["container"], "missing")
+
+
+class NvidiaTest(Prepared):
+    def load_driver(self):
+        (self.env.dir / "nvidia-version").write_text("NVRM version: 620.85.02\n")
+
+    def test_a_new_container_gets_the_card_only_when_the_driver_is_loaded(self):
+        for loaded in (False, True):
+            env = Env(self)
+            if loaded:
+                (env.dir / "nvidia-version").write_text("NVRM\n")
+            self.assertEqual(env.run("setup").returncode, 0)
+            create = [l for l in env.log.read_text().splitlines() if l.startswith("distrobox create")]
+            self.assertEqual("--nvidia" in create[0].split(), loaded)
+            status = json.loads(env.run("status", "--json").stdout)
+            self.assertIs(status["gpu"], loaded)
+
+    def test_gpu_needs_the_driver(self):
+        self.assertEqual(self.env.run("lang", "go").returncode, 0)
+        self.env.log.write_text("")
+        result = self.env.run("setup", "--gpu", "--yes")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("driver is not loaded", result.stderr)
+        self.assertNotIn("distrobox rm", self.env.log.read_text())
+
+    def test_gpu_asks_first(self):
+        self.assertEqual(self.env.run("lang", "go").returncode, 0)
+        self.load_driver()
+        self.env.log.write_text("")
+        result = self.env.run("setup", "--gpu")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("Files in your home folder stay", result.stdout)
+        self.assertNotIn("distrobox rm", self.env.log.read_text())
+
+    def test_gpu_makes_the_container_again_and_installs_what_was_there(self):
+        self.env.run("lang", "go")
+        self.env.run("add", "htop")
+        self.load_driver()
+        self.env.log.write_text("")
+        result = self.env.run("setup", "--gpu", "--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.env.log.read_text()
+        order = [log.index("podman pull registry.fedoraproject.org/fedora-toolbox:44"),
+                 log.index("distrobox rm --force nizho-dev"), log.index("distrobox create --yes --no-entry --nvidia"),
+                 log.index("dnf install -y golang"), log.index("dnf install -y htop")]
+        self.assertEqual(order, sorted(order))
+        status = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual((status["gpu"], status["languages"]), (True, ["go"]))
+        self.assertIn("htop", status["commands"])
+        self.env.log.write_text("")
+        self.assertEqual(self.env.run("setup", "--gpu", "--yes").returncode, 0)
+        self.assertNotIn("distrobox rm", self.env.log.read_text())
+
+    def test_what_cannot_be_installed_again_is_named(self):
+        self.env.run("lang", "go")
+        self.env.run("add", "htop")
+        self.load_driver()
+        result = self.env.run("setup", "--gpu", "--yes", FAKE_FAIL="dnf", FAKE_FAIL_DNF="install -y golang")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be installed again: go.", result.stderr)
+
+    def test_no_network_leaves_the_old_container_alone(self):
+        self.env.run("lang", "go")
+        self.load_driver()
+        self.env.log.write_text("")
+        result = self.env.run("setup", "--gpu", "--yes", FAKE_FAIL="pull")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be downloaded, so nothing was changed", result.stderr)
+        log = self.env.log.read_text()
+        self.assertNotIn("distrobox rm", log)
+        self.assertNotIn("distrobox create", log)
+        status = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual((status["container"], status["languages"]), ("present", ["go"]))
+
+    def test_a_download_that_uses_up_the_space_leaves_the_old_container_alone(self):
+        # 4.3 GB free passes the first check; the download leaves 3.5 GB, less than the 4 GB needed.
+        self.env.run("lang", "go")
+        self.load_driver()
+        self.env.log.write_text("")
+        free = self.env.dir / "free"
+        free.write_text(str(int(4.3 * 1024 ** 3)))
+        result = self.env.run("setup", "--gpu", "--yes", NIZHO_DEV_FREE_FILE=str(free),
+                              FAKE_PULL_LEAVES=str(int(3.5 * 1024 ** 3)))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("After downloading the image there isn't enough free disk space", result.stderr)
+        self.assertIn("The developer container you have was not changed.", result.stderr)
+        log = self.env.log.read_text()
+        self.assertIn("podman pull", log)
+        self.assertNotIn("distrobox rm", log)
+        self.assertNotIn("distrobox create", log)
+        status = json.loads(self.env.run("status", "--json").stdout)
+        self.assertEqual((status["container"], status["languages"], status["gpu"]), ("present", ["go"], False))
+        # With room left after the download it goes through.
+        free.write_text(str(int(4.3 * 1024 ** 3)))
+        result = self.env.run("setup", "--gpu", "--yes", NIZHO_DEV_FREE_FILE=str(free),
+                              FAKE_PULL_LEAVES=str(int(4.1 * 1024 ** 3)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_failed_removal_changes_nothing(self):
+        self.env.run("lang", "go")
+        self.load_driver()
+        self.env.log.write_text("")
+        result = self.env.run("setup", "--gpu", "--yes", FAKE_FAIL="rm")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("distrobox create", self.env.log.read_text())
 
 
 class ArgumentsTest(unittest.TestCase):
