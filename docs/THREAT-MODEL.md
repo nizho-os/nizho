@@ -91,7 +91,8 @@ does not prove every browser path works.
   as Needs attention (lookups fail but the server answers on port 443) or Unavailable
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
-  connectivity looks full, or govern every application's resolver. Destination IPs,
+  connectivity looks full, or govern every application's resolver. Names under a
+  domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`

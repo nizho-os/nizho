@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nizho_shell_common::DnsStatus;
@@ -10,6 +11,9 @@ use crate::state::SharedState;
 use super::AsyncEnforcer;
 
 const RESOLVED_CONF: &str = "/etc/systemd/resolved.conf.d/99-nizhod-dot.conf";
+/// Left once saved exceptions have the catch-all domain. In /etc, like the file above, so
+/// going back to an older version and updating again does the step again.
+const EXCEPTIONS_ROUTED: &str = "/etc/nizhod/dns-exceptions-routed";
 
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
@@ -568,7 +572,7 @@ impl DnsEnforcer {
 
     fn conf_content(&self) -> String {
         format!(
-            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\nFallbackDNS=\nDNSSEC=allow-downgrade\n",
+            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\nDomains=~.\nFallbackDNS=\nDNSSEC=allow-downgrade\n",
             self.server, self.tls_name
         )
     }
@@ -605,7 +609,7 @@ impl AsyncEnforcer for DnsEnforcer {
         let status = match crate::command::run("resolvectl", &["--no-pager", "status"]).await {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out.stdout);
-                if configured && stub && strict_tls_scopes(&text) {
+                if configured && stub && strict_tls_scopes(&text) && global_routes_all(&text) {
                     excepted = Some(BTreeSet::new());
                     DnsStatus::Encrypted
                 } else if !(configured && stub) {
@@ -648,6 +652,13 @@ impl AsyncEnforcer for DnsEnforcer {
             (DnsStatus::Encrypted, Some(r)) => r.into(),
             (other, _) => other,
         };
+        drop(st);
+        // After an update: networks the user already allowed to use their own DNS get the
+        // catch-all domain too, as the dashboard now gives them. Tried at every check until it
+        // works, because NetworkManager may not answer yet early in the boot.
+        if configured {
+            route_user_exceptions_once("nmcli", Path::new(EXCEPTIONS_ROUTED)).await;
+        }
     }
 }
 
@@ -713,6 +724,77 @@ async fn user_exception_connections(nmcli: &str, resolvectl: &str) -> Option<BTr
     links.paused.is_empty().then_some(links.excepted)
 }
 
+/// Runs `route_user_exceptions` until it has succeeded once, then leaves `marker` so it
+/// never runs again: after that the dashboard sets the domain together with the exception,
+/// and a domain the user removes by hand stays removed.
+async fn route_user_exceptions_once(nmcli: &str, marker: &Path) {
+    if marker.exists() { return; }
+    // Bounded, so a slow NetworkManager can't use up the time of the check it runs in.
+    // An interrupted run starts again at the next check; changing a connection twice is harmless.
+    if let Ok(true) = tokio::time::timeout(Duration::from_secs(5), route_user_exceptions(nmcli)).await {
+        let _ = std::fs::create_dir_all(marker.parent().unwrap_or(Path::new("/")));
+        if let Err(e) = std::fs::write(marker, "") {
+            tracing::warn!("could not write {}: {e}", marker.display());
+        }
+    }
+}
+
+/// Gives every saved connection to a network (Wi-Fi, cable, mobile, not a VPN) with the per-network exception
+/// (connection.dns-over-tls "no") the "~." routing domain, so its own DNS server is still
+/// asked now that the global scope carries "~.". VPNs are left alone: "~." would send every
+/// name to the VPN's server. A connection in use is re-applied so it takes effect now.
+/// True when every such connection was saved.
+async fn route_user_exceptions(nmcli: &str) -> bool {
+    let Ok(out) = crate::command::run(nmcli, &["-g", "UUID,TYPE,DEVICE", "connection", "show"]).await else { return false };
+    let list = String::from_utf8_lossy(&out.stdout).into_owned();
+    // UUID and the device it is active on ("" when it is not).
+    let networks: BTreeMap<&str, &str> = list.lines().filter_map(|l| {
+        let mut f = l.trim().splitn(3, ':');
+        let (uuid, kind, dev) = (f.next()?, f.next()?, f.next().unwrap_or(""));
+        matches!(kind, "802-11-wireless" | "802-3-ethernet" | "gsm" | "cdma" | "bluetooth" | "vlan" | "bond" | "bridge" | "team")
+            .then_some((uuid, dev))
+    }).collect();
+    if networks.is_empty() { return true; }
+    let mut args = vec!["-g", "connection.uuid,connection.dns-over-tls,ipv4.method,ipv6.method,ipv4.dns-search,ipv6.dns-search", "connection", "show"];
+    args.extend(networks.keys());
+    let Ok(out) = crate::command::run(nmcli, &args).await else { return false };
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut done = true;
+    for (i, uuid) in lines.iter().enumerate() {
+        // Each connection prints its UUID, then the other values, one per line.
+        let (Some(dev), Some([tls, ipv4, ipv6])) = (networks.get(uuid), lines.get(i + 1..i + 4)) else { continue };
+        if !is_user_exception(tls) { continue; }
+        let mut args = vec!["connection", "modify", "uuid", *uuid];
+        let search = |n: usize| lines.get(i + n).copied().unwrap_or("");
+        for family in catch_all_settings(ipv4, ipv6) {
+            // Already there (a run that was cut short, or set by the user): nothing to change or re-apply.
+            let now = search(if family == "+ipv4.dns-search" { 4 } else { 5 });
+            if !now.split([',', ' ']).any(|d| d == "~.") { args.extend([family, "~."]); }
+        }
+        if args.len() == 4 { continue; }
+        if crate::command::run(nmcli, &args).await.is_err() {
+            done = false;
+            // This is tried again at every check, so say it once only.
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!("could not add the DNS routing domain to a saved connection; it will be tried again"));
+        } else if !dev.is_empty() && crate::command::run(nmcli, &["device", "reapply", *dev]).await.is_err() {
+            // Saved, so it applies when the connection next starts.
+            tracing::warn!("could not re-apply a changed connection on {dev}");
+        }
+    }
+    done
+}
+
+/// The nmcli settings that add a search domain, for the address families whose method
+/// allows one. NetworkManager refuses the whole change when, say, IPv6 is disabled.
+fn catch_all_settings(ipv4_method: &str, ipv6_method: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if matches!(ipv4_method, "auto" | "manual") { out.push("+ipv4.dns-search"); }
+    if matches!(ipv6_method, "auto" | "dhcp" | "manual") { out.push("+ipv6.dns-search"); }
+    out
+}
+
 /// nmcli prints the setting as "no", "0" or "0 (no)" depending on version.
 fn is_user_exception(value: &str) -> bool {
     let v = value.trim();
@@ -745,6 +827,25 @@ fn scopes(text: &str) -> Vec<Scope> {
     }
     if let Some(s) = cur { out.push(s); }
     out
+}
+
+/// Whether the Global scope carries the "~." routing domain, so names that no
+/// network or VPN claims for itself go to the encrypted server. Without it
+/// systemd-resolved also asks each network's own DNS server and uses the first
+/// answer (seen on a real Wi-Fi network), so that server can see them.
+fn global_routes_all(text: &str) -> bool {
+    let mut in_global = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line == "Global" || line.starts_with("Link ") {
+            in_global = line == "Global";
+        } else if in_global {
+            if let Some(domains) = line.strip_prefix("DNS Domain:") {
+                return domains.split_whitespace().any(|d| d == "~.");
+            }
+        }
+    }
+    false
 }
 
 // Check every scope that has DNS servers, including VPN/split-DNS links.
@@ -789,6 +890,19 @@ mod tests {
         assert!(!strict_tls_scopes(&global.replace("+DNSOverTLS", "DNSOverTLS=opportunistic")));
         assert!(!strict_tls_scopes(""));
         assert!(!strict_tls_scopes("Global\n Protocols: +DNSOverTLS"));
+    }
+
+    #[test]
+    fn only_a_global_catch_all_domain_keeps_names_off_the_network_server() {
+        let routed = "Global\n Protocols: +DNSOverTLS\n DNS Servers: 9.9.9.9#dns.quad9.net\n DNS Domain: ~.\n\
+                      Link 3 (wlo1)\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Servers: 192.0.2.53\n DNS Domain: campus.example\n";
+        assert!(global_routes_all(routed));
+        // Without the catch-all, so the network's server answered.
+        assert!(!global_routes_all(&routed.replace(" DNS Domain: ~.\n", "")));
+        // A catch-all on a network link is not the global one.
+        assert!(!global_routes_all("Global\n DNS Servers: 9.9.9.9\nLink 3 (wlo1)\n DNS Domain: ~.\n"));
+        assert!(global_routes_all("Global\n DNS Domain: example.org ~.\n"));
+        assert!(!global_routes_all(""));
     }
     #[test]
     fn finds_the_plaintext_link_by_interface_name() {
@@ -1028,6 +1142,72 @@ mod tests {
         assert!(!t.note_full("Cafe", true, t0));
         assert!(!t.note_full("Hotel", true, t0 + Duration::from_secs(60)), "Hotel's first check");
         assert!(t.note_full("Cafe", true, t0 + Duration::from_secs(60)));
+    }
+
+    /// A stand-in nmcli that records its calls, lists six saved connections and, like the
+    /// real one, refuses a search domain for a family whose method does not allow it.
+    fn fake_nmcli(dir: &Path, answers: bool) -> (String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let (record, script) = (dir.join("calls"), dir.join("nmcli"));
+        let body = format!("#!/bin/sh\necho \"$@\" >> '{}'\n{}case \"$*\" in\n\
+            '-g UUID,TYPE,DEVICE connection show') printf '%s\\n' u-cafe:802-11-wireless:wlan0 u-home:802-11-wireless: \
+              u-no6:802-3-ethernet: u-done:802-3-ethernet:eth0 u-lo:loopback:lo u-vpn:wireguard:wg0 ;;\n\
+            '-g connection.uuid,'*) printf '%s\\n' u-cafe '0 (no)' auto auto '' '' '' u-home '-1 (default)' auto auto '' '' '' \
+              u-done no auto auto 'example.org,~.' '~.' '' u-no6 no auto disabled '' '' ;;\n\
+            *'uuid u-no6'*ipv6.dns-search*) exit 1 ;;\n\
+            esac\n", record.display(), if answers { "" } else { "exit 8\n" });
+        // Written by a child process, so no other test can hold it open for writing when it runs.
+        let mut w = std::process::Command::new("sh")
+            .args(["-c", "umask 077 && cat > \"$1\"", "sh"]).arg(&script)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        std::io::Write::write_all(&mut w.stdin.take().unwrap(), body.as_bytes()).unwrap();
+        assert!(w.wait().unwrap().success());
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (script.to_str().unwrap().to_string(), record)
+    }
+
+    #[tokio::test]
+    async fn connections_already_allowed_their_own_dns_get_the_catch_all_domain() {
+        let dir = std::env::temp_dir().join(format!("nizhod-route-{}", std::process::id()));
+        let (nmcli, record) = fake_nmcli(&dir, true);
+        assert!(route_user_exceptions(&nmcli).await);
+        let calls = std::fs::read_to_string(&record).unwrap();
+        let has = |c: &str| calls.lines().any(|l| l == c);
+        assert!(has("connection modify uuid u-cafe +ipv4.dns-search ~. +ipv6.dns-search ~."), "{calls}");
+        assert!(has("device reapply wlan0"), "the connection in use changes now: {calls}");
+        assert!(has("connection modify uuid u-no6 +ipv4.dns-search ~."), "IPv6 off: only IPv4: {calls}");
+        for untouched in ["u-home", "u-done", "u-vpn", "u-lo"] {
+            assert!(!calls.contains(&format!("modify uuid {untouched}")), "{untouched}: {calls}");
+        }
+        assert_eq!(calls.matches("reapply").count(), 1, "{calls}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_exceptions_step_is_retried_until_it_works_and_then_never_runs_again() {
+        let dir = std::env::temp_dir().join(format!("nizhod-once-{}", std::process::id()));
+        let marker = dir.join("etc/routed");
+        let (nmcli, _) = fake_nmcli(&dir, false);
+        route_user_exceptions_once(&nmcli, &marker).await;
+        assert!(!marker.exists(), "NetworkManager did not answer, so it is tried again");
+        let (nmcli, record) = fake_nmcli(&dir, true);
+        route_user_exceptions_once(&nmcli, &marker).await;
+        assert!(marker.exists());
+        let calls = std::fs::read_to_string(&record).unwrap();
+        route_user_exceptions_once(&nmcli, &marker).await;
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), calls, "done once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_domain_is_only_added_where_networkmanager_takes_one() {
+        assert_eq!(catch_all_settings("auto", "auto"), ["+ipv4.dns-search", "+ipv6.dns-search"]);
+        for off in ["disabled", "ignore", "link-local", "shared", ""] {
+            assert_eq!(catch_all_settings("manual", off), ["+ipv4.dns-search"], "{off}");
+            assert_eq!(catch_all_settings(off, "dhcp"), ["+ipv6.dns-search"], "{off}");
+        }
     }
 
     #[tokio::test]
