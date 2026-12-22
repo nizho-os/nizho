@@ -3,6 +3,15 @@ name: Source checks
 on:
   push:
     paths:
+      - "keys/**"
+      - "Containerfile.nvidia"
+      - "nvidia/**"
+      - ".github/workflows/nvidia.yml"
+      - ".github/workflows/disk.yml"
+      - "scripts/check-default-image.sh"
+      - "scripts/test-nvidia-*.py"
+      - "apps/**"
+      - "docs/NVIDIA-GPU.md"
       - "scripts/test-build-context.py"
       - "scripts/copy-map.py"
       - ".containerignore"
@@ -108,6 +117,15 @@ on:
       - "system/systemd/meeting-gate/**"
   pull_request:
     paths:
+      - "keys/**"
+      - "Containerfile.nvidia"
+      - "nvidia/**"
+      - ".github/workflows/nvidia.yml"
+      - ".github/workflows/disk.yml"
+      - "scripts/check-default-image.sh"
+      - "scripts/test-nvidia-*.py"
+      - "apps/**"
+      - "docs/NVIDIA-GPU.md"
       - "scripts/test-build-context.py"
       - "scripts/copy-map.py"
       - ".containerignore"
@@ -241,8 +259,18 @@ jobs:
         run: python3 -I scripts/test-qml-accent-copies.py
       - name: Test that the repository layout matches what the image build copies
         run: python3 -I scripts/test-build-context.py
+      - name: Check and test the NVIDIA image's files and scripts (nothing is built or downloaded)
+        run: shellcheck nvidia/*.sh nvidia/ci/*.sh nvidia/greenboot/*.sh nvidia/nizho-nvidia-flatpak scripts/check-default-image.sh && sh -n nvidia/nizho-nvidia-flatpak && python3 -I scripts/test-nvidia-containerfile.py && python3 -I scripts/test-nvidia-flatpak.py
+      - name: Test the NVIDIA greenboot check against a fake sysfs and mokutil
+        run: bash -n nvidia/greenboot/23_nizho_nvidia.sh && python3 -I scripts/test-nvidia-check.py
+      - name: Test module signing with a throwaway key and the runner kernel's sign-file
+        run: python3 -I scripts/test-nvidia-module-signing.py
+      - name: Test that only a private package is pushed to
+        run: python3 -I scripts/test-nvidia-require-private.py
+      - name: Test which module key and which commit an NVIDIA build may use
+        run: python3 -I scripts/test-nvidia-ci-checks.py
       - name: Test the nizho install, remove and update command
-        run: cd apps && python3 -m unittest test_nizho_install
+        run: cd apps && python3 -B -m unittest test_nizho_install test_nizho_gpu
       - name: Test nizho-backup against the real restic
         run: sudo apt-get install -y restic && cd backup && python3 -m unittest test_nizho_backup
       - name: Test nizho-import with real files
