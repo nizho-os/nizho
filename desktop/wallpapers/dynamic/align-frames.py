@@ -2,7 +2,7 @@
 # align-frames.py REF SMALL1 BIG1 [SMALL2 BIG2 ...] OUTDIR
 #
 # Lines the lit versions of one artwork up with each other, so the dynamic wallpaper's blends do not show
-# doubled edges. The four Ribbon pictures share one composition, but each is a few pixels off the others.
+# doubled edges. The daytime Ribbon pictures share one composition, but each is a few pixels off the others.
 #
 # Each SMALL picture (the original) is matched to REF (the original of the reference frame) with OpenCV's
 # ECC on edge maps, as an affine transform. The matching BIG picture (the same original enlarged 4x) is

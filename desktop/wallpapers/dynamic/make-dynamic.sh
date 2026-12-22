@@ -3,13 +3,17 @@
 #
 #   make-dynamic.sh MORNING.png DAY.png EVENING.png NIGHT.png [OUTDIR]
 #
-# The four pictures are one artwork lit for morning, day, evening and night (the originals are 1672x941).
-# Each is enlarged 4x with Real-ESRGAN (realesrgan-ncnn-vulkan v0.2.5.0, model realesrgan-x4plus, which
-# this script expects on PATH). align-frames.py then lines the four up on the Day picture, because each
-# original is a few pixels off the others and the blends would show doubled edges, and writes them at
-# 3840x2160 with the same slight zoom (about 6 %). relight-frames.py then makes two more moods from the
-# lined-up pictures, Sunrise (from Morning) and Afternoon (from Day), relit toward researched sky colours.
-# A little grain goes on all six against banding.
+# Morning, Day and Evening are one artwork in three lights; Night is its dark companion, "Emerald Waves Over
+# Graphite Curves" (the originals are 1672x941). Each is enlarged 4x with Real-ESRGAN (realesrgan-ncnn-vulkan
+# v0.2.5.0, model realesrgan-x4plus, which this script expects on PATH). align-frames.py then lines the first
+# three up on the Day picture, because each original is a few pixels off the others and the blends would show
+# doubled edges, and writes them at 3840x2160 with the same slight zoom (about 6 %). relight-frames.py makes two
+# more moods from them, Sunrise (from Morning) and Afternoon (from Day), relit toward researched sky colours.
+# match-night.py then bends Night gently onto Day's lower ribbon edge and grey curve, and shifts Sunrise,
+# Morning and Evening onto Day once more. A little grain goes on all six against banding.
+#
+# The file in this folder was made in two goes: its five daytime pictures went through an earlier
+# nizho-ribbon.avif before match-night.py, so a fresh run gives the same picture, not the same bytes.
 #
 # The result is a "solar" dynamic wallpaper for plasma-wallpapers-dynamic: manifest.json places each
 # picture on the sun's path (Night until dawn, Sunrise as the sun comes up, Morning, Day from mid-morning,
@@ -37,17 +41,21 @@ for name in Morning Day Evening Night; do
     realesrgan-ncnn-vulkan -i "${!i}" -o "$WORK/$name-x4.png" -n realesrgan-x4plus -s 4 >/dev/null
 done
 
-# frame0..3 come out in the order the pairs are given: Morning, Day, Evening, Night
+# frame0..2 come out in the order the pairs are given: Morning, Day, Evening
 "$PYTHON" -I "$HERE/align-frames.py" "$2" "$1" "$WORK/Morning-x4.png" "$2" "$WORK/Day-x4.png" \
-    "$3" "$WORK/Evening-x4.png" "$4" "$WORK/Night-x4.png" "$WORK"
+    "$3" "$WORK/Evening-x4.png" "$WORK"
 i=0
-for name in Morning Day Evening Night; do
+for name in Morning Day Evening; do
     cp "$WORK/frame$i.png" "$WORK/$name-clean.png"
     i=$((i + 1))
 done
 "$PYTHON" -I "$HERE/relight-frames.py" "$WORK/Morning-clean.png" "$WORK/Day-clean.png" "$WORK/Evening-clean.png" "$WORK"
 mv "$WORK/Sunrise.png" "$WORK/Sunrise-clean.png"
 mv "$WORK/Afternoon.png" "$WORK/Afternoon-clean.png"
+mkdir "$WORK/matched"
+"$PYTHON" -I "$HERE/match-night.py" "$4" "$WORK/Night-x4.png" "$WORK/Sunrise-clean.png" "$WORK/Morning-clean.png" \
+    "$WORK/Day-clean.png" "$WORK/Evening-clean.png" "$WORK/matched"
+for name in Night Sunrise Morning Evening; do mv "$WORK/matched/$name.png" "$WORK/$name-clean.png"; done
 for name in Sunrise Morning Day Afternoon Evening Night; do
     magick "$WORK/$name-clean.png" -depth 16 -attenuate 0.06 +noise Gaussian -depth 8 "$WORK/$name.png"
 done
