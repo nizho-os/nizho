@@ -1,12 +1,13 @@
 # Update signatures: what is checked, and how to see it
 
-Status on 2026-12-22. Read from source and tested in a VM as noted below. Not tested on a real
-computer.
+Status on 2026-12-23. Read from source and tested in a VM as noted below. Not tested on a real
+computer. The changes of 23 December (after a review) are covered by `scripts/test-update-trust.py`
+in made-up folders only; none of them has run in a VM yet.
 
 ## Short answer
 
-A Nizho computer refuses a system image from `ghcr.io/nizho-os/nizho` that is not signed with the
-Nizho key. This holds although `bootc status` shows no signature line and the origin file says
+A Nizho computer with the shipped policy refuses a system image from `ghcr.io/nizho-os/nizho` that
+is not signed with the Nizho key. This holds although `bootc status` shows no signature line and the origin file says
 `ostree-unverified-registry`. That word describes what bootc adds on top, which is nothing. The check
 is done one layer down, by skopeo, from the rule in `/etc/containers/policy.json`.
 
@@ -37,13 +38,23 @@ Versions on 2026-12-22: bootc 1.17.6, skopeo 1.22.4 (containers/image 5.39.4), c
 5. The policy file is root's `~/.config/containers/policy.json` when it exists, otherwise
    `/etc/containers/policy.json` (`signature/policy_config.go` `defaultPolicyPathWithHomeDir`).
 
-Three pieces must be present, and each fails closed:
+Three pieces must be present. Without the rule, unsigned images are accepted. Without the key or
+the lookup entry, every update is refused.
 
 | Piece | If it is missing |
 |---|---|
 | The rule in `policy.json` | The default applies: an unsigned image is accepted. |
 | The key `/etc/pki/containers/nizho.pub` | The key cannot be loaded; every update is refused. |
 | `use-sigstore-attachments: true` in `/etc/containers/registries.d/nizho.yaml` | skopeo does not look for the signature (`docker/docker_image_src.go` line 928), finds none, and every update is refused. |
+
+Two more cases where nothing is fetched at all:
+
+- Two files in `/etc/containers/registries.d` name the same address. skopeo then refuses every
+  registry image, podman's too ("... defined both in ..."; seen with skopeo 1.24.0 on the build
+  computer, not yet with the image's 1.22.4). `check` reports this.
+- `policy.json` is valid JSON that skopeo does not accept, for example with a field it does not
+  know. `check` does not notice this and can say "required" while skopeo refuses every fetch.
+  Nothing is accepted in that case.
 
 ## Why `--enforce-container-sigpolicy` is not used
 
@@ -66,27 +77,81 @@ without a plan for those computers.
 
 `/usr/libexec/nizho-update-trust` reads the same files and says which rule applies.
 
-    /usr/libexec/nizho-update-trust check
+    sudo /usr/libexec/nizho-update-trust check
 
 Exit code 0: a signature is required and the three pieces are there. 1: an unsigned image would be
 accepted. 3: a signature is required but a piece is missing, so updates are refused. 4: could not
-tell. It reads only; any user can run it.
+tell. It reads only.
+
+Run it with sudo. A root fetch uses root's own `~/.config/containers/policy.json` when there is
+one, and a normal user may not look into root's home. Without sudo the answer is therefore "could
+not tell" (exit 4), with that reason.
+
+It judges the image this computer follows, as `nizho-bootc-status.service` publishes it in
+`/run/nizho/bootc-status.json`. If that file is missing or names no image, the answer is "could not
+tell": no other image is judged in its place. `check --image ADDRESS` judges one address. An address
+without a tag is looked up as `:latest`, as skopeo does.
 
 `nizho-update-trust.service` runs at every start:
 
-- Once per computer (stamp `/var/lib/nizho/update-trust-1.done`) it adds the rule when
-  `policy.json` has no entry for `ghcr.io/nizho-os/nizho` and no wider rule decides. The old file
-  is copied to `policy.json.before-nizho-<time>`. A missing key or registry entry is put back from
-  the copies in `/usr/share/nizho/containers/`. If the result does not read back as "signature
-  required", the old file is put back.
+- Once per `/etc` (stamp `/etc/nizho/update-trust-1.done`) it adds the rule when `policy.json` has
+  no entry for `ghcr.io/nizho-os/nizho` and no wider rule asks for a signature or rejects the
+  image. The old file is copied to `policy.json.before-nizho-<time>`. A missing key file or a
+  missing `nizho.yaml` is put back from the copies in `/usr/share/nizho/containers/`. If the result
+  does not read back as "signature required", the old file is put back.
+- At a start it only adds what is missing. It does not replace a key file or a `nizho.yaml` that
+  is there, whatever they hold, and it leaves a `policy.json` that is a link alone.
 - It does not add the rule when that would make every update be refused: when
-  `/etc/pki/containers/nizho.pub` holds a different key, or another registries.d file turns the
-  lookup off.
-- When a signature is not required it writes `/run/nizho/update-trust-warning` and a journal
-  line. The Updates app does not show that file yet.
+  `/etc/pki/containers/nizho.pub` holds a different key, when `nizho.yaml` is there but does not
+  turn the lookup on, when another registries.d file names the repository with the lookup off, or
+  when two registries.d files name the same address. In the last three cases nothing is written
+  and it looks again at the next start.
+- When a signature is not known to be required it writes `/run/nizho/update-trust-warning` and a
+  journal line. That includes "could not tell". The Updates app does not show that file yet.
+- An error inside the tool is written to the journal; the unit still ends with exit code 0. No
+  greenboot check names this unit.
+
+The unit is ordered before `bootc-fetch-apply-updates.service`, so an automatic update that starts
+at the same time waits for it. It runs without network, and the file system is read-only for it
+except `/etc/containers`, `/etc/pki/containers`, `/etc/nizho`, `/run/nizho` and the old stamp's
+folder `/var/lib/nizho`. If `/etc/pki/containers` was deleted, the unit cannot write the key and
+adds no rule; `repair` by hand can. The unit's settings passed `systemd-analyze verify` on the
+build computer (systemd 261, with the command line replaced by `/bin/true`, because the tool is not
+installed there). The limits themselves have not run on a Nizho image yet.
 
 New installs (the installer, the stick image, the ISO) and computers switched with `bootc switch`
 get the rule from the image's own `/etc`. The service is for computers whose `policy.json` differs.
+
+### Updates, going back a version, and where the stamp is
+
+Each installed version has its own `/etc`. `/var` is one folder for all of them. This is how
+ostree, which bootc uses here, documents it; the going-back case below was not run in a VM.
+
+- Update: the new version's `/etc` is the new image's `/etc` plus the local changes of the `/etc`
+  that is running (files changed, added or deleted there). An edited `policy.json`, the copy made
+  before the change and the stamp are local changes, so they move to the new version together.
+- A `policy.json` that differs from the shipped one, also when only this service changed it, stays
+  as it is across updates. Rules a later Nizho version ships in that file do not arrive on such a
+  computer.
+- Going back (by hand or automatically): the older version starts with its own `/etc` as it was
+  when that version last ran. What the service changed on the newer version is not in it: no rule,
+  no stamp. If the older version has this service, it runs there once. If the older version is from
+  before this service, nothing adds the rule there, and an unsigned image is accepted as before.
+- Update again after going back: the new `/etc` is built from the older one, so it has no rule and
+  no stamp. The service adds the rule at the first start of the new version.
+
+This is why the stamp is in `/etc`. In `/var` it would still say "done" after going back and
+updating again, while the policy file it described was left behind in another version's `/etc`.
+
+Test images before 23 December 2026 kept the stamp in `/var/lib/nizho/update-trust-1.done`. When
+that file is found and `/etc` has no stamp:
+
+| In this `/etc` | What happens |
+|---|---|
+| A `policy.json.before-nizho-*` copy lies next to `policy.json` | The earlier run changed this `/etc`. The step is not done again, so a rule removed by hand after it stays out. The stamp is written to `/etc`. |
+| No such copy | Treated as a computer without a stamp: the rule is added if it is missing. One case this gets wrong: the rule was there at the earlier run and was removed by hand afterwards. It is added once more then. |
+
+In both cases the old file in `/var/lib/nizho` is deleted once the new stamp is written.
 
 ### If someone edited `/etc/containers/policy.json`
 
@@ -98,12 +163,27 @@ Local changes to `/etc` are kept across updates, so the edited file stays.
 | The Nizho rule is gone (for example the file was edited on ArkaOS before switching) | Added once, as above. Everything else in the file stays. |
 | The rule was removed again after that one time | Left alone. The warning file and the journal say so at every start. |
 | The rule was changed (other key, a second key, `insecureAcceptAnything`) | Left alone. `check` reports what applies. |
-| The file is not valid JSON | Left alone; tried again at the next start. skopeo cannot fetch anything with such a file. |
+| The file is not valid JSON | Left alone; tried again at the next start. skopeo cannot fetch anything with such a file. `check` names the two commands below. |
+| The file is a link | Left alone at a start. `repair` writes the file the link points to and keeps the link. |
 | Root has `~/.config/containers/policy.json` | That file is used instead of `/etc`. It is never changed; `check` reports it. |
+
+To start again from the policy file the running version shipped, when yours cannot be read. Entries
+you added are then only in the copy. Not yet tried in a VM:
+
+    sudo cp -a /etc/containers/policy.json /etc/containers/policy.json.broken
+    sudo cp /usr/etc/containers/policy.json /etc/containers/policy.json
 
 To put Nizho's rule, key and registry entry back by hand (each changed file is copied aside first):
 
     sudo /usr/libexec/nizho-update-trust repair
+
+`repair` replaces a `nizho.yaml` that does not turn the lookup on; entries it held for other
+addresses are then only in the copy. It stops without a change, and names the file, when another
+registries.d file names the repository with the lookup off or when two files name the same address:
+a second entry for one address would stop every registry fetch. It exits 0 only when it finished
+and the image this computer follows then needs a signature. On a computer that follows another
+image, for example `ghcr.io/nizho-os/nizho-nvidia`, it says what applies to that image and exits
+with the check's code for it; the warning file there does not suggest `repair`.
 
 ## Commands for any computer (read-only)
 
@@ -158,13 +238,21 @@ Point a test rule, key and registries.d entry at the local repository first (sam
 | 5 | Sign with the key the rule names; `bootc switch`; restart | Accepted and booted |
 | 6 | Same three images through `bootc upgrade` on a tag that moves | Same three results |
 | 7 | Add a package (`nizho-dev system-add`), then 3-5 through `nizho-upgrade` | Same three results through rpm-ostree |
-| 8 | Remove the rule from `policy.json`, delete the stamp, restart | Rule back; `.before-nizho-*` copy holds the edited file; journal line from nizho-update-trust |
+| 8 | Remove the rule from `policy.json`, delete the stamp `/etc/nizho/update-trust-1.done`, restart | Rule back; `.before-nizho-*` copy holds the edited file; journal line from nizho-update-trust |
 | 9 | Remove the rule again (stamp present), restart | Rule stays out; `/run/nizho/update-trust-warning` exists; `check` exits 1 |
 | 10 | Delete `/etc/pki/containers/nizho.pub`; `check`; `bootc upgrade --check` | Exit 3; the upgrade check is refused |
 | 11 | `sudo nizho-update-trust repair`; `bootc upgrade --check` | Key back; exit 0; the check works |
 | 12 | `podman pull` of an image from another registry, as a user and as root, before and after 8 and 11 | Works each time |
 | 13 | Stick image and ISO install: step 1 after first start | Exit 0 |
+| 14 | `systemctl status nizho-update-trust`; `systemd-analyze security nizho-update-trust`; step 8 again under the unit's limits | Unit ends with success, no "Read-only file system" in its journal; rule, stamp and copy written |
+| 15 | `ls -Z` and `restorecon -nv` on `policy.json`, `nizho.pub`, `nizho.yaml`, the stamp | Labels as `restorecon` wants them |
+| 16 | After 8: go back a version (`bootc rollback`, restart), update again, restart, `check` | Rule and stamp absent after going back; both there after the update; exit 0 |
+| 17 | `check` without sudo; `check` with sudo after `rm /run/nizho/bootc-status.json`; restart with `nizho-bootc-status.service` masked | Exit 4 each time; the warning file says the followed image could not be read |
+| 18 | Edit `nizho.yaml` (lookup `false`, plus an entry for another registry), remove the rule and the stamp, restart | `nizho.yaml` unchanged, no new `.before-nizho-*` file, exit 1, warning file |
+| 19 | A second registries.d file that names the repository; `check`; `repair`; `podman pull` of another image after removing that file | `check` exit 3 naming both files (skopeo 1.22.4 refuses the pull while both are there); `repair` changes nothing; the pull works afterwards |
+| 20 | Write `{ not json` to `policy.json`; restart; the two `cp` commands; `bootc upgrade --check` | Warning file with the commands; the check works after them |
+| 21 | Old stamp only in `/var/lib/nizho`, rule removed, with and without a `.before-nizho-*` copy; restart | As in the table above; old stamp gone |
 
 Run on 2026-12-22 on `candidate-d923fc4` (before this change): steps 4 and 5 by `bootc switch`,
 with an origin without a signature field. A wrong key was refused ("cryptographic signature
-verification failed") and the right key was accepted. Steps 1-3 and 6-13 were not run.
+verification failed") and the right key was accepted. Steps 1-3 and 6-21 were not run.
