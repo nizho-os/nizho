@@ -11,9 +11,10 @@ use crate::state::SharedState;
 use super::AsyncEnforcer;
 
 const RESOLVED_CONF: &str = "/etc/systemd/resolved.conf.d/99-nizhod-dot.conf";
-/// Left once saved exceptions have the catch-all domain. In /etc, like the file above, so
-/// going back to an older version and updating again does the step again.
-const EXCEPTIONS_ROUTED: &str = "/etc/nizhod/dns-exceptions-routed";
+/// Left once saved exceptions have the catch-all domain. In /etc, so going back to an older
+/// version and updating again does the step again; beside the file above, because the service
+/// may write only a few folders. resolved reads only *.conf there.
+const EXCEPTIONS_ROUTED: &str = "/etc/systemd/resolved.conf.d/.nizhod-exceptions-routed";
 
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
@@ -1199,6 +1200,16 @@ mod tests {
         route_user_exceptions_once(&nmcli, &marker).await;
         assert_eq!(std::fs::read_to_string(&record).unwrap(), calls, "done once");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_service_may_write_the_files_kept_here() {
+        let unit = include_str!("../../nizhod.service");
+        let writable: Vec<&str> = unit.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")).flat_map(str::split_whitespace).collect();
+        for file in [RESOLVED_CONF, EXCEPTIONS_ROUTED] {
+            let folder = Path::new(file).parent().unwrap().to_str().unwrap();
+            assert!(writable.contains(&folder), "{folder} is not in the unit's ReadWritePaths");
+        }
     }
 
     #[test]
