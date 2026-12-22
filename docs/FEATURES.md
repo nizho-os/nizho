@@ -258,8 +258,14 @@ exactly that: we haven't tried it.
   வனக்கம். It is a fixed set of rules: it does not learn or suggest words, so a short "pesu"
   gives பெசு and பேசு needs "pEsu". It uses fcitx5, which runs only for people who chose one of
   these (about 25 MB in our test). fcitx5's own clipboard history is off. Each app starts in the
-  normal keyboard, so an administrator password window opened while Tamil was on took English
-  letters. A password box in the same app can still take Tamil letters. To change it later, run
+  normal keyboard. fcitx5 keeps Tamil and Hindi out of a password box only when the app marks
+  the box as hidden text. GTK apps and Firefox do. Since Qt 6.11 a password box in a QML window
+  does not, so in KDE's administrator password window the switch keys turned Tamil on and the
+  letters were readable until Space (seen in a VM on 2026-12-22). While typing is on, that
+  window now starts without the typing program (`system/nizho-polkit-agent-env`) and takes
+  the normal keyboard only; this is checked in a hidden desktop, not yet in a booted image.
+  Other QML password boxes are not changed and may still take Tamil letters; the Wi-Fi password
+  box in the network list is one we have not tested. To change it later, run
   `nizho-typing` in a terminal and sign in again; there is no Settings page for it yet. With
   typing on, Plasma's on-screen keyboard does not start. Tested on 2026-12-13 with Fedora 44's
   KWin 6.8.4 in a hidden desktop with simulated key presses, in GTK and Qt text boxes. Not yet
