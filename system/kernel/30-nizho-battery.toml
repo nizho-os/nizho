@@ -1,0 +1,3 @@
+# Nizho: kernel work that asks to be power-efficient may run on any processor core, not only the one
+# that queued it. Fedora's kernel has the option off. It can only be set at boot.
+kargs = ["workqueue.power_efficient=1"]
