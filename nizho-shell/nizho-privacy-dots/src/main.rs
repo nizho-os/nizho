@@ -10,7 +10,10 @@
 //!
 //! `State` is "unknown" until the first complete read and whenever a read
 //! fails (PipeWire not running); `Captures` is "[]" then. Readers must treat
-//! that as "not checked", not as "no use". `State` is "ok" otherwise.
+//! that as "not checked", not as "no use". `State` is "ok" otherwise. One
+//! failed read while a list is on show is read again after a second first;
+//! only when that fails too does the list go and `State` become "unknown".
+//! In that second the list is the one from the last complete read.
 //!
 //! What it can honestly say, and what it cannot, is in
 //! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "name given by the app" come
@@ -21,7 +24,7 @@ mod motion;
 mod state;
 
 use nizho_sensors::{find_uses, EventFilter, Kind, Use};
-use state::Reading;
+use state::{Reading, Step};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use std::cell::RefCell;
@@ -40,6 +43,8 @@ const DEBOUNCE: Duration = Duration::from_millis(200);
 const SAFETY_REFRESH: Duration = Duration::from_secs(60);
 // After a failed read, look again this often until one succeeds.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
+// The first failed read after a complete one is tried again this soon, before the list is dropped.
+const QUICK_RETRY: Duration = Duration::from_secs(1);
 // A burst of events (for example volume changes during a call) cannot delay a read longer than this.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 
@@ -99,6 +104,8 @@ fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
         let mut pending: Option<(Instant, Instant)> = Some((Instant::now() - DEBOUNCE, Instant::now()));
         let mut last_sent: Option<Reading> = None;
         let mut refresh = SAFETY_REFRESH;
+        // The last read failed and the quick retry has not been used up yet.
+        let mut retried = false;
         // NIZHO_DOTS_DEBUG=1 prints how often the graph is re-read (for tuning idle cost).
         let debug = std::env::var_os("NIZHO_DOTS_DEBUG").is_some();
         let mut count = 0u64;
@@ -126,13 +133,20 @@ fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
                 eprintln!("snapshot #{count} took {:?}", started.elapsed());
             }
             refresh = if result.is_some() { SAFETY_REFRESH } else { RETRY_AFTER_FAILURE };
-            // A failed read is sent on as "unknown": the list from before is not kept.
-            if let Some(reading) = state::to_send(&last_sent, result) {
-                last_sent = Some(reading.clone());
-                if tx.send(reading).is_err() {
-                    return;
+            let step = state::after_read(&last_sent, result, retried);
+            retried = step == Step::RetrySoon;
+            match step {
+                // One failed read: keep the list for one more second and read again.
+                Step::RetrySoon => refresh = QUICK_RETRY,
+                Step::Nothing => {}
+                // A second failed read is sent on as "unknown": the list from before is not kept.
+                Step::Send(reading) => {
+                    last_sent = Some(reading.clone());
+                    if tx.send(reading).is_err() {
+                        return;
+                    }
+                    let _ = wake.write_all(&[1]);
                 }
-                let _ = wake.write_all(&[1]);
             }
         }
     });

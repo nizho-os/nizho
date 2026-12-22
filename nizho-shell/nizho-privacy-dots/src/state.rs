@@ -134,6 +134,29 @@ pub fn to_send(last_sent: &Option<Reading>, result: Option<Vec<Use>>) -> Option<
     (last_sent.as_ref() != Some(&reading)).then_some(reading)
 }
 
+/// What the reading thread does after one look at the graph.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Pass this reading on to the main loop.
+    Send(Reading),
+    /// Nothing changed; nothing to pass on.
+    Nothing,
+    /// The read failed while a list from a complete read is on show: read once more, soon,
+    /// before the list is dropped. Nothing is passed on yet.
+    RetrySoon,
+}
+
+/// Decide what follows a read. One failed read (`pw-dump` killed, a half-written answer) does
+/// not empty a list that a complete read produced: the graph is read once more first
+/// (`retried` says that this already happened). If that read fails too, "unknown" is passed on
+/// as before, so an old list is never kept for longer than one quick retry.
+pub fn after_read(last_sent: &Option<Reading>, result: Option<Vec<Use>>, retried: bool) -> Step {
+    if result.is_none() && !retried && matches!(last_sent, Some(Reading::Known(_))) {
+        return Step::RetrySoon;
+    }
+    to_send(last_sent, result).map_or(Step::Nothing, Step::Send)
+}
+
 /// What is on the bus: the `Captures` text and the `State` word. Starts as unknown.
 pub struct Board {
     pub json: String,
@@ -313,6 +336,29 @@ mod tests {
         assert_eq!(to_send(&Some(Reading::Unknown), None), None);
         assert_eq!(to_send(&Some(Reading::Unknown), Some(mic.clone())), Some(Reading::Known(mic.clone())));
         assert_eq!(to_send(&Some(Reading::Known(mic.clone())), Some(mic)), None);
+    }
+
+    #[test]
+    fn one_failed_read_is_tried_again_before_a_known_list_is_dropped() {
+        let mic = Some(Reading::Known(vec![u(Kind::Microphone, "a", None, None)]));
+        // First failure with a list on show: nothing is sent, the list stays, a quick retry follows.
+        assert_eq!(after_read(&mic, None, false), Step::RetrySoon);
+        // The retry failed too: now it is "unknown". The old list is not kept any longer.
+        assert_eq!(after_read(&mic, None, true), Step::Send(Reading::Unknown));
+        // The retry worked and found the same captures: nothing to send, the dot never went away.
+        assert_eq!(after_read(&mic, Some(vec![u(Kind::Microphone, "a", None, None)]), true), Step::Nothing);
+        // The retry worked and the capture has ended: that is sent.
+        assert_eq!(after_read(&mic, Some(vec![]), true), Step::Send(Reading::Known(vec![])));
+        // An empty list from a complete read is a list too.
+        assert_eq!(after_read(&Some(Reading::Known(vec![])), None, false), Step::RetrySoon);
+    }
+
+    #[test]
+    fn with_no_known_list_a_failed_read_is_unknown_at_once() {
+        // Nothing read yet, or already unknown: there is no list a retry could keep.
+        assert_eq!(after_read(&None, None, false), Step::Send(Reading::Unknown));
+        assert_eq!(after_read(&Some(Reading::Unknown), None, false), Step::Nothing);
+        assert_eq!(after_read(&None, Some(vec![]), false), Step::Send(Reading::Known(vec![])));
     }
 
     #[test]
