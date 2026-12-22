@@ -42,6 +42,10 @@ on:
       - "system/systemd/10-nizho-low-memory.preset"
       - "system/udev/90-nizho-modemmanager.rules"
       - "system/zram/60-nizho-low-memory.conf"
+      - "system/kernel/30-nizho-battery.toml"
+      - "system/kernel/70-nizho-battery.conf"
+      - "system/tuned/**"
+      - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "system/nizho-arm-boot-counter"
@@ -147,6 +151,10 @@ on:
       - "system/systemd/10-nizho-low-memory.preset"
       - "system/udev/90-nizho-modemmanager.rules"
       - "system/zram/60-nizho-low-memory.conf"
+      - "system/kernel/30-nizho-battery.toml"
+      - "system/kernel/70-nizho-battery.conf"
+      - "system/tuned/**"
+      - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
       - "system/nizho-arm-boot-counter"
@@ -299,6 +307,8 @@ jobs:
         run: shellcheck scripts/measure-baseline.sh && python3 -I scripts/test-measure-baseline.py
       - name: Test the update gate (battery, metered network, 3-day rule) against fakes
         run: shellcheck system/nizho-update-gate && sh -n system/nizho-update-gate && python3 -I scripts/test-update-gate.py
+      - name: Test the battery settings and their build checks against a fake image tree
+        run: python3 -I scripts/test-battery-settings.py
       - name: Check that the on-screen keyboard login step is plain POSIX shell
         run: shellcheck system/plasma-env/nizho-virtual-keyboard.sh && sh -n system/plasma-env/nizho-virtual-keyboard.sh
       - name: Test nizho install (permission wording and the app list)

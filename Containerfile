@@ -995,6 +995,11 @@ RUN sed -i '/^\[battery\]$/,$ s/^balanced=balanced-battery$/balanced=nizho-balan
     test -f /usr/lib/tuned/profiles/balanced-battery/tuned.conf && \
     test -f /usr/lib/tuned/profiles/powersave/tuned.conf && \
     ! grep -rhE '^[[:space:]]*-?[[:space:]]*kernel[./]nmi_watchdog[[:space:]]*=[[:space:]]*[^0[:space:]]' /usr/lib/sysctl.d /etc/sysctl.d /usr/lib/tuned/profiles
+# Parts that save power and come from Fedora's KDE groups and systemd, not from a line of ours: the build
+# stops if one is missing. The last two files are systemd's USB and PCI autosuspend rule and device list.
+RUN rpm -q tuned-ppd intel-lpmd thermald libva-intel-media-driver >/dev/null && \
+    test -f /usr/lib/udev/rules.d/60-autosuspend.rules && \
+    test -f /usr/lib/udev/hwdb.d/60-autosuspend-chromiumos.hwdb
 # Memory: rsyslog duplicates journald, atd is unused, and ModemManager starts from a udev rule when a
 # modem appears (the rule file is copied above). Fedora already starts CUPS only on demand
 # (cups.socket and cups.path, not cups.service); fail the build if that ever changes.

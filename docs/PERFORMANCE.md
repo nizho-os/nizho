@@ -90,6 +90,27 @@ it saves. The checks still needed are in the last list of this section.
   computer for an update. The skip is a clean skip, not a failed unit. Meeting mode's gate uses
   `ExecStartPre`, which runs after this check passes: a run is first allowed or skipped here, then
   held back there while a meeting is on.
+- **NMI watchdog off.** `/usr/lib/sysctl.d/70-nizho-battery.conf` sets `kernel.nmi_watchdog=0`,
+  on battery and on the charger. A processor core stuck with interrupts off is then not reported in
+  the log. No saving was measured on Nizho.
+- **Power-efficient work queues.** The boot argument `workqueue.power_efficient=1`
+  (`/usr/lib/bootc/kargs.d/30-nizho-battery.toml`) lets kernel work marked for it run on any
+  processor core. An installed computer gets it with `bootc upgrade`; one that has packages added
+  with `nizho-dev system-add` updates with `rpm-ostree`, which does not read `kargs.d`, so it does
+  not get the argument. No saving was measured on Nizho.
+- **Balanced on battery.** The tuned profile `nizho-balanced-battery` is Fedora's
+  `balanced-battery` plus a disk write-back check every 15 s instead of every 5 s (a sudden power
+  loss can lose a few more seconds of unsaved data) and, on Intel graphics that offer it, the
+  `power_saving` profile. AMD and NVIDIA graphics get nothing extra from Nizho's two lines. A
+  computer that UPower does not report as on battery keeps `balanced`. No saving was measured on
+  Nizho.
+- **Power Saver on battery.** The tuned profile `nizho-powersave` is Fedora's `powersave` plus the
+  Intel graphics `power_saving` profile, so the battery saver at 20 %, or choosing Power Saver
+  yourself, does not put the graphics back to `base`. On the charger Power Saver is Fedora's
+  `powersave`. No saving was measured on Nizho.
+- **Power parts checked at build.** The image build stops if `tuned-ppd`, `intel-lpmd`,
+  `thermald`, the Intel video driver or systemd's autosuspend device list is missing. It checks
+  that they are installed, not that they run, and no saving was measured on Nizho.
 
 Checks still needed in a VM or on a laptop:
 
@@ -105,6 +126,21 @@ Checks still needed in a VM or on a laptop:
   IOSchedulingClass` shows the idle values.
 - Real `nmcli -t -g GENERAL.METERED dev show <default device>` output on a Wi-Fi connection set to
   metered, to confirm the gate reads it as metered.
+- In a VM after boot: `sysctl kernel.nmi_watchdog` prints 0 (a VM without performance counters
+  prints 0 anyway), `cat /sys/module/workqueue/parameters/power_efficient` prints `Y`, and
+  `/proc/cmdline` still has the arguments the image had before.
+- On a VM installed from an older image, after `bootc upgrade` and a restart: the same, and any
+  argument added at install time is still there.
+- In a VM: `tuned-adm profile nizho-balanced-battery`, then `tuned-adm verify` and `sysctl
+  vm.dirty_writeback_centisecs` (1500); `tuned-adm profile balanced` puts it back to 500.
+  `journalctl -u tuned` shows no error for the `sysfs` lines.
+- On a laptop, unplugged: `tuned-adm active` shows `nizho-balanced-battery` while KDE shows
+  Balanced and `nizho-powersave` while it shows Power Saver; plugged in they show `balanced` and
+  `powersave`; Performance shows `throughput-performance` as before. After `systemctl restart tuned tuned-ppd`, the same.
+- On an Intel laptop, unplugged: `cat /sys/class/drm/card*/gt/gt*/slpc_power_profile` (i915) or
+  `.../device/tile*/gt*/freq0/power_profile` (xe) shows `[power_saving]`; plugged in, `[base]`.
+- On the laptops, idle power from `energy_now` with and without the three settings, before any
+  claim about battery life.
 ## The app in front
 
 The app in front gets a larger share of the processor and disk when apps compete (weight 300 against 100 for the others); background apps keep running.
