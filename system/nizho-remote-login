@@ -11,9 +11,13 @@
 #   It is named 10- because sshd keeps the first value it reads for each setting
 #   and Fedora's own file is 50-redhat.conf.
 # "1h" writes the time to turn off (seconds since 1970) to /etc/nizho/remote-login-off-at and starts a transient
-#   timer (nizho-remote-login-off.timer) that runs "off" then. A transient timer is lost on restart, so
-#   nizho-remote-login-resume.service runs "resume" at every boot before sshd starts: past the time it turns
-#   remote login off, otherwise it starts the timer again for the time that is left.
+#   timer (nizho-remote-login-off.timer) that runs "off" then. The timer has two triggers and the first one wins:
+#   3600 s on the monotonic clock, which a wrong or changed clock does not move, and the wall-clock time, which
+#   also counts time spent asleep. Both are in place before the flag says "on"; if either step fails, everything
+#   is closed again and the helper fails, so "for one hour" never becomes "until turned off".
+#   A transient timer is lost on restart, so nizho-remote-login-resume.service runs "resume" at every boot before
+#   sshd starts: past the time it turns remote login off, otherwise it starts the timer again for the time that
+#   is left. More than an hour left means the clock went back; the time cannot be trusted, so it turns off.
 #
 # Ordering, as in nizho-phone-link: the flag says "on" only after everything else is in place, and "off" clears
 # the flag first, so a crash in between never leaves something open that the flag vouches for.
@@ -52,8 +56,9 @@ fi
 usage() { echo "usage: nizho-remote-login on [passwords] [1h] | off | status | resume" >&2; exit 2; }
 now() { if [ -n "$NOW" ]; then echo "$NOW"; else date +%s; fi; }
 
-start_timer() { # seconds
-    "$SYSTEMD_RUN" --unit="$TIMER" --on-active="${1}s" --timer-property=AccuracySec=1s \
+start_timer() { # seconds-left time-to-turn-off
+    cal=$(date -u -d "@$2" '+%Y-%m-%d %H:%M:%S UTC') || return 1
+    "$SYSTEMD_RUN" --unit="$TIMER" --on-active="${1}s" --on-calendar="$cal" --timer-property=AccuracySec=1s \
         /usr/libexec/nizho-remote-login off >/dev/null 2>&1
 }
 die() { echo "nizho-remote-login: $*" >&2; exit 1; }
@@ -69,6 +74,7 @@ atomic_write() { # path content mode
 fw() { "$FW" "$@" --zone=$ZONE >/dev/null 2>&1; }
 
 close_everything() {
+    "$SYSTEMCTL" stop "$TIMER.timer" >/dev/null 2>&1
     fw --permanent --remove-service=$SERVICE
     fw --remove-service=$SERVICE
     "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1
@@ -96,14 +102,17 @@ KbdInteractiveAuthentication no
     "$SYSTEMCTL" enable --now sshd.service >/dev/null 2>&1 || { close_everything; die "could not start the SSH server; remote login stays off"; }
     # Already running from before: pick up the new settings.
     "$SYSTEMCTL" reload sshd.service >/dev/null 2>&1
-    atomic_write "$STATE" on 644 || { close_everything; die "could not write $STATE; remote login stays off"; }
+    # The end is set up before the flag: a limited hour that cannot be ended does not start.
     if [ $timer = yes ]; then
-        if ! atomic_write "$OFFAT" "$(( $(now) + 3600 ))" 644 || ! start_timer 3600; then
-            echo "nizho-remote-login: remote login is on, but the one-hour timer could not be started" >&2
+        at=$(( $(now) + 3600 ))
+        if ! atomic_write "$OFFAT" "$at" 644 || ! start_timer 3600 "$at"; then
+            rm -f "$STATE"; close_everything
+            die "the one-hour timer could not be set up; remote login stays off"
         fi
     else
-        rm -f "$OFFAT"
+        rm -f "$OFFAT" || { rm -f "$STATE"; close_everything; die "could not remove $OFFAT; remote login stays off"; }
     fi
+    atomic_write "$STATE" on 644 || { close_everything; die "could not write $STATE; remote login stays off"; }
 }
 
 do_off() {
@@ -130,9 +139,10 @@ do_resume() {
     at=$(cat "$OFFAT" 2>/dev/null)
     case $at in ''|*[!0-9]*) do_off; return ;; esac
     left=$(( at - $(now) ))
-    if [ $left -le 0 ]; then do_off; return; fi
+    # Past the time, or more than the hour left (the clock went back, so the time cannot be trusted): off.
+    if [ $left -le 0 ] || [ $left -gt 3600 ]; then do_off; return; fi
     "$SYSTEMCTL" stop "$TIMER.timer" >/dev/null 2>&1
-    start_timer $left || { echo "nizho-remote-login: could not restart the turn-off timer; turning remote login off" >&2; do_off; }
+    start_timer $left "$at" || { echo "nizho-remote-login: could not restart the turn-off timer; turning remote login off" >&2; do_off; }
 }
 
 case ${1:-} in

@@ -39,7 +39,11 @@ case $me in
       "is-active --quiet nizho-remote-login-off.timer") [ -e "$d/timer" ] ;;
       *) exit 2 ;;
     esac ;;
-  systemd-run) touch "$d/timer" ;;
+  systemd-run)
+    if [ -n "${FAKE_NOTE_STATE:-}" ]; then
+      if [ -e "$FAKE_NOTE_STATE" ]; then echo present; else echo absent; fi > "$d/flag-at-timer"
+    fi
+    touch "$d/timer" ;;
   sshd) [ "$*" = "-t" ] || exit 2 ;;
 esac
 '''
@@ -108,6 +112,46 @@ class RemoteLogin(unittest.TestCase):
         self.assertEqual(self.run_helper("status").stdout.split(), ["on", "keys", "1h"])
         self.run_helper("off")
         self.assertFalse((self.dir / "timer").exists(), "off cancels the timer")
+
+    def test_the_timer_also_ends_at_the_wall_clock_time(self):
+        # Two triggers, first one wins: monotonic (a changed clock does not move it) and wall clock (counts sleep).
+        self.run_helper("on", "1h")
+        line = [l for l in (self.dir / "log").read_text().splitlines() if l.startswith("systemd-run")][-1]
+        self.assertIn("--on-active=3600s", line)
+        self.assertIn("--on-calendar=1970-01-12 14:46:40 UTC", line)
+
+    def test_one_hour_does_not_start_when_the_timer_cannot_be_set_up(self):
+        r = self.run_helper("on", "passwords", "1h", FAKE_FAIL="systemd-run")
+        self.assertEqual(r.returncode, 1, "Settings must see the failure")
+        self.assertIn("remote login stays off", r.stderr)
+        self.assert_closed()
+        self.assertEqual(self.run_helper("status").stdout.split(), ["off", "keys"])
+
+    def test_one_hour_over_an_open_ended_on_turns_off_when_the_timer_cannot_be_set_up(self):
+        self.run_helper("on")
+        r = self.run_helper("on", "1h", FAKE_FAIL="systemd-run")
+        self.assertEqual(r.returncode, 1)
+        self.assert_closed()
+
+    def test_the_timer_is_in_place_before_the_flag_says_on(self):
+        self.run_helper("on", "1h", FAKE_NOTE_STATE=str(self.state))
+        self.assertEqual((self.dir / "flag-at-timer").read_text().strip(), "absent")
+        self.assertEqual(self.state.read_text(), "on")
+
+    def test_resume_with_the_clock_set_back_turns_everything_off(self):
+        # Two days behind: the stored time would give a 49-hour timer. More than the hour left is never honoured.
+        self.run_helper("on", "1h")
+        (self.dir / "timer").unlink()
+        r = self.run_helper("resume", NIZHO_REMOTE_LOGIN_NOW=str(1000000 - 2 * 86400))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_closed()
+        self.assertNotIn("--on-active=176400s", (self.dir / "log").read_text())
+
+    def test_resume_turns_everything_off_when_the_timer_cannot_be_restarted(self):
+        self.run_helper("on", "1h")
+        (self.dir / "timer").unlink()
+        self.run_helper("resume", NIZHO_REMOTE_LOGIN_NOW="1001800", FAKE_FAIL="systemd-run")
+        self.assert_closed()
 
     def test_on_without_the_hour_forgets_an_old_limit(self):
         self.run_helper("on", "1h")
