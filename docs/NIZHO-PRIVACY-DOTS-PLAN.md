@@ -72,6 +72,14 @@ settings.
   seconds (0 = unknown). Ordered camera, microphone, screen, then name.
   `PropertiesChanged` is sent only when the text changes, and `since` stays the
   same while a capture continues.
+- `State` (s, read): `unknown` until the first complete read of the PipeWire
+  graph and whenever a read fails (PipeWire not running, `pw-dump` failing or
+  printing incomplete JSON); `ok` otherwise. While it is `unknown`, `Captures`
+  is `[]` and the start times are forgotten. A reader must show that as "not
+  checked", never as "no use". A reader that does not know `State` sees an
+  empty list, as it did before. After a failed read the graph is read again
+  every 10 s until a read succeeds. Unit-tested (`state.rs`); not yet read
+  from a running session with `busctl`.
 - `RunScreen` (s, read): the connector that plays the run animation, or an empty
   string.
 - `RunInMs` (u, read): 320 times the slow-motion factor.
