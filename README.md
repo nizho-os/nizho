@@ -282,9 +282,9 @@ scripts/                           QA harnesses, make-disk.sh, make-iso.sh, flas
 assets/                            README diagrams
 ```
 
-Research that is not part of the image lives in its own repositories:
-[nizho-agent](https://github.com/nizho-os/nizho-agent), an on-device assistant that asks for your approval before it
-does anything, and [nizho-wm](https://github.com/nizho-os/nizho-wm), a compositor prototype.
+Research that is not part of the image lives in its own repositories, which are private for now:
+nizho-agent, an on-device assistant that asks for your approval before it does anything, and nizho-wm,
+a compositor prototype.
 
 ## Documentation
 
