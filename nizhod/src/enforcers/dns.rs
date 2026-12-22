@@ -34,6 +34,9 @@ pub struct DnsEnforcer {
     vpn_mode: std::sync::atomic::AtomicBool,
     /// The VPN links last reported in the event log.
     vpn_seen: Mutex<BTreeSet<String>>,
+    /// VPN links this run turned DNS over TLS off on, to turn it on again when they stop
+    /// being a VPN with its own DNS for all names.
+    vpn_tls_off: Mutex<BTreeSet<String>>,
 }
 
 /// Remembers which NetworkManager connections are using the per-network
@@ -494,6 +497,7 @@ impl DnsEnforcer {
             settle,
             vpn_mode: std::sync::atomic::AtomicBool::new(false),
             vpn_seen: Mutex::new(BTreeSet::new()),
+            vpn_tls_off: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -618,11 +622,26 @@ impl DnsEnforcer {
                 // NetworkManager cannot be asked, the link is left alone until the next check.
                 if vpn_profile_sets_tls(tools.nmcli, &link.name).await != Some(false) { continue; }
                 if crate::command::run(tools.resolvectl, &["dnsovertls", &link.name, "no"]).await.is_ok() {
+                    self.vpn_tls_off.lock().unwrap_or_else(|p| p.into_inner()).insert(link.name.clone());
                     changed = true;
                 }
             }
         }
         let names: BTreeSet<String> = if in_vpn_form { links.into_iter().map(|l| l.name).collect() } else { BTreeSet::new() };
+        // A tunnel that stays up but no longer brings DNS for all names gets back what it had:
+        // DNS over TLS as everywhere else. A link that is gone needs nothing.
+        let undo: Vec<String> = {
+            let mut off = self.vpn_tls_off.lock().unwrap_or_else(|p| p.into_inner());
+            let undo = off.difference(&names).cloned().collect();
+            off.retain(|n| names.contains(n));
+            undo
+        };
+        let present = scopes(&text);
+        for name in undo.iter().filter(|n| present.iter().any(|s| s.name.as_ref() == Some(n))) {
+            if crate::command::run(tools.resolvectl, &["dnsovertls", name, "yes"]).await.is_ok() {
+                changed = true;
+            }
+        }
         let text = if changed {
             match crate::command::run(tools.resolvectl, &["--no-pager", "status"]).await {
                 Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -1746,6 +1765,28 @@ mod tests {
         // Its own domain only: still the VPN's DNS for everything else.
         let own = format!("{GLOBAL}{WIFI_STRICT} DNS Domain: lan\n{VPN_PLAIN}");
         assert_eq!(read_status(nm.path(), &NoNm, &own, false, true, true, &vpn).await.status, DnsStatus::VpnDns);
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_that_stops_bringing_dns_for_all_names_gets_dns_over_tls_back() {
+        let b = VpnBench::new("undo");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).unwrap();
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        b.e.follow_vpn(&b.tools(nm.path()), up).await;
+        assert!(b.calls().contains("resolvectl dnsovertls wg9 no\n"));
+        // The tunnel stays up with only its own domain.
+        let split = VPN_PLAIN.replace("~.", "corp.example");
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL_ALL}{WIFI_STRICT}{split}")).unwrap();
+        let (names, _) = b.e.follow_vpn(&b.tools(nm.path()), format!("{GLOBAL}{WIFI_STRICT}{split}")).await;
+        assert!(names.is_empty());
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(false));
+        assert!(b.calls().contains("resolvectl dnsovertls wg9 yes\n"), "{}", b.calls());
+        // Once, and never for a link nizhod did not change.
+        let before = b.calls();
+        b.e.follow_vpn(&b.tools(nm.path()), format!("{GLOBAL_ALL}{WIFI_STRICT}{split}")).await;
+        assert_eq!(b.calls(), before);
     }
 
     #[test]
