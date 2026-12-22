@@ -5,7 +5,10 @@ bootupd writes /boot/grub2/grub.cfg only when the system is installed, from the 
 /usr/lib/bootupd/grub2-static/configs.d. Updates never touch /boot, so this runs at every boot:
   1. copies the theme from /usr/lib/nizho/grub-theme to /boot/grub2/themes/nizho if it differs;
   2. replaces the Nizho block in grub.cfg (the old hidden-menu block, or an older copy of this one)
-     with the image's current 12_nizho_menu.cfg, only if it differs.
+     with the image's current 12_nizho_menu.cfg, only if it differs;
+  3. replaces the 41_custom.cfg block with the image's copy, so entries from custom.cfg (Windows)
+     are listed once, directly after the Nizho entries. If grub.cfg has no such block, step 2
+     leaves out the lines that list them early, so they are never listed twice.
 grub.cfg is changed only between our own BEGIN/END markers, checked with grub2-script-check
 first, written to a temporary file and renamed into place, so a failure leaves the old file.
 If the theme files are missing GRUB keeps its text menu (12_nizho_menu.cfg checks for them).
@@ -18,7 +21,9 @@ import sys
 
 SRC_THEME = "/usr/lib/nizho/grub-theme"
 DROPIN = "/usr/lib/bootupd/grub2-static/configs.d/12_nizho_menu.cfg"
+CUSTOM_DROPIN = "/usr/lib/bootupd/grub2-static/configs.d/41_custom.cfg"
 OLD_NAMES = ("12_nizho_menu_hidden.cfg", "12_nizho_menu.cfg")
+CUSTOM_FIRST = re.compile(r"# BEGIN custom-first\n.*?# END custom-first\n", re.S)
 
 
 def log(msg):
@@ -54,21 +59,33 @@ def sync_theme(grubdir):
     return changed
 
 
-def new_block():
-    body = open(DROPIN, encoding="utf-8").read()
+def block(name, body):
     if not body.endswith("\n"):
         body += "\n"
-    return f"### BEGIN 12_nizho_menu.cfg ###\n{body}### END 12_nizho_menu.cfg ###\n"
+    return f"### BEGIN {name} ###\n{body}### END {name} ###\n"
 
 
-def updated_config(text, block):
-    """grub.cfg with the Nizho block replaced, or None when there is no Nizho block to replace."""
-    for name in OLD_NAMES:
-        pat = re.compile(r"### BEGIN %s ###\n.*?### END %s ###\n" % (re.escape(name), re.escape(name)), re.S)
-        found = pat.findall(text)
-        if len(found) == 1:
-            return text.replace(found[0], block)
-    return None
+def find_block(text, name):
+    """The one block of that name in grub.cfg, or None when there is none or more than one."""
+    pat = re.compile(r"### BEGIN %s ###\n.*?### END %s ###\n" % (re.escape(name), re.escape(name)), re.S)
+    found = pat.findall(text)
+    return found[0] if len(found) == 1 else None
+
+
+def updated_config(text, menu, custom):
+    """grub.cfg with the Nizho block replaced, or None when there is no Nizho block to replace.
+
+    `menu` and `custom` are the contents of the image's 12_nizho_menu.cfg and 41_custom.cfg.
+    custom.cfg is listed early only together with the 41_custom.cfg block that then skips it.
+    """
+    old_menu = next((b for b in (find_block(text, n) for n in OLD_NAMES) if b), None)
+    if old_menu is None:
+        return None
+    old_custom = find_block(text, "41_custom.cfg")
+    if old_custom is None or text.index(old_custom) < text.index(old_menu):
+        return text.replace(old_menu, block("12_nizho_menu.cfg", CUSTOM_FIRST.sub("", menu)))
+    text = text.replace(old_custom, block("41_custom.cfg", custom))
+    return text.replace(old_menu, block("12_nizho_menu.cfg", menu))
 
 
 def update_config(grubdir):
@@ -77,7 +94,7 @@ def update_config(grubdir):
         log("no grub.cfg; nothing to do")
         return False
     text = open(cfg, encoding="utf-8").read()
-    new = updated_config(text, new_block())
+    new = updated_config(text, open(DROPIN, encoding="utf-8").read(), open(CUSTOM_DROPIN, encoding="utf-8").read())
     if new is None:
         log("grub.cfg has no Nizho block; left as it is")
         return False
@@ -94,7 +111,7 @@ def update_config(grubdir):
 
 
 def main(grubdir="/boot/grub2"):
-    if not os.path.isdir(grubdir) or not os.path.isdir(SRC_THEME) or not os.path.isfile(DROPIN):
+    if not os.path.isdir(grubdir) or not os.path.isdir(SRC_THEME) or not os.path.isfile(DROPIN) or not os.path.isfile(CUSTOM_DROPIN):
         log("missing /boot/grub2, the theme or the drop-in; nothing to do")
         return 0
     n = sync_theme(grubdir)

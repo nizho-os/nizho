@@ -672,6 +672,12 @@ RUN plymouth-set-default-theme nizho && \
 # get the drop-in in grub.cfg; nizho-grub-theme.service copies the theme to /boot and updates the
 # block on machines installed earlier (bootupd never rewrites grub.cfg on updates).
 COPY desktop/grub-theme-nizho/12_nizho_menu.cfg /usr/lib/bootupd/grub2-static/configs.d/12_nizho_menu.cfg
+# Windows (custom.cfg) directly after the Nizho entries: 12_nizho_menu.cfg lists custom.cfg, and
+# our copy of bootupd's 41_custom.cfg then skips it. The check stops the build if bootupd ever
+# reads custom.cfg from another file, which would list those entries twice.
+RUN d=/usr/lib/bootupd/grub2-static/configs.d && \
+    test "$(grep -l 'custom\.cfg' "$d"/*.cfg | grep -v 12_nizho_menu.cfg)" = "$d/41_custom.cfg"
+COPY desktop/grub-theme-nizho/41_custom.cfg /usr/lib/bootupd/grub2-static/configs.d/41_custom.cfg
 COPY --from=grub-theme-builder /out/ /usr/lib/nizho/grub-theme/
 COPY desktop/grub-theme-nizho/nizho-grub-theme /usr/libexec/nizho-grub-theme
 COPY desktop/grub-theme-nizho/nizho-grub-theme.service /usr/lib/systemd/system/nizho-grub-theme.service
