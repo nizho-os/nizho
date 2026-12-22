@@ -147,6 +147,9 @@ COPY system/firewalld/policies/nizho-away-quiet.xml /usr/lib/firewalld/policies/
 COPY system/kernel/10-nizho-hardening.toml /usr/lib/bootc/kargs.d/10-nizho-hardening.toml
 COPY system/kernel/60-nizho-hardening.conf /usr/lib/sysctl.d/60-nizho-hardening.conf
 COPY system/kernel/20-nizho-recovery.toml /usr/lib/bootc/kargs.d/20-nizho-recovery.toml
+# Battery settings (docs/PERFORMANCE.md).
+COPY system/kernel/30-nizho-battery.toml /usr/lib/bootc/kargs.d/30-nizho-battery.toml
+COPY system/kernel/70-nizho-battery.conf /usr/lib/sysctl.d/70-nizho-battery.conf
 COPY system/nizho-arm-boot-counter /usr/libexec/nizho-arm-boot-counter
 COPY system/nizho-phone-link /usr/libexec/nizho-phone-link
 COPY system/polkit/org.nizho.phone-link.policy /usr/share/polkit-1/actions/org.nizho.phone-link.policy
