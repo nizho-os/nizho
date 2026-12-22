@@ -73,11 +73,16 @@ if '--info-fd' in args:
         busctl = self.bin / 'busctl'
         busctl.write_text('#!/bin/sh\n[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
         busctl.chmod(0o755)
+        # Stands in for the user's service manager: notes the unit and runs the command.
+        scope = self.bin / 'systemd-run'
+        scope.write_text('#!/bin/sh\necho "$*" >> "$FAKE_SCOPES"\n[ -z "$FAKE_NO_MANAGER" ] || exit 1\n'
+                         'while [ $# -gt 0 ]; do case "$1" in --) shift; break;; -*) shift;; *) break;; esac; done\nexec "$@"\n')
+        scope.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
-                        FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_INFO=str(self.root / 'flatpak-info'))
+                        FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'))
 
     def run_wrapper(self, *args):
         return subprocess.run(['bash', str(self.wrapper), *args], env=self.env,
@@ -443,6 +448,25 @@ if '--info-fd' in args:
                          [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pipewire-0', 'pulse/native']])
         self.assertEqual(list((Path(HOST_BUS).parent / 'nizho-firefox').glob('proxy-*')), [])
 
+    def test_the_browser_runs_in_a_scope_that_kwin_takes_for_a_sandbox(self):
+        # KWin looks for a unit named app-flatpak-* directly in app.slice.
+        for extra, app in (((), APP_ID), (('--private-session',), APP_ID + '.Private')):
+            (self.root / 'scopes').write_text('')
+            self.assertEqual(self.run_wrapper(*extra).returncode, 0)
+            check, browser = (self.root / 'scopes').read_text().splitlines()
+            for line in (check, browser):
+                self.assertTrue(line.startswith('--user --scope --quiet --collect --slice=app.slice '), line)
+            self.assertRegex(check, rf' --unit=app-flatpak-{re.escape(app)}\.Check-\d+ true$')
+            self.assertRegex(browser, rf' --unit=app-flatpak-{re.escape(app)}-\d+ -- bwrap ')
+
+    def test_without_a_user_manager_the_browser_still_starts_and_says_so(self):
+        self.env['FAKE_NO_MANAGER'] = '1'
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no systemd user scope', result.stderr)
+        self.assertEqual(len((self.root / 'scopes').read_text().splitlines()), 1, 'only the check was tried')
+        self.assertIn('/usr/bin/firefox-unwrapped', self.calls()[-1])
+
     @unittest.skipUnless(shutil.which('bwrap'), 'bubblewrap is not installed')
     def test_real_bubblewrap_shows_the_profile_and_downloads_and_nothing_else(self):
         # Skip where bubblewrap cannot build this kind of sandbox at all (no
@@ -487,6 +511,14 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(policies['NoDefaultBookmarks'], True)
         self.assertEqual(policies['Preferences']['browser.startup.homepage'], {'Value': 'about:home', 'Status': 'default'})
         self.assertEqual(policies['Preferences']['browser.newtabpage.pinned'], {'Value': '[]', 'Status': 'default'})
+
+    def test_a_new_profile_asks_for_no_sponsored_tiles_stories_or_suggestions(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        for name, keys in (('FirefoxHome', ('SponsoredTopSites', 'Stories', 'SponsoredStories', 'Pocket', 'SponsoredPocket')),
+                           ('FirefoxSuggest', ('WebSuggestions', 'SponsoredSuggestions', 'ImproveSuggest'))):
+            for key in keys:
+                self.assertIs(policies[name][key], False, (name, key))
+            self.assertIs(policies[name]['Locked'], False, 'the user can turn them back on')
 
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']

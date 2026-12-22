@@ -34,8 +34,12 @@
 #     saved session. Without the proxy, the bus or the document portal folder the
 #     browser starts with no D-Bus at all and uses its own file dialog.
 #     Firefox itself never sees /.flatpak-info.
+#   - The browser runs in a systemd scope named like a Flatpak app (SCOPE), because that
+#     is how KWin tells that a program is sandboxed. KWin then does not offer it the
+#     ways to fake key presses and clicks, read the clipboard in the background or list
+#     other windows. Without a user service manager it starts without this.
 #   - Not restricted: the network (host namespace, so loopback services are
-#     reachable), the Wayland socket, and the audio sockets (microphone
+#     reachable), the rest of the Wayland socket, and the audio sockets (microphone
 #     included). There is no seccomp filter.
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
 #     NM profiles, no nizhod config, no machine-id
@@ -315,14 +319,30 @@ instance-id=$instance
 trap cleanup EXIT
 start_portal_proxy
 
+# KWin offers every program on the Wayland socket ways to fake input, read the clipboard in the
+# background and list windows, except to one it takes for sandboxed. It tells by the name of the
+# systemd unit: app-flatpak-* in app.slice. The browser gets such a unit; it has no bus and no cgroup
+# files to leave it with. Tried once first, because a failed systemd-run could not be told from a
+# browser that failed. Without a user service manager the browser starts as before, and says so.
+SCOPE=()
+start_scope() {
+    local run=(systemd-run --user --scope --quiet --collect --slice=app.slice)
+    if timeout 3 "${run[@]}" --unit="app-flatpak-$APP_ID.Check-$$" true >/dev/null 2>&1; then
+        SCOPE=("${run[@]}" --unit="app-flatpak-$APP_ID-$$" --)
+    else
+        echo 'nizho-firefox: no systemd user scope; the desktop will not treat the browser as sandboxed' >&2
+    fi
+}
+start_scope
+
 # Run the sandbox. With a proxy running this wrapper stays alive to clean up and
 # passes termination signals on; without one it replaces itself, as before.
 launch() {
     if [[ -z "$PROXY_PID" ]]; then
-        exec bwrap "${BWRAP_ARGS[@]}" "$@"
+        exec "${SCOPE[@]}" bwrap "${BWRAP_ARGS[@]}" "$@"
     fi
     # Descriptor 7 is the proxy's lifeline and must not reach the browser.
-    bwrap "${BWRAP_ARGS[@]}" "$@" <&0 7<&- &
+    "${SCOPE[@]}" bwrap "${BWRAP_ARGS[@]}" "$@" <&0 7<&- &
     local child=$! rc=0
     trap 'kill -TERM "$child" 2>/dev/null || true' TERM INT HUP
     wait "$child" || rc=$?

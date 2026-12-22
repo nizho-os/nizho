@@ -38,6 +38,20 @@
         "Status": "default"
       }
     },
-    "NoDefaultBookmarks": true
+    "NoDefaultBookmarks": true,
+    "FirefoxHome": {
+      "SponsoredTopSites": false,
+      "Stories": false,
+      "SponsoredStories": false,
+      "Pocket": false,
+      "SponsoredPocket": false,
+      "Locked": false
+    },
+    "FirefoxSuggest": {
+      "WebSuggestions": false,
+      "SponsoredSuggestions": false,
+      "ImproveSuggest": false,
+      "Locked": false
+    }
   }
 }
