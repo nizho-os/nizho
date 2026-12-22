@@ -630,6 +630,21 @@ impl DnsEnforcer {
         (names, text)
     }
 
+    /// One check, from the resolver's status text: follows a VPN, reads the status and logs a
+    /// VPN's DNS coming into use or going. Returns the reading and whether one of our two
+    /// resolver files is in place.
+    async fn check(&self, tools: &Tools<'_>, stub: bool, text: String) -> (Reading, bool) {
+        let (vpn, text) = self.follow_vpn(tools, text).await;
+        let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
+        let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
+        let r = read_status(tools.nmcli, self.probe.as_ref(), &text, normal, vpn_form, stub, &vpn).await;
+        // `vpn` has names only while the resolver file is in the VPN form. The VPN's server is
+        // asked for as long as that holds, whatever else this check found: an allowed network
+        // or a pause for a sign-in page changes the status, not where the VPN's names go.
+        self.note_vpn(Some(&vpn));
+        (r, normal || vpn_form)
+    }
+
     /// Logs a VPN's DNS coming into use and going out of use, once each.
     fn note_vpn(&self, in_use: Option<&BTreeSet<String>>) {
         let Some(now) = in_use else { return };
@@ -795,29 +810,20 @@ impl AsyncEnforcer for DnsEnforcer {
         let mut paused: Option<BTreeSet<String>> = None;
         let mut paused_links = BTreeMap::new();
         let mut configured = false;
-        let mut vpn_in_use = None;
         let status = match crate::command::run("resolvectl", &["--no-pager", "status"]).await {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out.stdout).into_owned();
-                let (vpn, text) = self.follow_vpn(&system_tools(), text).await;
-                let conf = std::fs::read_to_string(RESOLVED_CONF).unwrap_or_default();
-                let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
-                configured = normal || vpn_form;
-                let r = read_status("nmcli", self.probe.as_ref(), &text, normal, vpn_form, stub, &vpn).await;
+                let (r, ours) = self.check(&system_tools(), stub, text).await;
+                configured = ours;
                 excepted = r.excepted;
                 if r.status == DnsStatus::PausedForSignIn {
                     paused = Some(r.paused.keys().cloned().collect());
                     paused_links = r.paused;
                 }
-                // Known only when this check could tell (the same rule as for exceptions).
-                if excepted.is_some() {
-                    vpn_in_use = Some(if r.status == DnsStatus::VpnDns { vpn } else { BTreeSet::new() });
-                }
                 r.status
             }
             Err(_) => DnsStatus::Error,
         };
-        self.note_vpn(vpn_in_use.as_ref());
         if excepted.is_some() && paused.is_none() {
             paused = Some(BTreeSet::new());
         }
@@ -1621,6 +1627,75 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(false));
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    /// A folder with stand-in tools, a fake /sys and an enforcer that records its events.
+    struct VpnBench { dir: std::path::PathBuf, sys: std::path::PathBuf, resolvectl: String, systemctl: String,
+        record: std::path::PathBuf, conf: std::path::PathBuf, e: DnsEnforcer, events: Arc<Mutex<Vec<String>>> }
+    impl VpnBench {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nizhod-vpn-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let sys = fake_sys(tag);
+            let (resolvectl, systemctl, record) = fake_tools(&dir);
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let e = DnsEnforcer::with_log_and_probe(&Config::default(),
+                Arc::new(move |_, ev, _| sink.lock().unwrap().push(ev.to_string())), Arc::new(NoNm));
+            let conf = dir.join("99-nizhod-dot.conf");
+            Self { dir, sys, resolvectl, systemctl, record, conf, e, events }
+        }
+        fn tools<'a>(&'a self, nmcli: &'a str) -> Tools<'a> {
+            Tools { nmcli, resolvectl: &self.resolvectl, systemctl: &self.systemctl, conf: &self.conf, sys: &self.sys }
+        }
+        fn calls(&self) -> String { std::fs::read_to_string(&self.record).unwrap_or_default() }
+        fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
+    }
+    impl Drop for VpnBench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = std::fs::remove_dir_all(&self.sys);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_vpn_dns_is_not_logged_as_ended_while_it_is_still_asked() {
+        let b = VpnBench::new("log");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Cafe", "0 (no)")]);
+        std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+        let (r, ours) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).await;
+        assert_eq!((r.status, ours), (DnsStatus::VpnDns, true));
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // The laptop joins a network where unencrypted DNS is allowed. The status says so, and
+        // the VPN's server is still asked: nothing ended.
+        let (r, _) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{WIFI}{VPN_PLAIN}")).await;
+        assert_eq!(r.status, DnsStatus::ForcedPlaintext);
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(true));
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // The same with a pause for a sign-in page.
+        struct Paused;
+        #[async_trait::async_trait]
+        impl NmProbe for Paused {
+            async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { Some(0) }
+            async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+            async fn connectivity(&self) -> Option<NmReading> { None }
+            async fn check_uri(&self) -> Option<String> { None }
+        }
+        let nm_default = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Hotel", "-1 (default)")]);
+        let r = read_status(nm_default.path(), &Paused, &format!("{GLOBAL}{WIFI}{VPN_PLAIN}"), false, true, true, &["wg9".to_string()].into()).await;
+        assert_eq!(r.status, DnsStatus::PausedForSignIn);
+        // And a VPN that starts while on the allowed network is recorded.
+        let c = VpnBench::new("log2");
+        std::fs::write(&c.conf, c.e.conf_content(false)).unwrap();
+        std::fs::write(c.dir.join("status"), format!("{GLOBAL}{WIFI}{VPN_PLAIN}")).unwrap();
+        let (r, _) = c.e.check(&c.tools(nm.path()), true, format!("{GLOBAL_ALL}{WIFI}{VPN_PLAIN}")).await;
+        assert_eq!(r.status, DnsStatus::ForcedPlaintext);
+        assert_eq!(c.events(), ["vpn-dns"]);
+        // When the VPN really goes, that is recorded once.
+        std::fs::write(c.dir.join("status"), format!("{GLOBAL_ALL}{WIFI}")).unwrap();
+        c.e.check(&c.tools(nm.path()), true, format!("{GLOBAL}{WIFI}")).await;
+        assert_eq!(c.events(), ["vpn-dns", "vpn-dns-ended"]);
     }
 
     #[test]
