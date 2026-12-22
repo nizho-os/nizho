@@ -806,6 +806,14 @@ RUN printf '[Module-kded_accounts]\nautoload=false\n' > /etc/xdg/kded5rc
 # anything is installed. Other registries keep Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/nizho.pub
 COPY system/containers/nizho.yaml /etc/containers/registries.d/nizho.yaml
+# A second copy of the key and the registry entry outside /etc, where local
+# edits cannot reach it, and the tool that reads the policy the way an update
+# fetch does (`nizho-update-trust check`). Its service adds the rule above once
+# on a computer whose own policy.json lacks it; see docs/UPDATE-SIGNATURES.md.
+COPY cosign.pub /usr/share/nizho/containers/nizho.pub
+COPY system/containers/nizho.yaml /usr/share/nizho/containers/nizho.yaml
+COPY system/nizho-update-trust /usr/libexec/nizho-update-trust
+COPY system/systemd/nizho-update-trust.service /usr/lib/systemd/system/nizho-update-trust.service
 # Fedora 46 moves the default policy to /usr/share/containers; a file in
 # /etc still overrides it, so start from whichever one the release ships.
 RUN python3 -c 'import json, os; p="/etc/containers/policy.json"; \
@@ -813,7 +821,7 @@ s=p if os.path.exists(p) else "/usr/share/containers/policy.json"; c=json.load(o
 c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/nizho-os/nizho"] = \
 [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub", "signedIdentity": {"type": "matchRepository"}}]; \
 json.dump(c, open(p, "w"), indent=4)'
-RUN chmod 755 /usr/libexec/nizho-oobe-apply /usr/libexec/nizho-plasma-firstrun
+RUN chmod 755 /usr/libexec/nizho-oobe-apply /usr/libexec/nizho-plasma-firstrun /usr/libexec/nizho-update-trust
 
 # Touchpads scroll the content with the fingers ("natural" scrolling), as on
 # macOS, Windows and GNOME; KDE's own default is the opposite. KWin reads this
@@ -1041,7 +1049,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
-    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-remote-login-resume.service nizho-from-arkaos.service nizho-from-arkaos-users.service
+    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal.
