@@ -16,10 +16,10 @@
 # this computer), else from the system time zone (the tz database on this
 # computer), so nothing goes over the network. The plugin's own automatic
 # location is switched off because it asks the system location service, which
-# can look the computer up over the network. The result is an estimate: one
-# city per time zone, so it can be off by hours of daylight or some minutes
-# of sunrise for places far from that city. The user can type their own
-# coordinates in the wallpaper settings and we leave those alone.
+# can look the computer up over the network. Without a chosen place the result
+# is an estimate: one city per time zone, so sunrise and sunset can be well off
+# for places far from that city. Coordinates the user types in the wallpaper
+# settings are left alone until they choose a place in Settings.
 #
 # Without --force, apply keeps a wallpaper the user picked, and only replaces
 # one that is still a Nizho default. NIZHO_WALLPAPER_DRY_RUN=1 works like

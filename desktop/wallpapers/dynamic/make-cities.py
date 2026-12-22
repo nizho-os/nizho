@@ -6,13 +6,13 @@
         https://download.geonames.org/export/dump/ (cities15000.zip unpacked)
 
 Source: GeoNames (https://www.geonames.org), licensed CC BY 4.0. Places with 15,000 or more
-people. The list ships in the image so choosing a city sends nothing over the network.
+people, and some smaller capitals. The list ships in the image so choosing a city sends nothing over the network.
 
 One place per line, most people first, tab-separated:
     name  search  region  country  code  latitude  longitude
-search is lower-case ASCII names to match against, separated by "|": the ASCII name, and for places of a million
-or more people their other ASCII names of four letters or more (Madras, Bombay), so old names
-find them; all-capital codes (airport codes) are left out.
+search is lower-case ASCII names to match against, separated by "|": the ASCII name, and for
+places of a million or more people their other ASCII names of four letters or more (Madras,
+Bombay), so old names find them; all-capital codes (airport codes) are left out.
 code is the two-letter country code (as in the tz database's zone.tab, so Settings can put the
 places of the computer's own country first). Latitude and longitude have two decimals (about 1 km), plenty for sunrise times.
 """

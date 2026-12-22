@@ -2065,6 +2065,17 @@ fn store_sun_place(args: &[&str]) -> Option<bool> {
     match status.code() {
         Some(0) => Some(true),
         Some(3) => Some(false),
+        // Stopped after 30 seconds: the place may already be stored, so read it back.
+        Some(124) => {
+            let now = Command::new("timeout").arg("30").arg("/usr/libexec/nizho-wallpaper").arg("place").output().ok()?;
+            let stored = match args {
+                ["place", "set", lat, lon, _] => now.status.success()
+                    && String::from_utf8_lossy(&now.stdout).lines().nth(1) == Some(format!("{lat} {lon}").as_str()),
+                // Exit code 1 is its answer "no place is chosen"; any other failure proves nothing.
+                _ => now.status.code() == Some(1),
+            };
+            stored.then_some(false)
+        }
         _ => None,
     }
 }
@@ -2156,9 +2167,13 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
                     }
                     Some(false) => {
                         refresh_sun_row(row);
-                        note.set_text("Saved, but the wallpaper hasn't changed yet. Sign out and in again to use it.");
+                        note.set_text("Saved, but the wallpaper couldn't be changed just now. If it's still the same after you next sign in, choose this again.");
+                        note.set_visible(true);     // typing meanwhile may have hidden it
                     }
-                    None => note.set_text("Couldn't save this. Try again."),
+                    None => {
+                        note.set_text("Couldn't save this. Try again.");
+                        note.set_visible(true);
+                    }
                 }
             });
         })
