@@ -634,16 +634,19 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     printf '[Icon Theme]\nName=NizhoCursor\nComment=Nizho cursor theme\nInherits=Breeze_Light,breeze_cursors\n' \
       > /usr/share/icons/NizhoCursor/index.theme && \
     # -- sounds ---------------------------------------------------------------
+    # 16-bit on purpose: sox writes 32-bit here by default, and libcanberra (which plays the login and
+    # notification sounds) refuses anything but 8 or 16 bit with "Operation not supported".
     mkdir -p /usr/share/sounds/Nizho/stereo && cd /usr/share/sounds/Nizho/stereo && \
-    sox -n -r 44100 desktop-login.wav        synth 0.35 sine 523:784  fade t 0.02 0.35 0.15 vol 0.30 && \
-    sox -n -r 44100 message-new-instant.wav  synth 0.18 sine 880      fade t 0.01 0.18 0.09 vol 0.25 && \
-    sox -n -r 44100 dialog-error.wav         synth 0.25 sine 185      fade t 0.01 0.25 0.10 vol 0.30 && \
-    sox -n -r 44100 camera-shutter.wav       synth 0.06 whitenoise    fade t 0.005 0.06 0.03 vol 0.20 && \
-    sox -n -r 44100 device-added.wav         synth 0.15 sine 587:880  fade t 0.01 0.15 0.07 vol 0.25 && \
-    sox -n -r 44100 device-removed.wav       synth 0.15 sine 880:587  fade t 0.01 0.15 0.07 vol 0.25 && \
-    sox -n -r 44100 battery-low.wav          synth 0.30 sine 330:262  fade t 0.01 0.30 0.12 vol 0.30 && \
-    sox -n -r 44100 audio-volume-change.wav  synth 0.08 sine 660      fade t 0.005 0.08 0.04 vol 0.20 && \
+    sox -n -r 44100 -b 16 desktop-login.wav        synth 0.35 sine 523:784  fade t 0.02 0.35 0.15 vol 0.30 && \
+    sox -n -r 44100 -b 16 message-new-instant.wav  synth 0.18 sine 880      fade t 0.01 0.18 0.09 vol 0.25 && \
+    sox -n -r 44100 -b 16 dialog-error.wav         synth 0.25 sine 185      fade t 0.01 0.25 0.10 vol 0.30 && \
+    sox -n -r 44100 -b 16 camera-shutter.wav       synth 0.06 whitenoise    fade t 0.005 0.06 0.03 vol 0.20 && \
+    sox -n -r 44100 -b 16 device-added.wav         synth 0.15 sine 587:880  fade t 0.01 0.15 0.07 vol 0.25 && \
+    sox -n -r 44100 -b 16 device-removed.wav       synth 0.15 sine 880:587  fade t 0.01 0.15 0.07 vol 0.25 && \
+    sox -n -r 44100 -b 16 battery-low.wav          synth 0.30 sine 330:262  fade t 0.01 0.30 0.12 vol 0.30 && \
+    sox -n -r 44100 -b 16 audio-volume-change.wav  synth 0.08 sine 660      fade t 0.005 0.08 0.04 vol 0.20 && \
     cp message-new-instant.wav bell.wav && \
+    for f in *.wav; do [ "$(soxi -b "$f")" = 16 ] || { echo "sound $f is not 16-bit: libcanberra cannot play it" >&2; exit 1; }; done && \
     printf '[Sound Theme]\nName=Nizho\nComment=Nizho sound theme\nInherits=freedesktop\nDirectories=stereo\n\n[stereo]\nOutputProfile=stereo\n' \
       > /usr/share/sounds/Nizho/index.theme && \
     rm -rf /tmp/cur && \
