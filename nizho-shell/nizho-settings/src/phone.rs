@@ -11,8 +11,9 @@ const HELPER: &str = "/usr/libexec/nizho-phone-link";
 const STATE: &str = "/etc/nizho/phone-link";
 
 pub const OFF: &str = "Off. KDE Connect doesn't run and its ports stay closed.";
-pub const ON: &str = "On, on home networks only. Phones on a network you marked as home can find this \
-computer; on any other network they cannot. You still pair each phone yourself in the KDE Connect app.";
+pub const ON: &str = "On, on home networks only. Phones on a network you marked as home can connect to this \
+computer. On any other network the ports stay closed, but devices there can still see that this computer runs \
+KDE Connect. You still pair each phone yourself in the KDE Connect app.";
 pub const ON_NO_HOME: &str = "On, but no network is marked as home, so KDE Connect's ports stay closed for now. \
 Mark your home network under Home networks.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).

@@ -19,8 +19,8 @@ that needs an open port opens it only on networks the user marks as *home*, neve
    "This is my home network" switch. A root helper `nizho-home-network set <uuid> on|off` runs
    `nmcli connection modify <uuid> connection.zone nizho-home` (or `""` to go back to the default
    zone). pkexec with a new action, `auth_admin_keep`. Only NetworkManager connection UUIDs are accepted.
-3. **Phone link.** Turning it on with no home network asks: "Phones can only find this computer on a
-   home network. Mark <current Wi-Fi name> as home?" The `kdeconnect` service moves from `nizho`
+3. **Phone link.** Turning it on with no home network asks: "Phones can only connect to this computer on a
+   network marked as home. Mark <current Wi-Fi name> as home?" The `kdeconnect` service moves from `nizho`
    to `nizho-home`. Existing users with phone link on: nizhod moves the rule to `nizho-home` on
    its first check and marks no network home, so the link stays off on every network until they mark
    one. Settings › Internet then says so under the phone link switch. (Built this way instead of the
