@@ -21,9 +21,9 @@ services that grant that user permission.
 First-run setup rejects existing accounts and invalid inputs, serializes account
 creation, receives passwords on stdin, and revokes setup sudo access on completion.
 User-owned preferences must be written with the new account's permissions;
-root must not follow paths inside a writable user home. A later failure can leave
-a partial account requiring administrator recovery. Retrying cannot reset that
-account's password. Physical access during initial provisioning is trusted.
+root must not follow paths inside a writable user home. If setup stops part way,
+it can be run again with the same username and continues that account, setting
+its password again. Physical access during initial provisioning is trusted.
 
 The KWin bridge treats journal-derived window IDs as untrusted: only UUIDs are
 accepted for JavaScript interpolation. Scripts use fresh private directories and
@@ -48,6 +48,13 @@ Environment-based proxy settings must instead be configured in the browser.
 The wrapper creates PID/IPC/UTS namespaces, drops capabilities, uses a separate
 session and terminates with its parent. It starts in the sandbox home. The host
 network is shared. Wayland, PipeWire and PulseAudio access is deliberately exposed.
+The wrapper starts the browser in a systemd scope named like a Flatpak app, which
+is how KWin tells a sandboxed program; KWin then does not offer it the interfaces
+for faking input, reading the clipboard in the background, listing windows or
+recording the screen. In a VM a plain program lost these interfaces in such a scope;
+the browser itself has not been checked yet. If the scope cannot be made, the browser
+starts without it, and a browser that is taken over could then use the Wayland socket
+to send key presses to other windows.
 Direct audio-server access can include microphone recording; this is not a
 playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on
@@ -143,7 +150,13 @@ Nizho does not set it again.
   addresses on active physical interfaces. Reconnection can be required.
   Accounts, cookies and other signals can still identify devices or users.
 - **Hostname:** checks the configured static hostname, not every discovery
-  protocol or application for personal information leaks.
+  protocol or application for personal information leaks. Two discovery
+  protocols are set not to announce it: avahi (mDNS) is set to browse only
+  (`disable-publishing=yes`, so it still looks for printers), and LLMNR is off
+  in the resolver file. Not covered: while the phone link is on, KDE Connect
+  announces itself, with its device name, by its own mDNS on every network
+  (`docs/PHONE-LINK.md`), and other programs can announce what they like. Checked in source and by `scripts/test-local-names.py`, not yet in a
+  booted image.
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
   address generation and use depend on network configuration and traffic.
 
@@ -168,9 +181,9 @@ Rollback selects a previous system deployment; it does not restore personal
 files or establish that either deployment is trustworthy. Repository object
 checks do not establish release authenticity, Secure Boot or TPM coverage.
 
-The current plain-root recipe does not provide disk encryption. Signing,
-end-to-end image verification, verified boot, key management and recovery remain
-release work. Immutability alone does not defend against theft of an unencrypted
+The installer encrypts the disk unless you turn that off. The stick image is not
+encrypted. Updates are signed and unsigned images are refused; the start-up chain
+is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
 
 Build inputs trust Fedora, upstream tools and container registries. Rust
@@ -190,20 +203,17 @@ This was a targeted advisory review, not a complete dependency vulnerability sca
   `/usr/libexec/nizho-firstboot`, `Containerfile`). The graphical setup is
   that user's session, so anyone at the keyboard before setup ends can create an
   account in the `wheel` group. Nizho trusts physical access during that
-  time. `system/nizho-oobe-apply` deletes the sudo rule when it finishes
-  (line 294). We have not checked that in a Nizho image.
-- **nizhod runs as root.** `nizhod/nizhod.service` has no systemd sandboxing
-  directives. This is a known limitation. Directives we have not tried and have
-  not tested against the enforcers: `NoNewPrivileges=`, `ProtectHome=`,
-  `PrivateTmp=`, `ProtectKernelModules=`, `ProtectControlGroups=` and a
-  `CapabilityBoundingSet=` limited to what the enforcers need. Some may break
-  an enforcer, so each needs a test.
+  time. `system/nizho-oobe-apply` deletes the sudo rule when it finishes.
+  We have not checked that in a Nizho image.
+- **nizhod runs as root.** `nizhod/nizhod.service` sets part of systemd's
+  restrictions (`ProtectSystem=strict`, `ProtectHome=`, `PrivateTmp=`,
+  `ProtectKernelModules=`, `ProtectControlGroups=` and others in that file).
+  `NoNewPrivileges=` and a `CapabilityBoundingSet=` limited to what the enforcers
+  need are not set: they may break an enforcer, so each needs a test.
 - **Signed updates do not stop a downgrade.** The image policy checks that an
   image was signed with Nizho's key. That proves who made it. It does not prove
   that the image is the newest one, so a downgrade to an older signed image is
   not blocked.
-- **Archon's polkit prompt.** The prompt for installing a package does not name
-  the package. This is a known gap and is being fixed separately.
 
 ## Privacy records
 

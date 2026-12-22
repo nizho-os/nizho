@@ -165,12 +165,13 @@ Nothing here is fixed by this section.
   may run `nizho-oobe-apply` and `nizho-firstboot` as root through sudo with no
   password. Anyone at the keyboard in that window can create a `wheel` account.
   `nizho-oobe-apply` removes the rule when it finishes.
-- `nizhod.service` runs as root with no systemd sandboxing. Proposed and
-  untested: `NoNewPrivileges=`, `ProtectHome=`, `PrivateTmp=`,
-  `ProtectKernelModules=`, `ProtectControlGroups=`, `CapabilityBoundingSet=`.
+- `nizhod.service` runs as root with part of systemd's restrictions (see the unit
+  file). `NoNewPrivileges=` and a `CapabilityBoundingSet=` are not set.
+- avahi is set to browse only (`disable-publishing=yes`) and LLMNR is off, so
+  these two do not announce the computer's name. KDE Connect's own mDNS still
+  does while the phone link is on. Not yet checked in a booted image.
 - The signed image policy proves who signed an image. It does not prove
   freshness, so a downgrade to an older signed image is not blocked.
-- Archon's polkit prompt does not name the package it is asking about.
 
 ## Local source checks
 
