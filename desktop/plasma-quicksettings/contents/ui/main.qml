@@ -333,7 +333,7 @@ PlasmoidItem {
                     implicitHeight: Kirigami.Units.gridUnit * 2.6
                     Accessible.role: Accessible.Button
                     Accessible.name: i18n("App permissions")
-                    Accessible.description: i18n("For apps installed with App Library")
+                    Accessible.description: i18n("For apps from App Library")
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
                     onClicked: root.launch("nizho-perms")
@@ -350,7 +350,7 @@ PlasmoidItem {
                             Layout.leftMargin: Kirigami.Units.smallSpacing * 2
                             spacing: 0
                             PlasmaComponents.Label { Layout.fillWidth: true; text: i18n("App permissions"); elide: Text.ElideRight }
-                            PlasmaComponents.Label { Layout.fillWidth: true; text: i18n("For apps installed with App Library"); font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight }
+                            PlasmaComponents.Label { Layout.fillWidth: true; text: i18n("For apps from App Library"); font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight }
                         }
                         Kirigami.Icon {
                             Layout.rightMargin: Kirigami.Units.smallSpacing * 2
