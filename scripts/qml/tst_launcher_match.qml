@@ -29,6 +29,8 @@ TestCase {
             { tag: "night light does not list a game", typed: "night light", name: "Knights", desc: "Chess game", want: false },
             { tag: "four letters of an everyday word", typed: "pass", name: "KRuler", desc: "Screen Ruler", want: false },
             { tag: "password", typed: "password", name: "KWalletManager", desc: "Wallet Management Tool", want: true },
+            { tag: "password of an account", typed: "password", name: "Users", desc: "Manage user accounts", want: true },
+            { tag: "password does not list other accounts", typed: "password", name: "Online Accounts", desc: "Configure your internet accounts", want: false },
             { tag: "name in two words", typed: "libreoffice", name: "Libre Office", desc: "", want: true },
             { tag: "everyday word, resolution", typed: "resolution", name: "Display Configuration", desc: "Manage and configure monitors and displays", want: true },
             { tag: "everyday word, uninstall", typed: "uninstall", name: "Discover", desc: "Software Center", want: true },

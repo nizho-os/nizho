@@ -20,7 +20,7 @@ const KNOWN = {
     "dark theme": ["colors", "colours"],
     "email": ["mail"],
     "gimp": ["image manipulation"],
-    "password": ["wallet"],
+    "password": ["wallet", "user accounts"],
     "resolution": ["display"],
     "uninstall": ["discover", "software"],
     "volume": ["sound", "audio"],
