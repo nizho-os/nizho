@@ -1276,7 +1276,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Home networks: phone linking and remote login open their ports only on networks marked here.
     let home_group = adw::PreferencesGroup::new();
     home_group.set_title("Home networks");
-    home_group.set_description(Some("Phone linking and remote login work only on networks you mark as home, never on café or work Wi-Fi."));
+    home_group.set_description(Some("Phone linking and remote login accept connections only on networks you mark as home."));
     let home_list = gtk4::ListBox::new();
     home_list.add_css_class("boxed-list");
     home_list.set_selection_mode(gtk4::SelectionMode::None);
@@ -1306,7 +1306,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 let nets = gtk4::gio::spawn_blocking(home::networks).await.ok().flatten().unwrap_or_default();
                 let current = (!home::any_home(&nets)).then(|| home::current_not_home(&nets).cloned()).flatten();
                 let body = match &current {
-                    Some(n) => format!("{} Phones can only find this computer on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, n.name),
+                    Some(n) => format!("{} Phones can only connect to this computer on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, n.name),
                     None => phone::WARNING.to_string(),
                 };
                 let d = adw::MessageDialog::new(Some(&win), Some("Link with your phone?"), Some(&body));
@@ -1798,7 +1798,7 @@ fn run_ok(program: &str, args: &[&str]) -> bool {
 }
 
 fn page_developer() -> gtk4::Widget {
-    let b = page_box("Developer tools", "Version control for writing code. Everything here stays on this computer.");
+    let b = page_box("Developer tools", "Version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
 
     // Name and email for commits, written to VARA's and Git's own settings.
     let id_group = adw::PreferencesGroup::new();
