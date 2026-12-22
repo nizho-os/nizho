@@ -21,7 +21,7 @@ function exceptionsNote(values) {
 }
 var STALE_SECS = 90   // nizhod checks about every 60 s; the tray expires a check after three 30 s polls
 
-var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Not configured", UNAVAILABLE = "Unavailable"
+var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Needs attention", UNAVAILABLE = "Unavailable"
 // A VPN is on and its own DNS server answers the lookups: not counted as in place, and not a fault.
 var VPN_DNS = "Using the VPN's DNS"
 
@@ -45,6 +45,18 @@ function stateOf(kind, value) {
         return UNAVAILABLE
     }
     return UNAVAILABLE
+}
+
+// When exactly one setting is out and needs attention (a gap or a failed check), its title; otherwise "".
+// Unclear or stale states never get a name: they are not known to be out.
+function singleOut(states) {
+    var out = -1
+    for (var i = 0; i < states.length; i++) {
+        if (states[i] === CONFIGURED) continue
+        if (out >= 0) return ""
+        out = i
+    }
+    return out >= 0 && states[out] === NOT_SET ? ROWS[out].title : ""
 }
 
 // busctl --json=short prints one {"type":..,"data":..} document per property, in the order asked.

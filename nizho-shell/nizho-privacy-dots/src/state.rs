@@ -113,6 +113,57 @@ pub fn captures_json(uses: &[Use], since: &Since) -> String {
     Value::Array(arr).to_string()
 }
 
+/// One look at the PipeWire graph: the captures in it, or `Unknown` when it could not be read
+/// (PipeWire is not running, `pw-dump` failed, or its output was not complete JSON).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reading {
+    Unknown,
+    Known(Vec<Use>),
+}
+
+/// The `State` property while no complete read exists. `Captures` is "[]" then, which means
+/// "nothing is known", not "nothing is capturing".
+pub const STATE_UNKNOWN: &str = "unknown";
+/// The `State` property when `Captures` is what the last complete read found.
+pub const STATE_OK: &str = "ok";
+
+/// What a read turns into for the main loop: `None` when it would repeat the last thing sent.
+/// A failed read is passed on (once), so an old list is not kept while nothing can be checked.
+pub fn to_send(last_sent: &Option<Reading>, result: Option<Vec<Use>>) -> Option<Reading> {
+    let reading = result.map_or(Reading::Unknown, Reading::Known);
+    (last_sent.as_ref() != Some(&reading)).then_some(reading)
+}
+
+/// What is on the bus: the `Captures` text and the `State` word. Starts as unknown.
+pub struct Board {
+    pub json: String,
+    pub state: &'static str,
+    since: Since,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Board { json: "[]".into(), state: STATE_UNKNOWN, since: Since::new() }
+    }
+}
+
+impl Board {
+    /// Take a reading in. Returns (the Captures text changed, the State word changed).
+    /// An unknown reading empties the list and forgets the start times: a capture seen
+    /// again afterwards counts from then, since nothing was watched in between.
+    pub fn apply(&mut self, reading: &Reading, now: u64) -> (bool, bool) {
+        let (uses, state): (&[Use], _) = match reading {
+            Reading::Known(uses) => (uses, STATE_OK),
+            Reading::Unknown => (&[], STATE_UNKNOWN),
+        };
+        let text = render(uses, &mut self.since, now);
+        let changed = (self.json != text, self.state != state);
+        self.json = text;
+        self.state = state;
+        changed
+    }
+}
+
 /// Update `since` and return the JSON in one step.
 pub fn render(uses: &[Use], since: &mut Since, now: u64) -> String {
     update_since(since, uses, now);
@@ -217,6 +268,51 @@ mod tests {
         let text = render(&[u(Kind::Camera, "cheese", None, None)], &mut Since::new(), 7);
         assert_eq!(text, r#"[{"app_id":null,"kind":"camera","name":"cheese","path":null,"since":7,"source":"app"}]"#.to_string());
         assert!(!text.contains("verified") && !text.contains("secure"));
+    }
+
+    #[test]
+    fn nothing_read_yet_is_unknown_not_an_empty_answer() {
+        let b = Board::default();
+        assert_eq!((b.json.as_str(), b.state), ("[]", "unknown"));
+    }
+
+    #[test]
+    fn a_complete_read_with_no_captures_is_ok_and_empty() {
+        let mut b = Board::default();
+        assert_eq!(b.apply(&Reading::Known(vec![]), 1), (false, true));
+        assert_eq!((b.json.as_str(), b.state), ("[]", "ok"));
+    }
+
+    #[test]
+    fn a_failed_read_drops_the_old_list_and_says_unknown() {
+        let mut b = Board::default();
+        let mic = u(Kind::Microphone, "a", None, None);
+        assert_eq!(b.apply(&Reading::Known(vec![mic.clone()]), 100), (true, true));
+        assert_eq!(parse(&b.json)[0]["since"], 100);
+        assert_eq!(b.apply(&Reading::Unknown, 200), (true, true));
+        assert_eq!((b.json.as_str(), b.state), ("[]", "unknown"));
+        // Seen again after the gap: counted from now, because nothing was watched in between.
+        assert_eq!(b.apply(&Reading::Known(vec![mic]), 300), (true, true));
+        assert_eq!(parse(&b.json)[0]["since"], 300);
+        assert_eq!(b.state, "ok");
+    }
+
+    #[test]
+    fn unknown_keeps_the_captures_text_a_json_array_for_old_readers() {
+        let mut b = Board::default();
+        b.apply(&Reading::Unknown, 1);
+        assert!(serde_json::from_str::<Value>(&b.json).unwrap().as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_read_is_passed_on_once_and_a_first_failure_too() {
+        let mic = vec![u(Kind::Microphone, "a", None, None)];
+        assert_eq!(to_send(&None, None), Some(Reading::Unknown));
+        assert_eq!(to_send(&None, Some(vec![])), Some(Reading::Known(vec![])));
+        assert_eq!(to_send(&Some(Reading::Known(mic.clone())), None), Some(Reading::Unknown));
+        assert_eq!(to_send(&Some(Reading::Unknown), None), None);
+        assert_eq!(to_send(&Some(Reading::Unknown), Some(mic.clone())), Some(Reading::Known(mic.clone())));
+        assert_eq!(to_send(&Some(Reading::Known(mic.clone())), Some(mic)), None);
     }
 
     #[test]

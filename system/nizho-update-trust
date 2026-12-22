@@ -1,0 +1,423 @@
+#!/usr/bin/python3 -I
+"""nizho-update-trust: does this computer require a signature on the system image it updates from?
+
+    nizho-update-trust check [--image REF]     read-only, any user; the default
+    nizho-update-trust repair                  root; put Nizho's rule, key and registry entry back
+    nizho-update-trust boot                    root; what nizho-update-trust.service runs
+
+How the check works on Fedora 44 (read from the sources, see docs/UPDATE-SIGNATURES.md):
+bootc fetches through `skopeo experimental-image-proxy` and never passes --insecure-policy, so
+every fetch from a registry goes through containers-policy.json, also when the origin says
+`ostree-unverified-registry`. That word only means bootc itself adds no check of its own. What
+decides is the rule the policy holds for the image: Nizho ships a `sigstoreSigned` rule for
+ghcr.io/nizho-os/nizho. `check` reads the same files skopeo reads and says which rule applies.
+
+`bootc switch --enforce-container-sigpolicy` (origin `ostree-image-signed`) is NOT used: bootc
+then refuses every fetch while the policy's default is insecureAcceptAnything, which is
+Fedora's default and the one podman relies on for other images.
+
+`repair` and `boot` change at most three files, each copied aside first
+(<name>.before-nizho-<time>): /etc/containers/policy.json (only the entry for
+ghcr.io/nizho-os/nizho), /etc/pki/containers/nizho.pub and
+/etc/containers/registries.d/nizho.yaml. The default and every other entry stay as they are.
+`boot` only adds the rule when there is none for the image and nothing else asks for a
+signature, never changes a rule somebody wrote, and does it once (stamp in /var/lib/nizho).
+If the result does not read back as "signature required", the old policy file is put back.
+
+Exit codes of check: 0 a signature is required and the pieces are in place; 1 an unsigned
+image would be accepted; 3 a signature is required but a piece is missing, so updates are
+refused until it is repaired; 4 could not tell; 2 wrong arguments. `boot` always exits 0.
+
+Test hook: NIZHO_ROOT (a folder used in place of /), used by scripts/test-update-trust.py.
+"""
+import json
+import os
+import pwd
+import shutil
+import sys
+import time
+
+EXPECTED = "ghcr.io/nizho-os/nizho"
+ROOT = os.environ.get("NIZHO_ROOT") or "/"
+KEY = "/etc/pki/containers/nizho.pub"
+SHIPPED_KEY = "/usr/share/nizho/containers/nizho.pub"
+LOOKASIDE = "/etc/containers/registries.d/nizho.yaml"
+SHIPPED_LOOKASIDE = "/usr/share/nizho/containers/nizho.yaml"
+ETC_POLICY = "/etc/containers/policy.json"
+USR_POLICY = "/usr/share/containers/policy.json"
+STATUS_FILE = "/run/nizho/bootc-status.json"
+WARNING_FILE = "/run/nizho/update-trust-warning"
+STAMP = "/var/lib/nizho/update-trust-1.done"
+RULE = [{"type": "sigstoreSigned", "keyPath": KEY, "signedIdentity": {"type": "matchRepository"}}]
+
+REQUIRED, OPEN, BROKEN, UNKNOWN = 0, 1, 3, 4
+
+
+def p(path):
+    """A path below the root being looked at (the real / on a real computer)."""
+    return os.path.join(ROOT, str(path).lstrip("/"))
+
+
+def root_home():
+    """Root's home: bootc and skopeo run as root, and a policy there comes before /etc."""
+    if os.environ.get("NIZHO_ROOT"):
+        return "/root"
+    try:
+        return pwd.getpwuid(0).pw_dir or "/root"
+    except KeyError:
+        return "/root"
+
+
+def policy_path():
+    """The policy file a root fetch reads: root's own, then /etc, then /usr/share. None if none."""
+    for candidate in (os.path.join(root_home(), ".config/containers/policy.json"), ETC_POLICY, USR_POLICY):
+        if os.path.exists(p(candidate)):
+            return candidate
+    return None
+
+
+def repository(reference):
+    """'ghcr.io/nizho-os/nizho:latest' or '...@sha256:...' without the tag or digest."""
+    name = reference.split("@", 1)[0]
+    last = name.rsplit("/", 1)[-1]
+    if ":" in last:
+        name = name[:len(name) - len(last)] + last.split(":", 1)[0]
+    return name
+
+
+def scopes(reference):
+    """The policy scopes that can match a registry image, most specific first.
+
+    Same order as containers/image: the full reference, the repository, each parent
+    namespace, the host, then wildcard domains (without a port).
+    """
+    found = []
+    if reference != repository(reference):
+        found.append(reference)
+    name = repository(reference)
+    while True:
+        found.append(name)
+        if "/" not in name:
+            break
+        name = name.rsplit("/", 1)[0]
+    name = name.split(":", 1)[0]
+    while "." in name:
+        name = name.split(".", 1)[1]
+        found.append("*." + name)
+    return found
+
+
+def requirements(policy, reference):
+    """(requirement list, where it came from) for a registry image, as containers/image picks it."""
+    transports = policy.get("transports")
+    docker = transports.get("docker") if isinstance(transports, dict) else None
+    if isinstance(docker, dict):
+        for scope in scopes(reference) + [""]:
+            if scope in docker:
+                return docker[scope], f'the rule for "{scope}"' if scope else "the rule for all registries"
+    return policy.get("default"), "the default"
+
+
+def key_files(requirement):
+    """The key files a sigstoreSigned or signedBy requirement names (empty when the key is inline)."""
+    files = []
+    if isinstance(requirement.get("keyPath"), str):
+        files.append(requirement["keyPath"])
+    if isinstance(requirement.get("keyPaths"), list):
+        files += [k for k in requirement["keyPaths"] if isinstance(k, str)]
+    return files
+
+
+def attachments_on(reference):
+    """Whether registries.d turns on `use-sigstore-attachments` for the image.
+
+    cosign stores the signature in the registry next to the image; skopeo only looks there
+    when this is on. Reads the two-level layout these files have (docker: / default-docker:),
+    which is all a YAML reader is needed for here.
+    """
+    directory = os.path.join(root_home(), ".config/containers/registries.d")
+    if not os.path.isdir(p(directory)):
+        directory = "/etc/containers/registries.d"
+    by_scope, default = {}, None
+    try:
+        names = sorted(os.listdir(p(directory)))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".yaml"):
+            continue
+        try:
+            with open(p(os.path.join(directory, name)), encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        section, scope = None, None
+        for raw in lines:
+            line = raw.split(" #", 1)[0].rstrip()
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip())
+            text = line.strip()
+            # A scope such as "host:5000/name:tag:" has colons of its own; the value follows ": ".
+            key, _, value = (text[:-1], "", "") if text.endswith(":") else text.partition(": ")
+            key, value = key.strip().strip("\"'"), value.strip().strip("\"'")
+            if indent == 0:
+                section, scope = key, None
+            elif section == "docker" and value == "" and key != "use-sigstore-attachments":
+                scope = key
+            elif key == "use-sigstore-attachments":
+                if section == "docker" and scope is not None:
+                    by_scope[scope] = value.lower() == "true"
+                elif section == "default-docker":
+                    default = value.lower() == "true"
+    for scope in scopes(reference):
+        if scope in by_scope:
+            return by_scope[scope]
+    return bool(default)
+
+
+def judge(reference):
+    """(state, lines) for one image reference: what a root fetch of it would be held to."""
+    path = policy_path()
+    if path is None:
+        return UNKNOWN, ["No containers policy file was found, so nothing could be read. "
+                         "Without one the system cannot fetch any image."]
+    try:
+        with open(p(path), encoding="utf-8") as handle:
+            policy = json.load(handle)
+        if not isinstance(policy, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as error:
+        return UNKNOWN, [f"{path} could not be read as JSON ({error}). "
+                         "Until it is fixed the system cannot fetch any image."]
+    lines = [f"Policy file read: {path}"]
+    if path not in (ETC_POLICY, USR_POLICY):
+        lines.append(f"Note: this is root's own file. It is used instead of {ETC_POLICY}.")
+    reqs, where = requirements(policy, reference)
+    if not isinstance(reqs, list) or not reqs or not all(isinstance(r, dict) for r in reqs):
+        return UNKNOWN, lines + [f"{where.capitalize()} is empty or malformed; the system cannot fetch with it."]
+    kinds = [r.get("type") for r in reqs]
+    lines.append(f"What applies to {reference}: {where}, {' + '.join(str(k) for k in kinds)}")
+    if all(kind == "insecureAcceptAnything" for kind in kinds):
+        return OPEN, lines + ["No signature is asked for. An image without a signature, or signed by anyone, "
+                              "would be accepted from that address."]
+    if "reject" in kinds:
+        return BROKEN, lines + ["The rule rejects every image from that address, so updates are refused."]
+    missing = [k for r in reqs for k in key_files(r) if not os.path.isfile(p(k))]
+    if missing:
+        return BROKEN, lines + [f"The rule needs a key file that is not there: {', '.join(missing)}. "
+                                "Updates are refused until it is back."]
+    if "sigstoreSigned" in kinds and not attachments_on(reference):
+        return BROKEN, lines + ["The rule asks for a signature, but no registries.d file turns on "
+                                "use-sigstore-attachments for this image, so the signature is never looked up. "
+                                "Updates are refused until that entry is back."]
+    lines.append("A signature that matches the rule's key is required. An image without one is refused "
+                 "before anything is installed.")
+    if repository(reference) == EXPECTED and os.path.isfile(p(SHIPPED_KEY)):
+        keys = [k for r in reqs for k in key_files(r)]
+        if keys and not any(same_file(k, SHIPPED_KEY) for k in keys):
+            lines.append(f"Note: none of the rule's key files equals the key this version shipped ({SHIPPED_KEY}). "
+                         "Images signed with Nizho's key are refused unless the rule's key is the right one.")
+    return REQUIRED, lines
+
+
+def same_file(a, b):
+    try:
+        with open(p(a), "rb") as x, open(p(b), "rb") as y:
+            return x.read() == y.read()
+    except OSError:
+        return False
+
+
+def followed_reference():
+    """The registry image this computer follows, from the status file Nizho publishes, or None."""
+    try:
+        with open(p(STATUS_FILE), encoding="utf-8") as handle:
+            status = json.load(handle)["status"]
+        for slot in ("staged", "booted"):
+            image = ((status.get(slot) or {}).get("image") or {}).get("image")
+            if image and isinstance(image.get("image"), str) and image["image"]:
+                return image["image"], image.get("transport")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def check(reference=None):
+    lines = []
+    if reference is None:
+        followed = followed_reference()
+        if followed is None:
+            reference = EXPECTED + ":latest"
+            lines.append(f"Could not read which image this computer follows ({STATUS_FILE}); "
+                         f"looking at {reference}.")
+        elif followed[1] != "registry":
+            return UNKNOWN, [f"This computer follows \"{followed[0]}\" ({followed[1]}), which is not a registry. "
+                             "Signature rules for registries do not apply to it."]
+        else:
+            reference = followed[0]
+    state, more = judge(reference)
+    return state, lines + more
+
+
+def copy_aside(path, stamp):
+    """Copy a file next to itself before it is changed. Returns the copy's path, or None if absent."""
+    if not os.path.exists(p(path)):
+        return None
+    aside = f"{path}.before-nizho-{stamp}"
+    shutil.copy2(p(path), p(aside))
+    return aside
+
+
+def write_atomic(path, data, like=None):
+    """Write next to the target, flush to disk, then rename over it. Mode 0644, or that of `like`."""
+    os.makedirs(os.path.dirname(p(path)), mode=0o755, exist_ok=True)
+    tmp = p(path) + ".nizho-tmp"
+    with open(tmp, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    mode = 0o644
+    if like and os.path.exists(p(like)):
+        mode = os.stat(p(like)).st_mode & 0o777
+    os.chmod(tmp, mode)
+    os.replace(tmp, p(path))
+
+
+def repair(only_if_missing):
+    """Put the rule, the key and the registry entry for EXPECTED in place.
+
+    Returns (done, lines). done is False when a later run could still succeed (boot tries again).
+    With only_if_missing nothing a person wrote is changed: it acts only when no entry for
+    EXPECTED exists and nothing else asks for a signature either.
+    """
+    reference = EXPECTED + ":latest"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if not os.path.isfile(p(SHIPPED_KEY)) or not os.path.isfile(p(SHIPPED_LOOKASIDE)):
+        return False, [f"This version does not carry {SHIPPED_KEY} and {SHIPPED_LOOKASIDE}; nothing was changed."]
+    path = policy_path()
+    if path is not None and path not in (ETC_POLICY, USR_POLICY):
+        return False, [f"Root has its own policy file ({path}), which is used instead of {ETC_POLICY}. "
+                       "It is not changed here. Remove it or add the rule to it by hand."]
+    if path is None:
+        return False, ["No containers policy file exists to start from; nothing was changed."]
+    try:
+        with open(p(path), encoding="utf-8") as handle:
+            policy = json.load(handle)
+        if not isinstance(policy, dict) or not isinstance(policy.setdefault("transports", {}), dict) \
+                or not isinstance(policy["transports"].setdefault("docker", {}), dict):
+            raise ValueError("not the expected layout")
+    except (OSError, ValueError) as error:
+        return False, [f"{path} could not be read ({error}); nothing was changed."]
+    docker = policy["transports"]["docker"]
+
+    if only_if_missing:
+        if EXPECTED in docker:
+            return True, [f"{path} already has an entry for {EXPECTED}; it was left as it is."]
+        state, _ = judge(reference)
+        if state != OPEN:
+            return True, [f"Another rule already decides for {EXPECTED}; nothing was added."]
+        if os.path.isfile(p(KEY)) and not same_file(KEY, SHIPPED_KEY):
+            return True, [f"{KEY} is not the key this version shipped. Adding the rule would make every "
+                          "update be refused, so nothing was added."]
+
+    lines = []
+    if not same_file(KEY, SHIPPED_KEY):
+        aside = copy_aside(KEY, stamp)
+        with open(p(SHIPPED_KEY), "rb") as handle:
+            write_atomic(KEY, handle.read())
+        lines.append(f"Wrote {KEY}" + (f" (the old file is {aside})" if aside else ""))
+    if not attachments_on(reference):
+        aside = copy_aside(LOOKASIDE, stamp)
+        with open(p(SHIPPED_LOOKASIDE), "rb") as handle:
+            write_atomic(LOOKASIDE, handle.read())
+        lines.append(f"Wrote {LOOKASIDE}" + (f" (the old file is {aside})" if aside else ""))
+        if not attachments_on(reference):
+            return False, lines + ["Another registries.d file still turns the signature lookup off for this "
+                                   "image, so the rule was not added: it would make every update be refused."]
+    if docker.get(EXPECTED) != RULE:
+        aside = copy_aside(ETC_POLICY, stamp)
+        docker[EXPECTED] = json.loads(json.dumps(RULE))
+        write_atomic(ETC_POLICY, (json.dumps(policy, indent=4) + "\n").encode(), like=path)
+        lines.append(f"Set the rule for {EXPECTED} in {ETC_POLICY}" + (f" (the old file is {aside})" if aside else ""))
+        state, _ = judge(reference)
+        if state != REQUIRED:
+            if aside:
+                os.replace(p(aside), p(ETC_POLICY))
+            else:
+                os.remove(p(ETC_POLICY))
+            return False, lines + ["The result did not read back as \"signature required\", so the old policy "
+                                   "file was put back."]
+    if not lines:
+        lines.append("The rule, the key and the registry entry were already in place; nothing was changed.")
+    return True, lines
+
+
+def log(text, priority=6):
+    # "<N>" is the journal priority prefix systemd reads from a service's stderr.
+    print(f"<{priority}>nizho-update-trust: {text}", file=sys.stderr)
+
+
+def boot():
+    """Once: add the rule where it is missing. Every boot: write a warning file when not in place."""
+    if not os.path.exists(p(STAMP)):
+        try:
+            done, lines = repair(only_if_missing=True)
+            for line in lines:
+                log(line, 5)
+            if done:
+                os.makedirs(os.path.dirname(p(STAMP)), mode=0o755, exist_ok=True)
+                with open(p(STAMP), "w", encoding="utf-8") as handle:
+                    handle.write(time.strftime("%Y-%m-%dT%H:%M:%S%z") + "\n" + "\n".join(lines) + "\n")
+        except OSError as error:
+            log(f"could not finish ({error}); trying again at the next start", 4)
+    try:
+        state, lines = check()
+        if state == REQUIRED:
+            if os.path.exists(p(WARNING_FILE)):
+                os.remove(p(WARNING_FILE))
+            log("a signature is required for the image this computer follows")
+            return 0
+        text = "\n".join(lines) + "\nTo look again: /usr/libexec/nizho-update-trust check\n"
+        if state in (OPEN, BROKEN):
+            text += "To put Nizho's rule back: sudo /usr/libexec/nizho-update-trust repair\n"
+        os.makedirs(os.path.dirname(p(WARNING_FILE)), mode=0o755, exist_ok=True)
+        tmp = p(WARNING_FILE) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, p(WARNING_FILE))
+        log(" ".join(lines), 4)
+    except OSError as error:
+        log(f"could not write {WARNING_FILE} ({error})", 4)
+    return 0
+
+
+def main(argv):
+    action = argv[0] if argv else "check"
+    rest = argv[1:]
+    if action == "check" and (not rest or (len(rest) == 2 and rest[0] == "--image")):
+        state, lines = check(rest[1] if rest else None)
+        print("\n".join(lines))
+        return state
+    if action in ("repair", "boot") and not rest:
+        if os.geteuid() != 0 and not os.environ.get("NIZHO_ROOT"):
+            print("nizho-update-trust: this needs root (sudo).", file=sys.stderr)
+            return 2
+        if action == "boot":
+            return boot()
+        try:
+            done, lines = repair(only_if_missing=False)
+        except OSError as error:
+            print(f"nizho-update-trust: could not finish: {error}", file=sys.stderr)
+            return 1
+        print("\n".join(lines))
+        state, lines = check(EXPECTED + ":latest")
+        print("\n".join(lines))
+        return 0 if done and state == REQUIRED else 1
+    print("Usage: nizho-update-trust [check [--image REF] | repair | boot]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

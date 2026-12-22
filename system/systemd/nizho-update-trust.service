@@ -1,0 +1,18 @@
+[Unit]
+Description=Check that system updates must carry Nizho's signature
+Documentation=file:///usr/share/doc/nizho
+# Reads the containers policy the way an update fetch does. Once per computer it
+# adds Nizho's rule for ghcr.io/nizho-os/nizho when there is none (the old file
+# is copied aside); a rule somebody wrote is never changed. When a signature is
+# not required it writes /run/nizho/update-trust-warning and a journal line.
+# Always exits 0, so it cannot fail a boot.
+After=nizho-bootc-status.service
+Wants=nizho-bootc-status.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+ExecStart=/usr/libexec/nizho-update-trust boot
+
+[Install]
+WantedBy=multi-user.target

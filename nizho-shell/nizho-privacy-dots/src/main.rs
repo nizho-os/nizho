@@ -1,12 +1,16 @@
 //! nizho-privacy-dots: the detector behind the top bar's capture dots. It works
 //! out which programs are using the microphone, camera or screen, publishes
-//! that on the session bus (the `Captures` property and `SetAnchor` of
-//! org.nizho.PrivacyIndicator), and plays a short run animation on one screen
+//! that on the session bus (the `Captures` and `State` properties and
+//! `SetAnchor` of org.nizho.PrivacyIndicator), and plays a short run animation on one screen
 //! when a dot starts or stops.
 //!
 //! It only reads: `pw-dump --monitor` says when the audio and video graph
 //! changes, a fresh `pw-dump` gives the picture, and nizho-sensors turns that
 //! into "who is capturing". Nothing is written, logged or sent anywhere.
+//!
+//! `State` is "unknown" until the first complete read and whenever a read
+//! fails (PipeWire not running); `Captures` is "[]" then. Readers must treat
+//! that as "not checked", not as "no use". `State` is "ok" otherwise.
 //!
 //! What it can honestly say, and what it cannot, is in
 //! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "name given by the app" come
@@ -17,6 +21,7 @@ mod motion;
 mod state;
 
 use nizho_sensors::{find_uses, EventFilter, Kind, Use};
+use state::Reading;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use std::cell::RefCell;
@@ -33,6 +38,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CSS: &str = "window.dots { background: transparent; }";
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const SAFETY_REFRESH: Duration = Duration::from_secs(60);
+// After a failed read, look again this often until one succeeds.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(10);
 // A burst of events (for example volume changes during a call) cannot delay a read longer than this.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 
@@ -51,7 +58,7 @@ fn snapshot() -> Option<Vec<Use>> {
 
 /// Watch the graph on background threads; send a fresh list of captures whenever it may have changed.
 /// `wake` is written to after each send so the main loop sleeps until there is news.
-fn watch(tx: mpsc::Sender<Vec<Use>>, mut wake: UnixStream) {
+fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
     let (ev_tx, ev_rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut backoff = Duration::from_secs(3);
@@ -90,7 +97,8 @@ fn watch(tx: mpsc::Sender<Vec<Use>>, mut wake: UnixStream) {
         let mut last_run = Instant::now() - SAFETY_REFRESH;
         // Startup counts as an event, as before: the first read happens straight away.
         let mut pending: Option<(Instant, Instant)> = Some((Instant::now() - DEBOUNCE, Instant::now()));
-        let mut last_sent: Option<Vec<Use>> = None;
+        let mut last_sent: Option<Reading> = None;
+        let mut refresh = SAFETY_REFRESH;
         // NIZHO_DOTS_DEBUG=1 prints how often the graph is re-read (for tuning idle cost).
         let debug = std::env::var_os("NIZHO_DOTS_DEBUG").is_some();
         let mut count = 0u64;
@@ -98,7 +106,7 @@ fn watch(tx: mpsc::Sender<Vec<Use>>, mut wake: UnixStream) {
             // Sleep until the debounce ends or the safety refresh is due; an event ends the sleep early.
             let wait = match pending {
                 Some((last, first)) => DEBOUNCE.saturating_sub(last.elapsed()).min(MAX_WAIT.saturating_sub(first.elapsed())),
-                None => SAFETY_REFRESH.saturating_sub(last_run.elapsed()),
+                None => refresh.saturating_sub(last_run.elapsed()),
             };
             match ev_rx.recv_timeout(wait) {
                 Ok(()) => {
@@ -117,14 +125,14 @@ fn watch(tx: mpsc::Sender<Vec<Use>>, mut wake: UnixStream) {
                 count += 1;
                 eprintln!("snapshot #{count} took {:?}", started.elapsed());
             }
-            if let Some(uses) = result {
-                if last_sent.as_ref() != Some(&uses) {
-                    last_sent = Some(uses.clone());
-                    if tx.send(uses).is_err() {
-                        return;
-                    }
-                    let _ = wake.write_all(&[1]);
+            refresh = if result.is_some() { SAFETY_REFRESH } else { RETRY_AFTER_FAILURE };
+            // A failed read is sent on as "unknown": the list from before is not kept.
+            if let Some(reading) = state::to_send(&last_sent, result) {
+                last_sent = Some(reading.clone());
+                if tx.send(reading).is_err() {
+                    return;
                 }
+                let _ = wake.write_all(&[1]);
             }
         }
     });
@@ -137,6 +145,7 @@ const INTROSPECTION_XML: &str = r#"
 <node>
   <interface name="org.nizho.PrivacyIndicator">
     <property name="Captures" type="s" access="read"/>
+    <property name="State" type="s" access="read"/>
     <property name="RunScreen" type="s" access="read"/>
     <property name="RunInMs" type="u" access="read"/>
     <method name="SetAnchor">
@@ -199,9 +208,8 @@ type ConnRef = Rc<RefCell<Option<gio::DBusConnection>>>;
 /// What the session bus shows: the current JSON, the connection once we have
 /// one, and the first-seen times behind it.
 struct Published {
-    json: Rc<RefCell<String>>,
+    board: Rc<RefCell<state::Board>>,
     conn: ConnRef,
-    since: state::Since,
 }
 
 fn valid_screen(s: &str) -> bool {
@@ -248,12 +256,13 @@ fn watch_sender(conn: &gio::DBusConnection, sender: &str, shared: &SharedRef) {
     shared.borrow_mut().watchers.insert(sender.to_string(), unwatch);
 }
 
-/// Own the name and serve `Captures`, `RunScreen`, `RunInMs` and `SetAnchor`.
+/// Own the name and serve `Captures`, `State`, `RunScreen`, `RunInMs` and `SetAnchor`.
 /// If the name is taken (another instance), say so once and carry on without the bus.
 fn publish_start(shared: &SharedRef) -> Published {
-    let json = Rc::new(RefCell::new(String::from("[]")));
+    // Nothing has been read yet: the board starts as State "unknown".
+    let board = Rc::new(RefCell::new(state::Board::default()));
     let conn: ConnRef = Rc::new(RefCell::new(None));
-    let (json_get, conn_set, conn_lost, shared) = (json.clone(), conn.clone(), conn.clone(), shared.clone());
+    let (json_get, conn_set, conn_lost, shared) = (board.clone(), conn.clone(), conn.clone(), shared.clone());
     let owner = gio::bus_own_name(
         gio::BusType::Session,
         BUS_NAME,
@@ -303,7 +312,8 @@ fn publish_start(shared: &SharedRef) -> Published {
                     }
                 })
                 .property(move |_, _, _, _, prop| match prop {
-                    "Captures" => json_get.borrow().to_variant(),
+                    "Captures" => json_get.borrow().json.to_variant(),
+                    "State" => json_get.borrow().state.to_variant(),
                     "RunScreen" => shared_get.borrow().run_screen.to_variant(),
                     "RunInMs" => (motion::RUN_IN_MS * shared_get.borrow().slowmo).to_variant(),
                     _ => ().to_variant(),
@@ -323,7 +333,7 @@ fn publish_start(shared: &SharedRef) -> Published {
         },
     );
     std::mem::forget(owner);
-    Published { json, conn, since: HashMap::new() }
+    Published { board, conn }
 }
 
 /// Announce one changed property on the bus (nothing happens before we have a connection).
@@ -339,15 +349,21 @@ fn emit_changed(conn: &ConnRef, prop: &str, value: glib::Variant) {
     }
 }
 
-/// Recompute the JSON for `uses`; announce it only if the text changed.
-fn publish(p: &mut Published, uses: &[Use]) {
+/// Take a reading onto the bus; announce `Captures` and `State` only when they changed.
+fn publish(p: &mut Published, reading: &Reading) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let text = state::render(uses, &mut p.since, now);
-    if *p.json.borrow() == text {
-        return;
+    let (captures_changed, state_changed) = p.board.borrow_mut().apply(reading, now);
+    let (text, state) = {
+        let b = p.board.borrow();
+        (b.json.clone(), b.state)
+    };
+    // State first: a reader that gets the emptied list already knows it means "not checked".
+    if state_changed {
+        emit_changed(&p.conn, "State", state.to_variant());
     }
-    *p.json.borrow_mut() = text.clone();
-    emit_changed(&p.conn, "Captures", text.to_variant());
+    if captures_changed {
+        emit_changed(&p.conn, "Captures", text.to_variant());
+    }
 }
 
 fn monitors_of(display: &gdk::Display) -> Vec<gdk::Monitor> {
@@ -629,7 +645,7 @@ fn build(app: &gtk4::Application) {
         }
     });
 
-    let (tx, rx) = mpsc::channel::<Vec<Use>>();
+    let (tx, rx) = mpsc::channel::<Reading>();
     // The worker writes a byte here after each send; the main loop sleeps on it instead of a timer.
     let (wake_rx, wake_tx) = UnixStream::pair().expect("socketpair");
     let _ = wake_rx.set_nonblocking(true);
@@ -700,8 +716,13 @@ fn build(app: &gtk4::Application) {
                 Err(_) => break,
             }
         }
-        while let Ok(uses) = rx.try_recv() {
-            publish(&mut published, &uses);
+        while let Ok(reading) = rx.try_recv() {
+            publish(&mut published, &reading);
+            // Unknown shows no dots: a dot is only drawn for a capture a read has found.
+            let uses = match reading {
+                Reading::Known(uses) => uses,
+                Reading::Unknown => Vec::new(),
+            };
             shared.borrow_mut().uses = uses.clone();
             update_corners(&shared);
             let new: Vec<Kind> = uses.iter().map(|u| u.kind).collect();
