@@ -82,6 +82,17 @@ same user, or network-accessible local services. Real Firefox startup, downloads
 audio, video and denied access still need guest tests. A shell smoke test alone
 does not prove every browser path works.
 
+### Brave from Flathub
+
+This applies only to Brave installed as a Flatpak. Nizho sets
+`ZYPAK_ZYGOTE_STRATEGY_SPAWN=0` for it once per person at sign-in
+(`system/flatpak-defaults.conf`), because Brave froze on one laptop while its tabs
+shared a helper process. The cost: Brave's graphics process then runs with the
+permissions the app has as a Flatpak, minus the network, instead of a tighter sandbox
+of its own. Each tab still gets its own. To undo it, run
+`flatpak override --user --unset-env=ZYPAK_ZYGOTE_STRATEGY_SPAWN com.brave.Browser`;
+Nizho does not set it again.
+
 ## Network privacy
 
 - **DNS:** checks strict DNS-over-TLS policy for the system resolver and its DNS

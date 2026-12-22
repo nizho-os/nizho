@@ -77,6 +77,9 @@ on:
       - "system/nizho-display-scale"
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
+      - "system/nizho-flatpak-defaults"
+      - "system/flatpak-defaults.conf"
+      - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
@@ -193,6 +196,9 @@ on:
       - "system/nizho-display-scale"
       - "system/autostart/**"
       - "scripts/test-display-scale.py"
+      - "system/nizho-flatpak-defaults"
+      - "system/flatpak-defaults.conf"
+      - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
@@ -295,6 +301,8 @@ jobs:
         run: shellcheck scripts/vm-switch-snapshot.sh && bash -n scripts/vm-switch-snapshot.sh && python3 -I scripts/test-vm-switch-compare.py
       - name: Test the display scale step with made-up EDIDs and a fake kscreen-doctor
         run: python3 -I scripts/test-display-scale.py
+      - name: Test the Flatpak defaults step against a fake flatpak
+        run: shellcheck system/nizho-flatpak-defaults && sh -n system/nizho-flatpak-defaults && python3 -I scripts/test-flatpak-defaults.py
       - name: Test the Windows program handler against a fake flatpak
         run: python3 -m py_compile system/nizho-windows-app && python3 -I scripts/test-windows-app.py
       - name: Test nizho-dev against a fake distrobox and podman

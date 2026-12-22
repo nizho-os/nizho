@@ -255,8 +255,15 @@ def probe_fingerprint():
     return ["- Fingerprint reader: " + note + " (a guess from the vendor ID, confirm in the checklist)"]
 
 
+def in_desktop_session():
+    """True when this runs inside a desktop session. kscreen-doctor is a Qt program: started without one
+    (over SSH, on a text console) it cannot open a display and aborts, which leaves a crash record
+    behind each time. The files under /sys below give the screen's modes without it."""
+    return bool(os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"))
+
+
 def probe_display():
-    txt = run(["kscreen-doctor", "-o"])
+    txt = run(["kscreen-doctor", "-o"]) if in_desktop_session() else None
     if txt:
         txt = re.sub(r"\x1b\[[0-9;]*m", "", txt)
         modes = re.findall(r"\d+x\d+@[\d.]+\*", txt)
