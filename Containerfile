@@ -156,6 +156,9 @@ COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
+# How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
+# with capped output, so nothing a program prints piles up inside plasmashell (system/nizho-shell-run).
+COPY system/nizho-shell-run /usr/libexec/nizho-shell-run
 # Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
 # unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
 COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
@@ -770,6 +773,8 @@ COPY desktop/plasma-search /usr/share/plasma/plasmoids/org.nizho.search
 COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
 COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quicksettings
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
+# The widgets start programs through nizho-shell-run, which needs these three.
+RUN test -x /usr/bin/kstart && test -x /usr/bin/timeout && test -x /usr/bin/bash
 # Apps pinned in the launcher for a new account. Fedora's kde-settings pins
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
 # first in XDG_CONFIG_DIRS, so this list is the one Plasma reads.
@@ -1006,7 +1011,7 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
     systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \

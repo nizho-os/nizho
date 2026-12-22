@@ -180,7 +180,10 @@ Item {
     P5Support.DataSource {
         id: privacy
 
-        readonly property string statusCommand: "nizho-privacy-tray --status"
+        // Programs are started through this helper: apps get a systemd unit of their own and print nothing
+        // back, short commands are time-limited and their output capped (system/nizho-shell-run).
+        readonly property string shellRun: "/usr/libexec/nizho-shell-run "
+        readonly property string statusCommand: shellRun + "read 3 nizho-privacy-tray --status"
         property string level: "unknown"
         property string header: ""
 
@@ -192,9 +195,9 @@ Item {
             connectSource(statusCommand);
         }
 
-        function run(command) {
-            disconnectSource(command);
-            connectSource(command);
+        function run(args) {
+            disconnectSource(shellRun + args);
+            connectSource(shellRun + args);
         }
 
         onNewData: (source, data) => {
@@ -680,7 +683,7 @@ Item {
                 PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
 
                 onClicked: {
-                    privacy.run("kstart --application nizho-dashboard");
+                    privacy.run("app org.nizho.dashboard");
                     root.expanded = false;
                 }
 

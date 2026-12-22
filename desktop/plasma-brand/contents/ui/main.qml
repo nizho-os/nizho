@@ -17,6 +17,9 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
     // The name opens the launcher, as the mark beside it does: people click either.
+    // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
+    // nothing back, short commands are time-limited and their output capped (system/nizho-shell-run).
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
     P5Support.DataSource { id: run; engine: "executable"; onNewData: (s, d) => disconnectSource(s) }
 
     fullRepresentation: Item {
@@ -48,7 +51,7 @@ PlasmoidItem {
         MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: run.connectSource("dbus-send --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu")
+            onClicked: run.connectSource(root.shellRun + "read 5 dbus-send --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu")
         }
     }
 }

@@ -19,9 +19,12 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
 
+    // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
+    // nothing back, short commands are time-limited and their output capped (system/nizho-shell-run).
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
     P5Support.DataSource { id: run; engine: "executable"; onNewData: (s, d) => disconnectSource(s) }
     // Opens Nizho's own launcher with its search field focused (raw KRunner looked like another system).
-    function open() { run.connectSource("dbus-send --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu") }
+    function open() { run.connectSource(shellRun + "read 5 dbus-send --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.activateLauncherMenu") }
 
     fullRepresentation: Item {
         id: btn

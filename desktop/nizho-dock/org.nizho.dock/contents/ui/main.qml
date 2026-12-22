@@ -47,7 +47,7 @@ PlasmoidItem {
         const id = Plasmoid.containment ? Plasmoid.containment.id : -1;
         if (id < 0) return;
         const mode = Plasmoid.configuration.autoHide ? "autohide" : "none";
-        runner.connectSource("dbus-send --session --type=method_call --dest=org.kde.plasmashell"
+        runner.connectSource(shellRun + "read 5 dbus-send --session --type=method_call --dest=org.kde.plasmashell"
             + " /PlasmaShell org.kde.PlasmaShell.evaluateScript"
             + " string:\"panelById(" + id + ").hiding = '" + mode + "'\"");
     }
@@ -57,6 +57,9 @@ PlasmoidItem {
         applyAutoHide();
     }
 
+    // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
+    // nothing back, short commands are time-limited and their output capped (system/nizho-shell-run).
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
     P5Support.DataSource {
         id: runner
         engine: "executable"

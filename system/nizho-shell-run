@@ -1,0 +1,67 @@
+#!/bin/bash
+# nizho-shell-run: how the desktop bar's widgets start a program.
+#
+# The widgets run inside plasmashell and start programs through Plasma's "executable" data
+# engine. That engine keeps everything the program prints (stdout and stderr) in plasmashell's
+# memory until the program ends, then copies it again as text. An app that printed without end
+# made plasmashell grow until the kernel closed the desktop (laptop report, 22 December 2026;
+# measured here: 400 MB printed = 1.4 GB peak in the host process). A program started directly
+# also stays in plasmashell's own systemd unit, so its memory counts as the desktop's.
+#
+#   nizho-shell-run app <desktop-id>            start an installed app
+#   nizho-shell-run cmd <program> [args...]     start a program that has no desktop file
+#   nizho-shell-run read <seconds> <program> [args...]
+#                                               run a short command whose answer a widget needs
+#
+# app and cmd hand the start to KDE (kstart), which gives the app a systemd unit of its own
+# under app.slice, with start-up feedback. Nothing is printed back to the widget.
+# read stops the command after <seconds>, drops stderr and passes on at most 8 KiB of stdout.
+# Its exit status is the command's (124 when it ran out of time). Anything the command left running
+# in the background is ended with it.
+set -o pipefail
+LIMIT=8192
+
+usage() {
+    echo "usage: nizho-shell-run app <desktop-id> | cmd <program> [args...] | read <seconds> <program> [args...]" >&2
+    exit 64
+}
+
+mode=${1:-}
+[ $# -gt 0 ] && shift
+case "$mode" in
+    app)
+        if [ $# -ne 1 ] || [ -z "$1" ]; then usage; fi
+        exec kstart --application "$1" </dev/null >/dev/null 2>&1
+        ;;
+    cmd)
+        [ $# -ge 1 ] || usage
+        exec kstart -- "$@" </dev/null >/dev/null 2>&1
+        ;;
+    read)
+        [ $# -ge 2 ] || usage
+        secs=$1
+        shift
+        case "$secs" in ''|*[!0-9]*) usage ;; esac
+        # timeout puts the command in a process group of its own (group id = timeout's PID). When the
+        # command ends, for any reason, whatever it left running in that group is ended too: a
+        # background child would otherwise live on, and keep the pipe open so that head never returns.
+        # head has a time limit of its own for a child that left the group and still holds the pipe.
+        {
+            timeout -k 2 "$secs" "$@" </dev/null 2>/dev/null &
+            group=$!
+            wait "$group"
+            status=$?
+            if kill -TERM -- "-$group" 2>/dev/null; then
+                for _ in 1 2 3 4 5; do
+                    kill -0 -- "-$group" 2>/dev/null || break
+                    sleep 0.1
+                done
+                kill -KILL -- "-$group" 2>/dev/null
+            fi
+            exit "$status"
+        } | timeout -k 1 "$((secs + 4))" head -c "$LIMIT"
+        ;;
+    *)
+        usage
+        ;;
+esac

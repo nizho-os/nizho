@@ -114,12 +114,15 @@ PlasmoidItem {
     readonly property string runScreen: capWatch.registered ? String(capProps.properties.RunScreen || "") : ""
     readonly property int runInMs: Number(capProps.properties.RunInMs) || 320
 
+    // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
+    // nothing back, short commands are time-limited and their output capped (system/nizho-shell-run).
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
     P5Support.DataSource { id: launcher; engine: "executable"; onNewData: (s, d) => disconnectSource(s) }
     Timer { interval: 10000; running: true; repeat: true; onTriggered: root.nowSecs = Date.now() / 1000 }
 
     function openDashboard() {
         root.expanded = false
-        launcher.connectSource("nizho-dashboard")
+        launcher.connectSource(shellRun + "app org.nizho.dashboard")
     }
 
     compactRepresentation: Item {

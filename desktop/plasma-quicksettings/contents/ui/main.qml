@@ -70,6 +70,9 @@ PlasmoidItem {
     function clock(d) { return d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat) }
 
     // --- running commands ---------------------------------------------------------------
+    // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
+    // nothing back, short commands are time-limited and their output capped (system/nizho-shell-run).
+    readonly property string shellRun: "/usr/libexec/nizho-shell-run "
     property var pending: ({})
     P5Support.DataSource {
         id: exec
@@ -81,15 +84,16 @@ PlasmoidItem {
             if (cb) cb(data["exit code"], String(data["stdout"] || ""))
         }
     }
-    function run(cmd, cb) {
+    // args is what nizho-shell-run gets: "read <seconds> <command>", "app <desktop-id>" or "cmd <program>".
+    function run(args, cb) {
         // A unique tail keeps two identical commands from sharing one source.
-        var src = cmd + " # " + Date.now() + Math.random()
-        pending[src] = cb
-        exec.connectSource(src)
+        var tail = " # " + Date.now() + Math.random()
+        pending[shellRun + args + tail] = cb
+        exec.connectSource(shellRun + args + tail)
     }
 
     function refresh() {
-        run("sh -c 'nmcli -t -f TYPE dev | grep -qx wifi || { echo none; exit 0; }; timeout 3 nmcli -t -f WIFI g; timeout 3 nmcli -t -f ACTIVE,SSID dev wifi | sed -n \"s/^yes://p\" | head -1'",
+        run("read 8 sh -c 'nmcli -t -f TYPE dev | grep -qx wifi || { echo none; exit 0; }; timeout 3 nmcli -t -f WIFI g; timeout 3 nmcli -t -f ACTIVE,SSID dev wifi | sed -n \"s/^yes://p\" | head -1'",
             function (code, out) {
                 var l = out.trim().split("\n")
                 if (code !== 0) { root.wifi = "unknown"; return }
@@ -97,21 +101,21 @@ PlasmoidItem {
                 root.wifi = l[0] === "enabled" ? "on" : "off"
                 root.wifiName = l.length > 1 ? l[1] : ""
             })
-        run("sh -c 'timeout 2 bluetoothctl show 2>/dev/null | grep -m1 Powered: || echo none'", function (code, out) {
+        run("read 3 sh -c 'timeout 2 bluetoothctl show 2>/dev/null | grep -m1 Powered: || echo none'", function (code, out) {
             var t = out.trim()
             root.bt = t === "none" || t.length === 0 ? "none" : t.indexOf("yes") >= 0 ? "on" : "off"
         })
         // The state file the phone-link helper writes. Anyone can read it; asking firewalld instead needs an
         // administrator password, and opening this panel must never ask for one (VM test, 12 November 2026).
-        run("cat /etc/nizho/phone-link", function (code, out) {
+        run("read 2 cat /etc/nizho/phone-link", function (code, out) {
             root.phone = out.trim() === "on" ? "on" : "off"
         })
-        run("timeout 2 wpctl get-volume @DEFAULT_AUDIO_SINK@", function (code, out) {
+        run("read 2 wpctl get-volume @DEFAULT_AUDIO_SINK@", function (code, out) {
             var m = /Volume:\s*([0-9.]+)/.exec(out)
             root.volume = code === 0 && m ? Math.min(1, Number(m[1])) : -1
             root.muted = out.indexOf("MUTED") >= 0
         })
-        run("sh -c 'timeout 2 busctl --user --json=short get-property org.kde.ScreenBrightness /org/kde/ScreenBrightness/display0 org.kde.ScreenBrightness.Display Brightness MaxBrightness'",
+        run("read 3 sh -c 'timeout 2 busctl --user --json=short get-property org.kde.ScreenBrightness /org/kde/ScreenBrightness/display0 org.kde.ScreenBrightness.Display Brightness MaxBrightness'",
             function (code, out) {
                 var l = out.trim().split("\n")
                 try {
@@ -125,11 +129,11 @@ PlasmoidItem {
 
     function toggleWifi() {
         if (wifi !== "on" && wifi !== "off") return
-        run("timeout 5 nmcli radio wifi " + (wifi === "on" ? "off" : "on"), function () { refresh() })
+        run("read 5 nmcli radio wifi " + (wifi === "on" ? "off" : "on"), function () { refresh() })
     }
     function toggleBt() {
         if (bt !== "on" && bt !== "off") return
-        run("timeout 5 bluetoothctl power " + (bt === "on" ? "off" : "on"), function () { refresh() })
+        run("read 5 bluetoothctl power " + (bt === "on" ? "off" : "on"), function () { refresh() })
     }
     function toggleDnd() {
         if (dnd) {
@@ -147,13 +151,14 @@ PlasmoidItem {
         if (phone !== "on" && phone !== "off") return
         // Turning on goes through Settings > Internet, which shows the warning and offers to mark this
         // network as home first. Turning off is the same helper and password prompt as there.
-        if (phone === "off") { launch("env NIZHO_SETTINGS_PAGE=Internet nizho-settings-gtk"); return }
+        if (phone === "off") { launch("cmd env NIZHO_SETTINGS_PAGE=Internet nizho-settings-gtk"); return }
         busy = true
-        run("pkexec /usr/libexec/nizho-phone-link off", function () { root.busy = false; refresh() })
+        // Waits for the password window; five minutes, then it is given up.
+        run("read 300 pkexec /usr/libexec/nizho-phone-link off", function () { root.busy = false; refresh() })
     }
-    function launch(cmd) {
+    function launch(args) {
         root.expanded = false
-        run(cmd, function () {})
+        run(args, function () {})
     }
 
     compactRepresentation: Item {
@@ -336,7 +341,7 @@ PlasmoidItem {
                     Accessible.description: i18n("For apps from App Library")
                     Keys.onReturnPressed: clicked()
                     Keys.onEnterPressed: clicked()
-                    onClicked: root.launch("nizho-perms")
+                    onClicked: root.launch("app org.nizho.perms")
                     background: Rectangle {
                         radius: Kirigami.Units.cornerRadius * 2
                         color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, permsButton.hovered ? 0.10 : 0)
@@ -415,7 +420,7 @@ PlasmoidItem {
                 enabled: root.volume >= 0
                 value: root.volume >= 0 ? Math.round(root.volume * 100) : 0
                 Accessible.name: i18n("Volume")
-                onMoved: root.run("timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ " + (value / 100).toFixed(2), function () {})
+                onMoved: root.run("read 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ " + (value / 100).toFixed(2), function () {})
             }
             PlasmaComponents.Label { visible: root.volume < 0; text: i18n("No sound output"); font: Kirigami.Theme.smallFont; opacity: 0.8 }
         }
@@ -430,7 +435,7 @@ PlasmoidItem {
                 enabled: root.bright >= 0 && root.brightMax > 0
                 value: Math.max(0, root.bright)
                 Accessible.name: i18n("Brightness")
-                onMoved: root.run("timeout 2 busctl --user call org.kde.ScreenBrightness /org/kde/ScreenBrightness/display0 org.kde.ScreenBrightness.Display SetBrightness iu " + Math.round(value) + " 0", function () {})
+                onMoved: root.run("read 2 busctl --user call org.kde.ScreenBrightness /org/kde/ScreenBrightness/display0 org.kde.ScreenBrightness.Display SetBrightness iu " + Math.round(value) + " 0", function () {})
             }
             PlasmaComponents.Label { visible: !(root.bright >= 0 && root.brightMax > 0); text: i18n("Not adjustable here"); font: Kirigami.Theme.smallFont; opacity: 0.8 }
         }
@@ -444,7 +449,7 @@ PlasmoidItem {
                 enabled: root.wifi === "on" || root.wifi === "off"
                 text: i18n("Wi-Fi networks…")
                 icon.name: "network-wireless-symbolic"
-                onClicked: root.launch("nizho-wifi")
+                onClicked: root.launch("app org.nizho.wifi")
             }
             PlasmaComponents.ToolButton {
                 Layout.fillWidth: true
@@ -453,7 +458,7 @@ PlasmoidItem {
                 enabled: root.bt === "on" || root.bt === "off"
                 text: i18n("Bluetooth devices…")
                 icon.name: "network-bluetooth-symbolic"
-                onClicked: root.launch("nizho-bluetooth")
+                onClicked: root.launch("app org.nizho.bluetooth")
             }
         }
 
@@ -465,7 +470,7 @@ PlasmoidItem {
                 Keys.onEnterPressed: clicked()
                 text: i18n("All settings")
                 icon.name: "configure-symbolic"
-                onClicked: root.launch("nizho-settings-gtk")
+                onClicked: root.launch("app org.nizho.settings")
             }
             Item { Layout.fillWidth: true }
             PlasmaComponents.ToolButton {
@@ -474,7 +479,7 @@ PlasmoidItem {
                 icon.name: "system-lock-screen-symbolic"
                 Accessible.name: i18n("Lock screen")
                 PlasmaComponents.ToolTip { text: i18n("Lock screen") }
-                onClicked: root.launch("loginctl lock-session")
+                onClicked: root.launch("read 5 loginctl lock-session")
             }
             PlasmaComponents.ToolButton {
                 Keys.onReturnPressed: clicked()
@@ -482,7 +487,7 @@ PlasmoidItem {
                 icon.name: "system-shutdown-symbolic"
                 Accessible.name: i18n("Shut down, restart or sign out")
                 PlasmaComponents.ToolTip { text: i18n("Shut down, restart or sign out") }
-                onClicked: root.launch("busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptAll")
+                onClicked: root.launch("read 5 busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptAll")
             }
         }
     }
