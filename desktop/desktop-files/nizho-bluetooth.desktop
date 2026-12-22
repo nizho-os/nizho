@@ -5,5 +5,5 @@ Comment=Pair and connect Bluetooth devices
 Exec=nizho-bluetooth
 Icon=nizho-bluetooth
 Keywords=bluetooth;wireless;headphones;speaker;keyboard;mouse;pair;
-Categories=System;Hardware;
+Categories=Settings;HardwareSettings;
 NoDisplay=true
