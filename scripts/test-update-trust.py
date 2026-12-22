@@ -159,10 +159,90 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(trust.check()[0], trust.OPEN)
         Root(self, policy=with_rule(), follows="localhost/nizho:dev", transport="containers-storage")
         self.assertEqual(trust.check()[0], trust.UNKNOWN)
-        Root(self, policy=with_rule(), follows=None)
+
+    def test_an_unknown_followed_image_is_cannot_tell_and_no_other_image_is_judged(self):
+        """T1: with no status file the tool used to judge Nizho's own address and say "required"."""
+        root = Root(self, policy=with_rule(), follows=None)
         state, lines = trust.check()
-        self.assertEqual(state, trust.REQUIRED)
+        self.assertEqual(state, trust.UNKNOWN)
         self.assertIn("Could not read which image", lines[0])
+        self.assertNotIn("required", "\n".join(lines))
+        root.write(trust.STATUS_FILE, b'{"status": {"booted": null, "staged": null}}')
+        self.assertEqual(trust.check()[0], trust.UNKNOWN)
+        root.write(trust.WARNING_FILE, b"old")
+        done = root.run("boot")
+        self.assertEqual(done.returncode, 0)
+        self.assertNotIn("a signature is required", done.stderr)
+        warning = root.file(trust.WARNING_FILE).read_text()
+        self.assertIn("Could not read which image", warning)
+        self.assertNotIn("repair", warning)
+        self.assertEqual(root.run("check", "--image", NIZHO + ":latest").returncode, trust.REQUIRED)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
+    def test_a_user_who_cannot_look_into_roots_home_gets_cannot_tell(self):
+        """T2: root's own policy file accepted anything, and a normal user was told "required"."""
+        root = Root(self, policy=with_rule())
+        root.write("/root/.config/containers/policy.json", json.dumps(FEDORA).encode())
+        self.assertEqual(root.run("check").returncode, trust.OPEN)
+        os.chmod(root.file("/root"), 0)
+        self.addCleanup(os.chmod, root.file("/root"), 0o700)
+        done = root.run("check")
+        self.assertEqual(done.returncode, trust.UNKNOWN, done.stdout)
+        self.assertIn("sudo", done.stdout)
+        self.assertNotIn("is required", done.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_a_policy_file_the_user_may_not_read_is_cannot_tell(self):
+        root = Root(self, policy=with_rule())
+        os.chmod(root.file(trust.ETC_POLICY), 0)
+        done = root.run("check")
+        self.assertEqual(done.returncode, trust.UNKNOWN)
+        self.assertIn("sudo", done.stdout)
+
+    def test_an_address_without_a_tag_is_looked_up_as_latest(self):
+        """T7: skopeo adds :latest, so a rule for that tag decides."""
+        policy = with_rule()
+        policy["transports"]["docker"][NIZHO + ":latest"] = [{"type": "insecureAcceptAnything"}]
+        Root(self, policy=policy, follows=NIZHO)
+        state, lines = trust.check()
+        self.assertEqual(state, trust.OPEN, lines)
+        self.assertEqual(trust.scopes(NIZHO)[:2], [NIZHO + ":latest", NIZHO])
+        self.assertEqual(trust.scopes("localhost:5000/nizho")[0], "localhost:5000/nizho:latest")
+
+    def test_one_address_in_two_registry_files_is_updates_refused(self):
+        """T5b: skopeo refuses every registry image then ("defined both in")."""
+        root = Root(self, policy=with_rule())
+        root.write("/etc/containers/registries.d/other.yaml",
+                   f"docker:\n  {NIZHO}:\n    use-sigstore-attachments: true\n".encode())
+        state, lines = trust.check()
+        self.assertEqual(state, trust.BROKEN, lines)
+        self.assertIn("other.yaml", "\n".join(lines))
+        self.assertIn("nizho.yaml", "\n".join(lines))
+        # Without a rule the answer stays "accepted": the tool does not lean on the refusal.
+        root.write(trust.ETC_POLICY, json.dumps(FEDORA).encode())
+        state, lines = trust.check()
+        self.assertEqual(state, trust.OPEN)
+        self.assertIn("other.yaml", "\n".join(lines))
+        # default-docker in two files is the same mistake.
+        root = Root(self, policy=with_rule(), lookaside=b"default-docker:\n  use-sigstore-attachments: true\n")
+        root.write("/etc/containers/registries.d/default.yaml", b"default-docker:\n  lookaside: https://example.com\n")
+        self.assertEqual(trust.check()[0], trust.BROKEN)
+
+    def test_broken_json_names_the_way_back_and_deep_json_is_no_crash(self):
+        """T10, T11."""
+        root = Root(self, policy=b"{ not json")
+        done = root.run("check")
+        self.assertEqual(done.returncode, trust.UNKNOWN)
+        self.assertIn("sudo cp /usr/etc/containers/policy.json /etc/containers/policy.json", done.stdout)
+        root = Root(self, policy=b"[" * 200000)
+        done = root.run("check")
+        self.assertEqual(done.returncode, trust.UNKNOWN, done.stderr[-300:])
+        self.assertNotIn("Traceback", done.stderr)
+        done = root.run("boot")
+        self.assertEqual(done.returncode, 0, done.stderr[-300:])
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertEqual(root.file(trust.ETC_POLICY).read_bytes(), b"[" * 200000)
+        self.assertTrue(root.file(trust.WARNING_FILE).exists())
 
     def test_another_key_in_the_rule_is_pointed_out(self):
         rule = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/other.pub",
@@ -248,6 +328,103 @@ class BootTest(unittest.TestCase):
         self.assertEqual(root.file(trust.ETC_POLICY).read_bytes(), before)
         self.assertFalse(root.file(trust.STAMP).exists())
 
+    def test_the_stamp_is_in_etc_so_a_fresh_etc_gets_the_rule_again(self):
+        """T4: repair, go back a version, update again. The new /etc comes from the old one (no rule),
+        /var is shared. A stamp in /var would say "done" for a policy file it never saw."""
+        root = Root(self)
+        root.run("boot")
+        self.assertTrue(root.file("/etc/nizho/update-trust-1.done").exists())
+        self.assertEqual([str(f) for f in root.path.rglob("*") if "var" in f.relative_to(root.path).parts], [])
+        # The /etc of the version gone back to, carried into the next update: as before the repair.
+        root.write(trust.ETC_POLICY, json.dumps(FEDORA).encode())
+        for name in root.asides():
+            root.file("/" + name).unlink()
+        root.file(trust.STAMP).unlink()
+        self.assertEqual(root.run("check").returncode, trust.OPEN)
+        root.run("boot")
+        self.assertEqual(root.policy()["transports"]["docker"][NIZHO], trust.RULE)
+        self.assertEqual(root.run("check").returncode, trust.REQUIRED)
+        self.assertTrue(root.file(trust.STAMP).exists())
+
+    def test_an_old_stamp_in_var_without_a_sign_in_this_etc_does_not_count(self):
+        root = Root(self)
+        root.write(trust.OLD_STAMP, b"2026-12-22\n")
+        root.run("boot")
+        self.assertEqual(root.policy()["transports"]["docker"][NIZHO], trust.RULE)
+        self.assertTrue(root.file(trust.STAMP).exists())
+        self.assertFalse(root.file(trust.OLD_STAMP).exists())
+
+    def test_an_old_stamp_in_var_counts_when_the_earlier_run_changed_this_etc(self):
+        """The copy the earlier run made is still next to the policy file: a rule removed by hand stays out."""
+        root = Root(self)
+        root.write(trust.OLD_STAMP, b"2026-12-22\n")
+        root.write(trust.ETC_POLICY + ".before-nizho-20261222-101500", json.dumps(FEDORA).encode())
+        before = root.file(trust.ETC_POLICY).read_bytes()
+        root.run("boot")
+        self.assertEqual(root.file(trust.ETC_POLICY).read_bytes(), before)
+        self.assertIn(trust.OLD_STAMP, root.file(trust.STAMP).read_text())
+        self.assertFalse(root.file(trust.OLD_STAMP).exists())
+        self.assertIn("No signature is asked for", root.file(trust.WARNING_FILE).read_text())
+
+    def test_boot_never_replaces_a_registry_file_that_is_there(self):
+        """T5a: an edited nizho.yaml, with entries for other registries, was replaced."""
+        edited = (f"docker:\n  {NIZHO}:\n    use-sigstore-attachments: false\n"
+                  "  registry.example.com:\n    lookaside: https://example.com/sigs\n").encode()
+        root = Root(self, lookaside=edited)
+        before = {f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}
+        for _ in range(2):
+            self.assertEqual(root.run("boot").returncode, 0)
+            root.file(trust.WARNING_FILE).unlink()
+            self.assertEqual({f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}, before)
+        self.assertEqual(root.run("check").returncode, trust.OPEN)
+
+    def test_boot_adds_no_second_entry_for_a_repository_another_file_names(self):
+        """T5b, T5c: a second entry made skopeo refuse every registry image, and with a file that sorts
+        after nizho.yaml every start left one more copy."""
+        for name in ("aa-site.yaml", "zz-site.yaml"):
+            root = Root(self, lookaside=None)
+            root.write(f"/etc/containers/registries.d/{name}",
+                       f"docker:\n  {NIZHO}:\n    use-sigstore-attachments: false\n".encode())
+            before = {f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}
+            for _ in range(2):
+                root.run("boot")
+                root.file(trust.WARNING_FILE).unlink()
+                self.assertEqual({f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}, before, name)
+            done = root.run("repair")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(name, done.stdout)
+            self.assertEqual({f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}, before, name)
+
+    def test_a_registry_file_that_turns_the_lookup_on_elsewhere_is_enough(self):
+        root = Root(self, lookaside=None)
+        root.write("/etc/containers/registries.d/site.yaml",
+                   f"docker:\n  {NIZHO}:\n    use-sigstore-attachments: true\n".encode())
+        root.run("boot")
+        self.assertFalse(root.file(trust.LOOKASIDE).exists())
+        self.assertEqual(root.run("check").returncode, trust.REQUIRED)
+
+    def test_the_repair_hint_is_only_shown_for_nizhos_own_repository(self):
+        """T6."""
+        root = Root(self, policy=with_rule(), follows="ghcr.io/nizho-os/nizho-nvidia:latest")
+        root.run("boot")
+        warning = root.file(trust.WARNING_FILE).read_text()
+        self.assertIn("No signature is asked for", warning)
+        self.assertNotIn("To put Nizho's rule back", warning)
+        done = root.run("repair")
+        self.assertEqual(done.returncode, trust.OPEN, done.stdout)
+        self.assertIn("nizho-nvidia", done.stdout)
+
+    def test_a_linked_policy_file_is_left_alone_at_a_start(self):
+        """T8: the link was replaced by a plain file."""
+        root = Root(self, policy=None)
+        root.write("/etc/containers/site/policy.json", json.dumps(FEDORA).encode())
+        os.symlink("site/policy.json", root.file(trust.ETC_POLICY))
+        root.run("boot")
+        self.assertTrue(root.file(trust.ETC_POLICY).is_symlink())
+        self.assertEqual(json.loads(root.file("/etc/containers/site/policy.json").read_text()), FEDORA)
+        self.assertFalse(root.file(trust.STAMP).exists())
+        self.assertEqual(root.asides(), [])
+
     def test_missing_key_and_registry_entry_are_put_back_with_the_rule(self):
         root = Root(self, key=None, lookaside=None)
         root.run("boot")
@@ -295,6 +472,30 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(root.file(trust.LOOKASIDE).read_bytes(), YAML_TEXT)
         self.assertEqual(len(root.asides()), 2)  # the policy and the old key; there was no registry entry to keep
         self.assertEqual(root.leftovers(), [])
+
+    def test_repair_writes_through_a_linked_policy_file_and_keeps_the_link(self):
+        """T8."""
+        root = Root(self, policy=None)
+        root.write("/etc/containers/site/policy.json", json.dumps(FEDORA).encode())
+        os.symlink("site/policy.json", root.file(trust.ETC_POLICY))
+        done = root.run("repair")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(root.file(trust.ETC_POLICY).is_symlink())
+        self.assertEqual(json.loads(root.file("/etc/containers/site/policy.json").read_text())
+                         ["transports"]["docker"][NIZHO], trust.RULE)
+        self.assertEqual(root.leftovers(), [])
+
+    def test_repair_stops_when_two_registry_files_name_one_address(self):
+        root = Root(self)
+        root.write("/etc/containers/registries.d/other.yaml",
+                   b"docker:\n  registry.example.com:\n    lookaside: https://a\n")
+        root.write("/etc/containers/registries.d/third.yaml",
+                   b"docker:\n  registry.example.com:\n    lookaside: https://b\n")
+        before = {f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}
+        done = root.run("repair")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("third.yaml", done.stdout)
+        self.assertEqual({f: f.read_bytes() for f in root.path.rglob("*") if f.is_file()}, before)
 
     def test_repair_on_a_whole_system_changes_nothing(self):
         root = Root(self, policy=with_rule())
@@ -375,6 +576,38 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("ExecStart=/usr/libexec/nizho-update-trust boot", unit)
         self.assertIn("After=nizho-bootc-status.service", unit)
         self.assertIn("Type=oneshot", unit)
+
+    def test_the_unit_is_limited_to_the_folders_the_tool_writes_and_runs_before_the_automatic_update(self):
+        """T12. Every folder the tool writes below must be writable for the unit, and nothing wider."""
+        lines = (REPO / "system" / "systemd" / "nizho-update-trust.service").read_text().splitlines()
+        for line in ("Before=bootc-fetch-apply-updates.service", "NoNewPrivileges=yes", "PrivateNetwork=yes",
+                     "ProtectSystem=strict", "ProtectHome=read-only", "ConfigurationDirectory=nizho",
+                     "RuntimeDirectory=nizho", "RuntimeDirectoryPreserve=yes"):
+            self.assertIn(line, lines)
+        writable = next(l for l in lines if l.startswith("ReadWritePaths=")).split("=", 1)[1].split()
+        self.assertEqual(sorted(w.lstrip("-") for w in writable),
+                         ["/etc/containers", "/etc/pki/containers", "/var/lib/nizho"])
+        writable = [w.lstrip("-") for w in writable] + ["/etc/nizho", "/run/nizho"]
+        for path in (trust.ETC_POLICY, trust.KEY, trust.LOOKASIDE, trust.STAMP, trust.WARNING_FILE, trust.OLD_STAMP):
+            self.assertTrue(any(path.startswith(w + "/") for w in writable), path)
+
+    def test_the_document_says_no_more_than_the_tool_does(self):
+        """T3, T9, T14, T15 and the places the document names."""
+        text = (REPO / "docs" / "UPDATE-SIGNATURES.md").read_text()
+        flat = " ".join(text.split())
+        self.assertNotIn("fails closed", flat)
+        self.assertNotIn("any user can run it", flat)
+        self.assertNotIn("no wider rule decides", flat)
+        self.assertNotIn("/var/lib/nizho/update-trust-1.done`) it adds", flat)
+        for piece in ("Without the rule, unsigned images are accepted. Without the key or the lookup entry, "
+                      "every update is refused.",
+                      "A Nizho computer with the shipped policy refuses",
+                      "no wider rule asks for a signature or rejects the image",
+                      "`check` does not notice this",
+                      "Run it with sudo",
+                      f"stamp `{trust.STAMP}`",
+                      f"sudo cp {trust.SHIPPED_ETC_POLICY} {trust.ETC_POLICY}"):
+            self.assertIn(piece, flat, piece)
 
 
 if __name__ == "__main__":
