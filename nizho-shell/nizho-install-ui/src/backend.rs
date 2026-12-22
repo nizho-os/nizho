@@ -435,6 +435,17 @@ pub struct Choice {
     pub destructive: bool,
 }
 
+/// The backup reminder at the top of the review's partition list, by install mode. Page 1 says
+/// it once; this repeats it where the choice is confirmed. An empty disk has nothing to lose,
+/// so it gets no line.
+pub fn backup_line(mode: &str) -> Option<&'static str> {
+    match mode {
+        "erase" => Some("Erasing deletes every file on this disk. Copy the files you want to keep to another disk first."),
+        "free" => Some("Changing partitions can go wrong, and files on this disk can be lost. Back them up to another disk first."),
+        _ => None,
+    }
+}
+
 /// The choices for one disk, from the probe and the backend's answer for each mode.
 /// A disk that holds the running system gives none. Refused modes are dropped, except
 /// "next to Windows", whose refusal says how to make room.
@@ -594,6 +605,25 @@ mod tests {
         }
         let c = choices(&disk(true, 4, 50 * GIB), &p, &Said::Refused("x".into()), &plan(77 * GIB));
         assert!(c[0].sub.starts_with("Nizho gets 50.5 GB of free space"), "{}", c[0].sub);
+    }
+
+    #[test]
+    fn the_review_repeats_the_backup_warning_for_erase_and_for_installing_beside() {
+        let erase = backup_line("erase").unwrap();
+        let beside = backup_line("free").unwrap();
+        assert_ne!(erase, beside);
+        assert!(erase.contains("deletes every file on this disk") && erase.contains("another disk first"));
+        assert!(beside.contains("Changing partitions can go wrong") && beside.contains("Back them up to another disk first"));
+        // An empty disk holds nothing to back up; an unknown mode gets no made-up line.
+        assert_eq!(backup_line("empty"), None);
+        assert_eq!(backup_line(""), None);
+        for line in [erase, beside] {
+            assert!(line.len() <= 110, "one short line: {line}");
+            let l = line.to_lowercase();
+            for word in ["safe", "secure", "protected", "verified", "100%", "guarantee"] {
+                assert!(!l.contains(word), "{word} in {line}");
+            }
+        }
     }
 
     #[test]

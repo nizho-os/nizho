@@ -950,6 +950,10 @@ impl App {
             g
         };
         let disk = group("Partitions");
+        // The backup warning of page 1 again, where the change is confirmed.
+        if let Some(line) = backend::backup_line(&p.mode) {
+            disk.append(&dot_line(line, if p.mode == "erase" { "erase" } else { "" }));
+        }
         for line in p.review.iter().skip(1) {
             let kind = if line.starts_with("Creates") {
                 "create"
