@@ -766,6 +766,12 @@ COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
 # Tamil and Hindi typing: the helper setup runs, and the Tamil by-sound table for m17n.
 COPY system/nizho-typing /usr/bin/nizho-typing
 COPY system/typing/ta-nizho.mim /usr/share/m17n/ta-nizho.mim
+# With typing on, KDE's administrator password window does not use the typing program: Qt 6.11 no
+# longer marks a QML password box as hidden text, so fcitx5 let Tamil into it. The build stops if
+# KDE renames the unit the drop-in belongs to.
+COPY system/nizho-polkit-agent-env /usr/libexec/nizho-polkit-agent-env
+COPY system/systemd/plasma-polkit-agent/50-nizho-typing.conf /usr/lib/systemd/user/plasma-polkit-agent.service.d/50-nizho-typing.conf
+RUN grep -q '^ExecStart=.*polkit-kde-authentication-agent-1' /usr/lib/systemd/user/plasma-polkit-agent.service && command -v kreadconfig6 >/dev/null
 COPY system/nizho-plasma-firstrun /usr/libexec/nizho-plasma-firstrun
 COPY system/nizho-layout.js /usr/share/nizho/nizho-layout.js
 COPY desktop/plasma-launcher /usr/share/plasma/plasmoids/org.nizho.launcher
