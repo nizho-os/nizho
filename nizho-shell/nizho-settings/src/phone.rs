@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 const HELPER: &str = "/usr/libexec/nizho-phone-link";
 const STATE: &str = "/etc/nizho/phone-link";
 
-pub const OFF: &str = "Off. KDE Connect doesn't run and its ports stay closed.";
+pub const OFF: &str = "Off. KDE Connect doesn't start by itself and its ports stay closed.";
 pub const ON: &str = "On, on home networks only. Phones on a network you marked as home can find this \
 computer; on any other network they cannot. You still pair each phone yourself in the KDE Connect app.";
 pub const ON_NO_HOME: &str = "On, but no network is marked as home, so KDE Connect's ports stay closed for now. \
@@ -221,7 +221,7 @@ mod tests {
         assert!(switch_on(true, true));
         assert!(switch_on(false, true), "a rule left open keeps the switch on");
         assert!(switch_on(true, false));
-        assert_eq!(subtitle(false, false), "Off. KDE Connect doesn't run and its ports stay closed.");
+        assert_eq!(subtitle(false, false), "Off. KDE Connect doesn't start by itself and its ports stay closed.");
         assert!(subtitle(true, true).starts_with("On, on home networks only."));
         assert!(subtitle(true, true).ends_with("pair each phone yourself in the KDE Connect app."));
         assert_eq!(
