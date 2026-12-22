@@ -326,7 +326,9 @@ start_portal_proxy
 # browser that failed. Without a user service manager the browser starts as before, and says so.
 SCOPE=()
 start_scope() {
-    local run=(systemd-run --user --scope --quiet --collect --slice=app.slice)
+    # systemd-run can replace ${NAME} and $NAME in the command with this environment's values. A link
+    # is part of the command, so that is turned off: a link must reach the browser as it was given.
+    local run=(systemd-run --user --scope --quiet --collect --slice=app.slice --expand-environment=no)
     if timeout 3 "${run[@]}" --unit="app-flatpak-$APP_ID.Check-$$" true >/dev/null 2>&1; then
         SCOPE=("${run[@]}" --unit="app-flatpak-$APP_ID-$$" --)
     else

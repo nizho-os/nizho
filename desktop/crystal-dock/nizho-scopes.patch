@@ -60,7 +60,7 @@ index 0f43d6c..e4d16e5 100644
 +  }
 +  const QString id = appId.isEmpty() ? QFileInfo(command.first()).fileName() : appId;
 +  return QStringList{systemdRun, "--user", "--scope", "--quiet", "--collect",
-+                     "--slice=app.slice",
++                     "--slice=app.slice", "--expand-environment=no",
 +                     "--unit=" + appScopeName(id, QRandomGenerator::global()->generate()),
 +                     "--"} + command;
 +}

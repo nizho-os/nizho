@@ -75,8 +75,25 @@ if '--info-fd' in args:
         busctl.chmod(0o755)
         # Stands in for the user's service manager: notes the unit and runs the command.
         scope = self.bin / 'systemd-run'
-        scope.write_text('#!/bin/sh\necho "$*" >> "$FAKE_SCOPES"\n[ -z "$FAKE_NO_MANAGER" ] || exit 1\n'
-                         'while [ $# -gt 0 ]; do case "$1" in --) shift; break;; -*) shift;; *) break;; esac; done\nexec "$@"\n')
+        # Like the real one, it fills in ${NAME} and $NAME in the command unless told not to.
+        scope.write_text("""#!/usr/bin/python3
+import os, sys
+args = sys.argv[1:]
+with open(os.environ['FAKE_SCOPES'], 'a') as log:
+    log.write(' '.join(args) + '\\n')
+if os.environ.get('FAKE_NO_MANAGER'):
+    sys.exit(1)
+expand = True
+while args and args[0].startswith('-'):
+    option = args.pop(0)
+    if option == '--':
+        break
+    if option == '--expand-environment=no':
+        expand = False
+if expand:
+    args = [os.path.expandvars(a) for a in args]
+os.execvp(args[0], args)
+""")
         scope.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
@@ -458,6 +475,16 @@ if '--info-fd' in args:
                 self.assertTrue(line.startswith('--user --scope --quiet --collect --slice=app.slice '), line)
             self.assertRegex(check, rf' --unit=app-flatpak-{re.escape(app)}\.Check-\d+ true$')
             self.assertRegex(browser, rf' --unit=app-flatpak-{re.escape(app)}-\d+ -- bwrap ')
+
+    def test_a_link_with_environment_names_reaches_the_browser_unchanged(self):
+        # systemd-run would put this environment's values into the link, and the website would get them.
+        url = 'https://example.invalid/?q=${HOME}&r=$HOME&s=${NIZHO_TEST_SECRET}'
+        for extra in ((), ('--private-session',)):
+            args = json.loads(self.run_wrapper(*extra, url).stdout)
+            self.assertEqual(args[-1], url)
+            self.assertNotIn('synthetic-secret', ' '.join(args))
+        for line in (self.root / 'scopes').read_text().splitlines():
+            self.assertIn(' --expand-environment=no ', line)
 
     def test_without_a_user_manager_the_browser_still_starts_and_says_so(self):
         self.env['FAKE_NO_MANAGER'] = '1'
