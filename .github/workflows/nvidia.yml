@@ -1,0 +1,393 @@
+name: NVIDIA image
+
+# Builds ghcr.io/nizho-os/nizho-nvidia (Containerfile.nvidia) on top of the default image that
+# the Image workflow built from the same commit. It holds NVIDIA's closed driver, packaged by
+# RPM Fusion (a third party), and a kernel module built from NVIDIA's open source and signed
+# with one of Nizho's two module keys (secret MODSIGN_KEY).
+#
+# Keeping it private:
+#  - nothing is pushed unless the package already exists and cannot be pulled without signing
+#    in (nvidia/ci/require-private.sh). Create it by hand first: docs/NVIDIA-GPU.md;
+#  - test/** pushes candidate tags only when the repository variable NVIDIA_CANDIDATE is "yes";
+#  - main does not start at all unless the repository variable NVIDIA_PUBLISH is "yes", and then
+#    pushes latest. So no run on main waits for an approval while the image is not published;
+#  - this workflow never changes the package's visibility and must not be given a step that does.
+# Keys. This workflow has two environments of its own. Each must be set up with a required
+# reviewer and without administrator bypass (docs/NVIDIA-GPU.md, "For maintainers"); a run then
+# waits for that approval before it gets a key:
+#   nvidia-release   (main only)     MODSIGN_KEY = the release module key (keys/nizho-kmod.der),
+#                                    SIGNING_SECRET = the production image key
+#   nvidia-candidate (test/** only)  MODSIGN_KEY = the TEST module key (keys/nizho-kmod-test.der),
+#                                    SIGNING_SECRET = the TEST image key, which installed
+#                                    computers refuse
+# Both keys are split into release and test. A test/** build starts from a base image that a
+# test branch built, and that image supplies the tools that handle the key, so the release
+# module key must never be in nvidia-candidate. nvidia/ci/check-module-key.sh stops a run whose
+# key is not the one of its environment, before any build. Never put a MODSIGN_KEY in "release",
+# "candidate" or a repository secret.
+# What is left: on main the build still trusts the default image built from main (its tools sign
+# with the release key and the split step runs it privileged), and one person who can both push
+# and approve, or a stolen token that can, passes the reviewer step.
+# When the module does not build for a new kernel, this workflow fails, the default image is
+# not affected, and latest here stays on the last good build.
+
+on:
+  push:
+    branches: ["test/**"]
+    paths:
+      - "Containerfile.nvidia"
+      - "Containerfile"
+      - "nvidia/**"
+      - "keys/**"
+      - ".github/workflows/nvidia.yml"
+  workflow_run:
+    workflows: ["Image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: nvidia-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  actions: read
+
+env:
+  BASE_REPO: ghcr.io/nizho-os/nizho
+  IMAGE: ghcr.io/nizho-os/nizho-nvidia
+  # The commit being built: the Image run's commit after workflow_run, else this run's.
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  # Its own job: the Image build and this build together can pass a job's 6 hour limit.
+  wait-for-base:
+    if: >-
+      ((github.ref == 'refs/heads/main' && vars.NVIDIA_PUBLISH == 'yes') ||
+        startsWith(github.ref, 'refs/heads/test/')) &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event != 'pull_request' &&
+         github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      # Before any environment or key: the commit must be on the branch this run claims. After
+      # workflow_run, a tag named "main" with its own "Image" workflow must not be taken for main.
+      # The branch is looked up under heads/, and commits are compared by their ids.
+      - name: Refuse a commit that is not on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::$1 Nothing was built."; exit 1; }
+          case "$GITHUB_REF" in
+            refs/heads/main | refs/heads/test/*) branch=${GITHUB_REF#refs/heads/} ;;
+            *) refuse "This run is for $GITHUB_REF, which is neither main nor a test branch." ;;
+          esac
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || refuse "'$SHA' is not a full commit id."
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha) ||
+            refuse "Cannot read the branch $branch."
+          [[ $head =~ ^[0-9a-f]{40}$ ]] || refuse "Cannot read the branch $branch."
+          if [ "$head" != "$SHA" ]; then
+            # "behind": the commit is an earlier one of this same branch.
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$head...$SHA" --jq .status) ||
+              refuse "Cannot tell whether $SHA is on the branch $branch."
+            [ "$status" = behind ] || refuse "The commit $SHA is not on the branch $branch (GitHub says: $status)."
+          fi
+          echo "Building commit $SHA, which is on the branch $branch. Read that commit before approving this run." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the Image workflow's run of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # After workflow_run, the run that started this one.
+          TRIGGER_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          # A pull request run of the same commit publishes nothing, so only runs that publish
+          # count: a push, and on main also the weekly schedule and a manual start.
+          events=push
+          [ "$GITHUB_REF" != refs/heads/main ] || events="push schedule workflow_dispatch"
+          run=$TRIGGER_RUN
+          for _ in $(seq 1 40); do
+            [ -z "$run" ] || break
+            for event in $events; do
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/runs?head_sha=$SHA&event=$event&per_page=1" \
+                    --jq '.workflow_runs[0].id // empty')
+              [ -z "$run" ] || break
+            done
+            [ -n "$run" ] || sleep 15
+          done
+          if [ -z "$run" ]; then
+            echo "::error::No Image run for $SHA, so there is no base image to build on. Run the Image workflow first."
+            exit 1
+          fi
+          echo "Waiting for Image run $run."
+          while :; do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.status) \(.conclusion)"') || state=unknown
+            case "$state" in
+              "completed success") break ;;
+              completed*) echo "::error::Image run $run ended with: $state"; exit 1 ;;
+            esac
+            sleep 60
+          done
+
+  build:
+    needs: wait-for-base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    environment: ${{ github.ref == 'refs/heads/main' && 'nvidia-release' || 'nvidia-candidate' }}
+    env:
+      # Which module key this run may use: the release one on main, the test one everywhere else.
+      MODULE_KEY: ${{ github.ref == 'refs/heads/main' && 'release' || 'test' }}
+    steps:
+      - name: Refuse to run without the keys
+        env:
+          MODSIGN_KEY: ${{ secrets.MODSIGN_KEY }}
+          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          if [ -z "$MODSIGN_KEY" ]; then
+            echo "::error::MODSIGN_KEY is not set; the kernel modules cannot be signed"
+            exit 1
+          fi
+          if [ -z "$SIGNING_SECRET" ]; then
+            echo "::error::SIGNING_SECRET is not set; an unsigned image would be rejected by Nizho"
+            exit 1
+          fi
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/containers /var/lib/containers
+          sudo mount --bind /mnt/containers /var/lib/containers
+          df -h / /mnt
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          ref: ${{ env.SHA }}
+
+      # On the runner, before the key goes anywhere near a build: the release key only on main,
+      # the test key only on test branches.
+      - name: Refuse a module key that does not belong to this kind of build
+        env:
+          MODSIGN_KEY: ${{ secrets.MODSIGN_KEY }}
+        run: |
+          set -euo pipefail
+          cert_sha=$(printf '%s\n' "$MODSIGN_KEY" | bash nvidia/ci/check-module-key.sh "$MODULE_KEY")
+          echo "MODULE_CERT_SHA=$cert_sha" >> "$GITHUB_ENV"
+          echo "Module key: $MODULE_KEY (certificate sha256:$cert_sha)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+
+      # main publishes sha-<7>, test branches candidate-<7> (see image.yml). The base is used by
+      # digest, and only after its signature checks out and it says it was built from this commit.
+      # On main, a commit older than the one latest was built from is refused.
+      - name: Resolve and verify the base image
+        id: base
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
+        run: |
+          set -euo pipefail
+          verify_key=cosign.pub
+          tag=sha-${SHA::7}
+          if [[ $GITHUB_REF == refs/heads/test/* ]]; then
+            [ -n "$CANDIDATE_PUB" ] || { echo "::error::CANDIDATE_PUB is not set; cannot verify the base image"; exit 1; }
+            printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
+            verify_key="$RUNNER_TEMP/candidate.pub"
+            tag=candidate-${SHA::7}
+          fi
+          echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          sudo skopeo inspect --raw "docker://$BASE_REPO:$tag" > "$RUNNER_TEMP/manifest"
+          digest=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
+          [[ $digest == sha256:* ]] || { echo "::error::could not resolve $BASE_REPO:$tag"; exit 1; }
+          cosign verify --key "$verify_key" "$BASE_REPO@$digest" > /dev/null
+          sudo bash nvidia/ci/check-revision.sh base "$BASE_REPO@$digest" "$SHA"
+          if [ "$MODULE_KEY" = release ]; then
+            sudo --preserve-env=GH_TOKEN,GITHUB_REPOSITORY bash nvidia/ci/check-revision.sh newer "$IMAGE" "$SHA"
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Base image: $BASE_REPO@$digest ($tag)"
+
+      - name: Build
+        env:
+          MODSIGN_KEY: ${{ secrets.MODSIGN_KEY }}
+          DIGEST_BASE: ${{ steps.base.outputs.digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile=$RUNNER_TEMP/modsign.priv
+          printf '%s\n' "$MODSIGN_KEY" > "$keyfile"
+          # A test build says so where the package page and `skopeo inspect` show it.
+          labels=()
+          if [ "$MODULE_KEY" = test ]; then
+            labels=(--label "org.opencontainers.image.description=TEST BUILD of Nizho for computers with NVIDIA graphics. Its kernel module is signed with a TEST key, not the release key. For test computers only. Includes NVIDIA's closed driver, packaged by RPM Fusion, a third party. NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA.")
+          fi
+          sudo podman build \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.nizho.base-digest=$DIGEST_BASE" \
+            --label "org.nizho.module-key=$MODULE_KEY" \
+            --label "org.nizho.module-cert-sha256=$MODULE_CERT_SHA" \
+            "${labels[@]}" \
+            -f Containerfile.nvidia \
+            --build-arg BASE="$BASE_REPO@$DIGEST_BASE" \
+            --build-arg MODULE_KEY="$MODULE_KEY" \
+            --secret id=modsign,src="$keyfile" \
+            -t localhost/nizho-nvidia:build .
+
+      # Shredded whether the build passed or not.
+      - name: Remove the module key from the runner
+        if: always()
+        run: |
+          keyfile=$RUNNER_TEMP/modsign.priv
+          if [ -e "$keyfile" ]; then shred -u "$keyfile"; fi
+          [ ! -e "$keyfile" ]
+
+      # Read back from the built image, on the runner: the certificate that ships is the one of
+      # this run's key, and a release holds no test key file.
+      - name: Check which module key the image carries
+        run: |
+          set -euo pipefail
+          in_image() { sudo podman run --rm --network=none --entrypoint /bin/bash localhost/nizho-nvidia:build -c "$1"; }
+          shipped=$(in_image 'sha256sum < /usr/share/nizho-nvidia/module-cert.der' | cut -d' ' -f1)
+          [ "$shipped" = "$MODULE_CERT_SHA" ] ||
+            { echo "::error::The image's module certificate is not this run's ($MODULE_KEY)."; exit 1; }
+          info=$(in_image 'cat /usr/share/nizho-nvidia/build-info.json')
+          grep -q "\"module_key\": \"$MODULE_KEY\"" <<<"$info" ||
+            { echo "::error::The image does not say that it is a $MODULE_KEY build."; exit 1; }
+          if [ "$MODULE_KEY" = release ]; then
+            test_sha=none
+            [ ! -s keys/nizho-kmod-test.der ] || test_sha=$(sha256sum < keys/nizho-kmod-test.der | cut -d' ' -f1)
+            found=$(in_image 'find /usr /etc -xdev -type f \( -name "*.der" -o -name "*kmod-test*" \) -exec sha256sum {} +')
+            ! grep -qE "^$test_sha |kmod-test" <<<"$found" ||
+              { echo "::error::A release build contains the test module certificate."; exit 1; }
+          fi
+
+      - name: Report what is in the image
+        run: |
+          {
+            echo "## NVIDIA image"
+            echo "Built from $BASE_REPO@${{ steps.base.outputs.digest }} at $SHA. Not pushed unless a push step below ran."
+            echo
+            echo '```'
+            sudo podman run --rm --entrypoint /bin/bash localhost/nizho-nvidia:build -c 'rpm -qa | grep -i nvidia | sort'
+            sudo podman image ls --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -E 'nizho' || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide whether to push
+        id: push
+        env:
+          NVIDIA_CANDIDATE: ${{ vars.NVIDIA_CANDIDATE }}
+          NVIDIA_PUBLISH: ${{ vars.NVIDIA_PUBLISH }}
+        run: |
+          what=no
+          if [[ $GITHUB_REF == refs/heads/test/* && $NVIDIA_CANDIDATE == yes ]]; then what=candidate; fi
+          if [[ $GITHUB_REF == refs/heads/main && $NVIDIA_PUBLISH == yes ]]; then what=release; fi
+          echo "what=$what" >> "$GITHUB_OUTPUT"
+          if [ "$what" = no ]; then
+            echo "Built and checked, not pushed (NVIDIA_CANDIDATE on a test branch or NVIDIA_PUBLISH on main is not 'yes')." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Before the long split, and again right before the push.
+      - name: Refuse unless the package is private
+        if: steps.push.outputs.what != 'no'
+        run: sudo bash nvidia/ci/require-private.sh "${IMAGE#ghcr.io/}"
+
+      - name: Split into small layers
+        if: steps.push.outputs.what != 'no'
+        env:
+          BEFORE: ${{ steps.push.outputs.what == 'candidate' && 'candidate' || 'latest' }}
+          # The splitting tool runs privileged, from the base image whose signature was checked
+          # above (pinned by digest), not from a moving tag.
+          DIGEST_BASE: ${{ steps.base.outputs.digest }}
+        run: |
+          split() {
+            sudo rm -rf /var/lib/containers/chunked
+            sudo podman run --rm --privileged --security-opt label=disable \
+              -v /var/lib/containers:/var/lib/containers \
+              -v /run/containers/0/auth.json:/run/containers/0/auth.json:ro \
+              "$BASE_REPO@$DIGEST_BASE" \
+              rpm-ostree compose build-chunked-oci --bootc --format-version=1 --max-layers=128 \
+                --from=localhost/nizho-nvidia:build "$@" \
+                --output=oci:/var/lib/containers/chunked
+          }
+          split --previous-build="docker://$IMAGE:$BEFORE" || {
+            echo "::warning::could not start from $IMAGE:$BEFORE; this update will be a large one"
+            split
+          }
+          sudo podman rmi localhost/nizho-nvidia:build
+
+      # latest moves only after the signature is made and checked (last step).
+      - name: Push
+        if: steps.push.outputs.what != 'no'
+        env:
+          WHAT: ${{ steps.push.outputs.what }}
+        run: |
+          set -euo pipefail
+          sudo bash nvidia/ci/require-private.sh "${IMAGE#ghcr.io/}"
+          # The release tags only ever get an image signed with the release module key.
+          [ "$WHAT" = candidate ] || [ "$MODULE_KEY" = release ] ||
+            { echo "::error::refusing to publish a $MODULE_KEY build as a release"; exit 1; }
+          # The split must keep the labels that say which commit and which key: `nizho gpu on`
+          # and the next run of this workflow read them.
+          labels=$(sudo skopeo inspect --format '{{index .Labels "org.opencontainers.image.revision"}} {{index .Labels "org.nizho.module-key"}} {{index .Labels "org.nizho.module-cert-sha256"}}' oci:/var/lib/containers/chunked)
+          [ "$labels" = "$SHA $MODULE_KEY $MODULE_CERT_SHA" ] ||
+            { echo "::error::the split image lost its labels (found: $labels); nothing was pushed"; exit 1; }
+          if [ "$WHAT" = candidate ]; then
+            tags=("candidate-${SHA::7}" candidate)
+          else
+            tags=("sha-${SHA::7}")
+          fi
+          for tag in "${tags[@]}"; do
+            sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:$tag"
+          done
+          echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
+
+      # A first push or a settings change could have made it public in the meantime.
+      - name: Check that the package is still private
+        if: steps.push.outputs.what != 'no'
+        run: sudo bash nvidia/ci/require-private.sh "${IMAGE#ghcr.io/}" after-push
+
+      - name: Sign, verify and publish
+        if: steps.push.outputs.what != 'no'
+        env:
+          WHAT: ${{ steps.push.outputs.what }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          COSIGN_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          verify_key=cosign.pub
+          if [ "$WHAT" = candidate ]; then
+            verify_key="$RUNNER_TEMP/candidate.pub"
+            fp() { openssl pkey -pubin -outform DER | sha256sum; }
+            cand_fp=$(cosign public-key --key env://COSIGN_PRIVATE_KEY | fp)
+            prod_fp=$(fp < cosign.pub)
+            empty_fp=$(printf '' | sha256sum)
+            [ "$cand_fp" != "$empty_fp" ] || { echo "::error::could not read the candidate key"; exit 1; }
+            [ "$cand_fp" != "$prod_fp" ] || { echo "::error::the production signing key is in the candidate environment; refusing to sign"; exit 1; }
+          fi
+          cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          signed=0
+          for try in 1 2 3; do
+            if cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"; then signed=1; break; fi
+            echo "signing failed (try $try)"; sleep 60
+          done
+          [ "$signed" = 1 ] || { echo "::error::signing failed"; exit 1; }
+          cosign verify --key "$verify_key" "$IMAGE@$DIGEST" > /dev/null
+          if [ "$WHAT" = release ]; then
+            sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:latest"
+          fi
+          echo "Pushed and signed: $IMAGE@$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Signing wrote to the package too.
+      - name: Check once more that the package is private
+        if: always() && steps.push.outputs.what != 'no' && steps.push.outputs.what != ''
+        run: sudo bash nvidia/ci/require-private.sh "${IMAGE#ghcr.io/}" after-push
