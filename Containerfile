@@ -686,21 +686,23 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
     done && \
     printf '[Wallpapers]\ndefaultWallpaperTheme=Nizho-Dark\ndefaultFileSuffix=.png\ndefaultWidth=3840\ndefaultHeight=2160\n' > /etc/xdg/plasmarc
 
-# One Nizho artwork (the ribbon) lit for morning, early afternoon, evening and night. Plasma's
-# dynamic wallpaper plugin blends between the lightings following the sun, and the same four are
+# One Nizho artwork (the ribbon) lit for sunrise, morning, day, afternoon, evening and night. Plasma's
+# dynamic wallpaper plugin blends between the lightings following the sun, and the same six are
 # also installed as plain wallpapers. The plugin's automatic location is off by default because it
 # asks the system location service, which can look the computer up over the network; nizho-wallpaper
-# fills the coordinates from the time zone instead. As shipped, the plugin also starts that service
+# fills the coordinates from the place chosen in Settings, or else the time zone. As shipped, the plugin also starts that service
 # every time the wallpaper loads, even with automatic location off; patch-location.py stops that.
 # The dynamic package has no metadata.json, like the plugin's own sample, so the Image plugin does
-# not list it as a picture it cannot show. Frame order in the AVIF: night, morning, day, evening.
-# The "Day" picture is shown to people as "Early afternoon".
+# not list it as a picture it cannot show. Frame order in the AVIF: night, sunrise, morning, day,
+# afternoon, evening.
 COPY desktop/wallpapers/dynamic/nizho-ribbon.avif /tmp/nizho-ribbon.avif
 COPY desktop/wallpapers/dynamic/patch-location.py /tmp/patch-location.py
+# Places for "Sun times for" in Settings (GeoNames, CC BY 4.0; see NOTICE.md), read offline.
+COPY desktop/wallpapers/dynamic/cities.tsv /usr/share/nizho/cities.tsv
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
     d=/usr/share/wallpapers/Nizho-Ribbon && mkdir -p $d/contents/images && \
     cp /tmp/nizho-ribbon.avif $d/contents/images/dynamic.avif && \
-    for m in Night:0:Night Morning:1:Morning Day:2:"Early afternoon" Evening:3:Evening; do \
+    for m in Night:0:Night Sunrise:1:Sunrise Morning:2:Morning Day:3:Day Afternoon:4:Afternoon Evening:5:Evening; do \
       name=${m%%:*}; rest=${m#*:}; n=${rest%%:*}; label=${rest#*:}; d=/usr/share/wallpapers/Nizho-Ribbon-$name; \
       mkdir -p $d/contents/images && \
       magick "/tmp/nizho-ribbon.avif[$n]" -quality 92 $d/contents/images/3840x2160.jpg && \
@@ -710,10 +712,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
     k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
     python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
     python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
-    for p in Nizho-Ribbon/contents/images/dynamic.avif Nizho-Ribbon-Night/contents/images/3840x2160.jpg Nizho-Ribbon-Morning/contents/images/3840x2160.jpg Nizho-Ribbon-Day/contents/images/3840x2160.jpg Nizho-Ribbon-Evening/contents/images/3840x2160.jpg; do \
+    for p in Nizho-Ribbon/contents/images/dynamic.avif Nizho-Ribbon-Night/contents/images/3840x2160.jpg Nizho-Ribbon-Sunrise/contents/images/3840x2160.jpg Nizho-Ribbon-Morning/contents/images/3840x2160.jpg Nizho-Ribbon-Day/contents/images/3840x2160.jpg Nizho-Ribbon-Afternoon/contents/images/3840x2160.jpg Nizho-Ribbon-Evening/contents/images/3840x2160.jpg; do \
       test -s /usr/share/wallpapers/$p || exit 1; \
     done && \
-    for n in Night Morning Day Evening; do \
+    for n in Night Sunrise Morning Day Afternoon Evening; do \
       test -s /usr/share/wallpapers/Nizho-Ribbon-$n/metadata.json || exit 1; \
     done && \
     test ! -e /usr/share/wallpapers/Nizho-Ribbon/metadata.json && \
