@@ -123,7 +123,7 @@ class RemoteLogin(unittest.TestCase):
     def test_one_hour_does_not_start_when_the_timer_cannot_be_set_up(self):
         r = self.run_helper("on", "passwords", "1h", FAKE_FAIL="systemd-run")
         self.assertEqual(r.returncode, 1, "Settings must see the failure")
-        self.assertIn("remote login stays off", r.stderr)
+        self.assertIn("remote login is off", r.stderr)
         self.assert_closed()
         self.assertEqual(self.run_helper("status").stdout.split(), ["off", "keys"])
 
@@ -132,6 +132,37 @@ class RemoteLogin(unittest.TestCase):
         r = self.run_helper("on", "1h", FAKE_FAIL="systemd-run")
         self.assertEqual(r.returncode, 1)
         self.assert_closed()
+
+    def test_a_failed_change_while_on_for_an_hour_does_not_leave_it_on_without_the_timer(self):
+        # "on" stops the old timer first. Whatever fails after that, nothing may stay open.
+        # The fake fails every call that has the word, the closing ones too, so what that word names
+        # is left out of the check; the flag, the timer and everything else must be closed.
+        for step, stuck in (("-t", ()), ("--add-service=ssh", ()), ("systemd-run", ()),
+                            ("--permanent", ("permanent",)), ("sshd.service", ("sshd",)), ("dropin", ("dropin",))):
+            with self.subTest(step=step):
+                self.run_helper("off")
+                self.assertEqual(self.run_helper("on", "1h").returncode, 0)
+                if step == "dropin":   # the settings file can be neither written nor removed
+                    self.dropin.parent.chmod(0o555)
+                    r = self.run_helper("on", "passwords", "1h")
+                    self.dropin.parent.chmod(0o755)
+                else:
+                    r = self.run_helper("on", "passwords", "1h", FAKE_FAIL=step)
+                self.assertEqual(r.returncode, 1)
+                self.assertNotIn("nothing was changed", r.stderr)
+                self.assertIn("remote login is off", r.stderr)
+                self.assertFalse(self.state.exists(), "the flag is cleared")
+                self.assertFalse((self.dir / "timer").exists())
+                self.assertFalse(self.offat.exists())
+                self.assertEqual(self.services("runtime"), [], "the port is closed in the running firewall")
+                if "permanent" not in stuck:
+                    self.assertEqual(self.services("permanent"), [])
+                if "sshd" not in stuck:
+                    self.assertFalse((self.dir / "sshd-active").exists())
+                if "dropin" not in stuck:
+                    self.assertFalse(self.dropin.exists())
+                else:
+                    self.assertNotIn("PasswordAuthentication yes", self.dropin.read_text(), "the old file, not a half-written one")
 
     def test_the_timer_is_in_place_before_the_flag_says_on(self):
         self.run_helper("on", "1h", FAKE_NOTE_STATE=str(self.state))
