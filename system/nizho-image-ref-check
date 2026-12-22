@@ -18,6 +18,8 @@ import subprocess
 import sys
 
 EXPECTED = "ghcr.io/nizho-os/nizho"
+# The optional NVIDIA image (`nizho gpu on`) is also built and published by Nizho.
+FOLLOWED = (EXPECTED, EXPECTED + "-nvidia")
 SWITCH_COMMAND = "sudo bootc switch " + EXPECTED + ":latest"
 WARNING_FILE = os.environ.get("NIZHO_IMAGE_REF_WARNING", "/run/nizho/image-ref-warning")
 
@@ -57,7 +59,7 @@ def warning_for(status_json):
     if followed is None:
         return None
     reference, transport = followed
-    if repository(reference) == EXPECTED and transport == "registry":
+    if repository(reference) in FOLLOWED and transport == "registry":
         return None
     return (
         "This computer is not set to receive Nizho updates. It follows the image "
@@ -87,7 +89,7 @@ def main():
         if warning is None:
             if os.path.exists(WARNING_FILE):
                 os.remove(WARNING_FILE)
-            log("this computer follows " + EXPECTED)
+            log("this computer follows a Nizho image")
             return 0
         os.makedirs(os.path.dirname(WARNING_FILE), mode=0o755, exist_ok=True)
         tmp = WARNING_FILE + ".tmp"

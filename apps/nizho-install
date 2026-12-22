@@ -9,6 +9,7 @@
     nizho info APP                      show what APP can reach, change nothing
     nizho size APP [--any]              print "NIZHO-SIZE <total> <app>": bytes installing APP downloads now
     nizho list                          list the apps you installed
+    nizho gpu on|off|status             switch to or from the NVIDIA image (on and off need sudo)
 
 Apps come from Flathub and install for your account only, so no password is needed
 and nothing in the system image changes. The suggested list (/usr/share/nizho/apps.json)
@@ -17,11 +18,17 @@ APP is a name from that list or a Flathub id such as org.videolan.VLC; an id tha
 isn't on the list needs --any. --progress (used by App Library) also prints lines
 "NIZHO-PROGRESS <bytes done> <bytes total> <step> <steps> <name>" while it downloads. Exit codes: 0 done, 3 you said no, anything else failed. Flatpak permissions limit what an app can reach;
 they don't make an app safe.
+
+nizho gpu is separate from the app commands: it switches the whole system image, so on and
+off need root. See docs/NVIDIA-GPU.md in the Nizho repository.
 """
 
 import configparser
+import contextlib
+import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -540,7 +547,608 @@ def cmd_list(_args):
     print(out.strip() or "No apps installed with nizho yet.")
 
 
-COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list}
+# ---- nizho gpu: the optional NVIDIA image -------------------------------------------------
+# Everything outside this process (bootc, rpm-ostree, mokutil, skopeo, reboot, sysfs, files)
+# goes through the names below so tests can replace them. Nothing here runs unless the user
+# types `nizho gpu`.
+IMAGE_DEFAULT = "ghcr.io/nizho-os/nizho"
+IMAGE_NVIDIA = "ghcr.io/nizho-os/nizho-nvidia"
+SYSFS = os.environ.get("NIZHO_GPU_SYSFS", "/sys")
+CHECK_FILE = os.environ.get("NIZHO_GPU_CHECK_FILE", "/var/lib/nizho/nvidia-check.txt")
+CERT = os.environ.get("NIZHO_GPU_CERT", "/usr/share/nizho/keys/nizho-kmod.der")
+KEY_NAME = "Nizho kernel module signing key"
+# On the NVIDIA image: the certificate of the key that signed that image's module. In a release
+# it is the same file as CERT; a test build carries the test certificate here.
+NVIDIA_CERT = os.environ.get("NIZHO_GPU_NVIDIA_CERT", "/usr/share/nizho-nvidia/module-cert.der")
+TEST_KEY_NAME = "Nizho TEST kernel module signing key"
+CERT_LABEL = "org.nizho.module-cert-sha256"
+KIND_LABEL = "org.nizho.module-key"
+# Where bootc looks for a registry login; skopeo is pointed at the same file.
+AUTH_FILES = ("/etc/ostree/auth.json", "/run/ostree/auth.json", "/usr/lib/ostree/auth.json")
+POLICY = os.environ.get("NIZHO_GPU_POLICY", "/etc/containers/policy.json")
+REGISTRIES_DIR = os.environ.get("NIZHO_GPU_REGISTRIES", "/etc/containers/registries.d")
+STATUS_FILE = os.environ.get("NIZHO_GPU_BOOTC_STATUS", "/run/nizho/bootc-status.json")
+BUILD_INFO = os.environ.get("NIZHO_GPU_BUILD_INFO", "/usr/share/nizho-nvidia/build-info.json")
+CDI_FILE = os.environ.get("NIZHO_GPU_CDI", "/var/run/cdi/nvidia.yaml")
+PROC_KEYS = os.environ.get("NIZHO_GPU_PROC_KEYS", "/proc/keys")
+LICENCE_FILE = "/usr/share/licenses/nizho-nvidia/LICENSE"
+VENDORS = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel"}
+
+GPU_ON_TEXT = """This switches this computer to the Nizho NVIDIA image. Before you answer:
+
+  - It has not been tested on a computer with an NVIDIA card yet.
+  - Cards older than GTX 16 or RTX 20 do not work with this driver.
+  - It includes NVIDIA's closed driver (packaged by RPM Fusion, a third party) and the driver
+    part of CUDA (libcuda, nvidia-smi); not the CUDA toolkit. Nizho cannot inspect this code.
+  - Nizho builds the kernel module from NVIDIA's open source and signs it with Nizho's module
+    key. Nizho has not reviewed NVIDIA's code.
+  - Enrolling that key makes this computer accept kernel modules signed with it, and a module
+    has full control of the computer. The key stays until you remove it.
+  - NVIDIA's licence text is in {licence} after the switch.
+  - The download is large.
+{enrol}
+Going back is: sudo nizho gpu off (it downloads the default image again).
+Without internet: sudo bootc rollback, then restart. That works while the version from before
+this switch is still on the computer.
+"""
+GPU_ENROL_TEXT = """
+  The key has to be enrolled. You will choose a one-time password now. On the next start a
+  blue screen (MOK management) appears. Choose: Enroll MOK, Continue, Yes, type that password,
+  then Reboot. If you skip it, the NVIDIA driver does not load, and the computer is set to
+  restart up to 3 times and then go back to the previous version (not tested with this driver
+  yet).
+"""
+GPU_TEST_KEY_TEXT = """
+  THIS IS A TEST BUILD. Its kernel module is signed with Nizho's TEST key, not the release key.
+  People who can push test branches to Nizho's repository may be able to sign kernel modules
+  with that key, and this computer will accept them once the key is enrolled. Use it only on
+  a test computer, and remove the key afterwards (sudo nizho gpu off offers to).
+"""
+SB_OFF_REFUSAL = ("Secure Boot is off, and the NVIDIA driver cannot load without it. Nothing was changed.\n"
+                  "Turn Secure Boot on in your computer's firmware settings first, then run this again:\n"
+                  "  sudo nizho gpu on")
+
+
+def run(cmd, capture=False):
+    """Run an outside command. Returns (exit code, output). A missing tool is code 127."""
+    env = dict(os.environ, LC_ALL="C")
+    try:
+        if capture:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+            return r.returncode, r.stdout + r.stderr if cmd[0] == "mokutil" else r.stdout
+        return subprocess.run(cmd, env=env).returncode, ""
+    except FileNotFoundError:
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        return 124, ""
+
+
+def geteuid():
+    return os.geteuid()
+
+
+def ask(question):
+    """True on yes. Never answers for the user: with no terminal the answer is no."""
+    if not sys.stdin.isatty():
+        return False
+    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+
+
+def read_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def display_devices():
+    """(address, vendor name, driver) for every display device found in sysfs."""
+    found = []
+    base = os.path.join(SYSFS, "bus", "pci", "devices")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return found
+    for n in names:
+        d = os.path.join(base, n)
+        vendor = (read_file(os.path.join(d, "vendor")) or "").strip()
+        if not (read_file(os.path.join(d, "class")) or "").startswith("0x03"):
+            continue
+        link = os.path.join(d, "driver")
+        driver = os.path.basename(os.readlink(link)) if os.path.islink(link) else "none"
+        found.append((n, VENDORS.get(vendor, vendor), driver))
+    return found
+
+
+# NVIDIA's open module lists no card below this PCI device id (0x1E02, TITAN RTX, is the first
+# in the supported list of NVIDIA/open-gpu-kernel-modules). Older cards have lower ids.
+OLDEST_SUPPORTED_ID = 0x1E00
+
+
+def old_nvidia_cards():
+    """PCI ids of this computer's NVIDIA display devices when every one of them is older than
+    the driver supports; [] when at least one is new enough or an id can't be read."""
+    ids = []
+    base = os.path.join(SYSFS, "bus", "pci", "devices")
+    for addr, vendor, _ in display_devices():
+        if vendor != "NVIDIA":
+            continue
+        try:
+            ids.append(int((read_file(os.path.join(base, addr, "device")) or "").strip(), 16))
+        except ValueError:
+            return []
+    return [f"10de:{i:04x}" for i in ids] if ids and all(i < OLDEST_SUPPORTED_ID for i in ids) else []
+
+
+def secure_boot():
+    """'on', 'off' or 'unknown'. "validation is disabled in shim" counts as off."""
+    _, out = run(["mokutil", "--sb-state"], capture=True)
+    if "SecureBoot disabled" in out or "validation is disabled" in out:
+        return "off"
+    if "SecureBoot enabled" in out:
+        return "on"
+    return "unknown"
+
+
+def module_cert(booted=None):
+    """The certificate this computer has to trust for the NVIDIA module: on a running NVIDIA
+    image the one that image carries (it follows the key that signed the module), otherwise
+    the release certificate in the default image."""
+    if is_nvidia_image(booted) and os.path.isfile(NVIDIA_CERT):
+        return NVIDIA_CERT
+    return CERT
+
+
+def key_state(cert=None):
+    """'enrolled', 'waiting', 'missing' or 'unknown'. Read from mokutil's words: its exit status
+    for --test-key is different between versions."""
+    _, out = run(["mokutil", "--test-key", cert or CERT], capture=True)
+    if "is already enrolled" in out or "is already in db" in out:
+        return "enrolled"
+    if "enrollment request" in out:
+        return "waiting"
+    if "is not enrolled" in out:
+        return "missing"
+    return "unknown"
+
+
+def bootc_images():
+    """(booted, staged) image names; None for what isn't there or can't be read. Without root,
+    `bootc status` doesn't answer, so the copy written at start-up is read instead."""
+    code, out = run(["bootc", "status", "--json"], capture=True)
+    if code != 0:
+        out = read_file(STATUS_FILE) or ""
+    try:
+        st = json.loads(out)["status"]
+    except (ValueError, KeyError, TypeError):
+        return None, None
+
+    def name(slot):
+        try:
+            return st[slot]["image"]["image"]["image"]
+        except (KeyError, TypeError):
+            return None
+    return name("booted"), name("staged")
+
+
+def image_name(image):
+    """The image without its tag or digest; "" for none."""
+    return (image or "").split("@")[0].rsplit(":", 1)[0]
+
+
+def is_nvidia_image(image):
+    return image_name(image) == IMAGE_NVIDIA
+
+
+def layered_packages():
+    """Packages added with rpm-ostree install; bootc refuses to switch while there are any."""
+    code, out = run(["rpm-ostree", "status", "--json"], capture=True)
+    if code != 0:
+        return []
+    try:
+        booted = next(d for d in json.loads(out)["deployments"] if d.get("booted"))
+        return list(booted.get("requested-packages") or []) + list(booted.get("requested-local-packages") or [])
+    except (ValueError, KeyError, TypeError, StopIteration):
+        return []
+
+
+def trust_entries_present():
+    """True when this computer's signature policy and registry settings name the NVIDIA image.
+    Without them bootc would pull it unchecked or refuse it, so nothing is switched."""
+    try:
+        rules = json.loads(read_file(POLICY) or "")["transports"]["docker"][IMAGE_NVIDIA]
+        if not any(r.get("type") == "sigstoreSigned" for r in rules):
+            return False
+        return any(f"{IMAGE_NVIDIA}:\n" in (read_file(os.path.join(REGISTRIES_DIR, n)) or "")
+                   for n in os.listdir(REGISTRIES_DIR) if n.endswith((".yaml", ".yml")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def offer_reboot():
+    if ask("Restart now?"):
+        run(["systemctl", "reboot"])
+    else:
+        print("The change takes effect at the next start.")
+
+
+def refuse_layered():
+    packages = layered_packages()
+    if packages:
+        die("this computer has packages added with rpm-ostree (" + ", ".join(packages) + "), and the image "
+            "can't be switched while they are there. Nothing was changed. Remove them first "
+            "(sudo rpm-ostree uninstall NAME), restart, then run this again.")
+
+
+def agreed(args, question):
+    if "--yes" in args or "-y" in args or ask(question):
+        return
+    print("Nothing changed." + ("" if sys.stdin.isatty() else
+                                " (It won't switch without asking: run it in a terminal, or add --yes.)"))
+    sys.exit(3)
+
+
+def enrol(cert=None):
+    if run(["mokutil", "--import", cert or CERT])[0] != 0:
+        die("couldn't prepare the key enrolment, so nothing was changed.")
+
+
+def file_sha256(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def require_image(ref, cert, test_key):
+    """Before anything is asked or changed: the image can be reached, and its module was signed
+    with the key of the certificate this computer would enrol. Both answers come from the
+    registry before the download, so they are only ever a reason to stop. The signature check of
+    the download itself is bootc's (trust_entries_present)."""
+    cmd = ["skopeo", "inspect", "--no-tags"]
+    auth = next((f for f in AUTH_FILES if os.path.isfile(f)), None)
+    if auth:
+        cmd += ["--authfile", auth]
+    code, out = run(cmd + [f"docker://{ref}"], capture=True)
+    if code == 127:
+        die("couldn't check whether the NVIDIA image can be downloaded (skopeo is missing), so nothing was changed.")
+    try:
+        labels = json.loads(out).get("Labels") or {} if code == 0 else None
+    except (ValueError, AttributeError):
+        labels = None
+    if labels is None:
+        die(f"the NVIDIA image can't be downloaded ({ref}). It may not be published yet, or there is no "
+            "connection. Nothing was changed, and no key was asked for.")
+    kind, want = labels.get(KIND_LABEL, ""), labels.get(CERT_LABEL, "")
+    if kind == "test" and not test_key:
+        die("that image is a test build: its kernel module is signed with a test key, not Nizho's release "
+            "key. Nothing was changed.")
+    if kind != "test" and test_key:
+        die("--test-key is only for a test build, and that image doesn't say it is one. Nothing was changed.")
+    if not want or want != file_sha256(cert):
+        die("the kernel module in that image is not signed with the key this computer would enrol"
+            + ("" if want else " (the image doesn't say which key it uses)")
+            + ", so the driver could not load. Nothing was changed.")
+
+
+class Stopped(Exception):
+    """Ctrl-C, SIGTERM or SIGHUP (the terminal was closed) arrived while the system was being
+    changed. code: the exit status to use."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def ignore_stops():
+    """From here on Ctrl-C, SIGTERM and SIGHUP do nothing, in this program and in the commands
+    it starts (an ignored signal stays ignored in them)."""
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+
+
+@contextlib.contextmanager
+def stoppable():
+    """Inside, the first Ctrl-C, SIGTERM or SIGHUP raises Stopped instead of ending the program
+    at once, so that what was begun can be taken back and the user told what is left. Every
+    later one is ignored, so the taking back is not cut short: after a stop the signals stay
+    ignored until the program ends."""
+    stopped = False
+
+    def on_stop(signum, _frame):
+        ignore_stops()
+        raise Stopped(128 + signum)
+    before = {sig: signal.signal(sig, on_stop) for sig in STOP_SIGNALS}
+    try:
+        yield
+    except KeyboardInterrupt:
+        stopped = True
+        ignore_stops()
+        raise Stopped(130) from None
+    except Stopped:
+        stopped = True
+        raise
+    finally:
+        if not stopped:
+            for sig, handler in before.items():
+                signal.signal(sig, handler)
+
+
+def say(text):
+    """Print to stderr; a closed terminal must not turn a message into a traceback."""
+    try:
+        print(text, file=sys.stderr)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def waiting_requests():
+    """How many keys wait to be enrolled at the next start (mokutil's MokNew list); None when
+    that can't be told. mokutil prints one "[key N]" heading for each."""
+    code, out = run(["mokutil", "--list-new"], capture=True)
+    if code != 0:
+        return None
+    count = sum(1 for line in out.splitlines() if line.startswith("[key "))
+    return None if out.strip() and count == 0 else count
+
+
+REVOKE_HINT = "To cancel every waiting key request yourself: sudo mokutil --revoke-import"
+
+
+def withdraw_key_request(cert=None):
+    """Cancel the waiting request for Nizho's key and return a sentence on what happened.
+
+    `mokutil --revoke-import` cannot cancel one key: it deletes the whole list of waiting keys
+    and its password (mokutil 0.7.2, src/mokutil.c, revoke_request: MokNew and MokAuth), and
+    `--import` appends to a list that is already there. So it is called only when Nizho's key
+    is the one request waiting. A request made by something else, such as a DKMS or akmods
+    key, is never dropped; then both stay and the user is told."""
+    if key_state(cert) != "waiting":
+        return ""
+    count = waiting_requests()
+    if count == 1:
+        if run(["mokutil", "--revoke-import"])[0] == 0:
+            return "The request to enrol Nizho's key was cancelled."
+        return ("The request to enrol Nizho's key could not be cancelled, so a blue screen (MOK management) "
+                "will appear at the next start. Choose Continue boot there to skip it. " + REVOKE_HINT)
+    if count is None:
+        return ("Couldn't tell whether another key request is waiting on this computer, so the request to "
+                "enrol Nizho's key was left in place. A blue screen (MOK management) will appear at the next "
+                "start. Choose Continue boot there to skip it. " + REVOKE_HINT)
+    return ("Another key request was already waiting on this computer, and cancelling Nizho's would cancel "
+            "that one too, so both were left in place. A blue screen (MOK management) will appear at the next "
+            "start and offers them together. " + REVOKE_HINT)
+
+
+def gpu_on(args, tag, test_cert=None):
+    if "--any" not in args and not any(v == "NVIDIA" for _, v, _ in display_devices()):
+        die("no NVIDIA graphics card found in this computer, so nothing was changed. "
+            "Use --any only if you know this is wrong.")
+    old = old_nvidia_cards()
+    if old and "--any" not in args:
+        die(f"the NVIDIA graphics card in this computer ({', '.join(old)}) is older than GTX 16 or RTX 20, and "
+            "the driver in the NVIDIA image does not work with it. Nothing was changed. The default image "
+            "keeps running the card. Use --any only if you know this is wrong.")
+    sb = secure_boot()
+    if sb == "off":
+        die(SB_OFF_REFUSAL)
+    if sb == "unknown":
+        die("couldn't tell whether Secure Boot is on (mokutil didn't answer), so nothing was changed.")
+    booted, staged = bootc_images()
+    if booted is None and staged is None:
+        die("couldn't read which image this computer runs, so nothing was changed.")
+    # The certificate follows the key that signed the image: a test build's own (--test-key
+    # FILE, hidden), the running NVIDIA image's, or the release one in the default image.
+    cert = test_cert or module_cert(booted)
+    if not os.path.isfile(cert):
+        die(f"the module certificate is missing from this system ({cert}). Update Nizho first.")
+    key = key_state(cert)
+    if key == "unknown":
+        die("couldn't tell whether the module key is enrolled (mokutil didn't answer), so nothing was changed.")
+    if is_nvidia_image(staged or booted):
+        if key == "missing":
+            print(GPU_ENROL_TEXT)
+            enrol(cert)
+            print("Finish the blue screen at the next start, so the NVIDIA module can load.")
+            offer_reboot()
+        elif key == "waiting":
+            print("The key is waiting to be confirmed: finish the blue screen at the next start.")
+            offer_reboot()
+        else:
+            print("This computer is already on, or about to start, the NVIDIA image. Nothing changed.")
+        return
+    refuse_layered()
+    if not trust_entries_present():
+        die("this computer isn't set up to check the signature of the NVIDIA image (its signature policy "
+            "has no entry for it), so nothing was changed. Update Nizho first, then run this again.")
+    require_image(f"{IMAGE_NVIDIA}:{tag}", cert, bool(test_cert))
+    print(GPU_ON_TEXT.format(licence=LICENCE_FILE, enrol=(GPU_TEST_KEY_TEXT if test_cert else "")
+                             + (GPU_ENROL_TEXT if key == "missing" else "")))
+    agreed(args, "Switch to the NVIDIA image?")
+    stopped = False
+    try:
+        with stoppable():
+            if key == "missing":
+                enrol(cert)
+            # The signature policy (trust_entries_present) is what makes this pull check Nizho's signature.
+            code, _ = run(["bootc", "switch", f"{IMAGE_NVIDIA}:{tag}"])
+    except Stopped as stop:
+        stopped, code = True, stop.code
+    if code != 0:
+        if stopped and is_nvidia_image(bootc_images()[1]):
+            # The stop came after the switch was complete.
+            say("nizho: stopped, but the NVIDIA image was already set for the next start"
+                + (", and the request to enrol Nizho's key is waiting: finish the blue screen at the next start."
+                   if key_state(cert) == "waiting" else ".")
+                + " To undo: sudo nizho gpu off")
+            sys.exit(code)
+        # Don't leave a key enrolment waiting for an image that never arrived, but only take
+        # back a request this run made.
+        left = withdraw_key_request(cert) if key == "missing" else ""
+        if stopped:
+            say("nizho: " + " ".join(filter(None, ("stopped before the switch to the NVIDIA image was complete. "
+                                                   "The image this computer starts is unchanged.", left))))
+            sys.exit(code)
+        die(" ".join(filter(None, ("couldn't switch to the NVIDIA image; it may not be available yet, or the "
+                                   "connection failed. The image this computer starts is unchanged.", left))),
+            code or 1)
+    print("The NVIDIA image is ready for the next start.")
+    if key == "waiting":
+        print("The key is waiting to be confirmed: finish the blue screen at the next start.")
+    offer_reboot()
+
+
+def gpu_off(args):
+    booted, staged = bootc_images()
+    if booted is None and staged is None:
+        die("couldn't read which image this computer runs, so nothing was changed.")
+    if not is_nvidia_image(staged or booted):
+        if is_nvidia_image(booted):
+            # `gpu off` already ran; the NVIDIA image is still what runs until the restart.
+            print("The default image is already set for the next start. Nothing changed."
+                  if image_name(staged) == IMAGE_DEFAULT else
+                  f"Another image is already set for the next start ({staged}). Nothing changed.")
+        else:
+            print("This computer isn't on the NVIDIA image. Nothing changed.")
+        return
+    refuse_layered()
+    agreed(args, "Switch back to the default Nizho image?")
+    cert = module_cert(booted)   # the key this NVIDIA image was signed with (a test build: the test key)
+    try:
+        with stoppable():
+            code, _ = run(["bootc", "switch", f"{IMAGE_DEFAULT}:latest"])
+    except Stopped as stop:
+        if image_name(bootc_images()[1]) == IMAGE_DEFAULT:
+            say("nizho: stopped, but the default image was already set for the next start. No key was changed.")
+        else:
+            say("nizho: stopped before the switch back was complete. The image this computer starts is "
+                "unchanged, and no key was changed.")
+        sys.exit(stop.code)
+    if code != 0:
+        die("bootc couldn't switch back to the default image.", code or 1)
+    print("The default image is ready for the next start.")
+    key = key_state(cert)
+    if key == "waiting":
+        print(withdraw_key_request(cert))
+    elif key == "enrolled":
+        print("Nizho's module key is still enrolled, so this computer still accepts kernel modules signed\n"
+              "with it, and a module has full control of the computer. Removing the key needs the blue\n"
+              "screen (MOK management) at the next start.")
+        if ask("Remove the key?") and run(["mokutil", "--delete", cert])[0] != 0:
+            print("nizho: couldn't prepare the key removal. The key stays enrolled.", file=sys.stderr)
+    elif key == "unknown":
+        print("Couldn't tell whether Nizho's module key is still enrolled. To check: mokutil --test-key " + cert)
+    offer_reboot()
+
+
+def module_key_kind():
+    """'test' when the running NVIDIA image says its module was signed with the test key."""
+    try:
+        return json.loads(read_file(BUILD_INFO) or "").get("module_key")
+    except (ValueError, AttributeError):
+        return None
+
+
+def default_image_lag():
+    """One line on whether the running NVIDIA image was built on the newest default image."""
+    try:
+        built_on = json.loads(read_file(BUILD_INFO) or "")["base"].split("@", 1)[1]
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+    code, out = run(["skopeo", "inspect", "--format", "{{.Digest}}", f"docker://{IMAGE_DEFAULT}:latest"], capture=True)
+    if code != 0 or not out.strip().startswith("sha256:"):
+        return "could not check (no answer from the update server)"
+    if out.strip() == built_on:
+        return "built on the latest default image"
+    return "built on a different default image than the latest one, so it may be behind on updates"
+
+
+def flatpak_gl_state(version):
+    code, out = run(["flatpak", "list", "--runtime", "--columns=application"], capture=True)
+    if code != 0:
+        return "unknown"
+    code_apps, apps = run(["flatpak", "list", "--app", "--columns=application"], capture=True)
+    if code_apps == 0 and not apps.strip():
+        return "not needed (no Flatpak apps)"
+    names = out.split()
+    suffix = "nvidia-" + version.replace(".", "-")
+    have = [n for n in ("GL", "GL32") if f"org.freedesktop.Platform.{n}.{suffix}" in names]
+    if len(have) == 2:
+        return "installed for this driver version"
+    return "missing for this driver version (installed automatically when the connection is not metered)"
+
+
+def gpu_status():
+    def line(label, value):
+        print(f"{label + ':':<20}{value}")
+    booted, staged = bootc_images()
+    line("Booted image", booted or "unknown")
+    if staged:
+        line("Next start", staged)
+    sb = secure_boot()
+    line("Secure Boot", "off: the NVIDIA driver cannot load. Turn it on in the firmware settings."
+         if sb == "off" else sb)
+    test_build = module_key_kind() == "test" if is_nvidia_image(booted) else False
+    if test_build:
+        line("Build", "TEST BUILD: the kernel module is signed with Nizho's TEST key, not the release key")
+    key = key_state(module_cert(booted))
+    line("Module key", {"enrolled": "enrolled", "waiting": "waiting: finish the blue screen at the next start",
+                        "missing": "not enrolled", "unknown": "unknown"}[key])
+    keys = read_file(PROC_KEYS)
+    if keys is not None and (TEST_KEY_NAME if test_build else KEY_NAME) in keys:
+        line("Running kernel", "has the module key")
+    elif geteuid() == 0 and keys is not None:
+        line("Running kernel", "does not have the module key")
+    gpus = display_devices()
+    for addr, vendor, driver in gpus:
+        line("Graphics card", f"{vendor} {addr}, driver in use: {driver}")
+    if not gpus:
+        line("Graphics card", "none found")
+    version = (read_file(os.path.join(SYSFS, "module", "nvidia", "version")) or "").strip()
+    line("NVIDIA driver", version or "not loaded")
+    if is_nvidia_image(booted):
+        line("Container (CDI)", "device file written" if os.path.isfile(CDI_FILE) else "device file not written")
+        if version:
+            line("Flatpak libraries", flatpak_gl_state(version))
+        lag = default_image_lag()
+        if lag:
+            line("NVIDIA image", lag)
+        last = (read_file(CHECK_FILE) or "").strip()
+        line("Last start check", last or "no result yet")
+
+
+def cmd_gpu(args):
+    hidden = {"--tag": "latest", "--test-key": None}   # for tests of a candidate image
+    for option in hidden:
+        if option in args:
+            i = args.index(option)
+            if i + 1 >= len(args):
+                die(f"{option} needs a value", 2)
+            hidden[option] = args[i + 1]
+            args = args[:i] + args[i + 2:]
+    tag, test_cert = hidden["--tag"], hidden["--test-key"]
+    if test_cert and (not args or args[0] != "on"):
+        die("usage: nizho gpu on|off|status", 2)
+    if not args or args[0] not in ("status", "on", "off") or set(args[1:]) - {"--yes", "-y", "--any"}:
+        die("usage: nizho gpu on|off|status", 2)
+    if args[0] == "status":
+        gpu_status()
+        return
+    if geteuid() != 0:
+        die(f"nizho gpu {args[0]} changes the system image, so it needs root. Run it with: sudo nizho gpu {args[0]}")
+    if args[0] == "on":
+        gpu_on(args[1:], tag, test_cert)
+    else:
+        gpu_off(args[1:])
+
+
+COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list, "gpu": cmd_gpu}
 
 
 def main(argv):
@@ -549,7 +1157,8 @@ def main(argv):
         return 0 if not argv or argv[0] in ("-h", "--help", "help") else 2
     if argv[0] == "info" and len(argv) < 2:
         die("usage: nizho info APP")
-    download_languages()
+    if argv[0] != "gpu":
+        download_languages()
     COMMANDS[argv[0]](argv[1:])
     return 0
 
