@@ -741,14 +741,16 @@ async fn vpn_profile_sets_tls(nmcli: &str, dev: &str) -> Option<bool> {
 
 /// Whether only the VPN's DNS server is asked: the global scope is set up and strict but has
 /// no catch-all domain, at least one VPN link has it, and every other scope with DNS servers
-/// is strict, so no network's own server answers beside the VPN's.
+/// is strict and has no catch-all domain of its own, so no network's own server answers
+/// beside the VPN's.
 fn vpn_dns_in_use(resolvectl: &str, vpn: &BTreeSet<String>) -> bool {
     let scopes = scopes(resolvectl);
     !vpn.is_empty()
         && !global_routes_all(resolvectl)
         && scopes.iter().any(|s| s.name.is_none() && s.has_dns && s.strict)
         && vpn.iter().all(|v| scopes.iter().any(|s| s.name.as_deref() == Some(v) && s.has_dns && s.routes_all))
-        && scopes.iter().filter(|s| s.has_dns).all(|s| s.strict || s.name.as_ref().is_some_and(|n| vpn.contains(n)))
+        && scopes.iter().filter(|s| s.has_dns)
+            .all(|s| s.name.as_ref().is_some_and(|n| vpn.contains(n)) || (s.strict && !s.routes_all))
 }
 
 /// What one check found.
@@ -1731,6 +1733,19 @@ mod tests {
         assert_eq!(vpn_profile_sets_tls(nm.path(), "wg9").await, Some(true));
         assert_eq!(vpn_profile_sets_tls("/nonexistent/nmcli", "wg9").await, None);
         assert_eq!(vpn_profile_sets_tls("true", "wg9").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn another_link_with_the_catch_all_domain_is_never_called_the_vpn_dns() {
+        let vpn: BTreeSet<String> = ["wg9".to_string()].into();
+        let nm = FakeNmcli::new(&[("wlp2s0", "Cafe", "-1 (default)")]);
+        // The Wi-Fi link is strict but claims every name too: its server is asked beside the VPN's.
+        let both = format!("{GLOBAL}{WIFI_STRICT} DNS Domain: ~.\n{VPN_PLAIN}");
+        assert!(!vpn_dns_in_use(&both, &vpn));
+        assert_eq!(read_status(nm.path(), &NoNm, &both, false, true, true, &vpn).await.status, DnsStatus::Degraded);
+        // Its own domain only: still the VPN's DNS for everything else.
+        let own = format!("{GLOBAL}{WIFI_STRICT} DNS Domain: lan\n{VPN_PLAIN}");
+        assert_eq!(read_status(nm.path(), &NoNm, &own, false, true, true, &vpn).await.status, DnsStatus::VpnDns);
     }
 
     #[test]
