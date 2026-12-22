@@ -803,16 +803,25 @@ RUN printf '[Module-kded_accounts]\nautoload=false\n' > /etc/xdg/kded5rc
 # Updates come from ghcr.io/nizho-os/nizho, built and signed by the
 # Image workflow. Only images signed with the Nizho key are accepted from
 # there; a pull of an unsigned or differently signed image fails before
-# anything is installed. Other registries keep Fedora's default policy.
+# anything is installed. The optional NVIDIA image (nizho-nvidia, see
+# docs/NVIDIA-GPU.md) is a separate repository, so it gets its own entry with
+# the same key. Other registries keep Fedora's default policy.
 COPY cosign.pub /etc/pki/containers/nizho.pub
 COPY system/containers/nizho.yaml /etc/containers/registries.d/nizho.yaml
 # Fedora 46 moves the default policy to /usr/share/containers; a file in
 # /etc still overrides it, so start from whichever one the release ships.
 RUN python3 -c 'import json, os; p="/etc/containers/policy.json"; \
 s=p if os.path.exists(p) else "/usr/share/containers/policy.json"; c=json.load(open(s)); \
-c.setdefault("transports", {}).setdefault("docker", {})["ghcr.io/nizho-os/nizho"] = \
-[{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub", "signedIdentity": {"type": "matchRepository"}}]; \
+d = c.setdefault("transports", {}).setdefault("docker", {}); \
+[d.__setitem__("ghcr.io/nizho-os/" + n, [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub", "signedIdentity": {"type": "matchRepository"}}]) for n in ("nizho", "nizho-nvidia")]; \
 json.dump(c, open(p, "w"), indent=4)'
+# The public certificate of the NVIDIA image's kernel-module key. The default image only
+# carries it, so that `nizho gpu on` can ask for it to be enrolled before switching; nothing
+# here loads it or trusts it. keys/README.md says how it is made. Only this one file: the test
+# certificate (keys/nizho-kmod-test.der) never goes into the default image.
+COPY keys/nizho-kmod.der /usr/share/nizho/keys/nizho-kmod.der
+RUN test -s /usr/share/nizho/keys/nizho-kmod.der || \
+    { echo "keys/nizho-kmod.der is missing. Create it with the openssl command in keys/README.md." >&2; exit 1; }
 RUN chmod 755 /usr/libexec/nizho-oobe-apply /usr/libexec/nizho-plasma-firstrun
 
 # Touchpads scroll the content with the fingers ("natural" scrolling), as on
@@ -1050,6 +1059,11 @@ RUN for f in gcdmaster org.kde.contactprintthemeeditor org.kde.contactthemeedito
       d=/usr/share/applications/$f.desktop; [ -f "$d" ] || continue; \
       grep -q '^NoDisplay=true' "$d" || sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$d"; \
     done
+
+# The default image never contains RPM Fusion or NVIDIA's driver (that is the separate
+# nizho-nvidia image). Fail here if a later install brings any of it in.
+RUN --mount=type=bind,source=scripts/check-default-image.sh,target=/tmp/check-default-image.sh \
+    bash /tmp/check-default-image.sh
 
 # Built binaries go in LAST: they change on every Rust edit, and anything after
 # a changed layer rebuilds. Units and configs that reference them are installed

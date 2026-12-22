@@ -24,9 +24,12 @@ def tracked():
     return [f for f in out.decode().split("\0") if f and (ROOT / f).exists()]
 
 
-def containerfile_sources():
+CONTAINERFILES = ("Containerfile", "Containerfile.nvidia")
+
+
+def containerfile_sources(name="Containerfile"):
     """Yield (line number, source) for every COPY or ADD that reads from the repository, not from another stage."""
-    lines = (ROOT / "Containerfile").read_text().splitlines()
+    lines = (ROOT / name).read_text().splitlines()
     i = 0
     while i < len(lines):
         start, line = i + 1, lines[i]
@@ -48,18 +51,19 @@ def containerfile_sources():
 
 class BuildContextTests(unittest.TestCase):
     def test_every_file_the_containerfile_copies_exists(self):
-        missing = [f"line {n}: {s}" for n, s in containerfile_sources()
+        missing = [f"{name} line {n}: {s}" for name in CONTAINERFILES for n, s in containerfile_sources(name)
                    if not list(ROOT.glob(s.rstrip("/")))]
         self.assertEqual(missing, [], "COPY sources that are not in the repository")
 
     def test_the_containerfile_copies_something(self):
         self.assertGreater(len(list(containerfile_sources())), 50)
+        self.assertGreater(len(list(containerfile_sources("Containerfile.nvidia"))), 10)
 
     def test_nothing_the_image_needs_is_hidden_by_containerignore(self):
         patterns = [p.strip() for p in (ROOT / ".containerignore").read_text().splitlines()
                     if p.strip() and not p.startswith("#") and not p.startswith("!")]
         hidden = []
-        for n, src in containerfile_sources():
+        for n, src in [x for name in CONTAINERFILES for x in containerfile_sources(name)]:
             for p in patterns:
                 flat = p.rstrip("/")
                 # A pattern without a slash is matched from the top of the build
@@ -81,7 +85,8 @@ class BuildContextTests(unittest.TestCase):
                 for word in shlex.split(m.group(2).split("&&")[0].split("||")[0], comments=True):
                     if word.startswith("-") or word in ("bash", "sh"):    # -s takes the shell's name
                         continue
-                    if not (ROOT / word).exists():
+                    found = list(ROOT.glob(word)) if "*" in word else (ROOT / word).exists()
+                    if not found:
                         bad.append(f"{wf.name}: {word}")
         self.assertEqual(bad, [])
 
