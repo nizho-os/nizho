@@ -1,0 +1,17 @@
+#!/bin/sh
+# nizho-polkit-agent-env: runs before KDE's administrator password window starts (a drop-in for
+# plasma-polkit-agent.service) and decides whether that window may use the typing program.
+#
+# Qt 6.11 marks a password box in a QML window as "sensitive" but no longer as "hidden text", and
+# fcitx5 keeps Tamil or Hindi out of a box only when it is marked hidden. So with nizho-typing on,
+# the Windows key and Space could switch the password box of this window to Tamil, and the letters
+# were readable until Space. While nizho-typing is on, the window gets QT_IM_MODULE=compose: Qt
+# then talks to no typing program at all. Keyboard layouts and dead keys still work, they do not
+# come from fcitx5. With typing off, or with the on-screen keyboard, nothing is changed.
+out="${XDG_RUNTIME_DIR:?}/nizho-polkit-agent.env"
+rm -f "$out"
+conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+starter=/usr/share/applications/fcitx5-wayland-launcher.desktop
+if [ "$(kreadconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod)" = "$starter" ]; then
+    printf 'QT_IM_MODULE=compose\n' > "$out"
+fi

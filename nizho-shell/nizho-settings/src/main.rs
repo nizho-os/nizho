@@ -30,7 +30,7 @@ struct Page {
 
 const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard printer printers mouse", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language printer printers mouse", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
@@ -48,6 +48,22 @@ fn page_matches(page: &Page, query: &str) -> bool {
     query.is_empty()
         || page.name.to_lowercase().contains(query)
         || page.keywords.split_whitespace().any(|k| k.contains(query))
+}
+
+/// The stack the pages live in. Each page keeps its own height: with GTK's default every page is as
+/// tall as the tallest one, and a short page could be scrolled down into nothing.
+fn page_stack() -> gtk4::Stack {
+    let stack = gtk4::Stack::new();
+    stack.set_vhomogeneous(false);
+    stack
+}
+
+/// Shows one page from its top and names it for a screen reader. All pages share one scroller: the
+/// place reached on the last page used to stay, so a shorter page opened on its empty lower part.
+fn show_page_from_top(stack: &gtk4::Stack, scroll: &gtk4::ScrolledWindow, name: &str) {
+    stack.set_visible_child_name(name);
+    scroll.vadjustment().set_value(0.0);
+    scroll.update_property(&[gtk4::accessible::Property::Label(name)]);
 }
 
 /// The page asked for at launch: `--page NAME` (or `--page=NAME`), else NIZHO_SETTINGS_PAGE.
@@ -263,8 +279,7 @@ fn build_ui(app: &adw::Application) {
         .build();
     sidebar_box.append(&sidebar_scroll);
 
-    // Content stack
-    let stack = gtk4::Stack::new();
+    let stack = page_stack();
     if battery { stack.add_named(&page_battery(), Some("Battery")); }
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
@@ -278,13 +293,26 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(&window), Some("Advanced"));
 
+    let content_scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&stack)
+        .build();
+
     // Wire sidebar selection → stack
-    let stack_ref = stack.clone();
+    let (stack_ref, scroll_ref, window_ref) = (stack.clone(), content_scroll.clone(), window.clone());
     let pages_sel = pages.clone();
     sidebar_list.connect_row_selected(move |_, row| {
         if let Some(row) = row {
             let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
-            stack_ref.set_visible_child_name(name);
+            // A control on the page that is about to go (a page opened from the quick settings while
+            // another was in use) would take the keyboard focus with it: put it on the page's row.
+            let leaving = stack_ref.visible_child_name().is_some_and(|shown| shown != name);
+            if leaving && gtk4::prelude::GtkWindowExt::focus(&window_ref).is_some_and(|f| f.is_ancestor(&stack_ref)) {
+                row.grab_focus();
+            }
+            show_page_from_top(&stack_ref, &scroll_ref, name);
         }
     });
 
@@ -308,12 +336,6 @@ fn build_ui(app: &adw::Application) {
     }
     app.add_action(&show_page);
 
-    let content_scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hexpand(true)
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&stack)
-        .build();
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&hb);
     content_toolbar.set_content(Some(&content_scroll));
@@ -2672,6 +2694,55 @@ mod sidebar_tests {
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
         assert!(hits("zzzz").is_empty());
+    }
+
+    #[test]
+    fn keyboard_words_find_the_page_with_the_keyboard_row() {
+        for q in ["keyboard", "typing", "layout", "language"] {
+            assert_eq!(hits(q), ["Devices"], "{q}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn a_page_opens_at_its_top_whatever_the_last_one_was_scrolled_to() {
+        adw::init().expect("GTK display for the page test");
+        let stack = page_stack();
+        for (name, height) in [("Internet", 4000), ("Devices", 3000)] {
+            let long = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            long.set_size_request(-1, height);
+            stack.add_named(&long, Some(name));
+        }
+        stack.add_named(&gtk4::Label::new(Some("short")), Some("Advanced"));
+        let scroll = gtk4::ScrolledWindow::builder().child(&stack).build();
+        let window = gtk4::Window::builder().default_width(600).default_height(400).child(&scroll).build();
+        window.present();
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        settle();
+        let adj = scroll.vadjustment();
+        assert!(adj.upper() >= 4000.0, "the long page did not get its height: {}", adj.upper());
+        adj.set_value(2500.0);
+        settle();
+        assert_eq!(adj.value(), 2500.0);
+
+        // Another long page: the old place would be a valid one there too.
+        show_page_from_top(&stack, &scroll, "Devices");
+        settle();
+        assert_eq!(adj.value(), 0.0);
+        adj.set_value(1500.0);
+        settle();
+
+        show_page_from_top(&stack, &scroll, "Advanced");
+        settle();
+        assert_eq!(stack.visible_child_name().as_deref(), Some("Advanced"));
+        assert_eq!(adj.value(), 0.0);
+        // The short page has nothing below the window to scroll into.
+        assert!(adj.upper() - adj.page_size() < 1.0, "{} of {}", adj.page_size(), adj.upper());
+
+        show_page_from_top(&stack, &scroll, "Internet");
+        settle();
+        assert_eq!(adj.value(), 0.0);
+        window.destroy();
     }
 
     #[test]

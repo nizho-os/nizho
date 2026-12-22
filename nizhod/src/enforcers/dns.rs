@@ -29,6 +29,14 @@ pub struct DnsEnforcer {
     prober: Arc<dyn ReachProbe>,
     /// How long a LIMITED or PORTAL reading must hold before it is probed.
     settle: Duration,
+    /// The last check found a VPN that brings its own DNS server for all names (see
+    /// `vpn_dns_links`), so the resolver file is kept without the catch-all domain.
+    vpn_mode: std::sync::atomic::AtomicBool,
+    /// The VPN links last reported in the event log.
+    vpn_seen: Mutex<BTreeSet<String>>,
+    /// VPN links this run turned DNS over TLS off on, to turn it on again when they stop
+    /// being a VPN with its own DNS for all names.
+    vpn_tls_off: Mutex<BTreeSet<String>>,
 }
 
 /// Remembers which NetworkManager connections are using the per-network
@@ -487,6 +495,9 @@ impl DnsEnforcer {
             reach: Arc::new(Mutex::new(ReachTracker::default())),
             prober,
             settle,
+            vpn_mode: std::sync::atomic::AtomicBool::new(false),
+            vpn_seen: Mutex::new(BTreeSet::new()),
+            vpn_tls_off: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -571,12 +582,232 @@ impl DnsEnforcer {
         }
     }
 
-    fn conf_content(&self) -> String {
+    /// The resolver file. `vpn_dns` leaves out the catch-all domain: systemd-resolved asks every
+    /// scope that carries "~.", so with it here a VPN's own DNS server and this one would both
+    /// be asked for every name. Without it only the VPN's server is, for as long as the VPN's
+    /// link carries "~.".
+    fn conf_content(&self, vpn_dns: bool) -> String {
         format!(
-            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\nDomains=~.\nFallbackDNS=\nDNSSEC=allow-downgrade\n",
-            self.server, self.tls_name
+            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\n",
+            self.server, self.tls_name, if vpn_dns { "" } else { "Domains=~.\n" }
         )
     }
+
+    /// Follows a VPN that brings its own DNS server for all names. `text` is the resolver's
+    /// status. When the resolver file is ours but written for the other case, it is rewritten
+    /// and the resolver reloads it; while the VPN case holds, the VPN's link is told not to
+    /// use DNS over TLS unless its saved connection asks for it. Returns the VPN link names
+    /// and, when anything was changed, the resolver's status read again.
+    async fn follow_vpn(&self, tools: &Tools<'_>, text: String) -> (BTreeSet<String>, String) {
+        let links = vpn_dns_links(&text, tools.sys);
+        let want = !links.is_empty();
+        let current = std::fs::read_to_string(tools.conf).ok();
+        let mut changed = false;
+        if conf_needs_switch(current.as_deref(), &self.conf_content(false), &self.conf_content(true), want) {
+            if std::fs::write(tools.conf, self.conf_content(want)).is_err()
+                || crate::command::run(tools.systemctl, &["reload-or-restart", "systemd-resolved"]).await.is_err()
+            {
+                tracing::warn!("could not switch the resolver file for a VPN's DNS; it will be tried again");
+                // Put the old file back so the file and the running resolver agree.
+                if let Some(old) = &current { let _ = std::fs::write(tools.conf, old); }
+                return (BTreeSet::new(), text);
+            }
+            changed = true;
+        }
+        let in_vpn_form = want && std::fs::read_to_string(tools.conf).is_ok_and(|c| c == self.conf_content(true));
+        self.vpn_mode.store(want, std::sync::atomic::Ordering::SeqCst);
+        if in_vpn_form {
+            for link in links.iter().filter(|l| l.strict) {
+                // Only a clear "the saved connection does not ask for it" turns it off. When
+                // NetworkManager cannot be asked, the link is left alone until the next check.
+                if vpn_profile_sets_tls(tools.nmcli, &link.name).await != Some(false) { continue; }
+                if crate::command::run(tools.resolvectl, &["dnsovertls", &link.name, "no"]).await.is_ok() {
+                    self.vpn_tls_off.lock().unwrap_or_else(|p| p.into_inner()).insert(link.name.clone());
+                    changed = true;
+                }
+            }
+        }
+        let names: BTreeSet<String> = if in_vpn_form { links.into_iter().map(|l| l.name).collect() } else { BTreeSet::new() };
+        // A tunnel that stays up but no longer brings DNS for all names gets back what it had:
+        // DNS over TLS as everywhere else. A link that is gone needs nothing.
+        let undo: Vec<String> = {
+            let mut off = self.vpn_tls_off.lock().unwrap_or_else(|p| p.into_inner());
+            let undo = off.difference(&names).cloned().collect();
+            off.retain(|n| names.contains(n));
+            undo
+        };
+        let present = scopes(&text);
+        for name in undo.iter().filter(|n| present.iter().any(|s| s.name.as_ref() == Some(n))) {
+            if crate::command::run(tools.resolvectl, &["dnsovertls", name, "yes"]).await.is_ok() {
+                changed = true;
+            }
+        }
+        let text = if changed {
+            match crate::command::run(tools.resolvectl, &["--no-pager", "status"]).await {
+                Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+                Err(_) => text,
+            }
+        } else { text };
+        (names, text)
+    }
+
+    /// One check, from the resolver's status text: follows a VPN, reads the status and logs a
+    /// VPN's DNS coming into use or going. Returns the reading and whether one of our two
+    /// resolver files is in place.
+    async fn check(&self, tools: &Tools<'_>, stub: bool, text: String) -> (Reading, bool) {
+        let (vpn, text) = self.follow_vpn(tools, text).await;
+        let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
+        let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
+        let r = read_status(tools.nmcli, self.probe.as_ref(), &text, normal, vpn_form, stub, &vpn).await;
+        // `vpn` has names only while the resolver file is in the VPN form. The VPN's server is
+        // asked for as long as that holds, whatever else this check found: an allowed network
+        // or a pause for a sign-in page changes the status, not where the VPN's names go.
+        self.note_vpn(Some(&vpn));
+        (r, normal || vpn_form)
+    }
+
+    /// Logs a VPN's DNS coming into use and going out of use, once each.
+    fn note_vpn(&self, in_use: Option<&BTreeSet<String>>) {
+        let Some(now) = in_use else { return };
+        let mut seen = self.vpn_seen.lock().unwrap_or_else(|p| p.into_inner());
+        for name in now.difference(&seen) {
+            (self.log)("dns", "vpn-dns", &format!(
+                "The VPN on \"{}\" brings its own DNS server for all names, so names are looked up there and not at {}",
+                shown(name), self.tls_name
+            ));
+        }
+        for name in seen.difference(now) {
+            (self.log)("dns", "vpn-dns-ended", &format!(
+                "The DNS server of the VPN on \"{}\" is no longer in use",
+                shown(name)
+            ));
+        }
+        *seen = now.clone();
+    }
+}
+
+/// The programs and paths a check uses. A struct so tests can point them elsewhere.
+struct Tools<'a> {
+    nmcli: &'a str,
+    resolvectl: &'a str,
+    systemctl: &'a str,
+    conf: &'a Path,
+    sys: &'a Path,
+}
+
+fn system_tools() -> Tools<'static> {
+    Tools {
+        nmcli: "nmcli",
+        resolvectl: "resolvectl",
+        systemctl: "systemctl",
+        conf: Path::new(RESOLVED_CONF),
+        sys: Path::new("/sys/class/net"),
+    }
+}
+
+/// True when the resolver file is ours (one of the two forms) and written for the other case.
+/// A missing or foreign file is not switched here: `enforce` writes it.
+fn conf_needs_switch(current: Option<&str>, normal: &str, vpn: &str, want_vpn: bool) -> bool {
+    match current {
+        Some(c) if c == normal => want_vpn,
+        Some(c) if c == vpn => !want_vpn,
+        _ => false,
+    }
+}
+
+/// A link that takes over name lookups: see `vpn_dns_links`.
+#[derive(Debug, PartialEq)]
+struct VpnLink { name: String, strict: bool }
+
+/// The links that are a VPN bringing its own DNS for all names: a tunnel device (see
+/// `is_tunnel`) whose resolver scope has DNS servers and the "~." domain. The device kind is
+/// what keeps a Wi-Fi network, a cable or a phone hotspot out: whatever domain such a network
+/// announces, its link is not a tunnel. A VPN without DNS servers, or with only its own
+/// domains, is not listed and changes nothing.
+fn vpn_dns_links(resolvectl: &str, sys: &Path) -> Vec<VpnLink> {
+    scopes(resolvectl).into_iter().filter_map(|s| {
+        let name = s.name?;
+        (s.has_dns && s.routes_all && is_tunnel(sys, &name)).then_some(VpnLink { name, strict: s.strict })
+    }).collect()
+}
+
+/// Whether the kernel says this network device is a tunnel: WireGuard, or a TUN/TAP device
+/// (OpenVPN, OpenConnect, Tailscale and most VPN programs). Read from /sys/class/net, which a
+/// network cannot change. Wi-Fi, cable, USB and Bluetooth tethering and mobile broadband are
+/// none of these. IPsec without a device of its own and PPP-based VPNs are not recognised.
+fn is_tunnel(sys: &Path, ifname: &str) -> bool {
+    if ifname.is_empty() || ifname.contains('/') || ifname.starts_with('.') { return false; }
+    let dev = sys.join(ifname);
+    let wireguard = std::fs::read_to_string(dev.join("uevent"))
+        .is_ok_and(|u| u.lines().any(|l| l.trim() == "DEVTYPE=wireguard"));
+    wireguard || dev.join("tun_flags").exists()
+}
+
+/// Whether the saved connection on this VPN device asks for DNS over TLS itself
+/// (connection.dns-over-tls "yes" or "opportunistic"). None when NetworkManager could not
+/// be asked or gave no value. The connection is looked up by its UUID: `nmcli -g` writes a
+/// ":" in a name as "\:", so a name read there does not find "Work: Berlin" again. A device
+/// without a saved connection (a tunnel NetworkManager did not start) asks for nothing.
+async fn vpn_profile_sets_tls(nmcli: &str, dev: &str) -> Option<bool> {
+    let out = crate::command::run(nmcli, &["-g", "GENERAL.CON-UUID", "device", "show", dev]).await.ok()?;
+    let uuid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if uuid.is_empty() { return Some(false); }
+    let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", &uuid]).await.ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if v.is_empty() { return None; }
+    Some(matches!(v.as_str(), "yes" | "opportunistic" | "1" | "2") || v.starts_with("1 ") || v.starts_with("2 "))
+}
+
+/// Whether only the VPN's DNS server is asked: the global scope is set up and strict but has
+/// no catch-all domain, at least one VPN link has it, and every other scope with DNS servers
+/// is strict and has no catch-all domain of its own, so no network's own server answers
+/// beside the VPN's.
+fn vpn_dns_in_use(resolvectl: &str, vpn: &BTreeSet<String>) -> bool {
+    let scopes = scopes(resolvectl);
+    !vpn.is_empty()
+        && !global_routes_all(resolvectl)
+        && scopes.iter().any(|s| s.name.is_none() && s.has_dns && s.strict)
+        && vpn.iter().all(|v| scopes.iter().any(|s| s.name.as_deref() == Some(v) && s.has_dns && s.routes_all))
+        && scopes.iter().filter(|s| s.has_dns)
+            .all(|s| s.name.as_ref().is_some_and(|n| vpn.contains(n)) || (s.strict && !s.routes_all))
+}
+
+/// What one check found.
+struct Reading {
+    status: DnsStatus,
+    excepted: Option<BTreeSet<String>>,
+    paused: BTreeMap<String, String>,
+}
+
+/// Turns the resolver's status into nizhod's DNS status. `normal` and `vpn_form` say which of
+/// the two resolver files is in place; `vpn` are the VPN links from `follow_vpn`.
+async fn read_status(nmcli: &str, probe: &dyn NmProbe, text: &str, normal: bool, vpn_form: bool, stub: bool, vpn: &BTreeSet<String>) -> Reading {
+    let mut r = Reading { status: DnsStatus::Degraded, excepted: None, paused: BTreeMap::new() };
+    if normal && stub && strict_tls_scopes(text) && global_routes_all(text) {
+        r.excepted = Some(BTreeSet::new());
+        r.status = DnsStatus::Encrypted;
+    } else if vpn_form && stub && vpn_dns_in_use(text, vpn) {
+        // Names go to the VPN's server. Never reported as encrypted: nizhod does not check
+        // that server or how the VPN carries the lookups.
+        r.excepted = Some(BTreeSet::new());
+        r.status = DnsStatus::VpnDns;
+    } else if !((normal || vpn_form) && stub) {
+        r.status = DnsStatus::Degraded;
+    } else if let Some(links) = classify_plaintext_links(nmcli, probe, text, vpn).await {
+        r.excepted = Some(links.excepted);
+        if links.paused.is_empty() {
+            // The user chose "allow unencrypted DNS on this network only"
+            // (NetworkManager connection.dns-over-tls=no). Report it as
+            // such, never as encrypted.
+            r.status = DnsStatus::ForcedPlaintext;
+        } else {
+            // Encrypted DNS is switched off on the running connection only,
+            // for a sign-in page. Never reported as encrypted.
+            r.paused = links.paused;
+            r.status = DnsStatus::PausedForSignIn;
+        }
+    }
+    r
 }
 
 #[async_trait::async_trait]
@@ -584,7 +815,7 @@ impl AsyncEnforcer for DnsEnforcer {
     fn name(&self) -> &'static str { "dns" }
 
     async fn enforce(&self) -> Result<(), NizhodError> {
-        let expected = self.conf_content();
+        let expected = self.conf_content(self.vpn_mode.load(std::sync::atomic::Ordering::SeqCst));
         let changed = std::fs::read_to_string(RESOLVED_CONF).map(|s| s != expected).unwrap_or(true);
         std::fs::create_dir_all("/etc/systemd/resolved.conf.d")?;
         if changed { std::fs::write(RESOLVED_CONF, expected)?; }
@@ -592,14 +823,12 @@ impl AsyncEnforcer for DnsEnforcer {
         if changed || !running {
             crate::command::run("systemctl", &["restart", "systemd-resolved"]).await?;
         }
-        // Conflicting per-link/VPN settings stay unconfirmed. Repeated retries
-        // must not restart a healthy resolver or silently rewrite a user's VPN.
+        // Conflicting per-link settings stay unconfirmed. Repeated retries must not
+        // restart a healthy resolver. A VPN's own DNS is handled in `follow_vpn`.
         Ok(())
     }
 
     async fn update_state(&self, state: &SharedState) {
-        let configured = std::fs::read_to_string(RESOLVED_CONF)
-            .map(|c| c == self.conf_content()).unwrap_or(false);
         let stub = std::fs::read_to_string("/etc/resolv.conf")
             .map(|s| uses_stub_only(&s)).unwrap_or(false);
         // `excepted` stays None unless this check can tell which connections
@@ -607,32 +836,18 @@ impl AsyncEnforcer for DnsEnforcer {
         let mut excepted = None;
         let mut paused: Option<BTreeSet<String>> = None;
         let mut paused_links = BTreeMap::new();
+        let mut configured = false;
         let status = match crate::command::run("resolvectl", &["--no-pager", "status"]).await {
             Ok(out) => {
-                let text = String::from_utf8_lossy(&out.stdout);
-                if configured && stub && strict_tls_scopes(&text) && global_routes_all(&text) {
-                    excepted = Some(BTreeSet::new());
-                    DnsStatus::Encrypted
-                } else if !(configured && stub) {
-                    DnsStatus::Degraded
-                } else if let Some(links) = classify_plaintext_links("nmcli", self.probe.as_ref(), &text).await {
-                    if links.paused.is_empty() {
-                        // The user chose "allow unencrypted DNS on this network only"
-                        // (NetworkManager connection.dns-over-tls=no). Report it as
-                        // such, never as encrypted.
-                        excepted = Some(links.excepted);
-                        DnsStatus::ForcedPlaintext
-                    } else {
-                        // Encrypted DNS is switched off on the running connection only,
-                        // for a sign-in page. Never reported as encrypted.
-                        excepted = Some(links.excepted);
-                        paused = Some(links.paused.keys().cloned().collect());
-                        paused_links = links.paused;
-                        DnsStatus::PausedForSignIn
-                    }
-                } else {
-                    DnsStatus::Degraded
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                let (r, ours) = self.check(&system_tools(), stub, text).await;
+                configured = ours;
+                excepted = r.excepted;
+                if r.status == DnsStatus::PausedForSignIn {
+                    paused = Some(r.paused.keys().cloned().collect());
+                    paused_links = r.paused;
                 }
+                r.status
             }
             Err(_) => DnsStatus::Error,
         };
@@ -685,10 +900,13 @@ struct PlaintextLinks {
 /// link is either a connection the user exempted (saved connection.dns-over-tls
 /// "no") or one paused for a sign-in page (running setting "no"). None in every
 /// other case.
-async fn classify_plaintext_links(nmcli: &str, probe: &dyn NmProbe, resolvectl: &str) -> Option<PlaintextLinks> {
+async fn classify_plaintext_links(nmcli: &str, probe: &dyn NmProbe, resolvectl: &str, vpn: &BTreeSet<String>) -> Option<PlaintextLinks> {
     let scopes = scopes(resolvectl);
     let global_ok = scopes.iter().any(|s| s.name.is_none() && s.has_dns && s.strict);
-    let plain: Vec<_> = scopes.iter().filter(|s| s.has_dns && !s.strict).collect();
+    // A VPN's own link (see `follow_vpn`) is neither an exception nor a pause.
+    let plain: Vec<_> = scopes.iter()
+        .filter(|s| s.has_dns && !s.strict && !s.name.as_ref().is_some_and(|n| vpn.contains(n)))
+        .collect();
     if !global_ok || plain.is_empty() { return None; }
     let mut links = PlaintextLinks { excepted: BTreeSet::new(), paused: BTreeMap::new() };
     for scope in plain {
@@ -721,7 +939,7 @@ async fn user_exception_connections(nmcli: &str, resolvectl: &str) -> Option<BTr
         async fn connectivity(&self) -> Option<NmReading> { None }
         async fn check_uri(&self) -> Option<String> { None }
     }
-    let links = classify_plaintext_links(nmcli, &NoProbe, resolvectl).await?;
+    let links = classify_plaintext_links(nmcli, &NoProbe, resolvectl, &BTreeSet::new()).await?;
     links.paused.is_empty().then_some(links.excepted)
 }
 
@@ -802,27 +1020,36 @@ fn is_user_exception(value: &str) -> bool {
     v == "no" || v == "0" || v.starts_with("0 ")
 }
 
-struct Scope { name: Option<String>, strict: bool, has_dns: bool }
+/// `routes_all`: the scope carries the "~." domain, so every name is sent to it.
+struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool }
 
 /// resolvectl status scopes: Global (name None) and "Link N (ifname)".
 fn scopes(text: &str) -> Vec<Scope> {
     let mut out = Vec::new();
     let mut cur: Option<Scope> = None;
+    // A long domain list wraps onto lines that have no "Name:" in front.
+    let mut in_domains = false;
     for line in text.lines() {
         let line = line.trim();
         if line == "Global" || line.starts_with("Link ") {
+            in_domains = false;
             if let Some(s) = cur.take() { out.push(s); }
             let name = line.strip_prefix("Link ").and_then(|l| {
                 let (a, b) = (l.find('(')?, l.rfind(')')?);
                 Some(l[a + 1..b].to_string())
             });
-            cur = Some(Scope { name, strict: false, has_dns: false });
+            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false });
         } else if let Some(s) = cur.as_mut() {
             if let Some(p) = line.strip_prefix("Protocols:") {
                 s.strict = p.split_whitespace().any(|v| v == "+DNSOverTLS");
             }
             if let Some(v) = line.strip_prefix("DNS Servers:") {
                 s.has_dns = !v.trim().is_empty();
+            }
+            let domains = line.strip_prefix("DNS Domain:");
+            in_domains = domains.is_some() || (in_domains && !line.contains(':'));
+            if in_domains && domains.unwrap_or(line).split_whitespace().any(|d| d == "~.") {
+                s.routes_all = true;
             }
         }
     }
@@ -992,10 +1219,15 @@ mod tests {
             ));
             // Called as: -g GENERAL.CONNECTION device show DEV
             //        or: -g connection.dns-over-tls connection show NAME
-            let mut script = String::from("#!/bin/sh\ncase \"$2|$5\" in\n");
+            //        or: -g GENERAL.CON-UUID device show DEV
+            //        or: -g connection.dns-over-tls connection show uuid UUID
+            // As the real one, -g writes a ":" in a name as "\:".
+            let mut script = String::from("#!/bin/sh\ncase \"$2|$5|$6\" in\n");
             for (dev, conn, value) in table {
-                script.push_str(&format!("'GENERAL.CONNECTION|{dev}') echo '{conn}' ;;\n"));
-                script.push_str(&format!("'connection.dns-over-tls|{conn}') echo '{value}' ;;\n"));
+                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') echo '{}' ;;\n", conn.replace(':', "\\:")));
+                script.push_str(&format!("'connection.dns-over-tls|{conn}|') echo '{value}' ;;\n"));
+                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"));
+                script.push_str(&format!("'connection.dns-over-tls|uuid|uuid-{dev}') echo '{value}' ;;\n"));
             }
             script.push_str("*) exit 10 ;;\nesac\n");
             // Written by a child process. A file this process had open for
@@ -1071,7 +1303,7 @@ mod tests {
         let text = format!("{GLOBAL}{WIFI}");
         let nm = FakeNmcli::new(&[("wlp2s0", "Cafe Free WiFi", "-1 (default)")]);
         let paused = FakeProbe { applied: vec![("wlp2s0", 0)], device: Mutex::new(vec![]) };
-        let links = classify_plaintext_links(nm.path(), &paused, &text).await.unwrap();
+        let links = classify_plaintext_links(nm.path(), &paused, &text, &BTreeSet::new()).await.unwrap();
         assert!(links.excepted.is_empty());
         assert_eq!(links.paused.get("Cafe Free WiFi").map(String::as_str), Some("wlp2s0"));
         // The old single-purpose view never sees a pause as an exception.
@@ -1080,17 +1312,17 @@ mod tests {
         // Running setting still default, or unreadable: neither (Degraded).
         for applied in [vec![("wlp2s0", -1)], vec![]] {
             let probe = FakeProbe { applied, device: Mutex::new(vec![]) };
-            assert_eq!(classify_plaintext_links(nm.path(), &probe, &text).await, None);
+            assert_eq!(classify_plaintext_links(nm.path(), &probe, &text, &BTreeSet::new()).await, None);
         }
         // A saved "no" is an exception whatever the running setting says.
         let nm = FakeNmcli::new(&[("wlp2s0", "Cafe Free WiFi", "no")]);
         let probe = FakeProbe { applied: vec![("wlp2s0", 0)], device: Mutex::new(vec![]) };
-        let links = classify_plaintext_links(nm.path(), &probe, &text).await.unwrap();
+        let links = classify_plaintext_links(nm.path(), &probe, &text, &BTreeSet::new()).await.unwrap();
         assert!(links.paused.is_empty() && links.excepted.contains("Cafe Free WiFi"));
         // One paused link and one plaintext link that is neither: not a pause.
         let nm = FakeNmcli::new(&[("wlp2s0", "Cafe Free WiFi", "-1"), ("enp1s0", "Office", "-1")]);
         let probe = FakeProbe { applied: vec![("wlp2s0", 0), ("enp1s0", -1)], device: Mutex::new(vec![]) };
-        assert_eq!(classify_plaintext_links(nm.path(), &probe, &format!("{GLOBAL}{WIFI}{WIRED}")).await, None);
+        assert_eq!(classify_plaintext_links(nm.path(), &probe, &format!("{GLOBAL}{WIFI}{WIRED}"), &BTreeSet::new()).await, None);
     }
 
     fn names(n: &[&str]) -> Option<BTreeSet<String>> { set(n) }
@@ -1200,6 +1432,361 @@ mod tests {
         route_user_exceptions_once(&nmcli, &marker).await;
         assert_eq!(std::fs::read_to_string(&record).unwrap(), calls, "done once");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // ---- a VPN that brings its own DNS ----
+
+    const GLOBAL_ALL: &str = "Global\n Protocols: +DNSOverTLS\n DNS Servers: 9.9.9.9#dns.quad9.net\n DNS Domain: ~.\n";
+    const WIFI_STRICT: &str = "Link 3 (wlp2s0)\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Servers: 192.168.1.1\n";
+    const VPN_PLAIN: &str = "Link 7 (wg9)\n Protocols: +DefaultRoute -DNSOverTLS\n DNS Servers: 10.99.0.1\n DNS Domain: ~.\n";
+
+    /// A stand-in /sys/class/net: wg9 is WireGuard, tun0 a TUN device, wlp2s0 Wi-Fi, usb0 a
+    /// phone's USB tethering, enp1s0 a cable.
+    fn fake_sys(tag: &str) -> std::path::PathBuf {
+        let sys = std::env::temp_dir().join(format!("nizhod-sys-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sys);
+        for (dev, uevent) in [("wg9", "DEVTYPE=wireguard\nINTERFACE=wg9\n"), ("tun0", "INTERFACE=tun0\n"),
+            ("wlp2s0", "DEVTYPE=wlan\nINTERFACE=wlp2s0\n"), ("usb0", "DEVTYPE=gadget\nINTERFACE=usb0\n"), ("enp1s0", "INTERFACE=enp1s0\n")] {
+            std::fs::create_dir_all(sys.join(dev)).unwrap();
+            std::fs::write(sys.join(dev).join("uevent"), uevent).unwrap();
+        }
+        std::fs::write(sys.join("tun0/tun_flags"), "0x1001\n").unwrap();
+        sys
+    }
+
+    fn vpn_names(text: &str, sys: &Path) -> Vec<String> {
+        vpn_dns_links(text, sys).into_iter().map(|l| l.name).collect()
+    }
+
+    #[test]
+    fn the_resolver_file_drops_the_catch_all_domain_only_for_a_vpn() {
+        let e = DnsEnforcer::with_log(&Config::default(), Arc::new(|_, _, _| {}));
+        let (normal, vpn) = (e.conf_content(false), e.conf_content(true));
+        assert!(normal.contains("\nDomains=~.\n"));
+        assert!(!vpn.contains("Domains"));
+        assert_eq!(normal.replace("Domains=~.\n", ""), vpn, "nothing else differs");
+        // Ours and written for the other case: switched. Missing or someone else's: left to enforce.
+        assert!(conf_needs_switch(Some(&normal), &normal, &vpn, true));
+        assert!(conf_needs_switch(Some(&vpn), &normal, &vpn, false));
+        assert!(!conf_needs_switch(Some(&normal), &normal, &vpn, false));
+        assert!(!conf_needs_switch(Some(&vpn), &normal, &vpn, true));
+        assert!(!conf_needs_switch(None, &normal, &vpn, true));
+        assert!(!conf_needs_switch(Some("[Resolve]\nDNS=192.0.2.1\n"), &normal, &vpn, true));
+    }
+
+    #[test]
+    fn only_a_tunnel_device_with_dns_servers_and_the_catch_all_domain_is_a_vpn() {
+        let sys = fake_sys("links");
+        assert_eq!(vpn_names(&format!("{GLOBAL_ALL}{WIFI_STRICT}{VPN_PLAIN}"), &sys), ["wg9"]);
+        assert_eq!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("wg9", "tun0")), &sys), ["tun0"]);
+        // A VPN without DNS servers, or one that only claims its own domains: nothing changes.
+        assert!(vpn_names(&format!("{GLOBAL_ALL}Link 7 (wg9)\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Domain: ~.\n"), &sys).is_empty());
+        assert!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("~.", "corp.example")), &sys).is_empty());
+        assert!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace(" DNS Domain: ~.\n", "")), &sys).is_empty());
+        // A Wi-Fi network, a phone's USB tethering or a cable with the same domain is not a VPN.
+        for dev in ["wlp2s0", "usb0", "enp1s0"] {
+            assert!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("wg9", dev)), &sys).is_empty(), "{dev}");
+        }
+        // A device the kernel does not list, or a name that is not a plain device name.
+        for dev in ["ghost0", "../wg9", "wg9/..", ""] {
+            assert!(!is_tunnel(&sys, dev), "{dev}");
+        }
+        // The catch-all domain on a wrapped line of a long list is still seen.
+        let wrapped = format!("{GLOBAL_ALL}Link 7 (wg9)\n DNS Servers: 10.99.0.1\n DNS Domain: corp.example other.example\n             ~.\n Default Route: yes\n");
+        assert_eq!(vpn_names(&wrapped, &sys), ["wg9"]);
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    struct NoNm;
+    #[async_trait::async_trait]
+    impl NmProbe for NoNm {
+        async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { None }
+        async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+        async fn connectivity(&self) -> Option<NmReading> { None }
+        async fn check_uri(&self) -> Option<String> { None }
+    }
+
+    #[tokio::test]
+    async fn the_status_names_the_vpn_dns_only_when_nothing_else_answers() {
+        let vpn: BTreeSet<String> = ["wg9".to_string()].into();
+        let none = BTreeSet::new();
+        let nm = FakeNmcli::new(&[("wlp2s0", "Cafe", "-1 (default)")]);
+        let status = |text: String, normal: bool, vpn_form: bool, links: BTreeSet<String>| {
+            let nmcli = nm.path().to_string();
+            async move { read_status(&nmcli, &NoNm, &text, normal, vpn_form, true, &links).await.status }
+        };
+        // The VPN case: no catch-all on the global scope, the VPN's link has it.
+        let in_use = format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}");
+        assert_eq!(status(in_use.clone(), false, true, vpn.clone()).await, DnsStatus::VpnDns);
+        // A VPN whose own server speaks DNS over TLS is still the VPN's DNS, not Quad9.
+        assert_eq!(status(in_use.replace("-DNSOverTLS", "+DNSOverTLS"), false, true, vpn.clone()).await, DnsStatus::VpnDns);
+        // No VPN: the usual answer.
+        assert_eq!(status(format!("{GLOBAL_ALL}{WIFI_STRICT}"), true, false, none.clone()).await, DnsStatus::Encrypted);
+        // The VPN is gone but the file was not switched back: not confirmed, so enforce runs.
+        assert_eq!(status(format!("{GLOBAL}{WIFI_STRICT}"), false, true, none.clone()).await, DnsStatus::Degraded);
+        // The global scope still has the catch-all, so Quad9 is asked too: never "VPN's DNS".
+        assert_ne!(status(format!("{GLOBAL_ALL}{WIFI_STRICT}{VPN_PLAIN}"), false, true, vpn.clone()).await, DnsStatus::VpnDns);
+        // A network's own plain server beside the VPN's: not confirmed.
+        assert_eq!(status(format!("{GLOBAL}{WIFI}{VPN_PLAIN}"), false, true, vpn.clone()).await, DnsStatus::Degraded);
+        // A plain link that only looks like the VPN's (not a tunnel, so not in the list).
+        assert_eq!(status(format!("{GLOBAL}{}", VPN_PLAIN.replace("wg9", "wlp2s0")), false, true, none).await, DnsStatus::Degraded);
+        // The same with a network the user allowed: reported as that exception.
+        let nm2 = FakeNmcli::new(&[("wlp2s0", "Cafe", "0 (no)")]);
+        let r = read_status(nm2.path(), &NoNm, &format!("{GLOBAL}{WIFI}{VPN_PLAIN}"), false, true, true, &vpn).await;
+        assert_eq!(r.status, DnsStatus::ForcedPlaintext);
+        assert_eq!(r.excepted, set(&["Cafe"]));
+        // Never reported as encrypted, and never without the stub resolver.
+        assert!(!DnsStatus::VpnDns.is_encrypted());
+        assert_eq!(read_status(nm.path(), &NoNm, &in_use, false, true, false, &vpn).await.status, DnsStatus::Degraded);
+    }
+
+    /// Stand-ins for resolvectl and systemctl in `dir`: both record their calls; resolvectl
+    /// prints `dir/status` for "status".
+    fn fake_tools(dir: &Path) -> (String, String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let record = dir.join("calls");
+        let mut paths = Vec::new();
+        for name in ["resolvectl", "systemctl"] {
+            let script = dir.join(name);
+            let body = format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\ncase \"$*\" in *status) cat '{}' ;; esac\n",
+                record.display(), dir.join("status").display());
+            let mut w = std::process::Command::new("sh")
+                .args(["-c", "umask 077 && cat > \"$1\"", "sh"]).arg(&script)
+                .stdin(std::process::Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut w.stdin.take().unwrap(), body.as_bytes()).unwrap();
+            assert!(w.wait().unwrap().success());
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            paths.push(script.to_str().unwrap().to_string());
+        }
+        (paths.remove(0), paths.remove(0), record)
+    }
+
+    #[tokio::test]
+    async fn a_vpn_with_its_own_dns_switches_the_resolver_file_and_back() {
+        let dir = std::env::temp_dir().join(format!("nizhod-vpn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sys = fake_sys("follow");
+        let (resolvectl, systemctl, record) = fake_tools(&dir);
+        let conf = dir.join("99-nizhod-dot.conf");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        let tools = Tools { nmcli: nm.path(), resolvectl: &resolvectl, systemctl: &systemctl, conf: &conf, sys: &sys };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let e = DnsEnforcer::with_log(&Config::default(), Arc::new(move |_, ev, msg| sink.lock().unwrap().push(format!("{ev}|{msg}"))));
+        let calls = || std::fs::read_to_string(&record).unwrap_or_default();
+        std::fs::write(&conf, e.conf_content(false)).unwrap();
+
+        // No VPN, a VPN without DNS, and a Wi-Fi network announcing the catch-all domain: nothing happens.
+        for text in [format!("{GLOBAL_ALL}{WIFI_STRICT}"),
+            format!("{GLOBAL_ALL}Link 7 (wg9)\n Protocols: +DefaultRoute +DNSOverTLS\n"),
+            format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("wg9", "wlp2s0"))] {
+            let (names, _) = e.follow_vpn(&tools, text).await;
+            assert!(names.is_empty());
+        }
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(false));
+        assert_eq!(calls(), "", "no reload, nothing set");
+
+        // The VPN comes up with its own server and the catch-all domain; its link still uses TLS.
+        std::fs::write(dir.join("status"), format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).unwrap();
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        let (names, text) = e.follow_vpn(&tools, up.clone()).await;
+        assert_eq!(names.iter().collect::<Vec<_>>(), ["wg9"]);
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(true));
+        assert_eq!(calls(), "systemctl reload-or-restart systemd-resolved\nresolvectl dnsovertls wg9 no\nresolvectl --no-pager status\n");
+        assert!(e.vpn_mode.load(std::sync::atomic::Ordering::SeqCst), "enforce keeps this form");
+        assert_eq!(read_status(nm.path(), &NoNm, &text, false, true, true, &names).await.status, DnsStatus::VpnDns);
+        e.note_vpn(Some(&names));
+        e.note_vpn(Some(&names));
+
+        // The next check finds it already done: nothing is run again.
+        let before = calls();
+        let (names, _) = e.follow_vpn(&tools, format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).await;
+        assert_eq!(names.len(), 1);
+        assert_eq!(calls(), before);
+
+        // The VPN is gone: the catch-all domain is back at once.
+        std::fs::write(dir.join("status"), format!("{GLOBAL_ALL}{WIFI_STRICT}")).unwrap();
+        let (names, text) = e.follow_vpn(&tools, format!("{GLOBAL}{WIFI_STRICT}")).await;
+        assert!(names.is_empty());
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(false));
+        assert!(calls().ends_with("systemctl reload-or-restart systemd-resolved\nresolvectl --no-pager status\n"));
+        assert!(!e.vpn_mode.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(read_status(nm.path(), &NoNm, &text, true, false, true, &names).await.status, DnsStatus::Encrypted);
+        e.note_vpn(Some(&names));
+        e.note_vpn(None);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], "vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net");
+        assert_eq!(events[1], "vpn-dns-ended|The DNS server of the VPN on \"wg9\" is no longer in use");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_vpn_that_asks_for_dns_over_tls_keeps_it_and_a_foreign_file_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("nizhod-vpn-tls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sys = fake_sys("tls");
+        let (resolvectl, systemctl, record) = fake_tools(&dir);
+        let conf = dir.join("99-nizhod-dot.conf");
+        let e = DnsEnforcer::with_log(&Config::default(), Arc::new(|_, _, _| {}));
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        std::fs::write(dir.join("status"), &up).unwrap();
+
+        // Someone else's file: not rewritten here, and the VPN's link is not touched.
+        std::fs::write(&conf, "[Resolve]\nDNS=192.0.2.1\n").unwrap();
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "2 (yes)")]);
+        let tools = Tools { nmcli: nm.path(), resolvectl: &resolvectl, systemctl: &systemctl, conf: &conf, sys: &sys };
+        let (names, _) = e.follow_vpn(&tools, up.clone()).await;
+        assert!(names.is_empty());
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), "[Resolve]\nDNS=192.0.2.1\n");
+        assert!(!record.exists());
+
+        // Our file: switched, but the saved connection asks for TLS, so the link keeps it.
+        std::fs::write(&conf, e.conf_content(false)).unwrap();
+        let (names, _) = e.follow_vpn(&tools, up.clone()).await;
+        assert_eq!(names.len(), 1);
+        let calls = std::fs::read_to_string(&record).unwrap();
+        assert!(!calls.contains("dnsovertls"), "{calls}");
+
+        // The reload fails: the old file is put back and nothing is claimed.
+        std::fs::write(&conf, e.conf_content(false)).unwrap();
+        let tools = Tools { systemctl: "/nonexistent/systemctl", ..tools };
+        let (names, _) = e.follow_vpn(&tools, up).await;
+        assert!(names.is_empty());
+        assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(false));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
+    /// A folder with stand-in tools, a fake /sys and an enforcer that records its events.
+    struct VpnBench { dir: std::path::PathBuf, sys: std::path::PathBuf, resolvectl: String, systemctl: String,
+        record: std::path::PathBuf, conf: std::path::PathBuf, e: DnsEnforcer, events: Arc<Mutex<Vec<String>>> }
+    impl VpnBench {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nizhod-vpn-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let sys = fake_sys(tag);
+            let (resolvectl, systemctl, record) = fake_tools(&dir);
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let e = DnsEnforcer::with_log_and_probe(&Config::default(),
+                Arc::new(move |_, ev, _| sink.lock().unwrap().push(ev.to_string())), Arc::new(NoNm));
+            let conf = dir.join("99-nizhod-dot.conf");
+            Self { dir, sys, resolvectl, systemctl, record, conf, e, events }
+        }
+        fn tools<'a>(&'a self, nmcli: &'a str) -> Tools<'a> {
+            Tools { nmcli, resolvectl: &self.resolvectl, systemctl: &self.systemctl, conf: &self.conf, sys: &self.sys }
+        }
+        fn calls(&self) -> String { std::fs::read_to_string(&self.record).unwrap_or_default() }
+        fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
+    }
+    impl Drop for VpnBench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = std::fs::remove_dir_all(&self.sys);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_vpn_dns_is_not_logged_as_ended_while_it_is_still_asked() {
+        let b = VpnBench::new("log");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Cafe", "0 (no)")]);
+        std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+        let (r, ours) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).await;
+        assert_eq!((r.status, ours), (DnsStatus::VpnDns, true));
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // The laptop joins a network where unencrypted DNS is allowed. The status says so, and
+        // the VPN's server is still asked: nothing ended.
+        let (r, _) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{WIFI}{VPN_PLAIN}")).await;
+        assert_eq!(r.status, DnsStatus::ForcedPlaintext);
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(true));
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // The same with a pause for a sign-in page.
+        struct Paused;
+        #[async_trait::async_trait]
+        impl NmProbe for Paused {
+            async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { Some(0) }
+            async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+            async fn connectivity(&self) -> Option<NmReading> { None }
+            async fn check_uri(&self) -> Option<String> { None }
+        }
+        let nm_default = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Hotel", "-1 (default)")]);
+        let r = read_status(nm_default.path(), &Paused, &format!("{GLOBAL}{WIFI}{VPN_PLAIN}"), false, true, true, &["wg9".to_string()].into()).await;
+        assert_eq!(r.status, DnsStatus::PausedForSignIn);
+        // And a VPN that starts while on the allowed network is recorded.
+        let c = VpnBench::new("log2");
+        std::fs::write(&c.conf, c.e.conf_content(false)).unwrap();
+        std::fs::write(c.dir.join("status"), format!("{GLOBAL}{WIFI}{VPN_PLAIN}")).unwrap();
+        let (r, _) = c.e.check(&c.tools(nm.path()), true, format!("{GLOBAL_ALL}{WIFI}{VPN_PLAIN}")).await;
+        assert_eq!(r.status, DnsStatus::ForcedPlaintext);
+        assert_eq!(c.events(), ["vpn-dns"]);
+        // When the VPN really goes, that is recorded once.
+        std::fs::write(c.dir.join("status"), format!("{GLOBAL_ALL}{WIFI}")).unwrap();
+        c.e.check(&c.tools(nm.path()), true, format!("{GLOBAL}{WIFI}")).await;
+        assert_eq!(c.events(), ["vpn-dns", "vpn-dns-ended"]);
+    }
+
+    #[tokio::test]
+    async fn dns_over_tls_on_the_vpn_link_is_only_turned_off_on_a_clear_answer() {
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        // A saved connection with a ":" in its name that asks for DNS over TLS keeps it.
+        let b = VpnBench::new("colon");
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        std::fs::write(b.dir.join("status"), &up).unwrap();
+        let nm = FakeNmcli::new(&[("wg9", "Work: Berlin", "2 (yes)")]);
+        let (names, _) = b.e.follow_vpn(&b.tools(nm.path()), up.clone()).await;
+        assert_eq!(names.len(), 1);
+        assert!(!b.calls().contains("dnsovertls"), "{}", b.calls());
+        // NetworkManager cannot be asked: the link is left alone.
+        let c = VpnBench::new("nonm");
+        std::fs::write(&c.conf, c.e.conf_content(false)).unwrap();
+        std::fs::write(c.dir.join("status"), &up).unwrap();
+        let (names, _) = c.e.follow_vpn(&c.tools("/nonexistent/nmcli"), up.clone()).await;
+        assert_eq!(names.len(), 1);
+        assert!(!c.calls().contains("dnsovertls"), "{}", c.calls());
+        // A tunnel NetworkManager knows but did not start has no saved connection: turned off.
+        assert_eq!(vpn_profile_sets_tls(nm.path(), "wg9").await, Some(true));
+        assert_eq!(vpn_profile_sets_tls("/nonexistent/nmcli", "wg9").await, None);
+        assert_eq!(vpn_profile_sets_tls("true", "wg9").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn another_link_with_the_catch_all_domain_is_never_called_the_vpn_dns() {
+        let vpn: BTreeSet<String> = ["wg9".to_string()].into();
+        let nm = FakeNmcli::new(&[("wlp2s0", "Cafe", "-1 (default)")]);
+        // The Wi-Fi link is strict but claims every name too: its server is asked beside the VPN's.
+        let both = format!("{GLOBAL}{WIFI_STRICT} DNS Domain: ~.\n{VPN_PLAIN}");
+        assert!(!vpn_dns_in_use(&both, &vpn));
+        assert_eq!(read_status(nm.path(), &NoNm, &both, false, true, true, &vpn).await.status, DnsStatus::Degraded);
+        // Its own domain only: still the VPN's DNS for everything else.
+        let own = format!("{GLOBAL}{WIFI_STRICT} DNS Domain: lan\n{VPN_PLAIN}");
+        assert_eq!(read_status(nm.path(), &NoNm, &own, false, true, true, &vpn).await.status, DnsStatus::VpnDns);
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_that_stops_bringing_dns_for_all_names_gets_dns_over_tls_back() {
+        let b = VpnBench::new("undo");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).unwrap();
+        let up = format!("{GLOBAL_ALL}{WIFI_STRICT}{}", VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS"));
+        b.e.follow_vpn(&b.tools(nm.path()), up).await;
+        assert!(b.calls().contains("resolvectl dnsovertls wg9 no\n"));
+        // The tunnel stays up with only its own domain.
+        let split = VPN_PLAIN.replace("~.", "corp.example");
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL_ALL}{WIFI_STRICT}{split}")).unwrap();
+        let (names, _) = b.e.follow_vpn(&b.tools(nm.path()), format!("{GLOBAL}{WIFI_STRICT}{split}")).await;
+        assert!(names.is_empty());
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(false));
+        assert!(b.calls().contains("resolvectl dnsovertls wg9 yes\n"), "{}", b.calls());
+        // Once, and never for a link nizhod did not change.
+        let before = b.calls();
+        b.e.follow_vpn(&b.tools(nm.path()), format!("{GLOBAL_ALL}{WIFI_STRICT}{split}")).await;
+        assert_eq!(b.calls(), before);
     }
 
     #[test]

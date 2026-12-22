@@ -105,6 +105,34 @@ Nizho does not set it again.
   connectivity looks full, or govern every application's resolver. Names under a
   domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
+  OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
+  catch-all domain `~.`, nizhod removes the catch-all domain from its own resolver
+  setting, so every name is looked up at the VPN's server and none at Quad9. It also
+  turns DNS-over-TLS off on that device unless the VPN's saved connection asks for it,
+  because most VPN servers do not speak it; the lookups then travel inside the VPN as
+  plain DNS. When NetworkManager does not answer, the device is left as it is until the
+  next check, and lookups can fail until then. The dashboard shows "Using the VPN's DNS", never "Configured", and the
+  Activity page records the start and the end. nizhod does not check the VPN's server
+  or whether the VPN carries all traffic. It notices a VPN starting or stopping at its
+  next check (at most 60 seconds). Until the first check after a VPN starts, names go
+  to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
+  the next check puts the catch-all domain back, a network DNS server that speaks
+  DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
+  that claims only its own domains, changes nothing. If a VPN stops claiming all names
+  while its device stays up, nizhod turns DNS-over-TLS on again on that device at the
+  next check; it remembers the device only while it runs, so not if nizhod was restarted
+  in between. If another network device claims all names as well, its server is asked
+  too and the dashboard shows "Needs attention", not "Using the VPN's DNS". The setting
+  without the catch-all domain is a file: if nizhod is stopped or the computer is
+  switched off while the VPN is on, it stays until nizhod next starts and checks. Quad9
+  over TLS is still the global server then, and a network's server is asked only if it
+  speaks DNS-over-TLS. A Wi-Fi network, a cable network
+  or a phone hotspot cannot cause this by announcing a domain: only the kernel's device
+  type counts. A program running as the user can, without a password: it can create a
+  VPN connection in NetworkManager with its own DNS server. That shows as "Using the
+  VPN's DNS" and in the Activity page. Not recognised as a VPN, so unchanged (names go
+  to both): IPsec without a device of its own, and PPP-based VPNs (PPTP, L2TP).
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.

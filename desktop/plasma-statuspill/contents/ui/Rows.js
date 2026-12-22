@@ -22,6 +22,8 @@ function exceptionsNote(values) {
 var STALE_SECS = 90   // nizhod checks about every 60 s; the tray expires a check after three 30 s polls
 
 var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Not configured", UNAVAILABLE = "Unavailable"
+// A VPN is on and its own DNS server answers the lookups: not counted as in place, and not a fault.
+var VPN_DNS = "Using the VPN's DNS"
 
 // Turn one reported value into a state. Anything unclear is Unavailable, never Configured.
 function stateOf(kind, value) {
@@ -30,6 +32,7 @@ function stateOf(kind, value) {
     if (kind === "dns") {
         if (value === "Encrypted") return CONFIGURED
         if (value === "Plaintext" || value === "Degraded" || value === "ForcedPlaintext" || value === "PausedForSignIn") return ATTENTION
+        if (value === "VpnDns") return VPN_DNS
         // Set up, but lookups to its server fail on this network: needs attention.
         if (value === "ServerUnreachable") return ATTENTION
         // No internet on this network: encrypted DNS can't be checked, so it never counts as in place.
