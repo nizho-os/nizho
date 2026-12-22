@@ -3,14 +3,18 @@
 # (the Ribbon artwork that changes through the day). Runs as the user inside
 # their Plasma session; changes only that user's desktop settings.
 #
-#   nizho-wallpaper coords                    print "LAT LON" for the time zone
+#   nizho-wallpaper coords                    print "LAT LON": the chosen place, else the time zone
 #   nizho-wallpaper location                  fill the dynamic wallpaper's coordinates
+#   nizho-wallpaper place                     print the chosen place's name, then "LAT LON" (exit 1: none)
+#   nizho-wallpaper place set LAT LON NAME    use this place for sunrise and sunset, then location
+#   nizho-wallpaper place clear               go back to the time zone, then location
 #   nizho-wallpaper apply [--force] light|dark
 #   nizho-wallpaper --print-js ...            print the Plasma script, send nothing
 #
 # Privacy: the dynamic wallpaper needs a place on Earth to work out sunrise and
-# sunset. We take it from the system time zone, from the tz database on this
-# computer, so nothing goes over the network. The plugin's own automatic
+# sunset. We take it from the place chosen in Settings (from a list of cities on
+# this computer), else from the system time zone (the tz database on this
+# computer), so nothing goes over the network. The plugin's own automatic
 # location is switched off because it asks the system location service, which
 # can look the computer up over the network. The result is an estimate: one
 # city per time zone, so it can be off by hours of daylight or some minutes
@@ -32,12 +36,33 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: nizho-wallpaper coords | location | login-place FILE | apply [--force] light|dark" >&2
+    echo "usage: nizho-wallpaper coords | location | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
     exit 2
 }
 
-# Print "LAT LON" for the system time zone, from the tz database, offline.
+# A latitude and a longitude as two-decimal numbers inside their ranges.
+valid_coords() {
+    [[ $1 =~ ^-?[0-9]{1,2}\.[0-9]{2}$ && $2 =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]] || return 1
+    awk -v a="$1" -v b="$2" 'BEGIN { exit !(a >= -90 && a <= 90 && b >= -180 && b <= 180) }'
+}
+
+# Print "LAT LON" of the place chosen in Settings, if there is one.
+place_coords() {
+    local lat lon
+    [ -n "${HOME:-}" ] && [ -s "$STAMP" ] || return 1
+    lat=$(kreadconfig6 --file "$STAMP" --group Place --key Latitude 2>/dev/null)
+    lon=$(kreadconfig6 --file "$STAMP" --group Place --key Longitude 2>/dev/null)
+    valid_coords "$lat" "$lon" || return 1
+    printf '%s %s\n' "$lat" "$lon"
+}
+
+# Print "LAT LON": the place chosen in Settings, else the time zone's.
 coords() {
+    place_coords || zone_coords
+}
+
+# Print "LAT LON" for the system time zone, from the tz database, offline.
+zone_coords() {
     export LC_ALL=C
     local zone iso target
     zone=${NIZHO_TZ:-}
@@ -97,10 +122,11 @@ lookup_zone() {
     return 0
 }
 
-# Wait (up to 20 s) until plasmashell is on the session bus.
+# Wait (up to 20 s, or BUS_TRIES half seconds) until plasmashell is on the session bus.
+BUS_TRIES=40
 wait_bus() {
     local _
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 "$BUS_TRIES"); do
         dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
             org.freedesktop.DBus.NameHasOwner string:org.kde.plasmashell 2>/dev/null | grep -q "boolean true" && return 0
         sleep 0.5
@@ -120,26 +146,34 @@ send_js_retry() {
     send_js "$1"
 }
 
+# Store one value: group, key, value. The -- matters: without it a value such as -33.87 is read
+# as options and nothing is written.
+put() {
+    kwriteconfig6 --file "$STAMP" --group "$1" --key "$2" -- "$3"
+}
+
 write_stamp() {
     mkdir -p "$HOME/.config"
-    kwriteconfig6 --file "$STAMP" --group Location --key Latitude "$1"
-    kwriteconfig6 --file "$STAMP" --group Location --key Longitude "$2"
+    put Location Latitude "$1" && put Location Longitude "$2"
 }
 
 # Plasma script that fills in coordinates on dynamic-wallpaper desktops that
 # still hold ours (or nothing). $1 new latitude, $2 new longitude, $3 and $4
-# the values we last wrote. All four are validated numbers.
+# the values we last wrote. All four are validated numbers. $5 is 1 when the
+# user just chose a place: then it replaces whatever the desktop used before.
 location_js() {
+    local force=${5:-0}
     local g="['Wallpaper','com.github.zzag.dynamic','General']"
-    printf '%s' "var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];" \
+    printf '%s' "var force=$force;var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];" \
         "if(d.wallpaperPlugin!=='com.github.zzag.dynamic')continue;" \
         "d.currentConfigGroup=$g;" \
-        "if(String(d.readConfig('AutoDetectLocation'))==='true')continue;" \
+        "if(force===1)d.writeConfig('AutoDetectLocation',false);" \
+        "else if(String(d.readConfig('AutoDetectLocation'))==='true')continue;" \
         "var a=Number(d.readConfig('ManualLatitude')),b=Number(d.readConfig('ManualLongitude'));" \
         "if(isNaN(a))a=0;if(isNaN(b))b=0;" \
         "var zero=(Math.abs(a)<0.005&&Math.abs(b)<0.005);" \
         "var ours=(Math.abs(a-($3))<0.005&&Math.abs(b-($4))<0.005);" \
-        "if(zero||ours){d.writeConfig('ManualLatitude',$1);d.writeConfig('ManualLongitude',$2);d.reloadConfig();}}"
+        "if(force===1||zero||ours){d.writeConfig('ManualLatitude',$1);d.writeConfig('ManualLongitude',$2);d.reloadConfig();}}"
     printf '\n'
 }
 
@@ -172,19 +206,29 @@ apply_js() {
     printf '\n'
 }
 
-cmd_location() {
-    local c lat lon slat slon js
-    c=$(coords) || exit 0
+# Give the desktops the current place. $1 is 1 when the user just chose it.
+# Returns 0 done, 1 no place known, 3 the desktop could not be reached.
+locate() {
+    local force=${1:-0} c lat lon slat slon js
+    if ! c=$(coords); then
+        [ "$force" = 1 ] || return 1
+        c="0.00 0.00"                       # back to how the wallpaper ships
+    fi
     lat=${c% *}
     lon=${c#* }
     slat=$(kreadconfig6 --file "$STAMP" --group Location --key Latitude 2>/dev/null)
     slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
     # With no (or damaged) stamp use values no real coordinate has.
     [[ $slat =~ ^-?[0-9]{1,3}\.[0-9]{2}$ && $slon =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]] || { slat=1000; slon=1000; }
-    js=$(location_js "$lat" "$lon" "$slat" "$slon")
-    if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
-    wait_bus || exit 0
-    send_js_retry "$js" && write_stamp "$lat" "$lon"
+    js=$(location_js "$lat" "$lon" "$slat" "$slon" "$force")
+    if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; return 0; fi
+    wait_bus || return 3
+    send_js_retry "$js" || return 3
+    write_stamp "$lat" "$lon" || return 3
+}
+
+cmd_location() {
+    locate 0
     exit 0
 }
 
@@ -240,8 +284,47 @@ cmd_apply() {
     exit 0
 }
 
+cmd_place() {
+    local name
+    case "${1:-}" in
+        "")
+            [ $# -eq 0 ] || usage
+            place_coords >/dev/null || exit 1
+            kreadconfig6 --file "$STAMP" --group Place --key Name 2>/dev/null
+            place_coords
+            exit 0 ;;
+        set)
+            [ $# -eq 4 ] || usage
+            valid_coords "$2" "$3" || { echo "nizho-wallpaper: not a latitude and longitude: $2 $3" >&2; exit 2; }
+            # The name is only shown; keep it one plain line.
+            name=$(printf '%s' "$4" | tr -d '\000-\037\177' | cut -c1-120)
+            [ -n "$name" ] || usage
+            [ "$DRY" = 1 ] && { printf 'place set %s %s %s\n' "$2" "$3" "$name"; exit 0; }
+            mkdir -p "$HOME/.config"
+            if ! { put Place Name "$name" && put Place Latitude "$2" && put Place Longitude "$3"; }; then
+                echo "nizho-wallpaper: could not store the place" >&2
+                exit 1
+            fi ;;
+        clear)
+            [ $# -eq 1 ] || usage
+            [ "$DRY" = 1 ] && { echo "place clear"; exit 0; }
+            if [ -e "$STAMP" ]; then
+                kwriteconfig6 --file "$STAMP" --group Place --key Name --delete
+                kwriteconfig6 --file "$STAMP" --group Place --key Latitude --delete
+                kwriteconfig6 --file "$STAMP" --group Place --key Longitude --delete
+            fi ;;
+        *) usage ;;
+    esac
+    # The place is stored. 3 tells Settings that the desktop has not picked it up yet; the
+    # sign-in run of "location" does that later.
+    BUS_TRIES=6
+    locate 1
+    exit $?
+}
+
 case "${1:-}" in
     coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
+    place) shift; cmd_place "$@" ;;
     location) [ $# -eq 1 ] || usage; cmd_location ;;
     apply) shift; cmd_apply "$@" ;;
     *) usage ;;
