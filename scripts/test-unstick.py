@@ -7,6 +7,8 @@ A pretend browser starts a child whose command line says --type=gpu-process. niz
 when the browser sleeps, and must not touch it when the browser is busy, when there is no such child, or when
 it already helped twice.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import signal
@@ -38,7 +40,11 @@ class Unstick(unittest.TestCase):
     def program(self, child_args=("--type=gpu-process",), then="time.sleep(60)"):
         code = (f"import subprocess, sys, time\nc = subprocess.Popen([sys.executable, '-c', {CHILD!r}, *{list(child_args)!r}])\n"
                 f"print(c.pid, flush=True)\n{then}")
-        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True)
+        # through stdin: a real browser's own command line does not name its children's types
+        p = subprocess.Popen([sys.executable, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+        p.stdin.write(code)
+        p.stdin.close()
         self.programs.append(p)
         return p.pid, int(p.stdout.readline())
 
@@ -76,11 +82,58 @@ class Unstick(unittest.TestCase):
         self.assertIn("no separate graphics process", self.help(program))
         self.assertFalse(self.ended(child))
 
+    def nested(self, name=sys.executable):
+        """A program that starts NAME, which starts a graphics process."""
+        inner = (f"import subprocess, sys, time; c = subprocess.Popen([{sys.executable!r}, '-c', {CHILD!r}, '--ty' + 'pe=gpu-process']); "
+                 "print(c.pid, flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        p.stdin.write(f"import subprocess, time\nc = subprocess.Popen([{name!r}, '-c', {inner!r}], executable={sys.executable!r})\n"
+                      "print(c.pid, flush=True)\ntime.sleep(60)")
+        p.stdin.close()
+        self.programs.append(p)
+        return p.pid, int(p.stdout.readline()), int(p.stdout.readline())
+
+    def test_browser_started_by_a_stuck_program_is_left_alone(self):
+        program, _, graphics = self.nested()
+        self.assertIn("no separate graphics process", self.help(program))
+        self.assertFalse(self.ended(graphics))
+
+    def test_flatpak_sandbox_helper_between_the_two_is_fine(self):
+        browser, helper, graphics = self.nested("zypak-sandbox")
+        self.assertEqual(self.found_in_flatpak(browser, helper, graphics), [graphics])
+
     def test_another_browser_is_left_alone(self):
         one, _ = self.program()
         _, other_child = self.program()
         self.help(one)
         self.assertFalse(self.ended(other_child))
+
+    def found_in_flatpak(self, browser, *others):
+        """What the helper would end if all these programs belonged to the same Flatpak app."""
+        loader = importlib.machinery.SourceFileLoader("unstick", str(HELPER))
+        helper = importlib.util.module_from_spec(importlib.util.spec_from_loader("unstick", loader))
+        sys.dont_write_bytecode = True
+        loader.exec_module(helper)
+        inside = {str(p) for p in (browser, *others)}
+        helper.flatpak = lambda pid: "com.example.Browser" if str(pid) in inside else None
+        return helper.graphics_processes(browser)
+
+    def test_second_copy_of_the_same_flatpak_is_left_alone(self):
+        stuck, _ = self.program(child_args=("--type=renderer",))
+        healthy, graphics = self.program()
+        self.assertEqual(self.found_in_flatpak(stuck, healthy, graphics), [])
+
+    def test_own_graphics_process_is_found_beside_a_second_copy(self):
+        stuck, own = self.program()
+        healthy, graphics = self.program()
+        self.assertEqual(self.found_in_flatpak(stuck, own, healthy, graphics), [own])
+
+    def test_detached_graphics_process_of_the_only_copy_is_found(self):
+        stuck, _ = self.program(child_args=("--type=renderer",))
+        graphics = subprocess.Popen([sys.executable, "-c", CHILD, "--type=gpu-process"], stdout=subprocess.PIPE,
+                                    start_new_session=True)
+        self.programs.append(graphics)
+        self.assertEqual(self.found_in_flatpak(stuck, graphics.pid), [graphics.pid])
 
     def test_stops_after_two_times(self):
         for _ in range(2):

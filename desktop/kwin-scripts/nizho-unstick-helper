@@ -28,6 +28,11 @@ def cmdline(pid):
         return ""
 
 
+def kind(line):
+    """What a Chromium process says it is ("gpu-process", "renderer", ...), or "" for a browser itself."""
+    return next((a[7:] for a in line.split() if a.startswith("--type=")), "")
+
+
 def stat(pid):
     """State letter, parent and processor time of the main thread, or None."""
     try:
@@ -46,24 +51,39 @@ def flatpak(pid):
 
 
 def graphics_processes(pid):
-    """The graphics processes that belong to this browser: its descendants, or the same Flatpak app's."""
-    mine, app = [], flatpak(pid)
+    """The graphics processes that belong to this browser.
+
+    Normally its descendants, but not those of another browser that it started. Inside Flatpak one can hang off the sandbox helper instead; it is then found by
+    the app's name, but only while this is the only running copy, so a second, healthy one is never touched.
+    """
+    mine, detached, app, only = [], [], flatpak(pid), True
+    program = cmdline(pid).split(" ")[0]
     for p in PROC.iterdir():
-        if not p.name.isdigit() or int(p.name) == pid or "--type=gpu-process" not in cmdline(p.name):
+        if not p.name.isdigit() or int(p.name) == pid:
             continue
         try:
             if p.stat().st_uid != os.getuid():
                 continue
         except OSError:
             continue
-        up, steps = int(p.name), 0
+        line, same = cmdline(p.name), bool(app) and flatpak(p.name) == app
+        if kind(line) != "gpu-process":
+            if same and not kind(line) and line.split(" ")[0] == program:
+                only = False
+            continue
+        up, steps, own = int(p.name), 0, True
         while up > 1 and up != pid and steps < 20:
+            if up != int(p.name):
+                between = cmdline(up)
+                helper = app and Path(between.split(" ")[0]).name.startswith(("zypak", "bwrap"))
+                own = own and bool(kind(between) or helper)      # otherwise another program's graphics process
             s = stat(up)
             up, steps = (s[1] if s else 0), steps + 1
-        # inside Flatpak the process can hang off the sandbox helper instead of the browser
-        if up == pid or (app and flatpak(p.name) == app):
+        if up == pid and own and flatpak(p.name) == app:     # nor a sandboxed browser that this program started
             mine.append(int(p.name))
-    return mine
+        elif same:
+            detached.append(int(p.name))
+    return mine or (detached if only else [])
 
 
 def waiting(pid, seconds=2.0):
@@ -96,19 +116,20 @@ def main():
     pid = int(sys.argv[1])
     found = graphics_processes(pid)
     if not found:
-        return print(f"{pid} has no separate graphics process, leaving it alone")
+        return print(f"{pid} has no separate graphics process that is certainly its own, leaving it alone")
     if not waiting(pid):
         return print(f"{pid} is busy or answering again, leaving it alone")
     name = re.sub(r"[^A-Za-z0-9.]", "_", flatpak(pid) or Path(cmdline(pid).split(" ")[0]).name)
     if not allowed(name):
         return print(f"{name} was already helped {LIMIT} times in {WINDOW // 60} minutes, leaving it alone")
-    for g in found:
+    now = graphics_processes(pid)       # again, just before ending anything: a number can be reused
+    for g in (g for g in found if g in now):
         s = stat(g)
         print(f"{name} is waiting; ending its graphics process {g} (state {s[0] if s else '?'})")
         try:
             os.kill(g, signal.SIGKILL)
         except ProcessLookupError:
-            pass
+            print(f"{g} ended by itself")
 
 
 if __name__ == "__main__":
