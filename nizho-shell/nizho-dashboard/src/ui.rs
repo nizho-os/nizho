@@ -200,7 +200,7 @@ impl SettingRow {
 }
 
 /// Shown under the DNS row while a VPN's own DNS server answers the lookups.
-const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends when the VPN is turned off.";
+const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends within a minute after the VPN is turned off.";
 
 /// The card above the settings: how many of the six are in place, as a count, never a score.
 #[derive(Clone)]
