@@ -147,9 +147,11 @@ COPY system/firewalld/policies/nizho-away-quiet.xml /usr/lib/firewalld/policies/
 COPY system/kernel/10-nizho-hardening.toml /usr/lib/bootc/kargs.d/10-nizho-hardening.toml
 COPY system/kernel/60-nizho-hardening.conf /usr/lib/sysctl.d/60-nizho-hardening.conf
 COPY system/kernel/20-nizho-recovery.toml /usr/lib/bootc/kargs.d/20-nizho-recovery.toml
-# Battery settings (docs/PERFORMANCE.md).
+# Battery settings (docs/PERFORMANCE.md); the RUN after "COPY --from=files" switches tuned-ppd over.
 COPY system/kernel/30-nizho-battery.toml /usr/lib/bootc/kargs.d/30-nizho-battery.toml
 COPY system/kernel/70-nizho-battery.conf /usr/lib/sysctl.d/70-nizho-battery.conf
+COPY system/tuned/nizho-balanced-battery/tuned.conf /usr/lib/tuned/profiles/nizho-balanced-battery/tuned.conf
+COPY system/tuned/nizho-powersave/tuned.conf /usr/lib/tuned/profiles/nizho-powersave/tuned.conf
 COPY system/nizho-arm-boot-counter /usr/libexec/nizho-arm-boot-counter
 COPY system/nizho-phone-link /usr/libexec/nizho-phone-link
 COPY system/polkit/org.nizho.phone-link.policy /usr/share/polkit-1/actions/org.nizho.phone-link.policy
@@ -983,6 +985,16 @@ COPY --from=files / /
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.
 RUN sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/nizho-kalendarac-if-used\1|' /etc/xdg/autostart/org.kde.kalendarac.desktop && \
     grep -q '^Exec=/usr/libexec/nizho-kalendarac-if-used' /etc/xdg/autostart/org.kde.kalendarac.desktop
+# Battery: on battery, "Balanced" and "Power Saver" use Nizho's tuned profiles. Performance and everything on
+# the charger stay Fedora's. The build stops if Fedora's ppd.conf no longer has the line or already maps Power
+# Saver on battery, if a profile ours build on is gone, or if a sysctl file or tuned profile turns the NMI
+# watchdog back on.
+RUN sed -i '/^\[battery\]$/,$ s/^balanced=balanced-battery$/balanced=nizho-balanced-battery\npower-saver=nizho-powersave/' /etc/tuned/ppd.conf && \
+    sed -n '/^\[battery\]$/,$p' /etc/tuned/ppd.conf | grep -qx 'balanced=nizho-balanced-battery' && \
+    test "$(sed -n '/^\[battery\]$/,$p' /etc/tuned/ppd.conf | grep '^power-saver[ =]')" = 'power-saver=nizho-powersave' && \
+    test -f /usr/lib/tuned/profiles/balanced-battery/tuned.conf && \
+    test -f /usr/lib/tuned/profiles/powersave/tuned.conf && \
+    ! grep -rhE '^[[:space:]]*-?[[:space:]]*kernel[./]nmi_watchdog[[:space:]]*=[[:space:]]*[^0[:space:]]' /usr/lib/sysctl.d /etc/sysctl.d /usr/lib/tuned/profiles
 # Memory: rsyslog duplicates journald, atd is unused, and ModemManager starts from a udev rule when a
 # modem appears (the rule file is copied above). Fedora already starts CUPS only on demand
 # (cups.socket and cups.path, not cups.service); fail the build if that ever changes.
