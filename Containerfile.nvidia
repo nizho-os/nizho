@@ -1,0 +1,123 @@
+# Nizho for computers with NVIDIA graphics: ghcr.io/nizho-os/nizho-nvidia
+#
+# Built FROM one exact build of the default image. It adds:
+#  - NVIDIA's OPEN kernel module (MIT/GPL source), compiled here by RPM Fusion's akmod for the
+#    base image's kernel, and signed with Nizho's module key. Nizho has not reviewed this code.
+#  - NVIDIA's closed driver libraries, packaged by RPM Fusion, a third party, including the
+#    driver part of CUDA (libcuda, nvidia-smi; not the CUDA toolkit). Nizho cannot inspect them.
+#  - NVIDIA's container toolkit, from NVIDIA's repository.
+# The default image never holds any of this (scripts/check-default-image.sh). RPM Fusion is
+# listed only while the build runs.
+#
+# Build (CI: .github/workflows/nvidia.yml):
+#   podman build -f Containerfile.nvidia \
+#     --build-arg BASE=ghcr.io/nizho-os/nizho@sha256:<digest> \
+#     --build-arg MODULE_KEY=release|test \
+#     --secret id=modsign,src=<private key PEM> .
+# MODULE_KEY says which of the two module keys the secret is: "release" (keys/nizho-kmod.der, the
+# one people enrol) or "test" (keys/nizho-kmod-test.der, for test/** builds). The build stops when
+# the secret is not the private half of that certificate, and a release build stops when it
+# contains the test certificate. The certificates are committed; the private keys never are
+# (keys/README.md). A test build says so in /usr/share/nizho-nvidia/build-info.json.
+#
+# The module key is used in a stage of its own ("sign"), which RPM Fusion's packages never ran
+# in, and without network.
+#
+# No heredoc RUN here: the buildah on the CI runner does not support it. Put shell in nvidia/.
+ARG BASE
+
+# ---------------------------------------------------------------- kernel headers and build tools
+FROM ${BASE} AS prepare
+
+ARG MODULE_KEY
+COPY keys/ /tmp/keys/
+COPY nvidia/kmod-prepare.sh nvidia/module-key.sh /tmp/nvidia/
+RUN MODULE_KEY="$MODULE_KEY" bash /tmp/nvidia/kmod-prepare.sh
+
+# ---------------------------------------------------------------- module build (thrown away)
+FROM prepare AS kmod
+
+# The driver version, pinned: module and libraries must match. When RPM Fusion moves on, the
+# old version leaves its updates repository and the build fails until this is raised.
+ARG NVIDIA_EVR=3:620.85.02-1.fc44
+# RPM Fusion's signing keys, https://rpmfusion.org/keys.
+ARG RPMFUSION_FREE_FPR=E9A491A3DE247814E7E067EAE06F8ECDD651FF2E
+ARG RPMFUSION_NONFREE_FPR=79BDB88F9BBF73910FD4095B6A2AF96194843C65
+
+COPY nvidia/rpmfusion-trust.sh nvidia/kmod-build.sh /tmp/nvidia/
+RUN bash /tmp/nvidia/rpmfusion-trust.sh "$RPMFUSION_FREE_FPR" "$RPMFUSION_NONFREE_FPR"
+RUN NVIDIA_EVR="$NVIDIA_EVR" bash /tmp/nvidia/kmod-build.sh
+
+# ---------------------------------------------------------------- signing (thrown away)
+# From "prepare", not from "kmod": only the built modules come across.
+FROM prepare AS sign
+
+COPY --from=kmod /stage /stage
+COPY nvidia/kmod-sign.sh nvidia/verify-module.sh nvidia/module-key.sh /tmp/nvidia/
+RUN --network=none --mount=type=secret,id=modsign,target=/run/secrets/modsign bash /tmp/nvidia/kmod-sign.sh
+
+# ---------------------------------------------------------------- the image
+FROM ${BASE}
+
+ARG NVIDIA_EVR=3:620.85.02-1.fc44
+ARG RPMFUSION_FREE_FPR=E9A491A3DE247814E7E067EAE06F8ECDD651FF2E
+ARG RPMFUSION_NONFREE_FPR=79BDB88F9BBF73910FD4095B6A2AF96194843C65
+# NVIDIA's container toolkit and its repository signing key.
+ARG TOOLKIT_VERSION=1.20.3-1
+ARG NVIDIA_TOOLKIT_FPR=C95B321B61E88C1809C4F759DDCAE044F796ECB0
+
+# While the image is private it must not be linked to the public repository (ghcr links by this
+# label, and the default image below carries it).
+LABEL org.opencontainers.image.source=""
+LABEL org.opencontainers.image.description="Nizho for computers with NVIDIA graphics. Includes NVIDIA's closed driver, packaged by RPM Fusion, a third party. Not yet tested on a computer with an NVIDIA card. NVIDIA's driver licence: https://www.nvidia.com/en-us/drivers/nvidia-license/ NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA."
+
+COPY nvidia/install-driver.sh nvidia/rpmfusion-trust.sh nvidia/install-container-toolkit.sh \
+     nvidia/configure-image.sh nvidia/check-image.sh nvidia/verify-module.sh nvidia/module-key.sh /tmp/nvidia/
+
+COPY --from=kmod /rpms/ /tmp/kmod-rpms/
+RUN NVIDIA_EVR="$NVIDIA_EVR" RPMFUSION_FREE_FPR="$RPMFUSION_FREE_FPR" \
+    RPMFUSION_NONFREE_FPR="$RPMFUSION_NONFREE_FPR" bash /tmp/nvidia/install-driver.sh && \
+    rm -rf /tmp/kmod-rpms
+# The signed modules replace the unsigned ones the module RPM installed (same paths).
+COPY --from=sign /signed/ /usr/lib/modules/
+# The certificate of the key that signed them: what the start check and `nizho gpu` look for on
+# this image. In a release build it is the same file the default image enrols.
+COPY --from=sign /module-cert.der /usr/share/nizho-nvidia/module-cert.der
+# The base image's own modules, for check-image.sh.
+COPY --from=prepare /modules-before /tmp/nvidia/modules-before
+RUN TOOLKIT_VERSION="$TOOLKIT_VERSION" NVIDIA_TOOLKIT_FPR="$NVIDIA_TOOLKIT_FPR" \
+    bash /tmp/nvidia/install-container-toolkit.sh
+
+# Which default image this was built on, so that `nizho gpu status` can say when it is behind,
+# and which module key signed it, so that a test build says that it is one.
+ARG BASE
+ARG MODULE_KEY
+RUN mkdir -p /usr/share/nizho-nvidia && \
+    printf '{"base": "%s", "module_key": "%s"}\n' "$BASE" "$MODULE_KEY" > /usr/share/nizho-nvidia/build-info.json
+
+# The open kernel module's licence (MIT notice; the built module is MIT/GPLv2). Copied unchanged
+# from https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/COPYING
+COPY nvidia/open-kernel-modules-COPYING /usr/share/licenses/nizho-nvidia/open-kernel-modules-COPYING
+
+# Boot options and power settings.
+COPY nvidia/30-nizho-nvidia.toml /usr/lib/bootc/kargs.d/30-nizho-nvidia.toml
+COPY nvidia/60-nizho-nvidia.conf /usr/lib/modprobe.d/60-nizho-nvidia.conf
+# Containers: NVIDIA's own units write the CDI file; skip them without a card, and run them
+# again once the driver has taken one. nvidia-powerd is skipped the same way.
+COPY nvidia/50-nizho-needs-card.conf /usr/lib/systemd/system/nvidia-cdi-refresh.service.d/50-nizho-needs-card.conf
+COPY nvidia/50-nizho-needs-card.conf /usr/lib/systemd/system/nvidia-powerd.service.d/50-nizho-needs-card.conf
+COPY nvidia/90-nizho-nvidia-cdi.rules /usr/lib/udev/rules.d/90-nizho-nvidia-cdi.rules
+# Going back to the previous version when the driver does not load after an update.
+COPY nvidia/greenboot/23_nizho_nvidia.sh /usr/lib/greenboot/check/required.d/23_nizho_nvidia.sh
+# Flatpak apps need NVIDIA's libraries in the matching version from Flathub.
+COPY nvidia/nizho-nvidia-flatpak /usr/libexec/nizho-nvidia-flatpak
+COPY nvidia/nizho-nvidia-flatpak.service nvidia/nizho-nvidia-flatpak.timer /usr/lib/systemd/user/
+COPY nvidia/50-nizho-meeting.conf /usr/lib/systemd/user/nizho-nvidia-flatpak.service.d/50-nizho-meeting.conf
+
+RUN chmod 755 /usr/libexec/nizho-nvidia-flatpak /usr/lib/greenboot/check/required.d/23_nizho_nvidia.sh && \
+    bash /tmp/nvidia/configure-image.sh
+
+# Keep this last: it checks what ships.
+RUN MODULE_KEY="$MODULE_KEY" bash /tmp/nvidia/check-image.sh && \
+    rm -rf /tmp/nvidia /var/log/dnf5.log* && \
+    bootc container lint
