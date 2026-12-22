@@ -414,8 +414,29 @@ fn shown_name(name: &str) -> String {
 /// Arguments for `nmcli` that switch encrypted DNS off on the running
 /// connection only. The saved profile is not touched, and the setting ends when
 /// the link goes down. (resolvectl is not used: NetworkManager overwrites it.)
-pub fn pause_args(iface: &str) -> Vec<String> {
-    ["device", "modify", iface, "connection.dns-over-tls", "no"].map(String::from).to_vec()
+/// nizhod sends every name to the encrypted server alone (the "~." routing
+/// domain), so the paused connection gets "~." too, or the sign-in page's name
+/// would still go only to a server the network blocks. NetworkManager refuses the
+/// whole change for a family whose method takes no search domain (IPv6 disabled),
+/// so `methods` is what `methods_args` printed: the IPv4 method, then the IPv6 one.
+/// When it could not be read, only IPv4 gets the domain.
+pub fn pause_args(iface: &str, methods: Option<&str>) -> Vec<String> {
+    let mut lines = methods.unwrap_or("auto").lines().map(str::trim);
+    let (ipv4, ipv6) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let mut args = vec!["device", "modify", iface, "connection.dns-over-tls", "no"];
+    if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
+    if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
+    args.into_iter().map(String::from).collect()
+}
+
+/// Arguments for `nmcli` that print the UUID of the connection on an interface.
+pub fn uuid_args(iface: &str) -> Vec<String> {
+    ["-g", "GENERAL.CON-UUID", "device", "show", iface].map(String::from).to_vec()
+}
+
+/// Arguments for `nmcli` that print a connection's IPv4 and IPv6 methods, one per line.
+pub fn methods_args(uuid: &str) -> Vec<String> {
+    ["-g", "ipv4.method,ipv6.method", "connection", "show", "uuid", uuid].map(String::from).to_vec()
 }
 
 /// Arguments for `nmcli` that re-apply the saved profile to the running connection.
@@ -764,9 +785,15 @@ mod tests {
 
     #[test]
     fn pausing_changes_the_running_connection_only_and_restoring_reapplies() {
-        assert_eq!(pause_args("wlp2s0"), ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no"]);
+        let both = pause_args("wlp2s0", Some("auto\nauto\n"));
+        assert_eq!(both, ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no",
+                          "+ipv4.dns-search", "~.", "+ipv6.dns-search", "~."]);
+        for ipv4_only in [Some("auto\ndisabled\n"), Some("manual\nignore\n"), Some("auto\nlink-local\n"), None] {
+            assert_eq!(pause_args("wlp2s0", ipv4_only), ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no",
+                                                         "+ipv4.dns-search", "~."], "{ipv4_only:?}");
+        }
         assert_eq!(reapply_args("wlp2s0"), ["device", "reapply", "wlp2s0"]);
-        assert!(!pause_args("wlp2s0").iter().any(|a| a == "connection" || a == "resolvectl"), "no saved-profile edit");
+        assert!(!both.iter().any(|a| a == "connection" || a == "resolvectl"), "no saved-profile edit");
     }
 
     #[test]
