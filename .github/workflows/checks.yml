@@ -351,6 +351,8 @@ jobs:
         run: shellcheck system/nizho-update-gate && sh -n system/nizho-update-gate && python3 -I scripts/test-update-gate.py
       - name: Test the battery settings and their build checks against a fake image tree
         run: python3 -I scripts/test-battery-settings.py
+      - name: Test that this computer's name is not announced on the local network
+        run: python3 -I scripts/test-local-names.py
       - name: Check that the on-screen keyboard login step is plain POSIX shell
         run: shellcheck system/plasma-env/nizho-virtual-keyboard.sh && sh -n system/plasma-env/nizho-virtual-keyboard.sh
       - name: Test nizho install (permission wording and the app list)

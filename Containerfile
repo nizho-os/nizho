@@ -1062,6 +1062,15 @@ RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/r
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
     systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer
+# avahi finds printers and other devices but does not announce this computer: no name, no
+# address, no services, on any network. Browsing does not need publishing. The firewall zones
+# already turn away mDNS questions from outside, so no other device could look this computer
+# up by name before either. Someone who wants to announce it sets disable-publishing=no in /etc.
+# Fail the build if the file is there and the setting did not land.
+RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
+      sed -i -e '/^disable-publishing=/d' -e '/^\[publish\]$/a disable-publishing=yes' /etc/avahi/avahi-daemon.conf && \
+      grep -qx 'disable-publishing=yes' /etc/avahi/avahi-daemon.conf; \
+    else echo 'avahi is not in this image; nothing to set'; fi
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
     chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade && \

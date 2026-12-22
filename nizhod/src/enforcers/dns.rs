@@ -585,10 +585,11 @@ impl DnsEnforcer {
     /// The resolver file. `vpn_dns` leaves out the catch-all domain: systemd-resolved asks every
     /// scope that carries "~.", so with it here a VPN's own DNS server and this one would both
     /// be asked for every name. Without it only the VPN's server is, for as long as the VPN's
-    /// link carries "~.".
+    /// link carries "~.". LLMNR is off in both forms: it asks a one-word name of the whole local
+    /// network in plain text, beside encrypted DNS, and answers for this computer's name.
     fn conf_content(&self, vpn_dns: bool) -> String {
         format!(
-            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\n",
+            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\n",
             self.server, self.tls_name, if vpn_dns { "" } else { "Domains=~.\n" }
         )
     }
@@ -1465,6 +1466,9 @@ mod tests {
         assert!(normal.contains("\nDomains=~.\n"));
         assert!(!vpn.contains("Domains"));
         assert_eq!(normal.replace("Domains=~.\n", ""), vpn, "nothing else differs");
+        for form in [&normal, &vpn] {
+            assert!(form.starts_with("[Resolve]\n") && form.contains("\nLLMNR=no\n"), "LLMNR is off in both forms: {form}");
+        }
         // Ours and written for the other case: switched. Missing or someone else's: left to enforce.
         assert!(conf_needs_switch(Some(&normal), &normal, &vpn, true));
         assert!(conf_needs_switch(Some(&vpn), &normal, &vpn, false));
