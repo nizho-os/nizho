@@ -1,18 +1,45 @@
 [Unit]
 Description=Check that system updates must carry Nizho's signature
 Documentation=file:///usr/share/doc/nizho
-# Reads the containers policy the way an update fetch does. Once per computer it
+# Reads the containers policy the way an update fetch does. Once per /etc it
 # adds Nizho's rule for ghcr.io/nizho-os/nizho when there is none (the old file
-# is copied aside); a rule somebody wrote is never changed. When a signature is
-# not required it writes /run/nizho/update-trust-warning and a journal line.
-# Always exits 0, so it cannot fail a boot.
+# is copied aside). It only adds what is missing: an entry or a file that is
+# there is never changed. When a signature is not known to be required it
+# writes /run/nizho/update-trust-warning and a journal line.
+# The tool catches every error and exits 0, so it cannot fail a boot.
 After=nizho-bootc-status.service
 Wants=nizho-bootc-status.service
+# The automatic update waits for this when both are starting.
+Before=bootc-fetch-apply-updates.service
 
 [Service]
 Type=oneshot
 TimeoutStartSec=30s
 ExecStart=/usr/libexec/nizho-update-trust boot
+# It needs no network and no new rights, and writes in four places only:
+#   /etc/containers        policy.json, registries.d/nizho.yaml and the copies
+#                          made before a change (a rename needs the folder)
+#   /etc/pki/containers    nizho.pub; if the folder is gone the key is not
+#                          written here and `repair` by hand is needed
+#   /etc/nizho             the stamp (made by ConfigurationDirectory)
+#   /run/nizho             the warning file (kept after the unit ends)
+# and it may delete the old stamp in /var/lib/nizho. Everything else is
+# read-only. ProtectHome is read-only, not yes: root's own policy file must
+# stay readable.
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ConfigurationDirectory=nizho
+RuntimeDirectory=nizho
+RuntimeDirectoryPreserve=yes
+ReadWritePaths=/etc/containers -/etc/pki/containers -/var/lib/nizho
 
 [Install]
 WantedBy=multi-user.target
