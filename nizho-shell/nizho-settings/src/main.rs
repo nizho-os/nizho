@@ -48,10 +48,38 @@ fn page_matches(page: &Page, query: &str) -> bool {
         || page.keywords.split_whitespace().any(|k| k.contains(query))
 }
 
+/// The page asked for at launch: `--page NAME` (or `--page=NAME`), else NIZHO_SETTINGS_PAGE.
+fn requested_page(args: &[String], env: Option<String>) -> Option<String> {
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--page" { return it.next().cloned(); }
+        if let Some(v) = a.strip_prefix("--page=") { return Some(v.to_string()); }
+    }
+    env.filter(|v| !v.is_empty())
+}
+
+static START_PAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let want = requested_page(&args, std::env::var("NIZHO_SETTINGS_PAGE").ok());
     let app = adw::Application::builder().application_id(APP_ID).build();
+    // Settings may already be open: the page is then handed to that copy as the "show-page" action,
+    // because only the launching process sees our arguments and environment (the quick settings'
+    // Internet link did nothing while Settings was open).
+    if let Some(page) = &want {
+        if app.register(None::<&gtk4::gio::Cancellable>).is_ok() && app.is_remote() {
+            app.activate_action("show-page", Some(&page.to_variant()));
+            app.activate();
+            // We leave at once, so make sure both messages are out first.
+            if let Some(bus) = app.dbus_connection() { let _ = bus.flush_sync(None::<&gtk4::gio::Cancellable>); }
+            return;
+        }
+    }
+    let _ = START_PAGE.set(want);
     nizho_shell_common::app::activate_once(&app, build_ui);
-    std::process::exit(app.run().value());
+    // Our own options are read above; GApplication would refuse `--page` as unknown.
+    std::process::exit(app.run_with_args(&args[..1]).value());
 }
 
 fn build_ui(app: &adw::Application) {
@@ -258,11 +286,25 @@ fn build_ui(app: &adw::Application) {
         }
     });
 
-    // Open on the page named in NIZHO_SETTINGS_PAGE (the quick settings use it), else the first row.
-    let start = std::env::var("NIZHO_SETTINGS_PAGE").ok()
+    // Open on the page asked for (--page or NIZHO_SETTINGS_PAGE; the quick settings use it), else the
+    // first row. A later launch that names a page reaches this window through "show-page".
+    let start = START_PAGE.get().cloned().flatten()
         .and_then(|want| pages.iter().position(|p| p.name == want))
         .unwrap_or(0);
     sidebar_list.select_row(sidebar_list.row_at_index(start as i32).as_ref());
+    let show_page = gtk4::gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));
+    {
+        let (list, pages, search, window) = (sidebar_list.clone(), pages.clone(), search.clone(), window.clone());
+        show_page.connect_activate(move |_, param| {
+            let Some(want) = param.and_then(|p| p.get::<String>()) else { return };
+            let Some(i) = pages.iter().position(|p| p.name == want) else { return };
+            // A search hides rows; clear it so the row exists to be selected.
+            search.set_text("");
+            list.select_row(list.row_at_index(i as i32).as_ref());
+            window.present();
+        });
+    }
+    app.add_action(&show_page);
 
     let content_scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
@@ -328,13 +370,13 @@ fn page_general() -> gtk4::Widget {
     al_row.set_title("Login screen and automatic sign-in");
     al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
     al_row.set_activatable(true);
-    al_row.connect_activated(|_| { let _ = Command::new("systemsettings").arg("kcm_sddm").spawn(); });
+    al_row.connect_activated(|r| open_app(r, "login screen settings", &["systemsettings", "kcm_sddm"]));
     group.add(&al_row);
     let lock_row = adw::ActionRow::new();
     lock_row.set_title("Screen locking");
     lock_row.set_subtitle("Opens Plasma's screen locking settings");
     lock_row.set_activatable(true);
-    lock_row.connect_activated(|_| { let _ = Command::new("systemsettings").arg("kcm_screenlocker").spawn(); });
+    lock_row.connect_activated(|r| open_app(r, "screen locking settings", &["systemsettings", "kcm_screenlocker"]));
     group.add(&lock_row);
 
     let about_group = adw::PreferencesGroup::new();
@@ -927,14 +969,14 @@ fn page_privacy() -> gtk4::Widget {
     let b = page_box("Privacy", "What Nizho has set up, and what your apps may use.");
     let group = adw::PreferencesGroup::new();
     for (title, subtitle, program) in [
-        ("Privacy dashboard", "Which privacy settings are in place right now, as last checked.", "nizho-dashboard"),
-        ("App permissions", "What apps installed with Capsule are allowed to use.", "nizho-perms"),
+        ("Privacy dashboard", "Which privacy settings are in place right now, as last checked.", &["nizho-dashboard"][..]),
+        ("App permissions", "What apps from App Library, and other Flatpak apps, are allowed to use.", &["nizho-perms"][..]),
     ] {
         let row = adw::ActionRow::new();
         row.set_title(title);
         row.set_subtitle(subtitle);
         row.set_activatable(true);
-        row.connect_activated(move |_| { let _ = Command::new(program).spawn(); });
+        row.connect_activated(move |r| open_app(r, title, program));
         row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
         group.add(&row);
     }
@@ -1174,9 +1216,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     wifi_row.set_title("Wi-Fi networks");
     wifi_row.set_subtitle("Choose a network and sign in.");
     wifi_row.set_activatable(true);
-    wifi_row.connect_activated(|_| {
-        let _ = Command::new("nizho-wifi").spawn();
-    });
+    wifi_row.connect_activated(|r| open_app(r, "Wi-Fi", &["nizho-wifi"]));
     let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
     wifi_row.add_suffix(&chevron);
     group.add(&wifi_row);
@@ -1189,7 +1229,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     dns_row.set_subtitle("Nizho sets system DNS to require encryption (DNS over TLS, Quad9). Its current state is in the Privacy dashboard.");
     dns_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     dns_row.set_activatable(true);
-    dns_row.connect_activated(|_| { let _ = Command::new("nizho-dashboard").spawn(); });
+    dns_row.connect_activated(|r| open_app(r, "Privacy dashboard", &["nizho-dashboard"]));
     dns_group.add(&dns_row);
 
     // Home networks: phone linking and remote login open their ports only on networks marked here.
@@ -1393,7 +1433,7 @@ fn page_updates() -> gtk4::Widget {
     open_row.set_subtitle("Opens the Updates app.");
     open_row.set_activatable(true);
     open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
-    open_row.connect_activated(|_| { let _ = Command::new("nizho-update").spawn(); });
+    open_row.connect_activated(|r| open_app(r, "Updates", &["nizho-update"]));
     group.add(&open_row);
     b.append(&group);
     b.upcast()
@@ -2029,6 +2069,49 @@ fn run_in_terminal(cmd: &str) {
     let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
 }
 
+/// What went wrong when Settings tried to open another app, if anything did. An app that cannot start,
+/// or one that fails within `QUICK_FAIL` of starting, counts; one that runs longer and fails later is
+/// that app's own business. (The Privacy row looked dead on a laptop: the app it opened closed at once
+/// and Settings showed nothing, 13 Dec.)
+const QUICK_FAIL: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn open_failure(spawned: Result<(), String>, exit_ok: bool, ran_for: std::time::Duration) -> Option<String> {
+    match spawned {
+        Err(e) => Some(format!("It could not be started: {e}")),
+        Ok(()) if !exit_ok && ran_for < QUICK_FAIL => Some("It closed as it started.".into()),
+        Ok(()) => None,
+    }
+}
+
+/// Open another app (`argv[0]` plus its arguments) from a row. If it does not start, or closes with an
+/// error at once, say so in a dialog instead of doing nothing. `name` is what the row calls the app.
+fn open_app(from: &impl IsA<gtk4::Widget>, name: &'static str, argv: &'static [&'static str]) {
+    let anchor: gtk4::Widget = from.clone().upcast();
+    let os: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    let started = std::time::Instant::now();
+    let report = move |anchor: &gtk4::Widget, why: String| {
+        let win = anchor.root().and_downcast::<gtk4::Window>();
+        let d = adw::MessageDialog::new(win.as_ref(), Some(&format!("Couldn't open {name}")), Some(&why));
+        d.add_response("ok", "OK");
+        d.present();
+    };
+    match gtk4::gio::Subprocess::newv(&os, gtk4::gio::SubprocessFlags::NONE) {
+        Err(e) => {
+            if let Some(why) = open_failure(Err(e.message().to_string()), false, started.elapsed()) {
+                report(&anchor, why);
+            }
+        }
+        Ok(child) => {
+            // Waiting also reaps the child, so no zombie is left behind while Settings stays open.
+            child.wait_check_async(None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Some(why) = open_failure(Ok(()), res.is_ok(), started.elapsed()) {
+                    report(&anchor, format!("{why} The system log may say more: journalctl --user -b _COMM={}", argv[0]));
+                }
+            });
+        }
+    }
+}
+
 /// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.
 fn reset_wallpaper(row: adw::ActionRow) {
     glib::spawn_future_local(async move {
@@ -2379,5 +2462,45 @@ mod wallpaper_tests {
         assert_eq!(names(false)[0], "Ribbon, morning");
         assert!(nizho_wallpapers(&dir.join("none"), true).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn the_page_comes_from_the_argument_first_then_the_environment() {
+        assert_eq!(requested_page(&args(&["s", "--page", "Internet"]), Some("Privacy".into())).as_deref(), Some("Internet"));
+        assert_eq!(requested_page(&args(&["s", "--page=Backup"]), None).as_deref(), Some("Backup"));
+        assert_eq!(requested_page(&args(&["s"]), Some("Internet".into())).as_deref(), Some("Internet"));
+        assert_eq!(requested_page(&args(&["s"]), Some(String::new())), None);
+        assert_eq!(requested_page(&args(&["s", "--page"]), None), None);
+        assert_eq!(requested_page(&args(&["s"]), None), None);
+    }
+
+    #[test]
+    fn every_page_the_desktop_asks_for_exists() {
+        // The quick settings open "Internet"; a name that is not a page would open the first one silently.
+        for want in ["Internet"] {
+            assert!(PAGES.iter().any(|p| p.name == want), "{want} is not a Settings page");
+        }
+    }
+
+    #[test]
+    fn an_app_that_cannot_start_or_dies_at_once_is_reported() {
+        assert!(open_failure(Err("No such file".into()), false, Duration::ZERO).unwrap().contains("No such file"));
+        assert!(open_failure(Ok(()), false, Duration::from_millis(300)).is_some());
+    }
+
+    #[test]
+    fn an_app_that_runs_or_hands_over_to_its_open_copy_is_not() {
+        // A second launch of a single-window app exits at once with success: that is not a failure.
+        assert_eq!(open_failure(Ok(()), true, Duration::from_millis(100)), None);
+        // An app that was used for a while and then failed is not Settings' to report.
+        assert_eq!(open_failure(Ok(()), false, Duration::from_secs(30)), None);
     }
 }
