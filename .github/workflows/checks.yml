@@ -56,6 +56,9 @@ on:
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
+      - "system/nizho-update-trust"
+      - "system/systemd/nizho-update-trust.service"
+      - "scripts/test-update-trust.py"
       - "system/nizho-from-arkaos"
       - "system/systemd/nizho-from-arkaos.service"
       - "system/systemd/nizho-from-arkaos-users.service"
@@ -161,6 +164,9 @@ on:
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
+      - "system/nizho-update-trust"
+      - "system/systemd/nizho-update-trust.service"
+      - "scripts/test-update-trust.py"
       - "system/nizho-from-arkaos"
       - "system/systemd/nizho-from-arkaos.service"
       - "system/systemd/nizho-from-arkaos-users.service"
@@ -267,6 +273,8 @@ jobs:
         run: sh -n system/greenboot/nizho-greenboot-unit-check && python3 -I scripts/test-greenboot-checks.py
       - name: Test the update image check against fake bootc status
         run: python3 -I scripts/test-image-ref-check.py
+      - name: Test the update signature check and its one-time repair in fake roots
+        run: python3 -m py_compile system/nizho-update-trust && python3 -I scripts/test-update-trust.py
       - name: Test the ArkaOS carry-over in fake roots (nothing lost, nothing overwritten, every kill point recovers)
         run: shellcheck -s sh system/plasma-env/nizho-from-arkaos.sh && python3 -m py_compile system/nizho-from-arkaos && python3 -I scripts/test-from-arkaos.py
       - name: Test the switch snapshot and compare tools
