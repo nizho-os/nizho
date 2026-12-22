@@ -24,8 +24,10 @@ import org.kde.plasma.private.kicker as Kicker
 import org.kde.plasma.private.sessions as Sessions
 import org.kde.kirigami as Kirigami
 import org.kde.coreaddons as KCoreAddons
+import org.kde.kitemmodels as KItemModels
 
 import "Calc.js" as Calc
+import "Match.js" as Match
 
 Item {
     id: full
@@ -65,6 +67,17 @@ Item {
         return root.rootModel.count > 1 ? root.rootModel.modelForRow(1) : null;
     }
     readonly property var searchModel: root.runnerModel.count ? root.runnerModel.modelForRow(0) : null
+    // What the search list shows: the results whose name or the line under it starts with each typed
+    // word (Match.js). Plasma's own matching also finds spelling slips and hidden keywords.
+    KItemModels.KSortFilterProxyModel {
+        id: searchShown
+        sourceModel: full.searchModel
+        filterRowCallback: (row, parent) => {
+            const m = full.searchModel;
+            const i = m.index(row, 0, parent);
+            return Match.shown(searchField.text, m.data(i, Qt.DisplayRole), m.data(i, Qt.UserRole + 1));
+        }
+    }
 
     // Highlights, tiles and fields share the popups' cut corners (CutRect).
     readonly property real cut: Math.round(Kirigami.Units.smallSpacing * 1.5)
@@ -94,6 +107,13 @@ Item {
     function launch(model, index) {
         if (!model || index < 0) {
             return;
+        }
+        if (model === searchShown) {
+            model = full.searchModel;
+            index = searchShown.mapToSource(searchShown.index(index, 0)).row;
+            if (!model || index < 0) {
+                return;
+            }
         }
         model.trigger(index, "", null);
         root.expanded = false;
@@ -240,11 +260,14 @@ Item {
                     ? _iconWidth + Kirigami.Units.largeSpacing : Kirigami.Units.largeSpacing
 
                 // A sum is not sent to the search: only "=" text is worked out, here.
-                onTextChanged: root.runnerModel.query = text.startsWith("=") ? "" : text
+                onTextChanged: {
+                    root.runnerModel.query = text.startsWith("=") ? "" : text;
+                    searchShown.invalidateFilter();
+                }
 
                 function openResult(n) {
                     if (full.searching && n < searchView.count) {
-                        full.launch(full.searchModel, n);
+                        full.launch(searchShown, n);
                     }
                 }
 
@@ -333,7 +356,7 @@ Item {
                 rightMargin: searchBar.visible ? searchBar.width + Kirigami.Units.smallSpacing : Kirigami.Units.largeSpacing
                 boundsBehavior: Flickable.StopAtBounds
                 activeFocusOnTab: true
-                model: full.searchModel
+                model: searchShown
                 Accessible.name: i18nc("@label", "Results")
                 Accessible.role: Accessible.List
                 PC3.ScrollBar.vertical: PC3.ScrollBar { id: searchBar }
@@ -360,7 +383,7 @@ Item {
                     anchors.centerIn: parent
                     width: parent.width - full.unit * 4
                     visible: full.searching && !root.runnerModel.querying && searchView.count === 0 && !sumRow.visible
-                    text: i18nc("@info:status", "No apps or settings match")
+                    text: i18nc("@info:status", "No app or setting by that name")
                 }
             }
 

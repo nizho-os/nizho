@@ -729,6 +729,8 @@ COPY system/typing/ta-nizho.mim /usr/share/m17n/ta-nizho.mim
 COPY system/nizho-plasma-firstrun /usr/libexec/nizho-plasma-firstrun
 COPY system/nizho-layout.js /usr/share/nizho/nizho-layout.js
 COPY desktop/plasma-launcher /usr/share/plasma/plasmoids/org.nizho.launcher
+# The launcher filters its search with this QML module and would not load without it.
+RUN test -f /usr/lib64/qt6/qml/org/kde/kitemmodels/qmldir
 COPY desktop/plasma-brand /usr/share/plasma/plasmoids/org.nizho.brand
 COPY desktop/plasma-search /usr/share/plasma/plasmoids/org.nizho.search
 COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
