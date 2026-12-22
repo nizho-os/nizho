@@ -28,6 +28,8 @@ tokens
 # image signing: the private key lives outside the repository
 cosign.key
 *.key
+*.priv
+*.pem
 
 # Archon service build output
 archon-service/target/

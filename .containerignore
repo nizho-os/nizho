@@ -16,6 +16,10 @@ tokens
 .nizho_pat
 *.pat
 .aws/
+# private keys never enter a build (the module key is passed as a build secret)
+**/*.priv
+**/*.pem
+**/*.key
 
 # Archon is fetched by its exact organization-owned tag in its own builder
 integrations/archon/source
