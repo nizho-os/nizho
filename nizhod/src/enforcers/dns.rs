@@ -16,6 +16,11 @@ const RESOLVED_CONF: &str = "/etc/systemd/resolved.conf.d/99-nizhod-dot.conf";
 /// may write only a few folders. resolved reads only *.conf there.
 const EXCEPTIONS_ROUTED: &str = "/etc/systemd/resolved.conf.d/.nizhod-exceptions-routed";
 
+/// `resync` restarts the resolver at most this often. A restart drops its cache and lookups
+/// fail for a moment, so a resolver that keeps disagreeing with its file is not restarted
+/// again and again.
+const RESTART_GAP: Duration = Duration::from_secs(600);
+
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 pub struct DnsEnforcer {
@@ -34,6 +39,11 @@ pub struct DnsEnforcer {
     vpn_mode: std::sync::atomic::AtomicBool,
     /// The VPN links last reported in the event log.
     vpn_seen: Mutex<BTreeSet<String>>,
+    /// The running resolver disagreed with the resolver file and was told once to read it
+    /// again. Not repeated until they agree or the file is switched.
+    resync_tried: std::sync::atomic::AtomicBool,
+    /// When this run last restarted the resolver from `resync`.
+    last_restart: Mutex<Option<Instant>>,
     /// VPN links this run turned DNS over TLS off on, to turn it on again when they stop
     /// being a VPN with its own DNS for all names.
     vpn_tls_off: Mutex<BTreeSet<String>>,
@@ -497,6 +507,8 @@ impl DnsEnforcer {
             settle,
             vpn_mode: std::sync::atomic::AtomicBool::new(false),
             vpn_seen: Mutex::new(BTreeSet::new()),
+            resync_tried: std::sync::atomic::AtomicBool::new(false),
+            last_restart: Mutex::new(None),
             vpn_tls_off: Mutex::new(BTreeSet::new()),
         }
     }
@@ -582,38 +594,95 @@ impl DnsEnforcer {
         }
     }
 
-    /// The resolver file. `vpn_dns` leaves out the catch-all domain: systemd-resolved asks every
+    /// The resolver file. `vpn_dns` has no catch-all domain: systemd-resolved asks every
     /// scope that carries "~.", so with it here a VPN's own DNS server and this one would both
     /// be asked for every name. Without it only the VPN's server is, for as long as the VPN's
     /// link carries "~.". LLMNR is off in both forms: it asks a one-word name of the whole local
     /// network in plain text, beside encrypted DNS, and answers for this computer's name.
+    ///
+    /// The VPN form says "Domains=" with nothing after it and does not just leave the line
+    /// out. A reload of systemd-resolved (seen in 259) keeps the global domains it already has:
+    /// manager_dispatch_reload_signal() in resolved-manager.c drops the DNS servers but not
+    /// the domains, and config_parse_search_domains() in resolved-conf.c only adds to them,
+    /// except for an empty value, which clears the list. So a line that is merely gone leaves
+    /// "~." in the running resolver, and the empty value removes it. Being the last file read
+    /// (99-), this also clears global domains from other files in resolved.conf.d while the
+    /// VPN form is in place.
     fn conf_content(&self, vpn_dns: bool) -> String {
         format!(
             "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\n",
-            self.server, self.tls_name, if vpn_dns { "" } else { "Domains=~.\n" }
+            self.server, self.tls_name, if vpn_dns { "Domains=\n" } else { "Domains=~.\n" }
         )
+    }
+
+    /// Makes the running resolver read its file again and returns its status after that.
+    /// `want_vpn` says which form the file has. First a reload, which keeps the resolver up.
+    /// Only when the status read afterwards still shows the global "~." in the other state is
+    /// the resolver restarted, and that at most once per `RESTART_GAP`. Err when the reload
+    /// could not be run. When the status cannot be read afterwards the old text comes back,
+    /// which then confirms nothing.
+    async fn resync(&self, tools: &Tools<'_>, want_vpn: bool, text: String) -> Result<String, NizhodError> {
+        crate::command::run(tools.systemctl, &["reload-or-restart", "systemd-resolved"]).await?;
+        let Some(mut now) = resolver_status(tools).await else { return Ok(text) };
+        if global_catch_all(&now) == Some(want_vpn) && self.restart_allowed(Instant::now()) {
+            tracing::warn!("the resolver kept its old global domains after a reload; restarting it once");
+            if crate::command::run(tools.systemctl, &["restart", "systemd-resolved"]).await.is_ok() {
+                if let Some(after) = resolver_status(tools).await { now = after; }
+            }
+        }
+        Ok(now)
+    }
+
+    /// True, and the time is noted, when `resync` has not restarted the resolver within
+    /// `RESTART_GAP`.
+    fn restart_allowed(&self, at: Instant) -> bool {
+        let mut last = self.last_restart.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| at.saturating_duration_since(t) < RESTART_GAP) { return false; }
+        *last = Some(at);
+        true
     }
 
     /// Follows a VPN that brings its own DNS server for all names. `text` is the resolver's
     /// status. When the resolver file is ours but written for the other case, it is rewritten
-    /// and the resolver reloads it; while the VPN case holds, the VPN's link is told not to
-    /// use DNS over TLS unless its saved connection asks for it. Returns the VPN link names
-    /// and, when anything was changed, the resolver's status read again.
+    /// and the resolver reads it again (`resync`). The same is done once when the file is
+    /// right but the running resolver's global "~." is not what the file says, as after a
+    /// nizhod that stopped between the two steps. While the VPN case holds, the VPN's link is
+    /// told not to use DNS over TLS unless its saved connection asks for it. Returns the VPN
+    /// link names and the resolver's status, read again when anything was changed. The names
+    /// say which form the file has, not what the running resolver does: the caller reads that
+    /// from the status.
     async fn follow_vpn(&self, tools: &Tools<'_>, text: String) -> (BTreeSet<String>, String) {
+        use std::sync::atomic::Ordering::SeqCst;
         let links = vpn_dns_links(&text, tools.sys);
         let want = !links.is_empty();
         let current = std::fs::read_to_string(tools.conf).ok();
+        let mut text = text;
         let mut changed = false;
         if conf_needs_switch(current.as_deref(), &self.conf_content(false), &self.conf_content(true), want) {
-            if std::fs::write(tools.conf, self.conf_content(want)).is_err()
-                || crate::command::run(tools.systemctl, &["reload-or-restart", "systemd-resolved"]).await.is_err()
-            {
+            let switched = match std::fs::write(tools.conf, self.conf_content(want)) {
+                Ok(()) => self.resync(tools, want, text.clone()).await.ok(),
+                Err(_) => None,
+            };
+            let Some(after) = switched else {
                 tracing::warn!("could not switch the resolver file for a VPN's DNS; it will be tried again");
                 // Put the old file back so the file and the running resolver agree.
                 if let Some(old) = &current { let _ = std::fs::write(tools.conf, old); }
                 return (BTreeSet::new(), text);
+            };
+            text = after;
+            // Still not as the file says: this was the one try until the next switch.
+            self.resync_tried.store(global_catch_all(&text) == Some(want), SeqCst);
+        } else if current.as_deref() == Some(self.conf_content(want).as_str()) {
+            match global_catch_all(&text) {
+                // The VPN form with the global "~." still there, or the usual form without it.
+                Some(has) if has == want => {
+                    if !self.resync_tried.swap(true, SeqCst) {
+                        if let Ok(after) = self.resync(tools, want, text.clone()).await { text = after; }
+                    }
+                }
+                Some(_) => self.resync_tried.store(false, SeqCst),
+                None => (),
             }
-            changed = true;
         }
         let in_vpn_form = want && std::fs::read_to_string(tools.conf).is_ok_and(|c| c == self.conf_content(true));
         self.vpn_mode.store(want, std::sync::atomic::Ordering::SeqCst);
@@ -643,12 +712,7 @@ impl DnsEnforcer {
                 changed = true;
             }
         }
-        let text = if changed {
-            match crate::command::run(tools.resolvectl, &["--no-pager", "status"]).await {
-                Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
-                Err(_) => text,
-            }
-        } else { text };
+        let text = if changed { resolver_status(tools).await.unwrap_or(text) } else { text };
         (names, text)
     }
 
@@ -659,6 +723,9 @@ impl DnsEnforcer {
         let (vpn, text) = self.follow_vpn(tools, text).await;
         let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
         let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
+        // A VPN device left behind without a link says nothing about where names go. Only
+        // such a device is taken out: a network that drops for a moment is back a second later.
+        let text = without_unused_vpn_devices(&text, tools.sys);
         let r = read_status(tools.nmcli, self.probe.as_ref(), &text, normal, vpn_form, stub, &vpn).await;
         // `vpn` has names only while the resolver file is in the VPN form. The VPN's server is
         // asked for as long as that holds, whatever else this check found: an allowed network
@@ -685,6 +752,18 @@ impl DnsEnforcer {
         }
         *seen = now.clone();
     }
+}
+
+/// The resolver's status text, or None when it could not be read.
+async fn resolver_status(tools: &Tools<'_>) -> Option<String> {
+    let out = crate::command::run(tools.resolvectl, &["--no-pager", "status"]).await.ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether the running resolver's Global scope carries "~.". None when the status has no
+/// Global scope, so nothing is known.
+fn global_catch_all(resolvectl: &str) -> Option<bool> {
+    scopes(resolvectl).iter().any(|s| s.name.is_none()).then(|| global_routes_all(resolvectl))
 }
 
 /// The programs and paths a check uses. A struct so tests can point them elsewhere.
@@ -724,11 +803,13 @@ struct VpnLink { name: String, strict: bool }
 /// `is_tunnel`) whose resolver scope has DNS servers and the "~." domain. The device kind is
 /// what keeps a Wi-Fi network, a cable or a phone hotspot out: whatever domain such a network
 /// announces, its link is not a tunnel. A VPN without DNS servers, or with only its own
-/// domains, is not listed and changes nothing.
+/// domains, is not listed and changes nothing. Nor is a device the resolver lists with servers
+/// and "~." but does not use (see `Scope::asks_all`): one that stayed behind without a link.
 fn vpn_dns_links(resolvectl: &str, sys: &Path) -> Vec<VpnLink> {
     scopes(resolvectl).into_iter().filter_map(|s| {
+        let asks_all = s.asks_all();
         let name = s.name?;
-        (s.has_dns && s.routes_all && is_tunnel(sys, &name)).then_some(VpnLink { name, strict: s.strict })
+        (asks_all && is_tunnel(sys, &name)).then_some(VpnLink { name, strict: s.strict })
     }).collect()
 }
 
@@ -768,9 +849,34 @@ fn vpn_dns_in_use(resolvectl: &str, vpn: &BTreeSet<String>) -> bool {
     !vpn.is_empty()
         && !global_routes_all(resolvectl)
         && scopes.iter().any(|s| s.name.is_none() && s.has_dns && s.strict)
-        && vpn.iter().all(|v| scopes.iter().any(|s| s.name.as_deref() == Some(v) && s.has_dns && s.routes_all))
+        && vpn.iter().all(|v| scopes.iter().any(|s| s.name.as_deref() == Some(v) && s.asks_all()))
         && scopes.iter().filter(|s| s.has_dns)
             .all(|s| s.name.as_ref().is_some_and(|n| vpn.contains(n)) || (s.strict && !s.routes_all))
+}
+
+/// The resolver's status without the sections of VPN devices (see `is_tunnel`) that it lists
+/// with "Current Scopes:" and no DNS among them: a tunnel that is down or has no carrier. The
+/// resolver sends nothing there, and nizhod may have turned DNS over TLS off on it while it
+/// was a VPN, so it must not count against a good status. Every other link stays, used or
+/// not: a Wi-Fi network shown as unused at this moment can be in use again before the next
+/// check, and what is reported has to hold until then.
+fn without_unused_vpn_devices(resolvectl: &str, sys: &Path) -> String {
+    let unused: BTreeSet<String> = scopes(resolvectl).into_iter()
+        .filter(|s| s.uses_dns == Some(false))
+        .filter_map(|s| s.name)
+        .filter(|n| is_tunnel(sys, n))
+        .collect();
+    if unused.is_empty() { return resolvectl.to_string(); }
+    let mut skip = false;
+    resolvectl.split_inclusive('\n').filter(|line| {
+        let l = line.trim();
+        if l == "Global" || l.starts_with("Link ") {
+            skip = l.strip_prefix("Link ")
+                .and_then(|l| Some(&l[l.find('(')? + 1..l.rfind(')')?]))
+                .is_some_and(|n| unused.contains(n));
+        }
+        !skip
+    }).collect()
 }
 
 /// What one check found.
@@ -1022,7 +1128,16 @@ fn is_user_exception(value: &str) -> bool {
 }
 
 /// `routes_all`: the scope carries the "~." domain, so every name is sent to it.
-struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool }
+/// `uses_dns`: what a link's "Current Scopes:" line says, Some(true) when DNS is among them
+/// and None without that line. The resolver keeps the servers and domains of a device that
+/// is down or has no carrier and shows "Current Scopes: none" for it: nothing is sent there.
+struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool, uses_dns: Option<bool> }
+
+impl Scope {
+    /// A link the running resolver sends every name to: DNS servers, "~.", and DNS among
+    /// its current scopes. A link without that line is not counted.
+    fn asks_all(&self) -> bool { self.has_dns && self.routes_all && self.uses_dns == Some(true) }
+}
 
 /// resolvectl status scopes: Global (name None) and "Link N (ifname)".
 fn scopes(text: &str) -> Vec<Scope> {
@@ -1039,13 +1154,16 @@ fn scopes(text: &str) -> Vec<Scope> {
                 let (a, b) = (l.find('(')?, l.rfind(')')?);
                 Some(l[a + 1..b].to_string())
             });
-            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false });
+            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None });
         } else if let Some(s) = cur.as_mut() {
             if let Some(p) = line.strip_prefix("Protocols:") {
                 s.strict = p.split_whitespace().any(|v| v == "+DNSOverTLS");
             }
             if let Some(v) = line.strip_prefix("DNS Servers:") {
                 s.has_dns = !v.trim().is_empty();
+            }
+            if let Some(v) = line.strip_prefix("Current Scopes:") {
+                s.uses_dns = Some(v.split_whitespace().any(|w| w == "DNS"));
             }
             let domains = line.strip_prefix("DNS Domain:");
             in_domains = domains.is_some() || (in_domains && !line.contains(':'));
@@ -1439,7 +1557,9 @@ mod tests {
 
     const GLOBAL_ALL: &str = "Global\n Protocols: +DNSOverTLS\n DNS Servers: 9.9.9.9#dns.quad9.net\n DNS Domain: ~.\n";
     const WIFI_STRICT: &str = "Link 3 (wlp2s0)\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Servers: 192.168.1.1\n";
-    const VPN_PLAIN: &str = "Link 7 (wg9)\n Protocols: +DefaultRoute -DNSOverTLS\n DNS Servers: 10.99.0.1\n DNS Domain: ~.\n";
+    const VPN_PLAIN: &str = "Link 7 (wg9)\n Current Scopes: DNS\n Protocols: +DefaultRoute -DNSOverTLS\n DNS Servers: 10.99.0.1\n DNS Domain: ~.\n";
+    /// The same device after its link went: the resolver still lists the server and "~.".
+    const VPN_UNUSED: &str = "Link 7 (wg9)\n Current Scopes: none\n Protocols: -DefaultRoute +DNSOverTLS\n DNS Servers: 10.99.0.1\n DNS Domain: ~.\n";
 
     /// A stand-in /sys/class/net: wg9 is WireGuard, tun0 a TUN device, wlp2s0 Wi-Fi, usb0 a
     /// phone's USB tethering, enp1s0 a cable.
@@ -1464,8 +1584,9 @@ mod tests {
         let e = DnsEnforcer::with_log(&Config::default(), Arc::new(|_, _, _| {}));
         let (normal, vpn) = (e.conf_content(false), e.conf_content(true));
         assert!(normal.contains("\nDomains=~.\n"));
-        assert!(!vpn.contains("Domains"));
-        assert_eq!(normal.replace("Domains=~.\n", ""), vpn, "nothing else differs");
+        // An empty value, which a reload takes as "clear the list"; a missing line it does not.
+        assert!(vpn.contains("\nDomains=\n") && !vpn.contains("~."));
+        assert_eq!(normal.replace("Domains=~.\n", "Domains=\n"), vpn, "nothing else differs");
         for form in [&normal, &vpn] {
             assert!(form.starts_with("[Resolve]\n") && form.contains("\nLLMNR=no\n"), "LLMNR is off in both forms: {form}");
         }
@@ -1496,8 +1617,14 @@ mod tests {
             assert!(!is_tunnel(&sys, dev), "{dev}");
         }
         // The catch-all domain on a wrapped line of a long list is still seen.
-        let wrapped = format!("{GLOBAL_ALL}Link 7 (wg9)\n DNS Servers: 10.99.0.1\n DNS Domain: corp.example other.example\n             ~.\n Default Route: yes\n");
+        let wrapped = format!("{GLOBAL_ALL}Link 7 (wg9)\n Current Scopes: DNS\n DNS Servers: 10.99.0.1\n DNS Domain: corp.example other.example\n             ~.\n Default Route: yes\n");
         assert_eq!(vpn_names(&wrapped, &sys), ["wg9"]);
+        // A device that is still listed with its server and "~." but is not used any more, and
+        // a status that does not say whether it is used: neither is a VPN taking names.
+        assert!(vpn_names(&format!("{GLOBAL_ALL}{VPN_UNUSED}"), &sys).is_empty());
+        assert!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace(" Current Scopes: DNS\n", "")), &sys).is_empty());
+        assert_eq!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("Scopes: DNS", "Scopes: LLMNR/IPv4 DNS mDNS/IPv6")), &sys), ["wg9"]);
+        assert!(vpn_names(&format!("{GLOBAL_ALL}{}", VPN_PLAIN.replace("Scopes: DNS", "Scopes: mDNS/IPv4")), &sys).is_empty());
         std::fs::remove_dir_all(&sys).unwrap();
     }
 
@@ -1539,6 +1666,8 @@ mod tests {
         let r = read_status(nm2.path(), &NoNm, &format!("{GLOBAL}{WIFI}{VPN_PLAIN}"), false, true, true, &vpn).await;
         assert_eq!(r.status, DnsStatus::ForcedPlaintext);
         assert_eq!(r.excepted, set(&["Cafe"]));
+        // The VPN's device is listed but not used: names do not go there.
+        assert_ne!(status(format!("{GLOBAL}{WIFI_STRICT}{VPN_UNUSED}"), false, true, vpn.clone()).await, DnsStatus::VpnDns);
         // Never reported as encrypted, and never without the stub resolver.
         assert!(!DnsStatus::VpnDns.is_encrypted());
         assert_eq!(read_status(nm.path(), &NoNm, &in_use, false, true, false, &vpn).await.status, DnsStatus::Degraded);
@@ -1597,7 +1726,7 @@ mod tests {
         let (names, text) = e.follow_vpn(&tools, up.clone()).await;
         assert_eq!(names.iter().collect::<Vec<_>>(), ["wg9"]);
         assert_eq!(std::fs::read_to_string(&conf).unwrap(), e.conf_content(true));
-        assert_eq!(calls(), "systemctl reload-or-restart systemd-resolved\nresolvectl dnsovertls wg9 no\nresolvectl --no-pager status\n");
+        assert_eq!(calls(), "systemctl reload-or-restart systemd-resolved\nresolvectl --no-pager status\nresolvectl dnsovertls wg9 no\nresolvectl --no-pager status\n");
         assert!(e.vpn_mode.load(std::sync::atomic::Ordering::SeqCst), "enforce keeps this form");
         assert_eq!(read_status(nm.path(), &NoNm, &text, false, true, true, &names).await.status, DnsStatus::VpnDns);
         e.note_vpn(Some(&names));
@@ -1791,6 +1920,307 @@ mod tests {
         let before = b.calls();
         b.e.follow_vpn(&b.tools(nm.path()), format!("{GLOBAL_ALL}{WIFI_STRICT}{split}")).await;
         assert_eq!(b.calls(), before);
+    }
+
+    // ---- the running resolver, not only its file ----
+
+    /// A stand-in systemd-resolved that keeps its global domains in a flag file and treats its
+    /// file as 259 does (resolved-manager.c manager_dispatch_reload_signal, resolved-conf.c
+    /// config_parse_search_domains): on a reload "Domains=~." adds the domain, an empty
+    /// "Domains=" clears the list and a missing line changes nothing; a restart reads the file
+    /// from nothing. `resolvectl status` prints the Global scope from the flag, then `links`.
+    /// The files `reload-keeps` and `restart-keeps` make it ignore that step.
+    struct ResolvedBench { dir: std::path::PathBuf, sys: std::path::PathBuf, resolvectl: String, systemctl: String,
+        conf: std::path::PathBuf, e: DnsEnforcer, events: Arc<Mutex<Vec<String>>> }
+    impl ResolvedBench {
+        fn new(tag: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("nizhod-resolved-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let sys = fake_sys(&format!("resolved-{tag}"));
+            let conf = dir.join("99-nizhod-dot.conf");
+            let d = dir.display();
+            let systemctl = format!("#!/bin/sh\necho \"systemctl $*\" >> '{d}/calls'\n\
+                all() {{ grep -qx 'Domains=~\\.' '{d}/99-nizhod-dot.conf'; }}\n\
+                case \"$1\" in\n\
+                reload-or-restart) [ -e '{d}/reload-keeps' ] && exit 0\n\
+                  if all; then : > '{d}/global-all'; elif grep -qx 'Domains=' '{d}/99-nizhod-dot.conf'; then rm -f '{d}/global-all'; fi ;;\n\
+                restart) [ -e '{d}/restart-keeps' ] && exit 0\n\
+                  if all; then : > '{d}/global-all'; else rm -f '{d}/global-all'; fi ;;\n\
+                esac\n");
+            let resolvectl = format!("#!/bin/sh\necho \"resolvectl $*\" >> '{d}/calls'\n\
+                case \"$*\" in *status)\n\
+                  printf 'Global\\n Protocols: +DNSOverTLS\\n DNS Servers: 9.9.9.9#dns.quad9.net\\n'\n\
+                  [ -e '{d}/global-all' ] && printf ' DNS Domain: ~.\\n'\n\
+                  cat '{d}/links' ;;\n\
+                esac\nexit 0\n");
+            let mut paths = Vec::new();
+            for (name, body) in [("resolvectl", resolvectl), ("systemctl", systemctl)] {
+                let script = dir.join(name);
+                let mut w = std::process::Command::new("sh")
+                    .args(["-c", "umask 077 && cat > \"$1\"", "sh"]).arg(&script)
+                    .stdin(std::process::Stdio::piped()).spawn().unwrap();
+                std::io::Write::write_all(&mut w.stdin.take().unwrap(), body.as_bytes()).unwrap();
+                assert!(w.wait().unwrap().success());
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+                paths.push(script.to_str().unwrap().to_string());
+            }
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let sink = events.clone();
+            let e = DnsEnforcer::with_log_and_probe(&Config::default(),
+                Arc::new(move |_, ev, msg| sink.lock().unwrap().push(format!("{ev}|{msg}"))), Arc::new(NoNm));
+            // As after a start without a VPN: the usual file, read by the resolver.
+            std::fs::write(&conf, e.conf_content(false)).unwrap();
+            std::fs::write(dir.join("global-all"), "").unwrap();
+            std::fs::write(dir.join("links"), WIFI_STRICT).unwrap();
+            Self { dir, sys, resolvectl: paths.remove(0), systemctl: paths.remove(0), conf, e, events }
+        }
+        fn links(&self, text: &str) { std::fs::write(self.dir.join("links"), text).unwrap(); }
+        fn flag(&self, name: &str, on: bool) {
+            if on { std::fs::write(self.dir.join(name), "").unwrap(); } else { let _ = std::fs::remove_file(self.dir.join(name)); }
+        }
+        /// What the running stand-in answers now, without a line in `calls`.
+        fn running_all(&self) -> bool { self.dir.join("global-all").exists() }
+        /// One check as `update_state` makes it: the status is read, then checked.
+        async fn check(&self, nmcli: &str) -> DnsStatus {
+            let tools = Tools { nmcli, resolvectl: &self.resolvectl, systemctl: &self.systemctl, conf: &self.conf, sys: &self.sys };
+            let out = crate::command::run(&self.resolvectl, &["--no-pager", "status"]).await.unwrap();
+            self.e.check(&tools, true, String::from_utf8_lossy(&out.stdout).into_owned()).await.0.status
+        }
+        fn systemctl_calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default().lines()
+                .filter_map(|l| l.strip_prefix("systemctl ")).map(String::from).collect()
+        }
+        fn calls(&self) -> String { std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default() }
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().iter().map(|e| e.split('|').next().unwrap().to_string()).collect()
+        }
+        fn messages(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
+    }
+    impl Drop for ResolvedBench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+            let _ = std::fs::remove_dir_all(&self.sys);
+        }
+    }
+
+    fn healthy(status: DnsStatus) -> bool {
+        crate::state::NizhodState { dns_status: status, ..Default::default() }.control_healthy("dns")
+    }
+
+    const RELOAD: &str = "reload-or-restart systemd-resolved";
+    const RESTART: &str = "restart systemd-resolved";
+    const TUN_PLAIN: &str = "Link 8 (tun0)\n Current Scopes: DNS LLMNR/IPv4\n Protocols: +DefaultRoute -DNSOverTLS\n DNS Servers: 10.8.0.1\n DNS Domain: ~.\n";
+
+    #[tokio::test]
+    async fn a_vpn_start_takes_the_catch_all_domain_out_of_the_running_resolver() {
+        let b = ResolvedBench::new("up");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert_eq!(b.calls(), "resolvectl --no-pager status\n");
+
+        // The VPN starts. Audit row C4a: the file changed, the running resolver kept "~.",
+        // names still went to Quad9, the log said "looked up there" and a drift was recorded.
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        let status = b.check(nm.path()).await;
+        assert!(!b.running_all(), "the running resolver still sends every name to its own server");
+        assert_eq!(status, DnsStatus::VpnDns);
+        assert!(healthy(status), "a VPN start that worked is no drift and no alert");
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(true));
+        assert_eq!(b.messages(), ["vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD], "one reload, no restart");
+
+        // Later checks leave the resolver alone.
+        for _ in 0..3 { assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns); }
+        assert_eq!(b.systemctl_calls(), [RELOAD]);
+        assert_eq!(b.events(), ["vpn-dns"]);
+
+        // The VPN ends: the domain is back in the running resolver.
+        b.links(WIFI_STRICT);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(b.running_all());
+        assert_eq!(b.systemctl_calls(), [RELOAD, RELOAD]);
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns-ended"]);
+        for _ in 0..3 { assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted); }
+        assert_eq!(b.systemctl_calls(), [RELOAD, RELOAD]);
+    }
+
+    #[tokio::test]
+    async fn several_vpns_a_name_with_a_colon_and_a_vpn_that_goes_down_badly() {
+        let b = ResolvedBench::new("many");
+        let nm = FakeNmcli::new(&[("wg9", "Work: Berlin", "-1 (default)"), ("tun0", "Home", "-1 (default)")]);
+        // The first VPN still has DNS over TLS on its link; its saved connection, with a ":"
+        // in the name, does not ask for it.
+        let wg_strict = VPN_PLAIN.replace("-DNSOverTLS", "+DNSOverTLS");
+        b.links(&format!("{WIFI_STRICT}{wg_strict}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert!(b.calls().contains("resolvectl dnsovertls wg9 no\n"), "{}", b.calls());
+        // A second VPN beside it: nothing to switch, and each is recorded once.
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}{TUN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns"]);
+        assert!(b.messages()[1].starts_with("vpn-dns|The VPN on \"tun0\" "), "{:?}", b.messages());
+        // The first one ends; the other still takes every name.
+        b.links(&format!("{WIFI_STRICT}{TUN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert!(!b.running_all());
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns", "vpn-dns-ended"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD]);
+        // The second goes down badly: its device stays, without DNS servers.
+        b.links(&format!("{WIFI_STRICT}Link 8 (tun0)\n Current Scopes: none\n Protocols: +DefaultRoute -DNSOverTLS\n DNS Domain: ~.\n"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(b.running_all(), "names go to the usual server again");
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns", "vpn-dns-ended", "vpn-dns-ended"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD, RELOAD]);
+        // Up again and then gone without a trace.
+        b.links(&format!("{WIFI_STRICT}{TUN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        b.links(WIFI_STRICT);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(b.running_all());
+        assert_eq!(b.systemctl_calls(), [RELOAD, RELOAD, RELOAD, RELOAD], "one per change, none of them a restart");
+    }
+
+    #[tokio::test]
+    async fn a_vpn_device_that_stays_without_a_link_ends_the_vpn_setting() {
+        let b = ResolvedBench::new("unused");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        // The device stays, down or without a carrier (a TUN device whose program ended): the
+        // resolver still lists its server and "~." and sends nothing there.
+        b.links(&format!("{WIFI_STRICT}{VPN_UNUSED}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(b.running_all(), "names go to the usual server again");
+        assert_eq!(std::fs::read_to_string(&b.conf).unwrap(), b.e.conf_content(false));
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns-ended"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD, RELOAD]);
+        // The link comes back: the VPN setting again.
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns-ended", "vpn-dns"]);
+    }
+
+    #[tokio::test]
+    async fn a_vpn_device_left_behind_unused_does_not_spoil_a_good_status() {
+        // nizhod turned DNS over TLS off on the device while it was a VPN; now it is down.
+        let left = VPN_UNUSED.replace("+DNSOverTLS", "-DNSOverTLS");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("tun0", "Home", "-1 (default)")]);
+        // A second VPN works beside it: still the VPN's DNS.
+        let b = ResolvedBench::new("left");
+        b.links(&format!("{WIFI_STRICT}{left}{TUN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // nizhod was restarted and no longer knows that it changed the device: the usual
+        // setting is confirmed although the device still shows no DNS over TLS.
+        let c = ResolvedBench::new("left2");
+        c.links(&format!("{WIFI_STRICT}{left}"));
+        assert_eq!(c.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(c.systemctl_calls().is_empty() && c.events().is_empty());
+        // Only a VPN device the resolver shows as unused is taken out of the text. One in
+        // use, one whose status does not say, and any other kind of device stay in.
+        let text = format!("{GLOBAL_ALL}{WIFI_STRICT}{left}Link 9 (enp1s0)\n Current Scopes: none\n DNS Servers: 10.0.0.1\n");
+        assert_eq!(without_unused_vpn_devices(&text, &c.sys), text.replace(&left, ""));
+        for stays in [left.replace("Scopes: none", "Scopes: DNS"), left.replace(" Current Scopes: none\n", ""), left.replace("wg9", "wlp2s0")] {
+            let text = format!("{GLOBAL_ALL}{WIFI_STRICT}{stays}");
+            assert_eq!(without_unused_vpn_devices(&text, &c.sys), text);
+            assert!(!strict_tls_scopes(&text));
+        }
+        c.links(&format!("{WIFI}{left}"));
+        assert_eq!(c.check(nm.path()).await, DnsStatus::Degraded, "a plain network still counts");
+    }
+
+    #[tokio::test]
+    async fn a_network_link_shown_as_unused_still_counts() {
+        // A Wi-Fi network that drops for a moment (or shows only LLMNR) while nizhod checks is
+        // back a second later. Only a VPN device is left out while the resolver does not use it.
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Cafe", "0 (no)")]);
+        for now in ["none", "LLMNR/IPv4 mDNS/IPv6"] {
+            let wifi = format!("{WIFI} Current Scopes: {now}\n DNS Domain: ~.\n");
+            // Allowed unencrypted DNS: still reported as that, never as encrypted.
+            let b = VpnBench::new("drop");
+            std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+            let (r, _) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL_ALL}{wifi}")).await;
+            assert_eq!(r.status, DnsStatus::ForcedPlaintext, "{now}");
+            assert_eq!(r.excepted, set(&["Cafe"]));
+            // Beside a VPN: never "the VPN's DNS".
+            std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+            let (r, _) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{wifi}{VPN_PLAIN}")).await;
+            assert_eq!(r.status, DnsStatus::ForcedPlaintext, "{now}");
+            // A pause for a sign-in page stays a pause.
+            struct Paused;
+            #[async_trait::async_trait]
+            impl NmProbe for Paused {
+                async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { Some(0) }
+                async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+                async fn connectivity(&self) -> Option<NmReading> { None }
+                async fn check_uri(&self) -> Option<String> { None }
+            }
+            let hotel = FakeNmcli::new(&[("wlp2s0", "Hotel", "-1 (default)")]);
+            let text = format!("{GLOBAL_ALL}{WIFI} Current Scopes: {now}\n");
+            assert_eq!(read_status(hotel.path(), &Paused, &text, true, false, true, &BTreeSet::new()).await.status, DnsStatus::PausedForSignIn, "{now}");
+            // A plain network nobody allowed is not confirmed, in either file form.
+            let b = VpnBench::new("drop2");
+            let plain = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Cafe", "-1 (default)")]);
+            std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+            let (r, _) = b.e.check(&b.tools(plain.path()), true, format!("{GLOBAL_ALL}{WIFI} Current Scopes: {now}\n")).await;
+            assert_eq!(r.status, DnsStatus::Degraded, "{now}");
+            std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+            let (r, _) = b.e.check(&b.tools(plain.path()), true, format!("{GLOBAL}{WIFI} Current Scopes: {now}\n{VPN_PLAIN}")).await;
+            assert_eq!(r.status, DnsStatus::Degraded, "{now}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resolver_left_out_of_step_with_its_file_is_told_once_to_read_it_again() {
+        // nizhod stopped after writing the VPN form and before the resolver read it.
+        let b = ResolvedBench::new("step");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert!(b.running_all());
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert!(!b.running_all());
+        assert_eq!(b.systemctl_calls(), [RELOAD]);
+        assert_eq!(b.events(), ["vpn-dns"]);
+        // The other way round: the usual file, a resolver without the domain, no VPN.
+        let c = ResolvedBench::new("step2");
+        c.flag("global-all", false);
+        assert_eq!(c.check(nm.path()).await, DnsStatus::Encrypted);
+        assert!(c.running_all());
+        assert_eq!(c.systemctl_calls(), [RELOAD]);
+        assert!(c.events().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reload_that_keeps_the_domain_is_followed_by_one_restart() {
+        let b = ResolvedBench::new("restart");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        b.flag("reload-keeps", true);
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART]);
+        assert_eq!(b.events(), ["vpn-dns"]);
+        for _ in 0..3 { assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns); }
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART]);
+        // The VPN ends within the ten minutes and the reload does nothing again: no second
+        // restart, the status is not a good one, and later checks do not try again.
+        b.links(WIFI_STRICT);
+        let status = b.check(nm.path()).await;
+        assert_eq!(status, DnsStatus::Degraded);
+        assert!(!healthy(status));
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART, RELOAD]);
+        for _ in 0..3 { b.check(nm.path()).await; }
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART, RELOAD], "no reload or restart at every check");
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns-ended"]);
+        // The gap itself.
+        let e = DnsEnforcer::with_log(&Config::default(), Arc::new(|_, _, _| {}));
+        let t0 = Instant::now();
+        assert!(e.restart_allowed(t0));
+        assert!(!e.restart_allowed(t0 + Duration::from_secs(599)));
+        assert!(e.restart_allowed(t0 + RESTART_GAP));
+        assert!(!e.restart_allowed(t0 + RESTART_GAP + Duration::from_secs(1)));
     }
 
     #[test]
