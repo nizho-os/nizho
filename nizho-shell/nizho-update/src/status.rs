@@ -134,9 +134,9 @@ pub fn read_published_timed() -> Result<(UpdateStatus, std::time::SystemTime), S
     read_published_at_timed(&published_path(), std::time::SystemTime::now())
 }
 
-// The publisher runs every ten minutes. Allow scheduling jitter, not an
-// indefinitely trusted snapshot after a failed publication.
-const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(720);
+// The publisher runs every hour (nizho-bootc-status.timer). A few minutes more for the timer's
+// slack, not an indefinitely trusted snapshot after a failed publication.
+const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3900);
 #[cfg(test)]
 fn read_published_at(path: &std::path::Path, now: std::time::SystemTime) -> Result<UpdateStatus, String> {
     read_published_at_timed(path, now).map(|(status, _)| status)
@@ -293,5 +293,12 @@ mod tests {
         let mut v = host();
         v["status"]["futureField"] = json!({"anything": true});
         assert_eq!(parse(v), parse(host()));
+    }
+
+    #[test]
+    fn a_status_from_the_hourly_publisher_is_still_read_just_before_the_next() {
+        assert!(MAX_AGE > std::time::Duration::from_secs(3600 + 60) && MAX_AGE < std::time::Duration::from_secs(2 * 3600));
+        let timer = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../system/systemd/nizho-bootc-status.timer")).expect("the timer");
+        assert!(timer.lines().any(|l| l == "OnUnitActiveSec=1h"));
     }
 }

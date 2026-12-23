@@ -1094,12 +1094,12 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
     match r {
         Ok((u, read_at)) => {
             err.set_visible(false);
-            // The status is published by a service every ten minutes. The time shown is the one the
+            // The status is published by a service every hour. The time shown is the one the
             // content above was read with, never a fresh look at a file that may have changed since.
             let published = read_at.duration_since(std::time::UNIX_EPOCH).ok()
                 .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok());
             stamp.set_text(&match published {
-                Some(dt) => format!("Status as of {}, refreshed every ten minutes. It shows what is installed on this computer; it does not check the internet.", clock_text(&dt)),
+                Some(dt) => format!("Status as of {}, refreshed every hour. It shows what is installed on this computer; it does not check the internet.", clock_text(&dt)),
                 None => "It shows what is installed on this computer; it does not check the internet.".to_string(),
             });
             let ver = |d: &nizho_update::status::Deployment| {
