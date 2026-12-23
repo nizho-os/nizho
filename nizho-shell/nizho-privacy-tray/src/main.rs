@@ -1,15 +1,14 @@
-//! nizho-privacy-tray — "Privacy Activity" StatusNotifierItem for Nizho.
+//! nizho-privacy-tray — Nizho's privacy notices, run at sign-in. It has no icon of its own.
 //!
-//! Makes nizhod's enforcement visible in the first 60 seconds, ambiently and
-//! honestly. It is strictly read-only:
+//! It tells the user when a privacy setting needs attention, offers help with a network's sign-in page,
+//! and prints a one-line status for the launcher (`--status`). It only reads:
 //!   * enforcement STATE  ← nizhod D-Bus properties (org.nizho.nizhod, system bus)
 //!   * notable EVENTS     ← nizhod's world-readable /var/log/nizho/privacy.jsonl
 //! It never blocks, never prompts modally, and never logs per-connection or
 //! per-domain traffic (that is phase 2 — docs/PHASE2-LOGGING-SCOPE.md).
 //!
-//! All trust-critical decisions (icon level, panel rows, drift counting,
-//! notification tiering + rate-limiting) live in the unit-tested `privacy`
-//! module; this file is just the D-Bus/Plasma binding around it.
+//! All trust-critical decisions (status level, drift counting, notification tiering + rate-limiting)
+//! live in the unit-tested `privacy` module; this file is just the D-Bus binding around it.
 
 mod privacy;
 
@@ -21,15 +20,12 @@ use privacy::{
     PortalAction, ACTION_PAUSE,
 };
 
-use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Tray, TrayMethods};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LOG_PATH: &str = "/var/log/nizho/privacy.jsonl";
 // nizhod normally reconciles every 60 seconds; expire after three polls.
 const POLL_SECS: u64 = 30;
 const EVENT_CAP: usize = 60;
-const RECENT_SHOWN: usize = 4;
 const NOTIFY_MIN_GAP_SECS: u64 = 600; // ≥10 min between notifications — anti-fatigue
 const RECENT_DRIFT_WINDOW: u64 = 6 * 3600; // "self-healed" state lingers 6h
 
@@ -37,20 +33,19 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-// ── the tray item ──────────────────────────────────────────────────────────
+// ── one reading ──────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-struct NizhoTray {
+struct Status {
     enf: Enforcement,
     level: Level,
     drifts_recent: usize,
-    recent: Vec<Event>,
     nizhod_up: bool,
     /// nizhod answered, but its last check is too old to trust (shown as "Not recently checked").
     stale: bool,
 }
 
-impl NizhoTray {
+impl Status {
     fn header(&self) -> String {
         if !self.nizhod_up {
             // Same words as the dashboard: an old check is "Not recently checked"; no answer is "Unavailable".
@@ -77,89 +72,6 @@ impl NizhoTray {
         }
         self.level.header(self.drifts_recent)
     }
-}
-
-impl Tray for NizhoTray {
-    // A click on the shield opens the status menu; without this only a right-click did.
-    const MENU_ON_ACTIVATE: bool = true;
-
-    fn id(&self) -> String {
-        "org.nizho.privacy-tray".into()
-    }
-
-    fn title(&self) -> String {
-        "Nizho Privacy".into()
-    }
-
-    fn icon_name(&self) -> String {
-        if !self.nizhod_up {
-            return "dialog-question-symbolic".into();
-        }
-        self.level.icon_name().into()
-    }
-
-    fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip {
-            title: "Nizho Privacy".into(),
-            description: self.header(),
-            icon_name: self.icon_name(),
-            icon_pixmap: Vec::new(),
-        }
-    }
-
-    fn menu(&self) -> Vec<MenuItem<Self>> {
-        let mut items: Vec<MenuItem<Self>> = Vec::new();
-
-        // Header — the positive-default state line.
-        items.push(info_row(self.header(), String::new()));
-
-        if self.nizhod_up {
-            items.push(MenuItem::Separator);
-            for r in self.enf.rows() {
-                let icon = if r.active { "emblem-ok-symbolic" } else { "emblem-important-symbolic" };
-                items.push(
-                    StandardItem {
-                        label: format!("{}  —  {}", r.name, r.detail),
-                        icon_name: icon.into(),
-                        ..Default::default()
-                    }
-                    .into(),
-                );
-            }
-
-            // Recent notable events (newest first), if any.
-            let shown: Vec<&Event> = self.recent.iter().rev().take(RECENT_SHOWN).collect();
-            if !shown.is_empty() {
-                items.push(MenuItem::Separator);
-                items.push(info_row("Recent".to_string(), String::new()));
-                for e in shown {
-                    items.push(info_row(format!("• {}", e.msg), String::new()));
-                }
-            }
-        }
-
-        items.push(MenuItem::Separator);
-        items.push(
-            StandardItem {
-                label: "Open Privacy Dashboard".into(),
-                icon_name: "security-high".into(),
-                activate: Box::new(|_: &mut Self| {
-                    let _ = std::process::Command::new("nizho-dashboard").spawn();
-                }),
-                ..Default::default()
-            }
-            .into(),
-        );
-
-        items
-    }
-}
-
-/// A non-interactive info line in the menu.
-fn info_row(label: String, icon_name: String) -> MenuItem<NizhoTray> {
-    // Not disabled: a disabled row is drawn greyed out at about 2.5:1 contrast and looks broken. It
-    // stays non-interactive because the default action does nothing.
-    StandardItem { label, icon_name, ..Default::default() }.into()
 }
 
 // ── nizhod (system bus, read-only) ────────────────────────────────────────────
@@ -496,8 +408,8 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
 
 // ── main loop ────────────────────────────────────────────────────────────────
 
-/// One reading of nizhod and the event log: what the tray shows right now.
-async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
+/// One reading of nizhod and the event log.
+async fn snapshot(t: u64) -> (Status, Vec<Event>) {
     let (enf, stale) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let sys = zbus::Connection::system().await.ok()?;
         let proxy = NizhodProxy::builder(&sys)
@@ -518,41 +430,33 @@ async fn snapshot(t: u64) -> (NizhoTray, Vec<Event>) {
         None => (Enforcement::default(), false),
     };
     let lvl = if nizhod_up { level(&enf_now, recent_drift) } else { Level::Critical };
-    let tray = NizhoTray { enf: enf_now, level: lvl, drifts_recent, recent: events.clone(), nizhod_up, stale };
-    (tray, events)
+    let status = Status { enf: enf_now, level: lvl, drifts_recent, nizhod_up, stale };
+    (status, events)
 }
 
-/// `--status`: print the tray's level and header once, for the launcher.
-fn status_line(tray: &NizhoTray) -> String {
-    let lvl = if !tray.nizhod_up {
+/// `--status`: print the level and the header line once, for the launcher.
+fn status_line(status: &Status) -> String {
+    let lvl = if !status.nizhod_up {
         "unknown"
     } else {
-        match tray.level {
+        match status.level {
             Level::Ok => "ok",
             Level::Warn => "warn",
             Level::Critical => "critical",
         }
     };
-    format!("{lvl}\t{}", tray.header())
+    format!("{lvl}\t{}", status.header())
 }
 
 #[tokio::main]
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("--status") {
-        let (tray, _) = snapshot(now()).await;
-        println!("{}", status_line(&tray));
+        let (status, _) = snapshot(now()).await;
+        println!("{}", status_line(&status));
         return;
     }
 
     tracing_subscriber::fmt().with_target(false).without_time().init();
-
-    let handle = match NizhoTray::default().spawn().await {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::error!("could not register tray item: {e}");
-            std::process::exit(1);
-        }
-    };
 
     let ses = zbus::Connection::session().await.ok();
     let notifier_proxy = match &ses {
@@ -578,10 +482,6 @@ async fn main() {
             }
         }
 
-        handle
-            .update(move |tray: &mut NizhoTray| *tray = next)
-            .await;
-
         tokio::time::sleep(std::time::Duration::from_secs(POLL_SECS)).await;
     }
 }
@@ -601,20 +501,18 @@ mod tests {
     }
 
     #[test]
-    fn unknown_status_hides_positive_rows_and_uses_neutral_icon() {
-        let tray = NizhoTray::default();
-        assert_eq!(tray.icon_name(), "dialog-question-symbolic");
-        assert!(tray.header().starts_with("Unavailable"));
-        let stale = NizhoTray { stale: true, ..NizhoTray::default() };
+    fn unknown_status_says_so() {
+        let status = Status::default();
+        assert!(status.header().starts_with("Unavailable"));
+        let stale = Status { stale: true, ..Status::default() };
         assert!(stale.header().starts_with("Not recently checked"));
-        assert_eq!(tray.menu().len(), 3);
     }
 
     #[test]
     fn status_line_never_reports_ok_without_a_fresh_check() {
-        let tray = NizhoTray::default();
-        assert!(status_line(&tray).starts_with("unknown\tUnavailable"));
-        let up = NizhoTray { nizhod_up: true, ..NizhoTray::default() };
+        let status = Status::default();
+        assert!(status_line(&status).starts_with("unknown\tUnavailable"));
+        let up = Status { nizhod_up: true, ..Status::default() };
         assert_eq!(status_line(&up), "ok\tPrivacy settings are in place");
     }
 }

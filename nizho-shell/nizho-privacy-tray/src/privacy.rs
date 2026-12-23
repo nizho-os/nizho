@@ -1,7 +1,7 @@
-//! Pure, binding-agnostic core for the Privacy Activity tray.
+//! Pure, binding-agnostic core of the privacy notices (formerly a tray icon, whose name the crate keeps).
 //!
 //! No D-Bus and no GUI live here — only the honest state/event model and the
-//! rules that decide (a) the tray icon level, (b) the panel rows, (c) how many
+//! rules that decide (a) the status level, (b) the per-setting rows, (c) how many
 //! drifts happened today, and (d) whether a new event is worth a notification.
 //! Keeping this pure makes the trust-critical behaviour unit-testable without a
 //! running Plasma session.
@@ -150,15 +150,6 @@ pub enum Level {
 }
 
 impl Level {
-    /// Freedesktop-standard themed icon name (Plasma ships these); a distinct
-    /// Nizho shield glyph is an item-3 (theme) refinement, deliberately not here.
-    pub fn icon_name(self) -> &'static str {
-        match self {
-            Level::Ok => "security-high",
-            Level::Warn => "security-medium",
-            Level::Critical => "security-low",
-        }
-    }
     /// `drifts_recent` counts the times a setting stopped matching in the last 6 hours, the same window
     /// that makes the level Warn. A drift can also be a check that timed out, so it is never called a change.
     pub fn header(self, drifts_recent: usize) -> String {
@@ -313,7 +304,7 @@ impl Notifier {
         // DOWN_CONFIRM_SECS old and still not fixed. nizhod often repairs a
         // drift within the same second (an interface coming back after
         // sleep); a popup for something already fixed is only noise. The
-        // tray icon still shows "fixed recently" either way.
+        // status line still says it for six hours either way.
         let settled = now.saturating_sub(DOWN_CONFIRM_SECS);
         let fresh: Vec<&Event> = events.iter()
             .filter(|e| e.is_drift() && e.ts > self.last_seen_ts && e.ts <= settled)
@@ -587,9 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn icons_and_headers() {
-        assert_eq!(Level::Ok.icon_name(), "security-high");
-        assert_eq!(Level::Critical.icon_name(), "security-low");
+    fn level_headers() {
         assert_eq!(Level::Ok.header(0), "Privacy settings are in place");
         assert_eq!(Level::Ok.header(2), "Privacy settings are in place");
         assert_eq!(Level::Warn.header(1), "A privacy setting stopped matching in the last 6 hours");

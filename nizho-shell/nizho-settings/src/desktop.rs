@@ -31,8 +31,8 @@ pub const AUTOSTARTS: &[Auto] = &[
     },
     Auto {
         file: "nizho-privacy-tray.desktop",
-        title: "Privacy icon in the tray",
-        subtitle: "Shows an icon in the system tray with what Nizho's privacy settings last reported.",
+        title: "Privacy notices",
+        subtitle: "Tells you when a privacy setting needs attention, and offers help with a network's sign-in page.",
         start: &["/usr/bin/nizho-privacy-tray"],
         pattern: "^/usr/bin/nizho-privacy-tray( |$)",
         own_file: Some("[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec=/usr/bin/nizho-privacy-tray\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n"),

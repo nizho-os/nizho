@@ -7,14 +7,12 @@ edition = "2021"
 name = "nizho-privacy-tray"
 path = "src/main.rs"
 
-# Item 1 — "Privacy Activity": a StatusNotifierItem tray applet that makes
-# nizhod's enforcement visible. Read-only: it reads enforcer STATE from nizhod's
+# Privacy notices, run at sign-in, with no tray icon. Read-only: it reads enforcer STATE from nizhod's
 # D-Bus (org.nizho.nizhod) and notable EVENTS from nizhod's existing world-readable
 # log (/var/log/nizho/privacy.jsonl). No new privileged path, no per-connection
 # or per-domain logging (that is phase 2 — see docs/PHASE2-LOGGING-SCOPE.md).
 [dependencies]
 nizho-shell-common = { path = "../nizho-shell-common", default-features = false }
-ksni = "0.3"
 zbus = { version = "5", features = ["tokio"] }
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
