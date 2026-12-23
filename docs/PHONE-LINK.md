@@ -8,8 +8,8 @@ phone yet; `docs/PHONE-LINK-TEST.md` is the checklist for that.
 The phone link lets a phone running the KDE Connect app talk to this computer over the local network.
 It can send files, show phone notifications, share the clipboard and ring the phone.
 
-It is off by default, and when on it works only on networks you marked as home (Settings, Internet,
-"Home networks"). You turn it on when you want it.
+It is off by default, and when on it works only on networks you marked as home (Settings, Wi-Fi,
+"Home network"). You turn it on when you want it.
 
 ## What turning it on changes
 
@@ -109,7 +109,7 @@ everyone on it.
 
 ## Turning it on and off
 
-In Settings, open Internet and use the phone link switch, or use the step in first-time setup. Turn it
+In Settings, open Devices and use the phone link switch, or use the step in first-time setup. Turn it
 on to pair, and off when you are done with it.
 
 To see the rule:

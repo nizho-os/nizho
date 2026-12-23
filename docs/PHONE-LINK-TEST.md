@@ -20,7 +20,7 @@ Services should not list `kdeconnect`. Write the package version here: _________
 | # | Step | Expected | Result | Notes |
 |---|------|----------|--------|-------|
 | 1 | Open the app on the phone. | The phone does not list the Nizho computer. | pass / fail | |
-| 2 | In Nizho, Settings > Internet, turn the phone link on. | Switch shows on. Services list now contains `kdeconnect`. | pass / fail | |
+| 2 | In Nizho, Settings > Devices, turn the phone link on. | Switch shows on. Services list now contains `kdeconnect`. | pass / fail | |
 | 3 | On the phone, pull down to refresh the device list. | The computer appears by name. | pass / fail | |
 | 4 | Tap the computer on the phone, then Request pairing. | A pairing request appears on the computer. | pass / fail | |
 | 5 | Compare the verification key on both screens before accepting. | The same short key shows on both. If no key shows, write that down. | pass / fail | |

@@ -62,9 +62,9 @@ So we can't show that every item on it was met.
 | Read-only root (composefs) | The system files can't be changed while it runs | VM |
 | Image updates | The whole image is swapped, the old one is kept | VM |
 | `nizhod` | Daemon that applies and re-checks privacy settings | VM |
-| Privacy Dashboard | Lists each setting and when it was last checked | VM |
+| Privacy page in Settings | Lists each setting and when it was last checked | Build computer |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
-| Permissions app | Switches for the direct grants of Flatpak apps | VM |
+| App permissions page | Switches for the direct grants of Flatpak apps | Build computer |
 | App Library | App store front end for Flathub | VM |
 | KDE Plasma look | Nizho theme, icons, cursor, sounds, wallpaper | VM, two laptops (ArkaOS builds) |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |

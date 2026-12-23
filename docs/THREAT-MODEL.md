@@ -151,7 +151,7 @@ Nizho does not set it again.
   What can still be linked: a network sees the same address each time you return.
   Networks with the same Wi-Fi name see the same address. There is usually one saved
   cable connection, so different cable networks see the same address too. A connection
-  set to the real address (Settings, Internet) shows that address, and nizhod then
+  set to the real address (Settings, Wi-Fi) shows that address, and nizhod then
   reports the control as not confirmed while it is in use. Accounts, cookies and other
   signals can still identify devices or users.
 - **Sharing this computer's network (hotspot, shared cable):** the `nm-shared` zone

@@ -108,9 +108,11 @@ exactly that: we haven't tried it.
 
 ### Privacy and security
 
-- **Privacy Dashboard without a score.** It lists each setting as *Configured*
-  or not, says how long ago it was checked, and has a page for updates and for
-  going back to the previous version.
+- **Privacy in Settings, without a score.** The Privacy page lists each of six settings as
+  in place or not and says how long ago it was checked, with the log of what Nizho recorded and
+  the permissions of Flatpak apps. The old names (`nizho-dashboard`, `nizho-perms`, `nizho-sound`)
+  open these pages and the new Sound page. Checked with stand-in services on a build computer,
+  not yet in a booted image or on hardware.
   `nizhod` still publishes a number on D-Bus as `PrivacyScore`. It is an
   internal number and no Nizho program reads or shows it. It runs from 0 to 90
   and every point comes from a setting that `nizhod` checked. It used to add 10
@@ -181,7 +183,7 @@ exactly that: we haven't tried it.
   instead of KDE's full-screen menu: a search box for apps and settings, the app
   categories, your pinned apps, and Lock, Log Out, Restart and Shut Down.
   Right-click an app to pin or unpin it. The line at the bottom shows the same
-  privacy status as the tray and opens the Privacy Dashboard. The app list and
+  privacy status as the tray and opens the Privacy page of Settings. The app list and
   search are Plasma's own, so newly installed apps show up, and the panel
   follows the Light or Dark look. New accounts get it. An older account keeps
   KDE's menu until you right-click it and pick *Show Alternatives*. Tested in a
