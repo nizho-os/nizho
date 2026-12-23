@@ -153,7 +153,7 @@ exactly that: we haven't tried it.
   says *Setting confirmed again*. Tested in a VM on 2026-10-14.
 - **KDE Connect is off by default.** While it runs, it makes the computer
   visible to phones and computers on the same network. It no longer starts at
-  login, from the tray or from Dolphin's right-click menu. Settings › Internet
+  login, from the tray or from Dolphin's right-click menu. Settings › Devices
   has a switch that starts it now and at every login, and turns it off again.
   Opening the KDE Connect app also turns it on until you log out. Tested in a VM
   (2026-10-20 and 2026-10-25): it started and stopped, port 1716 opened and

@@ -308,7 +308,7 @@ fi
 # already runs as root, so no password prompt). KDE Connect then starts at login for the new
 # account, the same autostart entry Settings writes. If the rule could not be opened the
 # autostart is not written, so nothing runs without its firewall rule. A failure is reported
-# but does not stop setup: the user can switch it on later in Settings, Internet.
+# but does not stop setup: the user can switch it on later in Settings, Devices.
 if [ "$phone" = "yes" ]; then
     if /usr/libexec/nizho-phone-link on; then
         runuser -u "$user" -- bash -c '
@@ -322,13 +322,13 @@ if [ "$phone" = "yes" ]; then
         ' nizho-setup-phone "/home/$user" ||
             echo "nizho-oobe-apply: warning: could not start KDE Connect at login" >&2
     else
-        echo "nizho-oobe-apply: warning: could not link your phone; turn it on later in Settings, Internet" >&2
+        echo "nizho-oobe-apply: warning: could not link your phone; turn it on later in Settings, Devices" >&2
     fi
 elif [ "$resume" = 1 ]; then
     # The interrupted run may have said yes. This run says no, so close the rule
     # and remove the autostart entry that run may have written.
     /usr/libexec/nizho-phone-link off ||
-        echo "nizho-oobe-apply: warning: could not close the phone link rule; check Settings, Internet" >&2
+        echo "nizho-oobe-apply: warning: could not close the phone link rule; check Settings, Devices" >&2
     runuser -u "$user" -- rm -f -- "/home/$user/.config/autostart/org.kde.kdeconnect.daemon.desktop" ||
         echo "nizho-oobe-apply: warning: could not remove the KDE Connect autostart entry" >&2
 fi

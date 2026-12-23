@@ -26,7 +26,7 @@ not. This list is not complete.
 - Video calls.
 - Password managers talking to the browser, and Microsoft 365 in the browser.
 - Hotel or college sign-in pages on Wi-Fi.
-- College or office Wi-Fi that asks for a user name. Nizho's Wi-Fi window has the fields for it.
+- College or office Wi-Fi that asks for a user name. The Wi-Fi page in Settings has the fields for it.
 - The developer container (`nizho-dev`) on a running Nizho.
 - Going back after a bad update, and the message that follows, on a Nizho image.
 - [Resetting a forgotten password](PASSWORD-RESET.md).
