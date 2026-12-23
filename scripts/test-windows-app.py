@@ -129,7 +129,7 @@ class MainFlowTest(unittest.TestCase):
         self.exec_calls, self.run_calls, self.dialogs = [], [], []
         M.os.execvp = lambda f, a: self.exec_calls.append((f, a))
         M._run_quiet = lambda cmd: (self.run_calls.append(cmd), SimpleNamespace(returncode=0))[1]
-        M.show_dialog = lambda what: (self.dialogs.append(what), 3)[1]
+        M.show_dialog = lambda what, path="": (self.dialogs.append(what), 3)[1]
 
     def restore(self):
         M.os.execvp, M._run_quiet, M.show_dialog = self.saved
@@ -154,15 +154,40 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(self.dialogs, ["missing"])
         self.assertEqual(self.exec_calls, [])
 
+    def test_other_systems_get_their_own_words_and_nothing_runs(self):
+        for name, what in (("a_1.0_amd64.deb", "deb"), ("B-2.AppImage", "appimage")):
+            Path(name).write_text("x")
+            self.assertEqual(M.main([name]), 3)
+            self.assertEqual(self.dialogs[-1], what)
+        self.assertEqual(self.run_calls, [])
+        self.assertEqual(self.exec_calls, [])
+
     def test_timeout_is_not_installed(self):
         def run(cmd):
             raise subprocess.TimeoutExpired(cmd, 20)
         self.assertIsNone(M.installation(run))
 
 
+class SearchTest(unittest.TestCase):
+    def test_the_name_is_taken_from_the_file_name(self):
+        for name, words in (("code_1.99.3-1_amd64.deb", "code"),
+                            ("google-chrome-stable_current_amd64.deb", "google chrome"),
+                            ("Obsidian-1.8.4.AppImage", "obsidian"),
+                            ("LibreWolf.x86_64-140.0.AppImage", "librewolf"),
+                            ("/h/My Apps/Kdenlive-x86_64.AppImage", "kdenlive"),
+                            ("1.2.3.deb", "")):
+            self.assertEqual(M.search_words(name), words, name)
+
+    def test_app_library_is_searched_for_that_name(self):
+        self.assertEqual(M.library_argv("deb", "/h/zoom_amd64.deb"), ["nizho-capsule", "--page", "search:zoom"])
+        self.assertEqual(M.library_argv("appimage", "/h/--x.AppImage"), ["nizho-capsule", "--page", "search:x"])
+        self.assertEqual(M.library_argv("deb", "/h/2.deb"), ["nizho-capsule"])
+        self.assertEqual(M.library_argv("ask", "/h/a.exe"), M.APP_LIBRARY_ARGV)
+
+
 class DialogTest(unittest.TestCase):
     def test_strings(self):
-        self.assertEqual(set(M.TEXT), {"ask", "missing", "not-a-program"})
+        self.assertEqual(set(M.TEXT), {"ask", "deb", "appimage", "missing", "not-a-program"})
         every = [M.TEXT_NO_LIBRARY]
         for d in M.TEXT.values():
             every += list(d.values())
@@ -171,6 +196,11 @@ class DialogTest(unittest.TestCase):
             self.assertNotIn("!", text)
             for bad in ("safe", "secure"):
                 self.assertNotIn(bad, low)
+
+    def test_buttons_are_in_the_text_colour_in_both_looks(self):
+        for dark, base, text in ((False, "#ffffff", "#111111"), (True, "#17191d", "#f1f1f1")):
+            css = M.dialog_css(dark)
+            self.assertIn("button.suggested-action { background-color: %s; color: %s; }" % (text, base), css)
 
     def test_app_library_argv(self):
         self.assertEqual(M.APP_LIBRARY_ARGV, ["nizho-capsule", "--app", "com.usebottles.bottles"])
@@ -203,7 +233,7 @@ class DialogTest(unittest.TestCase):
             if name == "gi" or name.startswith("gi."):
                 raise ImportError("no gi")
             return real(name, *a, **k)
-        for what in ("ask", "missing", "not-a-program"):
+        for what in ("ask", "deb", "appimage", "missing", "not-a-program"):
             err = io.StringIO()
             builtins.__import__ = fake
             try:

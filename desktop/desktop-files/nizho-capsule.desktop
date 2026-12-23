@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Install Apps
-Comment=Install additional applications via Flatpak
+Name=App Library
+Comment=Find and install apps from Flathub
 Exec=nizho-capsule
 Icon=nizho-capsule
-Keywords=capsule;install;apps;software;flatpak;store;package;
+Keywords=install;apps;software;flatpak;store;package;
 Categories=System;PackageManager;
 NoDisplay=true

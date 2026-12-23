@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Package from another system
+Comment=Explains a .deb or AppImage file and searches App Library for the app
+Icon=application-x-deb
+Exec=/usr/libexec/nizho-windows-app %f
+NoDisplay=true
+Terminal=false
+MimeType=application/vnd.debian.binary-package;application/vnd.appimage;application/x-iso9660-appimage;

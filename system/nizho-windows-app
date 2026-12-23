@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Nizho: decide what happens when you open a Windows program (.exe or .msi).
+"""Nizho: decide what happens when you open a program made for another system.
 
     nizho-windows-app FILE
 
-Nizho does not run Windows programs by itself. If Bottles (a Flatpak app that runs them
+A .deb (Debian and Ubuntu) or .AppImage file gets a short explanation with a button that searches App Library
+for the name in the file name. The file itself is never read or run.
+
+Windows programs (.exe, .msi): Nizho does not run them by itself. If Bottles (a Flatpak app that runs them
 through Wine) is installed, this hands FILE to it. If Bottles is not installed, it asks
 with a dialog that can open App Library on Bottles. A .dll, .sys, .efi or other file that is only part of a
 program, not a program, gets a short explanation instead.
@@ -18,12 +21,17 @@ Test hook: with NIZHO_SHOT=FILE.png set, the dialog is drawn to that PNG and clo
 after a moment; without it nothing changes. Exit codes: 2 wrong arguments, 3 a message was shown instead of opening the file.
 """
 import os
+import re
 import subprocess
 import sys
 
 BOTTLES = "com.usebottles.bottles"
 PROGRAM = (".exe", ".msi")
 APP_LIBRARY_ARGV = ["nizho-capsule", "--app", BOTTLES]
+OTHER_SYSTEMS = {".deb": "deb", ".appimage": "appimage"}
+# Words in a download's file name that are not part of the app's name.
+NOT_NAME = {"linux", "x86", "x64", "x86_64", "amd64", "arm64", "aarch64", "i386", "stable", "current", "latest",
+            "setup", "installer", "portable", "release"}
 
 # Every word the dialogs show, in one place so it is easy to check.
 TEXT = {
@@ -34,6 +42,21 @@ TEXT = {
                  "Windows parts it needs. Open this file again after that."),
         "later": "Not now",
         "library": "Show Bottles in App Library",
+        "close": "Close",
+    },
+    "deb": {
+        "heading": "This package is for Debian or Ubuntu",
+        "body": "Nizho can't install .deb files. The same app may be in App Library.",
+        "later": "Close",
+        "library": "Search App Library",
+        "close": "Close",
+    },
+    "appimage": {
+        "heading": "This is an AppImage file",
+        "body": ("Nizho doesn't install AppImage files and doesn't check who made them. The same app may be "
+                 "in App Library."),
+        "later": "Close",
+        "library": "Search App Library",
         "close": "Close",
     },
     "missing": {
@@ -52,13 +75,35 @@ PART = (".dll", ".sys", ".efi", ".ocx", ".cpl", ".drv", ".scr")
 
 
 def kind(path):
-    """'program' for .exe/.msi, 'part' for files that only belong to a program, else 'other'."""
+    """'program' for .exe/.msi, 'deb', 'appimage', 'part' for files that only belong to a program, else 'other'."""
     ext = os.path.splitext(path)[1].lower()
+    if ext in OTHER_SYSTEMS:
+        return OTHER_SYSTEMS[ext]
     if ext in PROGRAM:
         return "program"
     if ext in PART:
         return "part"
     return "other"
+
+
+def search_words(path):
+    """The app's name as far as the file name tells it: "code_1.9-2_amd64.deb" gives "code"."""
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    words = []
+    for word in re.split(r"[-_. ]+", stem.replace("x86_64", "")):
+        if re.match(r"v?\d", word):
+            break
+        if word and word not in NOT_NAME:
+            words.append(word)
+    return " ".join(words)
+
+
+def library_argv(what, path):
+    """How App Library is started from the dialog: Bottles' page, or a search for the file's app."""
+    if what == "ask":
+        return APP_LIBRARY_ARGV
+    words = search_words(path)
+    return ["nizho-capsule", "--page", "search:" + words] if words else ["nizho-capsule"]
 
 
 def _flatpak_info(run, scope):
@@ -98,13 +143,44 @@ def _fallback(what, extra=None):
     return 3
 
 
-def open_app_library():
-    """Start App Library on Bottles' page. True if it started, False if it is not there."""
+def open_app_library(argv=APP_LIBRARY_ARGV):
+    """Start App Library (Bottles' page unless told otherwise). True if it started, False if it is not there."""
     try:
-        subprocess.Popen(APP_LIBRARY_ARGV, start_new_session=True)
+        subprocess.Popen(argv, start_new_session=True)
     except OSError:
         return False
     return True
+
+
+# The other Nizho windows' colours (nizho-shell-common/src/theme.rs): surface, text and green.
+LOOKS = {False: ("#ffffff", "#111111", "#1f7a5c"), True: ("#17191d", "#f1f1f1", "#4db491")}
+
+
+def dialog_css(dark):
+    """Quiet pill buttons, the main one in the text colour, as in the other Nizho windows."""
+    base, text, ok = LOOKS[bool(dark)]
+    return ("window.background, dialog-host > dialog sheet, floating-sheet > sheet "
+            "{ background-color: %(base)s; color: %(text)s; }\n"
+            "window button, dialog button { border-radius: 999px; box-shadow: none; outline-color: %(ok)s; }\n"
+            "window button.suggested-action, dialog button.suggested-action "
+            "{ background-color: %(text)s; color: %(base)s; }\n"
+            "window button.suggested-action:hover, dialog button.suggested-action:hover "
+            "{ background-color: alpha(%(text)s, 0.85); }\n") % {"base": base, "text": text, "ok": ok}
+
+
+def _apply_look(Adw, Gdk, Gtk):
+    """Follow Light or Dark like the other Nizho windows; NIZHO_LOOK overrides it for previews."""
+    manager = Adw.StyleManager.get_default()
+    forced = {"light": Adw.ColorScheme.FORCE_LIGHT, "dark": Adw.ColorScheme.FORCE_DARK}.get(os.environ.get("NIZHO_LOOK"))
+    if forced is not None:
+        manager.set_color_scheme(forced)
+    provider = Gtk.CssProvider()
+    load = lambda *_: provider.load_from_string(dialog_css(manager.get_dark()))
+    load()
+    manager.connect("notify::dark", load)
+    display = Gdk.Display.get_default()
+    if display is not None:
+        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
 
 def _save_shot(path, Gtk, Gdk, GLib):
@@ -121,7 +197,7 @@ def _save_shot(path, Gtk, Gdk, GLib):
     return False
 
 
-def show_dialog(what):
+def show_dialog(what, path=""):
     """Tell the user what is going on. Returns 3 once the dialog is closed.
 
     If the toolkit or a display is missing, the same words go to stderr instead.
@@ -138,7 +214,7 @@ def show_dialog(what):
     app = Adw.Application(application_id="org.nizho.WindowsApp", flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def on_response(dialog, response):
-        if response == "library" and not open_app_library():
+        if response == "library" and not open_app_library(library_argv(what, path)):
             failed = Adw.AlertDialog(heading=text["heading"], body=text["body"] + "\n\n" + TEXT_NO_LIBRARY)
             failed.add_response("close", text["close"])
             failed.connect("response", lambda *_: app.quit())
@@ -148,8 +224,9 @@ def show_dialog(what):
 
     def on_activate(application):
         application.hold()
+        _apply_look(Adw, Gdk, Gtk)
         dialog = Adw.AlertDialog(heading=text["heading"], body=text["body"])
-        if what == "ask":
+        if "library" in text:
             dialog.add_response("later", text["later"])
             dialog.add_response("library", text["library"])
             dialog.set_response_appearance("library", Adw.ResponseAppearance.SUGGESTED)
@@ -188,6 +265,8 @@ def main(argv):
     path = os.path.abspath(argv[0])
     if not os.path.isfile(path):
         return show_dialog("missing")
+    if kind(path) in OTHER_SYSTEMS.values():
+        return show_dialog(kind(path), path)
     action, cmd = plan(path, installation(_run_quiet) if kind(path) == "program" else None)
     if action == "bottles":
         os.execvp(cmd[0], cmd)

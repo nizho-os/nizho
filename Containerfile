@@ -1060,10 +1060,11 @@ RUN systemctl disable rsyslog.service atd.service && \
     systemctl is-enabled -q NetworkManager.service && \
     ! systemctl is-enabled -q cups.service && \
     systemctl is-enabled -q cups.socket cups.path
-# Windows programs open with Nizho's handler (Bottles if installed, else a short explanation). Users can
+# Windows programs open with Nizho's handler (Bottles if installed, else a short explanation), and .deb and
+# AppImage files with a short explanation. Users can
 # override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
 # ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
-RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' 'application/x-rpm=org.nizho.rpm.desktop' > /etc/xdg/mimeapps.list
+RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' 'application/x-rpm=org.nizho.rpm.desktop' 'application/vnd.debian.binary-package=org.nizho.other-package.desktop' 'application/vnd.appimage=org.nizho.other-package.desktop' 'application/x-iso9660-appimage=org.nizho.other-package.desktop' > /etc/xdg/mimeapps.list
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py

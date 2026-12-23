@@ -6,7 +6,9 @@ particular app works.
 
 ## What the read-only system changes
 
-- Apps come from Flathub through App Library or `nizho install`. `.deb` packages do not install. Windows
+- Apps come from Flathub through App Library or `nizho install`. `.deb` packages do not install, and Nizho
+  does not install AppImage files. Opening either shows a short explanation with a button that searches
+  App Library. Windows
   programs (`.exe`, `.msi`) are not installed on the system either; see Windows programs below.
 - Nizho does not support adding other system packages. Use a Flatpak app, or ask us.
 - A browser extension that talks to a password manager on the computer may not be able to reach it
