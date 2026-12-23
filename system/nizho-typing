@@ -7,6 +7,11 @@
 #   nizho-typing hi-sound      Hindi by sound (namaste gives नमस्ते)
 #   nizho-typing hi-inscript   InScript keyboard
 #   nizho-typing off           back to the normal keyboard only
+#   nizho-typing again         at sign-in: write the last choice once more (see below)
+#
+# A running fcitx5 writes its own profile when you sign out, over the one written here (seen with
+# 5.1.23). So each choice is also kept in ~/.config/nizho/typing-next, and the sign-in script
+# plasma-env/nizho-typing.sh writes it again before fcitx5 starts, then the file is removed.
 #
 # It uses fcitx5, which KWin starts. fcitx5 and not ibus: ibus keeps one language for every window, so
 # an administrator password typed while Tamil is on would get Tamil letters hidden behind the dots.
@@ -16,14 +21,33 @@ set -euo pipefail
 
 starter=/usr/share/applications/fcitx5-wayland-launcher.desktop
 conf="${XDG_CONFIG_HOME:-$HOME/.config}"
+next="$conf/nizho/typing-next"
 
-case "${1:-}" in
+# Called last, so a choice that failed is never repeated at sign-in.
+remember() {
+    if [ "$again" = yes ]; then
+        rm -f "$next"
+    else
+        mkdir -p "$conf/nizho"
+        printf '%s\n' "$choice" > "$next"
+    fi
+}
+
+choice=${1:-}
+again=no
+if [ "$choice" = again ]; then
+    [ -f "$next" ] || exit 0
+    again=yes
+    read -r choice < "$next" || choice=
+fi
+
+case "$choice" in
     ta-sound)    method=m17n_ta_nizho ;;
     ta-tamil99)  method=m17n_ta_tamil99 ;;
     hi-sound)    method=m17n_hi_itrans ;;
     hi-inscript) method=m17n_hi_inscript2 ;;
     off)         method= ;;
-    *) echo "usage: nizho-typing ta-sound|ta-tamil99|hi-sound|hi-inscript|off" >&2; exit 2 ;;
+    *) echo "usage: nizho-typing ta-sound|ta-tamil99|hi-sound|hi-inscript|off|again" >&2; exit 2 ;;
 esac
 
 if [ -z "$method" ]; then
@@ -31,6 +55,7 @@ if [ -z "$method" ]; then
     if [ "$(kreadconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod)" = "$starter" ]; then
         kwriteconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod --delete
     fi
+    remember
     exit 0
 fi
 
@@ -84,3 +109,4 @@ CONFIG
 printf 'Allow Overriding System XKB Settings=False\n' > "$conf/fcitx5/conf/wayland.conf"
 
 kwriteconfig6 --file "$conf/kwinrc" --group Wayland --key InputMethod "$starter"
+remember

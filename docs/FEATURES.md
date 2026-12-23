@@ -266,8 +266,9 @@ exactly that: we haven't tried it.
   window now starts without the typing program (`system/nizho-polkit-agent-env`) and takes
   the normal keyboard only; this is checked in a hidden desktop, not yet in a booted image.
   Other QML password boxes are not changed and may still take Tamil letters; the Wi-Fi password
-  box in the network list is one we have not tested. To change it later, run
-  `nizho-typing` in a terminal and sign in again; there is no Settings page for it yet. With
+  box in the network list is one we have not tested. To change it later, use
+  Settings > Devices > Tamil and Hindi typing; it starts the next time you sign in. A running
+  fcitx5 writes its old choice back when it exits, so Nizho writes yours again at sign-in. With
   typing on, Plasma's on-screen keyboard does not start. Tested on 2026-12-13 with Fedora 44's
   KWin 6.8.4 in a hidden desktop with simulated key presses, in GTK and Qt text boxes. Not yet
   tried in a booted image, on the lock screen, in Firefox or on hardware.

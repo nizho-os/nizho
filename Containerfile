@@ -797,6 +797,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
 # Tamil and Hindi typing: the helper setup runs, and the Tamil by-sound table for m17n.
 COPY system/nizho-typing /usr/bin/nizho-typing
+COPY system/plasma-env/nizho-typing.sh /etc/xdg/plasma-workspace/env/nizho-typing.sh
 COPY system/typing/ta-nizho.mim /usr/share/m17n/ta-nizho.mim
 # With typing on, KDE's administrator password window does not use the typing program: Qt 6.11 no
 # longer marks a QML password box as hidden text, so fcitx5 let Tamil into it. The build stops if

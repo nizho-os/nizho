@@ -17,6 +17,7 @@ mod meeting;
 mod phone;
 mod restore_browser;
 mod sun_place;
+mod typing;
 
 const APP_ID: &str = "org.nizho.settings";
 
@@ -32,7 +33,7 @@ struct Page {
 
 const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language printer printers mouse touchpad pointer scroll", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian printer printers mouse touchpad pointer scroll", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
@@ -126,6 +127,8 @@ fn build_ui(app: &adw::Application) {
     .section-title { font-size: 13px; font-weight: 700; color: @text_lo; }
     .status-ok     { color: @ok; font-size: 12px; font-weight: 600; }
     .status-warn   { color: @warn; font-size: 12px; font-weight: 600; }
+    /* Full accent ring on these two: libadwaita's half strength one was 2.0:1 on the grey button in Light. */
+    #nizho-typing > button:focus-visible, #nizho-screen-rate:focus-visible { outline-color: @accent_color; }
     .kbd           { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: @text_lo; }
     /* Row captions at 4.5:1 or better: Adwaita's dimmed subtitles measured 4.17:1 on white. */
     row .subtitle { opacity: 0.8; }
@@ -1371,6 +1374,7 @@ fn page_devices() -> gtk4::Widget {
     }
     for d in rows {
         group.add(&plasma_row(d));
+        if d.module == "kcm_keyboard" { group.add(&typing::row()); }
     }
 
     b.append(&group);
@@ -2916,6 +2920,7 @@ mod sidebar_tests {
         assert_eq!(hits("vpn"), ["Internet"]);
         assert_eq!(hits("dns"), ["Internet"]);
         assert_eq!(hits("printer"), ["Devices"]);
+        for word in ["tamil", "hindi", "indian", "typing"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
         assert_eq!(hits("time zone"), ["General"]);
