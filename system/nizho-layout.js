@@ -46,9 +46,30 @@ var QS_COVERS = ['org.kde.plasma.volume', 'org.kde.plasma.networkmanagement',
 // The capture dots show who is using the camera or microphone, so the microphone's own tray icon (plasma-pa's
 // status notifier, whose Id is plasmashell_microphone) waits under the arrow.
 var PRIVACY_TRAY_HIDDEN = ['plasmashell_microphone'];
+// Tray entries the top bar menu takes the place of: they leave the tray. Two are not taken out, only
+// their icons switched off, so they stay loaded: notifications, because the pop-ups live inside it, and
+// the clipboard, so that its history is still kept after going back to an older image (both seen in a
+// hidden session, 23 December).
+var MENU_REPLACES = ['org.kde.kscreen', 'org.kde.plasma.battery', 'org.kde.plasma.bluetooth', 'org.kde.plasma.brightness',
+    'org.kde.plasma.devicenotifier', 'org.kde.plasma.keyboardindicator',
+    'org.kde.plasma.keyboardlayout', 'org.kde.plasma.manage-inputmethod', 'org.kde.plasma.mediacontroller',
+    'org.kde.plasma.networkmanagement', 'org.kde.plasma.printmanager', 'org.kde.plasma.volume'];
+var SWITCHED_OFF = ['org.kde.plasma.notifications', 'org.kde.plasma.clipboard'];
 
 var BAR_HEIGHT = 36;   // room for the round search button and the status pill
 var OLD_BAR_HEIGHT = 34;
+
+// A list setting of a tray. Plasma hands one back as text on some versions.
+function listOf(box, key) {
+    box.currentConfigGroup = ['General'];
+    var value = box.readConfig(key, []);
+    if (typeof value == 'string') { value = value ? value.split(',') : []; }
+    return value;
+}
+
+function without(list, ids) { return list.filter(function (id) { return ids.indexOf(id) < 0; }); }
+
+function withAll(list, ids) { return list.concat(without(ids, list)); }
 
 // The spaces switcher: the virtual desktops as a hairline ridge, one peak per desktop with the
 // current one marked, a click switches. It hides itself while there is only one desktop.
@@ -87,32 +108,27 @@ function addBar(screen, launcher) {
     bar.addWidget('org.kde.plasma.panelspacer');
     bar.addWidget('org.nizho.search');
     bar.addWidget('org.nizho.statuspill');
-    bar.addWidget('org.nizho.quicksettings');
     addSpaces(bar);
     var tray = bar.addWidget('org.kde.plasma.systemtray');
-    // Leave out tray entries a new account doesn't need: KDE Connect (off by
-    // default, see Containerfile), Weather (offers to set up a weather service)
-    // and Vaults. All can be switched back on in the tray's settings.
-    // knownItems lists them as already seen, so Plasma doesn't add them back.
+    // The tray is for other apps' icons: what the menu button beside the clock covers is not in it, and
+    // neither are KDE Connect (off by default, see Containerfile), Weather (offers to set up a weather
+    // service), Vaults and KDE's camera icon (the capture dots say the same). All can be switched back on
+    // in the tray's settings. knownItems lists them as already seen, so Plasma doesn't add them back.
     var trayBox = trayItems(tray);
     if (trayBox) {
-        var shown = ['org.kde.kscreen', 'org.kde.plasma.battery',
-            'org.kde.plasma.bluetooth', 'org.kde.plasma.brightness',
-            'org.kde.plasma.clipboard', 'org.kde.plasma.devicenotifier', 'org.kde.plasma.keyboardindicator',
-            'org.kde.plasma.keyboardlayout', 'org.kde.plasma.manage-inputmethod',
-            'org.kde.plasma.mediacontroller', 'org.kde.plasma.networkmanagement',
-            'org.kde.plasma.notifications', 'org.kde.plasma.printmanager', 'org.kde.plasma.volume'];
+        var shown = SWITCHED_OFF.slice();
         trayBox.currentConfigGroup = ['General'];
         trayBox.writeConfig('extraItems', shown);
-        // Quick settings covers these, so their icons wait under the tray's arrow instead of showing twice.
-        // They stay loaded: the volume and brightness keys and their pop-ups keep working.
-        trayBox.writeConfig('hiddenItems', QS_COVERS.concat(PRIVACY_TRAY_HIDDEN));
-        // KDE's camera and microphone tray icons are left out because the capture dots next to the status
-        // pill say the same thing. The camera indicator stays in knownItems so Plasma doesn't add it back.
+        trayBox.writeConfig('hiddenItems', PRIVACY_TRAY_HIDDEN);
+        // Loaded but without an icon. nizhoMenuHid says which we switched off.
+        trayBox.writeConfig('disabledStatusNotifiers', SWITCHED_OFF);
+        trayBox.writeConfig('nizhoMenuHid', SWITCHED_OFF);
+        trayBox.writeConfig('nizhoMenuTook', MENU_REPLACES);
         trayBox.writeConfig('knownItems',
-            shown.concat(['org.kde.kdeconnect', 'org.kde.plasma.vault', 'org.kde.plasma.weather',
+            shown.concat(MENU_REPLACES, ['org.kde.kdeconnect', 'org.kde.plasma.vault', 'org.kde.plasma.weather',
                 'org.kde.plasma.cameraindicator']));
     }
+    bar.addWidget('org.nizho.quicksettings');
     addClock(bar);
     return bar;
 }
@@ -367,27 +383,115 @@ for (var dq = 0; keepPanels && dq < all.length; dq++) {
     }
 }
 
-// --- Going back from the top bar menu ---------------------------------------
-// A newer image puts one menu in the top bar and takes the tray entries it replaces out of the saved panel.
-// This image has no such menu (and no battery in its quick settings), so what was taken out and switched
-// off comes back. The newer image's mark is cleared, so an update to it takes them out again.
-for (var b = 0; keepPanels && b < all.length; b++) {
-    var deskB = desktopOnScreen(all[b].screen);
-    all[b].widgets().filter(function (w) { return w.type == 'org.kde.plasma.systemtray'; }).forEach(function (w) {
-        var box = trayItems(w);
-        if (!box) { return; }
-        box.currentConfigGroup = ['General'];
-        var list = function (k) { var v = box.readConfig(k, []); return typeof v == 'string' ? (v ? v.split(',') : []) : v; };
-        var took = list('nizhoMenuTook'), hid = list('nizhoMenuHid');
-        if (!took.length && !hid.length) { return; }
-        var extra = list('extraItems'), hidden = list('hiddenItems');
-        box.writeConfig('extraItems', extra.concat(took.filter(function (i) { return extra.indexOf(i) < 0; })));
-        box.writeConfig('hiddenItems', hidden.concat(QS_COVERS.filter(function (i) { return took.indexOf(i) >= 0 && hidden.indexOf(i) < 0; })));
-        box.writeConfig('disabledStatusNotifiers', list('disabledStatusNotifiers').filter(function (i) { return hid.indexOf(i) < 0; }));
-        box.writeConfig('nizhoMenuTook', []);
-        box.writeConfig('nizhoMenuHid', []);
-        if (deskB) { deskB.currentConfigGroup = ['General']; deskB.writeConfig('nizhoBarV7', ''); }
+// --- Bars made before the top bar menu --------------------------------------------
+// Once per screen, and only where the menu button is: the tray entries it replaces leave the tray, and the
+// icons of notifications and clipboard are switched off (the entries stay). An entry the user set to
+// always show stays. One added back afterwards stays too, as the screen's desktop remembers this was done.
+// The button moves beside the clock only if it is still where it was put, right after the status pill.
+function useMenu(box) {
+    var keep = listOf(box, 'shownItems');
+    var gone = without(MENU_REPLACES, keep);
+    var extra = listOf(box, 'extraItems');
+    if (extra.length > 0) {
+        // What this took out, so it can be given back if the button is ever removed.
+        box.writeConfig('nizhoMenuTook', extra.filter(function (id) { return gone.indexOf(id) >= 0; }));
+        box.writeConfig('extraItems', without(extra, gone));
+    }
+    box.writeConfig('knownItems', withAll(listOf(box, 'knownItems'), MENU_REPLACES));
+    box.writeConfig('hiddenItems', without(listOf(box, 'hiddenItems'), gone));
+    var off = listOf(box, 'disabledStatusNotifiers');
+    var ours = SWITCHED_OFF.filter(function (id) {
+        return extra.indexOf(id) >= 0 && keep.indexOf(id) < 0 && off.indexOf(id) < 0;
     });
+    if (ours.length > 0) {
+        box.writeConfig('disabledStatusNotifiers', off.concat(ours));
+        box.writeConfig('nizhoMenuHid', ours);
+    }
+}
+
+// What is on a bar, left to right. Plasma 6.7 keeps that order in AppletOrder: widgets() lists them as
+// they were made, and writing a widget's index does nothing (seen in a hidden session, 23 December).
+function shownOrder(bar) {
+    bar.currentConfigGroup = ['General'];
+    var saved = String(bar.readConfig('AppletOrder', '')).split(';');
+    function place(w) { var at = saved.indexOf(String(w.id)); return at < 0 ? saved.length : at; }
+    return bar.widgets().slice().sort(function (a, b) { return place(a) - place(b); });
+}
+
+// Plasma reads the new order when it next starts, so the button moves at the next sign-in.
+function moveBesideClock(bar) {
+    var row = shownOrder(bar);
+    var types = row.map(function (w) { return w.type; });
+    var pill = types.indexOf('org.nizho.statuspill');
+    var menu = types.indexOf('org.nizho.quicksettings');
+    var clock = types.indexOf('org.kde.plasma.digitalclock');
+    if (pill >= 0 && menu == pill + 1 && clock > menu + 1) {
+        var moved = row.splice(menu, 1)[0];
+        row.splice(clock - 1, 0, moved);
+        bar.currentConfigGroup = ['General'];
+        bar.writeConfig('AppletOrder', row.map(function (w) { return w.id; }).join(';'));
+    }
+}
+
+function trays(panel) {
+    return panel.widgets().filter(function (w) { return w.type == 'org.kde.plasma.systemtray'; })
+        .map(trayItems).filter(function (box) { return !!box; });
+}
+
+for (var q7 = 0; keepPanels && q7 < all.length; q7++) {
+    var bar7 = all[q7];
+    var desk7 = desktopOnScreen(bar7.screen);
+    if (bar7.location != 'top' || !desk7 || indexOfType(bar7, 'org.nizho.quicksettings') < 0) {
+        continue;
+    }
+    desk7.currentConfigGroup = ['General'];
+    if (desk7.readConfig('nizhoBarV7', '') == 'done') {
+        continue;
+    }
+    trays(bar7).forEach(useMenu);
+    moveBesideClock(bar7);
+    desk7.currentConfigGroup = ['General'];
+    desk7.writeConfig('nizhoBarV7', 'done');
+}
+// A screen is marked only once it has the button: a bar that gets it back later still loses the duplicates.
+var menuScreens = panels().filter(function (p) { return indexOfType(p, 'org.nizho.quicksettings') >= 0; })
+    .map(function (p) { return p.screen; });
+for (var n7 = 0; n7 < screenCount; n7++) {
+    var madeDesk7 = desktopOnScreen(n7);
+    if (madeDesk7 && menuScreens.indexOf(n7) >= 0) {
+        madeDesk7.currentConfigGroup = ['General'];
+        madeDesk7.writeConfig('nizhoBarV7', 'done');
+    }
+}
+
+// --- No menu button anywhere ----------------------------------------------------
+// Someone removed it: the tray gets back what this script took out of it, and the icons it switched off,
+// or the bar would have no network, sound, battery or clipboard history. Only what this script did. The
+// screens are no longer marked done, so adding the button back takes the duplicates out again.
+var panelsNow = panels();
+var hasMenu = panelsNow.some(function (p) {
+    return p.widgets().some(function (w) { return w.type == 'org.nizho.quicksettings'; });
+});
+for (var g = 0; keepPanels && !hasMenu && g < panelsNow.length; g++) {
+    trays(panelsNow[g]).forEach(function (box) {
+        var took = listOf(box, 'nizhoMenuTook');
+        if (took.length > 0) {
+            box.writeConfig('extraItems', withAll(listOf(box, 'extraItems'), took));
+            box.writeConfig('nizhoMenuTook', []);
+        }
+        var ours = listOf(box, 'nizhoMenuHid');
+        if (ours.length > 0) {
+            box.writeConfig('disabledStatusNotifiers', without(listOf(box, 'disabledStatusNotifiers'), ours));
+            box.writeConfig('nizhoMenuHid', []);
+        }
+    });
+}
+for (var u = 0; keepPanels && !hasMenu && u < screenCount; u++) {
+    var bare = desktopOnScreen(u);
+    if (bare) {
+        bare.currentConfigGroup = ['General'];
+        bare.writeConfig('nizhoBarV7', '');
+    }
 }
 
 // --- Dock ---------------------------------------------------------------------

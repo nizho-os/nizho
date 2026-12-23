@@ -25,7 +25,7 @@ on:
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
       - "scripts/test-plasma-firstrun.py"
-      - "scripts/test-menuback.py"
+      - "scripts/test-layout.py"
       - "system/nizho-layout.js"
       - "Containerfile"
       - "archon-service/**"
@@ -163,7 +163,7 @@ on:
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
       - "scripts/test-plasma-firstrun.py"
-      - "scripts/test-menuback.py"
+      - "scripts/test-layout.py"
       - "system/nizho-layout.js"
       - "Containerfile"
       - "archon-service/**"
@@ -373,8 +373,8 @@ jobs:
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Test what the first sign-in asks Plasma to do, and which panels it removes
         run: python3 -I scripts/test-plasma-firstrun.py
-      - name: Test that going back from a newer top bar menu brings the tray icons back
-        run: python3 -I scripts/test-menuback.py
+      - name: Test what the layout script does to made-up panels for the top bar menu
+        run: python3 -I scripts/test-layout.py
       - name: Check the udev rule that starts ModemManager when a modem appears
         run: udevadm verify system/udev/90-nizho-modemmanager.rules
       - name: Check the udev rule that lets the logged-in user open USB serial boards
