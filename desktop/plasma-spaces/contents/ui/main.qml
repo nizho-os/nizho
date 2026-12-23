@@ -21,17 +21,18 @@ PlasmoidItem {
     Plasmoid.status: vdi.numberOfDesktops > 1 ? PlasmaCore.Types.ActiveStatus
                                               : PlasmaCore.Types.HiddenStatus
 
-    // The user's accent: the Plasma style's colours are Breeze's, but Breeze leaves the selection
-    // colour out, so Kirigami's highlight comes from the user's colour scheme (accent included).
-    Accent { id: acc }
-
     TaskManager.VirtualDesktopInfo { id: vdi }
 
     fullRepresentation: Ridge {
+        id: ridge
+        readonly property color ink: Kirigami.Theme.textColor
+        // The user's accent. Read inside the window: outside one the theme has no highlight colour.
+        Accent { id: acc }
         count: vdi.numberOfDesktops
         current: vdi.desktopIds.indexOf(vdi.currentDesktop)
         lineColor: Qt.alpha(Kirigami.Theme.textColor, 0.7)
-        markColor: acc.accent
+        // Light bar text means a dark bar, where the accent itself shows; a light bar takes the darker one.
+        markColor: 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5 ? acc.accent : acc.accentText
         onActivated: function (index) { vdi.requestActivate(vdi.desktopIds[index]) }
         Layout.minimumWidth: implicitWidth
         Layout.preferredWidth: implicitWidth

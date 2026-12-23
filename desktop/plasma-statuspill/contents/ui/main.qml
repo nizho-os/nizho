@@ -147,7 +147,7 @@ PlasmoidItem {
             width: pill.capsuleW; height: pill.h
             Rectangle {
                 anchors.centerIn: parent; width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
-                color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
+                color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.36)
                 border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
                 Row {
                     anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
