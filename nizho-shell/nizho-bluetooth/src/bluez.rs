@@ -268,7 +268,8 @@ impl Bluez {
     }
 
     /// The same on any bus, so tests can use a private one with a fake BlueZ.
-    fn start_on(bus: Builder<'_>, ui: async_channel::Sender<Request>) -> Result<Self, Failure> {
+    #[doc(hidden)]
+    pub fn start_on(bus: Builder<'_>, ui: async_channel::Sender<Request>) -> Result<Self, Failure> {
         let pairing = Arc::new(Mutex::new(None));
         let conn = bus
             // BlueZ gives a pairing about a minute; this only ends a call that never returns.

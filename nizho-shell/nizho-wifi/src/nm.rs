@@ -289,7 +289,8 @@ impl Nm {
         Nm { bus: None }
     }
 
-    #[cfg(test)]
+    /// A bus other than the system's, for tests.
+    #[doc(hidden)]
     pub fn on(address: &str) -> Self {
         Nm { bus: Some(address.into()) }
     }
@@ -481,6 +482,28 @@ impl Nm {
     pub fn forget(&self, profile: &str) -> Result<(), &'static str> {
         let run = || -> zbus::Result<()> { Self::proxy(&self.connection()?, profile, PROFILE)?.call("Delete", &()) };
         run().map_err(|_| "Could not forget this network. Try again.")
+    }
+
+    pub fn set_wireless(&self, on: bool) -> Result<(), &'static str> {
+        let run = || -> zbus::Result<()> {
+            Ok(Self::proxy(&self.connection()?, NM_PATH, NM)?.set_property("WirelessEnabled", on).map_err(zbus::Error::from)?)
+        };
+        run().map_err(|_| "Wi-Fi could not be switched. A hardware switch or airplane mode may be blocking it.")
+    }
+
+    /// The identifier of a saved profile.
+    pub fn uuid_of(&self, profile: &str) -> Option<String> {
+        let conn = self.connection().ok()?;
+        let all: HashMap<String, HashMap<String, OwnedValue>> =
+            Self::proxy(&conn, profile, PROFILE).ok()?.call("GetSettings", &()).ok()?;
+        <&str>::try_from(all.get("connection")?.get("uuid")?).ok().map(str::to_owned)
+    }
+
+    /// The saved profile with this identifier.
+    pub fn profile_of(&self, uuid: &str) -> Option<String> {
+        let conn = self.connection().ok()?;
+        let path: OwnedObjectPath = Self::proxy(&conn, SETTINGS_PATH, SETTINGS).ok()?.call("GetConnectionByUuid", &(uuid,)).ok()?;
+        Some(path.as_str().to_string())
     }
 
     /// The page NetworkManager uses to spot a sign-in network; opening it shows that sign-in.
