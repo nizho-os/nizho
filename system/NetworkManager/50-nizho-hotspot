@@ -1,0 +1,12 @@
+#!/bin/sh
+# NetworkManager dispatcher: when a Wi-Fi card comes up or goes down, make the blocked-device
+# rules match (system/nizho-hotspot-devices apply). This is what loads the list for a hotspot
+# that was not started by nizho-hotspot (Plasma's own, for example) and what removes the rules
+# at once when any hotspot ends. The helper finds the card itself; nothing from here is passed on.
+# Installed in dispatcher.d/no-wait.d with a link from dispatcher.d, so NetworkManager does not make
+# other scripts wait for it (the helper may take up to 30 seconds when something is stuck). The
+# order does not matter: the helper looks at what is true when it runs. What it says on failure is
+# kept: it goes to the journal.
+case ${2:-} in up|down) ;; *) exit 0 ;; esac
+[ -d "/sys/class/net/${1:-}/phy80211" ] || exit 0
+exec /usr/libexec/nizho-hotspot-devices apply >/dev/null

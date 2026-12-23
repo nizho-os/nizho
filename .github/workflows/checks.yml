@@ -138,6 +138,10 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/nizho-hotspot-devices"
+      - "system/polkit/org.nizho.hotspot-devices.policy"
+      - "system/NetworkManager/50-nizho-hotspot"
+      - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
     paths:
@@ -276,6 +280,10 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/nizho-hotspot-devices"
+      - "system/polkit/org.nizho.hotspot-devices.policy"
+      - "system/NetworkManager/50-nizho-hotspot"
+      - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
 
@@ -367,6 +375,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test the hotspot devices helper against fakes
+        run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
@@ -418,6 +428,8 @@ jobs:
     # shell-builder): Ubuntu has no gtk4-layer-shell, which the privacy dots need.
     container: docker.io/library/fedora:44
     steps:
+      - name: Install the private bus the hotspot tests start
+        run: dnf install -y -q dbus-daemon
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
       - name: Install desktop build dependencies
         run: dnf install -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config kf6-kconfig m17n-lib m17n-db fcitx5 fcitx5-m17n dbus-daemon

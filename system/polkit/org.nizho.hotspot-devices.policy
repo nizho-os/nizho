@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The person signed in at this computer needs no password: /usr/libexec/nizho-hotspot-devices takes
+     only an address that is joined now (block) or on the list (unblock), its rules reach only the card
+     that runs the hotspot and end with the hotspot, and the same person can already turn the hotspot
+     off or change its password. Other accounts that are not at the screen are refused without being
+     asked. The reasons are in the helper. -->
+<policyconfig>
+  <vendor>Nizho</vendor>
+  <action id="org.nizho.hotspot-devices">
+    <description>See the devices on this computer's hotspot and block their addresses</description>
+    <message>Only the person signed in at this computer can see hotspot devices or block their addresses.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-hotspot-devices</annotate>
+  </action>
+</policyconfig>

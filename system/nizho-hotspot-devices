@@ -1,0 +1,901 @@
+#!/usr/bin/python3 -I
+"""nizho-hotspot-devices: who is on this computer's hotspot, and stopping one address.
+
+    nizho-hotspot-devices names          address, IP and cleaned name of the devices joined now (at most 64)
+    nizho-hotspot-devices block MAC      only an address joined now
+    nizho-hotspot-devices unblock MAC    only an address on the list
+    nizho-hotspot-devices apply          make the rules match the list and the hotspot; run after each start,
+                                         after it ends, and by system/NetworkManager/50-nizho-hotspot
+    nizho-hotspot-devices first-only     on the profile "Phone Transfer" only: keep the device that joined first
+    nizho-hotspot-devices watch          renews the rules while a hotspot is on and removes them when it has
+                                         gone; started by the calls above through systemd, one at a time,
+                                         and refused through pkexec
+
+Runs as root through pkexec (org.nizho.hotspot-devices.policy): the person signed in at the computer
+needs no password; other accounts that are not at the screen are refused. So EVERY program of that
+person can call this, with any arguments. Everything that comes from outside is treated as hostile:
+the arguments, each line that nmcli, iw and nft print, the lease file (a device chooses its own name),
+the neighbour table, the reply on the control socket, and interface names.
+
+What a block is. It stops one hardware address, not a phone and not a person:
+  1. the list /etc/nizho/hotspot-blocked (addresses only, at most 64) is replaced, old or new, never half;
+  2. nftables table "netdev nizho_hotspot" drops everything that address sends, at the ingress of the
+     card that runs the hotspot;
+  3. wpa_supplicant's deny list (DENY_ACL ADD_MAC on /run/wpa_supplicant/<card>) disconnects it and
+     refuses it when it tries again. A card that does not answer is asked once per call, not once
+     per address.
+A phone that changes its address is a new device to all three. Only a new password keeps someone out.
+
+The rules live only as long as the hotspot. They are put only on a card that NetworkManager runs as
+a shared access point AND that the kernel reports as type AP, never on a card in ordinary use, and
+there is nothing "before the start": a blocked address can pass for the moment between the hotspot
+coming up and the `apply` that follows. Every entry in the kernel carries a time limit of 60 seconds.
+While the hotspot is on, `watch` (one root process, a transient systemd unit) loads the list again
+every 15 seconds; when the hotspot has gone, by whatever way (turned off, the program died,
+NetworkManager restarted, sleep), it removes both tables and leaves. If `watch` itself is gone, the
+kernel drops the entries within the minute. So a removal that was missed repairs itself, and a card
+that is back on ordinary Wi-Fi is filtered for a minute at the very most. `block` also refuses an
+address that this computer knows as a neighbour on another card (the router of its own network).
+If `watch` cannot be started, block, unblock and apply fail (exit 1), so a block does not lapse
+without a word, unless the watcher itself is frozen later; a watcher that is killed is started again
+by systemd, and so does the next call.
+A person cannot start `watch` (it is refused when pkexec started it): stopped from a terminal it
+would keep its lock and nothing would renew the rules.
+
+Order and what a kill leaves behind. The list is the truth and is written first; `apply` and `watch`
+make 2 and 3 agree with it, so after a kill at any point the list is the old one or the new one and
+the rest is repaired. unblock also writes the list first. One lock (flock, released by the kernel
+when the process dies) covers every change; it is never held while anything is written to the
+caller, `names` takes no lock, and every call ends itself after 30 seconds (SIGALRM) unless it is
+stopped from outside. The stop keys of a terminal are ignored; a person who freezes their own
+session's processes can still hold the lock, and other changes then fail with "another change is
+still running" until that ends. The watcher does not give up on a busy lock: it tries again.
+
+Joined means the kernel says `authorized: yes`: the device has passed the password. A device that
+only associated is not listed, cannot be blocked and is not the one `first-only` keeps.
+
+Why unblocking needs no password (for the reviewer):
+  - It cannot let in anybody who could not get in anyway. A blocked device returns by changing its
+    address, which Android and iOS offer in Settings; the block is a convenience, not a lock.
+  - The same person's programs can already turn the hotspot off or change its password.
+  - `unblock` only takes an address that is on the list and `block` only one that is joined now, so
+    the helper cannot be used to write arbitrary data or to fill the list with invented addresses.
+  - The rules reach only the hotspot's own card and end with the hotspot (above), so neither call
+    can stop this computer's ordinary connection.
+  - A password for unblock but not for block would strand people who are not administrators: their
+    programs could block (at most 64 joined devices) and they could not undo it.
+  What is NOT covered: the list belongs to the computer, so the person at the keyboard can unblock
+  what another account blocked, and every account can read the list (0644; device addresses only).
+
+`first-only` does not mean that only one device can join: it stops the traffic of every other address
+and asks wpa_supplicant to accept only the first one. Its rule needs an entry that expires like the
+others, so it cannot outlive the hotspot either.
+
+Exit codes: 0 done (block: the device is gone); 1 failed, stderr says what holds now; 2 wrong
+arguments, nothing changed; 3 refused, nothing changed (no hotspot, not joined now, not on the list,
+list full, an address of this computer's own network); 4 the traffic rule is right but the deny list
+is not: after block the address's traffic is stopped and it is still joined (the button must then say
+"Block internet"), after unblock it is off the list and the running hotspot may refuse it until
+restarted; 77 not root.
+
+Tests: NIZHO_HOTSPOT_TEST=1 while NOT root honours NIZHO_HOTSPOT_ROOT (a folder in place of /),
+NIZHO_NMCLI, NIZHO_IW, NIZHO_NFT, NIZHO_SYSTEMD_RUN, NIZHO_HOTSPOT_SELF, NIZHO_HOTSPOT_WAIT (seconds
+to wait for a device to leave), NIZHO_HOTSPOT_WATCH_EVERY, NIZHO_HOTSPOT_RULE_SECONDS,
+NIZHO_HOTSPOT_LIMIT and NIZHO_HOTSPOT_DIE_AT (a step name; the helper kills itself there). As root
+all of them are ignored. scripts/test-hotspot-devices.py.
+"""
+import errno
+import fcntl
+import ipaddress
+import os
+import re
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+OK, FAILED, USAGE, REFUSED, PARTIAL, NOT_ROOT = 0, 1, 2, 3, 4, 77
+
+NMCLI = "/usr/bin/nmcli"
+IW = "/usr/sbin/iw"
+NFT = "/usr/sbin/nft"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+SELF = "/usr/libexec/nizho-hotspot-devices"
+ROOT = "/"
+LIST = "/etc/nizho/hotspot-blocked"
+RUN_DIR = "/run/nizho-hotspot-devices"
+CTRL_DIR = "/run/wpa_supplicant"
+LEASES = "/var/lib/NetworkManager/dnsmasq-{}.leases"
+SYS_NET = "/sys/class/net"
+NEIGHBOURS = "/proc/net/arp"
+TABLE = "nizho_hotspot"
+FIRST_TABLE = "nizho_hotspot_first"
+FIRST_PROFILE = "Phone Transfer"
+MAX = 64
+RULE_SECONDS = 60     # how long an entry lives in the kernel when nobody renews it
+WATCH_EVERY = 15.0    # how often `watch` renews
+LIMIT = 30            # seconds until a call ends itself
+WAIT_GONE = 2.0
+DIE_AT = ""
+TEST = False
+ENV = {"PATH": "/usr/sbin:/usr/bin", "LC_ALL": "C"}
+MESSAGES = []
+SILENT = set()        # cards whose control socket gave no reply in this call: not asked again
+
+MAC_RE = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}\Z")
+IFACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}\Z")
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+STATION_RE = re.compile(r"Station ([0-9a-f:]{17}) \(on ([^ ()]{1,15})\)\Z")
+CONNECTED_RE = re.compile(r"\s+connected time:\s+([0-9]{1,10}) seconds\Z")
+AUTHORIZED_RE = re.compile(r"\s+authorized:\s+yes\Z")
+NAME_OK = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.-")
+
+
+class Refused(Exception):
+    """Nothing was changed; exit 3."""
+
+
+class Failed(Exception):
+    """Something could not be done; exit 1."""
+
+
+def say(text):
+    """Kept until the lock is released: a caller that does not read its pipe must not hold the lock."""
+    MESSAGES.append(text)
+
+
+def tell():
+    for text in MESSAGES:
+        try:
+            os.write(2, ("nizho-hotspot-devices: " + text + "\n").encode("ascii", "replace"))
+        except OSError:
+            pass
+    MESSAGES.clear()
+
+
+def die_at(step):
+    """Test hook: stop dead at a named step, as a kill would."""
+    if TEST and DIE_AT == step:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def p(path):
+    return path if ROOT == "/" else os.path.join(ROOT, path.lstrip("/"))
+
+
+def parse_mac(text):
+    """A unicast hardware address as aa:bb:cc:dd:ee:ff, or None. Nothing else gets past here."""
+    if not isinstance(text, str) or len(text) != 17:
+        return None
+    mac = text.lower()
+    if not MAC_RE.match(mac):
+        return None
+    if int(mac[:2], 16) & 1 or mac == "00:00:00:00:00:00":
+        return None  # a group address or all zeros is never a device
+    return mac
+
+
+def run(program, args, feed=None, limit=1 << 20, timeout=10):
+    """Run a fixed program with a fixed environment and no shell. Returns (exit code, text)."""
+    try:
+        done = subprocess.run([program, *args], input=feed, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=None if feed is not None else subprocess.DEVNULL, env=ENV, cwd="/",
+                              timeout=timeout, close_fds=True)
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+    if len(done.stdout) > limit:
+        return 126, ""
+    return done.returncode, done.stdout.decode("ascii", "replace")
+
+
+def split_terse(line, fields):
+    """One line of `nmcli -t`: fields separated by ':' with '\\' escaping. None unless exactly `fields`."""
+    parts, escaped = [""], False
+    for c in line:
+        if escaped:
+            parts[-1] += c
+            escaped = False
+        elif c == "\\":
+            escaped = True
+        elif c == ":":
+            parts.append("")
+        else:
+            parts[-1] += c
+    return parts if not escaped and len(parts) == fields else None
+
+
+def is_wifi(iface):
+    """Whether the kernel has a Wi-Fi card of that name."""
+    if not IFACE_RE.match(iface) or iface in (".", ".."):
+        return False
+    try:
+        return stat.S_ISDIR(os.stat(os.path.join(p(SYS_NET), iface, "phy80211")).st_mode)
+    except OSError:
+        return False
+
+
+def kernel_says_ap(iface):
+    """Whether the card is an access point now. A failing iw is a failure, never a "no"."""
+    code, text = run(IW, ["dev", iface, "info"])
+    if code != 0:
+        raise Failed("the Wi-Fi card could not be asked what it is doing")
+    return any(line == "\ttype AP" for line in text.split("\n"))
+
+
+def profile_answers(uuid, wanted):
+    """`nmcli connection show uuid` for exactly the given fields. None unless each comes back exactly once."""
+    code, text = run(NMCLI, ["-w", "5", "-t", "-e", "yes", "-f", ",".join(wanted), "connection", "show", "uuid", uuid])
+    if code != 0:
+        raise Failed("NetworkManager did not answer")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) != len(wanted):
+        return None  # a profile name with a line break in it must not add lines of its own
+    found = {}
+    for line, key in zip(lines, wanted):
+        if not line.startswith(key + ":"):
+            return None
+        found[key] = line[len(key) + 1:]
+    return found
+
+
+def hotspots():
+    """[(card, profile uuid)] for cards that share a network as an access point right now.
+
+    Raises Failed when that cannot be found out; an empty list means "known: none"."""
+    code, text = run(NMCLI, ["-w", "5", "-t", "-e", "yes", "-f", "UUID,TYPE,DEVICE", "connection", "show", "--active"])
+    if code != 0:
+        raise Failed("NetworkManager did not answer")
+    found = []
+    for line in text.split("\n")[:256]:
+        parts = split_terse(line, 3)
+        if not parts:
+            continue
+        uuid, kind, iface = parts
+        if kind != "802-11-wireless" or not UUID_RE.match(uuid) or not is_wifi(iface):
+            continue
+        answers = profile_answers(uuid, ["802-11-wireless.mode", "ipv4.method"])
+        if answers != {"802-11-wireless.mode": "ap", "ipv4.method": "shared"}:
+            continue
+        if not kernel_says_ap(iface):
+            continue
+        if iface not in [f[0] for f in found]:
+            found.append((iface, uuid))
+    return found[:4]
+
+
+def stations(iface):
+    """{address: seconds joined} for the devices that passed the password on one card.
+
+    Lines that do not fit are dropped; a station without `authorized: yes` is not joined."""
+    code, text = run(IW, ["dev", iface, "station", "dump"], limit=4 << 20)
+    if code != 0:
+        raise Failed("the list of joined devices could not be read")
+    seen, joined, current = {}, set(), None
+    for line in text.split("\n"):
+        m = STATION_RE.match(line)
+        if m:
+            current = parse_mac(m.group(1)) if m.group(2) == iface else None
+            if current is not None and len(seen) < 4096:
+                seen.setdefault(current, 0)
+            continue
+        if current not in seen:
+            continue
+        m = CONNECTED_RE.match(line)
+        if m:
+            seen[current] = int(m.group(1))
+        elif AUTHORIZED_RE.match(line):
+            joined.add(current)
+    return {mac: age for mac, age in seen.items() if mac in joined}
+
+
+def read_small(path, limit):
+    """A regular file's bytes, never through a link, never more than `limit`. None when it cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = b""
+        while len(data) <= limit:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                return data
+            data += chunk
+        return None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def clean_name(raw):
+    """What a device calls itself, reduced to letters, digits, space and _ . - and 32 characters."""
+    if raw == "*":
+        return ""
+    kept = "".join(c for c in raw if c in NAME_OK)
+    return " ".join(kept.split())[:32].strip()
+
+
+def leases(iface):
+    """{address: (ip, name)} from NetworkManager's dnsmasq lease file for one card."""
+    data = read_small(p(LEASES.format(iface)), 256 << 10)
+    found = {}
+    if data is None:
+        return found
+    for line in data.decode("ascii", "replace").split("\n")[:1024]:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        mac = parse_mac(parts[1])
+        if mac is None:
+            continue
+        try:
+            ip = str(ipaddress.IPv4Address(parts[2]))
+        except ValueError:
+            continue
+        found[mac] = (ip, clean_name(parts[3]))
+    return found
+
+
+def own_network_addresses(hotspot_cards):
+    """Addresses this computer knows as neighbours on a card that is not a hotspot: its router and
+    the like. A hotspot device can claim any address; blocking one of these is refused."""
+    data = read_small(p(NEIGHBOURS), 1 << 20)
+    found = set()
+    for line in (data or b"").decode("ascii", "replace").split("\n")[1:4096]:
+        parts = line.split()
+        if len(parts) == 6 and parts[5] not in hotspot_cards:
+            mac = parse_mac(parts[3])
+            if mac:
+                found.add(mac)
+    return found
+
+
+# --- locks and the list -----------------------------------------------------------------------
+
+def run_dir():
+    folder = p(RUN_DIR)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(folder)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise Failed("the lock folder is not ours")
+    return folder
+
+
+def open_lock(name):
+    return os.open(os.path.join(run_dir(), name), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+
+
+def take_lock(wait=10):
+    """One change at a time. The lock dies with the process."""
+    fd = open_lock("lock")
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() > end:
+                os.close(fd)
+                raise Failed("another change is still running") from None
+            time.sleep(0.1)
+
+
+def read_list():
+    """(addresses in file order, whether the file had lines that are not addresses)."""
+    path = p(LIST)
+    if not os.path.lexists(path):
+        return [], False
+    data = read_small(path, 64 << 10)
+    if data is None:
+        raise Failed("the block list could not be read; nothing was changed")
+    found, odd = [], False
+    for line in data.decode("ascii", "replace").split("\n"):
+        if line == "":
+            continue
+        mac = parse_mac(line)
+        if mac is None or line != mac or mac in found or len(found) >= MAX:
+            odd = True
+            continue
+        found.append(mac)
+    return found, odd
+
+
+def replace_file(path, text, mode, prefix):
+    """Replace a file in one step: a new file beside it, flushed to disk, then renamed over it."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o755, exist_ok=True)
+    for old in os.listdir(folder):  # left by a kill between create and rename
+        if old.startswith(prefix):
+            try:
+                os.unlink(os.path.join(folder, old))
+            except OSError:
+                pass
+    tmp = os.path.join(folder, prefix + os.urandom(8).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("ascii"))
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        die_at("list-temp-written")
+        os.rename(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def write_list(macs):
+    replace_file(p(LIST), "".join(m + "\n" for m in macs), 0o644, ".hotspot-blocked.")
+
+
+# --- nftables ---------------------------------------------------------------------------------
+
+def nft_rules(macs, cards):
+    """The whole table as one nft transaction. Only checked addresses and card names are put in.
+    Every entry expires by itself; `watch` loads the table again while the hotspot is on."""
+    text = f"table netdev {TABLE}\ndelete table netdev {TABLE}\n"
+    if not macs or not cards:
+        return text
+    assert all(MAC_RE.match(m) for m in macs) and all(IFACE_RE.match(c) for c in cards)
+    devices = ", ".join(f'"{c}"' for c in cards)
+    return text + (
+        f"table netdev {TABLE} {{\n"
+        f"  set blocked {{\n    type ether_addr\n    flags timeout\n    timeout {int(RULE_SECONDS)}s\n"
+        f"    elements = {{ {', '.join(macs)} }}\n  }}\n"
+        f"  chain ingress {{\n    type filter hook ingress devices = {{ {devices} }} priority -500\n"
+        f"    policy accept\n    ether saddr @blocked drop\n  }}\n}}\n")
+
+
+def first_rules(card, keep):
+    """Drop everything but one address, for as long as the entry in "live" lasts: when nobody renews
+    it, the rule matches nothing any more."""
+    text = f"table netdev {FIRST_TABLE}\ndelete table netdev {FIRST_TABLE}\n"
+    if card is None:
+        return text
+    assert MAC_RE.match(keep) and IFACE_RE.match(card)
+    return text + (
+        f"table netdev {FIRST_TABLE} {{\n"
+        f"  set live {{\n    type ifname\n    flags timeout\n    timeout {int(RULE_SECONDS)}s\n"
+        f'    elements = {{ "{card}" }}\n  }}\n'
+        f'  chain ingress {{\n    type filter hook ingress devices = {{ "{card}" }} priority -490\n'
+        f"    policy accept\n    iifname @live ether saddr != {keep} drop\n  }}\n}}\n")
+
+
+def nft_load(text):
+    code, _ = run(NFT, ["-f", "-"], feed=text.encode("ascii"))
+    return code == 0
+
+
+def read_first():
+    """(card, profile uuid, address kept) of the running first-only session, or None."""
+    data = read_small(os.path.join(p(RUN_DIR), "first"), 256)
+    parts = (data or b"").decode("ascii", "replace").split()
+    if len(parts) == 3 and IFACE_RE.match(parts[0]) and UUID_RE.match(parts[1]) and parse_mac(parts[2]) == parts[2]:
+        return tuple(parts)
+    return None
+
+
+def forget_first():
+    try:
+        os.unlink(os.path.join(p(RUN_DIR), "first"))
+    except OSError:
+        pass
+    nft_load(first_rules(None, None))
+
+
+def renew_first(active):
+    """Load the first-only rule again while its hotspot is on; remove it when that has gone."""
+    first = read_first()
+    if first and (first[0], first[1]) in active and is_first_profile(first[1]):
+        if nft_load(first_rules(first[0], first[2])):
+            return first
+    forget_first()
+    return None
+
+
+def remove_everything():
+    nft_load(nft_rules([], []))
+    forget_first()
+
+
+def watching():
+    """Whether a `watch` is alive (it holds its own lock for as long as it lives)."""
+    fd = open_lock("watch.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)  # shared: two lookers do not see each other
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def need_watch():
+    """Rules were loaded: make sure something renews them and removes them when the hotspot ends."""
+    if watching():
+        return
+    # Restart: a watcher that was killed or ran into its own limit comes back by itself.
+    code, _ = run(SYSTEMD_RUN, ["--quiet", "--collect", "--description=Nizho hotspot rules",
+                                "--property=Restart=on-failure", "--property=RestartSec=2", SELF, "watch"])
+    end = time.monotonic() + 3
+    while code == 0 and time.monotonic() < end:
+        if watching():
+            return
+        time.sleep(0.05)
+    raise Failed("the rules are loaded, but nothing keeps them: they lapse within a minute")
+
+
+# --- wpa_supplicant's control socket ----------------------------------------------------------
+
+def control(iface, command):
+    """Send one command to the access point on that card. True only for the reply OK.
+
+    The reply comes to a socket of ours in wpa_supplicant's own folder: root only, and the place
+    it is allowed to write to. A card that gave no reply is not asked again in this call (each
+    wait is 3 seconds, and a long list would otherwise run into the call's time limit); the
+    caller then ends with exit 4, the traffic rules being loaded all the same."""
+    if iface in SILENT:
+        return False
+    path = os.path.join(p(CTRL_DIR), iface)
+    try:
+        folder, sock_info = os.lstat(p(CTRL_DIR)), os.lstat(path)
+    except OSError:
+        SILENT.add(iface)
+        return False
+    me = os.geteuid()
+    if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != me or folder.st_mode & 0o002:
+        return False
+    if not stat.S_ISSOCK(sock_info.st_mode) or sock_info.st_uid != me:
+        return False
+    # One name, only used while the lock is held; longer than a card name (15), so never a card's socket.
+    mine = os.path.join(p(CTRL_DIR), "nizho-hotspot-reply")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
+    try:
+        try:
+            os.unlink(mine)
+        except OSError:
+            pass
+        s.bind(mine)
+        s.settimeout(3)
+        s.connect(path)
+        s.send(command.encode("ascii"))
+        for _ in range(8):  # skip event lines, which start with '<'
+            reply = s.recv(4096)
+            if not reply.startswith(b"<"):
+                return reply in (b"OK\n", b"OK")
+        return False
+    except OSError:
+        SILENT.add(iface)
+        return False
+    finally:
+        s.close()
+        try:
+            os.unlink(mine)
+        except OSError:
+            pass
+
+
+def accept_again(first):
+    """DENY_ACL switched wpa_supplicant's one mode; a first-only session sets "accept only" again, last."""
+    if first:
+        control(first[0], f"ACCEPT_ACL ADD_MAC {first[2]}")
+
+
+def gone(iface, mac):
+    """Whether the device has left, waiting a moment for the disconnect to arrive."""
+    end = time.monotonic() + WAIT_GONE
+    while True:
+        try:
+            if mac not in stations(iface):
+                return True
+        except Failed:
+            return False
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.2)
+
+
+# --- the calls --------------------------------------------------------------------------------
+
+def do_names():
+    """Takes no lock and changes nothing."""
+    cards = [c for c, _ in hotspots()]
+    if not cards:
+        raise Refused("no hotspot is on")
+    rows = []
+    for card in cards:
+        known = leases(card)
+        for mac in sorted(stations(card)):
+            ip, name = known.get(mac, ("-", ""))
+            rows.append(f"{mac}\t{ip}\t{name}\n")
+    if len(rows) > MAX:
+        say(f"more devices are joined than the {MAX} shown")
+    try:
+        os.write(1, "".join(rows[:MAX]).encode("ascii"))
+    except OSError:
+        pass
+    return OK
+
+
+def do_block(mac):
+    active = hotspots()
+    cards = [c for c, _ in active]
+    if not cards:
+        raise Refused("no hotspot is on")
+    on = [c for c in cards if mac in stations(c)]
+    if not on:
+        raise Refused("that address is not joined now")
+    if mac in own_network_addresses(cards):
+        raise Refused("that address belongs to this computer's own network (its router, for example); "
+                      "to keep the device out, change the hotspot password")
+    macs, _ = read_list()
+    if mac not in macs:
+        if len(macs) >= MAX:
+            raise Refused(f"the list is full ({MAX} addresses); unblock one first")
+        macs.append(mac)
+    die_at("before-list")
+    write_list(macs)
+    die_at("list-saved")
+    if not nft_load(nft_rules(macs, cards)):
+        raise Failed("the address is on the list, but its traffic could not be stopped now; "
+                     "the list is loaded again at the next hotspot start")
+    die_at("traffic-stopped")
+    told = all([control(c, f"DENY_ACL ADD_MAC {mac}") for c in on])
+    accept_again(read_first())
+    die_at("deny-list-done")
+    need_watch()  # after the device was told to leave: failing here still leaves it disconnected
+    if told and all(gone(c, mac) for c in on):
+        return OK
+    say("traffic from that address is stopped, but the device is still joined")
+    return PARTIAL
+
+
+def do_unblock(mac):
+    macs, _ = read_list()
+    if mac not in macs:
+        raise Refused("that address is not on the list")
+    macs.remove(mac)
+    die_at("before-list")
+    write_list(macs)
+    die_at("list-saved")
+    try:
+        cards = [c for c, _ in hotspots()]
+    except Failed:
+        say("the address is off the list, but the running hotspot could not be checked; "
+            "it may refuse the address until the hotspot is turned off and on")
+        return PARTIAL
+    if not nft_load(nft_rules(macs, cards)):
+        raise Failed("the address is off the list, but its traffic is still stopped for up to a minute")
+    die_at("traffic-stopped")
+    told = all([control(card, f"DENY_ACL DEL_MAC {mac}") for card in cards])
+    accept_again(read_first())  # DEL_MAC switched the mode too
+    if macs and cards:
+        need_watch()  # the addresses that stay blocked were loaded again and must be kept
+    if not told:
+        say("the address is off the list and its traffic passes, but the running hotspot may refuse it "
+            "until the hotspot is turned off and on")
+        return PARTIAL
+    return OK
+
+
+def do_apply():
+    macs, odd = read_list()
+    if odd:
+        say("the block list had lines that are not addresses; they were removed")
+        write_list(macs)
+    active = hotspots()  # not known: exit 1, and the rules are left as they are
+    cards = [c for c, _ in active]
+    die_at("before-rules")
+    if not cards:
+        remove_everything()  # no hotspot: no rule on any card
+        return OK
+    first = renew_first(active)
+    if not nft_load(nft_rules(macs, cards)):
+        if macs:
+            raise Failed("the block list could not be loaded; the hotspot must not stay on")
+        return OK  # nothing to block and no table of ours to remove
+    if macs or first:
+        need_watch()
+    die_at("traffic-stopped")
+    told = True
+    for card in cards:
+        for mac in macs:
+            told = control(card, f"DENY_ACL ADD_MAC {mac}") and told
+    accept_again(first)
+    if not told:
+        say("traffic from blocked addresses is stopped, but they are not refused when they join")
+        return PARTIAL
+    return OK
+
+
+def is_first_profile(uuid):
+    return profile_answers(uuid, ["connection.id"]) == {"connection.id": FIRST_PROFILE}
+
+
+def do_first_only():
+    found = [(c, u) for c, u in hotspots() if is_first_profile(u)]
+    if len(found) != 1:
+        raise Refused(f'no hotspot of the profile "{FIRST_PROFILE}" is on')
+    card, uuid = found[0]
+    joined = stations(card)
+    if not joined:
+        raise Refused("no device has joined yet")
+    keep = max(sorted(joined), key=lambda m: joined[m])  # joined longest
+    replace_file(os.path.join(run_dir(), "first"), f"{card} {uuid} {keep}\n", 0o600, ".first.")
+    if not nft_load(first_rules(card, keep)):
+        forget_first()
+        raise Failed("the other devices could not be stopped")
+    need_watch()
+    die_at("traffic-stopped")
+    told = control(card, f"ACCEPT_ACL ADD_MAC {keep}")
+    for other in sorted(joined):
+        if other != keep:
+            control(card, f"DEAUTHENTICATE {other}")
+    if not told:
+        say("only the first device's traffic passes, but others can still join")
+        return PARTIAL
+    return OK
+
+
+def do_watch():
+    """Renew the rules while a hotspot is on; remove them and leave when it has gone."""
+    mine = open_lock("watch.lock")
+    end = time.monotonic() + 1  # a call that is only looking holds it for an instant
+    while True:
+        try:
+            fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.monotonic() > end:
+                return OK  # one is running already
+            time.sleep(0.05)
+    unknown = 0
+    while True:
+        signal.alarm(LIMIT)  # a round that hangs ends the watcher; the entries then lapse by themselves
+        try:
+            lock = take_lock(wait=2)
+        except Failed:
+            # A change is still running. Not a reason to leave: try again shortly.
+            signal.alarm(0)
+            time.sleep(min(WATCH_EVERY, 3))
+            continue
+        try:
+            try:
+                active = hotspots()
+                unknown = 0
+            except Failed:
+                active = None
+                unknown += 1
+            if active:
+                macs, _ = read_list()
+                first = renew_first(active)
+                nft_load(nft_rules(macs, [c for c, _ in active]))
+            if active == [] or unknown >= 8 or (active and not macs and not first):
+                # Known to be over (or not knowable for two minutes): nothing of ours stays behind.
+                # Our own lock goes first, while the other lock is still held, so a caller that
+                # finds no watcher starts a new one and never trusts one that is leaving.
+                remove_everything()
+                os.close(mine)
+                return OK
+        finally:
+            os.close(lock)
+        signal.alarm(0)
+        time.sleep(WATCH_EVERY)
+
+
+def main(argv):
+    global ROOT, NMCLI, IW, NFT, SYSTEMD_RUN, SELF, WAIT_GONE, WATCH_EVERY, RULE_SECONDS, LIMIT, DIE_AT, TEST, ENV
+    # A caller may start us with 0, 1 or 2 closed; a file opened later must not land on them.
+    for fd in (0, 1, 2):
+        try:
+            os.fstat(fd)
+        except OSError:
+            if os.open("/dev/null", os.O_RDWR) != fd:
+                return FAILED
+    env = dict(os.environ)
+    # pkexec always sets PKEXEC_UID and its caller cannot take it away. `watch` belongs to systemd:
+    # a person could stop theirs from a terminal, and it would keep the watcher's lock.
+    if "PKEXEC_UID" in env and argv[1:2] == ["watch"]:
+        say("watch is started by the system, not by hand")
+        tell()
+        return USAGE
+    for stop in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU):
+        signal.signal(stop, signal.SIG_IGN)  # the terminal's stop keys must not freeze a lock holder
+    if env.get("NIZHO_HOTSPOT_TEST") == "1" and os.geteuid() != 0:
+        TEST = True
+        ROOT = env.get("NIZHO_HOTSPOT_ROOT") or ROOT
+        NMCLI = env.get("NIZHO_NMCLI") or NMCLI
+        IW = env.get("NIZHO_IW") or IW
+        NFT = env.get("NIZHO_NFT") or NFT
+        SYSTEMD_RUN = env.get("NIZHO_SYSTEMD_RUN") or SYSTEMD_RUN
+        SELF = env.get("NIZHO_HOTSPOT_SELF") or SELF
+        DIE_AT = env.get("NIZHO_HOTSPOT_DIE_AT") or ""
+        try:
+            WAIT_GONE = float(env.get("NIZHO_HOTSPOT_WAIT") or WAIT_GONE)
+            WATCH_EVERY = float(env.get("NIZHO_HOTSPOT_WATCH_EVERY") or WATCH_EVERY)
+            RULE_SECONDS = int(env.get("NIZHO_HOTSPOT_RULE_SECONDS") or RULE_SECONDS)
+            LIMIT = int(env.get("NIZHO_HOTSPOT_LIMIT") or LIMIT)
+        except ValueError:
+            pass
+        ENV = {**ENV, **{k: v for k, v in env.items() if k.startswith("FAKE_")}}
+    elif os.geteuid() != 0:
+        say("must run as root (use pkexec)")
+        tell()
+        return NOT_ROOT
+    os.environ.clear()
+    os.environ.update({"PATH": ENV["PATH"], "LC_ALL": "C"})
+    os.umask(0o022)
+
+    args = argv[1:]
+    mac = None
+    if len(args) == 1 and args[0] in ("names", "apply", "first-only", "watch"):
+        call = args[0]
+    elif len(args) == 2 and args[0] in ("block", "unblock"):
+        call, mac = args[0], parse_mac(args[1])
+        if mac is None:
+            say("that is not a device address (aa:bb:cc:dd:ee:ff)")
+            tell()
+            return USAGE
+    else:
+        say("usage: nizho-hotspot-devices names | block MAC | unblock MAC | apply | first-only | watch")
+        tell()
+        return USAGE
+
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.alarm(LIMIT)  # no call runs longer; a kill at any point is safe (see the top)
+    code = FAILED
+    try:
+        os.chdir("/")
+        if call == "names":
+            code = do_names()
+        elif call == "watch":
+            code = do_watch()
+        else:
+            lock = take_lock()
+            die_at("locked")
+            try:
+                if call == "block":
+                    code = do_block(mac)
+                elif call == "unblock":
+                    code = do_unblock(mac)
+                elif call == "apply":
+                    code = do_apply()
+                else:
+                    code = do_first_only()
+            finally:
+                os.close(lock)
+    except Refused as e:
+        say(f"{e}; nothing was changed")
+        code = REFUSED
+    except Failed as e:
+        say(str(e))
+        code = FAILED
+    except OSError as e:
+        say(f"failed ({errno.errorcode.get(e.errno, 'error')})")
+        code = FAILED
+    tell()  # only now: the lock is released
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
