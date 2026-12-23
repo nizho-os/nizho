@@ -256,6 +256,10 @@ COPY system/udev/70-nizho-serial.rules /usr/lib/udev/rules.d/70-nizho-serial.rul
 COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
 COPY system/systemd/plocate-updatedb.service.d/10-nizho-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-nizho-ac-power.conf
 COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf
+# Crash dumps: one dump is cut off at 2 GiB while it is written and old ones are deleted to keep space
+# free. With systemd's defaults (32G) one crashing browser process filled a disk; the file says how each
+# setting works. A RUN after "COPY --from=files" checks that systemd reads these values.
+COPY system/coredump/50-nizho-limits.conf /usr/lib/systemd/coredump.conf.d/50-nizho-limits.conf
 # Gentler background updates: idle priority, skipped on battery or a metered network unless
 # the last successful download is over 3 days old (system/nizho-update-gate).
 COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
@@ -1111,6 +1115,11 @@ RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwrepor
 # already turn away mDNS questions from outside, so no other device could look this computer
 # up by name before either. Someone who wants to announce it sets disable-publishing=no in /etc.
 # Fail the build if the file is there and the setting did not land.
+# Crash dumps: systemd reads these limits, and nothing in /etc sets its own.
+RUN systemd-analyze cat-config systemd/coredump.conf > /tmp/coredump.conf && \
+    for want in ProcessSizeMax=2G ExternalSizeMax=2G MaxUse=1G KeepFree=4G; do grep -qx "$want" /tmp/coredump.conf || { echo "coredump limit missing: $want" >&2; exit 1; }; done && \
+    ! grep -rsqE '^(ProcessSizeMax|ExternalSizeMax|MaxUse|KeepFree|Storage)=' /etc/systemd/coredump.conf /etc/systemd/coredump.conf.d && \
+    rm /tmp/coredump.conf
 RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
       sed -i -e '/^disable-publishing=/d' -e '/^\[publish\]$/a disable-publishing=yes' /etc/avahi/avahi-daemon.conf && \
       grep -qx 'disable-publishing=yes' /etc/avahi/avahi-daemon.conf; \
