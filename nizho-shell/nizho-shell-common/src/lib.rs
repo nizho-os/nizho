@@ -11,3 +11,24 @@ pub mod window;
 pub use dns::DnsStatus;
 pub use sandbox::{BrowserSandbox, SandboxStatus};
 pub use window::{window_service, Window, WindowService};
+
+/// A name that came from outside (a network, a device, an app) as it is shown: one line, without
+/// control characters or the marks that reorder the text around them.
+pub fn plain_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
+        .collect()
+}
+
+/// What "Private network address" does, in the words setup, the dashboard and Settings share.
+pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings.";
+
+#[cfg(test)]
+mod plain_text_tests {
+    #[test]
+    fn a_name_from_outside_is_one_line_of_plain_text() {
+        assert_eq!(super::plain_text("a\u{61c}b"), "ab");
+        assert_eq!(super::plain_text("Cafe\n\u{1b}[31m\u{202e}gpj\u{0}.net"), "Cafe[31mgpj.net");
+        assert_eq!(super::plain_text("மலர் இல்லம்\u{200d}"), "மலர் இல்லம்\u{200d}");
+    }
+}
