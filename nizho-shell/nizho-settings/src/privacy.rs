@@ -1,0 +1,972 @@
+//! Settings, Privacy: the overview, each of the six settings, the activity log
+//! and the way to App permissions. What a state means and its words are the
+//! dashboard's (nizho_dashboard); a state that could not be checked is said as
+//! such and is never drawn as in place.
+
+use crate::activity;
+use crate::parts::{self, Item, Kind as Button};
+use crate::permissions::{self, Permissions};
+use crate::split::{Group, Split};
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{Align, Orientation};
+use nizho_dashboard::activity::LogEvent;
+use nizho_dashboard::checks::{checked_text, now_secs, setting_rows, summary_title, Row};
+use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, DnsMode};
+use nizho_dashboard::state::{DashboardState, StateUpdate};
+use nizho_shell_common::BrowserSandbox;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::Arc;
+
+/// (key, name, what it does, the log's category, icon). The order of `setting_rows`.
+const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
+    ("dns", "Encrypted DNS", "Requires system DNS lookups to be encrypted.", "dns", "globe-hemisphere-west"),
+    ("mac", "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS, "mac", "wifi-high"),
+    ("hostname", "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.", "hostname", "laptop"),
+    ("ipv6", "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.", "ipv6", "clock-counter-clockwise"),
+    ("sandbox", "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "sandbox", "browser"),
+    ("firewall", "Firewall", "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on.", "firewall", "wall"),
+];
+
+/// Everything the page asks of the computer. A preview gives its own.
+pub trait Backend: Send + Sync {
+    /// Sends the service's answers until the receiver is dropped.
+    fn watch(&self, to: mpsc::Sender<StateUpdate>);
+    fn reapply(&self, to: mpsc::Sender<StateUpdate>);
+    /// The connection in use and the DNS server's name.
+    fn network(&self) -> (Option<String>, String);
+    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String>;
+    fn events(&self) -> Result<Vec<LogEvent>, String>;
+    /// (name, value) read from the computer for one setting's page. Blocks.
+    fn values(&self, key: &str) -> Vec<(String, String)>;
+    /// Where the App permissions page reads and writes.
+    fn apps(&self) -> Arc<dyn permissions::Backend>;
+}
+
+pub struct System;
+
+impl Backend for System {
+    fn watch(&self, to: mpsc::Sender<StateUpdate>) {
+        nizho_dashboard::dbus::start_worker(to);
+    }
+    fn reapply(&self, to: mpsc::Sender<StateUpdate>) {
+        nizho_dashboard::dbus::call_enforce_all(to);
+    }
+    fn network(&self) -> (Option<String>, String) {
+        (dns::active_connection(), dns::dns_server_label())
+    }
+    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String> {
+        match mode {
+            DnsMode::Allow => dns::set_dns_exception(connection, true),
+            DnsMode::Restore => dns::set_dns_exception(connection, false),
+            DnsMode::Resume => dns::resume_encrypted_dns(connection),
+        }
+    }
+    fn events(&self) -> Result<Vec<LogEvent>, String> {
+        activity::read_log()
+    }
+    fn values(&self, key: &str) -> Vec<(String, String)> {
+        match key {
+            "dns" => {
+                let server = dns::dns_server_label();
+                let server = if server == "the DNS server" { "Not read".into() } else { server };
+                vec![
+                    pair("Server Nizho sets", server),
+                    pair("Protocol Nizho sets", "DNS over TLS".into()),
+                    pair("Connection in use", dns::active_connection().unwrap_or_else(|| "None".into())),
+                ]
+            }
+            "mac" => match active_devices() {
+                Ok(devices) if devices.is_empty() => vec![pair("Address in use", "No Wi-Fi or cable connection".into())],
+                Ok(devices) => devices.into_iter().flat_map(|d| [
+                    pair(&format!("{}, address in use", d.kind), d.address),
+                    pair(&format!("{}, the card's own", d.kind), d.permanent),
+                ]).collect(),
+                Err(_) => vec![pair("Address in use", "Not read".into())],
+            },
+            "hostname" => {
+                let saved = std::fs::read_to_string("/etc/hostname").ok()
+                    .and_then(|t| t.lines().next().map(|l| l.trim().to_string()))
+                    .filter(|l| !l.is_empty());
+                vec![pair("Saved name", saved.unwrap_or_else(|| "Not read".into())), pair("Name in use", glib::host_name().to_string())]
+            }
+            "ipv6" => {
+                let read = |name: &str| {
+                    let value = std::fs::read_to_string(format!("/proc/sys/net/ipv6/conf/{name}/use_tempaddr")).ok();
+                    match value.as_deref().map(str::trim) {
+                        Some("2") => "Temporary address preferred",
+                        Some("1") => "Temporary address made, not preferred",
+                        Some(_) => "Off",
+                        None => "Not read",
+                    }
+                    .to_string()
+                };
+                let mut out = vec![pair("New connections", read("default"))];
+                for device in active_devices().unwrap_or_default() {
+                    out.push(pair(&format!("{} ({})", device.kind, device.interface), read(&device.interface)));
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+    fn apps(&self) -> Arc<dyn permissions::Backend> {
+        Arc::new(permissions::Flatpak)
+    }
+}
+
+struct ActiveDevice {
+    kind: &'static str,
+    interface: String,
+    address: String,
+    permanent: String,
+}
+
+/// The connected Wi-Fi and cable devices, as NetworkManager reports them (the same
+/// properties nizhod compares). Blocks.
+fn active_devices() -> Result<Vec<ActiveDevice>, glib::Error> {
+    use gtk4::gio;
+    const NAME: &str = "org.freedesktop.NetworkManager";
+    let bus = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE)?;
+    let proxy = |path: &str, interface: &str| {
+        gio::DBusProxy::new_sync(&bus, gio::DBusProxyFlags::DO_NOT_AUTO_START, None, Some(NAME), path, interface, gio::Cancellable::NONE)
+    };
+    let manager = proxy("/org/freedesktop/NetworkManager", NAME)?;
+    let reply = manager.call_sync("GetDevices", None, gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE)?;
+    let paths = reply.child_value(0);
+    let mut out = Vec::new();
+    for i in 0..paths.n_children() {
+        let path = paths.child_value(i);
+        let Some(path) = path.str() else { continue };
+        let device = proxy(path, "org.freedesktop.NetworkManager.Device")?;
+        let number = |name: &str| device.cached_property(name).and_then(|v| v.get::<u32>());
+        let text = |of: &gio::DBusProxy, name: &str| of.cached_property(name).and_then(|v| v.get::<String>()).unwrap_or_else(|| "Not read".into());
+        let (kind, subtype) = match number("DeviceType") {
+            Some(1) => ("Cable", "org.freedesktop.NetworkManager.Device.Wired"),
+            Some(2) => ("Wi-Fi", "org.freedesktop.NetworkManager.Device.Wireless"),
+            _ => continue,
+        };
+        // 100 is "activated".
+        if number("State") != Some(100) {
+            continue;
+        }
+        let hardware = proxy(path, subtype)?;
+        out.push(ActiveDevice { kind, interface: text(&device, "Interface"), address: text(&device, "HwAddress"), permanent: text(&hardware, "PermHwAddress") });
+    }
+    Ok(out)
+}
+
+fn pair(name: &str, value: String) -> (String, String) {
+    (name.to_string(), value)
+}
+
+/// What each setting's check does not reach. In the order of `SETTINGS`.
+const NOT_COVERED: [&[&str]; 6] = [
+    &["An app that looks names up by itself is not covered by this setting.",
+      "A VPN that brings its own DNS server answers the lookups itself.",
+      "The server that answers still sees the names it is asked for."],
+    &["A network you set to use the real address, on the Wi-Fi page, sees the card's own.",
+      "A network can tell devices apart in other ways than the address.",
+      "A connection that is already open keeps its address until it connects again."],
+    &["Phone linking, while it is on, announces this computer's name on the network.",
+      "Nizho sets networks not to get this name in address requests. This check does not watch that, and a network can be set to get it.",
+      "The check reads the saved name. It does not watch what each app sends."],
+    &["This is about IPv6 only. The network chooses this computer's IPv4 address.",
+      "The first part of an IPv6 address comes from the network and shows which network this is."],
+    &["The check reads the installed files. It does not start a browser to test the sandbox.",
+      "Other browsers and other apps are not covered.",
+      "Sound, including recording, passes through to the browser."],
+    &["Connections this computer starts are allowed.",
+      "A network this computer shares, such as a hotspot, has its own rules."],
+];
+
+/// What is recorded in the log.
+const RECORDED: [&str; 5] = [
+    "The privacy service starting",
+    "A setting that could not be confirmed",
+    "A setting confirmed again",
+    "Unencrypted DNS allowed on a connection",
+    "Encrypted DNS paused for a sign-in page",
+];
+
+// ── what is shown, worked out without any widget ────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub title: String,
+    pub sub: Option<String>,
+    pub end: String,
+}
+
+impl Line {
+    pub fn new(title: &str, end: &str) -> Line {
+        Line { title: title.into(), sub: None, end: end.into() }
+    }
+    pub fn with_sub(mut self, sub: &str) -> Line {
+        self.sub = Some(sub.into());
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Reapply,
+    ShowActivity,
+    Dns,
+    /// The Wi-Fi page, where home networks and real addresses are chosen.
+    Internet,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    Text(String),
+    Warning(String),
+    Small(String),
+    /// (what it does, its words, the one main button).
+    Buttons(Vec<(Action, String, bool)>),
+    Section(String, Vec<Line>),
+    Heading(String),
+    /// The list of apps and what each may use (its own widget).
+    Apps,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub icon: &'static str,
+    pub title: String,
+    pub sub: String,
+    pub warn: bool,
+}
+
+pub struct Model {
+    pub list: [Vec<Item>; 3],
+    pub head: Head,
+    pub body: Vec<Block>,
+}
+
+/// What the page knows. `state` is None until the service's first answer.
+#[derive(Default)]
+pub struct Known {
+    pub state: Option<DashboardState>,
+    pub events: Option<Result<Vec<LogEvent>, String>>,
+    /// The open setting's key and what was read for it.
+    pub values: Option<(String, Vec<(String, String)>)>,
+    /// The DNS choice on offer, with the connection it is for and the server's name.
+    pub network: Option<(DnsMode, String, String)>,
+    pub busy: bool,
+    /// How the last button went.
+    pub said: Option<String>,
+}
+
+fn needs_attention(row: Row) -> bool {
+    matches!(row, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)
+}
+
+fn rows(known: &Known, now: u64) -> [Row; 6] {
+    match &known.state {
+        Some(state) => setting_rows(state, now),
+        None => [Row::Checking; 6],
+    }
+}
+
+/// Whether the sidebar should mark Privacy.
+pub fn attention(known: &Known, now: u64) -> bool {
+    rows(known, now).iter().any(|r| needs_attention(*r))
+}
+
+fn list(rows: [Row; 6]) -> [Vec<Item>; 3] {
+    let mut overview = Item::new("overview", "shield-check", "Overview");
+    if rows.iter().any(|r| needs_attention(*r)) {
+        let in_place = rows.iter().filter(|r| **r == Row::Configured).count();
+        overview.end = Some(format!("{in_place} of 6"));
+    }
+    let settings = SETTINGS.iter().zip(rows).map(|((key, name, _, _, icon), row)| {
+        let mut item = Item::new(key, icon, name);
+        match row {
+            Row::Configured => item.mark = Some(("check", "in place")),
+            r if needs_attention(r) => item.mark = Some(("warning-circle", "needs attention")),
+            // Under the name, so that neither is cut short.
+            r => item.sub = Some(r.words().into()),
+        }
+        item
+    }).collect();
+    let more = vec![
+        Item::new("activity", "clock-counter-clockwise", "Activity"),
+        Item::new("permissions", "app-window", "App permissions"),
+    ];
+    [vec![overview], settings, more]
+}
+
+/// The short line under a name, and the longer sentence when the check cannot be relied on.
+fn checked(known: &Known, now: u64) -> (String, Option<String>) {
+    let Some(state) = &known.state else { return ("Asking the privacy service.".into(), None) };
+    let text = checked_text(state, now);
+    if state.check_is_fresh_at(now) {
+        (text, None)
+    } else {
+        ("Not confirmed.".into(), Some(text))
+    }
+}
+
+fn recent(known: &Known, now: u64, category: Option<&str>, most: usize) -> Vec<Line> {
+    let Some(Ok(events)) = &known.events else { return Vec::new() };
+    let today = glib::DateTime::from_unix_local(now as i64).ok();
+    events.iter().rev()
+        .filter(|e| category.is_none_or(|c| e.cat == c))
+        .filter_map(|e| {
+            let at = glib::DateTime::from_unix_local(e.ts as i64).ok()?;
+            let when = format!("{}, {}", activity::day_name(&at, today.as_ref()?), activity::time_of(e.ts));
+            Some(match category {
+                // One setting's history: what happened, and when.
+                Some(_) => Line::new(&e.msg, &when),
+                None => Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg),
+            })
+        })
+        .take(most)
+        .collect()
+}
+
+/// The overview's "In use now": the values the three settings about this network
+/// and this computer read, without the second address of a card.
+fn overview_values(backend: &dyn Backend) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = backend.values("dns").into_iter().filter(|v| v.0 != "Protocol Nizho sets").collect();
+    out.extend(backend.values("mac").into_iter().filter(|v| !v.0.ends_with("the card's own")));
+    out.extend(backend.values("hostname").into_iter().filter(|v| v.0 == "Saved name").map(|v| pair("Saved computer name", v.1)));
+    out
+}
+
+fn reapply(main: bool) -> (Action, String, bool) {
+    (Action::Reapply, "Re-apply settings".into(), main)
+}
+
+const PASSWORD: &str = "Asks for an administrator password.";
+
+pub fn model(known: &Known, open: &str, now: u64) -> Model {
+    let rows = rows(known, now);
+    let available = known.state.as_ref().is_some_and(|s| s.available);
+    let (sub, unsure) = checked(known, now);
+    let mut body = Vec::new();
+    if let Some(said) = &known.said {
+        body.push(Block::Text(said.clone()));
+    }
+    let setting = SETTINGS.iter().position(|s| s.0 == open);
+    let head = if let Some(i) = setting {
+        let (_, name, does, category, icon) = SETTINGS[i];
+        let row = rows[i];
+        let bad = needs_attention(row);
+        body.extend(unsure.map(Block::Warning));
+        body.push(Block::Text(does.into()));
+        body.extend(row.note().map(|n| Block::Text(n.into())));
+        // The DNS choice belongs to the DNS setting, and only when it was just read.
+        let dns = (category == "dns" && available).then_some(known.network.as_ref()).flatten()
+            .filter(|n| known.state.as_ref().and_then(|s| dns_box_mode(&s.dns_status)) == Some(n.0));
+        if let Some((mode, connection, server)) = dns {
+            let status = &known.state.as_ref().expect("available").dns_status;
+            body.push(Block::Text(dns_box_note(status, *mode, connection, server)));
+            body.push(Block::Buttons(vec![(Action::Dns, dns_box_button(*mode).into(), *mode != DnsMode::Allow)]));
+        }
+        if row == Row::Attention {
+            body.push(Block::Buttons(vec![reapply(true), (Action::ShowActivity, "Show activity".into(), false)]));
+            body.push(Block::Small(PASSWORD.into()));
+        }
+        let mut now_lines: Vec<Line> = known.values.as_ref().filter(|v| v.0 == category).map(|v| v.1.iter().map(|(n, v)| Line::new(n, v)).collect()).unwrap_or_default();
+        // What the service itself reports, shown only from a reading that can be relied on.
+        if let Some(state) = known.state.as_ref().filter(|s| s.available && s.check_is_fresh_at(now)) {
+            let on = |b| if b { "On" } else { "Off" };
+            match category {
+                "sandbox" => {
+                    let mode = match state.browser_sandbox {
+                        BrowserSandbox::Persistent => "Keeps your profile",
+                        BrowserSandbox::Ephemeral => "New profile each time",
+                        _ => "Not confirmed",
+                    };
+                    now_lines.push(Line::new("Firefox in its sandbox", mode));
+                }
+                "firewall" => {
+                    if row == Row::Configured {
+                        let open = state.phone_link_at_home || state.remote_login_at_home;
+                        now_lines.push(Line::new("Incoming connections", if open { "Rejected, except what is on below" } else { "Rejected" }));
+                    }
+                    now_lines.push(Line::new("Phone linking on home networks", on(state.phone_link_at_home)));
+                    now_lines.push(Line::new("Remote login on home networks", on(state.remote_login_at_home)));
+                }
+                _ => {}
+            }
+        }
+        if !now_lines.is_empty() {
+            body.push(Block::Section("Now".into(), now_lines));
+        }
+        body.push(Block::Heading("Not covered".into()));
+        body.extend(NOT_COVERED[i].iter().map(|t| Block::Text((*t).into())));
+        let lately = recent(known, now, Some(category), 5);
+        match &known.events {
+            Some(Ok(_)) if lately.is_empty() => body.push(Block::Section("Lately".into(), vec![Line::new("Changes in the activity log", "None")])),
+            _ if !lately.is_empty() => body.push(Block::Section("Lately".into(), lately)),
+            _ => {}
+        }
+        let mut more = Vec::new();
+        if matches!(category, "mac" | "firewall") {
+            more.push((Action::Internet, "Open Wi-Fi settings".to_string(), false));
+        }
+        if row != Row::Attention {
+            more.push((Action::ShowActivity, "Show activity".to_string(), false));
+        }
+        if !more.is_empty() {
+            body.push(Block::Buttons(more));
+        }
+        // Never "Configured" for a state that was not confirmed.
+        Head {
+            icon: if bad { "warning-circle" } else { icon },
+            title: if bad { format!("{name} needs attention") } else { name.into() },
+            sub: match row {
+                Row::Checking => "Checking…".into(),
+                Row::Stale | Row::Unavailable => sub,
+                Row::Attention | Row::Blocked => sub,
+                r => format!("{}. {sub}", r.words()),
+            },
+            warn: bad,
+        }
+    } else if open == "activity" {
+        match &known.events {
+            Some(events) => body.extend(activity::blocks(events, now)),
+            None => body.push(Block::Text("Reading the log.".into())),
+        }
+        if matches!(&known.events, Some(Ok(events)) if events.is_empty()) {
+            body.push(Block::Section("Some of what gets recorded".into(), RECORDED.iter().map(|r| Line::new(r, "")).collect()));
+            body.push(Block::Section("Settings now".into(), SETTINGS.iter().zip(rows).map(|(s, row)| Line::new(s.1, row.words())).collect()));
+        }
+        body.push(Block::Small("The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()));
+        Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: "What Nizho recorded on this computer.".into(), warn: false }
+    } else if open == "permissions" {
+        body.push(Block::Apps);
+        Head { icon: "app-window", title: "App permissions".into(), sub: "Apps from App Library, and other Flatpak apps.".into(), warn: false }
+    } else {
+        body.extend(unsure.map(Block::Warning));
+        if let Some((_, values)) = known.values.as_ref().filter(|v| v.0 == "overview" && !v.1.is_empty()) {
+            body.push(Block::Section("In use now".into(), values.iter().map(|(n, v)| Line::new(n, v)).collect()));
+        }
+        match &known.events {
+            Some(Ok(events)) if events.is_empty() => body.push(Block::Section("Latest changes".into(), vec![Line::new("Changes in the activity log", "None")])),
+            Some(Ok(_)) => body.push(Block::Section("Latest changes".into(), recent(known, now, None, 3))),
+            _ => {}
+        }
+        if let Some(state) = known.state.as_ref().filter(|s| s.available) {
+            let on = |b| if b { "On" } else { "Off" };
+            body.push(Block::Section("Home network access".into(), vec![
+                Line::new("Phone linking", on(state.phone_link_at_home)),
+                Line::new("Remote login", on(state.remote_login_at_home)),
+            ]));
+            body.push(Block::Buttons(vec![reapply(false)]));
+            body.push(Block::Small(PASSWORD.into()));
+        }
+        let bad = rows.iter().any(|r| needs_attention(*r));
+        // The tick is only for six settings that were just confirmed.
+        let all = rows.iter().all(|r| *r == Row::Configured);
+        Head { icon: if all { "shield-check" } else { "warning-circle" }, title: summary_title(&rows), sub, warn: bad }
+    };
+    Model { list: list(rows), head, body }
+}
+
+// ── the page ────────────────────────────────────────────────────────────────
+
+struct Inner {
+    backend: Arc<dyn Backend>,
+    split: Split,
+    known: RefCell<Known>,
+    open: RefCell<String>,
+    shown_list: RefCell<Option<[Vec<Item>; 3]>>,
+    shown_head: RefCell<Option<Head>>,
+    shown_body: RefCell<Option<(String, Vec<Block>, bool)>>,
+    sender: RefCell<Option<mpsc::Sender<StateUpdate>>>,
+    network_asked: Cell<u64>,
+    apps: Permissions,
+    /// Counts the times the page came on screen; an older timer stops itself.
+    shown: Cell<u32>,
+}
+
+#[derive(Clone)]
+pub struct Privacy {
+    inner: Rc<Inner>,
+}
+
+impl Privacy {
+    pub fn new(backend: Arc<dyn Backend>) -> Privacy {
+        let page = Privacy {
+            inner: Rc::new(Inner {
+                apps: Permissions::new(backend.apps()),
+                backend,
+                split: Split::new("Privacy", None, None),
+                known: RefCell::new(Known::default()),
+                open: RefCell::new("overview".into()),
+                shown_list: RefCell::new(None),
+                shown_head: RefCell::new(None),
+                shown_body: RefCell::new(None),
+                sender: RefCell::new(None),
+                network_asked: Cell::new(0),
+                shown: Cell::new(0),
+            }),
+        };
+        let weak = Rc::downgrade(&page.inner);
+        page.inner.split.on_chosen(move |key| {
+            if let Some(inner) = weak.upgrade() {
+                Privacy { inner }.go(key);
+            }
+        });
+        page.render();
+        // The service is asked only while the page is on the screen.
+        let weak = Rc::downgrade(&page.inner);
+        page.inner.split.widget().connect_map(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Privacy { inner }.listen();
+            }
+        });
+        page
+    }
+
+    pub fn widget(&self) -> &libadwaita::NavigationSplitView {
+        self.inner.split.widget()
+    }
+
+    fn listen(&self) {
+        let (to, from) = mpsc::channel();
+        self.inner.sender.replace(Some(to.clone()));
+        self.inner.backend.watch(to);
+        // An answer to Re-apply sent while the page was away went to the old channel.
+        self.inner.known.borrow_mut().busy = false;
+        let shown = self.inner.shown.get() + 1;
+        self.inner.shown.set(shown);
+        self.load_events();
+        self.load_values();
+        let weak = Rc::downgrade(&self.inner);
+        let ticks = Cell::new(0u32);
+        glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+            // Returning drops the receiver, which ends the service's worker.
+            let Some(inner) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if inner.shown.get() != shown {
+                return glib::ControlFlow::Break;
+            }
+            if !inner.split.widget().is_mapped() {
+                inner.sender.replace(None);
+                return glib::ControlFlow::Break;
+            }
+            let page = Privacy { inner };
+            let mut changed = false;
+            while let Ok(update) = from.try_recv() {
+                page.take(update);
+                changed = true;
+            }
+            ticks.set(ticks.get() + 1);
+            if ticks.get() % 16 == 0 {
+                page.load_values();
+                page.load_events();
+            }
+            // Once a second the age of the check moves on.
+            if changed || ticks.get() % 4 == 0 {
+                page.render();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Reads what the open setting's page shows about this computer.
+    fn load_values(&self) {
+        let key = self.inner.open.borrow().clone();
+        if key != "overview" && !SETTINGS.iter().any(|s| s.0 == key) {
+            return;
+        }
+        let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
+        glib::spawn_future_local(async move {
+            let asked = key.clone();
+            let read = move || if asked == "overview" { overview_values(backend.as_ref()) } else { backend.values(&asked) };
+            if let Ok(values) = gtk4::gio::spawn_blocking(read).await {
+                if *inner.open.borrow() == key {
+                    inner.known.borrow_mut().values = Some((key, values));
+                    Privacy { inner }.render();
+                }
+            }
+        });
+    }
+
+    fn load_events(&self) {
+        let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
+        glib::spawn_future_local(async move {
+            if let Ok(events) = gtk4::gio::spawn_blocking(move || backend.events()).await {
+                inner.known.borrow_mut().events = Some(events);
+                Privacy { inner }.render();
+            }
+        });
+    }
+
+    /// One answer from the service.
+    pub fn take(&self, update: StateUpdate) {
+        let mut known = self.inner.known.borrow_mut();
+        match update {
+            StateUpdate::Full(state) => {
+                let mode = state.available.then(|| dns_box_mode(&state.dns_status)).flatten();
+                if mode.is_none() {
+                    known.network = None;
+                }
+                known.state = Some(*state);
+                drop(known);
+                if let Some(mode) = mode {
+                    self.look_up_network(mode);
+                }
+            }
+            StateUpdate::EnforceResult(result) => {
+                known.busy = false;
+                known.said = Some(match result {
+                    Ok(()) => "Settings re-applied. Statuses update after the next check.".into(),
+                    Err(e) => format!("Couldn't re-apply settings: {e}"),
+                });
+            }
+            StateUpdate::Updates(_) => {}
+        }
+    }
+
+    /// The connection's name, asked at most every 30 s while the offer stays the same.
+    fn look_up_network(&self, mode: DnsMode) {
+        let now = now_secs();
+        let same = self.inner.known.borrow().network.as_ref().is_some_and(|n| n.0 == mode);
+        if same && now.saturating_sub(self.inner.network_asked.get()) < 30 {
+            return;
+        }
+        self.inner.network_asked.set(now);
+        let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
+        glib::spawn_future_local(async move {
+            if let Ok((connection, server)) = gtk4::gio::spawn_blocking(move || backend.network()).await {
+                inner.known.borrow_mut().network = connection.map(|c| (mode, c, server));
+                Privacy { inner }.render();
+            }
+        });
+    }
+
+    /// One app's switches on the App permissions page.
+    #[allow(dead_code)] // used by the tests
+    pub fn show_app(&self, id: &str) {
+        self.inner.apps.open(Some(id));
+    }
+
+    /// Opens a row, from the list or a button.
+    pub fn go(&self, key: &str) {
+        self.inner.open.replace(key.to_string());
+        self.inner.known.borrow_mut().said = None;
+        self.inner.split.mark(key);
+        self.load_values();
+        self.render();
+    }
+
+    fn act(&self, action: Action) {
+        match action {
+            Action::ShowActivity => self.go("activity"),
+            Action::Internet => {
+                let _ = self.widget().activate_action("app.show-page", Some(&"Wi-Fi".to_variant()));
+            }
+            Action::Reapply => {
+                let Some(to) = self.inner.sender.borrow().clone() else { return };
+                self.inner.known.borrow_mut().busy = true;
+                self.inner.backend.reapply(to);
+                self.render();
+            }
+            Action::Dns => {
+                let Some((mode, connection, _)) = self.inner.known.borrow().network.clone() else { return };
+                self.inner.known.borrow_mut().busy = true;
+                self.render();
+                let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
+                glib::spawn_future_local(async move {
+                    let result = gtk4::gio::spawn_blocking(move || backend.choose_dns(mode, &connection)).await
+                        .unwrap_or_else(|_| Err("The change did not finish.".into()));
+                    let mut known = inner.known.borrow_mut();
+                    known.busy = false;
+                    known.said = result.err();
+                    drop(known);
+                    inner.network_asked.set(0);
+                    Privacy { inner }.render();
+                });
+            }
+        }
+    }
+
+    pub fn render(&self) {
+        let inner = &self.inner;
+        let open = inner.open.borrow().clone();
+        let (model, busy) = {
+            let known = inner.known.borrow();
+            (model(&known, &open, now_secs()), known.busy)
+        };
+        if inner.shown_list.borrow().as_ref() != Some(&model.list) {
+            let [overview, settings, more] = model.list.clone();
+            inner.split.set_list(vec![
+                Group { heading: None, items: overview },
+                Group { heading: Some("Settings"), items: settings },
+                Group { heading: Some("More"), items: more },
+            ]);
+            inner.split.mark(&open);
+            inner.shown_list.replace(Some(model.list));
+        }
+        let head_changed = inner.shown_head.borrow().as_ref() != Some(&model.head);
+        let body = (open, model.body, busy);
+        let body_changed = inner.shown_body.borrow().as_ref() != Some(&body);
+        if !head_changed && !body_changed {
+            return;
+        }
+        let focus = parts::focused_name(inner.split.widget());
+        let header = parts::name_header(model.head.icon, &model.head.title, &model.head.sub, if model.head.warn { "ic-warn" } else { "ic-hi" });
+        if body_changed {
+            let widgets: Vec<gtk4::Widget> = body.1.iter().map(|b| self.widget_for(b, busy)).collect();
+            inner.split.set_details(&model.head.title, &header, &widgets);
+            inner.shown_body.replace(Some(body));
+        } else {
+            // Only the age of the check moved: the controls stay where they are.
+            inner.split.set_header(&model.head.title, &header);
+        }
+        inner.shown_head.replace(Some(model.head));
+        if let Some(name) = focus {
+            parts::focus_named(inner.split.widget().upcast_ref(), &name);
+        }
+    }
+
+    fn widget_for(&self, block: &Block, busy: bool) -> gtk4::Widget {
+        match block {
+            Block::Text(t) => parts::paragraph(t, "t-text").upcast(),
+            Block::Warning(t) => parts::paragraph(t, "t-warn").upcast(),
+            Block::Small(t) => parts::paragraph(t, "t-small").upcast(),
+            Block::Buttons(list) => {
+                let buttons: Vec<gtk4::Button> = list.iter().map(|(action, words, main)| {
+                    let button = parts::button(words, if *main { Button::Ink } else { Button::Quiet }, None);
+                    button.set_widget_name(&format!("k:{action:?}"));
+                    button.set_sensitive(!busy || matches!(action, Action::ShowActivity | Action::Internet));
+                    let (weak, action) = (Rc::downgrade(&self.inner), *action);
+                    button.connect_clicked(move |_| {
+                        if let Some(inner) = weak.upgrade() {
+                            Privacy { inner }.act(action);
+                        }
+                    });
+                    button
+                }).collect();
+                parts::buttons(&buttons.iter().collect::<Vec<_>>())
+            }
+            Block::Heading(t) => {
+                let heading = gtk4::Label::builder().label(t).xalign(0.0).accessible_role(gtk4::AccessibleRole::Heading).build();
+                heading.add_css_class("t-head");
+                heading.set_margin_bottom(-14);
+                heading.upcast()
+            }
+            Block::Apps => self.inner.apps.widget().clone().upcast(),
+            Block::Section(title, lines) => {
+                let facts = lines.iter().map(|line| match &line.sub {
+                    Some(sub) => {
+                        let end = parts::label(&line.end, "t-dim");
+                        end.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+                        parts::control(&line.title, Some(sub), &end)
+                    }
+                    None => parts::fact(&line.title, &line.end),
+                }).collect();
+                let section = parts::section(title, facts);
+                section.set_orientation(Orientation::Vertical);
+                section.set_valign(Align::Start);
+                section.upcast()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+
+    const NOW: u64 = 1_766_480_000;
+
+    fn all_good() -> DashboardState {
+        DashboardState {
+            available: true, dns_status: DnsStatus::Encrypted, mac_randomization: true, hostname_privacy: true,
+            ipv6_privacy: true, firewall: true, sandbox_status: SandboxStatus::Active,
+            browser_sandbox: BrowserSandbox::Persistent, last_check: NOW - 12, ..Default::default()
+        }
+    }
+
+    fn known(state: Option<DashboardState>) -> Known {
+        Known { state, ..Default::default() }
+    }
+
+    fn marks(model: &Model) -> Vec<Option<&'static str>> {
+        model.list[1].iter().map(|i| i.mark.map(|m| m.1)).collect()
+    }
+
+    fn texts(model: &Model) -> String {
+        format!("{:?} {:?}", model.head, model.body)
+    }
+
+    #[test]
+    fn six_settings_in_place_are_marked_and_counted() {
+        let m = model(&known(Some(all_good())), "overview", NOW);
+        assert_eq!(marks(&m), [Some("in place"); 6]);
+        assert_eq!((m.head.title.as_str(), m.head.sub.as_str()), ("6 of 6 settings in place", "Checked 12 s ago."));
+        assert_eq!(m.list[0][0].end, None);
+        assert!(m.body.contains(&Block::Buttons(vec![reapply(false)])));
+    }
+
+    #[test]
+    fn nothing_unchecked_is_ever_shown_as_in_place() {
+        let gone = DashboardState::default();
+        let old = DashboardState { last_check: NOW - 600, ..all_good() };
+        let future = DashboardState { last_check: NOW + 600, ..all_good() };
+        let never = DashboardState { last_check: 0, ..all_good() };
+        for state in [None, Some(gone), Some(old), Some(future), Some(never)] {
+            let k = known(state);
+            for open in SETTINGS.iter().map(|s| s.0).chain(["overview"]) {
+                let m = model(&k, open, NOW);
+                assert_eq!(marks(&m), [None; 6], "{open}");
+                let all = texts(&m);
+                assert!(!all.contains("Configured") && !all.contains("6 of 6"), "{open}: {all}");
+                assert!(!attention(&k, NOW));
+                assert_ne!(m.head.icon, "shield-check", "{open}");
+            }
+        }
+        // With no answer the home network switches are not reported as off.
+        let m = model(&known(Some(DashboardState::default())), "overview", NOW);
+        assert_eq!(m.head.title, "Can't check right now");
+        assert!(!texts(&m).contains("Phone linking") && !texts(&m).contains("Re-apply"));
+    }
+
+    #[test]
+    fn a_setting_that_needs_attention_says_so_and_offers_the_way_on() {
+        let state = DashboardState { hostname_privacy: false, ..all_good() };
+        let k = known(Some(state));
+        assert!(attention(&k, NOW));
+        let m = model(&k, "hostname", NOW);
+        assert_eq!(m.head.title, "Computer name needs attention");
+        assert!(m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x[0].0 == Action::Reapply && x[1].0 == Action::ShowActivity)));
+        assert_eq!(m.list[0][0].end.as_deref(), Some("5 of 6"));
+        assert_eq!(marks(&m)[2], Some("needs attention"));
+    }
+
+    #[test]
+    fn the_dns_choice_and_the_resume_button_follow_the_service() {
+        for (status, mode, words) in [
+            (DnsStatus::ServerUnreachable, DnsMode::Allow, "Allow on this network only"),
+            (DnsStatus::PausedForSignIn, DnsMode::Resume, "Turn encrypted DNS back on"),
+            (DnsStatus::ForcedPlaintext, DnsMode::Restore, "Require encryption here again"),
+        ] {
+            let mut k = known(Some(DashboardState { dns_status: status, ..all_good() }));
+            let button = |m: &Model| m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Dns)));
+            // No button until the connection it would change is known.
+            assert!(!button(&model(&k, "dns", NOW)));
+            k.network = Some((mode, "Cafe".into(), "dns.quad9.net".into()));
+            let m = model(&k, "dns", NOW);
+            assert!(button(&m) && texts(&m).contains(words), "{words}");
+            assert!(!button(&model(&k, "firewall", NOW)));
+        }
+        // An offer read for another state is not acted on.
+        let mut k = known(Some(all_good()));
+        k.network = Some((DnsMode::Allow, "Cafe".into(), "x".into()));
+        assert!(!texts(&model(&k, "dns", NOW)).contains("Allow on this"));
+    }
+
+    #[test]
+    fn each_setting_page_says_what_is_in_use_what_it_does_not_cover_and_what_changed() {
+        let mut k = known(Some(all_good()));
+        k.events = Some(Ok(Vec::new()));
+        for (key, ..) in SETTINGS {
+            k.values = Some((key.to_string(), vec![("Read".into(), format!("value of {key}"))]));
+            let m = model(&k, key, NOW);
+            let all = texts(&m);
+            assert!(all.contains(&format!("value of {key}")) && all.contains("Not covered") && all.contains("Changes in the activity log"), "{key}: {all}");
+            assert!(m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::ShowActivity))), "{key}");
+            let internet = m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Internet)));
+            assert_eq!(internet, matches!(key, "mac" | "firewall"), "{key}");
+        }
+        // What was read for one setting is not shown on another.
+        k.values = Some(("dns".into(), vec![("Read".into(), "only dns".into())]));
+        assert!(!texts(&model(&k, "mac", NOW)).contains("only dns"));
+        // An old or missing check reports nothing as rejected or running.
+        let old = known(Some(DashboardState { last_check: NOW - 600, ..all_good() }));
+        assert!(!texts(&model(&old, "firewall", NOW)).contains("Rejected"));
+        assert!(!texts(&model(&old, "sandbox", NOW)).contains("Firefox in its sandbox"));
+    }
+
+    #[test]
+    fn an_empty_log_shows_what_it_would_record_and_the_settings_now() {
+        let mut k = known(Some(all_good()));
+        k.events = Some(Ok(Vec::new()));
+        let all = texts(&model(&k, "activity", NOW));
+        for want in ["No events recorded yet.", "Some of what gets recorded", "Settings now", "Firewall", "Configured", "/var/log/nizho/privacy.jsonl"] {
+            assert!(all.contains(want), "{want}: {all}");
+        }
+        k.events = Some(Err("denied".into()));
+        assert!(!texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
+    }
+
+    #[test]
+    fn the_overview_shows_what_is_in_use_and_the_latest_changes_from_any_day() {
+        let mut k = known(Some(all_good()));
+        k.values = Some(("overview".into(), vec![("Connection in use".into(), "Cafe".into())]));
+        let line = format!(r#"{{"ts":{},"cat":"dns","ev":"recovered","msg":"Setting confirmed again"}}"#, NOW - 3 * 86_400);
+        k.events = Some(Ok(vec![nizho_dashboard::activity::parse_log_line(&line).unwrap()]));
+        let all = texts(&model(&k, "overview", NOW));
+        for want in ["In use now", "Cafe", "Latest changes", "Setting confirmed again"] {
+            assert!(all.contains(want), "{want}: {all}");
+        }
+        k.events = Some(Ok(Vec::new()));
+        assert!(texts(&model(&k, "overview", NOW)).contains("Changes in the activity log"));
+        // A log that cannot be read is not reported as having no changes.
+        k.events = Some(Err("denied".into()));
+        assert!(!texts(&model(&k, "overview", NOW)).contains("Latest changes"));
+    }
+
+    #[test]
+    fn the_overview_reads_the_values_it_names() {
+        struct Fake;
+        impl Backend for Fake {
+            fn watch(&self, _: mpsc::Sender<StateUpdate>) {}
+            fn reapply(&self, _: mpsc::Sender<StateUpdate>) {}
+            fn network(&self) -> (Option<String>, String) { (None, String::new()) }
+            fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> { Ok(()) }
+            fn events(&self) -> Result<Vec<LogEvent>, String> { Ok(Vec::new()) }
+            fn apps(&self) -> Arc<dyn permissions::Backend> { unreachable!() }
+            fn values(&self, key: &str) -> Vec<(String, String)> {
+                match key {
+                    "dns" => vec![pair("Server Nizho sets", "s".into()), pair("Protocol Nizho sets", "p".into())],
+                    "mac" => vec![pair("Wi-Fi, address in use", "a".into()), pair("Wi-Fi, the card's own", "b".into())],
+                    _ => vec![pair("Saved name", "n".into()), pair("Name in use", "n".into())],
+                }
+            }
+        }
+        let names: Vec<String> = overview_values(&Fake).into_iter().map(|v| v.0).collect();
+        assert_eq!(names, ["Server Nizho sets", "Wi-Fi, address in use", "Saved computer name"]);
+    }
+
+    #[test]
+    fn the_words_about_each_setting_are_true_of_what_is_set() {
+        let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
+        assert!(words("mac").contains("kept for each saved cable connection"), "{}", words("mac"));
+        assert!(!words("mac").contains("new made-up address each time you connect"));
+        assert!(words("hostname").contains("not to get this name in address requests"), "{}", words("hostname"));
+        assert!(!words("ipv6").contains("IPv4 addresses do not change") && words("ipv6").contains("IPv6 only"));
+        assert!(words("firewall").contains("except phone linking and remote login at home"));
+    }
+
+    #[test]
+    fn rejected_is_not_said_alone_while_something_is_open_at_home() {
+        let value = |phone: bool, remote: bool| {
+            let m = model(&known(Some(DashboardState { phone_link_at_home: phone, remote_login_at_home: remote, ..all_good() })), "firewall", NOW);
+            m.body.iter().find_map(|b| match b {
+                Block::Section(_, lines) => lines.iter().find(|l| l.title == "Incoming connections").map(|l| l.end.clone()),
+                _ => None,
+            }).expect("the line")
+        };
+        assert_eq!(value(false, false), "Rejected");
+        for (phone, remote) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(value(phone, remote), "Rejected, except what is on below");
+        }
+    }
+
+    #[test]
+    fn the_list_of_what_is_recorded_says_it_is_not_all_of_it() {
+        let mut k = known(Some(all_good()));
+        k.events = Some(Ok(Vec::new()));
+        assert!(texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
+    }
+}
