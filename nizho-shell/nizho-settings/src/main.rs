@@ -16,6 +16,7 @@ mod home;
 mod meeting;
 mod phone;
 mod restore_browser;
+mod screen_rate;
 mod sun_place;
 mod typing;
 
@@ -1261,6 +1262,7 @@ fn page_battery() -> gtk4::Widget {
         });
     }
     b.append(&saver_group());
+    screen_rate::add(&b);
 
     // Read when the page is shown, so a change made elsewhere is not stale.
     let out = b.upcast::<gtk4::Widget>();
@@ -1906,8 +1908,9 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 (status_title.clone(), status_row.clone(), setup_row.clone(), now_row.clone(), restore_row.clone());
             glib::spawn_future_local(async move {
                 let st = gtk4::gio::spawn_blocking(backup::status).await.unwrap_or_else(|_| backup::Status::unknown());
-                status_title.set_text(&st.text);
-                status_row.set_text(if st.configured { "Encrypted, on the drive you chose." } else { "Encrypted, on a drive you choose." });
+                let (title, detail) = backup::card(&st);
+                status_title.set_text(title);
+                status_row.set_text(detail.unwrap_or(if st.configured { "Encrypted, on the drive you chose." } else { "Encrypted, on a drive you choose." }));
                 setup_row.set_visible(!st.configured);
                 now_row.set_visible(st.configured && st.connected);
                 restore_row.set_visible(st.configured && st.connected);
@@ -1987,6 +1990,8 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&status_card);
     b.append(&group);
     b.append(&limits);
+    // Read again when the page is shown: a waiting backup may have run since.
+    b.connect_map(move |_| refresh());
     b.upcast()
 }
 

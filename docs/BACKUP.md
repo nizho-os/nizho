@@ -31,7 +31,7 @@ programs. `nizho-backup snapshots --json` lists the backups, newest first.
 `setup` prints a recovery key once. It also saves the key on this computer, in `~/.config/nizho/backup.key`
 (readable only by you). Write it down or keep a copy somewhere other than this computer. The backup does
 not contain its own key, so a lost key cannot be found inside it.
-A daily timer runs `now` for you after setup, and does nothing when the drive is not plugged in.
+A daily timer runs `now` for you after setup, and does nothing when the drive is not plugged in. On battery at 20 % or less the daily run does not start; it runs once the laptop is charging, and Settings > Backup says it is waiting. A backup you start yourself always runs, and one already running is not stopped.
 `setup` refuses a backup folder inside your home folder unless you add `--allow-home`.
 
 ## Finding a file in Settings

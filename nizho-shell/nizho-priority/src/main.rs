@@ -24,10 +24,13 @@
 //! Only the unit directly under `app.slice` whose name starts with `app-` and ends in `.scope` or `.service`
 //! is touched; desktop pieces (Plasma, xdg portals, KWin, the Nizho shell) are never marked.
 //!
-//! The same service also runs the battery saver, see `battery.rs`.
+//! The same service also runs the battery saver, see `battery.rs`, and what follows the power source,
+//! see `watch.rs`.
 
 use std::ffi::CString;
 mod battery;
+mod screen;
+mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -232,6 +235,7 @@ pub async fn debounce<T>(rx: &mut mpsc::UnboundedReceiver<T>, window: Duration) 
 }
 
 struct Priority {
+    screen_tx: mpsc::UnboundedSender<watch::Request>,
     pid_tx: mpsc::UnboundedSender<i32>,
     manual_tx: mpsc::UnboundedSender<bool>,
     manual: Arc<AtomicBool>,
@@ -262,6 +266,20 @@ impl Priority {
         self.manual.store(on, Ordering::Relaxed);
         let _ = self.manual_tx.send(on);
         Ok(())
+    }
+
+    /// "60 Hz screen on battery": whether there is something to lower, and whether the switch is on.
+    async fn screen_rate(&self) -> zbus::fdo::Result<(bool, bool)> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.screen_tx.send(watch::Request::Get(tx));
+        rx.await.map_err(|_| zbus::fdo::Error::Failed("not running".into()))
+    }
+
+    /// Turns the switch on or off and acts on it at once.
+    async fn set_screen_rate(&self, on: bool) -> zbus::fdo::Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.screen_tx.send(watch::Request::Set(on, tx));
+        rx.await.map_err(|_| zbus::fdo::Error::Failed("not running".into()))?.map_err(zbus::fdo::Error::Failed)
     }
 
     #[zbus(property)]
@@ -448,11 +466,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let active = Arc::new(AtomicBool::new(false));
     let can_manual = Arc::new(AtomicBool::new(true));
 
+    let (screen_tx, screen_rx) = mpsc::unbounded_channel();
     let conn: Connection = Connection::session().await?;
     conn.object_server()
         .at(
             OBJ_PATH,
             Priority {
+                screen_tx,
                 pid_tx,
                 manual_tx,
                 manual: manual.clone(),
@@ -476,6 +496,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let system = Connection::system().await.map_err(|e| tracing::warn!("no system bus: {e}")).ok();
     let backend = Real { session: conn.clone(), system: system.clone(), profile: Mutex::new(None) };
+    tokio::spawn(watch::run(conn.clone(), system.clone(), screen_rx));
 
     // Watch the battery. Without UPower (a desktop) only the manual switch can turn the saver on.
     let mut ticks: Vec<Ticks> = Vec::new();

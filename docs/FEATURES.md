@@ -361,13 +361,23 @@ exactly that: we haven't tried it.
   outside it. WebM trimming was checked on the build machine. The other sound and
   video formats were not tested. Not yet on hardware.
 
+### Battery
+
+- **60 Hz screen on battery.** A switch in Settings > Battery, off until you turn it on. On
+  battery the built-in screen goes to its 60 Hz mode at the same resolution; plugged in, it goes
+  back to the rate you had, a few seconds after the change. External screens are not touched. A
+  rate you pick yourself while on battery is left alone. The switch is shown only when the screen
+  has a 60 Hz mode and a faster one. Tested with a fake screen and in a hidden KWin with a
+  made-up 165 Hz mode and a stand-in UPower. Not tested in a booted image or on hardware.
+
 ### Your files and your hardware
 
 - **Backup page in Settings.** Choose a drive, back up now, and get a file back.
   `nizho-backup` (commands `setup --to`, `now`, `status`, `list`, `restore PATH --to`,
   `tidy`) saves your home folder to the folder you choose with restic, encrypted, and
   prints a recovery key once. A daily timer runs it after setup and skips the day when
-  the drive is not plugged in. It does not back up the system, is not an offsite
+  the drive is not plugged in. On battery at 20 % or less the daily run waits and starts once
+  you plug in; Settings > Backup says so, and Back up now still runs. It does not back up the system, is not an offsite
   backup, never overwrites files when restoring, shows no progress, and does not tell
   you when a scheduled backup fails. Restoring one file means typing its path. Facts
   and limits: [BACKUP.md](BACKUP.md). Tested on a development computer against restic

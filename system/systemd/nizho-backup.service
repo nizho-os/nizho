@@ -4,7 +4,8 @@ ConditionPathExists=%E/nizho/backup.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/nizho-backup now --quiet
-ExecStartPost=/usr/bin/nizho-backup tidy
+# --scheduled: on battery at 20 % or less nothing is backed up; nizho-priority starts this again on the charger.
+ExecStart=/usr/bin/nizho-backup now --quiet --scheduled
+ExecStartPost=/usr/bin/nizho-backup tidy --scheduled
 Nice=19
 IOSchedulingClass=idle

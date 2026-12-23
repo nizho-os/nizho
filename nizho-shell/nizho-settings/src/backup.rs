@@ -46,6 +46,14 @@ fn run(args: &[&str]) -> Result<String, String> {
     Err(msg.trim().trim_start_matches("nizho-backup:").trim().to_string())
 }
 
+/// The status card's large line and, for a backup waiting on a low battery, the line under it.
+pub fn card(s: &Status) -> (&str, Option<&str>) {
+    match s.text.split_once(". ") {
+        Some((first @ "Waiting for the charger", rest)) => (first, Some(rest)),
+        _ => (&s.text, None),
+    }
+}
+
 pub fn parse_status(json: &str) -> Status {
     let v: serde_json::Value = match serde_json::from_str(json) {
         Ok(v) => v,
@@ -273,6 +281,14 @@ mod tests {
         assert_eq!(s, Status { configured: true, connected: true, text: "Last backup: 2 hours ago.".into() });
         let n = parse_status(r#"{"configured": false, "text": "Backups are not set up."}"#);
         assert!(!n.configured && !n.connected);
+    }
+
+    #[test]
+    fn a_waiting_backup_is_said_in_two_lines() {
+        let s = parse_status(r#"{"configured": true, "connected": true, "text": "Waiting for the charger. Battery is at 20 % or less."}"#);
+        assert_eq!(card(&s), ("Waiting for the charger", Some("Battery is at 20 % or less.")));
+        let n = parse_status(r#"{"configured": true, "text": "Last backup: just now."}"#);
+        assert_eq!(card(&n), ("Last backup: just now.", None));
     }
 
     #[test]

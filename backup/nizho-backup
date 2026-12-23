@@ -2,7 +2,8 @@
 """nizho-backup: encrypted backups of your files to a drive you choose.
 
     nizho-backup setup --to FOLDER   make an encrypted backup there and print the recovery key once
-    nizho-backup now                 back up your files now (the daily timer runs this too)
+    nizho-backup now                 back up your files now
+    nizho-backup now --scheduled     the daily timer's run: it waits while on battery at 20 % or less
     nizho-backup status [--json]     when the last backup ran, and whether the drive is connected
     nizho-backup list                list the saved backups
     nizho-backup snapshots --json    the saved backups as JSON: id and time, newest first
@@ -34,6 +35,8 @@ import tempfile
 
 EXCLUDES = [".cache", ".local/share/Trash", ".var/app/*/cache", ".var/app/*/.cache", "*/node_modules", ".thumbnails", ".config/nizho/backup.key"]
 KEEP = ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]
+LOW_PERCENT = 20
+WAITING_TEXT = f"Waiting for the charger. Battery is at {LOW_PERCENT} % or less."
 
 
 class Fail(Exception):
@@ -76,6 +79,45 @@ def save_config(cfg):
 
 def lock_path():
     return os.path.join(config_dir(), "backup.lock")
+
+
+def waiting_path():
+    """Present while a daily backup is waiting for the charger. nizho-priority starts it when you plug in."""
+    return os.path.join(config_dir(), "backup.waiting")
+
+
+def low_battery():
+    """True only on battery at LOW_PERCENT or less. Without a battery, or when in doubt, False."""
+    root = os.environ.get("NIZHO_BACKUP_PS") or "/sys/class/power_supply"
+
+    def read(supply, name):
+        try:
+            with open(os.path.join(root, supply, name)) as f:
+                return f.read().strip()
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    try:
+        supplies = os.listdir(root)
+    except OSError:
+        return False
+    levels = []
+    for s in supplies:
+        if read(s, "scope") == "Device":
+            continue  # a mouse or a game controller, not the computer
+        kind = read(s, "type") or ""
+        if kind == "Battery":
+            try:
+                now, full = read(s, "energy_now"), read(s, "energy_full")
+                if now is None or full is None:
+                    now, full = read(s, "capacity"), "100"
+                levels.append((int(now), int(full)))
+            except (TypeError, ValueError):
+                pass
+        elif (kind == "Mains" or kind.startswith("USB")) and read(s, "online") == "1":
+            return False
+    full = sum(f for _, f in levels)
+    return full > 0 and round(100 * sum(n for n, _ in levels) / full) <= LOW_PERCENT
 
 
 class Busy(Fail):
@@ -202,6 +244,12 @@ def note_failure(cfg):
 
 def cmd_now(a):
     cfg = need_config()
+    if a.scheduled and low_battery():
+        # Not a backup: last_ok is left alone and the marker says it is still due.
+        with open(waiting_path(), "w"):
+            pass
+        print(WAITING_TEXT)
+        return
     if not drive_connected(cfg):
         if a.quiet:
             return
@@ -224,6 +272,8 @@ def cmd_now(a):
     cfg.pop("last_failed", None)
     cfg.pop("failure_told", None)
     save_config(cfg)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(waiting_path())
     if partial:
         print("nizho-backup: the backup was saved, but some files could not be read and are not in it.", file=sys.stderr)
     if not a.quiet:
@@ -266,6 +316,9 @@ def cmd_status(a):
             info["text"] = "Last backup: " + ago(cfg["last_ok"])
         else:
             info["text"] = "No backup has finished yet"
+        info["waiting"] = os.path.exists(waiting_path()) and low_battery()
+        if info["waiting"]:
+            info["text"] = WAITING_TEXT[:-1]
         if not connected:
             info["text"] += ". The backup drive is not connected."
         else:
@@ -475,6 +528,8 @@ def find_restored(staging, rel):
 
 def cmd_tidy(a):
     cfg = need_config()
+    if a.scheduled and os.path.exists(waiting_path()):
+        return  # the daily run did not back up; it tidies when it does
     if not drive_connected(cfg):
         raise Fail("The backup drive is not connected: " + cfg["repo"])
     run_restic(cfg, ["forget", "--tag", "nizho", "--prune"] + KEEP, capture=True)
@@ -485,13 +540,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="nizho-backup", description="Encrypted backups of your files.")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("setup"); s.add_argument("--to", required=True); s.add_argument("--allow-home", action="store_true"); s.set_defaults(f=cmd_setup)
-    n = sub.add_parser("now"); n.add_argument("--quiet", action="store_true"); n.set_defaults(f=cmd_now)
+    n = sub.add_parser("now"); n.add_argument("--quiet", action="store_true"); n.add_argument("--scheduled", action="store_true"); n.set_defaults(f=cmd_now)
     t = sub.add_parser("status"); t.add_argument("--json", action="store_true"); t.set_defaults(f=cmd_status)
     sub.add_parser("list").set_defaults(f=cmd_list)
     r = sub.add_parser("restore"); r.add_argument("paths", nargs="+", metavar="PATH"); r.add_argument("--to", required=True); r.add_argument("--snapshot"); r.set_defaults(f=cmd_restore)
     q = sub.add_parser("snapshots"); q.add_argument("--json", action="store_true"); q.set_defaults(f=cmd_snapshots)
     l = sub.add_parser("ls"); l.add_argument("path", nargs="?"); l.add_argument("--snapshot"); l.add_argument("--json", action="store_true"); l.set_defaults(f=cmd_ls)
-    sub.add_parser("tidy").set_defaults(f=cmd_tidy)
+    y = sub.add_parser("tidy"); y.add_argument("--scheduled", action="store_true"); y.set_defaults(f=cmd_tidy)
     a = p.parse_args(argv)
     try:
         if a.cmd in ("setup", "now", "tidy", "restore"):

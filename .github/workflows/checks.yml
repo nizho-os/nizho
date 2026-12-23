@@ -305,6 +305,8 @@ jobs:
         run: cd apps && python3 -m unittest test_nizho_install
       - name: Test nizho-backup against the real restic
         run: sudo apt-get install -y restic && cd backup && python3 -m unittest test_nizho_backup
+      - name: Test that the daily backup waits on a low battery, against fake power supplies
+        run: cd backup && python3 -m unittest test_backup_power
       - name: Test nizho-import with real files
         run: cd import && python3 -I test_nizho_import.py
       - name: Test nizho-hwreport on fake system trees
