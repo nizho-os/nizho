@@ -406,8 +406,6 @@ jobs:
         run: |
           rustc --edition=2021 --test nizho-shell/nizho-perms/src/permissions.rs -o /tmp/perms-tests
           /tmp/perms-tests
-          rustc --edition=2021 --test nizho-shell/nizho-wifi/src/net.rs -o /tmp/wifi-tests
-          /tmp/wifi-tests
           rustc --edition=2021 --test nizho-shell/nizho-sound/src/audio.rs -o /tmp/sound-tests
           /tmp/sound-tests
           rustc --edition=2021 --test nizho-shell/nizho-update/src/operation.rs -o /tmp/update-tests

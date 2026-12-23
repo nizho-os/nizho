@@ -1,0 +1,445 @@
+use super::*;
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+fn network(ssid: &str, signal: u8, security: Security, in_use: bool, saved: bool) -> Network {
+    Network { ssid: ssid.as_bytes().to_vec(), name: ssid.into(), signal, security, in_use, saved: saved.then(|| "/p".into()) }
+}
+
+#[test]
+fn the_access_point_flags_say_what_to_ask_for() {
+    assert_eq!(classify(0, 0, 0), Security::Open);
+    assert_eq!(classify(1, 0, 0), Security::Wep);
+    assert_eq!(classify(1, 0, 0x188), Security::Psk);
+    assert_eq!(classify(1, 0, 0x100 | 0x400 | 0x88), Security::Psk); // WPA2 and WPA3 together
+    assert_eq!(classify(1, 0, 0x400 | 0x88), Security::Sae);
+    assert_eq!(classify(1, 0, 0x200 | 0x88), Security::Enterprise);
+    assert_eq!(classify(1, 0, 0x2000), Security::Enterprise);
+    assert_eq!(classify(1, 0, 0x800), Security::Owe);
+}
+
+#[test]
+fn one_row_per_network_with_the_used_and_saved_ones_first() {
+    let out = arrange(vec![
+        network("b", 90, Security::Psk, false, false),
+        network("a", 40, Security::Psk, false, true),
+        network("c", 20, Security::Psk, true, true),
+        network("c", 99, Security::Psk, false, true),
+        network("", 100, Security::Open, false, false),
+    ]);
+    let seen: Vec<(&str, u8)> = out.iter().map(|n| (n.name.as_str(), n.signal)).collect();
+    assert_eq!(seen, [("c", 20), ("a", 40), ("b", 90)]);
+}
+
+fn peap(domain: &str, ca: Option<&str>) -> Enterprise {
+    Enterprise { method: Method::Peap, identity: "student".into(), password: "pw".into(), domain: domain.into(),
+                 ca_file: ca.map(Into::into), client_cert: None, client_key: None, key_password: String::new() }
+}
+
+#[test]
+fn connect_stays_off_until_what_is_needed_is_there() {
+    let pw = |p: &str| Secret::Password(p.into());
+    assert!(missing(b"n", Security::Psk, &pw("short")).is_some());
+    assert_eq!(missing(b"n", Security::Psk, &pw("long enough")), None);
+    assert_eq!(missing(b"n", Security::Psk, &pw(&"a".repeat(64))), None);
+    assert!(missing(b"n", Security::Psk, &pw(&"z".repeat(64))).is_some());
+    assert_eq!(missing(b"n", Security::Sae, &pw("x")), None);
+    assert!(missing(b"", Security::Open, &Secret::None).is_some());
+    assert!(missing(&[b'a'; 33], Security::Open, &Secret::None).is_some());
+    let mut e = peap("", None);
+    assert_eq!(missing(b"n", Security::Enterprise, &Secret::Enterprise(e.clone())), None);
+    e.identity.clear();
+    assert!(missing(b"n", Security::Enterprise, &Secret::Enterprise(e.clone())).is_some());
+    let mut tls = peap("", None);
+    tls.method = Method::Tls;
+    assert!(missing(b"n", Security::Enterprise, &Secret::Enterprise(tls)).is_some());
+}
+
+fn get<'a>(s: &'a Settings, group: &str, key: &str) -> Option<&'a Value<'static>> {
+    s.get(group).and_then(|g| g.get(key))
+}
+
+#[test]
+fn an_enterprise_profile_checks_the_server_whenever_it_can() {
+    let build = |e: Enterprise| settings(b"college", Security::Enterprise, &Secret::Enterprise(e), false);
+    // Neither: the dialog warns, and nothing claims a check.
+    assert!(peap("", None).unverified());
+    let s = build(peap("", None));
+    assert!(get(&s, "802-1x", "system-ca-certs").is_none() && get(&s, "802-1x", "ca-cert").is_none());
+    assert_eq!(get(&s, "802-11-wireless-security", "key-mgmt"), Some(&Value::from("wpa-eap")));
+    assert_eq!(get(&s, "802-1x", "phase2-auth"), Some(&Value::from("mschapv2")));
+    // A server name: checked against the public authorities.
+    assert!(!peap("example.edu", None).unverified());
+    let s = build(peap(" example.edu ", None));
+    assert_eq!(get(&s, "802-1x", "domain-suffix-match"), Some(&Value::from("example.edu")));
+    assert_eq!(get(&s, "802-1x", "system-ca-certs"), Some(&Value::from(true)));
+    // A certificate file: that one, not the public list.
+    let s = build(peap("", Some("/home/u/ca.pem")));
+    assert_eq!(get(&s, "802-1x", "ca-cert"), Some(&Value::from(b"file:///home/u/ca.pem\0".to_vec())));
+    assert!(get(&s, "802-1x", "system-ca-certs").is_none());
+
+    let mut tls = peap("example.edu", None);
+    tls.method = Method::Tls;
+    tls.client_cert = Some("/c.pem".into());
+    tls.client_key = Some("/k.pem".into());
+    let s = build(tls);
+    assert!(get(&s, "802-1x", "password").is_none() && get(&s, "802-1x", "private-key").is_some());
+    assert_eq!(get(&s, "802-1x", "private-key-password-flags"), Some(&Value::from(4u32)));
+}
+
+#[test]
+fn personal_hidden_and_open_profiles() {
+    let pw = Secret::Password("secret-pass".into());
+    let s = settings(b"home", Security::Psk, &pw, true);
+    assert_eq!(get(&s, "802-11-wireless", "hidden"), Some(&Value::from(true)));
+    assert_eq!(get(&s, "802-11-wireless-security", "psk"), Some(&Value::from("secret-pass")));
+    assert_eq!(get(&s, "802-11-wireless-security", "key-mgmt"), Some(&Value::from("wpa-psk")));
+    let s = settings(b"home", Security::Sae, &pw, false);
+    assert_eq!(get(&s, "802-11-wireless-security", "key-mgmt"), Some(&Value::from("sae")));
+    assert!(get(&s, "802-11-wireless", "hidden").is_none());
+    let s = settings(b"cafe", Security::Open, &Secret::None, false);
+    assert!(!s.contains_key("802-11-wireless-security"));
+    // The default made-up address is left to NetworkManager.
+    assert!(get(&s, "802-11-wireless", "cloned-mac-address").is_none());
+}
+
+#[test]
+fn device_states_become_one_plain_outcome() {
+    let run = |sent: bool, states: &[(u32, u32)]| {
+        let mut w = Watch::new(sent);
+        states.iter().find_map(|&(s, r)| w.feed(s, r))
+    };
+    // Leaving the old network first must not count against the new one.
+    assert_eq!(run(true, &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)]), Some(Outcome::Connected));
+    assert_eq!(run(true, &[(40, 0), (50, 0), (60, 8)]), Some(Outcome::NotAccepted));
+    // A saved profile may be asked for its password; only giving up is a failure.
+    assert_eq!(run(false, &[(40, 0), (50, 0), (60, 0)]), None);
+    assert_eq!(run(false, &[(40, 0), (60, 0), (120, 7)]), Some(Outcome::NotAccepted));
+    assert_eq!(run(true, &[(40, 0), (50, 0), (120, 11)]), Some(Outcome::NoAnswer));
+    assert_eq!(run(true, &[(40, 0), (70, 0), (120, 5)]), Some(Outcome::NoAddress));
+    assert_eq!(run(true, &[(40, 0), (70, 0), (30, 17)]), Some(Outcome::NoAddress));
+    assert_eq!(run(true, &[(120, 53)]), Some(Outcome::NoAnswer));
+    assert_eq!(run(true, &[(40, 0), (120, 999)]), Some(Outcome::Failed));
+}
+
+#[test]
+fn each_outcome_has_its_own_words() {
+    let all = [Outcome::Connected, Outcome::SignIn, Outcome::NotAccepted, Outcome::NoAnswer, Outcome::NoAddress, Outcome::NotAllowed, Outcome::Failed];
+    let words: std::collections::HashSet<_> = all.iter().map(|o| explain(*o, Security::Psk)).collect();
+    assert_eq!(words.len(), all.len());
+    assert!(explain(Outcome::NotAccepted, Security::Enterprise).contains("user name"));
+}
+
+#[test]
+fn only_web_addresses_are_opened() {
+    assert_eq!(sign_in_uri("http://fedoraproject.org/static/hotspot.txt").as_deref(), Some("http://fedoraproject.org/static/hotspot.txt"));
+    for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "--help", "http://a b", "https://a\n"] {
+        assert!(sign_in_uri(bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn signal_words_follow_the_bar_bands() {
+    assert_eq!(signal_words(100), "Signal strength: excellent");
+    assert_eq!(signal_words(75), "Signal strength: excellent");
+    assert_eq!(signal_words(74), "Signal strength: good");
+    assert_eq!(signal_words(25), "Signal strength: fair");
+    assert_eq!(signal_words(24), "Signal strength: weak");
+    assert_eq!(signal_words(0), "Signal strength: weak");
+}
+
+// ── a fake NetworkManager on a private bus ──────────────────────────────────
+
+struct PrivateBus { daemon: Child, address: String, dir: std::path::PathBuf }
+
+impl PrivateBus {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("nizho-fake-bus-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("bus.conf");
+        // No service directories: nothing on the private bus can start another program.
+        std::fs::write(&config, format!(
+            "<busconfig><type>session</type><listen>unix:dir={}</listen><auth>EXTERNAL</auth>\
+             <policy context=\"default\"><allow send_destination=\"*\"/><allow receive_sender=\"*\"/><allow own=\"*\"/></policy></busconfig>\n",
+            dir.display())).unwrap();
+        let mut daemon = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display())).args(["--nofork", "--print-address=1"])
+            .stdout(Stdio::piped()).spawn().expect("dbus-daemon");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        Self { daemon, address: address.trim().to_string(), dir }
+    }
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+type Saved = HashMap<String, HashMap<String, OwnedValue>>;
+
+#[derive(Default)]
+struct World {
+    log: Vec<String>,
+    profiles: Vec<(String, Saved)>,
+    next: u32,
+    connectivity: u32,
+}
+type Shared = Arc<Mutex<World>>;
+
+const DEV: &str = "/org/freedesktop/NetworkManager/Devices/1";
+const APS: [(&str, u32, u32, u8); 6] = [
+    ("Test Home", 1, 0x188, 90),
+    ("Test College", 1, 0x288, 70),
+    ("Test Cafe", 0, 0, 55),
+    ("Test Portal", 0, 0, 45),
+    ("Test NoAddress", 1, 0x188, 35),
+    ("Test Silent", 1, 0x188, 15),
+];
+
+fn ap_path(i: usize) -> OwnedObjectPath {
+    ObjectPath::try_from(format!("{NM_PATH}/AccessPoint/{i}")).unwrap().into()
+}
+
+fn text(s: &Saved, group: &str, key: &str) -> String {
+    s.get(group).and_then(|g| g.get(key)).and_then(|v| <&str>::try_from(v).ok()).unwrap_or_default().to_string()
+}
+
+fn ssid_of(s: &Saved) -> String {
+    let bytes = s.get("802-11-wireless").and_then(|g| g.get("ssid")).and_then(|v| v.try_clone().ok()).and_then(|v| Vec::<u8>::try_from(v).ok());
+    String::from_utf8(bytes.unwrap_or_default()).unwrap()
+}
+
+/// The states a real device goes through. The right password is "right-pass".
+async fn play(conn: &zbus::Connection, world: &Shared, profile: &Saved) {
+    let ssid = ssid_of(profile);
+    let sent = if profile.contains_key("802-1x") { text(profile, "802-1x", "password") } else { text(profile, "802-11-wireless-security", "psk") };
+    let secured = profile.contains_key("802-11-wireless-security");
+    let states: &[(u32, u32)] = match ssid.as_str() {
+        "Test Silent" => &[(30, 60), (40, 0), (50, 0), (120, 11)],
+        _ if secured && sent != "right-pass" => &[(40, 0), (50, 0), (60, 8)],
+        "Test NoAddress" => &[(40, 0), (50, 0), (70, 0), (120, 5)],
+        _ => &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)],
+    };
+    world.lock().unwrap().connectivity = if ssid == "Test Portal" { 2 } else { 4 };
+    for &(state, reason) in states {
+        conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, 0u32, reason)).await.unwrap();
+    }
+}
+
+struct FakeManager(Shared);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager")]
+impl FakeManager {
+    fn get_devices(&self) -> Vec<OwnedObjectPath> { vec![ObjectPath::try_from(DEV).unwrap().into()] }
+    #[zbus(property)]
+    fn wireless_enabled(&self) -> bool { true }
+    #[zbus(property)]
+    fn connectivity(&self) -> u32 { self.0.lock().unwrap().connectivity }
+    #[zbus(property)]
+    fn connectivity_check_uri(&self) -> String { "http://check.example/hotspot.txt".into() }
+    fn check_connectivity(&self) -> u32 { self.0.lock().unwrap().connectivity }
+
+    #[zbus(name = "AddAndActivateConnection2")]
+    async fn add_and_activate(
+        &self,
+        profile: Saved,
+        _device: OwnedObjectPath,
+        _specific: OwnedObjectPath,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> (OwnedObjectPath, OwnedObjectPath, HashMap<String, OwnedValue>) {
+        let path = {
+            let mut w = self.0.lock().unwrap();
+            w.next += 1;
+            let persist = options.get("persist").and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").to_string();
+            w.log.push(format!("add {} {persist}", ssid_of(&profile)));
+            format!("{SETTINGS_PATH}/new{}", w.next)
+        };
+        server.at(path.as_str(), FakeProfile(self.0.clone(), path.clone())).await.unwrap();
+        let copy = profile.iter().map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect();
+        self.0.lock().unwrap().profiles.push((path.clone(), copy));
+        play(conn, &self.0, &profile).await;
+        let path: OwnedObjectPath = ObjectPath::try_from(path).unwrap().into();
+        (path.clone(), path, HashMap::new())
+    }
+
+    async fn activate_connection(
+        &self,
+        connection: OwnedObjectPath,
+        _device: OwnedObjectPath,
+        _specific: OwnedObjectPath,
+        #[zbus(connection)] conn: &zbus::Connection,
+    ) -> OwnedObjectPath {
+        let profile: Saved = {
+            let mut w = self.0.lock().unwrap();
+            w.log.push("activate".into());
+            w.profiles.iter().find(|(p, _)| p == connection.as_str()).unwrap().1.iter()
+                .map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect()
+        };
+        play(conn, &self.0, &profile).await;
+        connection
+    }
+
+    fn deactivate_connection(&self, _active: OwnedObjectPath) {
+        self.0.lock().unwrap().log.push("deactivate".into());
+    }
+}
+
+struct FakeSettings(Shared);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings")]
+impl FakeSettings {
+    fn list_connections(&self) -> Vec<OwnedObjectPath> {
+        self.0.lock().unwrap().profiles.iter().map(|(p, _)| ObjectPath::try_from(p.clone()).unwrap().into()).collect()
+    }
+}
+
+struct FakeProfile(Shared, String);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
+impl FakeProfile {
+    fn get_settings(&self) -> Saved {
+        let w = self.0.lock().unwrap();
+        let Some((_, s)) = w.profiles.iter().find(|(p, _)| *p == self.1) else { return Saved::new() };
+        // Real NetworkManager leaves the secrets out of this answer.
+        s.iter().map(|(k, v)| (k.clone(), v.iter().filter(|(a, _)| *a != "psk" && *a != "password")
+            .map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect()
+    }
+    fn save(&self) { self.0.lock().unwrap().log.push(format!("save {}", self.1)); }
+    fn delete(&self) {
+        let mut w = self.0.lock().unwrap();
+        w.log.push(format!("delete {}", self.1));
+        w.profiles.retain(|(p, _)| *p != self.1);
+    }
+}
+
+struct FakeDevice;
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
+impl FakeDevice {
+    #[zbus(property)]
+    fn device_type(&self) -> u32 { 2 }
+    #[zbus(property)]
+    fn active_connection(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/ActiveConnection/1")).unwrap().into() }
+}
+
+struct FakeWireless(i64);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
+impl FakeWireless {
+    #[zbus(property)]
+    fn last_scan(&self) -> i64 { self.0 }
+    #[zbus(property)]
+    fn active_access_point(&self) -> OwnedObjectPath { ap_path(2) }
+    fn request_scan(&mut self, _options: HashMap<String, OwnedValue>) { self.0 += 1; }
+    fn get_all_access_points(&self) -> Vec<OwnedObjectPath> { (0..APS.len()).map(ap_path).collect() }
+}
+
+struct FakeAp(usize);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl FakeAp {
+    #[zbus(property)]
+    fn ssid(&self) -> Vec<u8> { APS[self.0].0.as_bytes().to_vec() }
+    #[zbus(property)]
+    fn flags(&self) -> u32 { APS[self.0].1 }
+    #[zbus(property)]
+    fn wpa_flags(&self) -> u32 { 0 }
+    #[zbus(property)]
+    fn rsn_flags(&self) -> u32 { APS[self.0].2 }
+    #[zbus(property)]
+    fn strength(&self) -> u8 { APS[self.0].3 }
+}
+
+fn fake_nm(bus: &PrivateBus, world: &Shared) -> zbus::blocking::Connection {
+    let mut b = Builder::address(bus.address.as_str()).unwrap()
+        .serve_at(NM_PATH, FakeManager(world.clone())).unwrap()
+        .serve_at(SETTINGS_PATH, FakeSettings(world.clone())).unwrap()
+        .serve_at(DEV, FakeDevice).unwrap()
+        .serve_at(DEV, FakeWireless(1)).unwrap();
+    for i in 0..APS.len() { b = b.serve_at(ap_path(i), FakeAp(i)).unwrap(); }
+    b.name(NM).unwrap().build().unwrap()
+}
+
+#[test]
+fn listing_joining_saving_and_forgetting_against_a_fake() {
+    let bus = PrivateBus::new("nm");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let nm = Nm::on(&bus.address);
+    let log = || std::mem::take(&mut world.lock().unwrap().log);
+    let pw = |p: &str| Secret::Password(p.into());
+
+    let found = nm.list().unwrap().unwrap();
+    assert_eq!(found.networks.len(), 6);
+    let by = |name: &str| found.networks.iter().find(|n| n.name == name).unwrap();
+    assert!(by("Test Cafe").in_use && by("Test Cafe").security == Security::Open);
+    assert_eq!(by("Test College").security, Security::Enterprise);
+    assert!(by("Test Home").saved.is_none());
+
+    // A wrong password leaves nothing saved behind.
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("wrong-pass"), false, None), Outcome::NotAccepted);
+    assert_eq!(log(), ["add Test Home memory".to_string(), format!("delete {SETTINGS_PATH}/new1")]);
+    // The right one is written to disk only after it has connected.
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("right-pass"), false, None), Outcome::Connected);
+    assert_eq!(log(), ["add Test Home memory".to_string(), format!("save {SETTINGS_PATH}/new2")]);
+
+    let found = nm.list().unwrap().unwrap();
+    let saved = found.networks.iter().find(|n| n.name == "Test Home").unwrap().saved.clone().unwrap();
+
+    // Replacing a password removes the old profile only once the new one works.
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("wrong-pass"), false, Some(&saved)), Outcome::NotAccepted);
+    assert!(!log().contains(&format!("delete {saved}")));
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("right-pass"), false, Some(&saved)), Outcome::Connected);
+    assert!(log().contains(&format!("delete {saved}")));
+
+    assert_eq!(nm.join(b"Test NoAddress", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAddress);
+    assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAnswer);
+    assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::SignIn);
+    assert!(nm.list().unwrap().unwrap().portal);
+    assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
+    let college = Secret::Enterprise(peap("example.edu", None));
+    assert_eq!(nm.join(b"Test College", Security::Enterprise, &college, false, None), Outcome::NotAccepted);
+
+    let saved = nm.list().unwrap().unwrap().networks.into_iter().find(|n| n.name == "Test Portal").unwrap().saved.unwrap();
+    log();
+    // The fake forgets secrets the way NetworkManager does; an open network needs none.
+    assert_eq!(nm.connect_saved(&saved), Outcome::SignIn);
+    nm.disconnect().unwrap();
+    nm.forget(&saved).unwrap();
+    assert_eq!(log(), ["activate".to_string(), "deactivate".into(), format!("delete {saved}")]);
+}
+
+#[test]
+fn no_network_service_is_an_error_not_a_crash() {
+    let bus = PrivateBus::new("empty");
+    let nm = Nm::on(&bus.address);
+    assert!(nm.list().is_err());
+    assert_eq!(nm.join(b"x", Security::Open, &Secret::None, false, None), Outcome::Failed);
+    assert!(nm.forget("/org/x").is_err());
+}
+
+/// Not a test: a fake NetworkManager for looking at the window. Prints the bus address and waits.
+#[test]
+#[ignore]
+fn serve_fake() {
+    let bus = PrivateBus::new("serve");
+    let world: Shared = Default::default();
+    // One saved network, so Forget and the saved label show.
+    let home = settings(b"Test Home", Security::Psk, &Secret::Password("right-pass".into()), false);
+    let saved: Saved = home.into_iter().map(|(g, m)| (g.to_string(),
+        m.into_iter().map(|(k, v)| (k.to_string(), OwnedValue::try_from(v).unwrap())).collect())).collect();
+    let path = format!("{SETTINGS_PATH}/home");
+    world.lock().unwrap().profiles.push((path.clone(), saved));
+    let fake = fake_nm(&bus, &world);
+    fake.object_server().at(path.as_str(), FakeProfile(world.clone(), path.clone())).unwrap();
+    println!("FAKE_BUS={}", bus.address);
+    let secs = std::env::var("NIZHO_FAKE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    std::thread::sleep(Duration::from_secs(secs));
+}

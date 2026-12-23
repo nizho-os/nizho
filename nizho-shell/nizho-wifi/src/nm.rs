@@ -1,0 +1,515 @@
+//! NetworkManager over D-Bus: the networks in range, joining them, and the words for each outcome.
+//! Nothing here touches the screen. Every call blocks, so the window runs them on a worker.
+//!
+//! Passwords travel only in D-Bus messages to NetworkManager, never on a command line (where any
+//! program on the computer could read them with `ps`).
+use std::collections::HashMap;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use zbus::blocking::{connection::Builder, proxy, Connection, Proxy};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+
+const NM: &str = "org.freedesktop.NetworkManager";
+const NM_PATH: &str = "/org/freedesktop/NetworkManager";
+const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+
+/// How long a new connection may take before we call it unanswered.
+const NEW_WAIT: Duration = Duration::from_secs(60);
+/// A saved one may stop to ask for its password in the desktop's own box.
+const SAVED_WAIT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Security {
+    Open,
+    /// Encrypted without a password (Enhanced Open).
+    Owe,
+    Wep,
+    /// A shared password (WPA2, or WPA2 and WPA3).
+    Psk,
+    /// A shared password, WPA3 only.
+    Sae,
+    /// A user name of your own (802.1X).
+    Enterprise,
+}
+
+/// NM80211ApFlags and NM80211ApSecurityFlags.
+pub fn classify(flags: u32, wpa: u32, rsn: u32) -> Security {
+    let all = wpa | rsn;
+    if all & (0x200 | 0x2000) != 0 { Security::Enterprise }
+    else if all & 0x100 != 0 { Security::Psk }
+    else if all & 0x400 != 0 { Security::Sae }
+    else if all & (0x800 | 0x1000) != 0 { Security::Owe }
+    else if flags & 1 != 0 { Security::Wep }
+    else { Security::Open }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Network {
+    /// The name as bytes, which is what joining it needs.
+    pub ssid: Vec<u8>,
+    pub name: String,
+    pub signal: u8,
+    pub security: Security,
+    pub in_use: bool,
+    /// The saved profile for this name, if there is one.
+    pub saved: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Listing {
+    pub networks: Vec<Network>,
+    pub wifi_off: bool,
+    /// The network in use wants a sign-in on a web page first.
+    pub portal: bool,
+}
+
+/// One row per name and kind of security: the access point in use, else the strongest. In use
+/// first, then saved, then by signal.
+pub fn arrange(mut seen: Vec<Network>) -> Vec<Network> {
+    seen.retain(|n| !n.ssid.is_empty());
+    seen.sort_by(|a, b| b.in_use.cmp(&a.in_use).then(b.signal.cmp(&a.signal)));
+    let mut have = std::collections::HashSet::new();
+    seen.retain(|n| have.insert((n.ssid.clone(), n.security == Security::Enterprise, matches!(n.security, Security::Open | Security::Owe))));
+    seen.sort_by(|a, b| b.in_use.cmp(&a.in_use).then(b.saved.is_some().cmp(&a.saved.is_some())).then(b.signal.cmp(&a.signal)));
+    seen
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Method { Peap, Ttls, Tls }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Enterprise {
+    pub method: Method,
+    pub identity: String,
+    pub password: String,
+    /// The sign-in server's name, or the end of it (NetworkManager's domain-suffix-match).
+    pub domain: String,
+    /// A certificate file from the network's owner. None means the public authorities this computer
+    /// already has, which are only a check together with a server name.
+    pub ca_file: Option<String>,
+    pub client_cert: Option<String>,
+    pub client_key: Option<String>,
+    pub key_password: String,
+}
+
+impl Enterprise {
+    /// Nothing tells this computer which sign-in server is the right one.
+    pub fn unverified(&self) -> bool {
+        self.domain.trim().is_empty() && self.ca_file.is_none()
+    }
+}
+
+pub const WARN_PASSWORD: &str = "Without the server name or a certificate, a fake network with the same name could read your password.";
+pub const WARN_CERTIFICATE: &str = "Without the server name or a certificate, this computer cannot tell a fake network with the same name from the real one.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Secret {
+    None,
+    Password(String),
+    Enterprise(Enterprise),
+}
+
+/// Why the Connect button is not ready, or None when it is.
+pub fn missing(name: &[u8], security: Security, secret: &Secret) -> Option<&'static str> {
+    if name.is_empty() || name.len() > 32 { return Some("Type the network name (32 characters at most)."); }
+    match (security, secret) {
+        (Security::Open | Security::Owe, _) => None,
+        (Security::Psk, Secret::Password(p)) => {
+            let ok = (8..=63).contains(&p.len()) || (p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+            (!ok).then_some("The password has 8 to 63 characters.")
+        }
+        (Security::Sae | Security::Wep, Secret::Password(p)) => p.is_empty().then_some("Type the password."),
+        (Security::Enterprise, Secret::Enterprise(e)) => {
+            if e.identity.is_empty() { return Some("Type your user name."); }
+            match e.method {
+                Method::Peap | Method::Ttls => e.password.is_empty().then_some("Type your password."),
+                Method::Tls => (e.client_cert.is_none() || e.client_key.is_none())
+                    .then_some("Choose your certificate and its private key."),
+            }
+        }
+        _ => Some("Type the password."),
+    }
+}
+
+pub type Settings = HashMap<&'static str, HashMap<&'static str, Value<'static>>>;
+
+/// NetworkManager's way of naming a file: a byte string "file://…" ending in a zero byte.
+fn file_value(path: &str) -> Value<'static> {
+    let mut bytes = format!("file://{path}").into_bytes();
+    bytes.push(0);
+    Value::from(bytes)
+}
+
+/// The profile NetworkManager is asked to create. It fills in everything left out here, including
+/// the made-up hardware address Nizho sets as the default.
+pub fn settings(ssid: &[u8], security: Security, secret: &Secret, hidden: bool) -> Settings {
+    let mut all = Settings::new();
+    all.insert("connection", HashMap::from([
+        ("id", Value::from(String::from_utf8_lossy(ssid).into_owned())),
+        ("type", Value::from("802-11-wireless")),
+    ]));
+    let mut wifi = HashMap::from([("ssid", Value::from(ssid.to_vec()))]);
+    if hidden { wifi.insert("hidden", Value::from(true)); }
+    all.insert("802-11-wireless", wifi);
+
+    let key_mgmt = match security {
+        Security::Open => return all,
+        Security::Owe => "owe",
+        Security::Wep => "none",
+        Security::Psk => "wpa-psk",
+        Security::Sae => "sae",
+        Security::Enterprise => "wpa-eap",
+    };
+    let mut lock = HashMap::from([("key-mgmt", Value::from(key_mgmt))]);
+    match secret {
+        Secret::Password(p) if security == Security::Wep => { lock.insert("wep-key0", Value::from(p.clone())); }
+        Secret::Password(p) => { lock.insert("psk", Value::from(p.clone())); }
+        _ => {}
+    }
+    all.insert("802-11-wireless-security", lock);
+
+    if let Secret::Enterprise(e) = secret {
+        let eap = match e.method { Method::Peap => "peap", Method::Ttls => "ttls", Method::Tls => "tls" };
+        let mut x = HashMap::from([
+            ("eap", Value::from(vec![eap.to_string()])),
+            ("identity", Value::from(e.identity.clone())),
+        ]);
+        match e.method {
+            Method::Peap => { x.insert("phase2-auth", Value::from("mschapv2")); }
+            Method::Ttls => { x.insert("phase2-auth", Value::from("pap")); }
+            Method::Tls => {
+                if let Some(f) = &e.client_cert { x.insert("client-cert", file_value(f)); }
+                if let Some(f) = &e.client_key { x.insert("private-key", file_value(f)); }
+                if e.key_password.is_empty() {
+                    x.insert("private-key-password-flags", Value::from(4u32)); // none needed
+                } else {
+                    x.insert("private-key-password", Value::from(e.key_password.clone()));
+                }
+            }
+        }
+        if e.method != Method::Tls { x.insert("password", Value::from(e.password.clone())); }
+        let domain = e.domain.trim();
+        if !domain.is_empty() { x.insert("domain-suffix-match", Value::from(domain.to_string())); }
+        match &e.ca_file {
+            Some(f) => { x.insert("ca-cert", file_value(f)); }
+            // A server name means nothing unless the certificate carrying it is checked too.
+            None if !domain.is_empty() => { x.insert("system-ca-certs", Value::from(true)); }
+            None => {}
+        }
+        all.insert("802-1x", x);
+    }
+    all
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    Connected,
+    /// Connected, but a web page wants a sign-in first.
+    SignIn,
+    NotAccepted,
+    NoAnswer,
+    NoAddress,
+    NotAllowed,
+    Failed,
+}
+
+pub fn explain(outcome: Outcome, security: Security) -> &'static str {
+    match outcome {
+        Outcome::Connected => "Connected.",
+        Outcome::SignIn => "Connected, but this network needs you to sign in on a web page.",
+        Outcome::NotAccepted if security == Security::Enterprise =>
+            "The network did not accept the sign-in. Check the user name, password, server name and certificate.",
+        Outcome::NotAccepted => "The password was not accepted.",
+        Outcome::NoAnswer => "The network did not answer. Move closer and try again.",
+        Outcome::NoAddress => "The network gave this computer no address, so it cannot be used. Try again, or restart the router.",
+        Outcome::NotAllowed => "This account is not allowed to change network settings.",
+        Outcome::Failed => "Could not connect to this network.",
+    }
+}
+
+/// Follows the device's state changes for one attempt.
+pub struct Watch {
+    /// We sent the secrets ourselves, so being asked for them again means they were turned down.
+    /// A saved profile may keep its password with the desktop, and then asking is normal.
+    secrets_sent: bool,
+    started: bool,
+}
+
+impl Watch {
+    pub fn new(secrets_sent: bool) -> Self {
+        Watch { secrets_sent, started: false }
+    }
+
+    /// `state` and `reason` are NMDeviceState and NMDeviceStateReason.
+    pub fn feed(&mut self, state: u32, reason: u32) -> Option<Outcome> {
+        // Changes before "prepare" belong to the connection being left.
+        if state == 40 { self.started = true; }
+        match state {
+            _ if !self.started && state != 120 => None,
+            100 => Some(Outcome::Connected),
+            60 if self.secrets_sent => Some(Outcome::NotAccepted),
+            20 | 30 | 120 => Some(match reason {
+                7 => Outcome::NotAccepted,
+                8 | 10 | 11 | 53 => Outcome::NoAnswer,
+                5 | 6 | 15 | 16 | 17 => Outcome::NoAddress,
+                _ => Outcome::Failed,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Only a web address is ever handed to the browser.
+pub fn sign_in_uri(uri: &str) -> Option<String> {
+    let ok = (uri.starts_with("http://") || uri.starts_with("https://")) && !uri.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| uri.to_string())
+}
+
+fn words(e: &zbus::Error) -> Outcome {
+    match e {
+        zbus::Error::MethodError(name, _, _) if name.as_str().ends_with("PermissionDenied") || name.as_str().ends_with("AccessDenied") => Outcome::NotAllowed,
+        _ => Outcome::Failed,
+    }
+}
+
+#[derive(Clone)]
+pub struct Nm {
+    /// None means the system bus.
+    bus: Option<String>,
+}
+
+impl Nm {
+    pub fn system() -> Self {
+        Nm { bus: None }
+    }
+
+    #[cfg(test)]
+    pub fn on(address: &str) -> Self {
+        Nm { bus: Some(address.into()) }
+    }
+
+    fn connection(&self) -> zbus::Result<Connection> {
+        let builder = match &self.bus {
+            Some(a) => Builder::address(a.as_str())?,
+            None => Builder::system()?,
+        };
+        builder.method_timeout(Duration::from_secs(90)).build()
+    }
+
+    fn proxy<'a>(conn: &Connection, path: &str, iface: &'static str) -> zbus::Result<Proxy<'a>> {
+        proxy::Builder::new(conn)
+            .destination(NM)?
+            .path(path.to_owned())?
+            .interface(iface)?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+    }
+
+    fn wifi_device(conn: &Connection) -> zbus::Result<Option<String>> {
+        let manager = Self::proxy(conn, NM_PATH, NM)?;
+        let devices: Vec<OwnedObjectPath> = manager.call("GetDevices", &())?;
+        for path in devices {
+            let kind: u32 = Self::proxy(conn, path.as_str(), DEVICE)?.get_property("DeviceType")?;
+            if kind == 2 { return Ok(Some(path.as_str().into())); }
+        }
+        Ok(None)
+    }
+
+    /// Saved Wi-Fi profiles (not hotspots): name bytes and object path.
+    fn saved(conn: &Connection) -> zbus::Result<Vec<(Vec<u8>, String)>> {
+        let list: Vec<OwnedObjectPath> = Self::proxy(conn, SETTINGS_PATH, SETTINGS)?.call("ListConnections", &())?;
+        Ok(list.iter().filter_map(|path| {
+            // One unreadable profile (another account's, say) must not hide the rest.
+            let all: HashMap<String, HashMap<String, OwnedValue>> =
+                Self::proxy(conn, path.as_str(), PROFILE).ok()?.call("GetSettings", &()).ok()?;
+            let wifi = all.get("802-11-wireless")?;
+            if wifi.get("mode").and_then(|v| <&str>::try_from(v).ok()) == Some("ap") { return None; }
+            let ssid = Vec::<u8>::try_from(wifi.get("ssid")?.try_clone().ok()?).ok()?;
+            Some((ssid, path.as_str().to_string()))
+        }).collect())
+    }
+
+    /// The networks in range. None when this computer has no Wi-Fi adapter.
+    pub fn list(&self) -> zbus::Result<Option<Listing>> {
+        let conn = self.connection()?;
+        let manager = Self::proxy(&conn, NM_PATH, NM)?;
+        let Some(device) = Self::wifi_device(&conn)? else { return Ok(None) };
+        if !manager.get_property::<bool>("WirelessEnabled")? {
+            return Ok(Some(Listing { wifi_off: true, ..Default::default() }));
+        }
+        let wireless = Self::proxy(&conn, &device, WIRELESS)?;
+        let before: i64 = wireless.get_property("LastScan").unwrap_or(-1);
+        // A refused scan (one just ran) leaves the list NetworkManager already has.
+        if wireless.call::<_, _, ()>("RequestScan", &(HashMap::<&str, Value>::new(),)).is_ok() {
+            let until = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < until && wireless.get_property::<i64>("LastScan").unwrap_or(-1) == before {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        let saved = Self::saved(&conn)?;
+        let active: OwnedObjectPath = wireless.get_property("ActiveAccessPoint")?;
+        let points: Vec<OwnedObjectPath> = wireless.call("GetAllAccessPoints", &())?;
+        let seen = points.iter().filter_map(|path| {
+            // An access point can go out of range between the list and the question.
+            let ap = Self::proxy(&conn, path.as_str(), AP).ok()?;
+            let ssid: Vec<u8> = ap.get_property("Ssid").ok()?;
+            let security = classify(ap.get_property("Flags").ok()?, ap.get_property("WpaFlags").ok()?, ap.get_property("RsnFlags").ok()?);
+            Some(Network {
+                name: String::from_utf8_lossy(&ssid).into_owned(),
+                signal: ap.get_property("Strength").ok()?,
+                security,
+                in_use: path == &active,
+                saved: saved.iter().find(|(s, _)| *s == ssid).map(|(_, p)| p.clone()),
+                ssid,
+            })
+        }).collect();
+        let portal = manager.get_property::<u32>("Connectivity").unwrap_or(0) == 2;
+        Ok(Some(Listing { networks: arrange(seen), wifi_off: false, portal }))
+    }
+
+    /// Joins a network that has no saved profile (or whose saved password is being replaced). The
+    /// new profile is kept only if it connects.
+    pub fn join(&self, ssid: &[u8], security: Security, secret: &Secret, hidden: bool, replaces: Option<&str>) -> Outcome {
+        let profile = settings(ssid, security, secret, hidden);
+        let secrets = !matches!(secret, Secret::None);
+        self.attempt(secrets, NEW_WAIT, |conn, device| {
+            let manager = Self::proxy(conn, NM_PATH, NM)?;
+            let device = ObjectPath::try_from(device)?;
+            let any = ObjectPath::try_from("/")?;
+            // "memory": nothing is written to disk until the connection has worked.
+            let options = HashMap::from([("persist", Value::from("memory"))]);
+            let (made, _active, _): (OwnedObjectPath, OwnedObjectPath, HashMap<String, OwnedValue>) =
+                manager.call("AddAndActivateConnection2", &(profile, device, any, options))?;
+            Ok(made.as_str().to_string())
+        }, |conn, made, outcome| {
+            let made = Self::proxy(conn, made, PROFILE)?;
+            if outcome == Outcome::Connected {
+                made.call::<_, _, ()>("Save", &())?;
+                if let Some(old) = replaces {
+                    Self::proxy(conn, old, PROFILE)?.call::<_, _, ()>("Delete", &())?;
+                }
+            } else {
+                made.call::<_, _, ()>("Delete", &())?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn connect_saved(&self, profile: &str) -> Outcome {
+        self.attempt(false, SAVED_WAIT, |conn, device| {
+            let manager = Self::proxy(conn, NM_PATH, NM)?;
+            let args = (ObjectPath::try_from(profile)?, ObjectPath::try_from(device)?, ObjectPath::try_from("/")?);
+            let active: OwnedObjectPath = manager.call("ActivateConnection", &args)?;
+            Ok(active.as_str().to_string())
+        }, |conn, active, outcome| {
+            if outcome != Outcome::Connected {
+                // Stops NetworkManager asking again in the background.
+                let path = ObjectPath::try_from(active)?;
+                Self::proxy(conn, NM_PATH, NM)?.call::<_, _, ()>("DeactivateConnection", &(path,))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Watches the Wi-Fi device while `start` asks for a connection, then lets `finish` tidy up.
+    fn attempt(
+        &self,
+        secrets_sent: bool,
+        wait: Duration,
+        start: impl FnOnce(&Connection, &str) -> zbus::Result<String>,
+        finish: impl FnOnce(&Connection, &str, Outcome) -> zbus::Result<()>,
+    ) -> Outcome {
+        let run = || -> zbus::Result<Outcome> {
+            let conn = self.connection()?;
+            let Some(device) = Self::wifi_device(&conn)? else { return Ok(Outcome::Failed) };
+            // Listen first: a quick failure must not slip past. The listener has a bus connection of
+            // its own so that closing it ends the thread.
+            let ears = self.connection()?;
+            let signals = Self::proxy(&ears, &device, DEVICE)?.receive_signal("StateChanged")?;
+            let (tx, rx) = mpsc::channel::<(u32, u32)>();
+            let listener = std::thread::spawn(move || {
+                for message in signals {
+                    let Ok((new, _old, reason)) = message.body().deserialize::<(u32, u32, u32)>() else { continue };
+                    if tx.send((new, reason)).is_err() { break; }
+                }
+            });
+            let made = start(&conn, &device);
+            let outcome = made.is_ok().then(|| {
+                let mut watch = Watch::new(secrets_sent);
+                let until = Instant::now() + wait;
+                loop {
+                    let Ok((state, reason)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+                        break Outcome::NoAnswer;
+                    };
+                    if let Some(end) = watch.feed(state, reason) { break end; }
+                }
+            });
+            drop(rx);
+            let _ = ears.close();
+            let _ = listener.join();
+            let made = made?;
+            let Some(outcome) = outcome else { return Ok(Outcome::Failed) };
+            // The connection is up or down already; a failed tidy-up must not change what is said.
+            let _ = finish(&conn, &made, outcome);
+            if outcome == Outcome::Connected {
+                let manager = Self::proxy(&conn, NM_PATH, NM)?;
+                if manager.call::<_, _, u32>("CheckConnectivity", &()).is_ok_and(|c| c == 2) {
+                    return Ok(Outcome::SignIn);
+                }
+            }
+            Ok(outcome)
+        };
+        run().unwrap_or_else(|e| words(&e))
+    }
+
+    pub fn disconnect(&self) -> Result<(), &'static str> {
+        let run = || -> zbus::Result<()> {
+            let conn = self.connection()?;
+            let Some(device) = Self::wifi_device(&conn)? else { return Ok(()) };
+            let active: OwnedObjectPath = Self::proxy(&conn, &device, DEVICE)?.get_property("ActiveConnection")?;
+            Self::proxy(&conn, NM_PATH, NM)?.call("DeactivateConnection", &(active,))
+        };
+        run().map_err(|_| "Could not disconnect. Try again.")
+    }
+
+    pub fn forget(&self, profile: &str) -> Result<(), &'static str> {
+        let run = || -> zbus::Result<()> { Self::proxy(&self.connection()?, profile, PROFILE)?.call("Delete", &()) };
+        run().map_err(|_| "Could not forget this network. Try again.")
+    }
+
+    /// The page NetworkManager uses to spot a sign-in network; opening it shows that sign-in.
+    pub fn sign_in_page(&self) -> Option<String> {
+        let conn = self.connection().ok()?;
+        let uri: String = Self::proxy(&conn, NM_PATH, NM).ok()?.get_property("ConnectivityCheckUri").ok()?;
+        sign_in_uri(&uri)
+    }
+}
+
+/// The signal in words. The bar glyphs mean nothing to a screen reader.
+pub fn signal_words(signal: u8) -> &'static str {
+    match signal {
+        75.. => "Signal strength: excellent",
+        50..=74 => "Signal strength: good",
+        25..=49 => "Signal strength: fair",
+        _ => "Signal strength: weak",
+    }
+}
+
+pub fn signal_bars(signal: u8) -> &'static str {
+    match signal {
+        75.. => "▂▄▆█",
+        50..=74 => "▂▄▆░",
+        25..=49 => "▂▄░░",
+        _ => "▂░░░",
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

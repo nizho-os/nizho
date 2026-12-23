@@ -1210,6 +1210,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "nizho-shell-common",
+ "zbus 5.19.0",
 ]
 
 [[package]]

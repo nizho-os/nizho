@@ -47,7 +47,7 @@ account you created in setup.
 
 GUI apps that shell out to hardware tools (bluetoothctl, brightnessctl) hang
 forever in a VM with no such hardware — anything of the sort must run under
-`timeout` (see `nizho-shell/nizho-wifi/src/net.rs` for the pattern).
+`timeout` (see `nizho-shell/nizho-sound/src/audio.rs` for the pattern).
 
 ## Quality engineering (the current phase)
 
