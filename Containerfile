@@ -162,6 +162,14 @@ COPY system/nizho-home-network /usr/libexec/nizho-home-network
 COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org.nizho.home-network.policy
 COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
+# Hotspot: the root helper that lists devices and stops an address, its polkit action, the session-bus
+# file that starts /usr/bin/nizho-hotspot on demand, and the dispatcher script that runs the helper
+# when a Wi-Fi card goes up or down (in no-wait.d, linked below, so no other script waits for it).
+# No Settings page and no menu entry use them yet.
+COPY system/nizho-hotspot-devices /usr/libexec/nizho-hotspot-devices
+COPY system/polkit/org.nizho.hotspot-devices.policy /usr/share/polkit-1/actions/org.nizho.hotspot-devices.policy
+COPY system/dbus-1-org.nizho.Hotspot.service /usr/share/dbus-1/services/org.nizho.Hotspot.service
+COPY system/NetworkManager/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
@@ -351,6 +359,7 @@ COPY --from=shell-builder /build/target/release/nizho-meeting /usr/bin/nizho-mee
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
 COPY --from=shell-builder /build/target/release/nizho-privacy-dots /usr/bin/nizho-privacy-dots
 COPY --from=shell-builder /build/target/release/nizho-priority /usr/bin/nizho-priority
+COPY --from=shell-builder /build/target/release/nizho-hotspot /usr/bin/nizho-hotspot
 COPY --from=builder /nizho-install/target/x86_64-unknown-linux-musl/release/nizho-install /usr/libexec/nizho-install
 COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-install-ui
 COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
@@ -1039,7 +1048,24 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     ! rpm -qa '*abrt*' | grep -q . && \
     test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
     rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
+# Hotspot: what /usr/libexec/nizho-hotspot-devices runs by fixed path. iw reads the joined devices,
+# nft holds the rule that stops a blocked address.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
+    dnf install --setopt=keepcache=True -y -q iw nftables && \
+    test -x /usr/sbin/iw && test -x /usr/sbin/nft && test -x /usr/bin/nmcli && test -x /usr/bin/systemd-run && test -x /usr/bin/pkexec
 COPY --from=files / /
+# Hotspot: wpa_supplicant gets "-O /run/wpa_supplicant", so each Wi-Fi card NetworkManager hands it has a
+# control socket there (root only). The helper uses it to disconnect a blocked address and refuse it.
+# "-g" is not used: with a missing folder wpa_supplicant would not start at all, which would end all Wi-Fi.
+# The build stops if Fedora's file no longer has the OTHER_ARGS line its service reads.
+RUN chmod 755 /usr/libexec/nizho-hotspot-devices /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot && \
+    ln -s no-wait.d/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot && \
+    test -x /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot && \
+    grep -q '^EnvironmentFile=-\?/etc/sysconfig/wpa_supplicant' /usr/lib/systemd/system/wpa_supplicant.service && \
+    grep -q 'OTHER_ARGS' /usr/lib/systemd/system/wpa_supplicant.service && \
+    grep -q '^OTHER_ARGS="[^"]*"$' /etc/sysconfig/wpa_supplicant && \
+    sed -i 's|^OTHER_ARGS="\([^"]*\)"$|OTHER_ARGS="\1 -O /run/wpa_supplicant"|' /etc/sysconfig/wpa_supplicant && \
+    grep -q '^OTHER_ARGS=".* -O /run/wpa_supplicant"$' /etc/sysconfig/wpa_supplicant
 # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
 # (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.
@@ -1152,7 +1178,7 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-hotspot \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
 # The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for
