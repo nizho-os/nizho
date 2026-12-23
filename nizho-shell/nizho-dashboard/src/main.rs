@@ -1,6 +1,6 @@
-mod dbus;
-mod state;
 mod ui;
+
+use nizho_dashboard::{dbus, state};
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

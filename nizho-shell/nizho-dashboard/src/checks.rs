@@ -1,0 +1,259 @@
+//! What each of the six settings' state means, in rows, a count and words. The
+//! dashboard window and the Settings page show the same answers.
+
+use crate::state::DashboardState;
+use gtk4::glib;
+use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// "4:07:33 PM" -> "4:07 PM", "16:07:33" -> "16:07". The time follows the system's language settings
+/// (12 or 24 hours), like the clock in the top bar, instead of a fixed 24-hour format. Anything that
+/// does not look like hours:minutes:seconds is returned unchanged.
+pub fn without_seconds(full: &str) -> String {
+    let mut parts = full.splitn(3, ':');
+    let (Some(h), Some(m), Some(rest)) = (parts.next(), parts.next(), parts.next()) else { return full.to_string() };
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits != 2 || h.is_empty() || m.len() != 2 || !m.chars().all(|c| c.is_ascii_digit()) {
+        return full.to_string();
+    }
+    format!("{h}:{m}{}", &rest[digits..])
+}
+
+pub fn clock_text(dt: &glib::DateTime) -> String {
+    dt.format("%X").map(|s| without_seconds(&s)).unwrap_or_else(|_| "??:??".to_string())
+}
+
+/// The service's last check as local date and time, never the raw epoch number.
+pub fn last_check_text(secs: u64) -> String {
+    if secs == 0 {
+        return "not yet".to_string();
+    }
+    i64::try_from(secs).ok()
+        .and_then(|t| glib::DateTime::from_unix_local(t).ok())
+        .and_then(|dt| dt.format("%x %X").ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "unreadable".to_string())
+}
+
+pub fn ago(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs} s ago"),
+        60..=3599 => format!("{} min ago", secs / 60),
+        _ => format!("{} h ago", secs / 3600),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
+
+impl Row {
+    /// The words for the state.
+    pub fn words(self) -> &'static str {
+        match self {
+            Row::Checking => "Checking…",
+            Row::Configured => "Configured",
+            Row::Attention => "Needs attention",
+            Row::Unavailable => "Unavailable",
+            Row::Stale => "Not recently checked",
+            Row::OffHere => "Off on this network",
+            Row::Paused => "Paused for sign-in",
+            // Encrypted DNS is set up but its server can't be reached here. The
+            // note under the list says so, and Re-apply cannot change a network.
+            Row::Blocked => "Needs attention",
+            // Neither in place nor a fault: the VPN the user turned on answers the lookups.
+            Row::Vpn => "Using the VPN's DNS",
+        }
+    }
+
+    /// The longer line under a row that needs one.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            Row::Vpn => Some(VPN_DNS_NOTE),
+            Row::OffHere => Some("You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."),
+            Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."),
+            Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
+            _ => None,
+        }
+    }
+}
+
+/// Shown under the DNS row while a VPN's own DNS server answers the lookups.
+pub const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends within a minute after the VPN is turned off.";
+
+/// The exceptions the user turned on, named next to the count so it never reads as all closed:
+/// "phone link on at home". None when there are none.
+pub fn exceptions_note(phone: bool, remote: bool) -> Option<&'static str> {
+    match (phone, remote) {
+        (true, true) => Some("phone link and remote login on at home"),
+        (true, false) => Some("phone link on at home"),
+        (false, true) => Some("remote login on at home"),
+        (false, false) => None,
+    }
+}
+
+/// "6 of 6 settings in place", "5 of 6 in place, 1 needs attention", or that nothing can be checked.
+pub fn summary_title(states: &[Row]) -> String {
+    if states.iter().all(|s| matches!(s, Row::Unavailable)) {
+        return "Can't check right now".to_string();
+    }
+    if states.iter().any(|s| *s == Row::Checking) {
+        return "Checking…".to_string();
+    }
+    let n = states.len();
+    let in_place = states.iter().filter(|s| **s == Row::Configured).count();
+    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
+    match attention {
+        0 if in_place == n => format!("{n} of {n} settings in place"),
+        0 => format!("{in_place} of {n} settings in place"),
+        1 => format!("{in_place} of {n} in place, 1 needs attention"),
+        a => format!("{in_place} of {n} in place, {a} need attention"),
+    }
+}
+
+/// How nizhod's DNS status is shown in the list. A server that can't be reached
+/// needs attention; no lookups and no server connection means it can't be checked, so
+/// it is unavailable and not counted as in place.
+pub fn dns_row(status: &DnsStatus) -> Row {
+    match status {
+        DnsStatus::Unknown(_) => Row::Checking,
+        DnsStatus::ForcedPlaintext => Row::OffHere,
+        DnsStatus::PausedForSignIn => Row::Paused,
+        DnsStatus::VpnDns => Row::Vpn,
+        DnsStatus::ServerUnreachable => Row::Blocked,
+        DnsStatus::Offline => Row::Unavailable,
+        d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
+    }
+}
+
+/// The six settings in the order they are listed: DNS, network address, computer
+/// name, IPv6, sandboxed browser, firewall. An old check confirms nothing.
+pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
+    if !s.available {
+        return [Row::Unavailable; 6];
+    }
+    let b = |v: bool| if v { Row::Configured } else { Row::Attention };
+    let sandbox = match (&s.sandbox_status, &s.browser_sandbox) {
+        (SandboxStatus::Unknown(_), _) | (_, BrowserSandbox::Unknown(_)) => Row::Checking,
+        (st, br) => b(st.is_active() && br.is_isolated()),
+    };
+    let stale = !s.check_is_fresh_at(now);
+    [dns_row(&s.dns_status), b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)]
+        .map(|st| if stale && st != Row::Checking { Row::Stale } else { st })
+}
+
+/// When the settings were last checked, or why that cannot be said.
+pub fn checked_text(s: &DashboardState, now: u64) -> String {
+    if !s.available {
+        "The Nizho privacy service isn't answering. Statuses can't be shown until it does.".to_string()
+    } else if s.last_check == 0 {
+        "Waiting for the privacy service's first check…".to_string()
+    } else if s.last_check > now {
+        "The check time is in the future. These settings are not confirmed.".to_string()
+    } else if !s.check_is_fresh_at(now) {
+        format!("Last checked {}. These may be out of date.", ago(now - s.last_check))
+    } else {
+        format!("Checked {}.", ago(now.saturating_sub(s.last_check)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_summary_counts_settings_and_never_claims_more_than_it_checked() {
+        use Row::*;
+        assert_eq!(summary_title(&[Configured; 6]), "6 of 6 settings in place");
+        assert_eq!(summary_title(&[Attention, Configured, Configured, Configured, Configured, Configured]),
+                   "5 of 6 in place, 1 needs attention");
+        assert_eq!(summary_title(&[OffHere, Attention, Configured, Configured, Configured, Configured]),
+                   "4 of 6 in place, 2 need attention");
+        // Stale rows are not counted as in place.
+        assert_eq!(summary_title(&[Stale, Configured, Configured, Configured, Configured, Configured]),
+                   "5 of 6 settings in place");
+        assert_eq!(summary_title(&[Unavailable; 6]), "Can't check right now");
+        assert_eq!(exceptions_note(false, false), None);
+        assert_eq!(exceptions_note(true, false), Some("phone link on at home"));
+        assert_eq!(exceptions_note(false, true), Some("remote login on at home"));
+        assert_eq!(exceptions_note(true, true), Some("phone link and remote login on at home"));
+        assert_eq!(summary_title(&[Checking, Configured, Configured, Configured, Configured, Configured]), "Checking…");
+        for t in [summary_title(&[Configured; 6]), summary_title(&[Unavailable; 6])] {
+            assert!(!t.contains('%') && !t.contains("score") && !t.contains("safe"), "{t}");
+        }
+    }
+
+    #[test]
+    fn last_check_is_local_time_not_a_raw_epoch() {
+        assert_eq!(last_check_text(0), "not yet");
+        let t = last_check_text(1_766_000_000);
+        assert!(!t.contains("1766000000"), "{t}");
+        assert!(t.contains(':'), "a time of day: {t}");
+    }
+
+    #[test]
+    fn clock_text_drops_seconds_in_both_12_and_24_hour_forms() {
+        assert_eq!(without_seconds("4:07:33 PM"), "4:07 PM");
+        assert_eq!(without_seconds("04:07:33 pm"), "04:07 pm");
+        assert_eq!(without_seconds("16:07:33"), "16:07");
+        assert_eq!(without_seconds("9:05:00"), "9:05");
+        // not hours:minutes:seconds: left alone rather than mangled
+        assert_eq!(without_seconds("noon"), "noon");
+        assert_eq!(without_seconds("16:07"), "16:07");
+        assert_eq!(without_seconds("16:7:33"), "16:7:33");
+        assert_eq!(without_seconds(":07:33"), ":07:33");
+    }
+
+    #[test]
+    fn each_dns_status_has_its_row_and_only_encrypted_is_configured() {
+        assert_eq!(dns_row(&DnsStatus::Encrypted), Row::Configured);
+        assert_eq!(dns_row(&DnsStatus::ServerUnreachable), Row::Blocked);
+        assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
+        assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
+        assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
+        assert_eq!(dns_row(&DnsStatus::VpnDns), Row::Vpn);
+        assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
+        for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
+            assert_eq!(dns_row(&d), Row::Attention);
+        }
+    }
+
+    #[test]
+    fn neither_new_state_lets_the_summary_say_six_of_six() {
+        use Row::*;
+        let rest = [Configured; 5];
+        let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
+        // A VPN's own DNS is not counted as in place and is not a fault either.
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
+        assert_eq!(crate::dns::dns_box_mode(&DnsStatus::VpnDns), None, "nothing to allow or restore");
+        assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
+    }
+
+    #[test]
+    fn a_paused_dns_row_needs_attention_and_is_never_counted_as_in_place() {
+        use Row::*;
+        assert_eq!(summary_title(&[Paused, Configured, Configured, Configured, Configured, Configured]),
+                   "5 of 6 in place, 1 needs attention");
+    }
+
+    #[test]
+    fn an_old_or_missing_check_confirms_nothing() {
+        let mut s = DashboardState { available: true, last_check: 1_000, mac_randomization: true,
+                                     dns_status: DnsStatus::Encrypted, ..Default::default() };
+        assert_eq!(setting_rows(&s, 1_010)[..2], [Row::Configured, Row::Configured]);
+        assert_eq!(setting_rows(&s, 1_010)[2], Row::Attention);
+        // The sandbox has not answered: it stays "checking", never "in place".
+        assert_eq!(setting_rows(&s, 1_010)[4], Row::Checking);
+        assert_eq!(checked_text(&s, 1_010), "Checked 10 s ago.");
+        assert_eq!(setting_rows(&s, 1_200)[..4], [Row::Stale; 4]);
+        assert_eq!(checked_text(&s, 1_200), "Last checked 3 min ago. These may be out of date.");
+        assert!(checked_text(&s, 900).contains("not confirmed"));
+        s.available = false;
+        assert_eq!(setting_rows(&s, 1_010), [Row::Unavailable; 6]);
+        assert!(checked_text(&s, 1_010).contains("isn't answering"));
+    }
+}

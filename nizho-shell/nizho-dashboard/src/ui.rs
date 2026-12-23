@@ -1,14 +1,22 @@
 use std::sync::mpsc::Sender;
 
-use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 use nizho_update::status::UpdateStatus;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
 
-use crate::dbus::{call_enforce_all, fetch_updates};
-use crate::state::{DashboardState, StateUpdate};
+use nizho_dashboard::activity::{category_label, read_events, LogEvent};
+use nizho_dashboard::checks::{
+    ago, checked_text, clock_text, exceptions_note, last_check_text, now_secs, setting_rows, summary_title, Row,
+};
+use nizho_dashboard::dbus::{call_enforce_all, fetch_updates};
+use nizho_dashboard::dns::{
+    active_connection, dns_box_button, dns_box_mode, dns_box_note, dns_server_label,
+    resume_encrypted_dns, set_dns_exception, DnsMode,
+};
+use nizho_dashboard::health::{fmt_pct, fmt_temp, prediction_text, verdict_badge_text, verdict_subtitle};
+use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 
 const CSS: &str = include_str!("style.css");
 
@@ -49,47 +57,6 @@ fn label(text: &str, class: &str) -> gtk4::Label {
     l
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
-/// "4:07:33 PM" -> "4:07 PM", "16:07:33" -> "16:07". The time follows the system's language settings
-/// (12 or 24 hours), like the clock in the top bar, instead of a fixed 24-hour format. Anything that
-/// does not look like hours:minutes:seconds is returned unchanged.
-fn without_seconds(full: &str) -> String {
-    let mut parts = full.splitn(3, ':');
-    let (Some(h), Some(m), Some(rest)) = (parts.next(), parts.next(), parts.next()) else { return full.to_string() };
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits != 2 || h.is_empty() || m.len() != 2 || !m.chars().all(|c| c.is_ascii_digit()) {
-        return full.to_string();
-    }
-    format!("{h}:{m}{}", &rest[digits..])
-}
-
-fn clock_text(dt: &glib::DateTime) -> String {
-    dt.format("%X").map(|s| without_seconds(&s)).unwrap_or_else(|_| "??:??".to_string())
-}
-
-/// The service's last check as local date and time, never the raw epoch number.
-fn last_check_text(secs: u64) -> String {
-    if secs == 0 {
-        return "not yet".to_string();
-    }
-    i64::try_from(secs).ok()
-        .and_then(|t| glib::DateTime::from_unix_local(t).ok())
-        .and_then(|dt| dt.format("%x %X").ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "unreadable".to_string())
-}
-
-fn ago(secs: u64) -> String {
-    match secs {
-        0..=59 => format!("{secs} s ago"),
-        60..=3599 => format!("{} min ago", secs / 60),
-        _ => format!("{} h ago", secs / 3600),
-    }
-}
-
 /// A page: serif title, subtitle, then `body`, centred and scrollable. Every page has the same width,
 /// so the title does not jump when you switch pages; Overview's settings need it to sit two to a row.
 fn page(title: &str, sub: &str, body: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
@@ -116,9 +83,6 @@ fn page(title: &str, sub: &str, body: &impl IsA<gtk4::Widget>) -> gtk4::Scrolled
 
 /// The narrowest a setting row is drawn. Two columns need twice this plus the gap between them.
 const ROW_MIN_WIDTH: i32 = 360;
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
 
 /// One setting: what it does (never a promise of protection) + its status.
 #[derive(Clone)]
@@ -179,40 +143,21 @@ impl SettingRow {
             self.dot.remove_css_class(c);
             self.state.remove_css_class(c);
         }
-        let (text, class) = match st {
-            Row::Checking => ("Checking…", None),
-            Row::Configured => ("Configured", Some("ok")),
-            Row::Attention => ("Needs attention", Some("warn")),
-            Row::Unavailable => ("Unavailable", None),
-            Row::Stale => ("Not recently checked", None),
-            Row::OffHere => ("Off on this network", Some("warn")),
-            Row::Paused => ("Paused for sign-in", Some("warn")),
-            // Encrypted DNS is set up but its server can't be reached here. The
-            // note under the list says so, and Re-apply cannot change a network.
-            Row::Blocked => ("Needs attention", Some("warn")),
-            // Neither in place nor a fault: the VPN the user turned on answers the lookups.
-            Row::Vpn => ("Using the VPN's DNS", None),
+        let class = match st {
+            Row::Configured => Some("ok"),
+            Row::Attention | Row::OffHere | Row::Paused | Row::Blocked => Some("warn"),
+            Row::Checking | Row::Unavailable | Row::Stale | Row::Vpn => None,
         };
-        self.state.set_text(text);
+        self.state.set_text(st.words());
         if let Some(c) = class {
             self.dot.add_css_class(c);
             self.state.add_css_class(c);
         }
-        self.act.set_visible(matches!(st, Row::Attention | Row::OffHere | Row::Paused | Row::Vpn));
-        self.act.set_text(if st == Row::Vpn {
-            VPN_DNS_NOTE
-        } else if st == Row::OffHere {
-            "You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."
-        } else if st == Row::Paused {
-            "Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."
-        } else {
-            "Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."
-        });
+        // Blocked is explained by the box under the list, not by a line in the row.
+        self.act.set_visible(st.note().is_some());
+        self.act.set_text(st.note().unwrap_or_default());
     }
 }
-
-/// Shown under the DNS row while a VPN's own DNS server answers the lookups.
-const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends within a minute after the VPN is turned off.";
 
 /// The card above the settings: how many of the six are in place, as a count, never a score.
 #[derive(Clone)]
@@ -240,36 +185,6 @@ impl Summary {
                 _ => {}
             }
         }
-    }
-}
-
-/// The exceptions the user turned on, named next to the count so it never reads as all closed:
-/// "phone link on at home". None when there are none.
-fn exceptions_note(phone: bool, remote: bool) -> Option<&'static str> {
-    match (phone, remote) {
-        (true, true) => Some("phone link and remote login on at home"),
-        (true, false) => Some("phone link on at home"),
-        (false, true) => Some("remote login on at home"),
-        (false, false) => None,
-    }
-}
-
-/// "6 of 6 settings in place", "5 of 6 in place, 1 needs attention", or that nothing can be checked.
-fn summary_title(states: &[Row]) -> String {
-    if states.iter().all(|s| matches!(s, Row::Unavailable)) {
-        return "Can't check right now".to_string();
-    }
-    if states.iter().any(|s| *s == Row::Checking) {
-        return "Checking…".to_string();
-    }
-    let n = states.len();
-    let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
-    match attention {
-        0 if in_place == n => format!("{n} of {n} settings in place"),
-        0 => format!("{in_place} of {n} settings in place"),
-        1 => format!("{in_place} of {n} in place, 1 needs attention"),
-        a => format!("{in_place} of {n} in place, {a} need attention"),
     }
 }
 
@@ -338,39 +253,7 @@ fn build_health_group() -> (adw::PreferencesGroup, HealthRows) {
     (group, rows)
 }
 
-fn fmt_pct(v: f64) -> String {
-    if !v.is_finite() || !(0.0..=100.0).contains(&v) { "—".into() } else { format!("{v:.0}%") }
-}
-
-fn fmt_temp(v: f64) -> String {
-    if !v.is_finite() || v < 0.0 { "—".into() } else { format!("{v:.0}°C") }
-}
-
-/// The line under the verdict. The health service's diagnosis can carry a prediction ("Memory use
-/// approaching 90%...") even while the checks are Normal, which read as a contradiction. When the verdict is
-/// Normal and an estimate exists, say so plainly and leave the estimate to its own row.
-fn verdict_subtitle(health: &str, summary: &str, has_prediction: bool) -> String {
-    if health == "OK" && has_prediction {
-        "No monitored check needs attention right now. A trend estimate is listed below.".to_string()
-    } else {
-        summary.to_string()
-    }
-}
-
-/// The prediction row. The percentage is the estimator's rough likelihood, not a memory figure, so it says so.
-fn prediction_text(summary: &str) -> String {
-    // No likelihood figure: the predictor is not calibrated against field data yet, so a percentage would claim
-    // more than we can show. The words "estimated" and "possible" carry the honest meaning.
-    format!("Estimated: possible {summary}.")
-}
-
-/// "Normal" describes the monitored checks right now. When a trend estimate is also listed, say "now" so the green
-/// badge is not read as a promise about the next ten minutes.
-fn verdict_badge_text(badge: &str, has_prediction: bool) -> String {
-    if badge == "Normal" && has_prediction { "Normal now".to_string() } else { badge.to_string() }
-}
-
-fn apply_health(r: &crate::state::ReliabilityState, rows: &HealthRows) {
+fn apply_health(r: &ReliabilityState, rows: &HealthRows) {
     if !r.available {
         rows.verdict.set_title("System health unavailable");
         rows.verdict.set_subtitle("The health service could not be read, or its last sample is out of date");
@@ -421,53 +304,6 @@ fn apply_health(r: &crate::state::ReliabilityState, rows: &HealthRows) {
 }
 
 // --- timeline ---------------------------------------------------------------
-
-struct LogEvent {
-    ts:  u64,
-    cat: String,
-    ev:  String,
-    msg: String,
-}
-
-fn extract_u64(s: &str, key: &str) -> Option<u64> {
-    let prefix = format!("\"{}\":", key);
-    let start = s.find(&prefix)? + prefix.len();
-    let rest = &s[start..];
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-    rest[..end].parse().ok()
-}
-
-fn extract_str(s: &str, key: &str) -> Option<String> {
-    let prefix = format!("\"{}\":\"", key);
-    let start = s.find(&prefix)? + prefix.len();
-    let rest = &s[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
-
-fn parse_log_line(line: &str) -> Option<LogEvent> {
-    Some(LogEvent {
-        ts:  extract_u64(line, "ts")?,
-        cat: extract_str(line, "cat")?,
-        ev:  extract_str(line, "ev")?,
-        msg: extract_str(line, "msg")?,
-    })
-}
-
-/// The name the rest of the app uses for a setting, so Activity, the tray and the Overview agree.
-/// An unknown category is shown as logged rather than guessed at.
-fn category_label(cat: &str) -> String {
-    match cat {
-        "dns"      => "Encrypted DNS".into(),
-        "mac"      => "Private network address".into(),
-        "hostname" => "Computer name".into(),
-        "ipv6"     => "Temporary IPv6 addresses".into(),
-        "sandbox"  => "Sandboxed browser".into(),
-        "firewall" => "Firewall".into(),
-        "system"   => "System".into(),
-        other      => other.to_string(),
-    }
-}
 
 fn event_icon(cat: &str, ev: &str) -> &'static str {
     if ev == "drift" { return "dialog-warning-symbolic"; }
@@ -548,8 +384,7 @@ fn populate_timeline(container: &gtk4::Box) {
     let today = glib::DateTime::now_local().map(|d| d.format("%Y-%m-%d").unwrap_or_default());
     let today_str = today.unwrap_or_default();
 
-    let content = std::fs::read_to_string("/var/log/nizho/privacy.jsonl").unwrap_or_default();
-    let all_events: Vec<LogEvent> = content.lines().filter_map(parse_log_line).collect();
+    let all_events = read_events();
 
     let report = weekly_report_card(&all_events);
     report.set_margin_bottom(16);
@@ -645,7 +480,7 @@ pub fn build(
     grid.add_css_class("dash-grid");
     rows_box.append(&grid);
     let dns = SettingRow::new(&grid, "Encrypted DNS", "Requires system DNS lookups to be encrypted.");
-    let mac = SettingRow::new(&grid, "Private network address", "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings.");
+    let mac = SettingRow::new(&grid, "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS);
     let host = SettingRow::new(&grid, "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.");
     let ipv6 = SettingRow::new(&grid, "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.");
     let sandbox = SettingRow::new(&grid, "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.");
@@ -936,79 +771,6 @@ mod presentation_tests {
     use super::*;
 
     #[test]
-    fn a_normal_verdict_does_not_repeat_the_prediction_as_fact() {
-        let said = "Memory use approaching 90% \u{2014} likely within ~5 min";
-        // Normal + an estimate: the verdict line says nothing is wrong now; the estimate has its own row.
-        let line = verdict_subtitle("OK", said, true);
-        assert!(!line.contains("approaching"), "{line}");
-        assert!(line.contains("estimate"), "{line}");
-        // No estimate, or not Normal: the service's own text is shown unchanged.
-        assert_eq!(verdict_subtitle("OK", "System healthy", false), "System healthy");
-        assert_eq!(verdict_subtitle("WARN", said, true), said);
-    }
-
-    #[test]
-    fn the_summary_counts_settings_and_never_claims_more_than_it_checked() {
-        use Row::*;
-        assert_eq!(summary_title(&[Configured; 6]), "6 of 6 settings in place");
-        assert_eq!(summary_title(&[Attention, Configured, Configured, Configured, Configured, Configured]),
-                   "5 of 6 in place, 1 needs attention");
-        assert_eq!(summary_title(&[OffHere, Attention, Configured, Configured, Configured, Configured]),
-                   "4 of 6 in place, 2 need attention");
-        // Stale rows are not counted as in place.
-        assert_eq!(summary_title(&[Stale, Configured, Configured, Configured, Configured, Configured]),
-                   "5 of 6 settings in place");
-        assert_eq!(summary_title(&[Unavailable; 6]), "Can't check right now");
-        assert_eq!(exceptions_note(false, false), None);
-        assert_eq!(exceptions_note(true, false), Some("phone link on at home"));
-        assert_eq!(exceptions_note(false, true), Some("remote login on at home"));
-        assert_eq!(exceptions_note(true, true), Some("phone link and remote login on at home"));
-        assert_eq!(summary_title(&[Checking, Configured, Configured, Configured, Configured, Configured]), "Checking…");
-        for t in [summary_title(&[Configured; 6]), summary_title(&[Unavailable; 6])] {
-            assert!(!t.contains('%') && !t.contains("score") && !t.contains("safe"), "{t}");
-        }
-    }
-
-    #[test]
-    fn the_prediction_row_shows_no_likelihood_figure() {
-        let t = prediction_text("Memory use approaching 90%");
-        assert_eq!(t, "Estimated: possible Memory use approaching 90%.");
-        assert!(!t.contains("likelihood"));
-    }
-
-    #[test]
-    fn last_check_is_local_time_not_a_raw_epoch() {
-        assert_eq!(last_check_text(0), "not yet");
-        let t = last_check_text(1_766_000_000);
-        assert!(!t.contains("1766000000"), "{t}");
-        assert!(t.contains(':'), "a time of day: {t}");
-    }
-
-    #[test]
-    fn clock_text_drops_seconds_in_both_12_and_24_hour_forms() {
-        assert_eq!(without_seconds("4:07:33 PM"), "4:07 PM");
-        assert_eq!(without_seconds("04:07:33 pm"), "04:07 pm");
-        assert_eq!(without_seconds("16:07:33"), "16:07");
-        assert_eq!(without_seconds("9:05:00"), "9:05");
-        // not hours:minutes:seconds: left alone rather than mangled
-        assert_eq!(without_seconds("noon"), "noon");
-        assert_eq!(without_seconds("16:07"), "16:07");
-        assert_eq!(without_seconds("16:7:33"), "16:7:33");
-        assert_eq!(without_seconds(":07:33"), ":07:33");
-    }
-
-    #[test]
-    fn unknown_health_numbers_are_not_formatted_as_measurements() {
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
-            assert_eq!(fmt_pct(value), "—");
-            assert_eq!(fmt_temp(value), "—");
-        }
-        assert_eq!(fmt_pct(101.0), "—");
-        assert_eq!(fmt_pct(42.0), "42%");
-        assert_eq!(fmt_temp(55.0), "55°C");
-    }
-
-    #[test]
     #[ignore = "requires a display; run with xvfb-run and --ignored"]
     fn collapsed_sidebar_opens_content_even_when_reselecting_the_same_page() {
         adw::init().expect("GTK display for navigation test");
@@ -1028,53 +790,19 @@ mod presentation_tests {
     }
 }
 
-/// How nizhod's DNS status is shown in the list. A server that can't be reached
-/// needs attention; no lookups and no server connection means it can't be checked, so
-/// it is unavailable and not counted as in place.
-fn dns_row(status: &DnsStatus) -> Row {
-    match status {
-        DnsStatus::Unknown(_) => Row::Checking,
-        DnsStatus::ForcedPlaintext => Row::OffHere,
-        DnsStatus::PausedForSignIn => Row::Paused,
-        DnsStatus::VpnDns => Row::Vpn,
-        DnsStatus::ServerUnreachable => Row::Blocked,
-        DnsStatus::Offline => Row::Unavailable,
-        d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
-    }
-}
-
 fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, fresh: &gtk4::Label, tech: &gtk4::Label) {
-    if !s.available {
-        for r in rows { r.set(Row::Unavailable); }
-        summary.set(&[Row::Unavailable; 6], None);
-        fresh.set_text("The Nizho privacy service isn't answering. Statuses can't be shown until it does.");
-        tech.set_text("Service: org.nizho.nizhod on the system D-Bus — not reachable");
-        return;
-    }
     let now = now_secs();
-    let age = now.saturating_sub(s.last_check);
-    let stale = !s.check_is_fresh_at(now);
-    let b = |v: bool| if v { Row::Configured } else { Row::Attention };
-    let dns = dns_row(&s.dns_status);
-    let sandbox = match (&s.sandbox_status, &s.browser_sandbox) {
-        (SandboxStatus::Unknown(_), _) | (_, BrowserSandbox::Unknown(_)) => Row::Checking,
-        (st, br) => b(st.is_active() && br.is_isolated()),
-    };
-    let states = [dns, b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)];
-    let shown = states.map(|st| if stale && st != Row::Checking { Row::Stale } else { st });
+    let shown = setting_rows(s, now);
     for (r, st) in rows.into_iter().zip(shown) {
         r.set(st);
     }
+    fresh.set_text(&checked_text(s, now));
+    if !s.available {
+        summary.set(&shown, None);
+        tech.set_text("Service: org.nizho.nizhod on the system D-Bus — not reachable");
+        return;
+    }
     summary.set(&shown, exceptions_note(s.phone_link_at_home, s.remote_login_at_home));
-    fresh.set_text(&if s.last_check == 0 {
-        "Waiting for the privacy service's first check…".to_string()
-    } else if s.last_check > now {
-        "The check time is in the future. These settings are not confirmed.".to_string()
-    } else if stale {
-        format!("Last checked {}. These may be out of date.", ago(age))
-    } else {
-        format!("Checked {}.", ago(age))
-    });
     tech.set_text(&format!(
         "Service    org.nizho.nizhod (system D-Bus, read-only properties)\n\
          nizhod::dns       DnsStatus = {}\n\
@@ -1131,223 +859,7 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
 
 // --- per-network encrypted-DNS exception --------------------------------------
 
-/// The active network connection's NetworkManager name (not loopback/bridges).
-fn active_connection() -> Option<String> {
-    let out = std::process::Command::new("nmcli")
-        .args(["-t", "-f", "NAME,TYPE", "connection", "show", "--active"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        let (name, ty) = l.rsplit_once(':')?;
-        matches!(ty, "802-11-wireless" | "802-3-ethernet" | "gsm" | "wifi" | "ethernet")
-            .then(|| name.replace("\\:", ":"))
-    })
-}
-
-/// nmcli's terse output writes ':' as "\\:" and a backslash as "\\\\".
-fn unescape_nmcli(field: &str) -> String {
-    let mut out = String::with_capacity(field.len());
-    let mut chars = field.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(n) = chars.next() { out.push(n); }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// The network interface a connection is active on.
-fn connection_device(conn: &str) -> Option<String> {
-    let out = std::process::Command::new("nmcli")
-        .args(["-t", "-f", "NAME,DEVICE", "connection", "show", "--active"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        let (name, dev) = l.rsplit_once(':')?;
-        (unescape_nmcli(name) == conn && !dev.is_empty()).then(|| unescape_nmcli(dev))
-    })
-}
-
-/// Turn encrypted DNS back on for a connection paused for its sign-in page:
-/// re-apply the saved profile to the running connection.
-fn resume_encrypted_dns(conn: &str) -> Result<(), String> {
-    let dev = connection_device(conn).ok_or_else(|| "Could not find the network interface for this connection.".to_string())?;
-    resume_encrypted_dns_with(&dev, |args| {
-        std::process::Command::new("nmcli").args(args)
-            .status().map(|s| s.success()).unwrap_or(false)
-    })
-}
-
-fn resume_encrypted_dns_with(dev: &str, mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
-    if run(&["device", "reapply", dev]) {
-        Ok(())
-    } else {
-        Err("Could not turn encrypted DNS back on. Recheck the connection before retrying.".into())
-    }
-}
-
-/// Allow (or stop allowing) unencrypted DNS on one connection. NetworkManager
-/// asks for permission itself; nizhod keeps every other network strict.
-fn set_dns_exception(conn: &str, allow: bool) -> Result<(), String> {
-    // "id" keeps a network named like an nmcli word ("uuid") from being read as one.
-    let out = std::process::Command::new("nmcli")
-        .args(["-g", "ipv4.method,ipv6.method", "connection", "show", "id", conn]).output();
-    let methods = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .ok_or("Could not read this connection's settings, so nothing was changed.")?;
-    let mut methods = methods.lines().map(str::trim);
-    let (ipv4, ipv6) = (methods.next().unwrap_or(""), methods.next().unwrap_or(""));
-    set_dns_exception_with(conn, allow, (ipv4, ipv6), |args| {
-        std::process::Command::new("nmcli").args(args)
-            .status().map(|s| s.success()).unwrap_or(false)
-    })
-}
-
-fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
-    // nizhod sends names to the encrypted server alone (the "~." routing domain). A network allowed
-    // to use its own DNS gets "~." as well, so its server is asked too; stopping removes it.
-    // NetworkManager refuses a search domain where the method does not allow one (IPv6 disabled).
-    // One command, so either everything is saved or nothing is.
-    let mut args = vec!["connection", "modify", "id", conn, "connection.dns-over-tls", if allow { "no" } else { "default" }];
-    if allow {
-        if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
-        if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
-    } else {
-        args.extend(["-ipv4.dns-search", "~.", "-ipv6.dns-search", "~."]);
-    }
-    if !run(&args) {
-        return Err("Could not save the DNS setting. Recheck the connection settings before retrying.".into());
-    }
-    if !run(&["connection", "up", "id", conn]) {
-        return Err("The DNS setting was saved, but reconnecting failed. It will apply when this connection next activates. Check the network settings.".into());
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod dns_resume_tests {
-    use super::{resume_encrypted_dns_with, summary_title, unescape_nmcli, Row};
-
-    #[test]
-    fn nmcli_escapes_are_undone() {
-        assert_eq!(unescape_nmcli("Cafe\\: Free"), "Cafe: Free");
-        assert_eq!(unescape_nmcli("a\\\\b"), "a\\b");
-        assert_eq!(unescape_nmcli("plain"), "plain");
-    }
-
-    #[test]
-    fn turning_encrypted_dns_back_on_reapplies_the_running_connection() {
-        let mut calls = Vec::new();
-        assert!(resume_encrypted_dns_with("wlp2s0", |a| { calls.push(a.join(" ")); true }).is_ok());
-        assert_eq!(calls, ["device reapply wlp2s0"]);
-        assert!(resume_encrypted_dns_with("wlp2s0", |_| false).is_err());
-    }
-
-    #[test]
-    fn a_paused_dns_row_needs_attention_and_is_never_counted_as_in_place() {
-        use Row::*;
-        assert_eq!(summary_title(&[Paused, Configured, Configured, Configured, Configured, Configured]),
-                   "5 of 6 in place, 1 needs attention");
-    }
-}
-
-#[cfg(test)]
-mod dns_exception_tests {
-    use super::set_dns_exception_with;
-    const AUTO: (&str, &str) = ("auto", "auto");
-    #[test]
-    fn failed_reconnect_reports_the_saved_change() {
-        let mut calls = 0;
-        let err = set_dns_exception_with("test", true, AUTO, |_| { calls += 1; calls == 1 }).unwrap_err();
-        assert_eq!(calls, 2);
-        assert!(err.contains("was saved"));
-        assert!(!err.contains("nothing was changed"));
-    }
-    #[test]
-    fn failed_save_does_not_reconnect() {
-        let mut calls = 0;
-        assert!(set_dns_exception_with("test", true, AUTO, |_| { calls += 1; false }).is_err());
-        assert_eq!(calls, 1);
-    }
-    /// The nmcli calls for one choice.
-    fn calls(allow: bool, methods: (&str, &str)) -> Vec<String> {
-        let mut calls = Vec::new();
-        assert!(set_dns_exception_with("test", allow, methods, |a| { calls.push(a.join(" ")); true }).is_ok());
-        calls
-    }
-    #[test]
-    fn both_choices_save_in_one_step_before_reconnecting() {
-        assert_eq!(calls(true, AUTO), [
-            "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~. +ipv6.dns-search ~.", "connection up id test"]);
-        assert_eq!(calls(false, AUTO), [
-            "connection modify id test connection.dns-over-tls default -ipv4.dns-search ~. -ipv6.dns-search ~.", "connection up id test"]);
-    }
-    #[test]
-    fn a_family_that_is_off_gets_no_search_domain() {
-        for off in ["disabled", "ignore", "link-local", ""] {
-            assert_eq!(calls(true, ("auto", off))[0], "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~.", "{off}");
-        }
-        assert_eq!(calls(true, ("disabled", "dhcp"))[0], "connection modify id test connection.dns-over-tls no +ipv6.dns-search ~.");
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum DnsMode {
-    Allow,
-    Restore,
-    Resume,
-}
-
 type DnsTarget = std::rc::Rc<std::cell::RefCell<Option<(DnsMode, String)>>>;
-
-/// What the box under the list offers for nizhod's DNS status. nizhod decides
-/// whether lookups work; the dashboard does not run any lookup of its own.
-fn dns_box_mode(status: &DnsStatus) -> Option<DnsMode> {
-    match status {
-        DnsStatus::PausedForSignIn => Some(DnsMode::Resume),
-        DnsStatus::ForcedPlaintext => Some(DnsMode::Restore),
-        DnsStatus::ServerUnreachable => Some(DnsMode::Allow),
-        DnsStatus::Offline => Some(DnsMode::Allow),
-        _ => None,
-    }
-}
-
-/// The server's name from nizhod's resolver drop-in ("DNS=9.9.9.9#dns.quad9.net"):
-/// the name after the '#', else the address, else None.
-fn dns_server_name(conf: &str) -> Option<String> {
-    let line = conf.lines().find_map(|l| l.trim().strip_prefix("DNS="))?;
-    let first = line.split_whitespace().next()?;
-    let (addr, name) = first.split_once('#').unwrap_or((first, ""));
-    let shown = if name.is_empty() { addr } else { name };
-    (!shown.is_empty()).then(|| shown.chars().filter(|c| !c.is_control()).take(64).collect())
-}
-
-fn dns_server_label() -> String {
-    std::fs::read_to_string("/etc/systemd/resolved.conf.d/99-nizhod-dot.conf").ok()
-        .and_then(|c| dns_server_name(&c))
-        .unwrap_or_else(|| "the DNS server".to_string())
-}
-
-/// What a network that can see lookups learns if the user takes the exception.
-const DNS_ALLOW_COST: &str = "If you allow unencrypted DNS on this network only, that network can see which sites you look up.";
-
-fn dns_box_note(status: &DnsStatus, mode: DnsMode, conn: &str, server: &str) -> String {
-    if *status == DnsStatus::Offline {
-        return format!("Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. {DNS_ALLOW_COST}");
-    }
-    match mode {
-        DnsMode::Resume => format!("Encrypted DNS paused on \u{201c}{conn}\u{201d} for its sign-in page."),
-        DnsMode::Allow => format!(
-            "Encrypted DNS is set up, but lookups to its server ({server}) fail on this network, so website names \
-             don't load. The network may block encrypted DNS. {DNS_ALLOW_COST}"),
-        DnsMode::Restore => format!("Unencrypted DNS is allowed on \u{201c}{conn}\u{201d}."),
-    }
-}
-
-fn dns_box_button(mode: DnsMode) -> &'static str {
-    match mode {
-        DnsMode::Resume => "Turn encrypted DNS back on",
-        DnsMode::Allow => "Allow on this network only",
-        DnsMode::Restore => "Require encryption here again",
-    }
-}
 
 fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, btn: &gtk4::Button, target: &DnsTarget) {
     let mode = if s.available { dns_box_mode(&s.dns_status) } else { None };
@@ -1378,94 +890,3 @@ fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, b
 
 thread_local!(static DNS_BOX_LAST: std::cell::Cell<(u64, Option<DnsMode>)> = const { std::cell::Cell::new((0, None)) });
 
-#[cfg(test)]
-mod dns_status_tests {
-    use super::*;
-
-    #[test]
-    fn each_dns_status_has_its_row_and_only_encrypted_is_configured() {
-        assert_eq!(dns_row(&DnsStatus::Encrypted), Row::Configured);
-        assert_eq!(dns_row(&DnsStatus::ServerUnreachable), Row::Blocked);
-        assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
-        assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
-        assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
-        assert_eq!(dns_row(&DnsStatus::VpnDns), Row::Vpn);
-        assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
-        for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
-            assert_eq!(dns_row(&d), Row::Attention);
-        }
-    }
-
-    #[test]
-    fn neither_new_state_lets_the_summary_say_six_of_six() {
-        use Row::*;
-        let rest = [Configured; 5];
-        let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
-        assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
-        assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
-        // A VPN's own DNS is not counted as in place and is not a fault either.
-        assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
-        assert_eq!(dns_box_mode(&DnsStatus::VpnDns), None, "nothing to allow or restore");
-        assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
-    }
-
-    #[test]
-    fn the_box_follows_nizhods_status_and_the_wording_is_exact() {
-        assert_eq!(dns_box_mode(&DnsStatus::Encrypted), None);
-        assert_eq!(dns_box_mode(&DnsStatus::Plaintext), None);
-        assert_eq!(dns_box_mode(&DnsStatus::Unknown("Initializing".into())), None);
-        assert_eq!(dns_box_mode(&DnsStatus::ServerUnreachable), Some(DnsMode::Allow));
-        assert_eq!(dns_box_mode(&DnsStatus::Offline), Some(DnsMode::Allow));
-        assert_eq!(dns_box_mode(&DnsStatus::PausedForSignIn), Some(DnsMode::Resume));
-        assert_eq!(dns_box_mode(&DnsStatus::ForcedPlaintext), Some(DnsMode::Restore));
-        assert_eq!(dns_box_note(&DnsStatus::ServerUnreachable, DnsMode::Allow, "Cafe", "dns.quad9.net"),
-            "Encrypted DNS is set up, but lookups to its server (dns.quad9.net) fail on this network, so website names don't load. The network may block encrypted DNS. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
-        assert_eq!(dns_box_button(DnsMode::Allow), "Allow on this network only");
-        assert_eq!(dns_box_note(&DnsStatus::Offline, DnsMode::Allow, "Cafe", ""),
-            "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. If you allow unencrypted DNS on this network only, that network can see which sites you look up.");
-    }
-
-    #[test]
-    fn the_server_name_comes_from_the_resolver_drop_in() {
-        assert_eq!(dns_server_name("[Resolve]\nDNS=9.9.9.9#dns.quad9.net\nDNSOverTLS=yes\n").as_deref(), Some("dns.quad9.net"));
-        assert_eq!(dns_server_name("[Resolve]\nDNS=9.9.9.9\n").as_deref(), Some("9.9.9.9"));
-        assert_eq!(dns_server_name("[Resolve]\nDNSOverTLS=yes\n"), None);
-        assert_eq!(dns_server_name("DNS=\n"), None);
-    }
-}
-
-#[cfg(test)]
-mod category_label_tests {
-    use super::category_label;
-
-    #[test]
-    fn activity_uses_the_same_names_as_the_overview_and_the_tray() {
-        assert_eq!(category_label("hostname"), "Computer name");
-        assert_eq!(category_label("ipv6"), "Temporary IPv6 addresses");
-        assert_eq!(category_label("mac"), "Private network address");
-        assert_eq!(category_label("dns"), "Encrypted DNS");
-        assert_eq!(category_label("sandbox"), "Sandboxed browser");
-    }
-
-    #[test]
-    fn an_unknown_category_is_shown_as_logged() {
-        assert_eq!(category_label("somethingnew"), "somethingnew");
-    }
-}
-
-#[cfg(test)]
-mod verdict_badge_tests {
-    use super::verdict_badge_text;
-
-    #[test]
-    fn normal_says_now_only_when_an_estimate_is_listed() {
-        assert_eq!(verdict_badge_text("Normal", true), "Normal now");
-        assert_eq!(verdict_badge_text("Normal", false), "Normal");
-    }
-
-    #[test]
-    fn other_verdicts_are_never_reworded() {
-        assert_eq!(verdict_badge_text("Warning", true), "Warning");
-        assert_eq!(verdict_badge_text("Critical", true), "Critical");
-    }
-}
