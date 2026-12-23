@@ -114,8 +114,17 @@ Nizho does not set it again.
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
-  catch-all domain `~.`, nizhod removes the catch-all domain from its own resolver
-  setting, so every name is looked up at the VPN's server and none at Quad9. It also
+  catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
+  list and has systemd-resolved reload it, so that names are looked up at the VPN's
+  server and not at Quad9, except names under a domain the network itself announces
+  (see above). (An empty list, not a missing line: a reload of
+  systemd-resolved keeps a domain whose line is only gone.) nizhod then reads the
+  running resolver. Only when the catch-all domain is gone from its global scope does
+  the dashboard show "Using the VPN's DNS" and the Activity page say that names are
+  looked up there. If it is still there, nizhod restarts the resolver once, at most
+  once in ten minutes; if that does not help, the dashboard shows "Needs attention"
+  and the Activity page says that it could not be confirmed. While that setting is in
+  place, global search domains from other files in `resolved.conf.d` are cleared too. It also
   turns DNS-over-TLS off on that device unless the VPN's saved connection asks for it,
   because most VPN servers do not speak it; the lookups then travel inside the VPN as
   plain DNS. When NetworkManager does not answer, the device is left as it is until the
@@ -126,11 +135,21 @@ Nizho does not set it again.
   to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
-  that claims only its own domains, changes nothing. If a VPN stops claiming all names
+  that claims only its own domains, changes nothing. Nor does a VPN device that is still
+  there but that the resolver no longer uses (it lists it with `Current Scopes: none`: the
+  device is down or has no link): the end is recorded and the usual setting comes back at
+  the next check. If a VPN stops claiming all names
   while its device stays up, nizhod turns DNS-over-TLS on again on that device at the
   next check; it remembers the device only while it runs, so not if nizhod was restarted
   in between. If another network device claims all names as well, its server is asked
-  too and the dashboard shows "Needs attention", not "Using the VPN's DNS". The setting
+  too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
+  on which you allowed unencrypted DNS is such a device: nizhod gives it the catch-all
+  domain itself. With a VPN on, every name then goes to the VPN's server and, in plain
+  text, to that network's server; the dashboard shows "Off on this network", and the
+  Activity page says that another connection's DNS server, usually that of the network
+  you are on, is asked as well. A VPN device that the resolver lists but does not use is
+  left out of these checks. A network device is never left out, used or not: a Wi-Fi
+  network that drops for a moment is back before the next check. The setting
   without the catch-all domain is a file: if nizhod is stopped or the computer is
   switched off while the VPN is on, it stays until nizhod next starts and checks. Quad9
   over TLS is still the global server then, and a network's server is asked only if it
