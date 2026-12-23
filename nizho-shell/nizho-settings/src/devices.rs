@@ -1,8 +1,9 @@
-//! Devices: rows that open Plasma's own settings for screens, keyboards and printers.
+//! Devices: rows that open Plasma's own settings for screens, keyboards, mice and printers.
 //!
 //! Each row names a Plasma settings module. A row is shown only when that module is installed,
 //! so a missing package never leaves a row that opens nothing. Plasma 6 installs a module as
-//! `plasma/kcms/systemsettings/<name>.so` under a Qt plugin folder (kcmutils_add_qml_kcm).
+//! `plasma/kcms/systemsettings/<name>.so` under a Qt plugin folder (kcmutils_add_qml_kcm), and the
+//! older widget ones (the clock) under `plasma/kcms/systemsettings_qwidgets/`.
 
 use std::path::{Path, PathBuf};
 
@@ -28,12 +29,27 @@ pub const DEVICES: &[Device] = &[
         icon: "input-keyboard-symbolic",
     },
     Device {
+        module: "kcm_mouse",
+        title: "Mouse",
+        subtitle: "Pointer speed, buttons and scrolling.",
+        icon: "input-mouse-symbolic",
+    },
+    Device {
+        module: TOUCHPAD_MODULE,
+        title: "Touchpad",
+        subtitle: "Tapping, scrolling direction and pointer speed.",
+        icon: "input-touchpad-symbolic",
+    },
+    Device {
         module: "kcm_printer_manager",
         title: "Printers",
         subtitle: "Add a printer and see what is waiting to print.",
         icon: "printer-symbolic",
     },
 ];
+
+/// Listed only when the computer has a touchpad.
+pub const TOUCHPAD_MODULE: &str = "kcm_touchpad";
 
 /// Where Qt looks for plugins: QT_PLUGIN_PATH first, then Fedora's and other common folders.
 pub fn plugin_dirs(qt_plugin_path: Option<&str>) -> Vec<PathBuf> {
@@ -54,7 +70,9 @@ pub fn module_installed(module: &str, dirs: &[PathBuf]) -> bool {
     if module.is_empty() || module.contains('/') {
         return false;
     }
-    dirs.iter().any(|d| is_file(&d.join("plasma/kcms/systemsettings").join(format!("{module}.so"))))
+    let file = format!("{module}.so");
+    dirs.iter().any(|d| ["systemsettings", "systemsettings_qwidgets"].iter()
+        .any(|kind| is_file(&d.join("plasma/kcms").join(kind).join(&file))))
 }
 
 fn is_file(p: &Path) -> bool {
@@ -205,6 +223,15 @@ mod tests {
         let dirs = vec![a.0.clone(), b.0.clone()];
         assert!(module_installed("kcm_printer_manager", &dirs));
         assert!(!module_installed("kcm_kscreen", &dirs));
+    }
+
+    #[test]
+    fn widget_modules_count_too() {
+        let d = Dir::new("widgets");
+        let w = d.0.join("plasma/kcms/systemsettings_qwidgets");
+        std::fs::create_dir_all(&w).unwrap();
+        std::fs::write(w.join("kcm_clock.so"), b"").unwrap();
+        assert!(module_installed("kcm_clock", &[d.0.clone()]));
     }
 
     #[test]

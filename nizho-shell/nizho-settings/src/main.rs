@@ -10,6 +10,8 @@ mod battery;
 mod desktop;
 mod battery_saver;
 mod devices;
+mod general;
+mod help;
 mod home;
 mod meeting;
 mod phone;
@@ -30,7 +32,7 @@ struct Page {
 
 const PAGES: &[Page] = &[
     Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language printer printers mouse", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language printer printers mouse touchpad pointer scroll", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
@@ -38,16 +40,17 @@ const PAGES: &[Page] = &[
     Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle", group_start: false },
     Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
     Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power", group_start: false },
-    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in", group_start: false },
+    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in time zone date clock language region format user users account password default apps browser sleep lid power suspend help report problem bug issue support docs", group_start: false },
     Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
     Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc", group_start: false },
 ];
 
-/// Does a (lower-case, trimmed) search match this page's name or one of its keywords? Empty matches all.
+/// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
+/// or in one of its keywords, so "time zone" and "default apps" find their page. Empty matches all.
 fn page_matches(page: &Page, query: &str) -> bool {
-    query.is_empty()
-        || page.name.to_lowercase().contains(query)
-        || page.keywords.split_whitespace().any(|k| k.contains(query))
+    let name = page.name.to_lowercase();
+    name.contains(query)
+        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.contains(w)))
 }
 
 /// The stack the pages live in. Each page keeps its own height: with GTK's default every page is as
@@ -373,7 +376,9 @@ fn build_ui(app: &adw::Application) {
     window.add_controller(ctl);
 
     window.present();
-    if std::env::var("NIZHO_RESTORE_PREVIEW").is_ok() {
+    if std::env::var("NIZHO_REPORT_PREVIEW").is_ok() {
+        report_window(Some(window.upcast_ref()));
+    } else if std::env::var("NIZHO_RESTORE_PREVIEW").is_ok() {
         // Preview only: open the "Get a file back" window; it takes the shot and the probe itself.
         restore_browser::open(&window, |_| {});
     } else {
@@ -385,7 +390,7 @@ fn build_ui(app: &adw::Application) {
 // ── Pages ───────────────────────────────────────────────────────────────────
 
 fn page_general() -> gtk4::Widget {
-    let b = page_box("General", "Signing in, locking the screen, and this computer.");
+    let b = page_box("General", "Language, accounts, power, signing in, help and this computer.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Login");
@@ -394,12 +399,14 @@ fn page_general() -> gtk4::Widget {
     al_row.set_title("Login screen and automatic sign-in");
     al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
     al_row.set_activatable(true);
+    al_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     al_row.connect_activated(|r| open_app(r, "login screen settings", &["systemsettings", "kcm_sddm"]));
     group.add(&al_row);
     let lock_row = adw::ActionRow::new();
     lock_row.set_title("Screen locking");
     lock_row.set_subtitle("Opens Plasma's screen locking settings");
     lock_row.set_activatable(true);
+    lock_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     lock_row.connect_activated(|r| open_app(r, "screen locking settings", &["systemsettings", "kcm_screenlocker"]));
     group.add(&lock_row);
 
@@ -426,9 +433,160 @@ fn page_general() -> gtk4::Widget {
     host_row.set_subtitle(hostname.trim());
     about_group.add(&host_row);
 
+    let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
+    let language = plasma_group("Language and time", general::LANGUAGE_AND_TIME, &dirs);
+    b.append(&language);
+    b.append(&plasma_group("Accounts and apps", general::ACCOUNTS_AND_APPS, &dirs));
+    b.append(&plasma_group("Power", general::POWER, &dirs));
     b.append(&group);
+    b.append(&help_group());
     b.append(&about_group);
     b.upcast()
+}
+
+/// A row that opens one Plasma settings page.
+fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title(d.title);
+    row.set_subtitle(d.subtitle);
+    if !d.icon.is_empty() {
+        row.add_prefix(&gtk4::Image::from_icon_name(d.icon));
+    }
+    row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    row.set_activatable(true);
+    let module = d.module;
+    row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
+    row
+}
+
+/// A titled group of those rows, only the ones whose Plasma page is installed.
+fn plasma_group(title: &str, rows: &'static [devices::Device], dirs: &[std::path::PathBuf]) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title(title);
+    for d in devices::available(rows, |m| devices::module_installed(m, dirs)) {
+        group.add(&plasma_row(d));
+    }
+    group
+}
+
+/// Help and "Report a problem".
+fn help_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    group.set_title("Help");
+    let docs = adw::ActionRow::new();
+    docs.set_title(help::HELP_TITLE);
+    docs.set_subtitle(help::HELP_SUBTITLE);
+    docs.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    docs.set_activatable(true);
+    docs.connect_activated(|r| {
+        if Command::new("xdg-open").arg(help::HELP_URL).spawn().is_err() {
+            r.set_subtitle(help::HELP_URL);
+        }
+    });
+    group.add(&docs);
+    let report = adw::ActionRow::new();
+    report.set_title(help::REPORT_TITLE);
+    report.set_subtitle(help::REPORT_SUBTITLE);
+    report.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    report.set_activatable(true);
+    report.connect_activated(|r| report_window(r.root().and_downcast::<gtk4::Window>().as_ref()));
+    group.add(&report);
+    group
+}
+
+/// The whole text of a report, then "Open in browser". Nothing is sent from here.
+fn report_window(parent: Option<&gtk4::Window>) {
+    let win = adw::Window::builder().title(help::REPORT_TITLE).modal(true)
+        .default_width(560).default_height(560).build();
+    win.set_transient_for(parent);
+    let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
+    let details = std::rc::Rc::new(help::details(std::path::Path::new("/"), build));
+
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    for set in [gtk4::Box::set_margin_top, gtk4::Box::set_margin_bottom] { set(&body, 12); }
+    body.set_margin_start(16);
+    body.set_margin_end(16);
+    let intro = gtk4::Label::new(Some(help::REPORT_INTRO));
+    intro.set_wrap(true);
+    intro.set_xalign(0.0);
+    body.append(&intro);
+    let include = gtk4::CheckButton::with_label(help::REPORT_INCLUDE);
+    include.set_active(true);
+    body.append(&include);
+    let text = gtk4::TextView::new();
+    text.set_editable(false);
+    text.set_cursor_visible(false);
+    text.set_monospace(true);
+    text.set_wrap_mode(gtk4::WrapMode::WordChar);
+    text.set_left_margin(12);
+    text.set_right_margin(12);
+    text.set_top_margin(10);
+    text.set_bottom_margin(10);
+    // Tab moves on to the buttons instead of staying in the text.
+    text.set_accepts_tab(false);
+    text.update_property(&[gtk4::accessible::Property::Label("Text of the report")]);
+    text.buffer().set_text(&help::body(Some(&details)));
+    let scroll = gtk4::ScrolledWindow::builder().child(&text).vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never).build();
+    scroll.add_css_class("card");
+    scroll.set_overflow(gtk4::Overflow::Hidden);
+    body.append(&scroll);
+    let note = gtk4::Label::new(None);
+    note.set_wrap(true);
+    note.set_xalign(0.0);
+    note.set_selectable(true);
+    note.set_visible(false);
+    body.append(&note);
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk4::Align::End);
+    let cancel = gtk4::Button::with_label("Cancel");
+    let copy = gtk4::Button::with_label("Copy text");
+    let open = gtk4::Button::with_label("Open in browser");
+    open.add_css_class("suggested-action");
+    for b in [&cancel, &copy, &open] { buttons.append(b); }
+    body.append(&buttons);
+
+    let current = {
+        let (include, details) = (include.clone(), details.clone());
+        move || help::body(include.is_active().then_some(&*details))
+    };
+    {
+        let (buffer, current) = (text.buffer(), current.clone());
+        include.connect_toggled(move |_| buffer.set_text(&current()));
+    }
+    {
+        let current = current.clone();
+        copy.connect_clicked(move |b| {
+            b.clipboard().set_text(&current());
+            b.set_label("Copied");
+        });
+    }
+    open.connect_clicked(move |_| {
+        if Command::new("xdg-open").arg(help::issue_url(&current())).spawn().is_err() {
+            note.set_text(&format!("{}{}", help::OPEN_FAILED, help::ISSUES_URL));
+            note.set_visible(true);
+        }
+    });
+    {
+        let win = win.clone();
+        cancel.connect_clicked(move |_| win.close());
+    }
+    let esc = gtk4::EventControllerKey::new();
+    {
+        let win = win.clone();
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk4::gdk::Key::Escape { win.close(); glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        });
+    }
+    win.add_controller(esc);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.set_content(Some(&body));
+    win.set_content(Some(&view));
+    win.present();
+    open.grab_focus();
+    // Preview only: draw this window instead of the main one.
+    if std::env::var("NIZHO_REPORT_PREVIEW").is_ok() { nizho_shell_common::theme::preview_shot(&win); }
 }
 
 fn current_look() -> &'static str {
@@ -1197,33 +1355,27 @@ fn saver_group() -> adw::PreferencesGroup {
 }
 
 fn page_devices() -> gtk4::Widget {
-    let b = page_box("Devices", "Screens, keyboards and printers. Each row opens Plasma's own settings.");
+    let b = page_box("Devices", "Screens, keyboards, mice and printers. Each row opens Plasma's own settings.");
 
     let group = adw::PreferencesGroup::new();
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
-    let rows = devices::available(devices::DEVICES, |m| devices::module_installed(m, &dirs));
+    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
+    let rows = devices::available(devices::DEVICES, |m| {
+        devices::module_installed(m, &dirs) && (m != devices::TOUCHPAD_MODULE || pads != devices::TouchpadState::None)
+    });
     if rows.is_empty() {
         let row = adw::ActionRow::new();
         row.set_title("No device settings found");
-        row.set_subtitle("Plasma's settings for screens, keyboards and printers are not installed.");
+        row.set_subtitle("Plasma's settings for screens, keyboards, mice and printers are not installed.");
         group.add(&row);
     }
     for d in rows {
-        let row = adw::ActionRow::new();
-        row.set_title(d.title);
-        row.set_subtitle(d.subtitle);
-        row.add_prefix(&gtk4::Image::from_icon_name(d.icon));
-        row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
-        row.set_activatable(true);
-        let module = d.module;
-        row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
-        group.add(&row);
+        group.add(&plasma_row(d));
     }
 
     b.append(&group);
 
     // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
-    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
     if pads != devices::TouchpadState::None {
         let g = adw::PreferencesGroup::new();
         if pads == devices::TouchpadState::TwoFingersOnly {
@@ -2766,14 +2918,24 @@ mod sidebar_tests {
         assert_eq!(hits("printer"), ["Devices"]);
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
+        assert_eq!(hits("time zone"), ["General"]);
+        assert_eq!(hits("password"), ["General"]);
+        assert_eq!(hits("default apps"), ["General"]);
+        assert_eq!(hits("lid"), ["General"]);
+        assert_eq!(hits("mouse"), ["Devices"]);
+        assert_eq!(hits("report a problem"), ["General"]);
+        assert_eq!(hits("report problem"), ["General"]);
+        assert_eq!(hits("help"), ["Desktop", "General"]); // Desktop has "helpers"
         assert!(hits("zzzz").is_empty());
     }
 
     #[test]
     fn keyboard_words_find_the_page_with_the_keyboard_row() {
-        for q in ["keyboard", "typing", "layout", "language"] {
+        for q in ["keyboard", "typing", "layout"] {
             assert_eq!(hits(q), ["Devices"], "{q}");
         }
+        // General's "Language and region" row is about the desktop's language.
+        assert_eq!(hits("language"), ["Devices", "General"]);
     }
 
     #[test]
