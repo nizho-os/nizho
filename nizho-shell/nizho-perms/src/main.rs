@@ -2,12 +2,11 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use std::process::Command;
 
 const APP_ID: &str = "org.nizho.perms";
 
-mod permissions;
-use permissions::{is_granted, Perm, PERMS};
+use nizho_perms::flatpak::{change, list_apps, permissions_of};
+use nizho_perms::permissions::{is_granted, Perm, PERMS};
 
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
@@ -84,7 +83,7 @@ fn build_app_list_page(nav: &adw::NavigationView) -> gtk4::Widget {
     let target = content.clone();
     let nav = nav.clone();
     glib::spawn_future_local(async move {
-    let apps = match gtk4::gio::spawn_blocking(list_flatpak_apps).await {
+    let apps = match gtk4::gio::spawn_blocking(list_apps).await {
         Ok(Ok(apps)) => apps,
         _ => {
             target.append(&gtk4::Label::new(Some("Could not read installed apps. Check that Flatpak is available.")));
@@ -154,7 +153,7 @@ fn build_perm_page(app_id: &str, app_name: &str) -> gtk4::Widget {
     let app_name = app_name.to_owned();
     glib::spawn_future_local(async move {
     let aid = app_id.clone();
-    let current_perms = match gtk4::gio::spawn_blocking(move || read_app_perms(&aid)).await {
+    let current_perms = match gtk4::gio::spawn_blocking(move || permissions_of(&aid)).await {
         Ok(Ok(perms)) => perms,
         _ => {
             target.append(&gtk4::Label::new(Some("Permissions unavailable. No settings were changed.")));
@@ -254,8 +253,8 @@ fn change_permissions(aid: String, flag: Option<&'static str>, rows: Rows,
     for (row, _) in rows.borrow().iter() { row.set_sensitive(false); }
     glib::spawn_future_local(async move {
         let result = gtk4::gio::spawn_blocking(move || {
-            let applied = flatpak(&["override", "--user", flag.unwrap_or("--reset"), &aid]);
-            (applied, read_app_perms(&aid))
+            let applied = change(&aid, flag);
+            (applied, permissions_of(&aid))
         }).await;
         match result {
             Ok((applied, Ok(perms))) => {
@@ -270,25 +269,4 @@ fn change_permissions(aid: String, flag: Option<&'static str>, rows: Rows,
         }
         busy.set(false);
     });
-}
-
-fn flatpak(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("timeout")
-        .args(["--kill-after=2", "15", "flatpak"]).args(args)
-        .env("LC_ALL", "C").output().map_err(|e| e.to_string())?;
-    if !out.status.success() { return Err(format!("Flatpak failed: {}", out.status)); }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
-}
-
-fn list_flatpak_apps() -> Result<Vec<(String, String)>, String> {
-    Ok(flatpak(&["list", "--app", "--columns=application,name"])?
-        .lines().filter_map(|line| {
-            let (id, name) = line.split_once('\t').unwrap_or((line, line));
-            (!id.is_empty()).then(|| (id.to_owned(), name.to_owned()))
-        }).collect())
-}
-
-fn read_app_perms(app_id: &str) -> Result<String, String> {
-    // Flatpak merges the manifest with system and user overrides here.
-    flatpak(&["info", "--show-permissions", app_id])
 }
