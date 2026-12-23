@@ -1,0 +1,24 @@
+[package]
+name = "nizho-hotspot"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "nizho_hotspot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nizho-hotspot"
+path = "src/main.rs"
+
+# The hotspot: started by the session bus when something asks for org.nizho.Hotspot, turns the
+# hotspot on and off through NetworkManager, turns it off when no device has been joined for the
+# chosen time or the computer goes to sleep, and exits when the hotspot is off.
+[dependencies]
+zbus = { version = "5", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "net"] }
+futures-util = "0.3"
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

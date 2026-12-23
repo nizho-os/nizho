@@ -1057,6 +1057,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nizho-hotspot"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "libc",
+ "tokio",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "nizho-install-ui"
 version = "0.1.0"
 dependencies = [
