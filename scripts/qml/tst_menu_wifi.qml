@@ -65,7 +65,7 @@ TestCase {
         var t = texts(menu)
         verify(t.indexOf("Office VPN") >= 0, t)
         verify(t.indexOf("Airplane mode") >= 0, t)
-        verify(t.indexOf("Internet settings") >= 0, t)
+        verify(t.indexOf("Wi-Fi settings") >= 0, t)
         for (var i = 0; i < t.length; i++) verify(t[i].toLowerCase().indexOf("hotspot") < 0, t[i])
         tryCompare(menu, "height", page.implicitHeight)
     }

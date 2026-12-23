@@ -47,7 +47,7 @@ Item {
         case "Wi-Fi": openWifi(); break
         case "Bluetooth": openBluetooth(); break
         case "Sound": openSound(); break
-        case "Devices/phone": openInternet(); break
+        case "Devices/phone": openPhone(); break
         case "Battery": openBattery(); break
         case "Display": openDisplay(); break
         case "Notifications": openNotifications(); break
@@ -57,7 +57,7 @@ Item {
     }
 
     function openSettings() { run("app org.nizho.settings") }
-    function openInternet() { run("cmd env NIZHO_SETTINGS_PAGE=Internet nizho-settings-gtk") }
+    function openPhone() { run("cmd env NIZHO_SETTINGS_PAGE=Devices/phone nizho-settings-gtk") }
     function openDisplay() { run("cmd env NIZHO_SETTINGS_PAGE=Devices nizho-settings-gtk") }
     function openBattery() { run("cmd env NIZHO_SETTINGS_PAGE=Battery nizho-settings-gtk") }
     function openWifi() { run("app org.nizho.wifi") }

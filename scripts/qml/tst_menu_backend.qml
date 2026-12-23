@@ -20,6 +20,17 @@ TestCase {
     Component { id: powerC; B.Power {} }
     Component { id: notesC; B.Notes {} }
 
+    Component { id: commandsC; B.Commands {} }
+
+    // Phone linking is on the Devices page of Settings.
+    function test_the_phone_tile_opens_devices() {
+        var c = createTemporaryObject(commandsC, this)
+        c.openAddress("Devices/phone")
+        var asked = Object.keys(c.pending)
+        compare(asked.length, 1)
+        verify(asked[0].indexOf("NIZHO_SETTINGS_PAGE=Devices/phone nizho-settings-gtk") >= 0, asked[0])
+    }
+
     function test_network() {
         var n = createTemporaryObject(networkC, this)
         compare(n.hasWifi, true)

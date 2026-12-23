@@ -23,7 +23,7 @@ Page {
     readonly property bool wifiOn: !!net && net.hasWifi && net.wifiOn
 
     title: sharing ? i18n("Share this Wi-Fi") : cable ? i18n("Cable") : i18n("Wi-Fi")
-    settingsLabel: i18n("Internet settings")
+    settingsLabel: i18n("Wi-Fi settings")
     address: "Wi-Fi"
 
     function stopSharing() { sharing = false; src.code = "" }

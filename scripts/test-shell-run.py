@@ -53,9 +53,9 @@ class HelperTest(unittest.TestCase):
         self.assertEqual((r.stdout, r.stderr), (b"", b""))
 
     def test_cmd_goes_to_kstart_and_prints_nothing(self):
-        r = self.run_helper("cmd", "env", "NIZHO_SETTINGS_PAGE=Internet", "nizho-settings-gtk")
+        r = self.run_helper("cmd", "env", "NIZHO_SETTINGS_PAGE=Devices/phone", "nizho-settings-gtk")
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(self.started(), ["-- env NIZHO_SETTINGS_PAGE=Internet nizho-settings-gtk"])
+        self.assertEqual(self.started(), ["-- env NIZHO_SETTINGS_PAGE=Devices/phone nizho-settings-gtk"])
         self.assertEqual((r.stdout, r.stderr), (b"", b""))
 
     def test_read_passes_output_and_status(self):
