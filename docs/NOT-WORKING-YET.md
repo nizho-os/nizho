@@ -1,0 +1,35 @@
+# What does not work yet
+
+A plain list, as of 22 December 2026. "Not tested" means nobody has tried it on Nizho, so it may work or
+not. This list is not complete.
+
+## Does not work, or is missing
+
+- **Screen sharing from Firefox.** Nizho's Firefox sandbox refuses it.
+- **Camera and passkeys or security keys in Firefox.** The sandbox does not pass these devices through, so
+  we expect them not to work. Not tried on hardware.
+- **Opening other apps from Firefox**, for example returning to an app after signing in in the browser.
+- **Hiding your user name on college or office Wi-Fi.** With PEAP or TTLS your user name is normally sent
+  before the encrypted part, so people nearby can read it. Your password is not sent that way.
+- **`.deb` and AppImage files.** Nizho does not install them.
+- **Importing from Windows or macOS** has no window; it is the `nizho-import` command.
+- **Shrinking Windows** to make room is not done by the installer.
+- **The NVIDIA driver and CUDA** are not included.
+- **Hibernate** is turned off by the kernel lockdown setting.
+- **Debugging limits.** Attaching a debugger to a program that is already running needs administrator
+  rights, `perf` is limited, and unsigned kernel modules (for example VirtualBox's) do not load.
+
+## Not tested
+
+- Printing and scanning, including printing from Firefox.
+- A webcam, several monitors, Bluetooth pairing.
+- Video calls.
+- Password managers talking to the browser, and Microsoft 365 in the browser.
+- Hotel or college sign-in pages on Wi-Fi.
+- College or office Wi-Fi that asks for a user name. Nizho's Wi-Fi window has the fields for it.
+- The developer container (`nizho-dev`) on a running Nizho.
+- Going back after a bad update, and the message that follows, on a Nizho image.
+- [Resetting a forgotten password](PASSWORD-RESET.md).
+- Sleep, battery life and most hardware. See [HARDWARE.md](HARDWARE.md).
+
+Found something that is missing here? In Settings, choose General, then "Report a problem".

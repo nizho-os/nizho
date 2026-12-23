@@ -28,8 +28,8 @@ particular app works.
   - ONLYOFFICE Desktop Editors is on the `nizho install` list. It is a separate program with its own
     document engine, so it may handle some .docx files differently from LibreOffice. We have not
     compared the two ourselves.
-  - Microsoft 365 in the browser works. To send a file to someone who uses Word, choose Save As
-    and pick .docx, .xlsx or .pptx in LibreOffice.
+  - Microsoft 365 in the browser has not been tested by us. To send a file to someone who uses Word,
+    choose Save As and pick .docx, .xlsx or .pptx in LibreOffice.
   - Complex documents can still look different, for example tracked changes, embedded objects and
     unusual fonts. Check an important file before you rely on it.
 - **Adobe apps.** There is no Linux version of Photoshop, Illustrator, InDesign, Lightroom or

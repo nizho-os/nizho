@@ -16,6 +16,8 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`TESTING.md`](TESTING.md) | **How we verify** — doctrine, QA harnesses, budgets |
 | [`EVIDENCE.md`](EVIDENCE.md) | **How claims are labelled** — status, test kind, build family |
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
+| [`NOT-WORKING-YET.md`](NOT-WORKING-YET.md) | **What is missing or not tested** — a plain list |
+| [`PASSWORD-RESET.md`](PASSWORD-RESET.md) | **A forgotten password** — steps not tested yet |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **Proposal**: changing the image signing key (not implemented) |
 | [`RELEASE-GATE.md`](RELEASE-GATE.md) | **Proposal**: testing an image before it becomes `latest` (not implemented) |
 | [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **When we shipped DP1** — the gate it had to pass |
