@@ -1,0 +1,248 @@
+//! Made-up stand-ins for the preview and the tests. Every device, app and state
+//! here is invented; nothing is read from or changed on the computer.
+
+use crate::health::Backend as HealthBackend;
+use crate::permissions::{App, Backend as AppsBackend};
+use crate::share::{Backend as ShareBackend, Network, Secret, Security};
+use crate::privacy::Backend as PrivacyBackend;
+use crate::sound::Backend as SoundBackend;
+use nizho_dashboard::activity::{parse_log_line, LogEvent};
+use nizho_dashboard::checks::now_secs;
+use nizho_dashboard::dns::DnsMode;
+use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
+use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_sound::graph::{self, Change, Direction, Graph};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+pub struct Sound {
+    view: String,
+}
+
+impl Sound {
+    /// `devices`, `long`, `none` or `unreadable`.
+    pub fn new(view: &str) -> Sound {
+        Sound { view: view.into() }
+    }
+
+    fn graph(&self) -> Result<Graph, String> {
+        if self.view == "unreadable" {
+            return Err("no answer".into());
+        }
+        let core = r#"{"id":0,"type":"PipeWire:Interface:Core"}"#.to_string();
+        if self.view == "none" {
+            return graph::parse(&format!("[{core}]"));
+        }
+        let node = |id: u32, name: &str, words: &str, class: &str, form: &str, volume: f64, extra: &str| {
+            let cubed = volume.powi(3);
+            format!(r#"{{"id":{id},"type":"PipeWire:Interface:Node","info":{{"state":"running","props":{{"node.name":"{name}","node.description":"{words}","media.class":"{class}","device.form-factor":"{form}","object.serial":{id}{extra}}},"params":{{"Props":[{{"mute":false,"channelVolumes":[{cubed}]}}]}}}}}}"#)
+        };
+        let link = |from: u32, to: u32| format!(r#"{{"id":{},"type":"PipeWire:Interface:Link","info":{{"output-node-id":{from},"input-node-id":{to}}}}}"#, 900 + from);
+        let buds = if self.view == "long" { "மலர் இல்லம் வரவேற்பறை ஒலிபெருக்கி" } else { "Mullai Buds" };
+        let app = if self.view == "long" { "A music player with a rather long name indeed" } else { "Music" };
+        let objects = [
+            core,
+            r#"{"id":1,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"key":"default.audio.sink","value":{"name":"buds"}},{"key":"default.audio.source","value":{"name":"budsmic"}}]}"#.into(),
+            node(10, "buds", buds, "Audio/Sink", "headphone", 0.64, ""),
+            node(11, "laptop", "Laptop speakers", "Audio/Sink", "speaker", 0.5, ""),
+            node(12, "hdmi-stereo", "Screen speakers", "Audio/Sink", "", 1.0, ""),
+            node(13, "budsmic", "Buds microphone", "Audio/Source", "microphone", 0.8, ""),
+            node(14, "lapmic", "Laptop microphone", "Audio/Source", "microphone", 0.7, ""),
+            node(20, "ff", "ff", "Stream/Output/Audio", "", 0.8, r#","application.name":"Firefox""#),
+            node(21, "music", "music", "Stream/Output/Audio", "", 0.45, &format!(r#","application.name":"{app}""#)),
+            link(20, 10),
+            link(21, 10),
+        ];
+        graph::parse(&format!("[{}]", objects.join(",")))
+    }
+}
+
+impl SoundBackend for Sound {
+    fn read(&self) -> Result<Graph, String> {
+        self.graph()
+    }
+    fn device(&self, _: Direction, _: &str, _: Change) -> Result<Graph, String> {
+        Err("preview".into())
+    }
+    fn stream(&self, _: u64, _: Change) -> Result<Graph, String> {
+        Err("preview".into())
+    }
+    fn test(&self, _: &str) -> Result<(), String> {
+        Err("preview".into())
+    }
+}
+
+pub struct Privacy {
+    view: String,
+}
+
+impl Privacy {
+    /// `good`, `quiet` (an empty log), `attention`, `paused`, `stale` or `unavailable`.
+    pub fn new(view: &str) -> Privacy {
+        Privacy { view: view.into() }
+    }
+
+    fn state(&self) -> DashboardState {
+        if self.view == "unavailable" {
+            return DashboardState::default();
+        }
+        let dns_status = match self.view.as_str() {
+            "attention" => DnsStatus::Plaintext,
+            "paused" => DnsStatus::PausedForSignIn,
+            _ => DnsStatus::Encrypted,
+        };
+        DashboardState {
+            available: true,
+            dns_status,
+            mac_randomization: true,
+            hostname_privacy: true,
+            ipv6_privacy: true,
+            firewall: true,
+            phone_link_at_home: true,
+            sandbox_status: SandboxStatus::Active,
+            browser_sandbox: BrowserSandbox::Persistent,
+            last_check: now_secs() - if self.view == "stale" { 600 } else { 12 },
+            ..Default::default()
+        }
+    }
+}
+
+impl PrivacyBackend for Privacy {
+    fn watch(&self, to: Sender<StateUpdate>) {
+        let _ = to.send(StateUpdate::Full(Box::new(self.state())));
+    }
+    fn reapply(&self, to: Sender<StateUpdate>) {
+        let _ = to.send(StateUpdate::EnforceResult(Err("this is a preview".into())));
+    }
+    fn network(&self) -> (Option<String>, String) {
+        (Some("Kaveri-5G".into()), "dns.quad9.net".into())
+    }
+    fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> {
+        Err("This is a preview.".into())
+    }
+    fn values(&self, key: &str) -> Vec<(String, String)> {
+        let lines: &[(&str, &str)] = match key {
+            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Kaveri-5G")],
+            "mac" => &[("Wi-Fi, address in use", "02:00:5E:10:20:30"), ("Wi-Fi, the card's own", "00:00:5E:00:53:01")],
+            "hostname" => &[("Saved name", "nizho"), ("Name in use", "nizho")],
+            "ipv6" => &[("New connections", "Temporary address preferred"), ("Wi-Fi (wlan0)", "Temporary address preferred")],
+            _ => &[],
+        };
+        lines.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
+    }
+    fn events(&self) -> Result<Vec<LogEvent>, String> {
+        if self.view == "quiet" {
+            return Ok(Vec::new());
+        }
+        let now = now_secs();
+        Ok([
+            (86_400 + 300, "system", "started", "Nizho privacy daemon started"),
+            (86_400 + 240, "mac", "recovered", "Setting confirmed after applying it again"),
+            (900, "system", "ready", "All settings confirmed"),
+            (600, "dns", "drift", "Setting could not be confirmed; trying again"),
+            (540, "dns", "recovered", "Setting confirmed again"),
+        ]
+        .iter()
+        .filter_map(|(ago, cat, ev, msg)| parse_log_line(&format!(r#"{{"ts":{},"cat":"{cat}","ev":"{ev}","msg":"{msg}"}}"#, now - ago)))
+        .collect())
+    }
+    fn apps(&self) -> Arc<dyn AppsBackend> {
+        Arc::new(Apps::new(if self.view == "unavailable" { "none" } else { "apps" }))
+    }
+}
+
+/// Apps that do not exist.
+pub struct Apps {
+    view: String,
+}
+
+impl Apps {
+    /// `apps`, `none` or `unreadable`.
+    pub fn new(view: &str) -> Apps {
+        Apps { view: view.into() }
+    }
+
+    fn app(&self, id: &str, name: &str, context: Option<&str>, changed: Option<bool>) -> App {
+        App {
+            id: id.into(),
+            name: name.into(),
+            permissions: context.map(|c| format!("[Context]\n{c}\n")),
+            changed,
+        }
+    }
+}
+
+impl AppsBackend for Apps {
+    fn list(&self) -> Result<Vec<App>, String> {
+        match self.view.as_str() {
+            "unreadable" => Err("no answer".into()),
+            "none" => Ok(Vec::new()),
+            _ => Ok(vec![
+                self.app("in.example.lipi", "Lipi Notes", Some("filesystems=xdg-documents;"), Some(true)),
+                self.app("in.example.kural", "Kural Player", Some("sockets=pulseaudio;\nfilesystems=xdg-music;"), Some(false)),
+                self.app("in.example.vaanam", "Vaanam Weather", Some("shared=network;"), Some(false)),
+                self.app("in.example.padam", "Padam Editor", Some("shared=network;\nfilesystems=xdg-pictures;"), Some(true)),
+                self.app("in.example.sangam", "Sangam Chat", Some("shared=network;\nsockets=pulseaudio;\ndevices=all;"), Some(false)),
+                self.app("in.example.nila", "நிலா குறிப்பேடு", None, None),
+            ]),
+        }
+    }
+    fn read(&self, id: &str, name: &str) -> App {
+        self.list().ok().and_then(|apps| apps.into_iter().find(|a| a.id == id)).unwrap_or_else(|| self.app(id, name, None, None))
+    }
+    fn change(&self, _: &str, _: Option<&str>) -> Result<(), String> {
+        Err("preview".into())
+    }
+}
+
+pub struct Health {
+    view: String,
+}
+
+impl Health {
+    /// `good`, `estimate` or `unavailable`.
+    pub fn new(view: &str) -> Health {
+        Health { view: view.into() }
+    }
+}
+
+impl HealthBackend for Health {
+    fn watch(&self, to: Sender<StateUpdate>) {
+        let estimate = (self.view == "estimate").then(|| ("memory pressure".to_string(), 0.6));
+        let reliability = if self.view == "unavailable" {
+            ReliabilityState::default()
+        } else {
+            ReliabilityState {
+                available: true,
+                health: if estimate.is_some() { "WARN" } else { "OK" }.into(),
+                summary: if estimate.is_some() { "Memory use is high." } else { "No monitored check needs attention." }.into(),
+                cpu_util: 7.0,
+                mem_pct: if estimate.is_some() { 86.0 } else { 41.0 },
+                temp_max: 48.0,
+                prediction: estimate,
+                sampled_at: now_secs() - 4,
+            }
+        };
+        let _ = to.send(StateUpdate::Full(Box::new(DashboardState { available: true, reliability, ..Default::default() })));
+    }
+}
+
+/// A network that does not exist, with a password that opens nothing.
+pub struct Share;
+
+impl Share {
+    pub fn network(view: &str) -> Network {
+        let name = if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Kaveri-5G" };
+        let security = if view == "open" { Security::Open } else { Security::Wpa };
+        Network { uuid: view.into(), name: name.into(), security, hidden: false }
+    }
+}
+
+impl ShareBackend for Share {
+    fn password(&self, uuid: &str) -> Result<Secret, String> {
+        if uuid == "refused" {
+            return Err("No saved password could be read".into());
+        }
+        Ok(Secret::new("blue7lotus2pond".into()))
+    }
+}
