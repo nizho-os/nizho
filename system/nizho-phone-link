@@ -25,7 +25,8 @@ SERVICE=kdeconnect
 STATE=/etc/nizho/phone-link
 FW=firewall-cmd
 
-if [ "${NIZHO_PHONE_LINK_TEST:-}" = 1 ]; then
+# The test variables are ignored when run as root.
+if [ "${NIZHO_PHONE_LINK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     STATE=${NIZHO_PHONE_LINK_STATE:-$STATE}
     FW=${NIZHO_FIREWALL_CMD:-$FW}
 elif [ "$(id -u)" != 0 ]; then

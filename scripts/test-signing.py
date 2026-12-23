@@ -97,8 +97,12 @@ class SetupTests(unittest.TestCase):
     def test_signing_uses_the_org_secret_and_checks_its_own_work(self):
         body = text(".github/workflows/image.yml")
         self.assertIn("COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}", body)
-        self.assertLess(body.index("cosign sign"), body.index("cosign verify --key cosign.pub"),
+        self.assertLess(body.index("cosign sign"), body.index('cosign verify --key "$verify_key"'),
                         "the signature must be verified after it is made")
+        # The release key is checked against the public key installed systems trust; a
+        # candidate is checked against the candidate public key, never against cosign.pub.
+        self.assertIn("verify_key=cosign.pub", body)
+        self.assertIn('verify_key="$RUNNER_TEMP/candidate.pub"', body)
 
     def test_this_check_runs_in_ci(self):
         self.assertIn("scripts/test-signing.py", text(".github/workflows/checks.yml"))

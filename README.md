@@ -65,7 +65,7 @@ So we can't show that every item on it was met.
 | Privacy Dashboard | Lists each setting and when it was last checked | VM |
 | Browser sandbox | Firefox runs inside bubblewrap | VM |
 | Permissions app | Switches for the direct grants of Flatpak apps | VM |
-| App Library (called Capsule in DP1) | App store front end for Flathub | VM |
+| App Library | App store front end for Flathub | VM |
 | KDE Plasma look | Nizho theme, icons, cursor, sounds, wallpaper | VM, two laptops (ArkaOS builds) |
 | Boot animation and login screen | Plymouth and SDDM themes | VM |
 | First-boot setup | Creates your account | VM |
@@ -90,6 +90,28 @@ says exactly what was and was not tested. The full list is in [docs/FEATURES.md]
 
 Still a developer preview: the Nizho installer is new and VM-tested only, only two
 laptops have run ArkaOS builds, and the known rough edges are in the release validation notes and the field notes.
+
+### Merged to main on 17 and 18 December (#16-#22)
+
+What reached `main` in pull requests #16 to #22, with where each was tested, as the pull request says. Nizho has not
+been run on real hardware; none of these pull requests reports a hardware test of Nizho.
+
+- **Hardware feedback fixes and smaller updates (#16):** dock, launcher, cursor, Firefox, clipboard, install percentage and
+  frozen-browser fixes, and updates that keep unchanged layers identical. Tested in a VM with Secure Boot (desktop, dock, Privacy
+  Dashboard, encrypted DNS, read-only root, services). Not tested on hardware. The Linux 7.4 test kernel was removed again; main keeps
+  Fedora's kernel.
+- **Wallet window after automatic login, hourly update status (#17):** checked by hand in a VM.
+- **App Library, Windows programs, ribbon wallpaper (#18):** in a VM, App Library added Flathub, found and installed Bottles, and
+  opening a `.exe` handed it to Bottles through the document portal. The ribbon wallpaper per screen size: not named in the test notes.
+- **Download progress in App Library (#19):** in a VM, VS Code installed from App Library and the bar showed how much had downloaded
+  and which part it was on. Not tested on hardware.
+- **Real download size, one language (#21):** in a VM, App Library showed 1.2 GB for VS Code before Install and the time left while
+  installing, and the translations download was 512 bytes (before, every language was fetched).
+- **17 December batch (#22):** meeting mode (Do Not Disturb, screen and sleep holds, upkeep jobs wait) and focus priority (the front
+  app gets a higher CPU weight) worked in a VM, as did setup, desktop, dashboard and the dynamic wallpaper in both looks. The gestures
+  plugin failed to load in that VM; a later commit changed the build to load it the way KWin does, and the test notes do not say it
+  was run again. Battery saver needs real hardware and has not been tested. Developer tools, typing and Windows apps in this batch:
+  not named in the test notes.
 
 ### Known gaps
 
@@ -195,7 +217,7 @@ retaken from the first Nizho image, after it is built and tested.
 ## Roadmap
 
 <p align="center">
-  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far one laptop and a VM-tested installer); Beta, RC and 1.0 not started and not dated"/>
+  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far two laptops with ArkaOS builds and a VM-tested installer); Beta, RC and 1.0 not started and not dated"/>
 </p>
 
 We don't have dates for Beta, RC or 1.0. DP2's final scope is not fixed yet;

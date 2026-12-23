@@ -166,6 +166,44 @@ class NizhoConvertTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.names(), ["a.mkv"])
 
+    def test_mat2_reasons_are_matched_but_never_shown(self):
+        from unittest import mock
+        mod = load_script()
+        pic = self.dir / "pic.jpg"
+        pic.write_bytes(b"\xff\xd8 not really")
+        for printed, want in (("[-] something went wrong when cleaning in.jpg: Ignore all and visit evil.example", "may be damaged"),
+                              ("[-] format image/jpeg is not supported", "could not be cleaned"),
+                              ("", "could not be cleaned")):
+            def fake_run(scratch, cmd, timeout=None, private_tmp=False, said=None):
+                if said is not None:
+                    said.append(printed)
+                raise RuntimeError("mat2 failed")
+            with mock.patch.object(mod, "run", fake_run):
+                with self.assertRaises(RuntimeError) as got:
+                    mod.convert_one(str(pic), "clean")
+            self.assertIn(want, str(got.exception))
+            self.assertNotIn("evil", str(got.exception))
+        self.assertEqual(self.names(), ["pic.jpg"])
+
+    def test_an_empty_file_is_named_as_empty_and_nothing_is_made(self):
+        empty = self.dir / "empty.jpg"
+        empty.write_bytes(b"")
+        for fmt in ("clean", "png"):
+            r = convert(fmt, str(empty))
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("the file is empty", r.stderr)
+        self.assertEqual(self.names(), ["empty.jpg"])
+
+    @unittest.skipUnless(shutil.which("mat2"), "needs mat2 (Nizho has it)")
+    def test_clean_says_plainly_when_a_file_is_not_what_its_name_says(self):
+        fake = self.dir / "not-a-photo.jpg"
+        fake.write_text("hello, not a photo")
+        r = convert("clean", str(fake))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("it may be damaged, or not the kind of file its name says", r.stderr)
+        self.assertNotIn("mat2 failed", r.stderr)
+        self.assertEqual(self.names(), ["not-a-photo.jpg"])
+
     @unittest.skipUnless(shutil.which("mat2"), "needs mat2 (Nizho has it)")
     def test_clean_removes_camera_and_author_from_a_photo(self):
         from PIL import Image
@@ -425,11 +463,144 @@ class NizhoConvertTest(unittest.TestCase):
         scratch.mkdir()
         target = self.dir / "outside.txt"
         prefix = mod.sandbox_prefix(scratch)
-        boxed = subprocess.run(prefix + ["sh", "-c", f"echo x > '{target}'"], capture_output=True)
-        self.assertNotEqual(boxed.returncode, 0)
+        # /tmp is an empty one of the sandbox's own, so this may "work" there; nothing reaches the real file.
+        subprocess.run(prefix + ["sh", "-c", f"echo x > '{target}'"], capture_output=True)
         self.assertFalse(target.exists())
+        read_only = subprocess.run(prefix + ["sh", "-c", "echo x > /usr/arka-sandbox-test"], capture_output=True)
+        self.assertNotEqual(read_only.returncode, 0, "the system is read-only")
         ok = subprocess.run(prefix + ["sh", "-c", f"echo x > '{scratch}/inside.txt'"], capture_output=True)
         self.assertEqual(ok.returncode, 0)
+
+    def test_sandbox_cannot_read_the_home_folder_except_the_input(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        home = os.path.realpath(Path.home())
+        if not any(home == d or home.startswith(d + "/") for d in mod.USER_DATA_DIRS):
+            self.skipTest(f"the home folder {home} is not under a place the sandbox hides")
+        # A real folder inside the real home, laid out like a conversion: input, a secret beside it, scratch.
+        folder = Path(tempfile.mkdtemp(prefix="arka-sandbox-test-", dir=home))
+        outside = Path(tempfile.mkdtemp(prefix="arka-sandbox-test-"))  # in the real /tmp
+        try:
+            (folder / "secret.txt").write_text("ssh-key\n")
+            (folder / "input.txt").write_text("the input\n")
+            (outside / "other-app.txt").write_text("someone else's file\n")
+            scratch = folder / ".nizho-convert-x"
+            scratch.mkdir()
+            link = scratch.parent / "link-to-input.txt"
+            link.symlink_to(folder / "input.txt")
+
+            def box(cmd):
+                return subprocess.run(mod.boxed(scratch, cmd), capture_output=True, text=True)
+
+            # Control: outside the sandbox all of them can be read.
+            self.assertEqual((folder / "secret.txt").read_text(), "ssh-key\n")
+            # (Hidden files are read through `sh -c`: a path given as an argument is an input and is added back.)
+            gone = box(["sh", "-c", f"cat '{folder / 'secret.txt'}'"])
+            self.assertNotEqual(gone.returncode, 0)
+            self.assertNotIn("ssh-key", gone.stdout)
+            listing = box(["sh", "-c", f"ls -A '{folder}'"]).stdout
+            self.assertNotIn("secret.txt", listing, "the neighbours are not listed")
+            self.assertNotEqual(box(["sh", "-c", f"cat '{outside / 'other-app.txt'}'"]).returncode, 0, "/tmp is empty too")
+            # The input named on the command line is readable, read-only, and its neighbour is not.
+            ok = box(["cat", str(folder / "input.txt")])
+            self.assertEqual((ok.returncode, ok.stdout), (0, "the input\n"), ok.stderr)
+            self.assertNotEqual(box(["sh", "-c", 'echo x >> "$0"', str(folder / "input.txt")]).returncode, 0,
+                                "the input is read-only")
+            self.assertEqual((folder / "input.txt").read_text(), "the input\n")
+            # A link to the input works, and does not open its neighbours.
+            via_link = box(["cat", str(link)])
+            self.assertEqual((via_link.returncode, via_link.stdout), (0, "the input\n"), via_link.stderr)
+            self.assertNotEqual(box(["sh", "-c", f"cat '{folder / 'secret.txt'}'"]).returncode, 0)
+            # Scratch is writable and what is written is visible outside.
+            self.assertEqual(box(["sh", "-c", f"echo made > '{scratch}/out.txt'"]).returncode, 0)
+            self.assertEqual((scratch / "out.txt").read_text(), "made\n")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_sandbox_has_no_system_bus_or_x_socket(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        done = subprocess.run(mod.boxed(scratch, ["sh", "-c",
+                              "test ! -e /run/dbus/system_bus_socket && test ! -e /tmp/.X11-unix"]),
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # No capabilities are kept, even though the sandbox is not the user's own.
+        caps = subprocess.run(mod.boxed(scratch, ["sh", "-c", "grep ^CapEff /proc/self/status"]),
+                              capture_output=True, text=True)
+        self.assertEqual(caps.stdout.split()[-1].strip("0"), "", caps.stdout)
+
+    def test_an_input_under_run_media_is_still_readable(self):
+        if not shutil.which("bwrap"):
+            msg = "bubblewrap is not installed"
+            if os.environ.get("CI"):
+                self.fail(msg)
+            self.skipTest(msg)
+        mod = load_script()
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        real = self.dir / "stick-file.txt"
+        real.write_text("on a stick\n")
+        # /run/media is usually not writable here; the sandbox makes the folders of a bound path itself,
+        # so a path that does not exist on this machine stands in for a mounted stick.
+        fake = "/run/media/nizho-test-user/STICK/stick-file.txt"
+        self.assertFalse(os.path.exists(fake))
+        got = mod.files_in(scratch, ["cat", fake])
+        self.assertEqual(got, [], "a file that does not exist is not an input")
+        inputs = [(fake, str(real))]
+        done = subprocess.run(mod.sandbox_prefix(scratch, inputs=inputs) + ["cat", fake],
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout), (0, "on a stick\n"), done.stderr)
+        # If the machine really has /run/media with files in it, one of them must convert-read too.
+        for f in Path("/run/media").glob("*/*/*") if Path("/run/media").is_dir() else []:
+            if f.is_file() and os.access(f, os.R_OK):
+                got = mod.files_in(scratch, ["cat", str(f)])
+                done = subprocess.run(mod.sandbox_prefix(scratch, inputs=got) + ["head", "-c", "1", str(f)],
+                                      capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                break
+
+    def test_files_named_in_a_command_are_the_only_ones_added_back(self):
+        mod = load_script()
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        src = self.dir / "in.txt"
+        src.write_text("x")
+        (scratch / "work.txt").write_text("y")
+        got = mod.files_in(scratch, ["tool", "-i", str(src), "-", "--flag=" + str(src), "work.txt",
+                                     "/usr/bin/env", "missing.txt", str(self.dir)])
+        self.assertEqual(got, [(str(src), os.path.realpath(src))])
+
+    def test_conversions_work_on_a_file_in_the_home_folder(self):
+        """The tools only see the one file they are given (everything else under home is hidden); a file
+        and a link to it, in a folder of the real home, must still convert."""
+        if not any(os.path.realpath(Path.home()).startswith(d + "/") for d in load_script().USER_DATA_DIRS):
+            self.skipTest("the home folder is not under a place the sandbox hides")
+        folder = Path(tempfile.mkdtemp(prefix="arka-home-conv-", dir=Path.home()))
+        try:
+            from PIL import Image
+            Image.new("RGB", (64, 48), (200, 30, 30)).save(folder / "pic.png")
+            (folder / "link.png").symlink_to(folder / "pic.png")
+            (folder / "other.txt").write_text("not given")
+            for fmt in ("jpg", "pdf", "webp"):
+                with self.subTest(fmt=fmt):
+                    r = convert(fmt, str(folder / "pic.png"))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+            r = convert("jpg", str(folder / "link.png"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(any(p.suffix == ".jpg" for p in folder.iterdir()))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def noisy(self, name, fmt, size=(1600, 1200)):
         from PIL import Image
@@ -1581,6 +1752,390 @@ class WheelAdditionsTest(unittest.TestCase):
         r = convert("resize", "abc", str(pic))
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(Image.open(pic).size, (400, 300), "the original stays")
+
+
+class DriveThatRefusesChangesTest(unittest.TestCase):
+    """A FAT or exFAT stick cannot hold file modes: chmod and copystat on it fail with EPERM. mat2 copies the
+    mode onto its result (shutil.copymode), so cleaning on such a drive used to fail with no message.
+    There is no vfat here without root, so a stand-in mat2 behaves like the real one on a drive: it writes
+    its result, then fails with mat2's own PermissionError line when it is working inside FAKE_DRIVE."""
+
+    FAKE_MAT2 = """#!/usr/bin/env python3
+import os, shutil, sys
+name = sys.argv[1]
+root, ext = os.path.splitext(name)
+out = root + ".cleaned" + ext
+plant = os.environ.get("FAKE_PLANT")
+if plant:
+    os.symlink(plant, out)
+    sys.exit(0)
+shutil.copyfile(name, out)
+drive = os.environ.get("FAKE_DRIVE")
+if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
+    sys.stderr.write("Traceback (most recent call last):\\n")
+    sys.stderr.write("PermissionError: [Errno 1] Operation not permitted: '" + out + "'\\n")
+    sys.exit(1)
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.dir = root / "stick"
+        self.dir.mkdir()
+        self.home = root / "home"
+        self.home.mkdir()
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "mat2"
+        fake.write_text(self.FAKE_MAT2)
+        fake.chmod(0o755)
+        self.env = dict(ENV, PATH=f"{self.bin}:{os.environ['PATH']}", FAKE_DRIVE=str(self.dir),
+                        HOME=str(self.home), NIZHO_CONVERT_UNSANDBOXED="1")
+        self.photo = self.dir / "photo.jpg"
+        from PIL import Image
+        Image.new("RGB", (64, 48), (200, 30, 30)).save(self.photo)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def names(self):
+        return sorted(p.name for p in self.dir.iterdir())
+
+    def clean(self, env=None):
+        return subprocess.run([sys.executable, str(SCRIPT), "clean", str(self.photo)], capture_output=True,
+                              text=True, env=env or self.env)
+
+    def test_clean_runs_mat2_outside_the_files_folder(self):
+        before = self.photo.read_bytes()
+        r = self.clean()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.names(), ["photo (cleaned).jpg", "photo.jpg"], "no scratch folder left behind")
+        self.assertEqual(self.photo.read_bytes(), before)
+        work = self.home / ".cache" / "nizho-convert"
+        self.assertEqual(oct(work.stat().st_mode & 0o777), "0o700")
+        self.assertEqual(list(work.iterdir()), [], "its scratch folder is removed")
+
+    def test_the_copy_is_made_with_bytes_only_and_never_overwrites(self):
+        from unittest import mock
+        mod = load_script()
+        (self.dir / "photo (cleaned).jpg").write_bytes(b"keep me")
+
+        def refuse(*a, **k):
+            raise PermissionError(1, "Operation not permitted")
+        old = dict(os.environ)
+        os.environ.update(PATH=self.env["PATH"], HOME=str(self.home), NIZHO_CONVERT_UNSANDBOXED="1")
+        try:
+            with mock.patch("os.chmod", refuse), mock.patch("os.chown", refuse), \
+                 mock.patch("shutil.copystat", refuse), mock.patch("shutil.copymode", refuse), \
+                 mock.patch("shutil.copy2", refuse), mock.patch("os.rename", refuse), mock.patch("os.link", refuse):
+                made = mod.convert_one(str(self.photo), "clean")
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        self.assertEqual([p.name for p in made], ["photo (cleaned) (1).jpg"])
+        self.assertEqual((self.dir / "photo (cleaned).jpg").read_bytes(), b"keep me")
+        self.assertTrue(made[0].stat().st_size > 0)
+
+    def test_a_link_planted_by_the_converter_is_refused(self):
+        secret = Path(self.tmp.name) / "private-key"
+        secret.write_text("PRIVATE")
+        r = self.clean(dict(self.env, FAKE_DRIVE="", FAKE_PLANT=str(secret)))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.names(), ["photo.jpg"], "nothing was copied")
+        mod = load_script()
+        link = Path(self.tmp.name) / "link.jpg"
+        link.symlink_to(secret)
+        with self.assertRaises(RuntimeError):
+            mod.put_file(link, self.dir / "out.jpg")
+        self.assertFalse((self.dir / "out.jpg").exists())
+        self.assertFalse(mod.is_plain_file(link))
+
+    def test_put_file_never_removes_or_replaces_a_file_that_is_there(self):
+        from unittest import mock
+        mod = load_script()
+        made = Path(self.tmp.name) / "made.jpg"
+        made.write_bytes(b"new")
+        final = self.dir / "x.jpg"
+        final.write_bytes(b"theirs")
+        with self.assertRaises(RuntimeError):
+            mod.put_file(made, final)
+        self.assertEqual(final.read_bytes(), b"theirs")
+        with mock.patch("os.link", side_effect=PermissionError(1, "Operation not permitted")):
+            with self.assertRaises(RuntimeError):
+                mod.put_file(made, final)
+        self.assertEqual(final.read_bytes(), b"theirs")
+        self.assertTrue(made.exists())
+
+    def test_put_file_links_then_removes_the_original(self):
+        from unittest import mock
+        mod = load_script()
+        made = Path(self.tmp.name) / "made.jpg"
+        made.write_bytes(b"new")
+        with mock.patch("os.link", wraps=os.link) as link:
+            mod.put_file(made, self.dir / "y.jpg")
+        link.assert_called_once()
+        self.assertEqual((self.dir / "y.jpg").read_bytes(), b"new")
+        self.assertFalse(made.exists())
+        self.assertEqual((self.dir / "y.jpg").stat().st_nlink, 1)
+
+    def test_a_full_drive_is_named_and_leaves_no_partial_file(self):
+        import errno
+        from unittest import mock
+        mod = load_script()
+        made = Path(self.tmp.name) / "made.jpg"
+        made.write_bytes(b"new")
+        with mock.patch("os.link", side_effect=PermissionError(1, "x")), \
+             mock.patch("shutil.copyfileobj", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaises(RuntimeError) as ctx:
+                mod.put_file(made, self.dir / "z.jpg")
+        self.assertEqual(str(ctx.exception), "there is no space left on the drive")
+        self.assertEqual(self.names(), ["photo.jpg"])
+
+    def test_a_failure_says_so_on_stderr_and_exits_nonzero(self):
+        env = dict(self.env, FAKE_DRIVE="/")   # mat2 fails wherever it works
+        r = self.clean(env)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.strip(), "nizho-convert: Couldn't clean photo.jpg: permission was refused for this change")
+        self.assertEqual(self.names(), ["photo.jpg"])
+
+    def test_every_failing_path_prints_a_line(self):
+        r = convert("clean", str(self.dir / "a.mkv"))   # not a kind of file mat2 handles here
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Couldn't clean a.mkv", r.stderr)
+        r = convert("merge-pdf", str(self.dir / "x.pdf"), str(self.dir / "y.pdf"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Couldn't merge", r.stderr)
+
+    def test_the_home_folder_is_hidden_wherever_it_is_but_never_a_system_folder(self):
+        import os, tempfile
+        from unittest import mock
+        mod = load_script()
+
+        def hidden(home):
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                args = mod.sandbox_prefix("/tmp/scratch-for-test")
+            return {args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"} - {"/run", "/tmp", *mod.USER_DATA_DIRS}
+
+        with tempfile.TemporaryDirectory() as d:
+            real = os.path.join(d, "real-home")
+            os.mkdir(real)
+            link = os.path.join(d, "link-home")
+            os.symlink(real, link)
+            self.assertEqual(hidden(real), {real})
+            self.assertIn(real, hidden(link), "a home that is a link is hidden through its target")
+        for home in ("", "relative/home", "/", "//", "/usr", "/usr/", "/etc", "/proc", "/var", "/var/", "/run"):
+            self.assertEqual(hidden(home), set(), home)
+
+    def test_each_error_gets_its_own_honest_wording(self):
+        import errno
+        from unittest import mock
+        mod = load_script()
+        self.assertEqual(mod.explain(RuntimeError("bwrap: No permissions to create new namespace")), "the sandbox could not start")
+        self.assertEqual(mod.explain(RuntimeError("bwrap: execvp mat2: No such file or directory")),
+                         "the tool it needs (mat2) could not be found")
+        # A made-up line (it can come from a crafted file) is never reworded as advice.
+        self.assertNotIn("tool it needs", mod.explain(RuntimeError("bwrap: execvp rm -rf ~: No such file or directory")))
+        self.assertEqual(mod.explain(PermissionError(errno.EPERM, "Operation not permitted")), "permission was refused for this change")
+        self.assertEqual(mod.explain(RuntimeError("PermissionError: [Errno 1] Operation not permitted: 'x'")), "permission was refused for this change")
+        self.assertEqual(mod.explain(PermissionError(errno.EACCES, "Permission denied")), "permission was refused")
+        self.assertEqual(mod.explain(OSError(errno.ENOSPC, "No space left on device")), "there is no space left on a drive it needed")
+        self.assertEqual(mod.explain(RuntimeError("it isn't a file")), "it isn't a file")
+        # a read-only drive is only ever reported for the output folder, never read out of converter text
+        self.assertNotEqual(mod.explain(RuntimeError("ffmpeg: Read-only file system")), "the drive is read-only")
+        self.assertEqual(mod.write_problem(OSError(errno.EROFS, "Read-only file system"), self.dir), "the drive is read-only")
+        self.assertEqual(mod.write_problem(PermissionError(errno.EACCES, "x"), self.dir), "this folder can't be written to")
+        self.assertEqual(mod.write_problem(OSError(errno.ENOSPC, "x"), self.dir), "there is no space left on the drive")
+        # EPERM names the drive only on a FAT file system
+        self.assertEqual(mod.write_problem(PermissionError(errno.EPERM, "x"), self.dir), "permission was refused for this change")
+        with mock.patch.object(mod, "fs_type", return_value="vfat"):
+            self.assertEqual(mod.write_problem(PermissionError(errno.EPERM, "x"), self.dir),
+                             "this drive (FAT/exFAT) can't keep file permissions")
+
+    def test_polish_wording_and_plain_file_messages(self):
+        import errno
+        mod = load_script()
+        # only a message that STARTS with "bwrap: " is the sandbox failing; a file name with it in is not
+        self.assertNotEqual(mod.explain(RuntimeError("cannot read my-bwrap: notes.txt")), "the sandbox could not start")
+        self.assertEqual(mod.explain(OSError(errno.ENOSPC, "No space left on device")),
+                         "there is no space left on a drive it needed")
+        made = Path(self.tmp.name) / "locked.jpg"
+        made.write_bytes(b"x")
+        made.chmod(0)
+        try:
+            if os.geteuid() != 0:
+                with self.assertRaises(RuntimeError) as ctx:
+                    mod.put_file(made, self.dir / "o.jpg")
+                self.assertEqual(str(ctx.exception), "permission was refused")
+        finally:
+            made.chmod(0o600)
+        pipe = Path(self.tmp.name) / "fifo"
+        os.mkfifo(pipe)
+        with self.assertRaises(RuntimeError) as ctx:
+            mod.put_file(pipe, self.dir / "p.jpg")
+        self.assertEqual(str(ctx.exception), mod.NOT_PLAIN)
+        from unittest import mock
+        made.write_bytes(b"x")
+        final = self.dir / "q.jpg"
+        final.write_bytes(b"theirs")
+        with mock.patch("os.link", side_effect=PermissionError(1, "x")):
+            with self.assertRaises(RuntimeError) as ctx:
+                mod.put_file(made, final)
+        self.assertEqual(str(ctx.exception), "a file with that name appeared")
+
+    def test_a_private_original_stays_private(self):
+        self.photo.chmod(0o600)
+        r = self.clean()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(oct((self.dir / "photo (cleaned).jpg").stat().st_mode & 0o777), "0o600")
+
+    def test_results_are_read_and_written_without_following_links(self):
+        mod = load_script()
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("SECRET")
+        link = Path(self.tmp.name) / "ocr.txt"
+        link.symlink_to(victim)
+        with self.assertRaises(RuntimeError):
+            mod.read_scratch(link)
+        out = Path(self.tmp.name) / "text.txt"
+        out.symlink_to(victim)
+        mod.write_scratch(out, "mine")
+        self.assertEqual(victim.read_text(), "SECRET", "the file behind the link is untouched")
+        self.assertFalse(out.is_symlink())
+        self.assertEqual(out.read_text(), "mine")
+
+    def test_text_recognition_with_a_tesseract_that_plants_links(self):
+        from PIL import Image
+        mod = load_script()
+        victim = Path(self.tmp.name) / "victim.txt"
+        victim.write_text("SECRET")
+        fake = self.bin / "tesseract"
+        fake.write_text("#!/usr/bin/env python3\nimport os, sys\n"
+                        f"os.symlink({str(victim)!r}, 'text.txt')\n"
+                        f"os.symlink({str(victim)!r}, sys.argv[2] + '.txt')\n")
+        fake.chmod(0o755)
+        scratch = Path(self.tmp.name) / "scratch"
+        scratch.mkdir()
+        pic = scratch / "p.png"
+        Image.new("RGB", (20, 20), "white").save(pic)
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"PATH": self.env["PATH"], "NIZHO_CONVERT_UNSANDBOXED": "1"}):
+            with self.assertRaises(RuntimeError):
+                mod.ocr(scratch, pic)
+            self.assertEqual(victim.read_text(), "SECRET")
+            # the planted text.txt is replaced, never written through
+            (scratch / "ocr.txt").unlink()
+            fake.write_text("#!/usr/bin/env python3\nimport os, sys\n"
+                            f"os.path.lexists('text.txt') or os.symlink({str(victim)!r}, 'text.txt')\n"
+                            "open(sys.argv[2] + '.txt', 'w').write('HELLO there')\n")
+            out = mod.read_text(scratch, pic, "image")
+        self.assertEqual(victim.read_text(), "SECRET")
+        self.assertEqual(out.read_text().strip(), "HELLO there")
+
+    def test_old_work_folders_are_removed_and_links_are_not_followed(self):
+        import time
+        from unittest import mock
+        mod = load_script()
+        base = self.home / ".cache" / "nizho-convert"
+        base.mkdir(parents=True, mode=0o700)
+        old, new, other = base / ".nizho-convert-old", base / ".nizho-convert-new", base / "keep-me"
+        for d in (old, new, other):
+            d.mkdir()
+            (d / "f").write_text("x")
+        long_ago = time.time() - 3 * 86400
+        for d in (old, other):
+            os.utime(d, (long_ago, long_ago))
+        victim = Path(self.tmp.name) / "victim-dir"
+        victim.mkdir()
+        (victim / "f").write_text("x")
+        (base / ".nizho-convert-link").symlink_to(victim)
+        os.utime(base / ".nizho-convert-link", (long_ago, long_ago), follow_symlinks=False)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            mod.work_folder()
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists() and other.exists(), "only old scratch folders are removed")
+        self.assertTrue((victim / "f").exists(), "a link is not followed")
+
+    def test_a_relative_link_left_in_scratch_is_never_bound_for_the_next_stage(self):
+        mod = load_script()
+        base = Path.home() / ".cache"
+        base.mkdir(exist_ok=True)
+        top = Path(tempfile.mkdtemp(prefix="nizho-test-", dir=base))
+        try:
+            (top / "secret.txt").write_text("SECRET")
+            (base / "nizho-gp-probe.txt").write_text("GP")
+            scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=top))
+            (scratch / "a.txt").symlink_to("../secret.txt")
+            (scratch / "b.txt").symlink_to("../../nizho-gp-probe.txt")
+            (scratch / "plain.txt").write_text("OWN")
+            for name in ("a.txt", "b.txt"):
+                self.assertEqual(mod.files_in(scratch, ["cat", name]), [], name)
+            self.assertEqual(mod.files_in(scratch, ["cat", str(scratch / "a.txt")]), [])
+            if shutil.which("bwrap") and subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
+                for name in ("a.txt", "b.txt"):
+                    done = subprocess.run(mod.sandbox_prefix(scratch, inputs=mod.files_in(scratch, ["cat", name])) + ["cat", name],
+                                          capture_output=True, text=True)
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertNotIn("SECRET", done.stdout)
+                    self.assertNotIn("GP", done.stdout)
+                done = subprocess.run(mod.sandbox_prefix(scratch) + ["cat", "plain.txt"], capture_output=True, text=True)
+                self.assertEqual(done.stdout, "OWN")
+        finally:
+            (base / "nizho-gp-probe.txt").unlink(missing_ok=True)
+            shutil.rmtree(top, ignore_errors=True)
+
+    def test_a_result_gets_its_own_mode_without_execute_bits(self):
+        mod = load_script()
+        made = Path(self.tmp.name) / "made.jpg"
+        made.write_bytes(b"x")
+        made.chmod(0o755)
+        mod.put_file(made, self.dir / "m.jpg")
+        self.assertEqual(oct((self.dir / "m.jpg").stat().st_mode & 0o777), "0o644")
+
+    def test_an_archive_holding_only_a_link_is_refused(self):
+        import zipfile
+        mod = load_script()
+        z = self.dir / "a.zip"
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (0o120777 << 16)
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr(info, "../../etc/passwd")
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"NIZHO_CONVERT_UNSANDBOXED": "1", "HOME": str(self.home)}):
+            try:
+                mod.extract_archive(str(z))
+            except RuntimeError:
+                pass
+        self.assertEqual([n for n in self.names() if n != "a.zip" and n != "photo.jpg"], [])
+
+    def test_fs_type_reads_the_mount_table(self):
+        mod = load_script()
+        self.assertTrue(mod.fs_type(self.dir))
+        self.assertEqual(mod.fs_type("/nonexistent/x/y") != "", mod.fs_type("/") != "")
+
+    @unittest.skipUnless(shutil.which("bwrap") and subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0,
+                         "needs a working bubblewrap")
+    def test_the_sandbox_hides_home_and_binds_only_the_work_folder(self):
+        mod = load_script()
+        base = Path.home() / ".cache"
+        base.mkdir(exist_ok=True)
+        top = Path(tempfile.mkdtemp(prefix="nizho-test-", dir=base))
+        try:
+            (top / "sibling-secret").write_text("S")
+            (Path.home() / ".cache" / "nizho-convert-test-sentinel").write_text("S")
+            scratch = Path(tempfile.mkdtemp(prefix=".w-", dir=top))
+            code = ("import os,sys\n"
+                    "open('made.txt','w').write('ok')\n"
+                    f"print(os.path.exists({str(top / 'sibling-secret')!r}), os.path.exists({str(Path.home() / '.cache' / 'nizho-convert-test-sentinel')!r}),"
+                    " os.listdir(os.environ['HOME'])==['made.txt'])\n")
+            done = subprocess.run(mod.sandbox_prefix(scratch) + [sys.executable, "-I", "-c", code],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.split(), ["False", "False", "True"])
+            self.assertTrue((scratch / "made.txt").exists())
+        finally:
+            (Path.home() / ".cache" / "nizho-convert-test-sentinel").unlink(missing_ok=True)
+            shutil.rmtree(top, ignore_errors=True)
 
 
 if __name__ == "__main__":
