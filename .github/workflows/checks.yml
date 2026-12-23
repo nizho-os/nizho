@@ -129,6 +129,7 @@ on:
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/check-plasma-api.py"
+      - "scripts/test-plasma-api.py"
       - "system/nizho-meeting-wait"
       - "system/nizho-app-update"
       - "system/nizho-app-update-perms"
@@ -266,6 +267,7 @@ on:
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/check-plasma-api.py"
+      - "scripts/test-plasma-api.py"
       - "system/nizho-meeting-wait"
       - "system/nizho-app-update"
       - "system/nizho-app-update-perms"
@@ -303,6 +305,8 @@ jobs:
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
         run: python3 -I scripts/test-qml-accent-copies.py
+      - name: Test the check that the image's Plasma modules have the names the menu uses
+        run: python3 -I scripts/test-plasma-api.py
       - name: Test that the repository layout matches what the image build copies
         run: python3 -I scripts/test-build-context.py
       - name: Test that the start-up menu lists Windows right after Nizho
@@ -480,6 +484,16 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_rows.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_backend.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_home.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_wifi.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_bluetooth.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_sound.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_battery.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_display.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_headers.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves

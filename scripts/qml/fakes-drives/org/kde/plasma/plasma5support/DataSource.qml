@@ -12,6 +12,9 @@ QtObject {
     property var asked: []
     signal newData(string source, var data)
     signal sourceRemoved(string source)
+    // Commands are only remembered, as in the stand-in under fakes: with both folders given, this one is used.
+    function connectSource(name) { source.asked = source.asked.concat(name) }
+    function disconnectSource(name) {}
     function serviceForSource(udi) {
         return { operationDescription: function (what) { return what },
                  startOperationCall: function (what) { source.asked = source.asked.concat(what + " " + udi) } }
