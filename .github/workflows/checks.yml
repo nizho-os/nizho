@@ -452,7 +452,7 @@ jobs:
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
-            layer-shell-qt-devel dbus-daemon
+            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg
       - name: Allow user namespaces on the runner
         # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
         # process without CAP_SYS_ADMIN on the host. mat2 reads pictures through glycin, which starts its own
@@ -476,6 +476,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_rows.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
