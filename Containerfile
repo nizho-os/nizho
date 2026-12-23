@@ -212,6 +212,8 @@ COPY system/nizho-system-add /usr/libexec/nizho-system-add
 COPY system/nizho-open-rpm /usr/libexec/nizho-open-rpm
 # Updates: bootc upgrade, or rpm-ostree upgrade once packages were added to the system (system/nizho-upgrade).
 COPY system/nizho-upgrade /usr/libexec/nizho-upgrade
+COPY system/polkit/org.nizho.update.policy /usr/share/polkit-1/actions/org.nizho.update.policy
+COPY system/autostart/nizho-update-notice.desktop /etc/xdg/autostart/nizho-update-notice.desktop
 COPY system/polkit/org.nizho.system-add.policy /usr/share/polkit-1/actions/org.nizho.system-add.policy
 # App Library reads its icons from /usr/share/nizho-capsule/icons; its launcher is named "App Library".
 COPY --from=applib-builder /applib/icons/ /usr/share/nizho-capsule/icons/
@@ -253,6 +255,7 @@ COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.con
 # match the image. See docs/RECOVERY.md and scripts/test-greenboot-checks.py.
 COPY system/greenboot/check/ /usr/lib/greenboot/check/
 COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-unit-check
+COPY system/greenboot/green.d/ /usr/lib/greenboot/green.d/
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
 COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
 COPY system/autostart/nizho-wallpaper-location.desktop /etc/xdg/autostart/nizho-wallpaper-location.desktop
@@ -1066,7 +1069,7 @@ COPY desktop/lockscreen/nizho-lockscreen-patch.py /tmp/nizho-lockscreen-patch.py
 RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 # Nizho's greenboot checks sit next to the ones the greenboot package installed
 # above. Fail the build if the package's own checks are missing.
-RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh && \
+RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
     systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer

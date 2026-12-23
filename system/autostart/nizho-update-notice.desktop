@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Nizho update notice
+Comment=Says once if an update did not start properly and the computer went back
+Exec=/usr/libexec/nizho-upgrade notice
+NoDisplay=true
+OnlyShowIn=KDE;

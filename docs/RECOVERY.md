@@ -105,9 +105,10 @@ Open Updates to see which version is installed. Your files are as you left them.
 **The computer works but something is wrong since the update.** Open Updates and choose "Use the
 previous version after restart", then restart. In a terminal the same thing is:
 
-    sudo bootc rollback
+    sudo /usr/libexec/nizho-upgrade rollback
 
-Then restart.
+Then restart. Updates does the other two steps without a terminal as well. In a terminal they are
+`sudo /usr/libexec/nizho-upgrade check` and `sudo /usr/libexec/nizho-upgrade upgrade`.
 
 **The screen stays black or the login screen never appears.**
 
@@ -137,6 +138,18 @@ tested against sample `bootc status` output. It was not tested on an installed c
 a download. The number is a rough guess, and a download can still fail above it. Free some space
 and try again. Going back to the previous version is never refused for this reason. Updates that
 download in the background do not use this check.
+
+## After an update that did not start
+
+Before a restart Nizho writes down the version that is waiting. If the computer then comes up on the old
+version with that one set aside, it records it as failed, tells you once with the date of that version, and
+does not download the same version again. A newer version downloads as usual. To try the failed one anyway,
+open Updates and choose "Try that version again".
+
+This is tested with stand-in `bootc` output only. It has not been seen after a real rollback. It does not
+cover a system with added packages (`nizho-dev system-add`). If you go back with `bootc rollback` yourself,
+or choose the older version in the start menu, before the new version has passed its health checks, it is
+counted as failed.
 
 ## For developers
 

@@ -92,6 +92,31 @@ pub fn warning_text(contents: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(MAX_CHARS).collect())
 }
 
+/// Where nizho-upgrade records an update that did not start properly.
+pub const UPDATE_RECORD: &str = "/var/lib/nizho-update/record.json";
+
+/// The version that did not start properly: when it was built, and its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub built: Option<String>,
+    pub version: Option<String>,
+}
+
+pub fn parse_failed(json: &str) -> Option<Failed> {
+    let record: serde_json::Value = serde_json::from_str(json).ok()?;
+    let failed = record.get("failed")?.as_object()?;
+    let text = |key: &str| failed.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from);
+    text("digest")?;
+    Some(Failed { built: text("built"), version: text("version") })
+}
+
+/// Read without privileges. NIZHO_UPDATE_RECORD names another file for tests and previews.
+pub fn read_failed() -> Option<Failed> {
+    let path = std::env::var_os("NIZHO_UPDATE_RECORD").filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+        .unwrap_or_else(|| UPDATE_RECORD.into());
+    parse_failed(&std::fs::read_to_string(path).ok()?)
+}
+
 /// Where the status is read from: PUBLISHED, or the file named by NIZHO_BOOTC_STATUS (tests and
 /// previews only; the app runs unprivileged and only reads it).
 fn published_path() -> std::path::PathBuf {
@@ -253,6 +278,15 @@ mod tests {
         let mut v = host();
         v["status"]["rollbackQueued"] = json!(true);
         assert!(parse_status(&v.to_string()).is_err());
+    }
+    #[test]
+    fn only_a_record_with_a_failed_image_is_reported() {
+        assert_eq!(parse_failed(""), None);
+        assert_eq!(parse_failed("{}"), None);
+        assert_eq!(parse_failed(&json!({"pending": {"digest": "sha256:1"}}).to_string()), None);
+        assert_eq!(parse_failed(&json!({"failed": {"version": "44.2"}}).to_string()), None);
+        let record = json!({"failed": {"digest": "sha256:1", "version": "44.2", "built": "2026-12-21T03:00:00Z"}});
+        assert_eq!(parse_failed(&record.to_string()), Some(Failed { built: Some("2026-12-21T03:00:00Z".into()), version: Some("44.2".into()) }));
     }
     #[test]
     fn unknown_additional_fields_are_forward_compatible() {

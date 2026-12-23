@@ -9,3 +9,6 @@ Type=oneshot
 TimeoutStartSec=30s
 ExecStopPost=/bin/sh -c 'if [ "$SERVICE_RESULT" != success ]; then rm -f /run/nizho/bootc-status.json; fi'
 ExecStart=/bin/sh -c 'mkdir -p /run/nizho && bootc status --json --format-version=1 > /run/nizho/bootc-status.json.tmp && chmod 0644 /run/nizho/bootc-status.json.tmp && mv -f /run/nizho/bootc-status.json.tmp /run/nizho/bootc-status.json'
+# Note a staged version, and notice if the last update did not start (system/nizho-upgrade). "-": the
+# status above is still published if this fails.
+ExecStartPost=-/usr/libexec/nizho-upgrade record --published

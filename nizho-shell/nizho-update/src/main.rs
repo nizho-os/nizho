@@ -22,6 +22,7 @@ const CSS: &str = "
 .up-note { font-size: 13px; color: alpha(@window_fg_color, 0.75); }
 .up-warn { font-size: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid alpha(@warning_color, 0.6); }
 button.up-quiet { border-radius: 999px; padding: 8px 18px; }
+textview.up-log { font-size: 12px; }
 ";
 
 fn build_ui(app: &adw::Application) {
@@ -63,6 +64,18 @@ fn build_ui(app: &adw::Application) {
     );
     sub.set_margin_top(8);
     col.append(&sub);
+
+    // Shown only after an update did not start properly (nizho-upgrade's record).
+    let failed_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    failed_box.set_margin_top(16);
+    failed_box.set_visible(false);
+    let failed_text = label("", "up-warn");
+    failed_box.append(&failed_text);
+    let retry_btn = gtk4::Button::with_label("Try that version again");
+    retry_btn.add_css_class("up-quiet");
+    retry_btn.set_halign(gtk4::Align::Start);
+    failed_box.append(&retry_btn);
+    col.append(&failed_box);
 
     // Shown only while nizho-image-ref-check.service has left a warning in /run.
     let ref_warning = label("", "up-warn");
@@ -111,9 +124,46 @@ fn build_ui(app: &adw::Application) {
     // leaves a few words of the first one alone at the end of a line.
     let act_note = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     act_note.set_margin_top(10);
-    act_note.append(&label("Checking and downloading open a terminal that asks for your password.", "up-note"));
+    act_note.append(&label("Checking, downloading and going back ask for an administrator's password.", "up-note"));
     act_note.append(&label("Nothing restarts until you choose to.", "up-note"));
     col.append(&act_note);
+
+    // What is happening, how it ended, and the tool's own words for those who want them. It sits under
+    // the buttons that were pressed, so it is on screen.
+    let progress = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    progress.set_visible(false);
+    // The "status" role makes a screen reader read it when it changes.
+    let status = gtk4::Label::builder().accessible_role(gtk4::AccessibleRole::Status).xalign(0.0).wrap(true).build();
+    status.add_css_class("up-val");
+    status.set_margin_top(20);
+    status.set_selectable(true);
+    progress.append(&status);
+    let bar = gtk4::ProgressBar::new();
+    bar.set_margin_top(10);
+    bar.set_visible(false);
+    bar.update_property(&[gtk4::accessible::Property::Label("Working")]);
+    progress.append(&bar);
+    let line = label("", "up-note");
+    line.set_margin_top(6);
+    line.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    line.set_wrap(false);
+    line.set_visible(false);
+    progress.append(&line);
+    let log = gtk4::TextView::new();
+    log.set_editable(false);
+    log.set_cursor_visible(false);
+    log.set_monospace(true);
+    log.set_accepts_tab(false);
+    log.set_wrap_mode(gtk4::WrapMode::WordChar);
+    log.add_css_class("up-log");
+    log.update_property(&[gtk4::accessible::Property::Label("Details")]);
+    let details = gtk4::Expander::new(Some("Details"));
+    details.set_margin_top(10);
+    details.set_visible(false);
+    details.set_child(Some(&gtk4::ScrolledWindow::builder().child(&log).height_request(160)
+        .hscrollbar_policy(gtk4::PolicyType::Never).build()));
+    progress.append(&details);
+    col.append(&progress);
 
     // going back
     let back_h = label("Go back to the previous version", "up-h");
@@ -134,10 +184,6 @@ fn build_ui(app: &adw::Application) {
     rb_btn.set_sensitive(false);
     col.append(&rb_btn);
 
-    let status = label("", "up-note");
-    status.set_margin_top(20);
-    col.append(&status);
-
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -150,17 +196,27 @@ fn build_ui(app: &adw::Application) {
     toolbar.set_content(Some(&scroll));
     window.set_content(Some(&toolbar));
 
+    // A change the helper reported that the published status does not show yet; true once given up on.
+    let unconfirmed: Unconfirmed = Default::default();
     let refresh: std::rc::Rc<dyn Fn()> = {
+        let unconfirmed = unconfirmed.clone();
         let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
         let ref_warning = ref_warning.clone();
+        let (failed_box, failed_text) = (failed_box.clone(), failed_text.clone());
         std::rc::Rc::new(move || {
+            let failed = nizho_update::status::read_failed();
+            failed_box.set_visible(failed.is_some());
+            if let Some(f) = failed {
+                failed_text.set_label(&failed_sentence(&f));
+            }
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
+            let unconfirmed = unconfirmed.clone();
             let warning = nizho_update::status::read_image_ref_warning();
             ref_warning.set_visible(warning.is_some());
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
             gtk4::glib::spawn_future_local(async move {
                 let res = gtk4::gio::spawn_blocking(read_status).await.unwrap_or_else(|_| Err("status reader crashed".into()));
-                show_status(res, &vals, &restart_btn, &rb_btn);
+                show_status(res, &vals, &restart_btn, &rb_btn, &unconfirmed);
             });
         })
     };
@@ -174,13 +230,32 @@ fn build_ui(app: &adw::Application) {
         gtk4::glib::ControlFlow::Continue
     });
 
-    for (button, operation) in [
-        (check_btn, Operation::Check),
-        (update_btn, Operation::Upgrade),
-        (rb_btn.clone(), Operation::Rollback),
+    let ui = Ui {
+        // Insensitive while something runs, so nothing is started twice.
+        controls: vec![actions.clone().upcast(), rb_btn.clone().upcast(), retry_btn.clone().upcast()],
+        column: col.clone(),
+        progress,
+        status,
+        bar,
+        line,
+        details,
+        log,
+        unconfirmed,
+    };
+    let busy = std::rc::Rc::new(std::cell::Cell::new(false));
+    for (button, operation, below) in [
+        (check_btn, Operation::Check, actions.clone().upcast::<gtk4::Widget>()),
+        (update_btn, Operation::Upgrade, actions.clone().upcast()),
+        (retry_btn, Operation::Retry, failed_box.clone().upcast()),
+        (rb_btn.clone(), Operation::Rollback, rb_btn.clone().upcast()),
     ] {
-        let (status, refresh) = (status.clone(), refresh.clone());
-        button.connect_clicked(move |_| run_in_terminal(operation, &status, refresh.clone()));
+        let (ui, refresh, busy) = (ui.clone(), refresh.clone(), busy.clone());
+        button.connect_clicked(move |_| {
+            if !busy.get() {
+                ui.column.reorder_child_after(&ui.progress, Some(&below));
+            }
+            run(operation, &ui, &busy, refresh.clone());
+        });
     }
     restart_btn.connect_clicked(|_| {
         let _ = std::process::Command::new("systemctl").arg("reboot").spawn();
@@ -201,6 +276,7 @@ fn show_status(
     vals: &[gtk4::Label],
     restart_btn: &gtk4::Button,
     rb_btn: &gtk4::Button,
+    unconfirmed: &Unconfirmed,
 ) {
     let ver = |d: &nizho_update::status::Deployment| {
         d.version.clone().or_else(|| d.image.clone()).unwrap_or_else(|| "Unknown".into())
@@ -224,6 +300,16 @@ fn show_status(
             });
             restart_btn.set_visible(u.restart_needed);
             rb_btn.set_sensitive(u.rollback_available && !u.rollback_queued);
+            // Never list "None" or "No" for something that has just been reported as done.
+            if let Some((want, gave_up)) = unconfirmed.get() {
+                if want.shown_by(u.restart_needed, u.rollback_queued) {
+                    unconfirmed.set(None);
+                } else {
+                    let text = if gave_up { "Couldn't check" } else { "Checking…" };
+                    let rows = match want { operation::Confirm::Staged => [1, 2], operation::Confirm::RollbackQueued => [2, 3] };
+                    for row in rows { vals[row].set_text(text); }
+                }
+            }
         }
         Err(e) => {
             vals[0].set_text(&current_version());
@@ -255,29 +341,144 @@ fn free_bytes(path: &str) -> Option<u64> {
     info.has_attribute(FREE).then(|| info.attribute_uint64(FREE))
 }
 
-fn run_in_terminal(operation: Operation, status: &gtk4::Label, refresh: std::rc::Rc<dyn Fn()>) {
-    // Before the terminal opens: a download onto a nearly full disk fails part way through.
-    if let Some(refusal) = operation::space_refusal(operation, free_bytes(operation::SYSTEM_STORE)) {
-        status.set_label(&refusal);
+fn failed_sentence(failed: &nizho_update::status::Failed) -> String {
+    let date = failed.built.as_deref()
+        .and_then(|b| gtk4::glib::DateTime::from_iso8601(b, None).ok())
+        .and_then(|d| d.format("%-d %B %Y").ok());
+    let which = match (date, &failed.version) {
+        (Some(date), _) => format!("The update built on {date}"),
+        (None, Some(version)) => format!("Version {version}"),
+        (None, None) => "The last update".into(),
+    };
+    format!("{which} did not start properly, so this computer went back to the version before it. \
+             It will not be downloaded again unless you ask.")
+}
+
+type Unconfirmed = std::rc::Rc<std::cell::Cell<Option<(operation::Confirm, bool)>>>;
+
+/// When the status was last published.
+fn published_at() -> Option<std::time::SystemTime> {
+    nizho_update::status::read_published_timed().ok().map(|(_, at)| at)
+}
+
+/// Wait until a newly published status shows the change. False if it did not come in time.
+async fn confirmed(want: operation::Confirm, before: Option<std::time::SystemTime>) -> bool {
+    let mut waited = 0;
+    loop {
+        let now = nizho_update::status::read_published_timed().ok();
+        let again = now.as_ref().is_some_and(|(_, at)| Some(*at) != before);
+        let shown = now.as_ref().is_some_and(|(s, _)| want.shown_by(s.restart_needed, s.rollback_queued));
+        match operation::confirm_step(again, shown, waited) {
+            operation::Step::Done => return true,
+            operation::Step::GiveUp => return false,
+            operation::Step::Wait => {}
+        }
+        gtk4::glib::timeout_future(std::time::Duration::from_secs(1)).await;
+        waited += 1;
+    }
+}
+
+/// The parts of the window that change while the helper runs.
+#[derive(Clone)]
+struct Ui {
+    controls: Vec<gtk4::Widget>,
+    column: gtk4::Box,
+    progress: gtk4::Box,
+    status: gtk4::Label,
+    bar: gtk4::ProgressBar,
+    line: gtk4::Label,
+    details: gtk4::Expander,
+    log: gtk4::TextView,
+    unconfirmed: Unconfirmed,
+}
+
+impl Ui {
+    fn say(&self, text: &str) {
+        self.progress.set_visible(true);
+        self.status.set_label(text);
+    }
+
+    fn set_busy(&self, on: bool) {
+        for c in &self.controls { c.set_sensitive(!on); }
+        self.bar.set_visible(on);
+        self.line.set_visible(on);
+    }
+}
+
+/// Run one operation through pkexec, showing its output as it comes. Nothing here runs as root: polkit
+/// asks for the password and starts the helper.
+fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>, refresh: std::rc::Rc<dyn Fn()>) {
+    use gtk4::{gio, glib};
+    if busy.get() {
         return;
     }
-    match std::process::Command::new("konsole")
-        .args(["--nofork", "-e", "sh", "-c", &operation.script()])
-        .spawn()
-    {
-        Ok(mut child) => {
-            status.set_label("Follow the progress and the result in the terminal window.");
-            let status = status.clone();
-            gtk4::glib::spawn_future_local(async move {
-                let _ = gtk4::gio::spawn_blocking(move || child.wait()).await;
-                status.set_label("");
-                // nizho-bootc-status republishes when deployments change; give it a moment.
-                gtk4::glib::timeout_future(std::time::Duration::from_secs(3)).await;
-                refresh();
-            });
-        }
-        Err(error) => status.set_label(&format!("Could not open the update terminal: {error}")),
+    // Before anything starts: a download onto a nearly full disk fails part way through.
+    if let Some(refusal) = operation::space_refusal(operation, free_bytes(operation::SYSTEM_STORE)) {
+        ui.say(&refusal);
+        return;
     }
+    let before = published_at();
+    let argv = operation.argv();
+    let os: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE;
+    let child = match gio::Subprocess::newv(&os, flags) {
+        Ok(child) => child,
+        Err(error) => {
+            ui.say(&format!("Could not start it: {}", error.message()));
+            return;
+        }
+    };
+    busy.set(true);
+    ui.unconfirmed.set(None);
+    ui.set_busy(true);
+    ui.line.set_label("");
+    ui.log.buffer().set_text("");
+    ui.details.set_visible(false);
+    ui.details.set_expanded(false);
+    ui.say(operation.working());
+    let pulse = {
+        let bar = ui.bar.clone();
+        let busy = busy.clone();
+        move || {
+            if !busy.get() { return glib::ControlFlow::Break; }
+            bar.pulse();
+            glib::ControlFlow::Continue
+        }
+    };
+    glib::timeout_add_local(std::time::Duration::from_millis(120), pulse);
+    let (ui, busy) = (ui.clone(), busy.clone());
+    glib::spawn_future_local(async move {
+        let mut output = String::new();
+        if let Some(pipe) = child.stdout_pipe() {
+            let reader = gio::DataInputStream::new(&pipe);
+            while let Ok(Some(text)) = reader.read_line_utf8_future(glib::Priority::DEFAULT).await {
+                ui.line.set_label(&text);
+                output.push_str(&text);
+                output.push('\n');
+                let buffer = ui.log.buffer();
+                buffer.insert(&mut buffer.end_iter(), &format!("{text}\n"));
+            }
+        }
+        let waited = child.wait_future().await;
+        let code = (waited.is_ok() && child.has_exited()).then(|| child.exit_status());
+        let mut result = operation::outcome(operation, code, &output);
+        // The status is published after the helper ends, so what was done is not in it yet.
+        if let Some(want) = operation::to_confirm(operation, code, &output) {
+            ui.unconfirmed.set(Some((want, false)));
+            ui.say(operation::CONFIRMING);
+            ui.line.set_visible(false);
+            refresh();
+            if !confirmed(want, before).await {
+                ui.unconfirmed.set(Some((want, true)));
+                result = operation::UNCONFIRMED;
+            }
+        }
+        busy.set(false);
+        ui.set_busy(false);
+        ui.say(result);
+        ui.details.set_visible(!output.is_empty());
+        refresh();
+    });
 }
 
 #[cfg(test)]

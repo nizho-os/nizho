@@ -1,9 +1,21 @@
-#[derive(Clone, Copy)]
+//! What the Updates window asks the root helper to do, and how it words what came back. Kept free of
+//! GTK and other crates, so it is tested with rustc alone as well.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Operation {
     Check,
     Upgrade,
+    /// Download the version that did not start properly, because the user asked for it.
+    Retry,
     Rollback,
 }
+
+/// The helper pkexec runs as root. polkit asks for an administrator's password for each of its actions
+/// (system/polkit/org.nizho.update.policy).
+pub const HELPER: &str = "/usr/libexec/nizho-upgrade";
+
+/// The line the helper prints when the only newer version is the one that did not start properly.
+pub const HELD: &str = "nizho-upgrade: held the version that did not start properly";
 
 /// The filesystem that holds every system version: the ostree repository is /sysroot/ostree/repo and
 /// bootc's image store is under /sysroot/ostree/bootc. Nizho installs with no separate /var or /home
@@ -21,7 +33,7 @@ pub const MIN_FREE_FOR_UPDATE: u64 = 3 * 1024 * 1024 * 1024;
 /// Unknown free space (None) is not a reason to refuse.
 pub fn space_refusal(operation: Operation, free_bytes: Option<u64>) -> Option<String> {
     let free = match (operation, free_bytes) {
-        (Operation::Upgrade, Some(free)) if free < MIN_FREE_FOR_UPDATE => free,
+        (Operation::Upgrade | Operation::Retry, Some(free)) if free < MIN_FREE_FOR_UPDATE => free,
         _ => return None,
     };
     const GIB: f64 = (1024 * 1024 * 1024) as f64;
@@ -36,65 +48,146 @@ pub fn space_refusal(operation: Operation, free_bytes: Option<u64>) -> Option<St
 }
 
 impl Operation {
-    pub fn script(self) -> String {
-        let (command, success) = match self {
-            Self::Check => ("sudo /usr/libexec/nizho-upgrade check", "Check finished. Review the result above."),
-            Self::Upgrade => ("sudo /usr/libexec/nizho-upgrade upgrade", "Update command finished. Review the result above; reboot to apply a staged update."),
-            Self::Rollback => ("sudo bootc rollback", "Previous deployment selected. Reboot to apply. User data is not rolled back."),
+    /// The whole command. The arguments are fixed words, never text from the user.
+    pub fn argv(self) -> Vec<&'static str> {
+        let args: &[&str] = match self {
+            Self::Check => &["check"],
+            Self::Upgrade => &["upgrade"],
+            Self::Retry => &["upgrade", "--retry"],
+            Self::Rollback => &["rollback"],
         };
-        // These are fixed commands, never interpolated user input. Keep both
-        // success and failure output visible, and preserve the command's exit code.
-        format!("{command}\nresult=$?\n# Publish the new status now so the app does not wait for the hourly refresh.\nsudo -n systemctl start --no-block nizho-bootc-status.service >/dev/null 2>&1 || true\nif [ \"$result\" -eq 0 ]; then\n  printf '%s\\n' '{success}'\nelse\n  printf 'Operation failed (exit %s). Review the error above.\\n' \"$result\"\nfi\nprintf 'Press Enter to close… '\nIFS= read -r reply\nexit \"$result\"\n")
+        ["pkexec", HELPER].iter().chain(args).copied().collect()
+    }
+
+    /// The line shown while it runs.
+    pub fn working(self) -> &'static str {
+        match self {
+            Self::Check => "Checking for a newer version…",
+            Self::Upgrade | Self::Retry => "Downloading. This can take a while.",
+            Self::Rollback => "Selecting the previous version…",
+        }
+    }
+}
+
+const DOWNLOADED: &str = "Downloaded. It takes over when you restart.";
+const WENT_BACK: &str = "The previous version starts after the next restart. Files in your home folder stay as they are now.";
+
+/// What the published status has to show before the finished sentence may be said.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Confirm {
+    /// A downloaded version waiting for a restart.
+    Staged,
+    /// The previous version selected for the next restart.
+    RollbackQueued,
+}
+
+impl Confirm {
+    pub fn shown_by(self, restart_needed: bool, rollback_queued: bool) -> bool {
+        match self {
+            Self::Staged => restart_needed,
+            Self::RollbackQueued => rollback_queued,
+        }
+    }
+}
+
+/// Some if the result claims a change that the list in the window has to show as well.
+pub fn to_confirm(operation: Operation, code: Option<i32>, output: &str) -> Option<Confirm> {
+    match outcome(operation, code, output) {
+        DOWNLOADED => Some(Confirm::Staged),
+        WENT_BACK => Some(Confirm::RollbackQueued),
+        _ => None,
+    }
+}
+
+/// How long the window waits for the status to be published again.
+pub const CONFIRM_SECONDS: u32 = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Wait,
+    Done,
+    GiveUp,
+}
+
+/// `published_again`: the status file has changed since before the operation. `shown`: it shows the change.
+pub fn confirm_step(published_again: bool, shown: bool, waited_seconds: u32) -> Step {
+    if published_again && shown {
+        Step::Done
+    } else if waited_seconds >= CONFIRM_SECONDS {
+        Step::GiveUp
+    } else {
+        Step::Wait
+    }
+}
+
+pub const CONFIRMING: &str = "Finishing…";
+pub const UNCONFIRMED: &str = "The work ended without an error, but the new status has not arrived. Open Updates again in a few minutes.";
+
+/// What to tell the user when it ends. `code` is None if the helper was stopped by a signal.
+pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'static str {
+    let low = output.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    // 77 is rpm-ostree's "nothing newer".
+    if matches!(code, Some(0 | 77)) {
+        let nothing = code == Some(77) || has(&["no changes in", "no update available", "no updates available", "no upgrade available"]);
+        return match operation {
+            Operation::Rollback => WENT_BACK,
+            _ if output.contains(HELD) && operation == Operation::Check =>
+                "The newest version is the one that did not start properly. A later one downloads as usual.",
+            _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not start properly.",
+            Operation::Check if has(&["update available for", "availableupdate"]) => "A newer version is available. Choose Download update.",
+            Operation::Check if nothing => "No newer version was found.",
+            Operation::Check => "The check finished. The details below show what it found.",
+            _ if nothing => "There is no newer version to download.",
+            _ => DOWNLOADED,
+        };
+    }
+    // pkexec: 126 is a closed password window, 127 a refused or wrong password.
+    if matches!(code, Some(126 | 127)) {
+        "Nothing was changed. This needs an administrator's password."
+    } else if has(&["no space left"]) {
+        "There is not enough free disk space. Free some space, then try again."
+    } else if has(&["no such host", "dial tcp", "connection refused", "connection reset", "network is unreachable",
+                    "i/o timeout", "timed out", "name resolution", "could not resolve", "error sending request"]) {
+        "Couldn't reach the update server. Check your internet connection, then try again."
+    } else if has(&["signature"]) {
+        "The new version's signature could not be checked, so it was not installed."
+    } else {
+        "It didn't work. The details below say why."
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
-
-    fn run(operation: Operation, exit: u8) -> std::process::Output {
-        // The shell function replaces sudo completely: no host command runs.
-        let script = format!(
-            "sudo() {{ printf 'requested: %s\\n' \"$*\"; return {exit}; }}\n{}",
-            operation.script()
-        );
-        Command::new("sh")
-            .args(["-c", &script])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-
-    #[test]
-    fn failures_remain_visible_and_preserve_exit_status() {
-        for op in [Operation::Check, Operation::Upgrade, Operation::Rollback] {
-            let output = run(op, 42);
-            let text = String::from_utf8(output.stdout).unwrap();
-            assert_eq!(output.status.code(), Some(42));
-            assert!(text.contains("Operation failed (exit 42)"));
-            assert!(text.contains("Press Enter"));
-            assert!(!text.contains("Previous deployment selected"));
-        }
-    }
 
     const GIB: u64 = 1024 * 1024 * 1024;
+    const ALL: [Operation; 4] = [Operation::Check, Operation::Upgrade, Operation::Retry, Operation::Rollback];
+
+    #[test]
+    fn every_action_goes_through_pkexec_and_the_one_helper() {
+        for op in ALL {
+            assert_eq!(&op.argv()[..2], ["pkexec", HELPER]);
+        }
+        assert_eq!(Operation::Check.argv()[2..], ["check"]);
+        assert_eq!(Operation::Upgrade.argv()[2..], ["upgrade"]);
+        assert_eq!(Operation::Retry.argv()[2..], ["upgrade", "--retry"]);
+        assert_eq!(Operation::Rollback.argv()[2..], ["rollback"]);
+    }
 
     #[test]
     fn a_download_is_refused_only_when_space_is_clearly_short() {
         assert_eq!(MIN_FREE_FOR_UPDATE, 3 * GIB);
-        assert!(space_refusal(Operation::Upgrade, Some(MIN_FREE_FOR_UPDATE)).is_none());
-        assert!(space_refusal(Operation::Upgrade, Some(u64::MAX)).is_none());
+        for op in [Operation::Upgrade, Operation::Retry] {
+            assert!(space_refusal(op, Some(MIN_FREE_FOR_UPDATE)).is_none());
+            assert!(space_refusal(op, Some(u64::MAX)).is_none());
+            assert!(space_refusal(op, None).is_none());
+        }
         let text = space_refusal(Operation::Upgrade, Some(MIN_FREE_FOR_UPDATE - 1)).unwrap();
         assert!(text.contains("2.9 GB free"), "{text}");
         assert!(text.contains("at least 3 GB"), "{text}");
         assert!(text.contains("Nothing was downloaded"), "{text}");
         assert!(space_refusal(Operation::Upgrade, Some(0)).unwrap().contains("0.0 GB free"));
-    }
-
-    #[test]
-    fn unknown_free_space_does_not_refuse() {
-        assert!(space_refusal(Operation::Upgrade, None).is_none());
     }
 
     #[test]
@@ -107,48 +200,64 @@ mod tests {
     }
 
     #[test]
-    fn check_does_not_run_an_upgrade() {
-        let output = run(Operation::Check, 0);
-        assert!(output.status.success());
-        assert!(String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("requested: /usr/libexec/nizho-upgrade check\n"));
+    fn a_check_says_whether_there_is_something_newer() {
+        let say = |out: &str| outcome(Operation::Check, Some(0), out);
+        assert!(say("Update available for: docker://x\n  Version: 2\n").starts_with("A newer version"));
+        assert_eq!(say("No changes in: docker://x\n"), "No newer version was found.");
+        assert_eq!(outcome(Operation::Check, Some(77), ""), "No newer version was found.");
+        assert!(say("something else").contains("details below"));
     }
 
     #[test]
-    fn upgrade_goes_through_nizho_upgrade_not_bootc_directly() {
-        let output = run(Operation::Upgrade, 0);
-        assert!(output.status.success());
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert!(text.contains("requested: /usr/libexec/nizho-upgrade upgrade\n"), "{text}");
-        assert!(!text.contains("requested: bootc"), "{text}");
+    fn a_download_says_what_happened() {
+        let say = |out: &str| outcome(Operation::Upgrade, Some(0), out);
+        assert!(say("Queued for next boot: docker://x\n").starts_with("Downloaded."));
+        assert!(say("No changes in: docker://x\n").contains("no newer version"));
+        assert!(say(HELD).starts_with("Not downloaded"));
+        assert!(outcome(Operation::Check, Some(0), HELD).starts_with("The newest version"));
     }
 
     #[test]
-    fn check_refreshes_the_published_status_without_changing_the_result() {
-        // The refresh hides its output, so this stand-in sudo also logs to a file.
-        let log = std::env::temp_dir().join(format!("nizho-update-sudo-{}.log", std::process::id()));
-        let script = format!(
-            "sudo() {{ printf '%s\\n' \"$*\" >> '{}'; return 0; }}\n{}",
-            log.display(),
-            Operation::Check.script()
-        );
-        let output = Command::new("sh").args(["-c", &script]).stdin(Stdio::null()).output().unwrap();
-        let calls = std::fs::read_to_string(&log).unwrap();
-        let _ = std::fs::remove_file(&log);
-        assert_eq!(
-            calls,
-            "/usr/libexec/nizho-upgrade check\n-n systemctl start --no-block nizho-bootc-status.service\n"
-        );
-        assert!(output.status.success());
+    fn failures_are_put_in_plain_words_and_never_read_as_success() {
+        let say = |code: Option<i32>, out: &str| outcome(Operation::Upgrade, code, out);
+        assert!(say(Some(126), "").contains("password"));
+        assert!(say(Some(127), "").contains("password"));
+        assert!(say(Some(1), "error: dial tcp: lookup ghcr.io: no such host").contains("internet"));
+        assert!(say(Some(1), "write: No space left on device").contains("disk space"));
+        assert!(say(Some(1), "error: A signature was required").contains("signature"));
+        for code in [Some(1), None] {
+            assert!(say(code, "boom").starts_with("It didn't work"));
+            assert!(!say(code, "No changes in").contains("no newer"));
+        }
+        assert!(outcome(Operation::Rollback, Some(1), "").starts_with("It didn't work"));
     }
 
     #[test]
-    fn rollback_does_not_claim_to_restore_user_data() {
-        let output = run(Operation::Rollback, 0);
-        assert!(output.status.success());
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert!(text.contains("requested: bootc rollback\n"));
-        assert!(text.contains("User data is not rolled back"));
+    fn only_a_claimed_change_has_to_be_confirmed() {
+        let queued = "Queued for next boot: docker://x\n";
+        assert_eq!(to_confirm(Operation::Upgrade, Some(0), queued), Some(Confirm::Staged));
+        assert_eq!(to_confirm(Operation::Retry, Some(0), queued), Some(Confirm::Staged));
+        assert_eq!(to_confirm(Operation::Rollback, Some(0), ""), Some(Confirm::RollbackQueued));
+        assert_eq!(to_confirm(Operation::Check, Some(0), "Update available for: x"), None);
+        assert_eq!(to_confirm(Operation::Upgrade, Some(0), "No changes in: x"), None);
+        assert_eq!(to_confirm(Operation::Upgrade, Some(0), HELD), None);
+        assert_eq!(to_confirm(Operation::Upgrade, Some(1), queued), None);
+        assert_eq!(to_confirm(Operation::Rollback, Some(126), ""), None);
+    }
+
+    #[test]
+    fn finished_is_said_only_once_the_new_status_shows_it() {
+        assert_eq!(confirm_step(false, false, 0), Step::Wait);
+        assert_eq!(confirm_step(false, true, 1), Step::Wait);
+        assert_eq!(confirm_step(true, false, 59), Step::Wait);
+        assert_eq!(confirm_step(true, true, 2), Step::Done);
+        assert_eq!(confirm_step(false, false, CONFIRM_SECONDS), Step::GiveUp);
+        assert!(Confirm::Staged.shown_by(true, false) && !Confirm::Staged.shown_by(false, true));
+        assert!(Confirm::RollbackQueued.shown_by(true, true) && !Confirm::RollbackQueued.shown_by(true, false));
+    }
+
+    #[test]
+    fn going_back_does_not_claim_to_restore_user_data() {
+        assert!(outcome(Operation::Rollback, Some(0), "").contains("stay as they are now"));
     }
 }
