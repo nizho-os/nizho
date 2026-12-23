@@ -37,7 +37,7 @@ const APP_ID: &str = "org.nizho.oobe";
 const PHONE_TEXT: &str = "KDE Connect lets your phone and this computer share files, notifications and the clipboard \
 over your home network. If you say yes, phones can connect only on networks you mark as home. \
 On other networks the ports stay closed, but other devices there can still see that this computer runs KDE Connect. \
-You mark your home network, or change this, in Settings, Internet.";
+You mark your home network, or change this, in Settings, Wi-Fi.";
 
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
@@ -1291,7 +1291,7 @@ fn build_ui(app: &adw::Application) {
             // whether it is in place. "Configured" is not a promise of protection.
             let items: [(&str, &str); 6] = [
                 ("Encrypted DNS", "Requires system DNS lookups to be encrypted."),
-                ("Private network address", "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings."),
+                ("Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS),
                 ("Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own."),
                 ("Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time."),
                 ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog."),
@@ -1856,6 +1856,6 @@ mod phone_tests {
             "KDE Connect lets your phone and this computer share files, notifications and the clipboard over your home network. \
 If you say yes, phones can connect only on networks you mark as home. \
 On other networks the ports stay closed, but other devices there can still see that this computer runs KDE Connect. \
-You mark your home network, or change this, in Settings, Internet.");
+You mark your home network, or change this, in Settings, Wi-Fi.");
     }
 }

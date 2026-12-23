@@ -1,0 +1,572 @@
+//! The right side of the window: the ordinary pages in one scroller, and the pages that lay
+//! themselves out (Sound, Privacy) or stand inside another (Health, Share).
+
+use crate::address::Part;
+use crate::{bluetooth, health, parts, privacy, share, sound, split, wifi};
+use gtk4::prelude::*;
+use gtk4::{glib, Orientation};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use std::sync::Arc;
+
+/// The Wi-Fi in use, if a code can be made for it. Blocks.
+pub type Current = Arc<dyn Fn() -> Result<Option<share::Network>, String> + Send + Sync>;
+
+/// Everything the new pages ask of the computer. A preview and the tests give their own.
+pub struct Backends {
+    pub sound: Arc<dyn sound::Backend>,
+    pub privacy: Arc<dyn privacy::Backend>,
+    pub health: Arc<dyn health::Backend>,
+    pub share: Arc<dyn share::Backend>,
+    pub current: Current,
+    pub wifi: Arc<dyn wifi::Backend>,
+    pub bluetooth: Arc<dyn bluetooth::Backend>,
+}
+
+impl Backends {
+    pub fn system() -> Backends {
+        Backends {
+            sound: Arc::new(sound::PipeWire),
+            privacy: Arc::new(privacy::System),
+            health: Arc::new(health::System),
+            share: Arc::new(share::NetworkManager),
+            current: Arc::new(share::current),
+            wifi: Arc::new(wifi::System),
+            bluetooth: Arc::new(bluetooth::System),
+        }
+    }
+}
+
+/// Pages that fill the right side themselves, with their own header and scrolling.
+pub const WHOLE: [&str; 4] = ["Wi-Fi", "Bluetooth", "Sound", "Privacy"];
+
+#[derive(Clone)]
+pub struct Shell {
+    root: gtk4::Stack,
+    pub sound: sound::Sound,
+    pub privacy: privacy::Privacy,
+    pub wifi: wifi::Wifi,
+    pub bluetooth: bluetooth::Bluetooth,
+    share: share::Share,
+    share_head: adw::Bin,
+    current: Current,
+}
+
+impl Shell {
+    /// `plain` holds every ordinary page; `back` shows the page the person came from.
+    pub fn new(plain: &impl IsA<gtk4::Widget>, backends: Backends, back: impl Fn(&str) + Clone + 'static) -> Shell {
+        let root = gtk4::Stack::new();
+        root.set_hhomogeneous(false);
+        root.set_vhomogeneous(false);
+        root.add_named(plain, Some("page"));
+
+        let wifi = wifi::Wifi::new(backends.wifi);
+        root.add_named(wifi.widget(), Some("Wi-Fi"));
+        let bluetooth = bluetooth::Bluetooth::new(backends.bluetooth);
+        bluetooth.widget().set_vexpand(true);
+        root.add_named(bluetooth.widget(), Some("Bluetooth"));
+
+        let sound = sound::Sound::new(backends.sound);
+        sound.widget().set_vexpand(true);
+        root.add_named(sound.widget(), Some("Sound"));
+
+        let privacy = privacy::Privacy::new(backends.privacy);
+        root.add_named(privacy.widget(), Some("Privacy"));
+
+        let health = health::Health::new(backends.health);
+        let to_general = back.clone();
+        health.on_back(move || to_general("General"));
+        root.add_named(health.widget(), Some("Health"));
+
+        let share = share::Share::new(backends.share);
+        let share_head = adw::Bin::new();
+        let button = parts::icon_button("caret-left", "Back to Wi-Fi");
+        button.connect_clicked(move |_| back("Wi-Fi"));
+        let column = gtk4::Box::new(Orientation::Vertical, 22);
+        column.append(&share_head);
+        column.append(share.widget());
+        let view = split::sub_page("Share Wi-Fi", &button, &[column.upcast()]);
+        view.set_vexpand(true);
+        root.add_named(&view, Some("Share"));
+
+        // The widgets hold only weak links to their page: the shell keeps them all.
+        let keep = health.clone();
+        root.connect_destroy(move |_| { let _ = &keep; });
+
+        Shell { root, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
+    }
+
+    pub fn widget(&self) -> &gtk4::Stack {
+        &self.root
+    }
+
+    /// Shows a whole page, or the ordinary pages' scroller for any other name.
+    pub fn show(&self, page: &str) {
+        self.root.set_visible_child_name(if WHOLE.contains(&page) { page } else { "page" });
+    }
+
+    /// Shows the part of the page an address named; the page itself is already shown.
+    pub fn open(&self, part: Part) {
+        match part {
+            Part::Top => {}
+            Part::Privacy(key) => {
+                self.privacy.go(key);
+                self.privacy.widget().set_show_content(true);
+            }
+            Part::Health => self.root.set_visible_child_name("Health"),
+            Part::Share => self.share_wifi(),
+        }
+    }
+
+    fn share_wifi(&self) {
+        self.share.close();
+        self.share_head.set_child(None::<&gtk4::Widget>);
+        self.root.set_visible_child_name("Share");
+        let shell = self.clone();
+        glib::spawn_future_local(async move {
+            let current = shell.current.clone();
+            let network = gtk4::gio::spawn_blocking(move || current()).await
+                .unwrap_or_else(|_| Err("stopped".into()));
+            // The person may have gone elsewhere while NetworkManager answered.
+            if shell.root.visible_child_name().as_deref() != Some("Share") {
+                return;
+            }
+            match network {
+                Ok(Some(network)) => {
+                    shell.share.open(network);
+                }
+                Ok(None) => shell.share_head.set_child(Some(&parts::paragraph("No code can be made: there is no Wi-Fi connection of a kind a code can carry.", "t-text"))),
+                Err(_) => shell.share_head.set_child(Some(&parts::paragraph("The connection could not be read.", "t-warn"))),
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{address, fake, fake_net, page_matches, PAGES};
+
+    fn settle() {
+        let context = glib::MainContext::default();
+        for _ in 0..300 {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// The words of every label on the screen.
+    fn shown(widget: &gtk4::Widget, out: &mut Vec<String>) {
+        if !widget.is_mapped() {
+            return;
+        }
+        if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
+            out.push(label.text().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            shown(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    fn backends() -> Backends {
+        Backends {
+            sound: Arc::new(fake::Sound::new("devices")),
+            privacy: Arc::new(fake::Privacy::new("good")),
+            health: Arc::new(fake::Health::new("good")),
+            share: Arc::new(fake::Share),
+            current: Arc::new(|| Ok(Some(fake::Share::network("wpa")))),
+            wifi: Arc::new(fake_net::Wifi::new("wifi")),
+            bluetooth: Arc::new(fake_net::Bluetooth::new("devices")),
+        }
+    }
+
+    fn found(query: &str) -> Vec<&'static str> {
+        PAGES.iter().filter(|p| page_matches(p, query)).map(|p| p.name).collect()
+    }
+
+    fn opens(shell: &Shell, address: &str, title: &str) {
+        let (page, part) = address::resolve(address);
+        assert!(PAGES.iter().any(|p| p.name == page), "{address}: no sidebar row");
+        shell.show(page);
+        shell.open(part);
+        settle();
+        let mut words = Vec::new();
+        shown(shell.widget().upcast_ref(), &mut words);
+        assert!(words.iter().any(|w| w == title), "{address}: no '{title}' in {words:?}");
+    }
+
+    /// Needs no display, so it runs wherever the tests run.
+    #[test]
+    fn every_wired_address_has_a_sidebar_row_and_a_search_word() {
+        for (want, word) in [("Sound", "speaker"), ("Privacy", "privacy"), ("Privacy/dns", "dns"), ("Privacy/activity", "activity"),
+                             ("Privacy/apps", "permissions"), ("General/health", "health"), ("Wi-Fi/share", "wifi"), ("Bluetooth", "bluetooth")] {
+            let (page, _) = address::resolve(want);
+            assert!(PAGES.iter().any(|p| p.name == page), "{want}");
+            assert!(found(word).contains(&page), "{want}: '{word}' finds {:?}", found(word));
+        }
+    }
+
+    /// GTK may only be used from the one thread that started it, so every page is checked here.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn every_wired_page_opens_with_its_title_and_is_found_by_search() {
+        adw::init().expect("GTK display");
+        let plain = gtk4::Label::new(Some("an ordinary page"));
+        let backed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = backed.clone();
+        let shell = Shell::new(&plain, backends(), move |page| seen.borrow_mut().push(page.to_string()));
+        let window = gtk4::Window::builder().default_width(876).default_height(620).child(shell.widget()).build();
+        window.present();
+        settle();
+
+        // Sound.
+        opens(&shell, "Sound", "Sound");
+        assert_eq!(found("volume"), ["Sound"]);
+        assert_eq!(found("microphone"), ["Sound", "Desktop"]);
+        // Privacy, and the parts of it that other programs link to.
+        opens(&shell, "Privacy", "Privacy");
+        assert_eq!(found("privacy"), ["Privacy"]);
+        assert_eq!(found("firewall"), ["Privacy"]);
+        opens(&shell, "Privacy/dns", "Encrypted DNS");
+        assert_eq!(found("dns"), ["Privacy"]);
+        opens(&shell, "Privacy/activity", "Activity");
+        assert_eq!(found("activity"), ["Privacy"]);
+        opens(&shell, "Privacy/apps", "App permissions");
+        assert_eq!(found("permissions"), ["Privacy"]);
+        // Health, inside General.
+        opens(&shell, "General/health", "Health");
+        assert_eq!(found("health"), ["General"]);
+        assert_eq!(found("temperature"), ["General"]);
+        // Share, inside Internet.
+        opens(&shell, "Wi-Fi/share", "Share Wi-Fi");
+        let mut words = Vec::new();
+        shown(shell.widget().upcast_ref(), &mut words);
+        assert_eq!(words.iter().filter(|w| w.starts_with("Share")).count(), 1, "one title: {words:?}");
+        assert_eq!(words.iter().filter(|w| *w == "Kaveri-5G").count(), 1, "{words:?}");
+        assert_eq!(found("wifi"), ["Wi-Fi"]);
+        opens(&shell, "Wi-Fi", "Wi-Fi");
+        opens(&shell, "Bluetooth", "Bluetooth");
+        // Leaving the page drops the password.
+        shell.show("Devices");
+        settle();
+        assert!(!shell.share.holds_a_password());
+        assert_eq!(shell.widget().visible_child_name().as_deref(), Some("page"));
+        assert!(backed.borrow().is_empty());
+        window.destroy();
+    }
+
+    fn descendants(widget: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+        out.push(widget.clone());
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            descendants(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    fn button(root: &gtk4::Widget, words: &str) -> gtk4::Button {
+        let mut all = Vec::new();
+        descendants(root, &mut all);
+        all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<gtk4::Button>().ok())
+            .find(|b| {
+                let mut inside = Vec::new();
+                descendants(b.upcast_ref(), &mut inside);
+                inside.iter().any(|w| w.downcast_ref::<gtk4::Label>().is_some_and(|l| l.text() == words))
+            })
+            .unwrap_or_else(|| panic!("no button '{words}'"))
+    }
+
+    fn words_of(root: &gtk4::Widget) -> String {
+        let mut out = Vec::new();
+        shown(root, &mut out);
+        out.join(" | ")
+    }
+
+    fn calls(list: &fake_net::Calls, without: &str) -> Vec<String> {
+        list.lock().unwrap().iter().filter(|c| *c != without).cloned().collect()
+    }
+
+    fn open_window(child: &impl IsA<gtk4::Widget>) -> gtk4::Window {
+        let window = gtk4::Window::builder().default_width(876).default_height(700).child(child).build();
+        window.present();
+        settle();
+        window
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_wifi_page_joins_says_why_not_and_reads_only_when_asked() {
+        use nizho_wifi::nm::Outcome;
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Wifi::new("wifi"));
+        let page = wifi::Wifi::new(backend.clone());
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        // One reading when the page comes on screen, none because it drew itself or moved its switch.
+        for _ in 0..5 { settle(); }
+        assert_eq!(*backend.calls.lock().unwrap(), ["read"]);
+        assert!(words_of(&root).contains("Connected. Strong signal."));
+
+        // A network with a password: typed, turned down, and what was typed is still there.
+        let row = |name: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| { let mut out = Vec::new(); shown(r.upcast_ref(), &mut out); out.iter().any(|t| t == name) })
+                .unwrap_or_else(|| panic!("no row {name}"))
+        };
+        let choose = |name: &str| {
+            let row = row(name);
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        choose("Hostel Block C");
+        assert!(!button(&root, "Join").is_sensitive());
+        let password = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<adw::PasswordEntryRow>().ok()).find(|r| r.is_mapped()).expect("password")
+        };
+        password().set_text("wrong-password");
+        *backend.outcome.lock().unwrap() = Outcome::NotAccepted;
+        button(&root, "Join").emit_clicked();
+        settle();
+        assert!(words_of(&root).contains("The password was not accepted."), "{}", words_of(&root));
+        assert_eq!(password().text(), "wrong-password");
+        assert_eq!(calls(&backend.calls, "read"), ["join Hostel Block C password false"]);
+
+        // What was typed does not stay for the next person: not after another row, not after leaving.
+        choose("Banyan-5G");
+        choose("Hostel Block C");
+        assert_eq!(password().text(), "", "kept after another row");
+        password().set_text("typed-again");
+        window.set_child(None::<&gtk4::Widget>);
+        settle();
+        window.set_child(Some(page.widget()));
+        settle();
+        assert_eq!(password().text(), "", "kept after leaving the page");
+
+        // A saved network connects; one in use disconnects.
+        backend.calls.lock().unwrap().clear();
+        *backend.outcome.lock().unwrap() = Outcome::Connected;
+        choose("Banyan-5G");
+        button(&root, "Connect").emit_clicked();
+        settle();
+        choose("Kaveri-5G");
+        button(&root, "Disconnect").emit_clicked();
+        settle();
+        assert_eq!(calls(&backend.calls, "read"), ["connect /p/2", "disconnect"]);
+
+        // Home network is saved for the network it stands on.
+        backend.calls.lock().unwrap().clear();
+        let mut all = Vec::new();
+        descendants(&root, &mut all);
+        let home = all.iter().filter_map(|w| w.downcast_ref::<gtk4::Switch>()).find(|s| s.widget_name() == "k:home" && s.is_mapped()).expect("switch");
+        home.set_active(false);
+        settle();
+        assert_eq!(calls(&backend.calls, "read"), ["home 1 false"]);
+
+        // Forgetting and the real address are asked about first; Cancel changes nothing.
+        let real = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.widget_name() == "k:real" && s.is_mapped()).expect("switch")
+        };
+        backend.calls.lock().unwrap().clear();
+        real().set_active(true);
+        settle();
+        respond("cancel");
+        assert!(calls(&backend.calls, "read").is_empty() && !real().is_active());
+        real().set_active(true);
+        settle();
+        respond("yes");
+        assert_eq!(calls(&backend.calls, "read"), ["real 1 false true"]);
+        backend.calls.lock().unwrap().clear();
+        button(&root, "Forget this network").emit_clicked();
+        settle();
+        respond("yes");
+        assert_eq!(calls(&backend.calls, "read"), ["forget /p/1"]);
+
+        // A company network asks for a user name; a hidden one for its name. Both are joined.
+        let entries = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<adw::EntryRow>().ok()).collect::<Vec<_>>()
+        };
+        let fill = |title: &str, text: &str| entries().into_iter().find(|e| e.title() == title).unwrap_or_else(|| panic!("no {title}")).set_text(text);
+        backend.calls.lock().unwrap().clear();
+        choose("Vaigai College");
+        fill("User name", "made-up-user");
+        fill("Password", "made-up-password");
+        fill("Server name (domain)", "example.invalid");
+        settle();
+        button(&root, "Join").emit_clicked();
+        settle();
+        choose("Join another network");
+        fill("Network name", "Quiet House");
+        fill("Password", "made-up-password");
+        settle();
+        button(&root, "Join").emit_clicked();
+        settle();
+        assert_eq!(calls(&backend.calls, "read"), ["join Vaigai College enterprise false", "join Quiet House password true"]);
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_bluetooth_page_pairs_with_a_number_or_a_pin_and_cannot_loop() {
+        use nizho_bluetooth::bluez::Ask;
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Bluetooth::new("devices"));
+        let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(backend.clone())));
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        // It reads once a second and searches once; drawing asks for nothing.
+        std::thread::sleep(std::time::Duration::from_millis(2200));
+        for _ in 0..4 { settle(); }
+        let reads = backend.calls.lock().unwrap().iter().filter(|c| *c == "snapshot").count();
+        assert!(reads <= 10, "{reads} readings");
+        assert_eq!(calls(&backend.calls, "snapshot"), ["search"]);
+
+        button(&root, "Disconnect").emit_clicked();
+        settle();
+        assert_eq!(calls(&backend.calls, "snapshot").last().map(String::as_str), Some("disconnect /org/bluez/hci0/dev_1"));
+
+        // Pairing with a number: it is shown, and Cancel holds the keyboard.
+        let choose = |name: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            let row = all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| { let mut out = Vec::new(); shown(r.upcast_ref(), &mut out); out.iter().any(|t| t == name) }).expect("row");
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        *backend.question.lock().unwrap() = Some(Ask::Confirm("123456".into()));
+        choose("Vaanam Speaker");
+        button(&root, "Pair").emit_clicked();
+        settle();
+        assert!(words_of(&root).contains("123456"), "{}", words_of(&root));
+        let focus = gtk4::prelude::GtkWindowExt::focus(&window).and_downcast::<gtk4::Button>().expect("a button has the keyboard");
+        assert_eq!(focus.widget_name(), "k:cancel");
+        button(&root, "They match").emit_clicked();
+        settle();
+        assert_eq!(*backend.answered.lock().unwrap(), [Some(String::new())]);
+
+        // A PIN: Pair waits for one that can be sent.
+        *backend.question.lock().unwrap() = Some(Ask::Pin);
+        choose("Study keyboard");
+        button(&root, "Pair").emit_clicked();
+        settle();
+        assert!(!button(&root, "Pair").is_sensitive());
+        let mut all = Vec::new();
+        descendants(&root, &mut all);
+        let entry = all.into_iter().filter_map(|w| w.downcast::<gtk4::Entry>().ok()).find(|e| e.is_mapped()).expect("entry");
+        entry.set_text("0000");
+        settle();
+        button(&root, "Pair").emit_clicked();
+        settle();
+        assert_eq!(backend.answered.lock().unwrap().last().cloned(), Some(Some("0000".into())));
+
+        // A failure is said on the device's page.
+        *backend.fail.lock().unwrap() = Some("Pairing did not work. Put the device in pairing mode and try again.");
+        button(&root, "Pair").emit_clicked();
+        settle();
+        assert!(words_of(&root).contains("Couldn't pair Study keyboard."), "{}", words_of(&root));
+        *backend.fail.lock().unwrap() = None;
+
+        // Connect, forget (asked first) and the switch.
+        backend.calls.lock().unwrap().clear();
+        choose("Desk mouse");
+        button(&root, "Connect").emit_clicked();
+        settle();
+        button(&root, "Forget this device").emit_clicked();
+        settle();
+        respond("forget");
+        let mut all = Vec::new();
+        descendants(&root, &mut all);
+        let power = all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.is_mapped()).expect("switch");
+        power.set_active(false);
+        settle();
+        let asked: Vec<String> = calls(&backend.calls, "snapshot").into_iter().filter(|c| !c.contains("search")).collect();
+        assert_eq!(asked, ["connect /org/bluez/hci0/dev_2", "forget /org/bluez/hci0/dev_2", "power off"]);
+
+        // Leaving stops the search.
+        button_search(&root).emit_clicked();
+        settle();
+        backend.calls.lock().unwrap().clear();
+        window.set_child(None::<&gtk4::Widget>);
+        settle();
+        assert_eq!(calls(&backend.calls, "snapshot"), ["stop search"]);
+        window.destroy();
+    }
+
+    /// Answers the confirmation that is open.
+    fn respond(response: &str) {
+        let dialog = gtk4::Window::list_toplevels().into_iter()
+            .filter_map(|w| w.downcast::<adw::MessageDialog>().ok()).find(|d| d.is_visible()).expect("a question");
+        dialog.response(response);
+        dialog.close();
+        settle();
+    }
+
+    fn button_search(root: &gtk4::Widget) -> gtk4::Button {
+        let mut all = Vec::new();
+        descendants(root, &mut all);
+        all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+            .find(|b| b.tooltip_text().is_some_and(|t| t == "Search for devices")).expect("search")
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn turning_bluetooth_on_that_fails_twice_leaves_the_switch_off_and_a_late_search_is_stopped() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Bluetooth::new("off"));
+        *backend.fail.lock().unwrap() = Some("Bluetooth could not be switched.");
+        let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(backend.clone())));
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        let switch = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.is_mapped()).expect("switch")
+        };
+        for attempt in 1..=2 {
+            switch().set_active(true);
+            settle();
+            assert!(!switch().is_active(), "attempt {attempt}: the switch says on while Bluetooth is off");
+        }
+        window.destroy();
+
+        // Leaving while the search is still starting: it is stopped once it has started.
+        let backend = Arc::new(fake_net::Bluetooth::new("devices"));
+        backend.slow_search.store(true, std::sync::atomic::Ordering::SeqCst);
+        let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(backend.clone())));
+        let window = open_window(page.widget());
+        window.set_child(None::<&gtk4::Widget>);
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        settle();
+        let asked = calls(&backend.calls, "snapshot");
+        let started = asked.iter().position(|c| c == "search started").expect("the search started");
+        assert!(asked[started..].iter().any(|c| c == "stop search"), "{asked:?}");
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn saved_networks_that_cannot_be_read_are_said_and_the_real_address_is_explained() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        for (view, want) in [("nosaved", "The saved networks could not be read."), ("wifi", "only registered computers")] {
+            let page = wifi::Wifi::new(Arc::new(fake_net::Wifi::new(view)));
+            let window = open_window(page.widget());
+            let words = words_of(page.widget().upcast_ref());
+            assert!(words.contains(want), "{view}: {words}");
+            window.destroy();
+        }
+    }
+}

@@ -15,7 +15,7 @@ pub const ON: &str = "On, on home networks only. Phones on a network you marked 
 computer. On any other network the ports stay closed, but devices there can still see that this computer runs \
 KDE Connect. You still pair each phone yourself in the KDE Connect app.";
 pub const ON_NO_HOME: &str = "On, but no network is marked as home, so KDE Connect's ports stay closed for now. \
-Mark your home network under Home networks.";
+To mark your home network, open it on the Wi-Fi page and turn on Home network.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).
 pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own.";
 pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open because the \
@@ -264,5 +264,13 @@ mod tests {
         assert_eq!(subtitle(false, true), STOPPED_RULE_OPEN);
         let failed = apply(false, |_| Outcome::Failed("busy.".into()), |_| true).unwrap();
         assert!(failed.contains("busy.") && failed.contains("Turn this off again"));
+    }
+}
+
+#[cfg(test)]
+mod where_to_go {
+    #[test]
+    fn the_line_names_the_place_that_exists() {
+        assert!(super::ON_NO_HOME.ends_with("To mark your home network, open it on the Wi-Fi page and turn on Home network."), "{}", super::ON_NO_HOME);
     }
 }

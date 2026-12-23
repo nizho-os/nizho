@@ -166,7 +166,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
         );
         Rc::new(move || {
             let folder = st.folder.borrow().clone();
-            path_label.set_text(&if folder.is_empty() { "Home folder".to_string() } else { format!("Home folder / {}", folder.replace('/', " / ")) });
+            path_label.set_text(&if folder.is_empty() { "Home folder".to_string() } else { format!("Home folder / {}", crate::parts::clean(&folder).replace('/', " / ")) });
             back.set_sensitive(!folder.is_empty());
             st.selected.borrow_mut().clear();
             st.checks.borrow_mut().clear();
@@ -201,7 +201,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                         for e in entries {
                             let row = adw::ActionRow::new();
                             row.set_use_markup(false);
-                            row.set_title(&e.name);
+                            row.set_title(&crate::parts::clean(&e.name));
                             let when_text = backup::friendly_time(&e.mtime, now);
                             row.set_subtitle(&if e.is_dir {
                                 format!("Folder, changed {when_text}")

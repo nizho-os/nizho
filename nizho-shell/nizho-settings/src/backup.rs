@@ -10,6 +10,8 @@ pub const KEEP_TEXT: &str = "One a day for the last 7 days, one a week for 4 wee
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
+    /// False when the tool gave no answer: nothing is known, so nothing is offered.
+    pub readable: bool,
     pub configured: bool,
     pub connected: bool,
     pub text: String,
@@ -17,7 +19,7 @@ pub struct Status {
 
 impl Status {
     pub fn unknown() -> Self {
-        Status { configured: false, connected: false, text: "Couldn't read the backup status.".into() }
+        Status { readable: false, configured: false, connected: false, text: "Couldn't read the backup status.".into() }
     }
 }
 
@@ -32,12 +34,14 @@ fn bin() -> String {
 }
 
 /// Runs the tool. On failure returns the tool's own message, without its "nizho-backup: " prefix.
+const MISSING: &str = "Backups are not available on this system.";
+
 fn run(args: &[&str]) -> Result<String, String> {
     let out = Command::new(bin())
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|_| "Backups are not available on this system.".to_string())?;
+        .map_err(|_| MISSING.to_string())?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
@@ -65,11 +69,26 @@ pub fn parse_status(json: &str) -> Status {
     if text.is_empty() {
         return Status::unknown();
     }
-    Status { configured, connected, text }
+    Status { readable: true, configured, connected, text }
+}
+
+/// The status card's second line.
+pub fn detail(s: &Status) -> &str {
+    if let Some(rest) = card(s).1 {
+        rest
+    } else if s.text == MISSING {
+        "The nizho-backup program could not be run."
+    } else if !s.readable {
+        "Nothing can be set up until the status can be read."
+    } else if s.configured {
+        "Encrypted, on the drive you chose."
+    } else {
+        "Encrypted, on a drive you choose."
+    }
 }
 
 pub fn status() -> Status {
-    run(&["status", "--json"]).map(|s| parse_status(&s)).unwrap_or_else(|e| Status { configured: false, connected: false, text: e })
+    run(&["status", "--json"]).map(|s| parse_status(&s)).unwrap_or_else(|e| Status { readable: false, configured: false, connected: false, text: e })
 }
 
 /// The recovery key is the indented line after the "Recovery key" line.
@@ -278,7 +297,7 @@ mod tests {
     #[test]
     fn status_json_becomes_plain_words() {
         let s = parse_status(r#"{"configured": true, "connected": true, "text": "Last backup: 2 hours ago."}"#);
-        assert_eq!(s, Status { configured: true, connected: true, text: "Last backup: 2 hours ago.".into() });
+        assert_eq!(s, Status { readable: true, configured: true, connected: true, text: "Last backup: 2 hours ago.".into() });
         let n = parse_status(r#"{"configured": false, "text": "Backups are not set up."}"#);
         assert!(!n.configured && !n.connected);
     }
@@ -324,7 +343,10 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("NIZHO_BACKUP_BIN", "/nonexistent/nizho-backup");
         assert_eq!(backup_now(), Err("Backups are not available on this system.".into()));
-        assert!(!status().configured);
+        // Nothing is offered that cannot work, and the card says why.
+        let s = status();
+        assert!(!s.configured && !s.readable);
+        assert_eq!(detail(&s), "The nizho-backup program could not be run.");
     }
 
     #[test]

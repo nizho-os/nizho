@@ -1,0 +1,201 @@
+//! Made-up Wi-Fi networks and Bluetooth devices for the tests. Nothing here
+//! reads or changes anything on the computer.
+
+use crate::bluetooth::{Backend as BluetoothBackend, Ops};
+use crate::home::Address;
+use crate::wifi::{Backend as WifiBackend, Read, Saved};
+use nizho_bluetooth::bluez::{Adapter, Ask, Device, Paired, Request, Snapshot};
+use nizho_wifi::nm::{Listing, Network, Outcome, Secret, Security};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// What was asked of a stand-in, in order.
+pub type Calls = Arc<Mutex<Vec<String>>>;
+
+pub struct Wifi {
+    view: String,
+    pub calls: Calls,
+    pub outcome: Mutex<Outcome>,
+}
+
+impl Wifi {
+    /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
+    pub fn new(view: &str) -> Wifi {
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected) }
+    }
+
+    fn network(name: &str, signal: u8, security: Security, in_use: bool, saved: Option<&str>) -> Network {
+        Network { ssid: name.as_bytes().to_vec(), name: name.into(), signal, security, in_use, saved: saved.map(Into::into) }
+    }
+
+    pub fn read_now(&self) -> Read {
+        let off = self.view == "off";
+        let networks = if off { Vec::new() } else { vec![
+            Self::network("Kaveri-5G", 82, Security::Psk, true, Some("/p/1")),
+            Self::network("Banyan-5G", 74, Security::Psk, false, Some("/p/2")),
+            Self::network("Filter Kaapi Guest", 68, Security::Open, false, None),
+            Self::network("Hostel Block C", 52, Security::Psk, false, None),
+            Self::network("Vaigai College", 40, Security::Enterprise, false, None),
+            Self::network("Print room", 20, Security::Psk, false, None),
+        ] };
+        let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
+            uuid: uuid.into(), name: name.into(), wired, home, active, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
+        };
+        Read {
+            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
+            saved: (self.view != "nosaved").then(|| vec![
+                saved("1", "Kaveri-5G", false, true, !off),
+                saved("2", "Banyan-5G", false, false, false),
+                saved("3", "Wired connection 1", true, false, false),
+                saved("4", "Old Library", false, false, false),
+            ]),
+            ids: HashMap::from([("/p/1".into(), "1".into()), ("/p/2".into(), "2".into())]),
+        }
+    }
+
+    fn note(&self, what: String) {
+        self.calls.lock().unwrap().push(what);
+    }
+}
+
+impl WifiBackend for Wifi {
+    fn read(&self) -> Result<Read, ()> {
+        self.note("read".into());
+        if self.view == "unreadable" { Err(()) } else { Ok(self.read_now()) }
+    }
+    fn set_wireless(&self, on: bool) -> Result<(), String> {
+        self.note(format!("wireless {on}"));
+        Ok(())
+    }
+    fn join(&self, network: &Network, secret: &Secret, hidden: bool) -> Outcome {
+        let kind = match secret { Secret::None => "none", Secret::Password(_) => "password", Secret::Enterprise(_) => "enterprise" };
+        self.note(format!("join {} {kind} {hidden}", network.name));
+        *self.outcome.lock().unwrap()
+    }
+    fn connect_saved(&self, profile: &str) -> Outcome {
+        self.note(format!("connect {profile}"));
+        *self.outcome.lock().unwrap()
+    }
+    fn disconnect(&self) -> Result<(), String> {
+        self.note("disconnect".into());
+        Ok(())
+    }
+    fn forget(&self, profile: &str) -> Result<(), String> {
+        self.note(format!("forget {profile}"));
+        Ok(())
+    }
+    fn set_home(&self, uuid: &str, on: bool) -> Result<(), String> {
+        self.note(format!("home {uuid} {on}"));
+        Ok(())
+    }
+    fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String> {
+        self.note(format!("real {uuid} {wired} {real}"));
+        Ok(())
+    }
+    fn open_sign_in(&self) -> bool {
+        self.note("sign in".into());
+        false
+    }
+}
+
+pub struct Bluetooth {
+    view: String,
+    pub calls: Calls,
+    /// What BlueZ asks when pairing starts.
+    pub question: Mutex<Option<Ask>>,
+    pub fail: Mutex<Option<&'static str>>,
+    /// The search takes a second to start.
+    pub slow_search: std::sync::atomic::AtomicBool,
+    asks: Mutex<Option<async_channel::Sender<Request>>>,
+    pub answered: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl Bluetooth {
+    /// `devices`, `empty`, `off`, `no-adapter` or `unreadable`.
+    pub fn new(view: &str) -> Bluetooth {
+        Bluetooth { view: view.into(), calls: Calls::default(), question: Mutex::new(None), fail: Mutex::new(None), slow_search: Default::default(), asks: Mutex::new(None), answered: Arc::default() }
+    }
+
+    fn note(&self, what: &str) -> Result<(), &'static str> {
+        self.calls.lock().unwrap().push(what.into());
+        match *self.fail.lock().unwrap() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The page holds its stand-in and the test holds it too, to read what was asked.
+pub struct Shared(pub Arc<Bluetooth>);
+
+impl BluetoothBackend for Shared {
+    fn open(&self, asks: async_channel::Sender<Request>) -> Result<Arc<dyn Ops>, &'static str> {
+        *self.0.asks.lock().unwrap() = Some(asks);
+        Ok(self.0.clone())
+    }
+}
+
+impl BluetoothBackend for Bluetooth {
+    fn open(&self, _: async_channel::Sender<Request>) -> Result<Arc<dyn Ops>, &'static str> {
+        Ok(Arc::new(Bluetooth::new(&self.view)))
+    }
+}
+
+impl Ops for Bluetooth {
+    fn snapshot(&self) -> Result<Snapshot, &'static str> {
+        self.calls.lock().unwrap().push("snapshot".into());
+        if self.view == "unreadable" {
+            return Err("Bluetooth isn't running on this computer.");
+        }
+        let device = |n: u8, name: &str, icon: &str, paired: bool, connected: bool| Device {
+            path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected,
+        };
+        let devices = if self.view == "devices" { vec![
+            device(1, "Mullai Buds", "audio-headphones", true, true),
+            device(2, "Desk mouse", "input-mouse", true, false),
+            device(3, "Vaanam Speaker", "audio-card", false, false),
+            device(4, "Study keyboard", "input-keyboard", false, false),
+        ] } else { Vec::new() };
+        let adapter = (self.view != "no-adapter").then(|| Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "off", discovering: false });
+        Ok(Snapshot { adapter, devices })
+    }
+    fn set_powered(&self, _: &str, on: bool) -> Result<(), &'static str> {
+        self.note(if on { "power on" } else { "power off" })
+    }
+    fn start_discovery(&self, _: &str) -> Result<(), &'static str> {
+        let done = self.note("search");
+        if self.slow_search.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = self.note("search started");
+        }
+        done
+    }
+    fn stop_discovery(&self, _: &str) {
+        let _ = self.note("stop search");
+    }
+    fn pair(&self, device: &str) -> Result<Paired, &'static str> {
+        self.note(&format!("pair {device}"))?;
+        let question = self.question.lock().unwrap().clone();
+        if let Some(ask) = question {
+            let (reply, answer) = async_channel::bounded(1);
+            let asks = self.asks.lock().unwrap().clone().ok_or("no agent")?;
+            asks.send_blocking(Request { ask, reply: Some(reply) }).map_err(|_| "no page")?;
+            let answer = answer.recv_blocking().ok().flatten();
+            self.answered.lock().unwrap().push(answer.clone());
+            answer.ok_or("The device turned the pairing down. Put it in pairing mode and try again.")?;
+        }
+        Ok(Paired::Connected)
+    }
+    fn cancel_pairing(&self, _: &str) {
+        let _ = self.note("cancel pairing");
+    }
+    fn connect(&self, device: &str) -> Result<(), &'static str> {
+        self.note(&format!("connect {device}"))
+    }
+    fn disconnect(&self, device: &str) -> Result<(), &'static str> {
+        self.note(&format!("disconnect {device}"))
+    }
+    fn forget(&self, _: &str, device: &str) -> Result<(), &'static str> {
+        self.note(&format!("forget {device}"))
+    }
+}

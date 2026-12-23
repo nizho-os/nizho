@@ -28,7 +28,7 @@ pub struct Details {
 
 /// One line of a system file: no control characters, at most 80 characters.
 pub fn clean(text: &str) -> String {
-    text.lines().next().unwrap_or("").chars().filter(|c| !c.is_control()).take(80).collect::<String>().trim().to_string()
+    nizho_shell_common::plain_text(text.lines().next().unwrap_or("")).chars().take(80).collect::<String>().trim().to_string()
 }
 
 fn read(root: &Path, file: &str) -> String {

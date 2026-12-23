@@ -184,7 +184,7 @@ fn how_it_works_video() -> Option<gtk4::Video> {
 }
 
 pub fn page() -> gtk4::Widget {
-    let b = crate::page_box("Meeting mode", SUBTITLE);
+    let b = crate::page_box(SUBTITLE);
     if let Some(video) = how_it_works_video() {
         b.append(&video);
     }

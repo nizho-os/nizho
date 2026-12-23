@@ -4,22 +4,40 @@ use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
 
+mod activity;
+mod address;
 mod app_update;
 mod backup;
+mod bluetooth;
 mod battery;
 mod desktop;
 mod battery_saver;
 mod devices;
 mod devtools;
 mod general;
+mod health;
 mod help;
 mod home;
 mod meeting;
+mod parts;
+mod permissions;
 mod phone;
+mod privacy;
 mod restore_browser;
 mod screen_rate;
+mod share;
+mod shell;
+mod sound;
+mod split;
 mod sun_place;
 mod typing;
+mod wifi;
+#[cfg(test)]
+#[path = "../examples/fake/mod.rs"]
+mod fake;
+#[cfg(test)]
+#[path = "../examples/fake/net.rs"]
+mod fake_net;
 
 const APP_ID: &str = "org.nizho.settings";
 
@@ -34,18 +52,20 @@ struct Page {
 }
 
 const PAGES: &[Page] = &[
-    Page { name: "Internet", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network dns vpn ethernet connection", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian printer printers mouse touchpad pointer scroll", group_start: false },
-    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night", group_start: true },
-    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar", group_start: false },
-    Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking", group_start: false },
-    Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy", group_start: false },
-    Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle", group_start: false },
-    Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback", group_start: true },
-    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power", group_start: false },
-    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in time zone date clock language region format user users account password default apps browser sleep lid power suspend help report problem bug issue support docs", group_start: false },
-    Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit", group_start: false },
-    Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc", group_start: false },
+    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: false },
+    Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
+    Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures printer printers mouse touchpad pointer scroll phone kde connect link", group_start: false },
+    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock", group_start: true },
+    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices", group_start: false },
+    Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
+    Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy drive external usb key schedule", group_start: false },
+    Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle quiet", group_start: false },
+    Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback automatic restart previous", group_start: true },
+    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power saver charger", group_start: false },
+    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in time zone date clock language region format user users account password default apps browser sleep lid power suspend help report problem bug issue support docs health memory temperature processor cpu", group_start: false },
+    Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit developer vscode vs python node java rust go containers toolbox hub email", group_start: false },
+    Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc logs tpm troubleshooting", group_start: false },
 ];
 
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
@@ -54,6 +74,18 @@ fn page_matches(page: &Page, query: &str) -> bool {
     let name = page.name.to_lowercase();
     name.contains(query)
         || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.contains(w)))
+}
+
+/// The line shown under the search box when no page matches.
+fn nothing_found() -> gtk4::Label {
+    let label = gtk4::Label::builder().label("Nothing found").xalign(0.0).margin_start(22).margin_end(12).visible(false)
+        .accessible_role(gtk4::AccessibleRole::Status).build();
+    label.add_css_class("nizho-sub");
+    label
+}
+
+fn say_nothing_found(label: &gtk4::Label, pages: &[&Page], query: &str) {
+    label.set_visible(!pages.iter().any(|p| page_matches(p, query)));
 }
 
 /// The stack the pages live in. Each page keeps its own height: with GTK's default every page is as
@@ -66,13 +98,15 @@ fn page_stack() -> gtk4::Stack {
 
 /// Shows one page from its top and names it for a screen reader. All pages share one scroller: the
 /// place reached on the last page used to stay, so a shorter page opened on its empty lower part.
-fn show_page_from_top(stack: &gtk4::Stack, scroll: &gtk4::ScrolledWindow, name: &str) {
+fn show_page_from_top(stack: &gtk4::Stack, scroll: &gtk4::ScrolledWindow, title: &gtk4::Label, name: &str) {
     stack.set_visible_child_name(name);
+    title.set_text(name);
     scroll.vadjustment().set_value(0.0);
     scroll.update_property(&[gtk4::accessible::Property::Label(name)]);
 }
 
-/// The page asked for at launch: `--page NAME` (or `--page=NAME`), else NIZHO_SETTINGS_PAGE.
+/// The address asked for at launch: `--page NAME` (or `--page=NAME`), else NIZHO_SETTINGS_PAGE, else
+/// what the name the program was started by stands for.
 fn requested_page(args: &[String], env: Option<String>) -> Option<String> {
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
@@ -80,6 +114,7 @@ fn requested_page(args: &[String], env: Option<String>) -> Option<String> {
         if let Some(v) = a.strip_prefix("--page=") { return Some(v.to_string()); }
     }
     env.filter(|v| !v.is_empty())
+        .or_else(|| args.first().and_then(|a| address::of_old_name(a)).map(str::to_string))
 }
 
 static START_PAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -116,12 +151,15 @@ fn build_ui(app: &adw::Application) {
     }
     let (w, h) = std::env::var("NIZHO_SETTINGS_SIZE").ok()
         .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or((860, 620));
+        .unwrap_or((1096, 620));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Settings")
         .default_width(w)
         .default_height(h)
+        // Breakpoints need a smallest size to fold down to.
+        .width_request(360)
+        .height_request(300)
         .build();
 
     let provider = gtk4::CssProvider::new();
@@ -152,8 +190,8 @@ fn build_ui(app: &adw::Application) {
     entry.nizho-search > image { color: @text_muted; -gtk-icon-size: 16px; margin-right: 8px; }
     entry.nizho-search > text > placeholder { color: @text_muted; opacity: 1; }
     list.nizho-nav { background: transparent; }
-    list.nizho-nav > row { min-height: 36px; padding: 0; margin: 0; border-radius: 8px; background: transparent; }
-    list.nizho-nav > row.group-start { margin-top: 14px; }
+    list.nizho-nav > row { min-height: 32px; padding: 0; margin: 0; border-radius: 8px; background: transparent; }
+    list.nizho-nav > row.group-start { margin-top: 12px; }
     list.nizho-nav.searching > row.group-start { margin-top: 0; }
     list.nizho-nav > row:hover { background-color: @row_hover; }
     list.nizho-nav > row:selected { background-color: @row_sel; }
@@ -164,6 +202,7 @@ fn build_ui(app: &adw::Application) {
     list.nizho-nav > row:selected .side-icon { color: @text_hi; }
     list.nizho-nav .side-bar { min-width: 3px; min-height: 16px; border-radius: 2px; background: transparent; }
     list.nizho-nav > row:selected .side-bar { background-color: @accent; }
+    list.nizho-nav .side-dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: @warn; }
     .backup-status { padding: 20px 24px; border-radius: 16px; }
     .backup-status-title { font-size: 20px; font-weight: 600; }
     .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
@@ -173,16 +212,15 @@ fn build_ui(app: &adw::Application) {
         &provider,
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    parts::install_css();
 
     // The content side keeps a quiet header: window buttons only. "Settings" and the search live in the sidebar.
-    let hb = adw::HeaderBar::new();
-    hb.set_show_title(false);
-    hb.add_css_class("flat");
+    let (hb, page_title) = split::title_bar("Settings");
 
     // Sidebar navigation
     let nav = adw::NavigationSplitView::new();
-    nav.set_min_sidebar_width(268.0);
-    nav.set_max_sidebar_width(268.0);
+    nav.set_min_sidebar_width(220.0);
+    nav.set_max_sidebar_width(220.0);
 
     let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     sidebar_box.add_css_class("nizho-sidebar");
@@ -197,7 +235,17 @@ fn build_ui(app: &adw::Application) {
     side_title.set_margin_start(20);
     side_title.set_margin_end(12);
     let title_handle = gtk4::WindowHandle::new();   // the sidebar has no header bar to drag the window by
-    title_handle.set_child(Some(&side_title));
+    // Folded, the sidebar is the whole window, so it carries the window buttons then.
+    let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    side_title.set_hexpand(true);
+    title_row.append(&side_title);
+    let controls = gtk4::WindowControls::new(gtk4::PackType::End);
+    controls.set_margin_top(8);
+    controls.set_margin_end(8);
+    controls.set_visible(false);
+    nav.bind_property("collapsed", &controls, "visible").sync_create().build();
+    title_row.append(&controls);
+    title_handle.set_child(Some(&title_row));
     sidebar_box.append(&title_handle);
 
     let search = gtk4::Entry::new();
@@ -211,6 +259,8 @@ fn build_ui(app: &adw::Application) {
     search.set_margin_start(12);
     search.set_margin_end(12);
     sidebar_box.append(&search);
+    let nothing = nothing_found();
+    sidebar_box.append(&nothing);
 
     let sidebar_list = gtk4::ListBox::new();
     sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
@@ -223,6 +273,10 @@ fn build_ui(app: &adw::Application) {
     let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
         PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
+    let privacy_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    privacy_dot.add_css_class("side-dot");
+    privacy_dot.set_visible(false);
+    let mut privacy_row = None;
     for page in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         row.add_css_class("nizho-nav-row");
@@ -247,6 +301,15 @@ fn build_ui(app: &adw::Application) {
         bar.set_valign(gtk4::Align::Center);
         bar.set_can_target(false);
         overlay.add_overlay(&bar);
+        if page.name == "Privacy" {
+            // Shown while a privacy setting needs attention.
+            privacy_dot.set_halign(gtk4::Align::End);
+            privacy_dot.set_valign(gtk4::Align::Center);
+            privacy_dot.set_margin_end(10);
+            privacy_dot.set_can_target(false);
+            overlay.add_overlay(&privacy_dot);
+            privacy_row = Some(row.clone());
+        }
         row.set_child(Some(&overlay));
         sidebar_list.append(&row);
     }
@@ -258,11 +321,12 @@ fn build_ui(app: &adw::Application) {
         sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
-        let (query, list) = (query.clone(), sidebar_list.clone());
+        let (query, list, pages, nothing) = (query.clone(), sidebar_list.clone(), pages.clone(), nothing.clone());
         search.connect_changed(move |e| {
             *query.borrow_mut() = e.text().trim().to_lowercase();
             if query.borrow().is_empty() { list.remove_css_class("searching") } else { list.add_css_class("searching") }
             list.invalidate_filter();
+            say_nothing_found(&nothing, &pages, &query.borrow());
         });
     }
     {
@@ -292,9 +356,7 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
     stack.add_named(&page_desktop(),    Some("Desktop"));
-    stack.add_named(&page_privacy(),    Some("Privacy"));
-    stack.add_named(&page_internet(&window), Some("Internet"));
-    stack.add_named(&page_devices(),    Some("Devices"));
+    stack.add_named(&page_devices(&window), Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&page_backup(&window), Some("Backup"));
     stack.add_named(&meeting::page(),   Some("Meeting mode"));
@@ -308,51 +370,127 @@ fn build_ui(app: &adw::Application) {
         .child(&stack)
         .build();
 
-    // Wire sidebar selection → stack
-    let (stack_ref, scroll_ref, window_ref) = (stack.clone(), content_scroll.clone(), window.clone());
-    let pages_sel = pages.clone();
-    sidebar_list.connect_row_selected(move |_, row| {
-        if let Some(row) = row {
-            let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
-            // A control on the page that is about to go (a page opened from the quick settings while
-            // another was in use) would take the keyboard focus with it: put it on the page's row.
-            let leaving = stack_ref.visible_child_name().is_some_and(|shown| shown != name);
-            if leaving && gtk4::prelude::GtkWindowExt::focus(&window_ref).is_some_and(|f| f.is_ancestor(&stack_ref)) {
-                row.grab_focus();
-            }
-            show_page_from_top(&stack_ref, &scroll_ref, name);
-        }
-    });
-
-    // Open on the page asked for (--page or NIZHO_SETTINGS_PAGE; the quick settings use it), else the
-    // first row. A later launch that names a page reaches this window through "show-page".
-    let start = START_PAGE.get().cloned().flatten()
-        .and_then(|want| pages.iter().position(|p| p.name == want))
-        .unwrap_or(0);
-    sidebar_list.select_row(sidebar_list.row_at_index(start as i32).as_ref());
-    let show_page = gtk4::gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));
-    {
-        let (list, pages, search, window) = (sidebar_list.clone(), pages.clone(), search.clone(), window.clone());
-        show_page.connect_activate(move |_, param| {
-            let Some(want) = param.and_then(|p| p.get::<String>()) else { return };
-            let Some(i) = pages.iter().position(|p| p.name == want) else { return };
-            // A search hides rows; clear it so the row exists to be selected.
-            search.set_text("");
-            list.select_row(list.row_at_index(i as i32).as_ref());
-            window.present();
-        });
-    }
-    app.add_action(&show_page);
-
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&hb);
     content_toolbar.set_content(Some(&content_scroll));
 
+    // Health and Share have no sidebar row: their back buttons select the page they stand in.
+    let back = {
+        let app = app.downgrade();
+        move |page: &str| {
+            if let Some(app) = app.upgrade() {
+                app.activate_action("show-page", Some(&page.to_variant()));
+            }
+        }
+    };
+    let shell = shell::Shell::new(&content_toolbar, shell::Backends::system(), back);
+    let to_bluetooth = app.downgrade();
+    shell.sound.on_open_bluetooth(move || {
+        if let Some(app) = to_bluetooth.upgrade() {
+            app.activate_action("show-page", Some(&"Bluetooth".to_variant()));
+        }
+    });
+
     let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Settings");
-    let content_page = adw::NavigationPage::new(&content_toolbar, "Content");
+    let content_page = adw::NavigationPage::new(shell.widget(), "Settings");
     nav.set_sidebar(Some(&sidebar_page));
     nav.set_content(Some(&content_page));
     window.set_content(Some(&nav));
+
+    // Below 900 px the sidebar and the page are one column each; below 600 px the pages with a list
+    // of their own fold too.
+    let folded = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
+    folded.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(folded);
+    let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
+    narrowest.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.wifi.widget(), "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.privacy.widget(), "collapsed", Some(&true.to_value()));
+    if let Some(card) = backup_card(stack.upcast_ref()) {
+        narrowest.add_setter(&card, "orientation", Some(&gtk4::Orientation::Vertical.to_value()));
+    }
+    window.add_breakpoint(narrowest);
+
+    // Shows one sidebar page on the right.
+    let show = {
+        let (stack, scroll, shell, window) = (stack.clone(), content_scroll.clone(), shell.clone(), window.clone());
+        std::rc::Rc::new(move |name: &str, row: &gtk4::ListBoxRow| {
+            // A control on the page that is about to go (a page opened from the quick settings while
+            // another was in use) would take the keyboard focus with it: put it on the page's row.
+            let leaving = if shell::WHOLE.contains(&name) {
+                shell.widget().visible_child_name().is_some_and(|shown| shown != name)
+            } else {
+                shell.widget().visible_child_name().is_some_and(|shown| shown != "page")
+                    || stack.visible_child_name().is_some_and(|shown| shown != name)
+            };
+            if leaving && gtk4::prelude::GtkWindowExt::focus(&window).is_some_and(|f| f.is_ancestor(shell.widget())) {
+                row.grab_focus();
+            }
+            if !shell::WHOLE.contains(&name) {
+                show_page_from_top(&stack, &scroll, &page_title, name);
+            }
+            shell.show(name);
+        })
+    };
+
+    // Wire sidebar selection → page
+    let (pages_sel, show_sel) = (pages.clone(), show.clone());
+    sidebar_list.connect_row_selected(move |_, row| {
+        if let Some(row) = row {
+            let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
+            show_sel(name, row);
+        }
+    });
+    // A click or Enter also moves there when folded, and goes back from Health or Share.
+    let (pages_sel, show_sel, nav_sel) = (pages.clone(), show.clone(), nav.clone());
+    sidebar_list.connect_row_activated(move |_, row| {
+        let name = pages_sel.get(row.index() as usize).map(|p| p.name).unwrap_or("General");
+        show_sel(name, row);
+        nav_sel.set_show_content(true);
+    });
+
+    // Opens an address (see address.rs); false when this computer has no such page.
+    let open_address = {
+        let (list, pages, search, shell, nav) = (sidebar_list.clone(), pages.clone(), search.clone(), shell.clone(), nav.clone());
+        std::rc::Rc::new(move |want: &str| {
+            let (page, part) = address::resolve(want);
+            let Some(i) = pages.iter().position(|p| p.name == page) else { return false };
+            // A search hides rows; clear it so the row exists to be selected.
+            search.set_text("");
+            let Some(row) = list.row_at_index(i as i32) else { return false };
+            list.select_row(Some(&row));
+            show(page, &row);
+            shell.open(part);
+            nav.set_show_content(true);
+            true
+        })
+    };
+
+    // Open on the address asked for (--page, NIZHO_SETTINGS_PAGE or an old program name), else the
+    // first row. A later launch that names one reaches this window through "show-page".
+    let asked = START_PAGE.get().cloned().flatten();
+    if !asked.as_deref().is_some_and(|want| open_address(want)) {
+        sidebar_list.select_row(sidebar_list.row_at_index(0).as_ref());
+    }
+    let start = sidebar_list.selected_row().map_or(0, |r| r.index() as usize);
+    let show_page = gtk4::gio::SimpleAction::new("show-page", Some(glib::VariantTy::STRING));
+    {
+        let (open_address, window) = (open_address.clone(), window.clone());
+        show_page.connect_activate(move |_, param| {
+            let Some(want) = param.and_then(|p| p.get::<String>()) else { return };
+            if open_address(&want) {
+                window.present();
+            }
+        });
+    }
+    app.add_action(&show_page);
+
+    // The dot on Privacy reads the service itself, so it is right before the page is opened.
+    if let Some(row) = privacy_row {
+        watch_privacy(&privacy_dot, &row);
+    }
 
     // Start on the list, not in the search box (a focused entry would show its ring on every open).
     sidebar_list.grab_focus();
@@ -394,8 +532,43 @@ fn build_ui(app: &adw::Application) {
 
 // ── Pages ───────────────────────────────────────────────────────────────────
 
+/// The status card on the Backup page.
+fn backup_card(within: &gtk4::Widget) -> Option<gtk4::Widget> {
+    if within.has_css_class("backup-status") {
+        return Some(within.clone());
+    }
+    let mut child = within.first_child();
+    while let Some(c) = child {
+        if let Some(found) = backup_card(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+/// Marks the Privacy row while a privacy setting needs attention.
+fn watch_privacy(dot: &gtk4::Box, row: &gtk4::ListBoxRow) {
+    let (to, from) = std::sync::mpsc::channel();
+    privacy::Backend::watch(&privacy::System, to);
+    let (dot, row) = (dot.clone(), row.clone());
+    let mut known = privacy::Known::default();
+    glib::timeout_add_seconds_local(1, move || {
+        while let Ok(update) = from.try_recv() {
+            if let nizho_dashboard::state::StateUpdate::Full(state) = update {
+                known.state = Some(*state);
+            }
+        }
+        let attention = privacy::attention(&known, nizho_dashboard::checks::now_secs());
+        dot.set_visible(attention);
+        let name = if attention { "Privacy, needs attention" } else { "Privacy" };
+        row.update_property(&[gtk4::accessible::Property::Label(name)]);
+        glib::ControlFlow::Continue
+    });
+}
+
 fn page_general() -> gtk4::Widget {
-    let b = page_box("General", "Language, accounts, power, signing in, help and this computer.");
+    let b = page_box("Language, accounts, power, signing in, help and this computer.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Login");
@@ -417,6 +590,15 @@ fn page_general() -> gtk4::Widget {
 
     let about_group = adw::PreferencesGroup::new();
     about_group.set_title("About");
+
+    let health_row = adw::ActionRow::new();
+    health_row.set_title("Health");
+    health_row.set_subtitle("Processor, memory and temperature, as the health service last sampled them.");
+    health_row.set_activatable(true);
+    health_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    health_row.set_action_name(Some("app.show-page"));
+    health_row.set_action_target_value(Some(&"General/health".to_variant()));
+    about_group.add(&health_row);
 
     let ver = std::fs::read_to_string("/usr/lib/nizho-release")
         .unwrap_or_else(|_| "0.1".into());
@@ -679,7 +861,7 @@ fn default_wallpaper_label(look: &str) -> String {
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Appearance", "Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
+    let b = page_box("Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
@@ -1112,7 +1294,7 @@ fn set_motion_reduced(on: bool) -> bool {
 }
 
 fn page_desktop() -> gtk4::Widget {
-    let b = page_box("Desktop", "Nizho's own desktop programs and helpers. Each switch changes only the one thing it names.");
+    let b = page_box("Nizho's own desktop programs and helpers. Each switch changes only the one thing it names.");
 
     let programs = adw::PreferencesGroup::new();
     programs.set_title("Programs");
@@ -1169,27 +1351,8 @@ fn page_desktop() -> gtk4::Widget {
     b.upcast()
 }
 
-fn page_privacy() -> gtk4::Widget {
-    let b = page_box("Privacy", "What Nizho has set up, and what your apps may use.");
-    let group = adw::PreferencesGroup::new();
-    for (title, subtitle, program) in [
-        ("Privacy dashboard", "Which privacy settings are in place right now, as last checked.", &["nizho-dashboard"][..]),
-        ("App permissions", "What apps from App Library, and other Flatpak apps, are allowed to use.", &["nizho-perms"][..]),
-    ] {
-        let row = adw::ActionRow::new();
-        row.set_title(title);
-        row.set_subtitle(subtitle);
-        row.set_activatable(true);
-        row.connect_activated(move |r| open_app(r, title, program));
-        row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
-        group.add(&row);
-    }
-    b.append(&group);
-    b.upcast()
-}
-
 fn page_battery() -> gtk4::Widget {
-    let b = page_box("Battery", "Charging, as your laptop reports it.");
+    let b = page_box("Charging, as your laptop reports it.");
     let group = adw::PreferencesGroup::new();
     let row = adw::SwitchRow::new();
     row.set_title(battery::TITLE);
@@ -1360,8 +1523,8 @@ fn saver_group() -> adw::PreferencesGroup {
     group
 }
 
-fn page_devices() -> gtk4::Widget {
-    let b = page_box("Devices", "Screens, keyboards, mice and printers. Each row opens Plasma's own settings.");
+fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
+    let b = page_box("Screens, keyboards, mice and printers. Each row opens Plasma's own settings.");
 
     let group = adw::PreferencesGroup::new();
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
@@ -1403,54 +1566,12 @@ fn page_devices() -> gtk4::Widget {
         }
         b.append(&g);
     }
+    b.append(&phone_group(window));
     b.upcast()
 }
 
-fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Internet", "Wi-Fi and how website names are looked up.");
-
-    let group = adw::PreferencesGroup::new();
-    group.set_title("Network");
-
-    let wifi_row = adw::ActionRow::new();
-    wifi_row.set_title("Wi-Fi networks");
-    wifi_row.set_subtitle("Choose a network and sign in.");
-    wifi_row.set_activatable(true);
-    wifi_row.connect_activated(|r| open_app(r, "Wi-Fi", &["nizho-wifi"]));
-    let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
-    wifi_row.add_suffix(&chevron);
-    group.add(&wifi_row);
-
-    let dns_group = adw::PreferencesGroup::new();
-    dns_group.set_title("DNS");
-
-    let dns_row = adw::ActionRow::new();
-    dns_row.set_title("Encrypted DNS");
-    dns_row.set_subtitle("Nizho sets system DNS to require encryption (DNS over TLS, Quad9). Its current state is in the Privacy dashboard.");
-    dns_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
-    dns_row.set_activatable(true);
-    dns_row.connect_activated(|r| open_app(r, "Privacy dashboard", &["nizho-dashboard"]));
-    dns_group.add(&dns_row);
-
-    // Home networks: phone linking and remote login open their ports only on networks marked here.
-    let home_group = adw::PreferencesGroup::new();
-    home_group.set_title("Home networks");
-    home_group.set_description(Some("Phone linking and remote login accept connections only on networks you mark as home."));
-    let home_list = gtk4::ListBox::new();
-    home_list.add_css_class("boxed-list");
-    home_list.set_selection_mode(gtk4::SelectionMode::None);
-    home_group.add(&home_list);
-    fill_home_networks(&home_list);
-
-    let address_group = adw::PreferencesGroup::new();
-    address_group.set_title("Use this computer's real address");
-    address_group.set_description(Some("For networks that only let registered computers in. When off, a network sees a made-up hardware address. A cable connection is usually shared by every cable, so those networks see the same one."));
-    let address_list = gtk4::ListBox::new();
-    address_list.add_css_class("boxed-list");
-    address_list.set_selection_mode(gtk4::SelectionMode::None);
-    address_group.add(&address_list);
-    fill_addresses(&address_list);
-
+/// Linking a phone (KDE Connect), on the Devices page.
+fn phone_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
     // Phone link: KDE Connect is off in a new Nizho account, because while it
     // runs it makes this computer visible to other devices on the network.
     let phone_group = adw::PreferencesGroup::new();
@@ -1459,13 +1580,12 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     phone_row.set_title("Link with your phone (KDE Connect)");
     show_phone(&phone_row, None);
     let win = window.clone();
-    let list = home_list.clone();
     phone_row.connect_active_notify(move |row| {
         let want = row.is_active();
         if want == phone::switch_on(kdeconnect_running(), phone::rule_open()) {
             return; // the result of a change made below, shown back to the switch
         }
-        let (row, win, list) = (row.clone(), win.clone(), list.clone());
+        let (row, win) = (row.clone(), win.clone());
         row.set_sensitive(false);
         glib::spawn_future_local(async move {
             let mut mark: Option<String> = None;
@@ -1474,7 +1594,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 let nets = gtk4::gio::spawn_blocking(home::networks).await.ok().flatten().unwrap_or_default();
                 let current = (!home::any_home(&nets)).then(|| home::current_not_home(&nets).cloned()).flatten();
                 let body = match &current {
-                    Some(n) => format!("{} Phones can only connect to this computer on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, n.name),
+                    Some(n) => format!("{} Phones can only connect to this computer on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, parts::clean(&n.name)),
                     None => phone::WARNING.to_string(),
                 };
                 let d = adw::MessageDialog::new(Some(&win), Some("Link with your phone?"), Some(&body));
@@ -1506,17 +1626,12 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
             // The switch shows what is running and what the state file says now, not what was asked.
             show_phone(&row, msg);
             row.set_sensitive(true);
-            fill_home_networks(&list);
         });
     });
     phone_group.add(&phone_row);
-
-    b.append(&group);
-    b.append(&dns_group);
-    b.append(&home_group);
-    b.append(&address_group);
-    b.append(&phone_group);
-    b.upcast()
+    // A network can be marked as home on the Wi-Fi page: read it again each time this is shown.
+    phone_group.connect_map(move |_| show_phone(&phone_row, None));
+    phone_group
 }
 
 /// The phone switch and its words from what is running and what the state file says now.
@@ -1525,118 +1640,6 @@ fn show_phone(row: &adw::SwitchRow, msg: Option<String>) {
     row.set_active(phone::switch_on(d, r));
     let no_home = d && r && !home::networks().is_some_and(|n| home::any_home(&n));
     row.set_subtitle(&msg.unwrap_or_else(|| if no_home { phone::ON_NO_HOME } else { phone::subtitle(d, r) }.to_string()));
-}
-
-/// One switch per saved Wi-Fi or wired network: on means it is shown the real hardware address.
-fn fill_addresses(list: &gtk4::ListBox) {
-    let list = list.clone();
-    glib::spawn_future_local(async move {
-        let nets = gtk4::gio::spawn_blocking(|| {
-            home::networks().map(|nets| nets.into_iter()
-                .map(|n| { let a = home::address(&n.uuid, &n.kind); (n, a) })
-                .collect::<Vec<_>>())
-        }).await.ok().flatten();
-        while let Some(child) = list.first_child() { list.remove(&child); }
-        let Some(nets) = nets.filter(|n| !n.is_empty()) else {
-            let row = adw::ActionRow::new();
-            row.set_title("No saved networks to show");
-            row.set_subtitle("Connect to a network first.");
-            list.append(&row);
-            return;
-        };
-        for (n, address) in nets {
-            let Some(address) = address else { continue };
-            let wired = n.kind == "ethernet";
-            let row = adw::SwitchRow::new();
-            row.set_title(&glib::markup_escape_text(&n.name));
-            row.set_subtitle(home::address_words(&address, wired));
-            row.add_prefix(&gtk4::Image::from_icon_name(if wired { "network-wired-symbolic" } else { "network-wireless-symbolic" }));
-            row.set_active(address == home::Address::Real);
-            let was = row.is_active();
-            let owner = list.clone();
-            row.connect_active_notify(move |row| {
-                let want = row.is_active();
-                if want == was { return; }
-                change_address(&owner, row, n.uuid.clone(), n.kind.clone(), want);
-            });
-            list.append(&row);
-        }
-    });
-}
-
-/// Asks first before showing a network the real address, then saves it and reads it back.
-fn change_address(list: &gtk4::ListBox, row: &adw::SwitchRow, uuid: String, kind: String, real: bool) {
-    let (list, row) = (list.clone(), row.clone());
-    let win = row.root().and_downcast::<gtk4::Window>();
-    row.set_sensitive(false);
-    glib::spawn_future_local(async move {
-        if real {
-            let body = format!("{} It takes effect the next time this network connects, and the privacy status then shows the private network address as not confirmed.", home::ADDRESS_COST);
-            let d = adw::MessageDialog::new(win.as_ref(), Some("Use the real address here?"), Some(&body));
-            d.add_response("cancel", "Cancel");
-            d.add_response("real", "Use real address");
-            d.set_default_response(Some("cancel"));
-            d.set_close_response("cancel");
-            if d.choose_future().await != "real" { return fill_addresses(&list); }
-        }
-        let done = gtk4::gio::spawn_blocking(move || home::set_real_address(&uuid, &kind, real)).await
-            .unwrap_or(Err("Couldn't change this network. Nothing was changed."));
-        if let Err(why) = done {
-            let d = adw::MessageDialog::new(win.as_ref(), Some("Couldn't change this network"), Some(why));
-            d.add_response("ok", "OK");
-            d.present();
-        }
-        fill_addresses(&list);
-    });
-}
-
-/// One switch per saved Wi-Fi or wired network: on means home.
-fn fill_home_networks(list: &gtk4::ListBox) {
-    while let Some(child) = list.first_child() { list.remove(&child); }
-    let Some(nets) = home::networks() else {
-        let row = adw::ActionRow::new();
-        row.set_title("Couldn't read the saved networks");
-        row.set_subtitle("Is NetworkManager running? Open Wi-Fi networks to check.");
-        list.append(&row);
-        return;
-    };
-    if nets.is_empty() {
-        let row = adw::ActionRow::new();
-        row.set_title("No saved networks yet");
-        row.set_subtitle("Connect to your home Wi-Fi first, then mark it here.");
-        list.append(&row);
-        return;
-    }
-    for n in nets {
-        let row = adw::SwitchRow::new();
-        row.set_title(&glib::markup_escape_text(&n.name));
-        let sub = |home: bool| format!("{}{}", if n.active { "Connected now. " } else { "" }, if home { home::HOME_ON } else { home::HOME_OFF });
-        row.set_subtitle(&sub(n.home));
-        row.add_prefix(&gtk4::Image::from_icon_name(if n.kind == "wifi" { "network-wireless-symbolic" } else { "network-wired-symbolic" }));
-        row.set_active(n.home);
-        let uuid = n.uuid.clone();
-        let was = n.home;
-        let owner = list.clone();
-        row.connect_active_notify(move |row| {
-            let want = row.is_active();
-            if want == was { return; }
-            let (row, uuid, list) = (row.clone(), uuid.clone(), owner.clone());
-            row.set_sensitive(false);
-            glib::spawn_future_local(async move {
-                let out = gtk4::gio::spawn_blocking(move || home::set_home(&uuid, want)).await
-                    .unwrap_or(phone::Outcome::Failed("The helper did not finish.".into()));
-                // Rebuild from what is true now; the window is looked up first, while the row is still in it.
-                let win = row.root().and_downcast::<gtk4::Window>();
-                fill_home_networks(&list);
-                if let phone::Outcome::Failed(e) = out {
-                    let d = adw::MessageDialog::new(win.as_ref(), Some("Couldn't change this network"), Some(&e));
-                    d.add_response("ok", "OK");
-                    d.present();
-                }
-            });
-        });
-        list.append(&row);
-    }
 }
 
 fn kdeconnect_running() -> bool {
@@ -1691,7 +1694,6 @@ fn wait_for_kdeconnect(running: bool) -> bool {
 
 fn page_updates() -> gtk4::Widget {
     let b = page_box(
-        "Updates",
         "New versions download next to the one you're using and take over only when you restart. \
          The previous version is kept so you can go back.",
     );
@@ -1743,6 +1745,13 @@ fn page_updates() -> gtk4::Widget {
     });
     apps_group.add(&last_row);
     b.append(&apps_group);
+
+    // What is installed, read again each time the page is shown.
+    let versions = adw::Bin::new();
+    b.append(&versions);
+    b.connect_map(move |_| {
+        versions.set_child(Some(&health::version_section(&nizho_update::status::read_published_timed())));
+    });
     b.upcast()
 }
 
@@ -1824,7 +1833,6 @@ async fn restore_into_folder(window: &adw::ApplicationWindow, status_row: &gtk4:
 
 fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let b = page_box(
-        "Backup",
         "Saves your files, encrypted, to a drive you choose, and keeps older copies so you can get back \
          something you deleted. It does not copy the system.",
     );
@@ -1860,6 +1868,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let status_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);
     status_card.add_css_class("card");
     status_card.add_css_class("backup-status");
+    status_icon.set_halign(gtk4::Align::Start);
     status_card.append(&status_icon);
     status_card.append(&status_col);
     // The action button gets a slot of its own with a fixed width, so the status text keeps the same
@@ -1909,10 +1918,10 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
                 (status_title.clone(), status_row.clone(), setup_row.clone(), now_row.clone(), restore_row.clone());
             glib::spawn_future_local(async move {
                 let st = gtk4::gio::spawn_blocking(backup::status).await.unwrap_or_else(|_| backup::Status::unknown());
-                let (title, detail) = backup::card(&st);
-                status_title.set_text(title);
-                status_row.set_text(detail.unwrap_or(if st.configured { "Encrypted, on the drive you chose." } else { "Encrypted, on a drive you choose." }));
+                status_title.set_text(backup::card(&st).0);
+                status_row.set_text(backup::detail(&st));
                 setup_row.set_visible(!st.configured);
+                setup_row.set_sensitive(st.readable);
                 now_row.set_visible(st.configured && st.connected);
                 restore_row.set_visible(st.configured && st.connected);
             });
@@ -2033,7 +2042,7 @@ fn run_ok(program: &str, args: &[&str]) -> bool {
 }
 
 fn page_developer() -> gtk4::Widget {
-    let b = page_box("Developer tools", "Languages, VS Code and version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
+    let b = page_box("Languages, VS Code and version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
 
     // Name and email for commits, written to VARA's and Git's own settings.
     let id_group = adw::PreferencesGroup::new();
@@ -2203,7 +2212,7 @@ fn page_developer() -> gtk4::Widget {
 }
 
 fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Advanced", "Remote login, and details for troubleshooting.");
+    let b = page_box("Remote login, and details for troubleshooting.");
     b.append(&remote_login_group(window));
 
     let group = adw::PreferencesGroup::new();
@@ -2366,13 +2375,18 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-fn page_box(title: &str, sub: &str) -> gtk4::Box {
+fn page_box(sub: &str) -> gtk4::Box {
     let b = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
-    b.set_margin_start(32);
-    b.set_margin_end(32);
-    b.set_margin_top(24);
+    b.set_margin_start(26);
+    b.set_margin_end(26);
+    b.set_margin_top(14);
     b.set_margin_bottom(24);
-    b.append(&nizho_shell_common::theme::page_header(title, sub));
+    // The title stands in the window's header, as on every other page.
+    let about = gtk4::Label::new(Some(sub));
+    about.add_css_class("nizho-sub");
+    about.set_xalign(0.0);
+    about.set_wrap(true);
+    b.append(&about);
     b
 }
 
@@ -2911,7 +2925,7 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Internet", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Wi-Fi", "Bluetooth", "Sound", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
@@ -2923,15 +2937,16 @@ mod sidebar_tests {
 
     #[test]
     fn search_matches_names_and_keywords() {
-        assert_eq!(hits("wi"), ["Internet"]);
-        assert_eq!(hits("vpn"), ["Internet"]);
-        assert_eq!(hits("dns"), ["Internet"]);
+        assert_eq!(hits("wi"), ["Wi-Fi"]);
+        assert_eq!(hits("vpn"), ["Wi-Fi"]);
+        assert_eq!(hits("dns"), ["Privacy"]);
+        assert_eq!(hits("pair"), ["Bluetooth"]);
         assert_eq!(hits("printer"), ["Devices"]);
-        for word in ["tamil", "hindi", "indian", "typing"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
+        for word in ["tamil", "hindi", "indian", "typing", "தமிழ்", "हिंदी"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
         assert_eq!(hits("time zone"), ["General"]);
-        assert_eq!(hits("password"), ["General"]);
+        assert_eq!(hits("password"), ["Wi-Fi", "General"]);
         assert_eq!(hits("default apps"), ["General"]);
         assert_eq!(hits("lid"), ["General"]);
         assert_eq!(hits("mouse"), ["Devices"]);
@@ -2939,6 +2954,15 @@ mod sidebar_tests {
         assert_eq!(hits("report problem"), ["General"]);
         assert_eq!(hits("help"), ["Desktop", "General"]); // Desktop has "helpers"
         assert!(hits("zzzz").is_empty());
+    }
+
+    #[test]
+    fn the_words_people_type_find_their_page() {
+        for (word, page) in [("internet", "Wi-Fi"), ("qr code", "Wi-Fi"), ("cable", "Wi-Fi"), ("earbuds", "Bluetooth"), ("kde connect", "Devices"), ("music", "Sound"), ("resolution", "Devices"),
+                             ("background", "Appearance"), ("dock", "Appearance"), ("convert", "Desktop"), ("firefox", "Privacy"), ("usb", "Backup"),
+                             ("automatic", "Updates"), ("saver", "Battery"), ("cpu", "General"), ("python", "Developer tools"), ("tpm", "Advanced")] {
+            assert!(hits(word).contains(&page), "{word}: {:?}", hits(word));
+        }
     }
 
     #[test]
@@ -2955,7 +2979,7 @@ mod sidebar_tests {
     fn a_page_opens_at_its_top_whatever_the_last_one_was_scrolled_to() {
         adw::init().expect("GTK display for the page test");
         let stack = page_stack();
-        for (name, height) in [("Internet", 4000), ("Devices", 3000)] {
+        for (name, height) in [("Wi-Fi", 4000), ("Devices", 3000)] {
             let long = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
             long.set_size_request(-1, height);
             stack.add_named(&long, Some(name));
@@ -2973,22 +2997,128 @@ mod sidebar_tests {
         assert_eq!(adj.value(), 2500.0);
 
         // Another long page: the old place would be a valid one there too.
-        show_page_from_top(&stack, &scroll, "Devices");
+        let title = gtk4::Label::new(None);
+        show_page_from_top(&stack, &scroll, &title, "Devices");
         settle();
         assert_eq!(adj.value(), 0.0);
         adj.set_value(1500.0);
         settle();
 
-        show_page_from_top(&stack, &scroll, "Advanced");
+        show_page_from_top(&stack, &scroll, &title, "Advanced");
         settle();
         assert_eq!(stack.visible_child_name().as_deref(), Some("Advanced"));
         assert_eq!(adj.value(), 0.0);
         // The short page has nothing below the window to scroll into.
         assert!(adj.upper() - adj.page_size() < 1.0, "{} of {}", adj.page_size(), adj.upper());
 
-        show_page_from_top(&stack, &scroll, "Internet");
+        show_page_from_top(&stack, &scroll, &title, "Wi-Fi");
         settle();
         assert_eq!(adj.value(), 0.0);
+        assert_eq!(title.text(), "Wi-Fi");
+        window.destroy();
+    }
+
+    fn descendants(widget: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+        out.push(widget.clone());
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            descendants(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn headers_are_one_kind_and_backup_offers_nothing_it_cannot_do() {
+        adw::init().expect("GTK display");
+        std::env::set_var("NIZHO_BACKUP_BIN", "/nonexistent/nizho-backup");
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..300 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let all = |w: &gtk4::Widget| { let mut out = Vec::new(); descendants(w, &mut out); out };
+        let labels = |w: &gtk4::Widget| all(w).into_iter().filter_map(|w| w.downcast::<gtk4::Label>().ok()).collect::<Vec<_>>();
+
+        // An ordinary page, a whole page and a page inside another carry the same title in the same strip.
+        let (plain, title) = split::title_bar("Devices");
+        assert!(title.has_css_class("t-list-title"));
+        let back = parts::icon_button("caret-left", "Back to General");
+        for view in [split::whole_page("Sound", None, &[]).upcast::<gtk4::Widget>(), split::sub_page("Health", &back, &[]).upcast(), plain.upcast()] {
+            assert_eq!(labels(&view).iter().filter(|l| l.has_css_class("t-list-title")).count(), 1);
+            let bar = all(&view).into_iter().find_map(|w| w.downcast::<adw::HeaderBar>().ok()).expect("header");
+            assert!(bar.has_css_class("tall"));
+            // A page inside another has its own arrow, so the folded columns add none.
+            assert_eq!(bar.shows_back_button(), !all(bar.upcast_ref()).contains(back.upcast_ref()));
+        }
+        let body = page_box("What this page is for.");
+        assert!(labels(body.upcast_ref()).iter().all(|l| !l.has_css_class("nizho-title")), "no second title in the page");
+
+        // Backup without the tool: the reason is said and the button is off.
+        let app = adw::Application::builder().application_id("org.nizho.settings.test").build();
+        let window = adw::ApplicationWindow::builder().application(&app).default_width(876).default_height(620).build();
+        let page = page_backup(&window);
+        window.set_content(Some(&page));
+        window.present();
+        settle();
+        let words: Vec<String> = labels(&page).iter().map(|l| l.text().to_string()).collect();
+        assert!(words.iter().any(|w| w == "The nizho-backup program could not be run."), "{words:?}");
+        let choose = all(&page).into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+            .find(|b| b.label().is_some_and(|l| l.starts_with("Choose a drive"))).expect("the button");
+        assert!(choose.is_visible() && !choose.is_sensitive());
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_search_with_no_match_says_so() {
+        adw::init().expect("GTK display");
+        let label = nothing_found();
+        let pages: Vec<&Page> = PAGES.iter().collect();
+        assert!(!label.is_visible());
+        say_nothing_found(&label, &pages, "zzzz");
+        assert!(label.is_visible() && label.text() == "Nothing found");
+        for q in ["", "tamil"] {
+            say_nothing_found(&label, &pages, q);
+            assert!(!label.is_visible(), "{q}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn devices_reads_the_home_network_again_each_time_it_is_shown() {
+        use std::os::unix::fs::PermissionsExt;
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-devices-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // KDE Connect runs and the rule is open; the network is not marked as home yet.
+        script("pgrep", "exit 0");
+        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tCafe\\n'");
+        std::fs::write(dir.join("state"), "on\n").unwrap();
+        std::env::set_var("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()));
+        std::env::set_var("NIZHO_PHONE_STATE", dir.join("state"));
+        std::env::set_var("NIZHO_HOME_NETWORK_HELPER", &helper);
+        let app = adw::Application::builder().application_id("org.nizho.settings.test").build();
+        let window = adw::ApplicationWindow::builder().application(&app).default_width(876).default_height(620).build();
+        let group = phone_group(&window);
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let row = || {
+            let mut all = Vec::new();
+            descendants(group.upcast_ref(), &mut all);
+            all.into_iter().find_map(|w| w.downcast::<adw::SwitchRow>().ok()).expect("the phone row")
+        };
+        window.set_content(Some(&group));
+        window.present();
+        settle();
+        assert_eq!(row().subtitle().unwrap(), phone::ON_NO_HOME);
+        window.set_content(None::<&gtk4::Widget>);
+        script("home", "printf '1\\twifi\\tyes\\tyes\\tCafe\\n'");
+        settle();
+        window.set_content(Some(&group));
+        settle();
+        assert_eq!(row().subtitle().unwrap(), phone::ON);
         window.destroy();
     }
 
@@ -3045,19 +3175,23 @@ mod launch_tests {
 
     #[test]
     fn the_page_comes_from_the_argument_first_then_the_environment() {
-        assert_eq!(requested_page(&args(&["s", "--page", "Internet"]), Some("Privacy".into())).as_deref(), Some("Internet"));
+        assert_eq!(requested_page(&args(&["s", "--page", "Wi-Fi"]), Some("Privacy".into())).as_deref(), Some("Wi-Fi"));
         assert_eq!(requested_page(&args(&["s", "--page=Backup"]), None).as_deref(), Some("Backup"));
-        assert_eq!(requested_page(&args(&["s"]), Some("Internet".into())).as_deref(), Some("Internet"));
+        assert_eq!(requested_page(&args(&["s"]), Some("Wi-Fi".into())).as_deref(), Some("Wi-Fi"));
         assert_eq!(requested_page(&args(&["s"]), Some(String::new())), None);
         assert_eq!(requested_page(&args(&["s", "--page"]), None), None);
         assert_eq!(requested_page(&args(&["s"]), None), None);
+        assert_eq!(requested_page(&args(&["/usr/bin/nizho-sound"]), None).as_deref(), Some("Sound"));
+        assert_eq!(requested_page(&args(&["nizho-perms", "--page=Backup"]), None).as_deref(), Some("Backup"));
     }
 
     #[test]
     fn every_page_the_desktop_asks_for_exists() {
-        // The quick settings open "Internet"; a name that is not a page would open the first one silently.
-        for want in ["Internet"] {
-            assert!(PAGES.iter().any(|p| p.name == want), "{want} is not a Settings page");
+        // A name that is not a page would open the first one silently. The quick settings ask for these,
+        // and the old programs' names stand for the last three.
+        for want in ["Wi-Fi", "Devices", "Battery", "Sound", "Privacy", "Privacy/apps"] {
+            let page = address::resolve(want).0;
+            assert!(PAGES.iter().any(|p| p.name == page), "{want} is not a Settings page");
         }
     }
 
