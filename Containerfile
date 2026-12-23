@@ -536,6 +536,11 @@ RUN mkdir -p /etc/skel/.config/autostart /usr/share/nizho && \
 RUN printf '[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec=/usr/bin/nizho-privacy-tray\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n' \
       > /etc/skel/.config/autostart/nizho-privacy-tray.desktop
 
+# The Welcome window, once, at a new account's first sign-in. In skel only, so accounts that already
+# exist never get it after an update; nizho-welcome marks itself done the first time it opens.
+RUN printf '[Desktop Entry]\nType=Application\nName=Welcome\nExec=/usr/bin/nizho-welcome --first-login\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n' \
+      > /etc/skel/.config/autostart/nizho-welcome.desktop
+
 # Custom Nizho SDDM login theme (dark, green accent, fade-in animation).
 # The shared spring (desktop/nizho-motion) as the QML module org.nizho.motion: the bar widgets import it. (The sign-in theme carries its own copy in motion/, so it never depends on this.)
 COPY desktop/nizho-motion/qmldir desktop/nizho-motion/Spring.qml desktop/nizho-motion/Motion.js /usr/lib64/qt6/qml/org/nizho/motion/

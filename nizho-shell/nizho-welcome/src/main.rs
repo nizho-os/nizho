@@ -2,7 +2,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const APP_ID: &str = "org.nizho.welcome";
 
@@ -13,39 +13,85 @@ fn marker_path() -> PathBuf {
     p
 }
 
-fn mark_shown() {
-    let p = marker_path();
+/// The argument of the autostart entry that a new account gets from /etc/skel.
+const FIRST_LOGIN: &str = "--first-login";
+
+fn mark_shown(p: &Path) {
     if let Some(parent) = p.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(&p, "1");
+    let _ = std::fs::write(p, "1");
 }
 
-fn already_shown() -> bool {
-    marker_path().exists()
+/// A start from the menu always opens. The sign-in start opens once per account: it is marked as
+/// done as soon as it opens, so closing the window any way at all does not bring it back.
+fn should_open(args: &[String], marker: &Path) -> bool {
+    if !args.iter().any(|a| a == FIRST_LOGIN) {
+        return true;
+    }
+    if marker.exists() {
+        return false;
+    }
+    mark_shown(marker);
+    true
 }
 
-fn spawn(cmd: &str) {
-    let _ = std::process::Command::new(cmd).spawn();
+/// Is the computer on a network with internet access, from `nmcli -t -f STATE general`?
+/// Some("connected (local only)") and the like are not; None (nmcli gave nothing) is not known.
+fn online(state: Option<&str>) -> Option<bool> {
+    let state = state?.trim();
+    (!state.is_empty()).then(|| state == "connected")
+}
+
+fn network_state() -> Option<String> {
+    // Bounded: a window that opens at sign-in must not wait on a network service that hangs.
+    let out = std::process::Command::new("timeout").args(["3", "nmcli", "-t", "-f", "STATE", "general"])
+        .env("LC_ALL", "C").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// One row: icon, title, what it opens, and the program it starts.
+type Item = (&'static str, &'static str, &'static str, &'static str);
+
+const WIFI: Item = ("network-wireless-symbolic", "Connect to Wi-Fi", "Choose a network and sign in.", "nizho-wifi");
+const WIFI_OFFLINE: &str = "This computer is not online yet. Choose a network and sign in.";
+
+const OTHERS: [Item; 3] = [
+    ("applications-internet-symbolic", "Open Firefox", "Runs in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "firefox"),
+    ("system-software-install-symbolic", "Install apps", "Browse and install apps in App Library.", "nizho-capsule"),
+    ("security-high-symbolic", "Review privacy settings", "See which privacy settings Nizho has in place right now.", "nizho-dashboard"),
+];
+
+/// Wi-Fi comes first unless the computer is already online; then it comes last.
+fn rows(online: Option<bool>) -> Vec<Item> {
+    let mut items = OTHERS.to_vec();
+    match online {
+        Some(true) => items.push(WIFI),
+        Some(false) => items.insert(0, (WIFI.0, WIFI.1, WIFI_OFFLINE, WIFI.3)),
+        None => items.insert(0, WIFI),
+    }
+    items
 }
 
 fn main() {
-    if already_shown() {
+    let args: Vec<String> = std::env::args().collect();
+    if !should_open(&args, &marker_path()) {
         return;
     }
 
     let app = adw::Application::builder().application_id(APP_ID).build();
     nizho_shell_common::app::activate_once(&app, build_ui);
-    std::process::exit(app.run().value());
+    // --first-login is read above; GApplication would refuse it as unknown.
+    std::process::exit(app.run_with_args(&args[..1]).value());
 }
 
 const CSS: &str = "
 .wl-title { font-family: 'Noto Serif', serif; font-size: 36px; font-weight: 500; }
 .wl-sub { font-size: 15px; color: alpha(@window_fg_color, 0.75); }
-.wl-row { padding: 14px 4px; border-top: 1px solid alpha(@window_fg_color, 0.12); }
+.wl-row { padding: 14px 12px; border-top: 1px solid alpha(@window_fg_color, 0.12); }
 .wl-rows { border-bottom: 1px solid alpha(@window_fg_color, 0.12); }
 .wl-row-title { font-size: 15px; font-weight: 600; }
-.wl-row-sub { font-size: 13px; color: alpha(@window_fg_color, 0.75); }
+.wl-row-sub { font-size: 13px; font-weight: 400; color: alpha(@window_fg_color, 0.75); }
 .wl-note { font-size: 13px; color: alpha(@window_fg_color, 0.75); }
 button.wl-row-btn { background: none; box-shadow: none; padding: 0; border-radius: 0; }
 button.wl-row-btn:hover .wl-row, button.wl-row-btn:focus-visible .wl-row { background-color: alpha(@window_fg_color, 0.04); }
@@ -73,7 +119,6 @@ fn build_ui(app: &adw::Application) {
 
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     col.set_margin_top(40);
-    col.set_margin_bottom(28);
     col.set_margin_start(40);
     col.set_margin_end(40);
 
@@ -90,16 +135,16 @@ fn build_ui(app: &adw::Application) {
     col.append(&sub);
 
     // Shortcuts: one row each, title + what it opens.
-    let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    rows.add_css_class("wl-rows");
-    rows.set_margin_top(28);
-    let items: &[(&str, &str, &str, &str)] = &[
-        ("network-wireless-symbolic", "Connect to Wi-Fi", "Choose a network and sign in.", "nizho-wifi"),
-        ("applications-internet-symbolic", "Open Firefox", "Runs in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "firefox"),
-        ("system-software-install-symbolic", "Install apps", "Browse and install apps in App Library.", "nizho-capsule"),
-        ("security-high-symbolic", "Review privacy settings", "See which privacy settings Nizho has in place right now.", "nizho-dashboard"),
-    ];
-    for (icon, title, what, cmd) in items {
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    list.add_css_class("wl-rows");
+    list.set_margin_top(28);
+    let online = online(network_state().as_deref());
+    // Says so when a row's program could not be started, instead of doing nothing.
+    let failed = label("", "wl-note");
+    failed.set_visible(false);
+    failed.set_margin_top(12);
+    let mut offline_row = None;
+    for (icon, title, what, cmd) in rows(online) {
         let r = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
         r.add_css_class("wl-row");
         let img = gtk4::Image::from_icon_name(icon);
@@ -117,11 +162,20 @@ fn build_ui(app: &adw::Application) {
         let b = gtk4::Button::new();
         b.add_css_class("wl-row-btn");
         b.set_child(Some(&r));
-        let cmd = cmd.to_string();
-        b.connect_clicked(move |_| spawn(&cmd));
-        rows.append(&b);
+        let failed = failed.clone();
+        b.connect_clicked(move |_| {
+            if std::process::Command::new(cmd).spawn().is_err() {
+                failed.set_label(&format!("Couldn't open this. You can find it in the app launcher. ({cmd})"));
+                failed.set_visible(true);
+            }
+        });
+        if cmd == WIFI.3 && online == Some(false) {
+            offline_row = Some(b.clone());
+        }
+        list.append(&b);
     }
-    col.append(&rows);
+    col.append(&list);
+    col.append(&failed);
 
     let note = label(
         "Nizho sets a few privacy settings for you. The Privacy dashboard lists exactly which ones, \
@@ -131,30 +185,15 @@ fn build_ui(app: &adw::Application) {
     note.set_margin_top(18);
     col.append(&note);
 
-    // KWin tracks this gesture with the fingers (checked in its 6.8.4 source: the Overview takes four fingers
-    // up on a touchpad and follows the swipe). Nizho's own three-finger swipe does not follow, so it is not named here.
-    let gesture = label(
-        "On a touchpad that supports four fingers: swipe up with four fingers to see all windows. \
-         The view follows your fingers.",
-        "wl-note",
-    );
-    gesture.set_margin_top(8);
-    col.append(&gesture);
-
-    let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-    col.append(&spacer);
-
     let done = gtk4::Button::with_label("Done");
     done.add_css_class("wl-done");
     done.set_halign(gtk4::Align::End);
-    done.set_margin_top(24);
+    // Outside the scrolled part: the text scrolls, the button stays whole, 28 px above the edge.
+    done.set_margin_top(16);
+    done.set_margin_bottom(28);
+    done.set_margin_end(40);
     let app_clone = app.clone();
-    done.connect_clicked(move |_| {
-        mark_shown();
-        app_clone.quit();
-    });
-    col.append(&done);
+    done.connect_clicked(move |_| app_clone.quit());
 
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -165,6 +204,7 @@ fn build_ui(app: &adw::Application) {
     hb.set_show_title(false);
     tb.add_top_bar(&hb);
     tb.set_content(Some(&scroll));
+    tb.add_bottom_bar(&done);
     window.set_content(Some(&tb));
 
     // Esc = dismiss (same as Done)
@@ -172,7 +212,6 @@ fn build_ui(app: &adw::Application) {
     let app2 = app.clone();
     ctl.connect_key_pressed(move |_, key, _, _| {
         if key == gtk4::gdk::Key::Escape {
-            mark_shown();
             app2.quit();
             glib::Propagation::Stop
         } else {
@@ -182,6 +221,64 @@ fn build_ui(app: &adw::Application) {
     window.add_controller(ctl);
 
     window.present();
-    done.grab_focus();
+    // Without a network the first thing to do is to get one.
+    match offline_row {
+        Some(row) => {
+            row.grab_focus();
+            window.set_focus_visible(true);
+        }
+        None => {
+            done.grab_focus();
+        }
+    }
     nizho_shell_common::theme::preview_shot(&window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn the_sign_in_start_opens_once_and_the_menu_every_time() {
+        let dir = std::env::temp_dir().join(format!("nizho-welcome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let marker = dir.join("nizho/welcome-shown");
+        assert!(should_open(&args(&["w", FIRST_LOGIN]), &marker));
+        assert!(marker.exists());
+        assert!(!should_open(&args(&["w", FIRST_LOGIN]), &marker));
+        assert!(should_open(&args(&["w"]), &marker));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_full_connection_counts_as_online() {
+        assert_eq!(online(Some("connected\n")), Some(true));
+        for state in ["disconnected", "connecting", "connected (local only)", "connected (site only)", "asleep"] {
+            assert_eq!(online(Some(state)), Some(false), "{state}");
+        }
+        assert_eq!(online(None), None);
+        assert_eq!(online(Some("")), None);
+    }
+
+    #[test]
+    fn wifi_is_first_until_the_computer_is_online() {
+        assert_eq!(rows(Some(false))[0].3, "nizho-wifi");
+        assert_eq!(rows(Some(false))[0].2, WIFI_OFFLINE);
+        assert_eq!(rows(None)[0], WIFI);
+        assert_eq!(rows(Some(true)).last(), Some(&WIFI));
+        for online in [None, Some(true), Some(false)] {
+            assert_eq!(rows(online).len(), 4);
+        }
+    }
+
+    #[test]
+    fn every_program_a_row_starts_is_in_the_image() {
+        let image = include_str!("../../../Containerfile");
+        for (.., cmd) in rows(None) {
+            let path = format!("/usr/bin/{cmd}");
+            assert!(image.contains(&path), "{path} is not installed by the Containerfile");
+        }
+    }
 }
