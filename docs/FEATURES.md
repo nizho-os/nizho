@@ -191,6 +191,22 @@ exactly that: we haven't tried it.
   and tray, including a screen plugged in later. A bar you remove from a screen
   stays removed. Tested in a VM with two virtual screens (2026-10-20). Not yet
   with real monitors.
+- **One menu in the top bar.** A button beside the clock shows network, sound
+  and battery, and opens one menu for Wi-Fi, Bluetooth, sound, brightness,
+  battery, notifications and clipboard history, with rows for drives, printing
+  and media when there is something to show. KDE's own tray icons for these go;
+  other apps' icons stay. A tray icon you set to always show, or add back, stays.
+  The clipboard icon is switched off, not removed: to have it back, open the
+  tray's settings and set Clipboard to *Always shown*. On an account that already
+  has a bar, the button moves beside the clock one sign-in after the update, if
+  you had not moved it. If you remove the button, the tray icons come back when
+  you sign in again. If you go back to the last image before the menu, the tray
+  icons come back when you sign in. An older image than that leaves the battery,
+  display, drive, printer, keyboard and media icons out of the tray: set each one
+  to *Always shown* in the tray's settings. The workspace mark follows your
+  accent colour. Tested on the build computer: the menu with stand-ins for the
+  devices, and the panel change in a hidden KDE session. Not yet tested in a VM
+  or on hardware.
 - **Window snapping.** Meta+Left or Meta+Right puts a window on half of the
   screen. Dragging it to a screen edge shows a preview. This is KDE's own tiling,
   unchanged. Tested in a VM (2026-10-25) with the keyboard and by dragging. Not
