@@ -1283,6 +1283,15 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     home_group.add(&home_list);
     fill_home_networks(&home_list);
 
+    let address_group = adw::PreferencesGroup::new();
+    address_group.set_title("Use this computer's real address");
+    address_group.set_description(Some("For networks that only let registered computers in. When off, a network sees a made-up hardware address. A cable connection is usually shared by every cable, so those networks see the same one."));
+    let address_list = gtk4::ListBox::new();
+    address_list.add_css_class("boxed-list");
+    address_list.set_selection_mode(gtk4::SelectionMode::None);
+    address_group.add(&address_list);
+    fill_addresses(&address_list);
+
     // Phone link: KDE Connect is off in a new Nizho account, because while it
     // runs it makes this computer visible to other devices on the network.
     let phone_group = adw::PreferencesGroup::new();
@@ -1346,6 +1355,7 @@ fn page_internet(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&group);
     b.append(&dns_group);
     b.append(&home_group);
+    b.append(&address_group);
     b.append(&phone_group);
     b.upcast()
 }
@@ -1356,6 +1366,69 @@ fn show_phone(row: &adw::SwitchRow, msg: Option<String>) {
     row.set_active(phone::switch_on(d, r));
     let no_home = d && r && !home::networks().is_some_and(|n| home::any_home(&n));
     row.set_subtitle(&msg.unwrap_or_else(|| if no_home { phone::ON_NO_HOME } else { phone::subtitle(d, r) }.to_string()));
+}
+
+/// One switch per saved Wi-Fi or wired network: on means it is shown the real hardware address.
+fn fill_addresses(list: &gtk4::ListBox) {
+    let list = list.clone();
+    glib::spawn_future_local(async move {
+        let nets = gtk4::gio::spawn_blocking(|| {
+            home::networks().map(|nets| nets.into_iter()
+                .map(|n| { let a = home::address(&n.uuid, &n.kind); (n, a) })
+                .collect::<Vec<_>>())
+        }).await.ok().flatten();
+        while let Some(child) = list.first_child() { list.remove(&child); }
+        let Some(nets) = nets.filter(|n| !n.is_empty()) else {
+            let row = adw::ActionRow::new();
+            row.set_title("No saved networks to show");
+            row.set_subtitle("Connect to a network first.");
+            list.append(&row);
+            return;
+        };
+        for (n, address) in nets {
+            let Some(address) = address else { continue };
+            let wired = n.kind == "ethernet";
+            let row = adw::SwitchRow::new();
+            row.set_title(&glib::markup_escape_text(&n.name));
+            row.set_subtitle(home::address_words(&address, wired));
+            row.add_prefix(&gtk4::Image::from_icon_name(if wired { "network-wired-symbolic" } else { "network-wireless-symbolic" }));
+            row.set_active(address == home::Address::Real);
+            let was = row.is_active();
+            let owner = list.clone();
+            row.connect_active_notify(move |row| {
+                let want = row.is_active();
+                if want == was { return; }
+                change_address(&owner, row, n.uuid.clone(), n.kind.clone(), want);
+            });
+            list.append(&row);
+        }
+    });
+}
+
+/// Asks first before showing a network the real address, then saves it and reads it back.
+fn change_address(list: &gtk4::ListBox, row: &adw::SwitchRow, uuid: String, kind: String, real: bool) {
+    let (list, row) = (list.clone(), row.clone());
+    let win = row.root().and_downcast::<gtk4::Window>();
+    row.set_sensitive(false);
+    glib::spawn_future_local(async move {
+        if real {
+            let body = format!("{} It takes effect the next time this network connects, and the privacy status then shows the private network address as not confirmed.", home::ADDRESS_COST);
+            let d = adw::MessageDialog::new(win.as_ref(), Some("Use the real address here?"), Some(&body));
+            d.add_response("cancel", "Cancel");
+            d.add_response("real", "Use real address");
+            d.set_default_response(Some("cancel"));
+            d.set_close_response("cancel");
+            if d.choose_future().await != "real" { return fill_addresses(&list); }
+        }
+        let done = gtk4::gio::spawn_blocking(move || home::set_real_address(&uuid, &kind, real)).await
+            .unwrap_or(Err("Couldn't change this network. Nothing was changed."));
+        if let Err(why) = done {
+            let d = adw::MessageDialog::new(win.as_ref(), Some("Couldn't change this network"), Some(why));
+            d.add_response("ok", "OK");
+            d.present();
+        }
+        fill_addresses(&list);
+    });
 }
 
 /// One switch per saved Wi-Fi or wired network: on means home.

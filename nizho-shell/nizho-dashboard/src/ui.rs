@@ -645,7 +645,7 @@ pub fn build(
     grid.add_css_class("dash-grid");
     rows_box.append(&grid);
     let dns = SettingRow::new(&grid, "Encrypted DNS", "Requires system DNS lookups to be encrypted.");
-    let mac = SettingRow::new(&grid, "Private network address", "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a new made-up address each time you connect.");
+    let mac = SettingRow::new(&grid, "Private network address", "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings.");
     let host = SettingRow::new(&grid, "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.");
     let ipv6 = SettingRow::new(&grid, "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.");
     let sandbox = SettingRow::new(&grid, "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.");

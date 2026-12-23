@@ -250,8 +250,8 @@ if [[ $COLS -ge 80 ]]; then
         "     ${D}still see which servers you reach.${E}" \
         "" \
         "   ${G}*${E} ${B}Private network address${E}" \
-        "     ${D}Wi-Fi: one made-up address per network name. Cable: a new one each connection.${E}" \
-        "     ${D}Networks with different names see different addresses.${E}" \
+        "     ${D}Wi-Fi: one made-up address per network name, kept.${E}" \
+        "     ${D}Cable: one per saved connection, usually shared by all cables.${E}" \
         "" \
         "   ${G}*${E} ${B}Browser sandbox${E}" \
         "     ${D}Firefox runs in a sandbox. Of your files it sees only Downloads,${E}" \

@@ -145,10 +145,24 @@ Nizho does not set it again.
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
   address. Nizho uses the result to offer the sign-in page DNS pause.
-- **MAC:** checks the address settings (Wi-Fi: a per-network address, cable: a new
-  address each connection) and changed locally administered
-  addresses on active physical interfaces. Reconnection can be required.
-  Accounts, cookies and other signals can still identify devices or users.
+- **MAC:** checks the address settings (Wi-Fi: a made-up address per network name,
+  cable: a made-up address per saved cable connection, both kept) and changed locally
+  administered addresses on active physical interfaces. Reconnection can be required.
+  What can still be linked: a network sees the same address each time you return.
+  Networks with the same Wi-Fi name see the same address. There is usually one saved
+  cable connection, so different cable networks see the same address too. A connection
+  set to the real address (Settings, Internet) shows that address, and nizhod then
+  reports the control as not confirmed while it is in use. Accounts, cookies and other
+  signals can still identify devices or users.
+- **Sharing this computer's network (hotspot, shared cable):** the `nm-shared` zone
+  shipped by Nizho lets joined devices get an address and look up names on this
+  computer, and passes their other traffic on, including to the network this computer is on and
+  to a VPN that is up. They cannot open anything else on it.
+  nizhod checks this while a network is shared. It does not stop joined devices from
+  reaching each other, and programs that publish ports through the kernel (rootful
+  containers) are not covered. Not tested on real Wi-Fi hardware. A Wi-Fi card that
+  cannot be an access point would get an older, weaker kind of hotspot (ad-hoc, WEP)
+  from Plasma's applet; Nizho does not change that.
 - **Hostname:** checks the configured static hostname, not every discovery
   protocol or application for personal information leaks. Two discovery
   protocols are set not to announce it: avahi (mDNS) is set to browse only

@@ -144,6 +144,9 @@ COPY integrations/archon/flathub.flatpakrepo /usr/share/nizho/flathub.flatpakrep
 COPY system/firewalld/nizho.xml /usr/lib/firewalld/zones/nizho.xml
 COPY system/firewalld/nizho-home.xml /usr/lib/firewalld/zones/nizho-home.xml
 COPY system/firewalld/policies/nizho-away-quiet.xml /usr/lib/firewalld/policies/nizho-away-quiet.xml
+# A hotspot: guests reach DHCP and DNS here and nothing else; and its name is not the login name.
+COPY system/firewalld/nm-shared.xml /etc/firewalld/zones/nm-shared.xml
+COPY system/plasma-nm /etc/xdg/plasma-nm
 COPY system/kernel/10-nizho-hardening.toml /usr/lib/bootc/kargs.d/10-nizho-hardening.toml
 COPY system/kernel/60-nizho-hardening.conf /usr/lib/sysctl.d/60-nizho-hardening.conf
 COPY system/kernel/20-nizho-recovery.toml /usr/lib/bootc/kargs.d/20-nizho-recovery.toml
@@ -358,7 +361,7 @@ COPY system/kernel/newer-kernel.sh system/kernel/newer-kernel.txt /tmp/
 RUN bash /tmp/newer-kernel.sh /tmp/newer-kernel.txt && rm /tmp/newer-kernel.sh /tmp/newer-kernel.txt
 
 RUN mkdir -p /etc/NetworkManager/conf.d && \
-    printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n' \
+    printf '[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=stable\n' \
       > /etc/NetworkManager/conf.d/00-nizho-mac-random.conf
 
 RUN mkdir -p /usr/lib/bootc/install && \

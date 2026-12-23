@@ -5,7 +5,7 @@
 # same rules until the user turns on phone linking or remote login: those open their ports in "nizho-home"
 # only, so they never open on café Wi-Fi or any other network not marked home (see docs/HOME-NETWORKS-PLAN.md).
 #
-# list  any user. One line per saved Wi-Fi or wired connection, tab-separated: uuid, type (wifi|ethernet),
+# list  any user. One line per saved Wi-Fi or wired connection this computer joins (not one it shares), tab-separated: uuid, type (wifi|ethernet),
 #       home (yes|no), active (yes|no), name. The name is last because it may contain anything but a newline.
 # set   root only (through pkexec; see org.nizho.home-network.policy). Changes connection.zone with nmcli,
 #       then reapplies the connection if it is active so the change takes effect without reconnecting.
@@ -45,6 +45,9 @@ do_list() {
         type=${rest%%:*}; rest=${rest#*:}
         active=${rest%%:*}; name=${rest#*:}
         k=$(kind "$type") || continue
+        # A network this computer shares (a hotspot) is not one it joins, so it cannot be home.
+        method=$("$NMCLI" -g ipv4.method connection show uuid "$uuid" 2>/dev/null) || continue
+        [ "$method" = shared ] && continue
         zone=$("$NMCLI" -g connection.zone connection show uuid "$uuid" 2>/dev/null) || continue
         home=no; [ "$zone" = "$HOME_ZONE" ] && home=yes
         name=$(printf '%s' "$name" | sed -e 's/\\:/:/g' -e 's/\\\\/\\/g')
@@ -67,6 +70,8 @@ do_set() {
     zone=$(printf '%s\n' "$info" | sed -n 3p)
     [ "$got" = "$uuid" ] || die "no saved network with id $uuid"
     kind "$type" >/dev/null || die "only Wi-Fi and wired networks can be marked as home"
+    method=$("$NMCLI" -g ipv4.method connection show uuid "$uuid" 2>/dev/null) || die "could not read the network"
+    [ "$method" != shared ] || die "a network this computer shares cannot be marked as home"
     case $want in
         on)  [ "$zone" = "$HOME_ZONE" ] && return 0; new=$HOME_ZONE ;;
         off) [ "$zone" = "$HOME_ZONE" ] || return 0; new= ;;

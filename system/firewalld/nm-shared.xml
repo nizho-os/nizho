@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NetworkManager puts a network this computer shares (a hotspot, or a shared cable) in the zone
+     "nm-shared". This file, in /etc/firewalld/zones, takes the place of NetworkManager's own, which
+     also lets ssh and ping reach this computer. Here the devices that join get an address and name
+     look-ups from it and can open nothing else on it; their other traffic is passed on.
+     nizhod checks these rules while a network is shared. -->
+<zone target="ACCEPT">
+  <short>NetworkManager Shared</short>
+  <description>For networks this computer shares. Devices that join can get an address and look up names here, and cannot open anything else on this computer.</description>
+  <rule priority="32767">
+    <reject/>
+  </rule>
+  <service name="dhcp"/>
+  <service name="dns"/>
+</zone>

@@ -20,6 +20,10 @@ const ZONE: &str = "nizho";
 /// the exceptions below while the user has turned them on.
 const HOME: &str = "nizho-home";
 
+/// The zone NetworkManager uses for a network this computer shares (a hotspot or a shared cable).
+/// Nizho ships its own definition (system/firewalld/nm-shared.xml): DHCP and DNS only.
+const SHARED: &str = "nm-shared";
+
 /// An incoming opening the user can allow, on home networks only.
 struct Exception {
     /// firewalld's service name.
@@ -218,6 +222,23 @@ impl FirewallEnforcer {
         Some(on)
     }
 
+    /// While a network is shared, devices on it may reach DHCP and DNS here and nothing else,
+    /// both now and after a firewalld reload.
+    async fn shared_is_narrow(&self) -> bool {
+        let zone = format!("--zone={SHARED}");
+        let now = [zone.as_str(), "--list-all"];
+        let saved = ["--permanent", zone.as_str(), "--list-all"];
+        let (now, saved, dhcp, dns) = tokio::join!(
+            self.fw(&now),
+            self.fw(&saved),
+            self.fw(&["--info-service=dhcp"]),
+            self.fw(&["--info-service=dns"]),
+        );
+        matches!((now, saved, dhcp, dns), (Ok(now), Ok(saved), Ok(dhcp), Ok(dns))
+            if shared_zone_is_narrow(&now) && shared_zone_is_narrow(&saved)
+                && service_is_narrow(&dhcp, &["67/udp"]) && service_is_narrow(&dns, &["53/tcp", "53/udp"]))
+    }
+
     async fn check(&self) -> bool {
         let Some(allowed) = self.allowed_at_home() else { return false };
         // Check runtime rules, not just the zones' names: firewall-config and
@@ -237,7 +258,7 @@ impl FirewallEnforcer {
         );
         let (Ok(z), Ok(r), Ok(rh), Ok(d), Ok(t), Ok(p), Ok(h), Ok(perm), Ok(perm_home)) =
             (zones, rules, home_rules, direct, passthroughs, policies, dhcp, perm, perm_home) else { return false };
-        let base = only_zones_active(&z, &[ZONE, HOME])
+        let base = only_zones_active(&z, &[ZONE, HOME, SHARED])
             && restrictive_zone(&r, &[])
             && restrictive_zone(&rh, &allowed)
             && d.trim().is_empty()
@@ -245,6 +266,7 @@ impl FirewallEnforcer {
             && !has_inbound_policy(&p)
             && dhcp_service_is_narrow(&h);
         if !base { return false; }
+        if zone_is_active(&z, SHARED) && !self.shared_is_narrow().await { return false; }
         // The saved (permanent) rules must agree too, or a firewalld reload
         // would change what is open.
         for x in &self.exceptions {
@@ -305,6 +327,26 @@ fn only_zones_active(text: &str, ours: &[&str]) -> bool {
         .map(|l| l.split_whitespace().next().unwrap_or(""))
         .collect();
     !zones.is_empty() && zones.iter().all(|z| ours.contains(z))
+}
+
+fn zone_is_active(text: &str, zone: &str) -> bool {
+    text.lines().any(|l| !l.starts_with(char::is_whitespace) && l.split_whitespace().next() == Some(zone))
+}
+
+// The shared zone passes traffic on (target ACCEPT), so what keeps this computer closed is its
+// final reject rule: that rule must be the only one, and nothing but dhcp and dns may come before it.
+fn shared_zone_is_narrow(text: &str) -> bool {
+    let field = |name: &str| text.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == name).then_some(value.trim())
+    });
+    let rules: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with("rule ")).collect();
+    field("target") == Some("ACCEPT")
+        && field("services").is_some_and(|v| v.split_whitespace().all(|s| s == "dhcp" || s == "dns"))
+        && ["ports", "protocols", "source-ports", "forward-ports", "rich rules"]
+            .iter().all(|key| field(key) == Some(""))
+        && rules == [r#"rule priority="32767" reject"#]
+        && !text.lines().any(|l| l.trim_start().starts_with("port="))
 }
 
 // Missing fields or multiline rules are unconfirmed, never a successful check.
@@ -467,6 +509,36 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
         assert!(has_inbound_policy("custom\n"), "unknown shape is unconfirmed");
         assert!(has_inbound_policy("  orphan: line\n"));
     }
+    const SHARED_CLOSED: &str = "nm-shared (active)\n  target: ACCEPT\n  interfaces: wlan0\n  services: dhcp dns\n  ports: \n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n\trule priority=\"32767\" reject\n";
+
+    #[test]
+    fn a_shared_network_may_reach_dhcp_and_dns_only() {
+        assert!(shared_zone_is_narrow(SHARED_CLOSED));
+        // NetworkManager's own definition also lets ssh and ping in.
+        for bad in [
+            SHARED_CLOSED.replace("services: dhcp dns", "services: dhcp dns ssh"),
+            SHARED_CLOSED.replace("protocols: ", "protocols: icmp ipv6-icmp"),
+            SHARED_CLOSED.replace("ports: \n  protocols", "ports: 8080/tcp\n  protocols"),
+            SHARED_CLOSED.replace("\trule priority=\"32767\" reject\n", ""),
+            SHARED_CLOSED.replace("\trule priority", "\trule family=\"ipv4\" accept\n\trule priority"),
+            String::new(),
+        ] {
+            assert!(!shared_zone_is_narrow(&bad), "{bad}");
+        }
+        assert!(zone_is_active("nizho (default)\n  interfaces: enp1s0\nnm-shared\n  interfaces: wlan0\n", SHARED));
+        assert!(!zone_is_active("nizho (default)\n  interfaces: nm-shared\n", SHARED));
+    }
+
+    /// The zone file that ships is the one the check accepts.
+    #[test]
+    fn the_shipped_shared_zone_holds_dhcp_dns_and_the_final_reject() {
+        let xml = include_str!("../../../system/firewalld/nm-shared.xml");
+        let services: Vec<&str> = xml.lines().filter_map(|l| l.trim().strip_prefix("<service name=\"")?.split('"').next()).collect();
+        assert_eq!(services, ["dhcp", "dns"]);
+        assert!(xml.contains("<rule priority=\"32767\">") && xml.contains("<reject/>"));
+        assert!(!xml.contains("<port") && !xml.contains("<protocol"));
+    }
+
     #[test]
     fn every_active_zone_must_be_the_nizho_zone() {
         assert!(only_zones_active("nizho (default)\n  interfaces: wlp2s0\n", &["nizho", "nizho-home"]));
@@ -517,9 +589,8 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
         use std::path::{Path, PathBuf};
         use std::sync::Mutex;
 
-        // A test writes a script and runs it straight away. If another test thread forks in between,
-        // the child still holds the script open for writing and the run fails with "Text file busy".
-        // One fixture at a time keeps the write and the run apart.
+        // A test writes a script and runs it straight away. One fixture at a time keeps the fixtures from
+        // forking during each other's writes; tests elsewhere are handled in `zones`.
         static FIXTURE_LOCK: Mutex<()> = Mutex::new(());
 
         struct Fixture {
@@ -546,6 +617,7 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
                 }
                 let policies = concat!(env!("CARGO_MANIFEST_DIR"), "/src/enforcers/testdata/fedora44-list-all-policies.txt");
                 let script = format!(r#"#!/bin/sh
+[ "$1" = --ready ] && exit 0
 d='{dir}'
 echo "$*" >> "$d/calls"
 zone=nizho; kind=runtime
@@ -570,6 +642,12 @@ esac
                 let cmd = dir.join("firewall-cmd");
                 std::fs::write(&cmd, script).unwrap();
                 std::fs::set_permissions(&cmd, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+                // A test elsewhere in this program may have forked while the script was open for writing;
+                // until that child execs, running the script fails with "Text file busy" (26). The lock
+                // above cannot stop that, so wait here until it runs.
+                while std::process::Command::new(&cmd).arg("--ready").status().is_err_and(|e| e.raw_os_error() == Some(26)) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let sink = events.clone();
                 let log: EventLog = Arc::new(move |cat, ev, msg| sink.lock().unwrap().push(format!("{cat}/{ev}: {msg}")));

@@ -4,7 +4,7 @@ use crate::state::SharedState;
 use super::AsyncEnforcer;
 
 const NM_CONF: &str = "/etc/NetworkManager/conf.d/00-nizho-mac-random.conf";
-const NM_CONF_CONTENT: &str = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n";
+const NM_CONF_CONTENT: &str = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=stable\n";
 
 pub struct MacEnforcer;
 
@@ -44,6 +44,9 @@ impl AsyncEnforcer for MacEnforcer {
     }
 }
 
+/// A connection where the user chose the real address (Settings > Internet) reads as not private,
+/// which is what it is; the defaults checked above stay in place for every other connection.
+///
 /// Some(true) if every activated Ethernet/Wi-Fi device uses a private address,
 /// Some(false) if one does not, None if none is activated.
 async fn active_addresses_randomized() -> zbus::Result<Option<bool>> {
@@ -100,12 +103,33 @@ mod tests {
     }
 
     #[test]
-    fn wifi_is_stable_per_network_and_ethernet_is_random() {
+    fn wifi_is_stable_per_network_and_ethernet_per_connection() {
         assert!(NM_CONF_CONTENT.contains("wifi.cloned-mac-address=stable-ssid\n"));
-        assert!(NM_CONF_CONTENT.contains("ethernet.cloned-mac-address=random\n"));
+        assert!(NM_CONF_CONTENT.contains("ethernet.cloned-mac-address=stable\n"));
         assert!(NM_CONF_CONTENT.contains("wifi.scan-rand-mac-address=yes\n"));
         assert!(!NM_CONF_CONTENT.contains("wifi.cloned-mac-address=random"));
-        assert!(!NM_CONF_CONTENT.contains("ethernet.cloned-mac-address=stable"));
+        assert!(!NM_CONF_CONTENT.contains("ethernet.cloned-mac-address=random"));
+    }
+
+    /// The image writes the same file; if the two ever differ, nizhod rewrites it at every start.
+    #[test]
+    fn the_image_writes_the_file_nizhod_expects() {
+        let containerfile = include_str!("../../../Containerfile");
+        let written = NM_CONF_CONTENT.replace('\n', "\\n");
+        assert!(containerfile.contains(&format!("printf '{written}'")));
+    }
+
+    #[test]
+    fn a_cable_address_kept_for_the_connection_counts_as_private() {
+        // NetworkManager's "stable" addresses are locally administered unicast, like the random ones.
+        assert!(private_address("06:5A:1C:90:22:7E", "3C:52:82:11:22:33"));
+        assert!(!private_address("3C:52:82:11:22:33", "3C:52:82:11:22:33"));
+    }
+
+    #[test]
+    fn old_random_cable_config_counts_as_drift() {
+        let old = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=random\n";
+        assert_ne!(old, NM_CONF_CONTENT);
     }
 
     #[test]

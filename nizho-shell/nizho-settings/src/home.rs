@@ -91,6 +91,59 @@ pub fn set_home(uuid: &str, on: bool) -> Outcome {
     run(c, "The home network helper is not available on this system.")
 }
 
+// ---- the hardware address a network sees ----
+
+pub const ADDRESS_COST: &str = "This network will see this computer's real hardware address. It never changes, and any other network set to use it sees the same one.";
+
+/// What a saved network is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Address {
+    /// Nizho's default: made up, and the same each time on this connection.
+    MadeUp,
+    Real,
+    /// Something another program set; left alone unless the user switches.
+    Other,
+}
+
+pub fn address_words(address: &Address, wired: bool) -> &'static str {
+    match address {
+        Address::MadeUp if wired => "Made-up address, kept for this cable connection.",
+        Address::MadeUp => "Made-up address, kept for this network name.",
+        Address::Real => "Real address, the same on every network that uses it.",
+        Address::Other => "Set by another program.",
+    }
+}
+
+fn address_property(kind: &str) -> &'static str {
+    if kind == "ethernet" { "802-3-ethernet.cloned-mac-address" } else { "802-11-wireless.cloned-mac-address" }
+}
+
+fn nmcli() -> Command {
+    // The variable is for tests, which must never reach the real NetworkManager.
+    let mut c = Command::new(std::env::var("NIZHO_NMCLI").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "nmcli".into()));
+    c.env("LC_ALL", "C").stdin(Stdio::null());
+    c
+}
+
+pub fn address(uuid: &str, kind: &str) -> Option<Address> {
+    let out = nmcli().args(["-g", address_property(kind), "connection", "show", "uuid", uuid]).output().ok()?;
+    out.status.success().then(|| match String::from_utf8_lossy(&out.stdout).trim() {
+        "" => Address::MadeUp,
+        "permanent" => Address::Real,
+        _ => Address::Other,
+    })
+}
+
+/// Saved with the connection; it takes effect the next time the network connects. An empty value
+/// goes back to the default in /etc/NetworkManager/conf.d.
+pub fn set_real_address(uuid: &str, kind: &str, real: bool) -> Result<(), &'static str> {
+    let done = nmcli()
+        .args(["connection", "modify", "uuid", uuid, address_property(kind), if real { "permanent" } else { "" }])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if done { Ok(()) } else { Err("Couldn't change this network. Nothing was changed.") }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Remote {
     pub on: bool,
@@ -202,6 +255,33 @@ mod tests {
         assert!(any_home(&nets));
         assert_eq!(current_not_home(&nets).map(|n| n.uuid.as_str()), Some("u2"));
         assert_eq!(parse_list("u\twifi\tno\tno\tname\twith\ttabs")[0].name, "name\twith\ttabs");
+    }
+
+    #[test]
+    fn the_real_address_choice_goes_to_the_right_setting_and_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nizho-address-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("nmcli");
+        std::fs::write(&fake, "#!/bin/sh\nd=$(dirname \"$0\")\n\
+            case \"$1 $2\" in\n\"-g \"*) cat \"$d/value\" 2>/dev/null; true ;;\n\
+            \"connection modify\") [ \"$4\" = bad ] && exit 1; printf '%s\\n' \"$5\" >> \"$d/props\"; printf '%s' \"$6\" > \"$d/value\" ;;\n\
+            *) exit 2 ;;\nesac\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // The only test that sets this variable.
+        std::env::set_var("NIZHO_NMCLI", &fake);
+        assert_eq!(address("u", "wifi"), Some(Address::MadeUp));
+        set_real_address("u", "wifi", true).unwrap();
+        assert_eq!(address("u", "wifi"), Some(Address::Real));
+        set_real_address("u", "ethernet", false).unwrap();
+        assert_eq!(address("u", "ethernet"), Some(Address::MadeUp));
+        std::fs::write(dir.join("value"), "02:00:00:00:00:01").unwrap();
+        assert_eq!(address("u", "wifi"), Some(Address::Other));
+        assert!(set_real_address("bad", "wifi", true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("props")).unwrap(),
+                   "802-11-wireless.cloned-mac-address\n802-3-ethernet.cloned-mac-address\n");
+        std::env::remove_var("NIZHO_NMCLI");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

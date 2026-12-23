@@ -27,6 +27,7 @@ case "$*" in
       printf '%s:%s:%s:%s\n' "${c##*/}" "$(cat "$c/type")" "$(cat "$c/active")" "$(sed 's/\\/\\\\/g; s/:/\\:/g' "$c/name")"
     done ;;
   "-g connection.zone connection show uuid "*) c=$d/c/$6; [ -d "$c" ] || exit 10; cat "$c/zone" ;;
+  "-g ipv4.method connection show uuid "*) c=$d/c/$6; [ -d "$c" ] || exit 10; cat "$c/method" ;;
   "-g connection.uuid,connection.type,connection.zone connection show uuid "*)
     c=$d/c/$6; [ -d "$c" ] || exit 10; printf '%s\n%s\n%s\n' "$6" "$(cat "$c/type")" "$(cat "$c/zone")" ;;
   "-g GENERAL.DEVICES connection show uuid "*) c=$d/c/$6; cat "$c/devices" ;;
@@ -51,10 +52,10 @@ class HomeNetwork(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def add(self, uuid, type_, name, zone="", active="no", devices=""):
+    def add(self, uuid, type_, name, zone="", active="no", devices="", method="auto"):
         c = self.dir / "c" / uuid
         c.mkdir(parents=True)
-        for f, v in (("type", type_), ("name", name), ("zone", zone), ("active", active), ("devices", devices)):
+        for f, v in (("type", type_), ("name", name), ("zone", zone), ("active", active), ("devices", devices), ("method", method)):
             (c / f).write_text(v)
 
     def zone(self, uuid):
@@ -105,6 +106,14 @@ class HomeNetwork(unittest.TestCase):
         r = self.run_helper("set", BRIDGE, "on")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.zone(BRIDGE), "")
+
+    def test_a_shared_hotspot_is_neither_listed_nor_marked_home(self):
+        hotspot = "22222222-2222-3333-4444-555555555555"
+        self.add(hotspot, "802-11-wireless", "Nizho hotspot", active="yes", method="shared")
+        self.assertNotIn(hotspot, self.run_helper("list").stdout)
+        r = self.run_helper("set", hotspot, "on")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.zone(hotspot), "")
 
     def test_only_uuids_are_accepted(self):
         for bad in ("Wired connection 1", "x; rm -rf /", "--help", WIFI.upper(), WIFI + "0", "", "../" + WIFI):

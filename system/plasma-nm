@@ -1,0 +1,5 @@
+# Plasma's network applet names a hotspot "<login name>-hotspot" unless told otherwise, which tells
+# everyone nearby the login name. This default applies to every account that has not chosen a name.
+# The applet makes up a random password for each account the first time it needs one.
+[General]
+HotspotName=Nizho hotspot
