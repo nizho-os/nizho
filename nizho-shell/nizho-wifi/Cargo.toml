@@ -3,10 +3,6 @@ name = "nizho-wifi"
 version = "0.1.0"
 edition = "2021"
 
-[[bin]]
-name = "nizho-wifi"
-path = "src/main.rs"
-
 [dependencies]
 nizho-shell-common = { path = "../nizho-shell-common", features = ["adw"] }
 gtk4 = { version = "0.9", features = ["v4_10"] }

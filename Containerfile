@@ -344,16 +344,11 @@ COPY system/firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/nizhod /usr/bin/nizhod
 COPY --from=builder /nizho-pulse/target/x86_64-unknown-linux-musl/release/nizho-pulsed /usr/bin/nizho-pulsed
-COPY --from=shell-builder /build/target/release/nizho-dashboard /usr/bin/nizho-dashboard
-COPY --from=shell-builder /build/target/release/nizho-wifi      /usr/bin/nizho-wifi
 COPY --from=shell-builder /build/target/release/nizho-update    /usr/bin/nizho-update
 COPY --from=shell-builder /build/target/release/nizho-hotkeys   /usr/bin/nizho-hotkeys
 COPY --from=applib-builder /applib/target/release/nizho-capsule /usr/bin/nizho-capsule
-COPY --from=shell-builder /build/target/release/nizho-perms    /usr/bin/nizho-perms
 COPY --from=shell-builder /build/target/release/nizho-settings /usr/bin/nizho-settings-gtk
 COPY --from=shell-builder /build/target/release/nizho-welcome  /usr/bin/nizho-welcome
-COPY --from=shell-builder /build/target/release/nizho-sound      /usr/bin/nizho-sound
-COPY --from=shell-builder /build/target/release/nizho-bluetooth  /usr/bin/nizho-bluetooth
 COPY --from=shell-builder /build/target/release/nizho-privacy-tray /usr/bin/nizho-privacy-tray
 COPY --from=shell-builder /build/target/release/nizho-meeting /usr/bin/nizho-meeting
 COPY --from=shell-builder /build/target/release/nizho-oobe /usr/bin/nizho-oobe
@@ -1174,6 +1169,13 @@ RUN for f in gcdmaster org.kde.contactprintthemeeditor org.kde.contactthemeedito
 # org.nizho.launcher widget replace them (the old ones are in git history,
 # before 0d707ca).
 COPY --from=bins / /
+# The privacy dashboard, App permissions, Sound, Wi-Fi and Bluetooth are pages of Settings now. Their names stay, so dock
+# pins, launchers and menu entries keep working; Settings opens the page the name stands for.
+RUN ln -s nizho-settings-gtk /usr/bin/nizho-dashboard && \
+    ln -s nizho-settings-gtk /usr/bin/nizho-perms && \
+    ln -s nizho-settings-gtk /usr/bin/nizho-sound && \
+    ln -s nizho-settings-gtk /usr/bin/nizho-wifi && \
+    ln -s nizho-settings-gtk /usr/bin/nizho-bluetooth
 RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
