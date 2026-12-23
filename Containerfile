@@ -404,7 +404,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 --setopt=fastestmirror=True \
     --setopt=max_parallel_downloads=10 --exclude=rootfiles \
     @kde-desktop-environment sddm \
-    pipewire wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
+    pipewire pipewire-utils wireplumber pipewire-pulseaudio xorg-x11-server-Xwayland \
     libadwaita flatpak flatpak-libs toolbox distrobox python3-gobject xdg-user-dirs brightnessctl \
     bluez bluez-tools zram-generator-defaults
 
