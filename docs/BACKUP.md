@@ -60,7 +60,10 @@ so its layout and keyboard behaviour are not visually verified.
   back what you need.
 - If you lose the recovery key and this computer, the backup cannot be opened. That is how the
   encryption works.
-- Backup progress is not shown while it runs, and nothing tells you when a scheduled backup fails.
+- Backup progress is not shown while it runs.
+- A scheduled backup that fails shows one notification, and `nizho-backup status` (and the Settings page)
+  says so until a backup works again. An unplugged drive is not counted as a failure. Tested with a
+  stand-in for restic; the notification has not been seen on a running Nizho.
 - You restore one file or folder at a time, because the restore folder must be empty.
 
 ## What we checked

@@ -167,6 +167,63 @@ class Rules(Env):
             self.assertEqual(code, 1, bad)
 
 
+class ScheduledFailure(Env):
+    """A failed timer run is said once. restic is a stand-in here; gdbus only writes its arguments down."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.tmp, "notified")
+        self.restic = self.script("restic", "exit 1")
+        os.environ["NIZHO_RESTIC"] = self.restic
+        os.environ["NIZHO_GDBUS"] = self.script("gdbus", f'echo "$@" >> "{self.log}"')
+        open(os.path.join(self.drive, "config"), "w").close()
+        nb.save_config({"repo": self.drive, "paths": [self.home]})
+
+    def script(self, name, body):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def told(self):
+        try:
+            with open(self.log) as f:
+                return len(f.read().splitlines())
+        except FileNotFoundError:
+            return 0
+
+    def test_it_is_said_once_until_a_backup_works_again(self):
+        for _ in range(3):
+            self.assertEqual(self.run_cli("now", "--quiet")[0], 1)
+        self.assertEqual(self.told(), 1)
+        self.assertIn("The latest scheduled backup failed.", self.run_cli("status")[1])
+        self.script("restic", "exit 0")
+        self.assertEqual(self.run_cli("now", "--quiet")[0], 0)
+        self.assertNotIn("failed", self.run_cli("status")[1])
+        self.script("restic", "exit 1")
+        self.run_cli("now", "--quiet")
+        self.assertEqual(self.told(), 2)
+
+    def test_a_run_by_hand_says_it_on_the_screen_only(self):
+        code, _, err = self.run_cli("now")
+        self.assertEqual(code, 1)
+        self.assertIn("restic stopped with an error", err)
+        self.assertEqual(self.told(), 0)
+
+    def test_a_missing_drive_is_not_a_failure(self):
+        os.remove(os.path.join(self.drive, "config"))
+        self.assertEqual(self.run_cli("now", "--quiet")[0], 0)
+        self.assertEqual(self.told(), 0)
+
+    def test_a_notification_that_did_not_arrive_is_tried_again(self):
+        self.script("gdbus", "exit 1")
+        self.run_cli("now", "--quiet")
+        self.script("gdbus", f'echo "$@" >> "{self.log}"')
+        self.run_cli("now", "--quiet")
+        self.assertEqual(self.told(), 1)
+
+
 @unittest.skipUnless(RESTIC, "needs a real restic (set NIZHO_RESTIC)")
 class RealRestic(Env):
     def setUp(self):

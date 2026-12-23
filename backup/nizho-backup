@@ -172,6 +172,34 @@ def cmd_setup(a):
     print("Run 'nizho-backup now' to make the first backup.")
 
 
+def notify(title, body):
+    """A desktop notification over the session bus. True if the desktop took it."""
+    gdbus = os.environ.get("NIZHO_GDBUS") or shutil.which("gdbus")
+    if not gdbus:
+        return False
+    try:
+        p = subprocess.run([gdbus, "call", "--session", "--dest", "org.freedesktop.Notifications",
+                            "--object-path", "/org/freedesktop/Notifications",
+                            "--method", "org.freedesktop.Notifications.Notify",
+                            "Nizho", "0", "nizho-settings", title, body, "[]", "{}", "0"],
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+FAILED_TITLE = "The scheduled backup failed"
+FAILED_BODY = "Your files were not backed up this time. Open Settings, Backup, and back up now to see why."
+
+
+def note_failure(cfg):
+    """A scheduled backup failed: record it, and say so once until a backup works again."""
+    cfg["last_failed"] = dt.datetime.now().isoformat(timespec="seconds")
+    if not cfg.get("failure_told") and notify(FAILED_TITLE, FAILED_BODY):
+        cfg["failure_told"] = True
+    save_config(cfg)
+
+
 def cmd_now(a):
     cfg = need_config()
     if not drive_connected(cfg):
@@ -186,11 +214,15 @@ def cmd_now(a):
     except Fail:
         if a.quiet and not drive_connected(cfg):
             return  # the drive was unplugged during the run: same as "not connected", nothing marked
+        if a.quiet:
+            note_failure(cfg)
         raise
     # restic code 3 means the backup was saved but some files could not be read (a file that
     # changed or vanished while it was read). The saved backup is real, so it counts.
     partial = p.returncode == 3
     cfg["last_ok"] = dt.datetime.now().isoformat(timespec="seconds")
+    cfg.pop("last_failed", None)
+    cfg.pop("failure_told", None)
     save_config(cfg)
     if partial:
         print("nizho-backup: the backup was saved, but some files could not be read and are not in it.", file=sys.stderr)
@@ -238,6 +270,8 @@ def cmd_status(a):
             info["text"] += ". The backup drive is not connected."
         else:
             info["text"] += "."
+        if cfg.get("last_failed"):
+            info["text"] += " The latest scheduled backup failed."
     if a.json:
         print(json.dumps(info))
     else:
