@@ -10,9 +10,12 @@ particular app works.
   does not install AppImage files. Opening either shows a short explanation with a button that searches
   App Library. Windows
   programs (`.exe`, `.msi`) are not installed on the system either; see Windows programs below.
-- Nizho does not support adding other system packages. Use a Flatpak app, or ask us.
-- A browser extension that talks to a password manager on the computer may not be able to reach it
-  when the browser is a Flatpak. Nizho's own Firefox is not a Flatpak.
+- Other packages go into the developer container (`nizho-dev add`). `nizho-dev system-add` adds one to the system
+  itself: it asks for an administrator password and can stop updates if the package conflicts with them. Try a
+  Flatpak app first. See [Installing software](INSTALLING-SOFTWARE.md).
+- A browser extension that talks to a password manager on the computer may not be able to reach it.
+  Nizho's Firefox runs in a sandbox that hides most of your home folder and the desktop's services, and a
+  Flatpak browser has a similar limit. We have not tested any password manager.
 
 ## Things people ask about
 
@@ -43,6 +46,12 @@ particular app works.
 - **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file
   does not play, tell us which format it was.
 - **Command-line tools.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).
+- **Databases, Docker and Dev Containers.** `nizho-dev database` runs PostgreSQL, MariaDB or Redis in a
+  container. `nizho-dev containers` makes `docker` answer through Podman and connects VS Code in the developer
+  container to it. Files and images made for Docker do not all work unchanged. Not yet tested on Nizho.
+- **Arduino and ESP32.** USB serial ports open for the person logged in. No board has been tried.
+- **Debuggers, profilers and kernel modules.** Attaching to a running program needs `sudo`, `perf` is limited
+  and unsigned kernel modules do not load. See [Installing software](INSTALLING-SOFTWARE.md#debugging-and-kernel-limits).
 
 If an app you need is not on this page, assume it is untested.
 

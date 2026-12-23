@@ -34,6 +34,8 @@ packages you add, can read and change what your account can.
 | `nizho-dev list` | Lists the languages and packages you added. `--json` prints the same as JSON. |
 | `nizho-dev update` | Updates the packages in the container. |
 | `nizho-dev vscode` | Installs VS Code in the container. |
+| `nizho-dev containers [off]` | Lets the container use this computer's Podman, for `docker` and Dev Containers. |
+| `nizho-dev database ACTION ENGINE` | Runs PostgreSQL, MariaDB or Redis on this computer, see Databases. |
 | `nizho-dev dnf ...` | Runs a dnf command mapped onto the container, see below. |
 
 Add `--progress` to `setup`, `lang`, `add`, `remove`, `update` and `vscode` to get `progress:` lines on
@@ -47,7 +49,7 @@ your home folder is copied to `~/.cache/nizho-dev` first. Names with other chara
 | Key | Packages | Commands in `~/.local/bin` |
 | --- | --- | --- |
 | `c-cpp` | `gcc gcc-c++ make cmake gdb ninja-build` | `gcc g++ cc c++ make cmake gdb ninja` |
-| `python` | `python3 python3-pip python3-devel gcc` | `pip pip3` |
+| `python` | `python3 python3-pip python3-devel python-unversioned-command gcc` | see Python and npm below |
 | `node` | `nodejs npm` | `node npm npx` |
 | `java` | `java-25-openjdk-devel maven`, else `java-21-openjdk-devel maven` | `java javac jar jshell mvn` |
 | `rust` | `rust cargo rustfmt clippy` | `rustc cargo rustfmt` |
@@ -55,12 +57,35 @@ your home folder is copied to `~/.cache/nizho-dev` first. Names with other chara
 | `dotnet` | `dotnet-sdk-10.0`, else `dotnet-sdk-9.0`, else `dotnet-sdk-8.0` | `dotnet` |
 
 Java and .NET try the newer version first and fall back to the next one if Fedora does not have it.
+On 22 December 2026 Fedora 44 had Java 25 and .NET 10, and no Java 21.
+
+Settings > Developer tools shows whether the container, each language and VS Code are there, with a button
+that runs the matching command in a terminal.
 
 ## Commands in `~/.local/bin`
 
-A command is exported to `~/.local/bin` only if the host has no command of that name. `python` and
-`python3` are never exported, because Nizho's own tools run on the host's Python. Menu entries of added
-apps are exported too.
+A command is exported to `~/.local/bin` only if the host has no command of that name. `python`,
+`python3`, `pip` and `pip3` are never exported, because Nizho's own tools run on the host's Python. Menu
+entries of added apps are exported too.
+
+## Python and npm in a terminal
+
+After `nizho-dev lang python`, in an interactive bash `python`, `python3`, `pip` and `pip3` all run the
+container's Python (`pip` runs as `python3 -m pip`), so what you install is what `python` finds. These are
+shell functions, so the system's own programs and scripts are not affected. The system's programs are used
+instead when a virtual environment is active, or when your own Python comes first on PATH (pyenv, conda, uv
+and the like).
+
+- A script started as `./script.py` uses the system's Python. Run `python script.py`, or use a virtual environment.
+- `python -m venv .venv` makes the environment with the container's Python. Once activated it runs on the
+  host's Python of the same version. A package that needs a library only the container has can fail to
+  import there; run it from `distrobox enter nizho-dev` instead.
+- Makefiles and other scripts that call `pip` or `python` get the system's programs.
+- To use the system's programs: `command python3 ...`, `/usr/bin/python3 ...`, or `NIZHO_PYTHON=host` set before the shell starts.
+
+`nizho-dev lang node` sets npm's global prefix in the container to `~/.local`, so `npm install -g NAME`
+needs no password and puts the program in `~/.local/bin`. A `prefix` line in your own `~/.npmrc` wins over this.
+`~/.local/bin` comes early on `PATH`, so a program installed this way runs instead of a system command of the same name.
 
 ## `dnf` in the terminal
 
@@ -106,6 +131,109 @@ not in the image.
 to the menu. It runs in the container, so it sees the compilers installed there. Microsoft's build sends
 usage data to Microsoft unless you turn it off in its settings (`telemetry.telemetryLevel`).
 
+## Dev Containers and docker
+
+```
+nizho-dev vscode
+nizho-dev containers
+```
+
+`nizho-dev containers` does three things:
+
+1. Turns on your user's Podman socket (`systemctl --user enable --now podman.socket`).
+2. Installs `podman-remote` and `podman-compose` in the developer container, and makes `podman` and `docker`
+   there talk to that socket. Containers you start run on this computer, not inside the developer container.
+3. Makes `docker` in a normal terminal run `podman`, unless something else already provides `docker`.
+
+**What this allows.** The developer container is not a sandbox to begin with. With the socket, programs in it
+can start and control containers as you, including a container that reads or changes your files. Whoever can
+use the socket can do what your account can. `nizho-dev containers off` turns the socket off again.
+If the developer container is ever made again, run `nizho-dev containers` again.
+
+Then install the Dev Containers extension (`ms-vscode-remote.remote-containers`) in VS Code. If it does not
+find a container engine, set `dev.containers.dockerPath` to `podman`. VS Code's documentation says Podman 5 or
+later is mostly compatible with Docker's commands.
+
+With rootless Podman a project often needs these lines in `devcontainer.json`, so that the files in it
+belong to you and can be read:
+
+```json
+"runArgs": ["--userns=keep-id", "--security-opt=label=disable"]
+```
+
+`label=disable` turns off SELinux separation for that one container. Docker images built for Docker do not
+all run unchanged under rootless Podman.
+
+Pages used:
+
+- https://code.visualstudio.com/remote/advancedcontainers/docker-options
+- https://docs.podman.io/en/latest/markdown/podman-system-service.1.html
+
+## Databases
+
+PostgreSQL, MariaDB and Redis run as containers on this computer's Podman, not inside the developer container.
+Their images come from Docker Hub, chosen by version tag. Nizho does not check a signature on them.
+
+```
+nizho-dev database start postgres      # or mariadb, redis
+nizho-dev database password postgres
+nizho-dev database status postgres
+nizho-dev database stop postgres
+nizho-dev database remove postgres     # keeps the data
+nizho-dev database remove postgres --delete-data
+```
+
+| Engine | Image | Port on 127.0.0.1 | User |
+| --- | --- | --- | --- |
+| `postgres` | `docker.io/library/postgres:18` | 5432 | `postgres` |
+| `mariadb` | `docker.io/library/mariadb:12.3` | 3306 | `root` |
+| `redis` | `docker.io/library/redis:8` | 6379 | `default` |
+
+- The first start downloads the image from Docker Hub.
+- The port is on 127.0.0.1 only, so other computers cannot reach it. Other programs on this computer can, and need the password.
+- The password is made at the first start and kept as a Podman secret in your account.
+- The data is in a named volume, `nizho-db-ENGINE`. It stays through `stop`, `remove` and removing the developer container.
+  It is deleted only by `remove --delete-data`, after you type `delete`.
+- A database is not started again after a restart. Run `start`.
+- `--port N`, when the database is first made, uses another port.
+- From the developer container, connect to `127.0.0.1`. From a Dev Container that does not work, unless its
+  `runArgs` include `--network=host`.
+- To copy a PostgreSQL database out: `podman exec nizho-db-postgres pg_dump -U postgres NAME > NAME.sql`.
+- A new major version of an image is a new setup; data does not move to it by itself.
+
+Why not inside the developer container: services there need a container made with `--init`, which means making
+the container again, and data kept inside it is gone when the container is removed.
+
+## Arduino, ESP32 and other serial boards
+
+The person logged in at the computer can open USB serial ports (`/dev/ttyUSB*`, `/dev/ttyACM*`) without
+joining a group, also from the developer container. It does not apply to an SSH login, or to serial ports
+that are not USB. The rule is `system/udev/70-nizho-serial.rules`. It matches the port names, so it covers
+boards with a CH340, CP210x or FTDI adapter chip (`ttyUSB*`) and boards with built-in USB (`ttyACM*`). No
+board has been tried.
+
+For an SSH login, add the account to the `dialout` group, then sign in again. The first line is needed
+only when `grep dialout /etc/group` prints nothing:
+
+    grep '^dialout:' /usr/lib/group | sudo tee -a /etc/group
+    sudo usermod -a -G dialout NAME
+
+## Debugging and kernel limits
+
+These come from `system/kernel/` and apply to the whole computer:
+
+| Setting | What you may notice |
+| --- | --- |
+| `kernel.yama.ptrace_scope = 1` | A debugger can start a program and follow it. Attaching to one already running needs `sudo`. |
+| `kernel.perf_event_paranoid = 2` | Without `sudo`, `perf` can measure your own programs but not the kernel. |
+| `kernel.kptr_restrict = 2`, `kernel.dmesg_restrict = 1` | Kernel addresses are hidden, and `dmesg` needs `sudo`. |
+| `kernel.unprivileged_bpf_disabled = 1` | eBPF tools need `sudo`. |
+| `lockdown=integrity` | Unsigned kernel modules, such as VirtualBox's, do not load. |
+| `debugfs=off` | Tools that need `/sys/kernel/debug` do not work. |
+
+We read these from the settings; we have not tried each tool on a running Nizho, or debugging inside the
+developer container.
+
 ## .NET
 
 `nizho-dev lang dotnet` writes `/etc/profile.d/nizho-dotnet.sh` inside the container. It sets
@@ -131,7 +259,16 @@ app run: it uses `rpm-ostree upgrade` if the booted or staged deployment has add
 
 ## Tested so far
 
-Tested with stand-in distrobox, podman and dnf programs (unit tests in `scripts/test-nizho-dev.py`, `scripts/test-dnf-hook.py`, `scripts/test-system-add.py`, `scripts/test-open-rpm.py` and `scripts/test-nizho-upgrade.py`).
+Tested with stand-in distrobox, podman and dnf programs (unit tests in `scripts/test-nizho-dev.py`, `scripts/test-dnf-hook.py`, `scripts/test-python-hook.py`, `scripts/test-system-add.py`, `scripts/test-open-rpm.py` and `scripts/test-nizho-upgrade.py`).
+
+Tried on a development computer (Arch, rootless Podman 6.1.0), not on Nizho, on 22 December 2026:
+
+- `nizho-dev database` with the real images of MariaDB 12.3, and with the Alpine variants of PostgreSQL 18 and
+  Redis 8: start, stop, start again, remove keeping the data, a port already in use, and deleting the data.
+- In a Fedora 44 container: the package names, the `podman` shim talking to a Podman socket, `docker run` with a
+  folder, `docker compose up`, and `npm install -g` into `~/.local`.
+
+The steps to check the rest in a VM are in `scripts/vm/developer-tools-checklist.md`.
 
 Tested in a VM, on a Nizho candidate image (10f7f21) with the files from commit df24df5 copied in, run as root over SSH:
 
@@ -157,6 +294,10 @@ Not yet checked in any VM, built image or hardware:
 
 - A real container is made and starts.
 - Commands in `~/.local/bin` run from a normal terminal, and `~/.local/bin` is on PATH for a new account.
+- The `python` and `pip` functions with a real container.
+- `nizho-dev containers`, the Dev Containers extension, and a `devcontainer.json` on a system with SELinux.
+- A database on Nizho itself.
+- A serial board.
 - Stopping during a download or install.
 - The Java and .NET package names on Fedora 44.
 - VS Code starts and sees the compilers.

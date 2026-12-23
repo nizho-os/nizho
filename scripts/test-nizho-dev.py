@@ -7,6 +7,7 @@ The fakes only write their argument lists to a log file. Real distrobox and podm
 """
 import json
 import os
+import pty
 import shutil
 import signal
 import stat
@@ -101,6 +102,12 @@ exit 0
 """
 
 
+FAKE_SYSTEMCTL = """#!/bin/sh
+printf '%s\\n' "systemctl $*" >> "$FAKE_LOG"
+exit "${FAKE_SYSTEMCTL_EXIT:-0}"
+"""
+
+
 NO_SYSTEM = {"packages": [], "after_restart": [], "source": "record"}
 
 
@@ -119,7 +126,7 @@ class Env:
         self.log = self.dir / "log"
         self.log.write_text("")
         for name, body in (("distrobox", FAKE_DISTROBOX), ("podman", FAKE_PODMAN), ("pkexec", FAKE_PKEXEC),
-                           ("rpm-ostree", FAKE_RPMOSTREE)):
+                           ("rpm-ostree", FAKE_RPMOSTREE), ("systemctl", FAKE_SYSTEMCTL)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.extra = {}
@@ -330,15 +337,40 @@ class LanguageTest(Prepared):
         self.assertEqual(self.env.state()["commands"]["c-cpp"], ["gcc", "g++", "cc", "c++", "make", "cmake", "gdb", "ninja"])
         self.assertTrue((self.env.home / ".local/bin/g++").exists())
 
-    def test_the_host_python3_is_never_exported(self):
+    def test_python_and_pip_are_never_exported(self):
         self.env.host_has("python3")
+        self.assertEqual(self.env.run("lang", "python").returncode, 0)
+        self.assertFalse([c for c in self.env.calls() if "distrobox-export" in c])
+        self.assertEqual(self.env.state()["commands"]["python"], [])
+        for name in ("python", "python3", "pip", "pip3"):
+            self.assertFalse((self.env.home / ".local/bin" / name).exists(), name)
+        self.assertIn(self.enter("sudo -n dnf install -y python3 python3-pip python3-devel "
+                                 "python-unversioned-command gcc"), self.env.calls())
+
+    def test_python_leaves_a_mark_for_the_terminal_and_loses_it_with_the_language(self):
+        mark = self.env.home / ".local/state/nizho-dev/python-in-container"
+        self.assertFalse(mark.exists())
         self.env.run("lang", "python")
-        exported = [c for c in self.env.calls() if "distrobox-export" in c]
-        self.assertEqual(len(exported), 2)
-        self.assertTrue(all(c.endswith(f"--bin /usr/bin/{n} --export-path {self.env.home}/.local/bin")
-                            for c, n in zip(exported, ("pip", "pip3"))), exported)
-        self.assertFalse([c for c in exported if "python" in c])
-        self.assertFalse((self.env.home / ".local/bin/python3").exists())
+        self.assertTrue(mark.exists())
+        self.assertEqual(self.env.run("dnf", "remove", "python3-pip", FAKE_NOPROVIDE="").returncode, 0)
+        self.assertNotIn("python", self.env.state()["languages"])
+        self.assertFalse(mark.exists())
+
+    def test_an_old_pip_export_is_taken_away(self):
+        self.env.run("lang", "python")
+        state = self.env.state()
+        state["commands"]["python"] = ["pip"]
+        (self.env.home / ".local/state/nizho-dev/state.json").write_text(json.dumps(state))
+        old = self.env.home / ".local/bin/pip"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("# distrobox_binary\n# name: nizho-dev\n")
+        self.env.run("lang", "python")
+        self.assertFalse(old.exists())
+
+    def test_node_sends_global_npm_installs_to_local(self):
+        self.assertEqual(self.env.run("lang", "node").returncode, 0)
+        self.assertIn(self.enter(f"sudo -n npm config set prefix {self.env.home}/.local --location=global"),
+                      self.env.calls())
 
     def test_commands_the_host_already_has_are_not_exported(self):
         self.env.host_has("make")
@@ -927,7 +959,7 @@ class StatusTest(unittest.TestCase):
         result = self.env.run("status", "--json")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout),
-                         {"container": "missing", "languages": [], "vscode": False, "commands": {},
+                         {"container": "missing", "languages": [], "vscode": False, "containers": False, "commands": {},
                           "system": NO_SYSTEM})
 
     def test_present_after_setup(self):
@@ -942,7 +974,7 @@ class StatusTest(unittest.TestCase):
         self.env.run("setup")
         (self.env.dir / "container").unlink()
         data = json.loads(self.env.run("status", "--json").stdout)
-        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "commands": {},
+        self.assertEqual(data, {"container": "missing", "languages": [], "vscode": False, "containers": False, "commands": {},
                           "system": NO_SYSTEM})
 
     def test_broken_state_file_counts_as_empty(self):
@@ -956,6 +988,230 @@ class StatusTest(unittest.TestCase):
         (self.env.bin / "podman").unlink()
         data = json.loads(self.env.run("status", "--json").stdout)
         self.assertEqual(data["container"], "missing")
+
+
+class ContainersTest(Prepared):
+    def shim(self):
+        return self.env.home / ".local/bin/docker"
+
+    def test_turns_the_socket_on_then_installs_the_client_and_the_commands(self):
+        result = self.env.run("containers")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.env.calls()
+        wanted = ["systemctl --user enable --now podman.socket",
+                  self.enter("sudo -n dnf install -y podman-remote podman-compose"),
+                  self.enter("sudo -n tee /usr/local/bin/podman"),
+                  self.enter("sudo -n ln -sfn podman /usr/local/bin/docker")]
+        positions = [calls.index(w) for w in wanted]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("Whoever can use that socket can do what your account can.", result.stdout)
+        self.assertEqual(self.shim().read_text().splitlines()[-1], 'exec podman "$@"')
+        self.assertTrue(self.env.state()["containers"])
+        self.assertTrue(json.loads(self.env.run("status", "--json").stdout)["containers"])
+
+    def test_nothing_changes_in_the_container_when_the_socket_cannot_start(self):
+        result = self.env.run("containers", FAKE_SYSTEMCTL_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse([c for c in self.env.calls() if "podman-remote" in c or "/usr/local/bin" in c])
+        self.assertFalse(self.shim().exists())
+
+    def test_a_docker_of_the_users_own_is_left_alone(self):
+        self.shim().parent.mkdir(parents=True, exist_ok=True)
+        self.shim().write_text("mine\n")
+        self.assertEqual(self.env.run("containers").returncode, 0)
+        self.assertEqual(self.shim().read_text(), "mine\n")
+        self.env.run("containers", "off")
+        self.assertEqual(self.shim().read_text(), "mine\n")
+
+    def test_no_host_docker_shim_when_the_host_has_docker(self):
+        self.env.host_has("docker")
+        self.env.run("containers")
+        self.assertFalse(self.shim().exists())
+
+    def test_off_undoes_it(self):
+        self.env.run("containers")
+        result = self.env.run("containers", "off")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("systemctl --user disable --now podman.socket", self.env.calls())
+        self.assertIn(self.enter("sudo -n rm -f /usr/local/bin/podman /usr/local/bin/docker"), self.env.calls())
+        self.assertFalse(self.shim().exists())
+        self.assertFalse(self.env.state()["containers"])
+
+    def test_vscode_says_how_to_get_dev_containers(self):
+        self.assertIn("nizho-dev containers", self.env.run("vscode").stdout)
+
+
+# A podman that remembers containers, volumes and secrets as files in $FAKE_DIR/db.
+FAKE_DB_PODMAN = """#!PYTHON -I
+import os, sys
+from pathlib import Path
+a = sys.argv[1:]
+root = Path(os.environ["FAKE_DIR"]) / "db"
+for kind in ("container", "volume", "secret", "image"):
+    (root / kind).mkdir(parents=True, exist_ok=True)
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write("podman " + " ".join(a) + "\\n")
+def have(kind, name):
+    return root / kind / name
+if a[:2] == ["container", "inspect"]:
+    c = have("container", a[-1])
+    if not c.exists(): sys.exit(125)
+    status, port = c.read_text().split()
+    print(status if "Status" in a[3] else port)
+elif a[1:2] == ["exists"]:
+    sys.exit(0 if have(a[0], a[2]).exists() else 1)
+elif a[:2] == ["secret", "create"]:
+    have("secret", a[2]).write_text(sys.stdin.read())
+elif a[:2] == ["secret", "inspect"]:
+    s = have("secret", a[-1])
+    if not s.exists(): sys.exit(125)
+    print(s.read_text())
+elif a[1:2] == ["rm"]:
+    have(a[0], a[2]).unlink()
+elif a[0] == "pull":
+    sys.exit(int(os.environ.get("FAKE_PULL_FAILS", "0")))
+elif a[0] == "run":
+    if os.environ.get("FAKE_RUN_FAILS"): sys.exit(126)
+    name = a[a.index("--name") + 1]
+    port = a[a.index("--publish") + 1].split(":")[1]
+    have("container", name).write_text("running " + port)
+    have("volume", name).touch()
+elif a[0] in ("start", "stop"):
+    c = have("container", a[1])
+    c.write_text(("running " if a[0] == "start" else "exited ") + c.read_text().split()[1])
+elif a[0] == "rm":
+    have("container", a[-1]).unlink(missing_ok=True)
+elif a[0] == "exec":
+    sys.exit(int(os.environ.get("FAKE_PROBE_EXIT", "0")))
+elif a[0] == "port":
+    print("127.0.0.1:" + have("container", a[1]).read_text().split()[1])
+"""
+
+
+class DatabaseTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+        fake = self.env.bin / "podman"
+        fake.write_text(FAKE_DB_PODMAN.replace("PYTHON", sys.executable))
+        fake.chmod(0o755)
+
+    def has(self, kind, engine="postgres"):
+        return (self.env.dir / "db" / kind / f"nizho-db-{engine}").exists()
+
+    def run_db(self, *args, **extra):
+        return self.env.run("database", *args, NIZHO_DEV_DB_WAIT="0", **extra)
+
+    def password(self):
+        return (self.env.dir / "db/secret/nizho-db-postgres").read_text()
+
+    def typed(self, text):
+        """Run remove --delete-data with `text` typed at a real terminal."""
+        leader, follower = pty.openpty()
+        env = {"PATH": f"{self.env.bin}:{self.env.hostbin}", "HOME": str(self.env.home),
+               "FAKE_LOG": str(self.env.log), "FAKE_DIR": str(self.env.dir),
+               "NIZHO_DEV_CONTAINER_MARKS": str(self.env.dir / "none")}
+        os.write(leader, text.encode())
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT), "database", "remove", "postgres",
+                                 "--delete-data"], env=env, stdin=follower, capture_output=True, text=True,
+                                timeout=30)
+        os.close(leader)
+        os.close(follower)
+        return result
+
+    def test_start_uses_loopback_a_named_volume_and_a_secret(self):
+        result = self.run_db("start", "postgres")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = [c for c in self.env.calls() if c.startswith("podman run ")]
+        self.assertEqual(run, ["podman run --detach --name nizho-db-postgres --publish 127.0.0.1:5432:5432 "
+                               "--volume nizho-db-postgres:/var/lib/postgresql --secret "
+                               "nizho-db-postgres,type=env,target=POSTGRES_PASSWORD docker.io/library/postgres:18"])
+        self.assertGreaterEqual(len(self.password()), 20)
+        self.assertFalse([c for c in self.env.calls() if self.password() in c])
+        self.assertIn("postgresql://postgres@127.0.0.1:5432/postgres", result.stdout)
+
+    def test_no_password_on_any_command_line_for_any_engine(self):
+        for engine in ("postgres", "mariadb", "redis"):
+            self.assertEqual(self.run_db("start", engine).returncode, 0)
+            secret = (self.env.dir / f"db/secret/nizho-db-{engine}").read_text()
+            self.assertFalse([c for c in self.env.calls() if secret in c], engine)
+
+    def test_password_is_printed_on_request(self):
+        self.run_db("start", "postgres")
+        self.assertEqual(self.run_db("password", "postgres").stdout.strip(), self.password())
+
+    def test_stop_and_start_again_keep_the_password(self):
+        self.run_db("start", "postgres")
+        first = self.password()
+        self.assertEqual(self.run_db("stop", "postgres").returncode, 0)
+        self.assertEqual(self.run_db("start", "postgres").returncode, 0)
+        self.assertEqual(self.password(), first)
+        self.assertIn("podman start nizho-db-postgres", self.env.calls())
+
+    def test_remove_keeps_the_data_and_the_password(self):
+        self.run_db("start", "postgres")
+        self.assertEqual(self.run_db("remove", "postgres").returncode, 0)
+        self.assertEqual((self.has("container"), self.has("volume"), self.has("secret")), (False, True, True))
+
+    def test_delete_data_without_a_terminal_removes_nothing(self):
+        self.run_db("start", "postgres")
+        result = self.run_db("remove", "postgres", "--delete-data")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual((self.has("container"), self.has("volume"), self.has("secret")), (True, True, True))
+
+    def test_delete_data_with_the_wrong_word_removes_nothing(self):
+        self.run_db("start", "postgres")
+        self.assertEqual(self.typed("yes\n").returncode, 3)
+        self.assertEqual((self.has("container"), self.has("volume"), self.has("secret")), (True, True, True))
+
+    def test_delete_data_after_typing_delete(self):
+        self.run_db("start", "postgres")
+        result = self.typed("delete\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.has("container"), self.has("volume"), self.has("secret")), (False, False, False))
+
+    def test_data_without_its_password_is_not_started(self):
+        self.run_db("start", "postgres")
+        self.run_db("remove", "postgres")
+        (self.env.dir / "db/secret/nizho-db-postgres").unlink()
+        result = self.run_db("start", "postgres")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("password record is gone", result.stderr)
+        self.assertFalse(self.has("container"))
+
+    def test_another_port_only_when_first_made(self):
+        self.assertIn("port 15432", self.run_db("start", "postgres", "--port", "15432").stdout)
+        self.assertEqual(self.run_db("start", "postgres", "--port", "15433").returncode, 1)
+
+    def test_a_failed_run_leaves_no_container(self):
+        result = self.run_db("start", "postgres", FAKE_RUN_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Port 5432 may be in use", result.stderr)
+        self.assertFalse(self.has("container"))
+
+    def test_a_failed_download_starts_nothing(self):
+        result = self.run_db("start", "postgres", FAKE_PULL_FAILS="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not be downloaded", result.stderr)
+        self.assertFalse(self.has("container"))
+
+    def test_a_server_that_never_answers_is_an_error(self):
+        result = self.run_db("start", "postgres", FAKE_PROBE_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("did not answer", result.stderr)
+
+    def test_status_and_nothing_there(self):
+        self.assertIn("not made", self.run_db("status", "redis").stdout)
+        self.assertEqual(self.run_db("stop", "redis").returncode, 0)
+        self.assertEqual(self.run_db("remove", "redis", "--delete-data").returncode, 0)
+        self.run_db("start", "redis")
+        self.assertIn("running, port 6379. Data: kept.", self.run_db("status", "redis").stdout)
+
+    def test_bad_arguments_and_root(self):
+        for args in (["start", "mongo"], ["stop", "redis", "--delete-data"], ["stop", "redis", "--port", "7000"],
+                     ["start", "redis", "--port", "80"]):
+            self.assertEqual(self.run_db(*args).returncode, 2, args)
+        self.assertEqual(self.run_db("start", "redis", NIZHO_DEV_EUID="0").returncode, 1)
+        self.assertEqual(self.env.calls(), [])
 
 
 class ArgumentsTest(unittest.TestCase):

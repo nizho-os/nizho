@@ -285,6 +285,11 @@ exactly that: we haven't tried it.
   a short practice of the format wheel. We checked each page as a screenshot of
   the real window. It has not run at a real first boot.
 
+- **Serial ports.** The person logged in at the computer can open USB serial ports, the kind that
+  Arduino and ESP32 boards use (`/dev/ttyUSB*`, `/dev/ttyACM*`), without joining a group. Not over
+  SSH, and not serial ports that are not USB. Checked by reading the udev rule and with
+  `udevadm verify`; no board has been tried.
+
 ### Working with files
 
 - **Convert files from the right-click menu.** In Dolphin, *Convert to* turns

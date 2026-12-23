@@ -1,0 +1,6 @@
+# USB serial boards (Arduino, ESP32 and the like): the person logged in at the screen may open the port.
+# uaccess gives that user an access list entry while they are logged in, so no one has to join the dialout
+# group, and it also works inside the developer container, which runs as the same user. It covers every USB
+# serial port, including the serial ports of a USB mobile modem.
+# The number must stay below 73, where systemd's 73-seat-late.rules applies the tag.
+ACTION!="remove", SUBSYSTEM=="tty", KERNEL=="ttyUSB*|ttyACM*", SUBSYSTEMS=="usb", TAG+="uaccess"

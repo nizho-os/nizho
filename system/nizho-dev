@@ -1,10 +1,17 @@
 #!/usr/bin/python3 -I
-"""Nizho: a developer container for compilers, languages and extra programs.
+"""Nizho: a developer container for compilers, languages and extra programs, and local databases.
 
-    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | system-add X... | system-remove X... | dnf ARGS...
+    nizho-dev setup | status --json | lang KEY | add PKG|FILE.rpm... | remove PKG | list | update | vscode | containers [off] | database ACTION ENGINE | system-add X... | system-remove X... | dnf ARGS...
 
 Nizho's system is read-only, so development tools go into one Fedora container (made with distrobox) in your
 account. The container shares your home folder and network. It is not a sandbox.
+
+Databases are not in that container: `database` runs the official image with the host's rootless podman, with
+the port on 127.0.0.1, the data in a named volume and the password in a podman secret. Data is deleted only by
+`database remove ENGINE --delete-data`, after the word "delete" is typed at a terminal.
+
+`containers` lets the developer container use the host's podman through the user's podman socket. A program that
+can use that socket can do what the user can.
 
 This file only talks to distrobox and podman by argument list, never through a shell on the host. It never uses sudo on the
 host; the one sudo it will ever run is inside the container, through `distrobox enter`. It refuses to run as root
@@ -21,16 +28,19 @@ when the container is gone.
 Test hooks (environment): NIZHO_DEV_DISTROBOX and NIZHO_DEV_PODMAN name the programs to run; NIZHO_DEV_EUID
 replaces the user id for the root check; NIZHO_DEV_CONTAINER_MARKS (paths separated by ":") replaces the files
 that mean "inside a container"; NIZHO_DEV_FREE_BYTES replaces the free-space reading; NIZHO_DEV_MIN_FREE_BYTES
-replaces the space needed; NIZHO_DEV_PKEXEC and NIZHO_DEV_RPMOSTREE name those programs.
+replaces the space needed; NIZHO_DEV_PKEXEC, NIZHO_DEV_RPMOSTREE and NIZHO_DEV_SYSTEMCTL name those programs;
+NIZHO_DEV_DB_WAIT is how many seconds `database start` waits for an answer.
 """
 import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 NAME = "nizho-dev"
@@ -44,17 +54,20 @@ OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
 PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
 DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
-# Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it.
-NEVER_EXPORT = frozenset({"python", "python3"})
+# Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it, and an
+# exported pip would install for a Python that the host's `python3` is not. In an interactive terminal
+# system/profile.d/nizho-python.sh sends python, python3 and pip to the container together.
+NEVER_EXPORT = frozenset({"python", "python3", "pip", "pip3"})
 
 # Languages. "tries" is a list of package lists; the first list dnf can install is used.
-# The package names are known from Fedora's naming, not from a repository query here: the Java and .NET names
-# (and whether Fedora 44's system JDK is 21 or 25) are to be checked in the VM before release.
+# Names looked up with `dnf repoquery` in a Fedora 44 container on 22 December 2026 (nodejs and npm are provided by
+# the versioned packages, and there was no java-21). Installing each one is still to be checked in the VM.
 LANGS = {
     "c-cpp": {"label": "C and C++", "tries": [["gcc", "gcc-c++", "make", "cmake", "gdb", "ninja-build"]],
               "commands": ["gcc", "g++", "cc", "c++", "make", "cmake", "gdb", "ninja"]},
-    "python": {"label": "Python tools", "tries": [["python3", "python3-pip", "python3-devel", "gcc"]],
-               "commands": ["pip", "pip3"]},
+    "python": {"label": "Python tools",
+               "tries": [["python3", "python3-pip", "python3-devel", "python-unversioned-command", "gcc"]],
+               "commands": []},
     "node": {"label": "Node.js", "tries": [["nodejs", "npm"]], "commands": ["node", "npm", "npx"]},
     "java": {"label": "Java", "tries": [["java-25-openjdk-devel", "maven"], ["java-21-openjdk-devel", "maven"]],
              "commands": ["java", "javac", "jar", "jshell", "mvn"]},
@@ -64,6 +77,40 @@ LANGS = {
     "dotnet": {"label": ".NET", "tries": [["dotnet-sdk-10.0"], ["dotnet-sdk-9.0"], ["dotnet-sdk-8.0"]],
                "commands": ["dotnet"]},
 }
+
+# Databases: official images, a major version each. "data" is where the image keeps its files (PostgreSQL 18
+# moved it). "probe" succeeds once the server answers.
+DATABASES = {
+    "postgres": {"label": "PostgreSQL", "image": "docker.io/library/postgres:18", "port": 5432,
+                 "data": "/var/lib/postgresql", "env": "POSTGRES_PASSWORD", "user": "postgres",
+                 "command": [], "probe": ["pg_isready", "-q", "-h", "127.0.0.1"],
+                 "url": "postgresql://postgres@127.0.0.1:{port}/postgres"},
+    "mariadb": {"label": "MariaDB", "image": "docker.io/library/mariadb:12.3", "port": 3306,
+                "data": "/var/lib/mysql", "env": "MARIADB_ROOT_PASSWORD", "user": "root",
+                "command": [], "probe": ["healthcheck.sh", "--connect", "--innodb_initialized"],
+                "url": "mysql://root@127.0.0.1:{port}/"},
+    # Redis takes no password from the environment, so its settings go in on standard input: a password on
+    # the command line would show in the process list.
+    "redis": {"label": "Redis", "image": "docker.io/library/redis:8", "port": 6379,
+              "data": "/data", "env": "REDIS_PASSWORD", "user": "default",
+              "command": ["sh", "-c",
+                          "printf 'requirepass %s\\nappendonly yes\\ndir /data\\n' \"$REDIS_PASSWORD\" "
+                          "| exec docker-entrypoint.sh redis-server -"],
+              "probe": ["redis-cli", "ping"],
+              "url": "redis://default@127.0.0.1:{port}/"},
+}
+DB_ACTIONS = ("start", "stop", "remove", "status", "password")
+
+# Written into the developer container as /usr/local/bin/podman (docker is a link to it).
+CONTAINER_SHIM = """#!/bin/sh
+# made by nizho-dev: podman in this container is the host's podman, through your podman socket
+exec /usr/bin/podman-remote --url "unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock" "$@"
+"""
+# Written to ~/.local/bin/docker on the host, only when nothing else provides docker.
+HOST_DOCKER = """#!/bin/sh
+# made by nizho-dev: docker is answered by podman
+exec podman "$@"
+"""
 
 ADD_VERBS = frozenset({"install", "in", "reinstall", "localinstall"})
 GROUP_VERBS = frozenset({"group"})
@@ -114,6 +161,36 @@ TEXT = {
     "system_updates": "The system itself is updated in System Updates.",
     "system_upgrade": "Nizho's system is updated as a whole image in System Updates. dnf system-upgrade does not apply to it.",
     "stopped": "Stopped.",
+    "containers_packages": "Installing the podman client in the developer container",
+    "containers_socket": "Your podman socket could not be turned on, so nothing was changed in the container.",
+    "containers_failed": "The developer container could not be connected to podman. Check your network and try again.",
+    "containers_warning": "Programs in the developer container will be able to use your podman through its socket. "
+                          "Whoever can use that socket can do what your account can.",
+    "containers_on": "docker and podman in the developer container now run containers on this computer's podman.",
+    "containers_off": "The podman socket is off and the developer container no longer has docker or podman commands for it.",
+    "containers_off_partly": "Turning it off did not fully work. Check: systemctl --user status podman.socket",
+    "db_no_podman": "podman is missing, so a database can't be run.",
+    "db_image": "Getting the {label} image",
+    "db_pull_failed": "The {label} image could not be downloaded. Check your network and try again.",
+    "db_failed": "{label} could not be started. Port {port} may be in use; --port chooses another when the database is made.",
+    "db_secret_failed": "A password for {label} could not be stored.",
+    "db_secret_gone": "The data for {label} is still there, but its password record is gone, so it was not started.",
+    "db_port_fixed": "{label} already exists. To change its port: nizho-dev database remove {engine}, then start it "
+                     "with --port. Your data is kept.",
+    "db_no_answer": "{label} did not answer in {seconds} seconds. See: podman logs {name}",
+    "db_running": "{label} is running. It listens on 127.0.0.1, port {port}. User: {user}. Password: "
+                  "nizho-dev database password {engine}\n{url}",
+    "db_stopped": "{label} is stopped. Its data is kept.",
+    "db_stop_failed": "{label} could not be stopped.",
+    "db_none": "There is no {label} database here.",
+    "db_removed": "The {label} container is removed. Its data is kept: nizho-dev database start {engine} uses it again.",
+    "db_remove_failed": "{label} could not be removed.",
+    "db_confirm": "This deletes every {label} database in the volume {name}. There is no undo. Type delete to confirm: ",
+    "db_no_terminal": "Deleting data needs you to type the word delete in a terminal. Nothing was removed.",
+    "db_kept": "Nothing was deleted.",
+    "db_deleted": "The {label} container, its data and its password are deleted.",
+    "db_delete_failed": "Not everything could be deleted. Check: podman volume ls",
+    "db_no_password": "There is no {label} password stored. Start the database first.",
     "image": "Getting the Fedora developer image",
     "create": "Developer container made",
     "packages": "Installing git in the container",
@@ -142,6 +219,8 @@ class Context:
         self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
         self.pkexec = env.get("NIZHO_DEV_PKEXEC", "pkexec")
         self.rpm_ostree = env.get("NIZHO_DEV_RPMOSTREE", "rpm-ostree")
+        self.systemctl = env.get("NIZHO_DEV_SYSTEMCTL", "systemctl")
+        self.db_wait = int(env.get("NIZHO_DEV_DB_WAIT", "90"))
         self.euid = int(env["NIZHO_DEV_EUID"]) if "NIZHO_DEV_EUID" in env else os.geteuid()
         marks = env.get("NIZHO_DEV_CONTAINER_MARKS")
         self.container_marks = tuple(m for m in marks.split(":") if m) if marks is not None else CONTAINER_MARKS
@@ -150,6 +229,8 @@ class Context:
         self.state_file = self.home / ".local" / "state" / NAME / "state.json"
         self.bin_dir = self.home / ".local" / "bin"
         self.apps_dir = self.home / ".local" / "share" / "applications"
+        # There while the python language is installed; system/profile.d/nizho-python.sh looks for it.
+        self.python_mark = self.state_file.parent / "python-in-container"
         self.storage = self.home / ".local" / "share" / "containers"
         self.child = None
         self.lines = []
@@ -239,6 +320,7 @@ class Context:
         state = empty_state()
         state["languages"] = [x for x in data.get("languages", []) if isinstance(x, str)]
         state["vscode"] = data.get("vscode") is True
+        state["containers"] = data.get("containers") is True
         # Packages added to the system image itself (written by system-add, a later step).
         state["system"] = [x for x in data.get("system", []) if isinstance(x, str)]
         for key in ("commands", "packages"):
@@ -257,10 +339,14 @@ class Context:
         temp = self.state_file.with_name(self.state_file.name + ".tmp")
         temp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
         os.replace(temp, self.state_file)
+        if "python" in state["languages"]:
+            self.python_mark.touch()
+        else:
+            self.python_mark.unlink(missing_ok=True)
 
 
 def empty_state():
-    return {"languages": [], "vscode": False, "commands": {}, "packages": {}, "system": []}
+    return {"languages": [], "vscode": False, "containers": False, "commands": {}, "packages": {}, "system": []}
 
 
 def package_name(item):
@@ -440,7 +526,8 @@ def cmd_status(ctx, args):
     if args.json:
         names, later, source = system_added(ctx, ctx.read_state())
         print(json.dumps({"container": "present" if present else "missing", "languages": state["languages"],
-                          "vscode": state["vscode"], "commands": state["commands"],
+                          "vscode": state["vscode"], "containers": state["containers"],
+                          "commands": state["commands"],
                           "system": {"packages": names, "after_restart": later, "source": source}}))
     else:
         print("Developer container: " + ("set up" if present else "not set up"))
@@ -469,9 +556,16 @@ def cmd_lang(ctx, args):
                                 "printf '%s\\n' 'export DOTNET_CLI_TELEMETRY_OPTOUT=1' > /etc/profile.d/nizho-dotnet.sh"))
         if code != 0:
             raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
+    if args.key == "node":
+        # `npm install -g` as your own user: programs land in ~/.local/bin, where your terminal finds them.
+        code, _ = ctx.run(enter(ctx, "sudo", "-n", "npm", "config", "set", "prefix", str(ctx.home / ".local"),
+                                "--location=global"))
+        if code != 0:
+            raise Fail(TEXT["lang_failed"].format(label=lang["label"]))
     ctx.say("export")
     exported = [c for c in lang["commands"] if export_bin(ctx, c)]
     state = ctx.read_state()
+    delete_exports(ctx, [c for c in state["commands"].get(args.key, []) if c not in exported], [])
     if args.key not in state["languages"]:
         state["languages"].append(args.key)
     state["commands"][args.key] = exported
@@ -702,6 +796,216 @@ def cmd_vscode(ctx, args):
     state["commands"]["code"] = commands
     ctx.write_state(state)
     ctx.say("done")
+    if not state["containers"]:
+        print("For Dev Containers and docker in VS Code, also run: nizho-dev containers")
+    return OK
+
+
+# -- the host's podman for the developer container ---------------------------------------------------------
+
+def systemctl_user(ctx, *args):
+    code, _ = ctx.run([ctx.systemctl, "--user", *args])
+    return code == 0
+
+
+def made_shim(path):
+    try:
+        return path.is_file() and not path.is_symlink() and "# made by nizho-dev:" in path.read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def cmd_containers(ctx, args):
+    """Turn on the user's podman socket and point podman and docker in the developer container at it."""
+    refuse_root_or_container(ctx)
+    host_docker = ctx.bin_dir / "docker"
+    if args.switch == "off":
+        ok = systemctl_user(ctx, "disable", "--now", "podman.socket")
+        if ctx.container_exists():
+            ok = in_container(ctx, "sudo", "-n", "rm", "-f", "/usr/local/bin/podman", "/usr/local/bin/docker") and ok
+        if made_shim(host_docker):
+            host_docker.unlink()
+        state = ctx.read_state()
+        state["containers"] = False
+        ctx.write_state(state)
+        if not ok:
+            raise Fail(TEXT["containers_off_partly"])
+        print(TEXT["containers_off"])
+        return OK
+    ensure_container(ctx)
+    print(TEXT["containers_warning"], flush=True)  # before anything is turned on
+    if not systemctl_user(ctx, "enable", "--now", "podman.socket"):
+        raise Fail(TEXT["containers_socket"])
+    ctx.say("packages", text=TEXT["containers_packages"])
+    code, _ = dnf_in_container(ctx, "install", "-y", "podman-remote", "podman-compose")
+    if code != 0:
+        raise Fail(TEXT["containers_failed"])
+    ctx.say("export")
+    steps = [
+        (enter(ctx, "sudo", "-n", "tee", "/usr/local/bin/podman"), CONTAINER_SHIM),
+        (enter(ctx, "sudo", "-n", "chmod", "755", "/usr/local/bin/podman"), None),
+        (enter(ctx, "sudo", "-n", "ln", "-sfn", "podman", "/usr/local/bin/docker"), None),
+    ]
+    for argv, text in steps:
+        code, _ = ctx.run(argv, log=False, stdin_text=text)
+        if code != 0:
+            raise Fail(TEXT["containers_failed"])
+    # `docker` in a normal terminal too, unless something else already answers to that name.
+    if not on_host_path(ctx, "docker") and (made_shim(host_docker) or not os.path.lexists(host_docker)):
+        ctx.bin_dir.mkdir(parents=True, exist_ok=True)
+        host_docker.write_text(HOST_DOCKER)
+        host_docker.chmod(0o755)
+    state = ctx.read_state()
+    state["containers"] = True
+    ctx.write_state(state)
+    print(TEXT["containers_on"])
+    ctx.say("done")
+    return OK
+
+
+# -- databases ----------------------------------------------------------------------------------------------
+
+def podman_quiet(ctx, *args, stdin_text=None):
+    """Run podman and keep its output: (exit status, standard output without the last newline)."""
+    try:
+        result = subprocess.run([ctx.podman, *args], capture_output=True, text=True, errors="replace",
+                                input=stdin_text, **({} if stdin_text is not None else {"stdin": subprocess.DEVNULL}))
+    except OSError:
+        return 127, ""
+    return result.returncode, result.stdout.rstrip("\n")
+
+
+def db_state(ctx, name):
+    """None if there is no such container, else its podman status ("running", "exited", ...)."""
+    code, out = podman_quiet(ctx, "container", "inspect", "--format", "{{.State.Status}}", name)
+    return out if code == 0 else None
+
+
+def db_exists(ctx, kind, name):
+    return podman_quiet(ctx, kind, "exists", name)[0] == 0
+
+
+def db_port(ctx, name, inside):
+    code, out = podman_quiet(ctx, "port", name, f"{inside}/tcp")
+    port = out.rsplit(":", 1)[-1] if code == 0 else ""
+    return int(port) if port.isdigit() else None
+
+
+def db_configured_port(ctx, name, inside):
+    """The host port the container was made with. Also known while it is stopped."""
+    code, out = podman_quiet(ctx, "container", "inspect", "--format",
+                             f'{{{{(index (index .HostConfig.PortBindings "{inside}/tcp") 0).HostPort}}}}', name)
+    return int(out) if code == 0 and out.isdigit() else inside
+
+
+def db_start(ctx, engine, db, name, port):
+    label = db["label"]
+    state = db_state(ctx, name)
+    if state is not None:
+        if port is not None and port != db_configured_port(ctx, name, db["port"]):
+            raise Fail(TEXT["db_port_fixed"].format(label=label, engine=engine))
+        if state != "running":
+            code, _ = ctx.run([ctx.podman, "start", name], log=False)
+            if code != 0:
+                raise Fail(TEXT["db_failed"].format(label=label, port=db_configured_port(ctx, name, db["port"])))
+    else:
+        port = port or db["port"]
+        if not db_exists(ctx, "secret", name):
+            # Redis reads the password at every start, so a new one works with old data. The other two keep
+            # the first password inside the data.
+            if engine != "redis" and db_exists(ctx, "volume", name):
+                raise Fail(TEXT["db_secret_gone"].format(label=label))
+            code, _ = podman_quiet(ctx, "secret", "create", name, "-", stdin_text=secrets.token_urlsafe(18))
+            if code != 0:
+                raise Fail(TEXT["db_secret_failed"].format(label=label))
+        if not db_exists(ctx, "image", db["image"]):
+            print(TEXT["db_image"].format(label=label), flush=True)
+            if ctx.run([ctx.podman, "pull", db["image"]])[0] != 0:
+                raise Fail(TEXT["db_pull_failed"].format(label=label))
+        code, last = ctx.run([ctx.podman, "run", "--detach", "--name", name,
+                              "--publish", f"127.0.0.1:{port}:{db['port']}",
+                              "--volume", f"{name}:{db['data']}",
+                              "--secret", f"{name},type=env,target={db['env']}",
+                              db["image"], *db["command"]], log=False)
+        if code != 0:
+            # A container that could not be started is left behind by podman run; the data volume is not touched.
+            podman_quiet(ctx, "rm", "--force", name)
+            print(last, flush=True)
+            raise Fail(TEXT["db_failed"].format(label=label, port=port))
+    deadline = time.monotonic() + ctx.db_wait
+    while podman_quiet(ctx, "exec", name, *db["probe"])[0] != 0:
+        if db_state(ctx, name) != "running" or time.monotonic() >= deadline:
+            raise Fail(TEXT["db_no_answer"].format(label=label, seconds=ctx.db_wait, name=name))
+        time.sleep(1)
+    port = db_port(ctx, name, db["port"]) or db_configured_port(ctx, name, db["port"])
+    print(TEXT["db_running"].format(label=label, port=port, user=db["user"], engine=engine,
+                                    url=db["url"].format(port=port)))
+    return OK
+
+
+def db_delete(ctx, db, name):
+    label = db["label"]
+    if not (db_state(ctx, name) is not None or db_exists(ctx, "volume", name) or db_exists(ctx, "secret", name)):
+        print(TEXT["db_none"].format(label=label))
+        return OK
+    if not sys.stdin.isatty():
+        raise Fail(TEXT["db_no_terminal"], DECLINED)
+    try:
+        answer = input(TEXT["db_confirm"].format(label=label, name=name))
+    except EOFError:
+        answer = ""
+    if answer.strip() != "delete":
+        raise Fail(TEXT["db_kept"], DECLINED)
+    if db_state(ctx, name) is not None and podman_quiet(ctx, "rm", "--force", name)[0] != 0:
+        raise Fail(TEXT["db_delete_failed"])
+    for kind in ("volume", "secret"):
+        if db_exists(ctx, kind, name) and podman_quiet(ctx, kind, "rm", name)[0] != 0:
+            raise Fail(TEXT["db_delete_failed"])
+    print(TEXT["db_deleted"].format(label=label))
+    return OK
+
+
+def cmd_database(ctx, args):
+    """A database in a container on the host's podman, not in the developer container."""
+    refuse_root_or_container(ctx)
+    if args.delete_data and args.action != "remove":
+        print("nizho-dev: --delete-data goes with remove only", file=sys.stderr)
+        return BAD_ARGS
+    if args.port is not None and (args.action != "start" or not 1024 <= args.port <= 65535):
+        print("nizho-dev: --port goes with start only, from 1024 to 65535", file=sys.stderr)
+        return BAD_ARGS
+    if shutil.which(ctx.podman) is None:
+        raise Fail(TEXT["db_no_podman"])
+    engine, db = args.engine, DATABASES[args.engine]
+    name, label = f"nizho-db-{engine}", db["label"]
+    if args.action == "start":
+        return db_start(ctx, engine, db, name, args.port)
+    if args.action == "remove" and args.delete_data:
+        return db_delete(ctx, db, name)
+    if args.action == "password":
+        code, out = podman_quiet(ctx, "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", name)
+        if code != 0 or not out:
+            raise Fail(TEXT["db_no_password"].format(label=label))
+        print(out)
+        return OK
+    state = db_state(ctx, name)
+    if args.action == "status":
+        kept = "kept" if db_exists(ctx, "volume", name) else "none"
+        what = "not made" if state is None else ("running" if state == "running" else "stopped")
+        port = "" if state is None else f", port {db_configured_port(ctx, name, db['port'])}"
+        print(f"{label}: {what}{port}. Data: {kept}.")
+        return OK
+    if state is None:
+        print(TEXT["db_none"].format(label=label))
+        return OK
+    if args.action == "stop":
+        if podman_quiet(ctx, "stop", name)[0] != 0:
+            raise Fail(TEXT["db_stop_failed"].format(label=label))
+        print(TEXT["db_stopped"].format(label=label))
+        return OK
+    if podman_quiet(ctx, "rm", "--force", name)[0] != 0:
+        raise Fail(TEXT["db_remove_failed"].format(label=label))
+    print(TEXT["db_removed"].format(label=label, engine=engine))
     return OK
 
 
@@ -890,7 +1194,8 @@ def cmd_dnf(ctx, args):
 
 COMMANDS = {"setup": cmd_setup, "status": cmd_status, "lang": cmd_lang, "add": cmd_add, "remove": cmd_remove,
             "list": cmd_list, "update": cmd_update, "vscode": cmd_vscode,
-            "system-add": cmd_system_add, "system-remove": cmd_system_remove, "dnf": cmd_dnf}
+            "system-add": cmd_system_add, "system-remove": cmd_system_remove, "dnf": cmd_dnf,
+            "containers": cmd_containers, "database": cmd_database}
 
 
 class Parser(argparse.ArgumentParser):
@@ -919,6 +1224,13 @@ def build_parser():
     command("list", "list what was added", progress=False).add_argument("--json", action="store_true")
     command("update", "update the packages in the container")
     command("vscode", "install VS Code in the container")
+    command("containers", "let the developer container use this computer's podman (docker too)").add_argument(
+        "switch", nargs="?", choices=["off"])
+    database = command("database", "run PostgreSQL, MariaDB or Redis on this computer", progress=False)
+    database.add_argument("action", choices=DB_ACTIONS)
+    database.add_argument("engine", choices=sorted(DATABASES))
+    database.add_argument("--port", type=int, help="port on 127.0.0.1, when the database is first made")
+    database.add_argument("--delete-data", action="store_true", help="with remove: also delete every database")
     command("system-add", "add packages to the system image, on request", progress=False).add_argument(
         "items", nargs="+")
     command("system-remove", "take packages added with system-add out again", progress=False).add_argument(

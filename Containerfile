@@ -206,6 +206,8 @@ COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
 COPY system/nizho-dev /usr/bin/nizho-dev
 # In an interactive bash, dnf install goes to the developer container instead of failing (system/profile.d/nizho-dnf.sh).
 COPY system/profile.d/nizho-dnf.sh /etc/profile.d/nizho-dnf.sh
+# Once Python is in that container, python, python3 and pip in an interactive bash all run it (system/profile.d/nizho-python.sh).
+COPY system/profile.d/nizho-python.sh /etc/profile.d/nizho-python.sh
 # Adding packages to the system image, only when asked: nizho-dev system-add, through pkexec (system/nizho-system-add).
 COPY system/nizho-system-add /usr/libexec/nizho-system-add
 # Double-clicking a .rpm asks, then installs it into the developer container (system/nizho-open-rpm).
@@ -241,6 +243,8 @@ COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf 
 COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf
 COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
 COPY system/udev/90-nizho-modemmanager.rules /usr/lib/udev/rules.d/90-nizho-modemmanager.rules
+# USB serial boards (Arduino, ESP32): the person logged in at the computer may open the port (uaccess, no group).
+COPY system/udev/70-nizho-serial.rules /usr/lib/udev/rules.d/70-nizho-serial.rules
 COPY system/zram/60-nizho-low-memory.conf /usr/lib/systemd/zram-generator.conf.d/60-nizho-low-memory.conf
 COPY system/systemd/plocate-updatedb.service.d/10-nizho-ac-power.conf /usr/lib/systemd/system/plocate-updatedb.service.d/10-nizho-ac-power.conf
 COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf

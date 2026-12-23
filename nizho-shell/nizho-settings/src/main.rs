@@ -10,6 +10,7 @@ mod battery;
 mod desktop;
 mod battery_saver;
 mod devices;
+mod devtools;
 mod general;
 mod help;
 mod home;
@@ -2032,7 +2033,7 @@ fn run_ok(program: &str, args: &[&str]) -> bool {
 }
 
 fn page_developer() -> gtk4::Widget {
-    let b = page_box("Developer tools", "Version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
+    let b = page_box("Developer tools", "Languages, VS Code and version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
 
     // Name and email for commits, written to VARA's and Git's own settings.
     let id_group = adw::PreferencesGroup::new();
@@ -2195,6 +2196,7 @@ fn page_developer() -> gtk4::Widget {
     hub_group.add(&pass_row);
     hub_group.add(&open_row);
 
+    b.append(&devtools::group());
     b.append(&id_group);
     b.append(&hub_group);
     b.upcast()
