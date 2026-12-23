@@ -10,6 +10,8 @@ done
 [ -n "$runner" ] || { echo "no Qt 6 qmltestrunner found" >&2; exit 2; }
 # The shared QML modules the components import (org.nizho.motion, and org.nizho.dot where that folder exists),
 # put on an import path the way the image installs them.
+# scripts/qml/fakes holds stand-ins for Plasma's modules, so the menu's adapters run with known values.
+# fakes-drives is apart: the desktop itself uses the real engine module, so hidden sessions must not get it.
 imports=$(mktemp -d)
 trap 'rm -rf "$imports"' EXIT
 mkdir -p "$imports/org/nizho"
@@ -17,7 +19,7 @@ ln -s "$PWD/desktop/nizho-motion" "$imports/org/nizho/motion"
 [ -d desktop/plasma-dot-common ] && ln -s "$PWD/desktop/plasma-dot-common" "$imports/org/nizho/dot"
 status=0
 for scale in 1 1.25 1.5 2; do
-    out=$(QT_SCALE_FACTOR=$scale QT_QPA_PLATFORM=offscreen "$runner" -input scripts/qml -import "$imports" 2>&1) || status=1
+    out=$(QT_SCALE_FACTOR=$scale QT_QPA_PLATFORM=offscreen "$runner" -input scripts/qml -import "$imports" -import "$PWD/scripts/qml/fakes-drives" -import "$PWD/scripts/qml/fakes" 2>&1) || status=1
     totals=$(printf '%s\n' "$out" | grep '^Totals:' | tail -1)
     printf 'scale %s: %s\n' "$scale" "$totals"
     printf '%s\n' "$totals" | grep -q ' 0 failed, 0 skipped' || status=1

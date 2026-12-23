@@ -1,0 +1,30 @@
+// Plasma's clipboard history (Klipper). It runs only while something holds a KlipperInterface, so the menu
+// holds one from the moment the bar is up: copies are kept and Meta+V has a list to show even without KDE's
+// clipboard icon in the tray.
+//
+// plasma-api: org.kde.plasma.private.clipboard KlipperInterface configure
+// plasma-api: org.kde.plasma.private.clipboard HistoryModel moveToTop clearHistory
+// plasma-api-strings: org.kde.plasma.private.clipboard uuid type imageSize display
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import QtQuick
+import org.kde.plasma.private.clipboard
+
+QtObject {
+    id: clips
+
+    property QtObject klipper: KlipperInterface {}
+    property QtObject model: HistoryModel {}
+
+    // What a row's `model` holds. Klipper's kinds: 2 text, 4 picture, 8 files and addresses.
+    function isPicture(model) { return model.type === 4 }
+    function size(model) { return model.imageSize }
+    // Only the start of it, on one line: an entry can be very long.
+    function text(model) { return String(model.display || "").slice(0, 200).replace(/\s+/g, " ").trim() }
+    function id(model) { return model.uuid }
+    // Puts an older entry back on the clipboard.
+    function use(uuid) { model.moveToTop(uuid) }
+    function clear() { model.clearHistory() }
+    function configure() { klipper.configure() }
+}

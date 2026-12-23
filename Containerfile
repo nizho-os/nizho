@@ -818,6 +818,12 @@ COPY desktop/plasma-brand /usr/share/plasma/plasmoids/org.nizho.brand
 COPY desktop/plasma-search /usr/share/plasma/plasmoids/org.nizho.search
 COPY desktop/plasma-statuspill /usr/share/plasma/plasmoids/org.nizho.statuspill
 COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quicksettings
+# The menu reads Wi-Fi, sound, battery and more from Plasma's own modules, many of them private: stop the build
+# if a name it uses is gone, instead of shipping blank values.
+COPY scripts/check-plasma-api.py /tmp/check-plasma-api.py
+RUN python3 -I /tmp/check-plasma-api.py --qml-dir /usr/lib64/qt6/qml \
+      --backend /usr/share/plasma/plasmoids/org.nizho.quicksettings/contents/ui/backend && \
+    rm /tmp/check-plasma-api.py
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
 # The widgets start programs through nizho-shell-run, which needs these three.
 RUN test -x /usr/bin/kstart && test -x /usr/bin/timeout && test -x /usr/bin/bash
