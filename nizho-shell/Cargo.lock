@@ -1069,6 +1069,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "nizho-shell-common",
+ "nizho-sound",
  "nizho-update",
  "serde_json",
 ]
