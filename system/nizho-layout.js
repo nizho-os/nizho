@@ -367,6 +367,29 @@ for (var dq = 0; keepPanels && dq < all.length; dq++) {
     }
 }
 
+// --- Going back from the top bar menu ---------------------------------------
+// A newer image puts one menu in the top bar and takes the tray entries it replaces out of the saved panel.
+// This image has no such menu (and no battery in its quick settings), so what was taken out and switched
+// off comes back. The newer image's mark is cleared, so an update to it takes them out again.
+for (var b = 0; keepPanels && b < all.length; b++) {
+    var deskB = desktopOnScreen(all[b].screen);
+    all[b].widgets().filter(function (w) { return w.type == 'org.kde.plasma.systemtray'; }).forEach(function (w) {
+        var box = trayItems(w);
+        if (!box) { return; }
+        box.currentConfigGroup = ['General'];
+        var list = function (k) { var v = box.readConfig(k, []); return typeof v == 'string' ? (v ? v.split(',') : []) : v; };
+        var took = list('nizhoMenuTook'), hid = list('nizhoMenuHid');
+        if (!took.length && !hid.length) { return; }
+        var extra = list('extraItems'), hidden = list('hiddenItems');
+        box.writeConfig('extraItems', extra.concat(took.filter(function (i) { return extra.indexOf(i) < 0; })));
+        box.writeConfig('hiddenItems', hidden.concat(QS_COVERS.filter(function (i) { return took.indexOf(i) >= 0 && hidden.indexOf(i) < 0; })));
+        box.writeConfig('disabledStatusNotifiers', list('disabledStatusNotifiers').filter(function (i) { return hid.indexOf(i) < 0; }));
+        box.writeConfig('nizhoMenuTook', []);
+        box.writeConfig('nizhoMenuHid', []);
+        if (deskB) { deskB.currentConfigGroup = ['General']; deskB.writeConfig('nizhoBarV7', ''); }
+    });
+}
+
 // --- Dock ---------------------------------------------------------------------
 // The dock is Crystal Dock, its own window started at login (see desktop/crystal-dock/),
 // not a Plasma panel: a panel can't grow icons above itself the way the macOS
