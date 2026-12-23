@@ -263,6 +263,9 @@ COPY system/coredump/50-nizho-limits.conf /usr/lib/systemd/coredump.conf.d/50-ni
 # The computer's name is not sent in DHCP requests, on saved and new networks (the file says how, and
 # what stops working: the router no longer knows the computer by name).
 COPY system/NetworkManager/10-nizho-no-dhcp-hostname.conf /usr/lib/NetworkManager/conf.d/10-nizho-no-dhcp-hostname.conf
+# The identifier in DHCPv6 requests is made from the card's current (made-up) address instead of the
+# machine ID, so it is not the same on every network (the file quotes the source and says what changes).
+COPY system/NetworkManager/11-nizho-dhcp6-id.conf /usr/lib/NetworkManager/conf.d/11-nizho-dhcp6-id.conf
 # Gentler background updates: idle priority, skipped on battery or a metered network unless
 # the last successful download is over 3 days old (system/nizho-update-gate).
 COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
@@ -1127,6 +1130,10 @@ RUN systemd-analyze cat-config systemd/coredump.conf > /tmp/coredump.conf && \
 RUN NetworkManager --print-config > /tmp/nm.conf && \
     grep -qx 'ipv4.dhcp-send-hostname=0' /tmp/nm.conf && grep -qx 'ipv6.dhcp-send-hostname=0' /tmp/nm.conf && \
     ! grep -qE '^ipv[46]\.dhcp-send-hostname=(1|true|yes)' /tmp/nm.conf && rm /tmp/nm.conf
+# DHCPv6 identifier from the card's address: NetworkManager reads both values, and each is set only once.
+RUN NetworkManager --print-config > /tmp/nm6.conf && \
+    grep -qx 'ipv6.dhcp-duid=ll' /tmp/nm6.conf && grep -qx 'ipv6.dhcp-iaid=mac' /tmp/nm6.conf && \
+    test "$(grep -cE '^ipv6\.dhcp-(duid|iaid)=' /tmp/nm6.conf)" = 2 && rm /tmp/nm6.conf
 RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
       sed -i -e '/^disable-publishing=/d' -e '/^\[publish\]$/a disable-publishing=yes' /etc/avahi/avahi-daemon.conf && \
       grep -qx 'disable-publishing=yes' /etc/avahi/avahi-daemon.conf; \

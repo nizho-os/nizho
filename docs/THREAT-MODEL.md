@@ -182,9 +182,19 @@ Nizho does not set it again.
   (`ipv4.dhcp-send-hostname-v2 yes` in NetworkManager 1.56; a later version may
   name the switch differently) still gets it. The request still carries the
   network card's address (see MAC above). On IPv4 it also carries an identifier
-  made from that address. On IPv6 (DHCPv6) it carries one made from this
-  installation's machine ID, which is the same on every network. nizhod
-  does not check this setting. Read in NetworkManager 1.56.1's source and checked by
+  made from that address. On IPv6 (DHCPv6) the identifier is now made from that
+  address as well (`system/NetworkManager/11-nizho-dhcp6-id.conf`), so it changes
+  when the card's address does: networks with the same Wi-Fi name see the same
+  one each time, networks with another name a different one. Cable networks
+  usually all see the same one, because there is usually one saved cable
+  connection (see MAC above). On a network set to the real address, the
+  identifier is made from the real address too. Images built before this change sent one made from this
+  installation's machine ID, the same on every network, Wi-Fi and cable alike.
+  What this costs: a network that gives out IPv6 addresses by this identifier
+  sees a new client after the update, and whenever the card's address changes. A profile with its own `ipv6.dhcp-duid` keeps it. This is read
+  in NetworkManager 1.56.1's source and checked by `scripts/test-dhcp6-id.py`;
+  no capture in a booted image has been made yet. nizhod
+  does not check these settings. Read in NetworkManager 1.56.1's source and checked by
   `scripts/test-dhcp-hostname.py`; a capture in a booted image has not been made
   yet (the command is in that test).
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
