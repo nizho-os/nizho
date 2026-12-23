@@ -37,8 +37,9 @@ pub struct DnsEnforcer {
     /// The last check found a VPN that brings its own DNS server for all names (see
     /// `vpn_dns_links`), so the resolver file is kept without the catch-all domain.
     vpn_mode: std::sync::atomic::AtomicBool,
-    /// The VPN links last reported in the event log.
-    vpn_seen: Mutex<BTreeSet<String>>,
+    /// The VPN links last reported in the event log, and what the running resolver was seen
+    /// to do with names for each (see `vpn_names_seen`).
+    vpn_seen: Mutex<BTreeMap<String, VpnNames>>,
     /// The running resolver disagreed with the resolver file and was told once to read it
     /// again. Not repeated until they agree or the file is switched.
     resync_tried: std::sync::atomic::AtomicBool,
@@ -506,7 +507,7 @@ impl DnsEnforcer {
             prober,
             settle,
             vpn_mode: std::sync::atomic::AtomicBool::new(false),
-            vpn_seen: Mutex::new(BTreeSet::new()),
+            vpn_seen: Mutex::new(BTreeMap::new()),
             resync_tried: std::sync::atomic::AtomicBool::new(false),
             last_restart: Mutex::new(None),
             vpn_tls_off: Mutex::new(BTreeSet::new()),
@@ -727,24 +728,35 @@ impl DnsEnforcer {
         // such a device is taken out: a network that drops for a moment is back a second later.
         let text = without_unused_vpn_devices(&text, tools.sys);
         let r = read_status(tools.nmcli, self.probe.as_ref(), &text, normal, vpn_form, stub, &vpn).await;
-        // `vpn` has names only while the resolver file is in the VPN form. The VPN's server is
-        // asked for as long as that holds, whatever else this check found: an allowed network
-        // or a pause for a sign-in page changes the status, not where the VPN's names go.
-        self.note_vpn(Some(&vpn));
+        // `vpn` has names only while the resolver file is in the VPN form. What is written to
+        // the event log comes from the running resolver's status, not from the file: an allowed
+        // network or a pause for a sign-in page changes the status above, not where the VPN's
+        // names go, but a resolver that still has its own "~." does.
+        self.note_vpn(Some(&vpn_names_seen(&text, &vpn, stub)));
         (r, normal || vpn_form)
     }
 
-    /// Logs a VPN's DNS coming into use and going out of use, once each.
-    fn note_vpn(&self, in_use: Option<&BTreeSet<String>>) {
+    /// Logs a VPN's DNS coming into use and going out of use, once each. Each link comes with
+    /// what the running resolver was seen to do. When it could not be confirmed that names go
+    /// to the VPN's server and not to ours, the event says so; when another network's server
+    /// is asked beside the VPN's, it says that; and a new event follows when this changes.
+    fn note_vpn(&self, in_use: Option<&BTreeMap<String, VpnNames>>) {
         let Some(now) = in_use else { return };
         let mut seen = self.vpn_seen.lock().unwrap_or_else(|p| p.into_inner());
-        for name in now.difference(&seen) {
-            (self.log)("dns", "vpn-dns", &format!(
-                "The VPN on \"{}\" brings its own DNS server for all names, so names are looked up there and not at {}",
-                shown(name), self.tls_name
+        for (name, state) in now.iter().filter(|(n, c)| seen.get(*n) != Some(*c)) {
+            let (ev, rest) = match state {
+                VpnNames::Unconfirmed => ("vpn-dns-unconfirmed", format!(
+                    "but it could not be confirmed that names are looked up there and not at {}", self.tls_name)),
+                VpnNames::Taken => ("vpn-dns", format!(
+                    "so names are looked up there and not at {}", self.tls_name)),
+                VpnNames::Shared => ("vpn-dns", format!(
+                    "so names are looked up there and not at {}. Another connection's DNS server, usually that of the network you are on, is asked as well.", self.tls_name)),
+            };
+            (self.log)("dns", ev, &format!(
+                "The VPN on \"{}\" brings its own DNS server for all names, {rest}", shown(name)
             ));
         }
-        for name in seen.difference(now) {
+        for name in seen.keys().filter(|n| !now.contains_key(*n)) {
             (self.log)("dns", "vpn-dns-ended", &format!(
                 "The DNS server of the VPN on \"{}\" is no longer in use",
                 shown(name)
@@ -764,6 +776,46 @@ async fn resolver_status(tools: &Tools<'_>) -> Option<String> {
 /// Global scope, so nothing is known.
 fn global_catch_all(resolvectl: &str) -> Option<bool> {
     scopes(resolvectl).iter().any(|s| s.name.is_none()).then(|| global_routes_all(resolvectl))
+}
+
+/// What the running resolver was seen to do with names while a VPN brings its own DNS.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum VpnNames {
+    /// Not seen to go to the VPN's server only and not to ours.
+    Unconfirmed,
+    /// To the VPN's server, not to ours.
+    Taken,
+    /// To the VPN's server, not to ours, and also to the server of another link that has "~.":
+    /// a network the user allowed unencrypted DNS on gets that domain (`route_user_exceptions`).
+    /// It can also be a VPN of a kind `is_tunnel` does not know, so the text names no culprit.
+    Shared,
+}
+
+/// The VPN links the running resolver sends names to and not to our server: the Global
+/// scope is there without "~.", and the link has DNS servers, "~." and DNS among its current
+/// scopes. `vpn_dns_in_use` is the stricter check behind the status.
+fn vpn_links_taking_names(resolvectl: &str, vpn: &BTreeSet<String>) -> BTreeSet<String> {
+    if global_catch_all(resolvectl) != Some(false) { return BTreeSet::new(); }
+    scopes(resolvectl).into_iter()
+        .filter(Scope::asks_all)
+        .filter_map(|s| s.name)
+        .filter(|n| vpn.contains(n))
+        .collect()
+}
+
+/// For every VPN link, what the event log may say. `stub`: /etc/resolv.conf points programs
+/// at the local resolver; without that nothing is known about where names go. Another link
+/// counts as asked as well when it has DNS servers and "~.", also when the resolver shows it
+/// as unused at this moment (the caller has taken unused VPN devices out of the text).
+fn vpn_names_seen(resolvectl: &str, vpn: &BTreeSet<String>, stub: bool) -> BTreeMap<String, VpnNames> {
+    let taking = if stub { vpn_links_taking_names(resolvectl, vpn) } else { BTreeSet::new() };
+    let shared = scopes(resolvectl).iter().any(|s| s.has_dns && s.routes_all
+        && s.name.as_ref().is_some_and(|n| !vpn.contains(n)));
+    vpn.iter().map(|n| (n.clone(), match (taking.contains(n), shared) {
+        (false, _) => VpnNames::Unconfirmed,
+        (true, false) => VpnNames::Taken,
+        (true, true) => VpnNames::Shared,
+    })).collect()
 }
 
 /// The programs and paths a check uses. A struct so tests can point them elsewhere.
@@ -1729,8 +1781,10 @@ mod tests {
         assert_eq!(calls(), "systemctl reload-or-restart systemd-resolved\nresolvectl --no-pager status\nresolvectl dnsovertls wg9 no\nresolvectl --no-pager status\n");
         assert!(e.vpn_mode.load(std::sync::atomic::Ordering::SeqCst), "enforce keeps this form");
         assert_eq!(read_status(nm.path(), &NoNm, &text, false, true, true, &names).await.status, DnsStatus::VpnDns);
-        e.note_vpn(Some(&names));
-        e.note_vpn(Some(&names));
+        let seen = vpn_names_seen(&text, &names, true);
+        assert_eq!(seen.get("wg9"), Some(&VpnNames::Taken));
+        e.note_vpn(Some(&seen));
+        e.note_vpn(Some(&seen));
 
         // The next check finds it already done: nothing is run again.
         let before = calls();
@@ -1746,7 +1800,7 @@ mod tests {
         assert!(calls().ends_with("systemctl reload-or-restart systemd-resolved\nresolvectl --no-pager status\n"));
         assert!(!e.vpn_mode.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(read_status(nm.path(), &NoNm, &text, true, false, true, &names).await.status, DnsStatus::Encrypted);
-        e.note_vpn(Some(&names));
+        e.note_vpn(Some(&BTreeMap::new()));
         e.note_vpn(None);
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 2, "{events:?}");
@@ -2221,6 +2275,104 @@ mod tests {
         assert!(!e.restart_allowed(t0 + Duration::from_secs(599)));
         assert!(e.restart_allowed(t0 + RESTART_GAP));
         assert!(!e.restart_allowed(t0 + RESTART_GAP + Duration::from_secs(1)));
+    }
+
+    #[tokio::test]
+    async fn when_the_running_resolver_cannot_be_confirmed_the_log_says_so_and_nothing_loops() {
+        let b = ResolvedBench::new("stuck");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        b.flag("reload-keeps", true);
+        b.flag("restart-keeps", true);
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        let status = b.check(nm.path()).await;
+        assert!(b.running_all());
+        assert_eq!(status, DnsStatus::Degraded, "never the VPN's DNS while our server is still asked");
+        assert!(!healthy(status));
+        assert_eq!(b.messages(), ["vpn-dns-unconfirmed|The VPN on \"wg9\" brings its own DNS server for all names, but it could not be confirmed that names are looked up there and not at dns.quad9.net"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART]);
+        for _ in 0..5 { assert_eq!(b.check(nm.path()).await, DnsStatus::Degraded); }
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART], "tried once, not at every check");
+        assert_eq!(b.events(), ["vpn-dns-unconfirmed"]);
+        // Someone restarts the resolver by hand and it reads the file: now it is confirmed.
+        b.flag("global-all", false);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.events(), ["vpn-dns-unconfirmed", "vpn-dns"]);
+        assert_eq!(b.systemctl_calls(), [RELOAD, RESTART]);
+        b.flag("reload-keeps", false);
+        b.links(WIFI_STRICT);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert_eq!(b.events(), ["vpn-dns-unconfirmed", "vpn-dns", "vpn-dns-ended"]);
+    }
+
+    #[test]
+    fn the_log_reads_where_names_go_from_the_running_resolver() {
+        let vpn: BTreeSet<String> = ["tun0".to_string(), "wg9".to_string()].into();
+        let both = format!("{WIFI_STRICT}{VPN_PLAIN}{TUN_PLAIN}");
+        assert_eq!(vpn_links_taking_names(&format!("{GLOBAL}{both}"), &vpn), vpn);
+        // The global scope still has "~.": our server is asked too, for every VPN.
+        assert!(vpn_links_taking_names(&format!("{GLOBAL_ALL}{both}"), &vpn).is_empty());
+        // One VPN's link lost its servers or its domain: only the other is named.
+        let one: BTreeSet<String> = ["wg9".to_string()].into();
+        assert_eq!(vpn_links_taking_names(&format!("{GLOBAL}{VPN_PLAIN}Link 8 (tun0)\n DNS Domain: ~.\n"), &vpn), one);
+        // A device that is listed but not used takes no names.
+        assert!(vpn_links_taking_names(&format!("{GLOBAL}{VPN_UNUSED}"), &one).is_empty());
+        assert_eq!(vpn_names_seen(&format!("{GLOBAL}{VPN_UNUSED}"), &one, true).get("wg9"), Some(&VpnNames::Unconfirmed));
+        assert_eq!(vpn_names_seen(&format!("{GLOBAL}{VPN_PLAIN}"), &one, false).get("wg9"), Some(&VpnNames::Unconfirmed));
+        assert_eq!(vpn_links_taking_names(&format!("{GLOBAL}{VPN_PLAIN}{}", TUN_PLAIN.replace("~.", "corp.example")), &vpn), one);
+        // A link that is not one of the VPN's, and a status without a Global scope.
+        assert!(vpn_links_taking_names(&format!("{GLOBAL}{}", VPN_PLAIN.replace("wg9", "wlp2s0")), &vpn).is_empty());
+        assert!(vpn_links_taking_names(VPN_PLAIN, &vpn).is_empty());
+        assert_eq!(global_catch_all(VPN_PLAIN), None);
+        assert_eq!(global_catch_all(""), None);
+        assert_eq!(global_catch_all(GLOBAL), Some(false));
+        assert_eq!(global_catch_all(GLOBAL_ALL), Some(true));
+    }
+
+    #[tokio::test]
+    async fn on_a_network_allowed_unencrypted_dns_the_log_says_that_it_is_asked_as_well() {
+        let b = ResolvedBench::new("shared");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)"), ("wlp2s0", "Cafe", "0 (no)")]);
+        // The allowed network has "~." too: nizhod gives it that domain itself.
+        let cafe = format!("{WIFI} DNS Domain: ~.\n");
+        b.links(&format!("{cafe}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext, "never the VPN's DNS alone");
+        assert!(!b.running_all());
+        assert_eq!(b.messages(), ["vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net. Another connection's DNS server, usually that of the network you are on, is asked as well."]);
+        b.check(nm.path()).await;
+        assert_eq!(b.events(), ["vpn-dns"], "once");
+        // On to a network without that: a new event, without the addition.
+        b.links(&format!("{WIFI_STRICT}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(b.messages()[1], "vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net");
+        // Back on the allowed network, then the VPN ends.
+        b.links(&format!("{cafe}{VPN_PLAIN}"));
+        b.check(nm.path()).await;
+        assert!(b.messages()[2].ends_with("usually that of the network you are on, is asked as well."));
+        b.links(&cafe);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext);
+        assert_eq!(b.events(), ["vpn-dns", "vpn-dns", "vpn-dns", "vpn-dns-ended"]);
+        // A network link with "~." that is shown as unused right now still counts: it can be
+        // back before the next check. A VPN device left behind unused does not.
+        let vpn: BTreeSet<String> = ["wg9".to_string()].into();
+        let unused = format!("{GLOBAL}{WIFI} Current Scopes: none\n DNS Domain: ~.\n{VPN_PLAIN}");
+        assert_eq!(vpn_names_seen(&unused, &vpn, true).get("wg9"), Some(&VpnNames::Shared));
+        let c = ResolvedBench::new("shared2");
+        c.links(&format!("{WIFI_STRICT}{VPN_PLAIN}{}", TUN_PLAIN.replace("Scopes: DNS LLMNR/IPv4", "Scopes: none")));
+        assert_eq!(c.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(c.messages(), ["vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net"]);
+        // Another VPN that is known as one is not "another connection".
+        let two: BTreeSet<String> = ["tun0".to_string(), "wg9".to_string()].into();
+        assert!(vpn_names_seen(&format!("{GLOBAL}{VPN_PLAIN}{TUN_PLAIN}"), &two, true).values().all(|v| *v == VpnNames::Taken));
+    }
+
+    #[tokio::test]
+    async fn without_the_local_resolver_in_resolv_conf_nothing_is_said_about_where_names_go() {
+        let b = VpnBench::new("nostub");
+        let nm = FakeNmcli::new(&[("wg9", "Work VPN", "-1 (default)")]);
+        std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+        let (r, _) = b.e.check(&b.tools(nm.path()), false, format!("{GLOBAL}{WIFI_STRICT}{VPN_PLAIN}")).await;
+        assert_eq!(r.status, DnsStatus::Degraded);
+        assert_eq!(b.events(), ["vpn-dns-unconfirmed"]);
     }
 
     #[test]
