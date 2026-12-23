@@ -32,10 +32,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 A = 1.5             # pixels a unit: letters, prompt box, dots
-AF = 1.0            # pixels a unit: the animation frames (soft light; small keeps memory low)
+AF = 1.0            # pixels a unit: the animation frames (small keeps memory low)
 FPS = 50            # frames a second of the opening (the flight is quick; 25 looks jerky)
 S = 280             # height of the mark, in units
-MARGIN = 44         # room round the mark for the glow, in units
+MARGIN = 44         # room round the mark in the glint frames, in units (MARK_K follows from it)
 SS = 3              # supersampling for the outlines
 
 GREEN = np.array([0.302, 0.706, 0.569])      # #4db491, Nizho's splash green
@@ -62,7 +62,6 @@ T = {"line": 3.0, "letters": 3.3, "open": 4.25, "tag": 4.75, "glint": 5.2}
 MARK_H = 300                    # the mark's frame, shown this tall (units)
 MARK_DY, WORD_DY, LINE_DY = 420 - 540, 668 - 540, 725 - 540   # LINE_DY: the line's middle; it is 2 units thick
 LINE_HALF = 280                 # each half of the line when fully drawn (units)
-LINE_PAD = 18                   # room round the line for its glow (units)
 WORD_SIZE, WORD_TRACK = 70, 80  # NIZHO: font size and letter gap (units)
 WORD_RISE = 34                  # how far each letter rises from (units); used by nizho.script
 TAG = "OPERATING SYSTEM"
@@ -108,12 +107,6 @@ def grow(m):
     g = m.copy()
     g[1:] |= m[:-1]; g[:-1] |= m[1:]; g[:, 1:] |= m[:, :-1]; g[:, :-1] |= m[:, 1:]
     return g
-
-
-def erode(m):
-    e = m.copy()
-    e[1:] &= m[:-1]; e[:-1] &= m[1:]; e[:, 1:] &= m[:, :-1]; e[:, :-1] &= m[:, 1:]
-    return e
 
 
 def components(mask):
@@ -163,13 +156,6 @@ def cut_logo(path):
     return im.astype(np.float32) / 255, parts
 
 
-def inner_distance(m):
-    d = np.zeros(m.shape, np.float32); cur = m.copy()
-    while cur.any():
-        d += cur; cur = erode(cur)
-    return d
-
-
 def trace(mask):
     """The outer boundary of a part, in order (Moore neighbour tracing), as (y, x) points."""
     h, w = mask.shape
@@ -214,9 +200,6 @@ class Mark:
     def __init__(self, logo):
         self.path = logo
         self.rgba, parts = cut_logo(logo)
-        self.parts = [p.astype(np.float32) for p in parts]
-        self.dist = [inner_distance(p) for p in parts]
-        self.dmax = [d.max() for d in self.dist]
         h0, w0 = self.rgba.shape[:2]
         self.h0, self.w0 = h0, w0
         self.sc = S * AF / h0                                    # frame pixels a logo pixel
@@ -231,31 +214,10 @@ class Mark:
         rib = self.cont[0]
         self.apex = rib[np.argmin(rib[:, 0])]
         self.starts = [int(np.argmin(np.hypot(c[:, 0] - self.apex[0], c[:, 1] - self.apex[1]))) for c in self.cont]
-        full = self.layer([1, 1, 1], 0)
-        self.halo = blur(full[..., 3], 20 * AF)
 
     def at(self, pt, ss=1):
         y, x = pt
         return ((self.ox + x * self.sc) * ss, (self.oy + y * self.sc) * ss)
-
-    def layer(self, fill, flash):
-        """The real mark, each part revealed from its outline inward by fill[k] (0..1)."""
-        a = np.zeros((self.h0, self.w0), np.float32)
-        for k in range(3):
-            if fill[k] <= 0:
-                continue
-            thr = fill[k] * (self.dmax[k] + 18)
-            a += self.parts[k] * np.clip((thr - self.dist[k]) / 18, 0, 1)
-        src = self.rgba.copy()
-        src[..., 3] *= np.clip(a, 0, 1)
-        if flash > 0:
-            w = (self.parts[0] * flash)[..., None]       # fresh light on the ribbon; stones stay stone
-            src[..., :3] = src[..., :3] * (1 - w) + (GREEN * 0.4 + LIGHT * 0.6) * w
-        im = Image.fromarray((np.clip(src, 0, 1) * 255).astype(np.uint8), "RGBA").resize(
-            (int(round(self.w0 * self.sc)), int(round(self.h0 * self.sc))), Image.LANCZOS)
-        out = Image.new("RGBA", (self.rw, self.rh))
-        out.alpha_composite(im, (int(round(self.ox)), int(round(self.oy))))
-        return np.asarray(out).astype(np.float32) / 255
 
     def glint(self, g):
         """A short light running along the ribbon's outline, G of the way round (0..1)."""
@@ -467,8 +429,7 @@ def main():
     fsize = (int(round(fl.cw * m.sc)), int(round(fl.ch * m.sc)))
     for i in range(n):
         fl.frame(min(i / FPS, T_END), fsize).save(os.path.join(out, f"a{i}.png"), optimize=True)
-    # ---- the resting glow (breathes) and the glint that runs along the ribbon now and then ----
-    save_light(m.halo[..., None] * GREEN * 0.16, 0, os.path.join(out, "halo.png"))
+    # ---- the glint that runs along the ribbon now and then ----
     for i in range(N_GLINT):
         save_light(m.glint((i + 0.5) / N_GLINT), 0, os.path.join(out, f"g{i}.png"))
 
@@ -528,23 +489,14 @@ def main():
         img.save(os.path.join(out, f"o{j}.png"), optimize=True)
 
     # ---- the horizon line: its two halves as gradient pictures, drawn at full length; nizho.script
-    # scales them by width. Outer end clear, brightest at the centre end, with a soft glow round it. ----
-    lw, lh = int(round((LINE_HALF + 2 * LINE_PAD) * A)), int(round((2 + 2 * LINE_PAD) * A))
-    body = np.zeros((lh, lw), np.float32)
-    r0, r1 = int(round(LINE_PAD * A)), int(round((LINE_PAD + 2) * A))
-    c0, c1 = int(round(LINE_PAD * A)), int(round((LINE_PAD + LINE_HALF) * A))
-    u = (np.arange(c0, c1) - c0 + 0.5) / (c1 - c0)           # 0 at the outer end, 1 at the centre end
-    body[r0:r1, c0:c1] = np.clip(u / 0.7, 0, 1)[None, :]
+    # scales them by width. Outer end clear, brightest at the centre end. ----
+    lw, lh = px(LINE_HALF), px(2)
+    u = (np.arange(lw) + 0.5) / lw                           # 0 at the outer end, 1 at the centre end
     col = np.where((u < 0.7)[:, None], np.array([123, 224, 184]),
                    np.array([123, 224, 184]) + (u[:, None] - 0.7) / 0.3 * (np.array([200, 255, 232]) - np.array([123, 224, 184]))) / 255
-    colour = np.zeros((lh, lw, 3), np.float32); colour[:] = np.array([123, 224, 184]) / 255
-    colour[r0:r1, c0:c1] = col[None]
-    rect = np.zeros((lh, lw), np.float32); rect[r0:r1, c0:c1] = 1
-    glow = blur(rect, 6 * A) * 0.5                           # box-shadow 0 0 12px at half strength
-    a_out = body + glow * (1 - body)
-    rgb_out = (colour * body[..., None] + (G_HEX[0] / 255, G_HEX[1] / 255, G_HEX[2] / 255) * (glow * (1 - body))[..., None]) \
-        / np.maximum(a_out, 1e-4)[..., None]
-    left = np.dstack([np.clip(rgb_out, 0, 1), a_out])
+    left = np.zeros((lh, lw, 4), np.float32)
+    left[..., :3] = col[None]
+    left[..., 3] = np.clip(u / 0.7, 0, 1)[None, :]
     for name, arr in (("lineL.png", left), ("lineR.png", left[:, ::-1])):
         Image.fromarray((arr * 255 + 0.5).astype(np.uint8), "RGBA").save(os.path.join(out, name), optimize=True)
 
@@ -571,7 +523,7 @@ def main():
              f"global.A = {A};", f"global.AF = {AF};",
              f"global.MARK_K = {MARK_H / h:.6f};",
              f"global.MARK_DY = {MARK_DY};", f"global.WORD_DY = {WORD_DY};", f"global.LINE_DY = {LINE_DY};",
-             f"global.LINE_HALF = {LINE_HALF};", f"global.LINE_PAD = {LINE_PAD};", f"global.WORD_RISE = {WORD_RISE};",
+             f"global.LINE_HALF = {LINE_HALF};", f"global.WORD_RISE = {WORD_RISE};",
              f"global.T_LINE = {T['line']};", f"global.T_LETTERS = {T['letters']};", f"global.T_OPEN = {T['open']};",
              f"global.T_TAG = {T['tag']};", f"global.T_GLINT = {T['glint']};",
              f"global.TAG_N = {len(TAG)};", f"global.TAG_SIZE = {TAG_SIZE};",

@@ -4,8 +4,8 @@
 // as it travels, and comes down onto the stones to form the mark (3.05 s). Then a line of
 // light draws out under the mark like a horizon, the letters of NIZHO rise from it one by one, the
 // line opens in the middle and OPERATING SYSTEM settles into the gap, and a glint runs once across
-// the name (6.3 s). Then it rests: the glow breathes, and now and then a glint runs along the
-// ribbon, so a slow start still shows that something is happening.
+// the name (6.3 s). Then it rests, and now and then a glint runs along the ribbon, so a slow
+// start still shows that something is happening.
 // Shutting down or restarting: the beats play backwards (the tagline goes, the line closes, the
 // letters sink, the line draws back in), the ribbon lifts off and flies back out the way it came,
 // and the two stones breathe there until the power goes.
@@ -30,7 +30,6 @@ global.BOX_DY = 326;
 global.STATUS_DY = 270;
 global.MSG_DY = 420;
 global.STORY = 6.3;                           // the last beat (the glint across the name) ends here
-global.OPENED = 3.05;                         // the opening frames end, the mark is formed
 global.LAST = (global.NA - 1) / global.FPS;   // story time of the last opening frame
 global.HOLD = 0.55;                           // shutdown ends on this moment: the stones alone
 
@@ -55,7 +54,7 @@ fun scaled(img, a) {
     return img.Scale(Math.Int(img.GetWidth() * k + 0.5), Math.Int(img.GetHeight() * k + 0.5));
 }
 
-// The same, drawn K times larger (the opening frames and the glow are shown at a size of their own).
+// The same, drawn K times larger (the opening and glint frames are shown at a size of their own).
 fun scaledk(img, a, k) {
     local.s = global.f * k / a;
     return img.Scale(Math.Int(img.GetWidth() * local.s + 0.5), Math.Int(img.GetHeight() * local.s + 0.5));
@@ -143,7 +142,6 @@ fun sprite_at(z) {
 }
 
 // --- pictures and sprites --------------------------------------------------------------------------
-halo.src = Image("halo.png");    halo.sprite = sprite_at(2);
 anim.sprite = sprite_at(3);
 glint.sprite = sprite_at(4);
 global.acur = -1;
@@ -218,7 +216,7 @@ fun show_wglint(p) {
 }
 
 // The horizon line. GROW (0..1) is how far it has drawn out from the middle, OPEN (0..1) how far it
-// has opened in the middle. Each half is one picture scaled by width, with room for its glow at both ends.
+// has opened in the middle. Each half is one picture scaled by width.
 fun show_line(grow, open) {
     local.vis = 1;
     if (global.prompting == 1) local.vis = 0;
@@ -230,7 +228,7 @@ fun show_line(grow, open) {
         line[1].sprite.SetOpacity(0);
     } else {
         local.k = local.seg / global.LINE_HALF * global.f;
-        local.w = Math.Int((global.LINE_HALF + 2 * global.LINE_PAD) * local.k + 0.5);
+        local.w = Math.Int(global.LINE_HALF * local.k + 0.5);
         local.h = Math.Int(line[0].src.GetHeight() * global.f / global.A + 0.5);
         if (local.w != global.line_w) {
             global.line[0].image = line[0].src.Scale(local.w, local.h);
@@ -239,10 +237,9 @@ fun show_line(grow, open) {
             line[1].sprite.SetImage(global.line[1].image);
             global.line_w = local.w;
         }
-        local.padpx = global.LINE_PAD * local.k;
         local.y = Math.Int(global.cy + global.LINE_DY * global.f - local.h / 2);
-        line[0].sprite.SetX(Math.Int(global.cx - local.gap * global.f + local.padpx - local.w));
-        line[1].sprite.SetX(Math.Int(global.cx + local.gap * global.f - local.padpx));
+        line[0].sprite.SetX(Math.Int(global.cx - local.gap * global.f - local.w));
+        line[1].sprite.SetX(Math.Int(global.cx + local.gap * global.f));
         line[0].sprite.SetY(local.y);
         line[1].sprite.SetY(local.y);
         line[0].sprite.SetOpacity(local.op);
@@ -314,9 +311,6 @@ fun layout() {
     geometry();
     global.acur = -1;     // reload the current frames at the new size
     global.gcur = -1;
-    global.halo.image = scaledk(halo.src, global.AF, 2 * global.MARK_K);
-    halo.sprite.SetImage(global.halo.image);
-    put(halo.sprite, global.halo.image, 0, global.MARK_DY);
     global.wcur = -1;
     global.line_w = -1;
     for (i = 0; i < 5; i++) {
@@ -364,7 +358,6 @@ fun draw_bar() {
 // --- starting: the opening, the Horizon beats, then the rest ----------------------------------------
 fun story(t) {
     show_frame(t, 1);
-    halo.sprite.SetOpacity(ease(seg(t, global.OPENED, global.OPENED + 0.55)) * (0.35 + 0.25 * (0.5 + 0.5 * Math.Sin(1.6 * (t - global.OPENED)))));
     show_glint(-1, 0);
     show_line(eout(seg(t, global.T_LINE, global.T_LINE + 0.7)), eio(seg(t, global.T_OPEN, global.T_OPEN + 0.8)));
     for (local.k = 0; local.k < 5; local.k++) {
@@ -376,7 +369,6 @@ fun story(t) {
 
 fun rest(r) {
     show_frame(global.LAST, 1);
-    halo.sprite.SetOpacity(0.35 + 0.25 * (0.5 + 0.5 * Math.Sin(1.6 * (r + global.STORY - global.OPENED))));
     g = -1;
     if (r > 1.6) {
         rr = r - 1.6;
@@ -399,7 +391,6 @@ fun leave(t) {
         show_letter(local.k, 1 - ease(seg(t, 0.1 + 0.04 * local.k, 0.45 + 0.04 * local.k)));
     }
     show_wglint(-1);
-    halo.sprite.SetOpacity(0);
     show_glint(-1, 0);
     T = global.LAST - (global.LAST - global.HOLD) * inout(seg(t, 0.8, 2.75));
     op = 1;
