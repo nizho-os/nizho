@@ -1,0 +1,492 @@
+//! The pieces the system pages are drawn with: list rows, the 24 px name, lines of
+//! facts and switches, buttons and the empty state. Sizes are those of the approved
+//! stills (design-sources/system-apps-22dec). Icons are Phosphor (MIT, see
+//! icons/PHOSPHOR-LICENSE.txt); colours are the tokens of nizho-shell-common.
+
+use gtk4::prelude::*;
+use gtk4::{accessible::Property, pango, Align, Orientation};
+
+pub const CSS: &str = "
+.t-list-title { font-family: 'Noto Serif', serif; font-size: 20px; font-weight: 500; color: @text_hi; }
+.t-name  { font-family: 'Noto Serif', serif; font-size: 24px; font-weight: 500; color: @text_hi; }
+.t-head  { font-size: 12px; font-weight: 600; color: @text_lo; }
+.t-body  { font-size: 14px; font-weight: 500; color: @text_hi; }
+.t-text  { font-size: 14px; color: @text_hi; line-height: 1.45; }
+.t-dim   { font-size: 14px; color: @text_lo; }
+.t-small { font-size: 12px; color: @text_lo; }
+.ic      { color: @text_lo; }
+.ic-hi   { color: @text_hi; }
+.ic-warn { color: @warn; }
+.b-list  { background: @bg_raised; }
+.b-rule  { background: @border_ui; min-width: 1px; }
+headerbar.tall { min-height: 68px; padding: 0 10px 0 6px; }
+list.b-nav { background: transparent; }
+list.b-nav > row { border-radius: 8px; padding: 0; background: transparent; margin-bottom: 1px; }
+list.b-nav > row:hover { background: @row_hover; }
+list.b-nav > row:selected { background: @row_sel; }
+.b-list.folded list.b-nav > row:selected { background: transparent; }
+list.b-nav > row:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+list.lines { background: transparent; border-top: 1px solid @border_ui; border-bottom: 1px solid @border_ui; }
+list.lines > row { background: transparent; padding: 0; border-bottom: 1px solid @border_ui; }
+list.lines > row:last-child { border-bottom: none; }
+button.b { min-height: 32px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+button.quiet { background: transparent; box-shadow: inset 0 0 0 1px @border_emph; }
+button.sq { min-width: 32px; min-height: 32px; padding: 0; border-radius: 8px; }
+button.sq:focus-visible { outline: 2px solid @accent_color; outline-offset: 0; }
+button.quiet:hover { background: @row_hover; }
+button.ink { background: @text_hi; color: @bg_base; }
+button.ink:hover { background: alpha(@text_hi, 0.86); }
+flowbox.b-buttons > flowboxchild { padding: 0; }
+button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
+.b-page switch { background: mix(@text_muted, @bg_base, 0.15); }
+.b-page switch:checked { background: @accent; }
+.b-page switch:disabled { filter: none; opacity: 0.45; }
+.b-page scale { padding: 4px 0 0 0; min-height: 20px; }
+.b-page scale trough { min-height: 4px; background: @border_emph; border-radius: 2px; }
+.b-page scale highlight { min-height: 4px; background: @accent; border-radius: 2px; }
+.b-page scale slider { min-width: 16px; min-height: 16px; margin: -7px; background: #ffffff; border: 1px solid @text_lo; box-shadow: none; }
+.b-page scale:focus-visible slider { outline: 2px solid @accent_color; outline-offset: 2px; }
+.t-warn  { color: @warn; }
+.t-num   { font-size: 32px; font-weight: 700; letter-spacing: 2px; color: @text_hi; }
+.t-lead  { font-size: 17px; font-weight: 700; color: @text_hi; }
+.b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
+.b-page button.b-open:hover { background: @bg_overlay; }
+.b-page button.b-open:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+";
+
+/// Adds the pages' stylesheet; call once, after the app's look is being followed.
+pub fn install_css() {
+    let Some(display) = gtk4::gdk::Display::default() else { return };
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_data(CSS);
+    gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+/// A decorative icon: the words beside it carry the meaning.
+pub fn icon(name: &str, size: i32, class: &str) -> gtk4::Image {
+    let image = gtk4::Image::builder()
+        .icon_name(format!("nizho-{name}-symbolic"))
+        .pixel_size(size)
+        .valign(Align::Center)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .build();
+    image.add_css_class(class);
+    image
+}
+
+pub use nizho_shell_common::plain_text as clean;
+
+/// One line of text, cut with an ellipsis when there is no room.
+pub fn label(text: &str, class: &str) -> gtk4::Label {
+    let text = clean(text);
+    let label = gtk4::Label::builder().label(&text).xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
+    label.add_css_class(class);
+    label
+}
+
+/// Text that wraps onto more lines instead of being cut.
+pub fn paragraph(text: &str, class: &str) -> gtk4::Label {
+    let label = gtk4::Label::builder()
+        .label(clean(text))
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .build();
+    label.add_css_class(class);
+    label
+}
+
+fn heading(text: &str, class: &str) -> gtk4::Label {
+    let label = gtk4::Label::builder()
+        .label(clean(text))
+        .xalign(0.0)
+        .ellipsize(pango::EllipsizeMode::End)
+        .accessible_role(gtk4::AccessibleRole::Heading)
+        .build();
+    label.add_css_class(class);
+    label
+}
+
+/// Lets a label give way to what stands beside it instead of pushing it out.
+fn flexible(label: &gtk4::Label) {
+    label.set_width_chars(1);
+    label.set_max_width_chars(1);
+    label.set_hexpand(true);
+}
+
+fn margins(widget: &impl IsA<gtk4::Widget>, top: i32, end: i32, bottom: i32, start: i32) {
+    widget.set_margin_top(top);
+    widget.set_margin_end(end);
+    widget.set_margin_bottom(bottom);
+    widget.set_margin_start(start);
+}
+
+// ── the list in the middle ──────────────────────────────────────────────────
+
+/// One row of the list in the middle.
+#[derive(Clone, Default, PartialEq)]
+pub struct Item {
+    /// What the page calls this row; the list reports it back.
+    pub key: String,
+    /// Phosphor icon name without the "nizho-" prefix.
+    pub icon: &'static str,
+    pub name: String,
+    /// Second line, only when there is something to say.
+    pub sub: Option<String>,
+    /// A short word at the end ("Saved", "Off").
+    pub end: Option<String>,
+    /// Icon at the end, with the words a screen reader says for it.
+    pub mark: Option<(&'static str, &'static str)>,
+    /// Said for the row's own icon when it carries information (signal strength).
+    pub icon_says: Option<&'static str>,
+    /// The thing in use now: its icon is drawn in the text colour.
+    pub strong: bool,
+}
+
+impl Item {
+    pub fn new(key: &str, icon: &'static str, name: &str) -> Self {
+        Item { key: key.into(), icon, name: name.into(), ..Item::default() }
+    }
+
+    /// Everything the row shows, in the order it is read out.
+    pub fn spoken(&self) -> String {
+        let parts = [
+            Some(self.name.as_str()),
+            self.sub.as_deref(),
+            self.icon_says,
+            self.end.as_deref(),
+            self.mark.map(|m| m.1),
+        ];
+        clean(&parts.into_iter().flatten().collect::<Vec<_>>().join(", "))
+    }
+
+    pub fn row(&self) -> gtk4::ListBoxRow {
+        let line = gtk4::Box::new(Orientation::Horizontal, 12);
+        margins(&line, 0, 12, 0, 12);
+        line.set_height_request(if self.sub.is_some() { 56 } else { 44 });
+        line.append(&icon(self.icon, 20, if self.strong { "ic-hi" } else { "ic" }));
+        let text = gtk4::Box::new(Orientation::Vertical, 1);
+        text.set_valign(Align::Center);
+        let name = label(&self.name, "t-body");
+        flexible(&name);
+        text.append(&name);
+        if let Some(sub) = &self.sub {
+            let sub = label(sub, "t-small");
+            flexible(&sub);
+            text.append(&sub);
+        }
+        line.append(&text);
+        if let Some(end) = &self.end {
+            line.append(&label(end, "t-small"));
+            // A short word must not be cut to "…" by a long name beside it.
+            if let Some(word) = line.last_child().and_downcast::<gtk4::Label>() {
+                word.set_ellipsize(pango::EllipsizeMode::None);
+            }
+        }
+        if let Some((mark, _)) = self.mark {
+            line.append(&icon(mark, 16, if mark == "warning-circle" { "ic-warn" } else { "ic" }));
+        }
+        let row = gtk4::ListBoxRow::new();
+        row.set_child(Some(&line));
+        row.set_widget_name(&self.key);
+        row.set_tooltip_text(Some(&clean(&self.name)));
+        row.update_property(&[Property::Label(&self.spoken())]);
+        row
+    }
+}
+
+/// The title above the list, with the page's main switch where it has one.
+pub fn list_title(title: &str, main_switch: Option<&gtk4::Switch>) -> gtk4::Box {
+    let line = gtk4::Box::new(Orientation::Horizontal, 14);
+    line.append(&heading(title, "t-list-title"));
+    if let Some(switch) = main_switch {
+        line.append(switch);
+    }
+    line
+}
+
+/// A heading above a group of rows in the list.
+pub fn group_heading(text: &str) -> gtk4::Label {
+    let label = heading(text, "t-head");
+    margins(&label, 12, 16, 4, 20);
+    label
+}
+
+// ── the details on the right ────────────────────────────────────────────────
+
+/// What is open: its icon, its name set large, and one line about it.
+pub fn name_header(icon_name: &str, name: &str, sub: &str, icon_class: &str) -> gtk4::Box {
+    let line = gtk4::Box::new(Orientation::Horizontal, 14);
+    line.set_hexpand(true);
+    line.append(&icon(icon_name, 32, icon_class));
+    let text = gtk4::Box::new(Orientation::Vertical, 0);
+    text.set_valign(Align::Center);
+    text.set_hexpand(true);
+    // Room above and below when the name takes two lines.
+    text.set_margin_top(8);
+    text.set_margin_bottom(8);
+    // Not `flexible`: the header bar gives this its natural width, cut only when the window is narrow.
+    let title = heading(name, "t-name");
+    title.set_tooltip_text(Some(&title.text()));
+    // A long name takes a second line rather than losing its end.
+    title.set_wrap(true);
+    title.set_wrap_mode(pango::WrapMode::WordChar);
+    title.set_lines(2);
+    let under = label(sub, "t-small");
+    under.set_tooltip_text(Some(&under.text()));
+    text.append(&title);
+    text.append(&under);
+    line.append(&text);
+    line
+}
+
+/// A switch that says what it switches. GTK reports its on or off state itself.
+pub fn switch(name: &str, on: bool) -> gtk4::Switch {
+    let switch = gtk4::Switch::builder().active(on).valign(Align::Center).build();
+    switch.update_property(&[Property::Label(name)]);
+    switch
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    /// Outlined: the usual button.
+    Quiet,
+    /// Filled: the one main action of a page.
+    Ink,
+}
+
+pub fn button(text: &str, kind: Kind, icon_name: Option<&str>) -> gtk4::Button {
+    let line = gtk4::Box::new(Orientation::Horizontal, 8);
+    line.set_halign(Align::Center);
+    if let Some(name) = icon_name {
+        line.append(&icon(name, 16, "btn-icon"));
+    }
+    line.append(&gtk4::Label::new(Some(text)));
+    let button = gtk4::Button::builder().child(&line).valign(Align::Center).build();
+    button.add_css_class("b");
+    button.add_css_class(if kind == Kind::Ink { "ink" } else { "quiet" });
+    button.update_property(&[Property::Label(text)]);
+    button
+}
+
+/// A small button that is only an icon; `name` is what it does.
+pub fn icon_button(icon_name: &str, name: &str) -> gtk4::Button {
+    let button = gtk4::Button::builder().child(&icon(icon_name, 18, "ic")).valign(Align::Center).build();
+    button.add_css_class("flat");
+    button.add_css_class("sq");
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[Property::Label(name)]);
+    button
+}
+
+/// Buttons side by side; they wrap to a new line when the window is narrow.
+pub fn buttons(list: &[&gtk4::Button]) -> gtk4::Widget {
+    let flow = gtk4::FlowBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .column_spacing(8)
+        .row_spacing(8)
+        .max_children_per_line(list.len().max(1) as u32)
+        .halign(Align::Start)
+        .focusable(false)
+        .build();
+    flow.add_css_class("b-buttons");
+    for b in list {
+        flow.append(*b);
+        // The holder GTK puts around each button is not a second stop for Tab.
+        if let Some(holder) = b.parent() {
+            holder.set_focusable(false);
+        }
+    }
+    flow.upcast()
+}
+
+/// One line of a section: what it is on the left, its value or control on the right.
+pub struct Fact {
+    line: gtk4::Box,
+    height: i32,
+}
+
+/// A line the page lays out itself (a slider under its name).
+pub fn custom(line: gtk4::Box, height: i32) -> Fact {
+    Fact { line, height }
+}
+
+/// A line with a value that can only be read.
+pub fn fact(key: &str, value: &str) -> Fact {
+    let shown = label(value, "t-dim");
+    shown.set_xalign(1.0);
+    // A short value stays on one line; a long one wraps without squeezing the name.
+    shown.set_width_chars((value.chars().count() + 2).min(20) as i32);
+    shown.set_max_width_chars(28);
+    shown.set_wrap(true);
+    shown.set_wrap_mode(pango::WrapMode::WordChar);
+    shown.set_ellipsize(pango::EllipsizeMode::None);
+    shown.set_justify(gtk4::Justification::Right);
+    control(key, None, &shown)
+}
+
+/// A line with something on the right: a switch, a level, a button.
+pub fn control(key: &str, sub: Option<&str>, widget: &impl IsA<gtk4::Widget>) -> Fact {
+    let widget: &gtk4::Widget = widget.upcast_ref();
+    let line = gtk4::Box::new(Orientation::Horizontal, 16);
+    line.set_height_request(if sub.is_some() { 56 } else { 44 });
+    let text = gtk4::Box::new(Orientation::Vertical, 1);
+    text.set_valign(Align::Center);
+    text.set_hexpand(true);
+    text.append(&paragraph(key, "t-body"));
+    if let Some(sub) = sub {
+        margins(&text, 6, 0, 6, 0);
+        text.append(&paragraph(sub, "t-small"));
+        widget.update_property(&[Property::Description(sub)]);
+    }
+    line.append(&text);
+    widget.set_valign(Align::Center);
+    line.append(widget);
+    Fact { line, height: if sub.is_some() { 56 } else { 44 } }
+}
+
+/// A line with an icon and two lines of text: "Cable, Wired connection 1".
+pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::Widget>) -> Fact {
+    let line = gtk4::Box::new(Orientation::Horizontal, 12);
+    line.set_height_request(if sub.is_some() { 56 } else { 44 });
+    line.append(&icon(icon_name, 20, "ic"));
+    let text = gtk4::Box::new(Orientation::Vertical, 1);
+    text.set_valign(Align::Center);
+    text.set_hexpand(true);
+    text.append(&paragraph(name, "t-body"));
+    if let Some(sub) = sub {
+        margins(&text, 6, 0, 6, 0);
+        text.append(&paragraph(sub, "t-small"));
+    }
+    line.append(&text);
+    if let Some(end) = end {
+        line.append(end);
+    }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 } }
+}
+
+/// A headed group of lines. The lines themselves are not stops for Tab; the
+/// switches and buttons in them are.
+/// A name over its value, with a control at the end (the Share page).
+pub fn entry_line(key: &str, value: &gtk4::Label, end: &gtk4::Button) -> Fact {
+    let line = gtk4::Box::new(Orientation::Horizontal, 12);
+    let text = gtk4::Box::new(Orientation::Vertical, 0);
+    text.set_hexpand(true);
+    text.set_valign(Align::Center);
+    text.append(&label(key, "t-small"));
+    text.append(value);
+    line.append(&text);
+    end.set_valign(Align::Center);
+    line.append(end);
+    custom(line, 56)
+}
+
+pub fn entry_words(key: &str, value: &str, end: &gtk4::Button) -> Fact {
+    let value = label(value, "t-body");
+    value.set_tooltip_text(Some(&value.text()));
+    entry_line(key, &value, end)
+}
+
+pub fn section(title: &str, facts: Vec<Fact>) -> gtk4::Box {
+    let group = gtk4::Box::new(Orientation::Vertical, 8);
+    if !title.is_empty() {
+        group.append(&heading(title, "t-head"));
+    }
+    let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).build();
+    list.add_css_class("lines");
+    if !title.is_empty() {
+        list.update_property(&[Property::Label(title)]);
+    }
+    for fact in facts {
+        fact.line.set_height_request(fact.height);
+        let row = gtk4::ListBoxRow::builder().activatable(false).selectable(false).focusable(false).child(&fact.line).build();
+        list.append(&row);
+    }
+    group.append(&list);
+    group
+}
+
+/// Nothing to list (off, no card, nothing found): a large icon, what is so, and
+/// what can be done. The page puts its buttons and lines after this.
+pub fn empty(icon_name: &str, title: &str, text: &str) -> gtk4::Box {
+    let line = gtk4::Box::new(Orientation::Horizontal, 18);
+    line.append(&icon(icon_name, 44, "ic-hi"));
+    let words = gtk4::Box::new(Orientation::Vertical, 1);
+    words.set_valign(Align::Center);
+    words.set_hexpand(true);
+    let title = heading(title, "t-name");
+    title.set_wrap(true);
+    title.set_ellipsize(pango::EllipsizeMode::None);
+    words.append(&title);
+    words.append(&paragraph(text, "t-dim"));
+    line.append(&words);
+    line
+}
+
+// ── focus across a rebuild ──────────────────────────────────────────────────
+
+/// Widgets a page may rebuild under the keyboard carry a name starting with this.
+pub const KEEP: &str = "k:";
+
+/// The name of the rebuildable control that has the keyboard, if one inside `within` has it.
+pub fn focused_name(within: &impl IsA<gtk4::Widget>) -> Option<String> {
+    let mut at = within.as_ref().root()?.focus()?;
+    if !at.is_ancestor(within) {
+        return None;
+    }
+    loop {
+        if at.widget_name().starts_with(KEEP) {
+            return Some(at.widget_name().to_string());
+        }
+        at = at.parent()?;
+    }
+}
+
+/// Gives the keyboard back to the control of that name.
+pub fn focus_named(within: &gtk4::Widget, name: &str) -> bool {
+    if within.widget_name() == name {
+        return within.grab_focus();
+    }
+    let mut child = within.first_child();
+    while let Some(widget) = child {
+        if focus_named(&widget, name) {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_read_out_with_everything_it_shows() {
+        let mut item = Item::new("k", "wifi-high", "Banyan-5G");
+        assert_eq!(item.spoken(), "Banyan-5G");
+        item.sub = Some("Connected".into());
+        item.icon_says = Some("strong signal");
+        item.end = Some("Saved".into());
+        item.mark = Some(("lock-simple", "has a password"));
+        assert_eq!(item.spoken(), "Banyan-5G, Connected, strong signal, Saved, has a password");
+    }
+
+    #[test]
+    fn every_icon_these_pages_name_is_shipped() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor/scalable/actions");
+        for n in ["wifi-high", "wifi-medium", "wifi-low", "lock-simple", "broadcast", "plus", "qr-code", "check", "caret-right",
+                  "dots-three", "wifi-slash", "wifi-x", "computer-tower", "device-mobile", "warning-circle", "bluetooth",
+                  "speaker-high", "arrows-clockwise", "speaker-x", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
+                  "browser", "wall", "app-window", "caret-left", "keyboard", "copy", "eye", "eye-slash", "headphones", "headset", "microphone", "monitor", "shield-check"] {
+            assert!(dir.join(format!("nizho-{n}-symbolic.svg")).is_file(), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_row_read_out_carries_no_control_or_reordering_characters() {
+        let mut item = Item::new("k", "wifi-high", "Cafe\n\u{202e}gpj");
+        item.sub = Some("a\u{1b}b".into());
+        assert_eq!(item.spoken(), "Cafegpj, ab");
+    }
+}

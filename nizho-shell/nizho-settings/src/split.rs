@@ -1,0 +1,366 @@
+//! The list in the middle and the details on the right, in one window. Narrower,
+//! the two become pages with a back arrow. The window's own sidebar is not part
+//! of this; libadwaita allows one split view inside another.
+
+use crate::parts::{self, Item};
+use gtk4::prelude::*;
+use gtk4::{accessible::Property, Orientation};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The list column of the stills.
+pub const LIST_WIDTH: i32 = 280;
+
+/// A headed group of rows; the first group usually has no heading.
+pub struct Group {
+    pub heading: Option<&'static str>,
+    pub items: Vec<Item>,
+}
+
+struct Inner {
+    view: adw::NavigationSplitView,
+    groups: gtk4::Box,
+    lists: RefCell<Vec<gtk4::ListBox>>,
+    selected: RefCell<Option<String>>,
+    head: adw::Bin,
+    body: gtk4::Box,
+    details: adw::NavigationPage,
+    chosen: RefCell<Option<Box<dyn Fn(&str)>>>,
+}
+
+#[derive(Clone)]
+pub struct Split {
+    inner: Rc<Inner>,
+}
+
+impl Split {
+    /// `foot` is a note that stays at the bottom of the list.
+    pub fn new(title: &str, main_switch: Option<&gtk4::Switch>, foot: Option<&str>) -> Split {
+        // The list, under its title and the page's main switch.
+        let groups = gtk4::Box::new(Orientation::Vertical, 0);
+        let scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&groups)
+            .build();
+        let column = gtk4::Box::new(Orientation::Vertical, 0);
+        column.append(&scroll);
+        if let Some(foot) = foot {
+            let note = parts::paragraph(foot, "t-small");
+            note.set_margin_top(8);
+            note.set_margin_bottom(14);
+            note.set_margin_start(20);
+            note.set_margin_end(16);
+            column.append(&note);
+        }
+        let list_title = parts::list_title(title, main_switch);
+        list_title.set_margin_start(6);
+        let list_bar = bar(&list_title);
+        let list_view = adw::ToolbarView::new();
+        list_view.add_top_bar(&list_bar);
+        list_view.set_content(Some(&column));
+        list_view.add_css_class("b-list");
+
+        // The details, under the name of what is open.
+        let head = adw::Bin::new();
+        head.set_margin_start(12);
+        let body = gtk4::Box::new(Orientation::Vertical, 22);
+        body.set_margin_top(6);
+        body.set_margin_bottom(18);
+        body.set_margin_start(24);
+        body.set_margin_end(24);
+        let details_bar = bar(&head);
+        let details_scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&body)
+            .build();
+        let details_view = adw::ToolbarView::new();
+        details_view.add_top_bar(&details_bar);
+        details_view.set_content(Some(&details_scroll));
+
+        // The hairline between the two, drawn on the details so it goes when they are one page.
+        let rule = gtk4::Box::new(Orientation::Vertical, 0);
+        rule.add_css_class("b-rule");
+        let right = gtk4::Box::new(Orientation::Horizontal, 0);
+        right.append(&rule);
+        right.append(&details_view);
+
+        let list_page = adw::NavigationPage::new(&list_view, title);
+        let details = adw::NavigationPage::new(&right, title);
+        let view = adw::NavigationSplitView::new();
+        view.set_min_sidebar_width(f64::from(LIST_WIDTH));
+        view.set_max_sidebar_width(f64::from(LIST_WIDTH));
+        view.set_sidebar(Some(&list_page));
+        view.set_content(Some(&details));
+        view.add_css_class("b-page");
+
+        let folded = {
+            let (column, rule, bar, head) = (list_view.clone(), rule.clone(), details_bar.clone(), head.clone());
+            move |view: &adw::NavigationSplitView| {
+                rule.set_visible(!view.is_collapsed());
+                // Side by side, the back arrow belongs to the list alone.
+                bar.set_show_back_button(view.is_collapsed());
+                show_name_icon(&head, !view.is_collapsed());
+                if view.is_collapsed() { column.add_css_class("folded") } else { column.remove_css_class("folded") }
+            }
+        };
+        folded(&view);
+        view.connect_collapsed_notify(folded);
+
+        Split {
+            inner: Rc::new(Inner {
+                view,
+                groups,
+                lists: RefCell::new(Vec::new()),
+                selected: RefCell::new(None),
+                head,
+                body,
+                details,
+                chosen: RefCell::new(None),
+            }),
+        }
+    }
+
+    pub fn widget(&self) -> &adw::NavigationSplitView {
+        &self.inner.view
+    }
+
+    /// Called with the row's key when the person opens a row.
+    pub fn on_chosen(&self, call: impl Fn(&str) + 'static) {
+        self.inner.chosen.replace(Some(Box::new(call)));
+    }
+
+    /// Replaces the rows. The selected row stays selected if it is still there,
+    /// and keeps the keyboard focus if it had it.
+    pub fn set_list(&self, groups: Vec<Group>) {
+        let inner = &self.inner;
+        let focused = inner.lists.borrow().iter().find_map(|list| {
+            let child = list.focus_child()?;
+            Some(child.widget_name().to_string())
+        });
+        while let Some(child) = inner.groups.first_child() {
+            inner.groups.remove(&child);
+        }
+        inner.lists.borrow_mut().clear();
+        for group in groups {
+            let list = gtk4::ListBox::new();
+            list.set_selection_mode(gtk4::SelectionMode::Single);
+            list.add_css_class("b-nav");
+            list.set_margin_start(8);
+            list.set_margin_end(8);
+            if let Some(heading) = group.heading {
+                inner.groups.append(&parts::group_heading(heading));
+                list.update_property(&[Property::Label(heading)]);
+            }
+            for item in &group.items {
+                list.append(&item.row());
+            }
+            // Weak: the list is owned by the page that this would otherwise keep alive.
+            let weak = Rc::downgrade(&self.inner);
+            list.connect_row_activated(move |_, row| {
+                if let Some(inner) = weak.upgrade() {
+                    Split { inner }.open(&row.widget_name());
+                }
+            });
+            // GTK selects whatever the keyboard passes over. The highlight means
+            // "this is what is open", so put it back.
+            let weak = Rc::downgrade(&self.inner);
+            list.connect_row_selected(move |list, row| {
+                let (Some(inner), Some(row)) = (weak.upgrade(), row) else { return };
+                let open = inner.selected.borrow().clone();
+                if let Some(open) = open {
+                    if row.widget_name() != open {
+                        list.unselect_all();
+                        let mut index = 0;
+                        while let Some(other) = list.row_at_index(index) {
+                            if other.widget_name() == open {
+                                list.select_row(Some(&other));
+                            }
+                            index += 1;
+                        }
+                    }
+                }
+            });
+            inner.groups.append(&list);
+            inner.lists.borrow_mut().push(list);
+        }
+        let selected = inner.selected.borrow().clone();
+        if let Some(key) = selected {
+            self.mark(&key);
+        }
+        if let Some(row) = focused.and_then(|key| self.row(&key)) {
+            row.grab_focus();
+        }
+    }
+
+    fn row(&self, key: &str) -> Option<gtk4::ListBoxRow> {
+        self.inner.lists.borrow().iter().find_map(|list| {
+            let mut index = 0;
+            while let Some(row) = list.row_at_index(index) {
+                if row.widget_name() == key {
+                    return Some(row);
+                }
+                index += 1;
+            }
+            None
+        })
+    }
+
+    /// Selects a row in whichever group holds it; one row in all the lists.
+    pub fn mark(&self, key: &str) {
+        self.inner.selected.replace(Some(key.to_string()));
+        for list in self.inner.lists.borrow().iter() {
+            list.unselect_all();
+        }
+        if let Some(row) = self.row(key) {
+            if let Some(list) = row.parent().and_downcast::<gtk4::ListBox>() {
+                list.select_row(Some(&row));
+            }
+        }
+    }
+
+    #[allow(dead_code)] // used by the tests
+    pub fn selected(&self) -> Option<String> {
+        self.inner.selected.borrow().clone()
+    }
+
+    /// What a click or Enter on a row does.
+    pub fn open(&self, key: &str) {
+        self.mark(key);
+        if let Some(call) = self.inner.chosen.borrow().as_ref() {
+            call(key);
+        }
+        self.inner.view.set_show_content(true);
+    }
+
+    /// Replaces only the name at the top, leaving the controls below as they are.
+    pub fn set_header(&self, name: &str, header: &gtk4::Box) {
+        self.inner.details.set_title(&parts::clean(name));
+        self.inner.head.set_child(Some(header));
+        show_name_icon(&self.inner.head, !self.inner.view.is_collapsed());
+    }
+
+    /// Fills the right side. `name` also titles the page for a screen reader.
+    pub fn set_details(&self, name: &str, header: &gtk4::Box, body: &[gtk4::Widget]) {
+        let inner = &self.inner;
+        self.set_header(name, header);
+        while let Some(child) = inner.body.first_child() {
+            inner.body.remove(&child);
+        }
+        for widget in body {
+            inner.body.append(widget);
+        }
+    }
+}
+
+fn show_name_icon(head: &adw::Bin, shown: bool) {
+    if let Some(icon) = head.child().and_then(|line| line.first_child()) {
+        icon.set_visible(shown);
+    }
+}
+
+/// The 68 px strip over a column. What it holds is packed at the start: as the
+/// bar's title it would be centred between the window buttons.
+fn bar(content: &impl IsA<gtk4::Widget>) -> adw::HeaderBar {
+    let bar = adw::HeaderBar::new();
+    bar.add_css_class("flat");
+    bar.add_css_class("tall");
+    bar.set_show_title(false);
+    // The stills' strip is 80 px: this and the header bar's own 6 px above and below.
+    content.set_height_request(68);
+    bar.pack_start(content);
+    bar
+}
+
+/// The strip at the top of an ordinary page, the same as the list pages', and its title.
+pub fn title_bar(title: &str) -> (adw::HeaderBar, gtk4::Label) {
+    let heading = parts::list_title(title, None);
+    heading.set_margin_start(6);
+    let label = heading.first_child().and_downcast::<gtk4::Label>().expect("the title");
+    (bar(&heading), label)
+}
+
+/// The page when there is nothing to list: the list and the details become one,
+/// so that nothing is left empty beside it.
+pub fn whole_page(title: &str, main_switch: Option<&gtk4::Switch>, body: &[gtk4::Widget]) -> adw::ToolbarView {
+    let heading = parts::list_title(title, main_switch);
+    heading.set_margin_start(6);
+    page_under(bar(&heading), body)
+}
+
+/// A page inside another one: its one back arrow stands in the header.
+pub fn sub_page(title: &str, back: &gtk4::Button, body: &[gtk4::Widget]) -> adw::ToolbarView {
+    let heading = parts::list_title(title, None);
+    heading.prepend(back);
+    let bar = bar(&heading);
+    // The window's own arrow for folded columns would be a second one.
+    bar.set_show_back_button(false);
+    page_under(bar, body)
+}
+
+fn page_under(bar: adw::HeaderBar, body: &[gtk4::Widget]) -> adw::ToolbarView {
+    let column = gtk4::Box::new(Orientation::Vertical, 20);
+    column.set_margin_top(14);
+    column.set_margin_bottom(24);
+    column.set_margin_start(26);
+    column.set_margin_end(26);
+    for widget in body {
+        column.append(widget);
+    }
+    let scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&column)
+        .build();
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&bar);
+    view.set_content(Some(&scroll));
+    view.add_css_class("b-page");
+    view
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn groups() -> Vec<Group> {
+        vec![
+            Group { heading: None, items: vec![Item::new("a", "wifi-high", "One")] },
+            Group { heading: Some("Nearby"), items: vec![Item::new("b", "wifi-low", "Two")] },
+        ]
+    }
+
+    fn selected_rows(split: &Split) -> Vec<String> {
+        split.inner.lists.borrow().iter().flat_map(|l| l.selected_rows()).map(|r| r.widget_name().to_string()).collect()
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+    fn one_row_is_selected_across_the_groups_and_survives_a_refresh() {
+        adw::init().expect("GTK display for the list test");
+        let split = Split::new("Wi-Fi", None, None);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        split.on_chosen(move |key| seen.borrow_mut().push(key.to_string()));
+        split.set_list(groups());
+        split.widget().set_collapsed(true);
+
+        split.open("a");
+        assert_eq!(selected_rows(&split), ["a"]);
+        // A row of another group: the first one is let go, and the details are shown.
+        split.widget().set_show_content(false);
+        split.row("b").unwrap().emit_by_name::<()>("activate", &[]);
+        assert_eq!(selected_rows(&split), ["b"]);
+        assert!(split.widget().shows_content());
+        assert!(opened.borrow().contains(&"b".to_string()));
+
+        split.set_list(groups());
+        assert_eq!(selected_rows(&split), ["b"]);
+        assert_eq!(split.selected().as_deref(), Some("b"));
+    }
+}
