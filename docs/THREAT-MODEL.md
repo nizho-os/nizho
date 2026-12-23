@@ -171,6 +171,22 @@ Nizho does not set it again.
   announces itself, with its device name, by its own mDNS on every network
   (`docs/PHONE-LINK.md`), and other programs can announce what they like. Checked in source and by `scripts/test-local-names.py`, not yet in a
   booted image.
+- **Name in address requests (DHCP):** NetworkManager is set not to send the
+  computer's name when it asks a network for an address, on IPv4 and IPv6, for
+  every saved network and every new one
+  (`system/NetworkManager/10-nizho-no-dhcp-hostname.conf`). Images built before
+  this change sent the name with every request, where the router and often others
+  on the same network could read it. What this costs: the router's device list shows the
+  computer without a name, and a home router that makes local names from DHCP
+  cannot find it by name. A network whose profile was set to send the name
+  (`ipv4.dhcp-send-hostname-v2 yes` in NetworkManager 1.56; a later version may
+  name the switch differently) still gets it. The request still carries the
+  network card's address (see MAC above). On IPv4 it also carries an identifier
+  made from that address. On IPv6 (DHCPv6) it carries one made from this
+  installation's machine ID, which is the same on every network. nizhod
+  does not check this setting. Read in NetworkManager 1.56.1's source and checked by
+  `scripts/test-dhcp-hostname.py`; a capture in a booted image has not been made
+  yet (the command is in that test).
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
   address generation and use depend on network configuration and traffic.
 

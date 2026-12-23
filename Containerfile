@@ -260,6 +260,9 @@ COPY system/zram/61-nizho-zram-vm.conf /usr/lib/sysctl.d/61-nizho-zram-vm.conf
 # free. With systemd's defaults (32G) one crashing browser process filled a disk; the file says how each
 # setting works. A RUN after "COPY --from=files" checks that systemd reads these values.
 COPY system/coredump/50-nizho-limits.conf /usr/lib/systemd/coredump.conf.d/50-nizho-limits.conf
+# The computer's name is not sent in DHCP requests, on saved and new networks (the file says how, and
+# what stops working: the router no longer knows the computer by name).
+COPY system/NetworkManager/10-nizho-no-dhcp-hostname.conf /usr/lib/NetworkManager/conf.d/10-nizho-no-dhcp-hostname.conf
 # Gentler background updates: idle priority, skipped on battery or a metered network unless
 # the last successful download is over 3 days old (system/nizho-update-gate).
 COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
@@ -1120,6 +1123,10 @@ RUN systemd-analyze cat-config systemd/coredump.conf > /tmp/coredump.conf && \
     for want in ProcessSizeMax=2G ExternalSizeMax=2G MaxUse=1G KeepFree=4G; do grep -qx "$want" /tmp/coredump.conf || { echo "coredump limit missing: $want" >&2; exit 1; }; done && \
     ! grep -rsqE '^(ProcessSizeMax|ExternalSizeMax|MaxUse|KeepFree|Storage)=' /etc/systemd/coredump.conf /etc/systemd/coredump.conf.d && \
     rm /tmp/coredump.conf
+# DHCP without the computer's name: NetworkManager reads both values, and no file in /etc turns them back on.
+RUN NetworkManager --print-config > /tmp/nm.conf && \
+    grep -qx 'ipv4.dhcp-send-hostname=0' /tmp/nm.conf && grep -qx 'ipv6.dhcp-send-hostname=0' /tmp/nm.conf && \
+    ! grep -qE '^ipv[46]\.dhcp-send-hostname=(1|true|yes)' /tmp/nm.conf && rm /tmp/nm.conf
 RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
       sed -i -e '/^disable-publishing=/d' -e '/^\[publish\]$/a disable-publishing=yes' /etc/avahi/avahi-daemon.conf && \
       grep -qx 'disable-publishing=yes' /etc/avahi/avahi-daemon.conf; \

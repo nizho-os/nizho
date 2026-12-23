@@ -139,6 +139,8 @@ on:
       - "scripts/test-meeting-agent.sh"
       - "system/coredump/**"
       - "scripts/test-coredump-limits.py"
+      - "system/NetworkManager/10-nizho-no-dhcp-hostname.conf"
+      - "scripts/test-dhcp-hostname.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
@@ -283,6 +285,8 @@ on:
       - "scripts/test-meeting-agent.sh"
       - "system/coredump/**"
       - "scripts/test-coredump-limits.py"
+      - "system/NetworkManager/10-nizho-no-dhcp-hostname.conf"
+      - "scripts/test-dhcp-hostname.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
@@ -385,6 +389,8 @@ jobs:
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the crash-dump limits and that the image installs them
         run: python3 -I scripts/test-coredump-limits.py
+      - name: Test that the computer's name is not sent in address requests
+        run: python3 -I scripts/test-dhcp-hostname.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Test what the first sign-in asks Plasma to do, and which panels it removes
