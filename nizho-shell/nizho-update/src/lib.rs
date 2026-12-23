@@ -1,2 +1,3 @@
-//! Read-only update state for desktop consumers. No commands or UI side effects.
+//! Update state for desktop consumers (read only), and the question asked before a restart.
+pub mod restart;
 pub mod status;

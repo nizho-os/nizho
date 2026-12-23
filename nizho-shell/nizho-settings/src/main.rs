@@ -1,5 +1,6 @@
 use gtk4::glib;
 use gtk4::prelude::*;
+use nizho_update::status::{next_step, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
@@ -1707,6 +1708,21 @@ fn page_updates() -> gtk4::Widget {
     open_row.set_title("Check, download, or go back");
     open_row.set_subtitle("Opens the Updates app.");
     open_row.set_activatable(true);
+    // The next useful step, as the Updates app shows it. Only a restart happens from here.
+    let next = gtk4::Button::new();
+    next.add_css_class("suggested-action");
+    next.set_valign(gtk4::Align::Center);
+    let row = open_row.clone();
+    next.connect_clicked(move |b| {
+        if b.label().is_some_and(|l| l == NextStep::Restart.words()) {
+            let row = row.clone();
+            let parent = b.root().and_downcast::<gtk4::Window>();
+            nizho_update::restart::ask(parent, move |why| row.set_subtitle(why));
+        } else {
+            open_app(&row, "Updates", &["nizho-update"]);
+        }
+    });
+    open_row.add_suffix(&next);
     open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     open_row.connect_activated(|r| open_app(r, "Updates", &["nizho-update"]));
     group.add(&open_row);
@@ -1749,8 +1765,18 @@ fn page_updates() -> gtk4::Widget {
     // What is installed, read again each time the page is shown.
     let versions = adw::Bin::new();
     b.append(&versions);
+    let update_row = open_row.clone();
     b.connect_map(move |_| {
-        versions.set_child(Some(&health::version_section(&nizho_update::status::read_published_timed())));
+        let read = nizho_update::status::read_published_timed();
+        let step = read.as_ref().map_or(NextStep::Check, |r| next_step(&r.0, nizho_update::status::read_failed().as_ref(), false));
+        next.set_label(step.words());
+        update_row.set_subtitle(match step {
+            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued) => "The previous version starts after a restart. You are asked first.",
+            NextStep::Restart => "A downloaded version takes over after a restart. You are asked first.",
+            NextStep::Download => "Opens the Updates app, where you can download it.",
+            NextStep::Check => "Opens the Updates app.",
+        });
+        versions.set_child(Some(&health::version_section(&read)));
     });
     b.upcast()
 }
@@ -3119,6 +3145,86 @@ mod sidebar_tests {
         window.set_content(Some(&group));
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON);
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_updates_page_makes_the_next_step_strong() {
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-updates-page-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("status.json");
+        std::env::set_var("NIZHO_BOOTC_STATUS", &file);
+        std::env::set_var("NIZHO_UPDATE_RECORD", dir.join("none"));
+        let entry = |version: &str, digest: &str| format!(r#"{{"image":{{"image":{{"image":"example.invalid/nizho"}},"version":"{version}","imageDigest":"{digest}"}},"incompatible":false,"pinned":false}}"#);
+        let host = |booted: String, staged: &str| format!(r#"{{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","status":{{"booted":{booted},"staged":{staged},"rollback":null}}}}"#);
+        let offered = entry("1", "sha256:1").replace(r#""pinned":false"#, r#""pinned":false,"cachedUpdate":{"version":"2","imageDigest":"sha256:2"}"#);
+        let page = page_updates();
+        let window = gtk4::Window::builder().default_width(876).default_height(620).build();
+        window.present();
+        for (json, want) in [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now"),
+                             (host(offered, "null"), "Download update"),
+                             (host(entry("1", "sha256:1"), "null"), "Check for updates")] {
+            std::fs::write(&file, json).unwrap();
+            // The page reads the status again each time it is shown.
+            window.set_child(None::<&gtk4::Widget>);
+            window.set_child(Some(&page));
+            let context = glib::MainContext::default();
+            for _ in 0..200 {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let mut all = Vec::new();
+            descendants(&page, &mut all);
+            let strong: Vec<String> = all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .filter(|b| b.is_visible() && b.has_css_class("suggested-action"))
+                .map(|b| b.label().map(Into::into).unwrap_or_default()).collect();
+            assert_eq!(strong, [want]);
+            let mut all = Vec::new();
+            descendants(&page, &mut all);
+            let row = all.iter().filter_map(|w| w.downcast_ref::<adw::ActionRow>())
+                .find(|r| r.title() == "Check, download, or go back").expect("row").clone();
+            let subtitle = row.subtitle().unwrap().to_string();
+            if want != "Restart now" {
+                assert!(subtitle.starts_with("Opens the Updates app"), "{want}: {subtitle}");
+                continue;
+            }
+            assert!(!subtitle.contains("Opens"), "{subtitle}");
+
+            // Restart asks first; a stand-in `systemctl` notes what ran and refuses.
+            use std::os::unix::fs::PermissionsExt;
+            let (script, log) = (dir.join("systemctl"), dir.join("ran"));
+            std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", log.display())).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::env::set_var("PATH", format!("{}:/usr/bin", dir.display()));
+            let button = all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .find(|b| b.label().is_some_and(|l| l == "Restart now")).expect("button");
+            let pause = || for _ in 0..200 {
+                context.iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            let answer = |response: &str| {
+                let question = gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok())
+                    .find(|d| d.is_visible()).expect("a question");
+                assert_eq!(question.default_response().as_deref(), Some("no"));
+                assert_eq!(question.close_response().as_str(), "no");
+                question.response(response);
+                question.close();
+                pause();
+            };
+            button.emit_clicked();
+            pause();
+            assert!(!log.exists(), "restarted without asking");
+            answer("no");
+            assert!(!log.exists(), "restarted after Not now");
+            button.emit_clicked();
+            pause();
+            answer("yes");
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), "reboot\n");
+            assert!(row.subtitle().unwrap().contains("did not restart"), "{:?}", row.subtitle());
+            std::fs::remove_file(&log).unwrap();
+        }
         window.destroy();
     }
 

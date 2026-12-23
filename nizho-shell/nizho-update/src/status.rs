@@ -10,6 +10,43 @@ pub struct Deployment {
     pub download_only: bool,
 }
 
+/// The one step worth making strong on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStep {
+    Restart,
+    Download,
+    Check,
+}
+
+impl NextStep {
+    pub fn words(self) -> &'static str {
+        match self {
+            NextStep::Restart => "Restart now",
+            NextStep::Download => "Download update",
+            NextStep::Check => "Check for updates",
+        }
+    }
+}
+
+/// `found` is true when a check made just now said a newer version is there.
+pub fn next_step(status: &UpdateStatus, failed: Option<&Failed>, found: bool) -> NextStep {
+    // What a restart would start is the version that already failed: never offer that.
+    if status.restart_needed && failed.is_some_and(|f| status.next_digest.as_deref() == Some(f.digest.as_str())) {
+        return NextStep::Check;
+    }
+    if status.restart_needed {
+        return NextStep::Restart;
+    }
+    // Downloaded and held back: a restart would not apply it, downloading does.
+    let held_back = status.staged.as_ref().is_some_and(|s| s.download_only);
+    let offered = status.available.as_deref().is_some_and(|digest| failed.is_none_or(|f| f.digest != digest));
+    if held_back || found || offered {
+        NextStep::Download
+    } else {
+        NextStep::Check
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateStatus {
     pub installed: Deployment,
@@ -20,6 +57,10 @@ pub struct UpdateStatus {
     pub rollback_available: bool,
     pub rollback_queued: bool,
     pub read_only: bool,
+    /// The digest of a version the last check saw that is not the one running.
+    pub available: Option<String>,
+    /// The digest of what the next restart starts, when that is not what runs now.
+    pub next_digest: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,9 +96,18 @@ struct Entry {
     _pinned: bool,
     #[serde(default)]
     download_only: bool,
+    /// What `bootc upgrade --check` last saw, as bootc cached it.
+    #[serde(default)]
+    cached_update: Option<serde_json::Value>,
 }
 #[derive(Debug, Deserialize)]
-struct Image { image: ImageReference, version: Option<String> }
+#[serde(rename_all = "camelCase")]
+struct Image {
+    image: ImageReference,
+    version: Option<String>,
+    #[serde(default)]
+    image_digest: Option<String>,
+}
 #[derive(Debug, Deserialize)]
 struct ImageReference { image: String }
 
@@ -98,6 +148,7 @@ pub const UPDATE_RECORD: &str = "/var/lib/nizho-update/record.json";
 /// The version that did not start properly: when it was built, and its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
+    pub digest: String,
     pub built: Option<String>,
     pub version: Option<String>,
 }
@@ -106,8 +157,7 @@ pub fn parse_failed(json: &str) -> Option<Failed> {
     let record: serde_json::Value = serde_json::from_str(json).ok()?;
     let failed = record.get("failed")?.as_object()?;
     let text = |key: &str| failed.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from);
-    text("digest")?;
-    Some(Failed { built: text("built"), version: text("version") })
+    Some(Failed { digest: text("digest")?, built: text("built"), version: text("version") })
 }
 
 /// Read without privileges. NIZHO_UPDATE_RECORD names another file for tests and previews.
@@ -160,17 +210,27 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
         return Err("Unsupported bootc status format".into());
     }
     let status = host.status;
-    let installed = status.booted.ok_or("No booted bootc deployment")?.into();
+    let booted = status.booted.ok_or("No booted bootc deployment")?;
+    let digest = |value: &serde_json::Value| value.get("imageDigest").and_then(|d| d.as_str()).map(String::from);
+    let running = booted.image.as_ref().and_then(|i| i.image_digest.clone());
+    // Bootc keeps the last answer to a check; it is news only when it differs from what runs.
+    let available = booted.cached_update.as_ref().and_then(digest)
+        .filter(|d| running.as_ref().is_some_and(|running| running != d));
+    let installed = booted.into();
     let rollback_queued = status.rollback_queued.unwrap_or(host.spec.boot_order.as_deref() == Some("rollback"));
     if rollback_queued && status.rollback.is_none() {
         return Err("Rollback queued without a rollback deployment".into());
     }
+    let next = if rollback_queued { status.rollback.as_ref() } else { status.staged.as_ref().filter(|s| !s.download_only) };
+    let next_digest = next.and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
     let staged: Option<Deployment> = status.staged.map(Into::into);
     let restart_needed = rollback_queued || staged.as_ref().is_some_and(|s| !s.download_only);
     Ok(UpdateStatus {
         installed, staged, restart_needed, rollback_queued,
         rollback_available: status.rollback.is_some() && !status.read_only,
         read_only: status.read_only,
+        available,
+        next_digest,
     })
 }
 
@@ -286,7 +346,7 @@ mod tests {
         assert_eq!(parse_failed(&json!({"pending": {"digest": "sha256:1"}}).to_string()), None);
         assert_eq!(parse_failed(&json!({"failed": {"version": "44.2"}}).to_string()), None);
         let record = json!({"failed": {"digest": "sha256:1", "version": "44.2", "built": "2026-12-21T03:00:00Z"}});
-        assert_eq!(parse_failed(&record.to_string()), Some(Failed { built: Some("2026-12-21T03:00:00Z".into()), version: Some("44.2".into()) }));
+        assert_eq!(parse_failed(&record.to_string()), Some(Failed { digest: record["failed"]["digest"].as_str().unwrap().into(), built: Some("2026-12-21T03:00:00Z".into()), version: Some("44.2".into()) }));
     }
     #[test]
     fn unknown_additional_fields_are_forward_compatible() {
@@ -300,5 +360,68 @@ mod tests {
         assert!(MAX_AGE > std::time::Duration::from_secs(3600 + 60) && MAX_AGE < std::time::Duration::from_secs(2 * 3600));
         let timer = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../system/systemd/nizho-bootc-status.timer")).expect("the timer");
         assert!(timer.lines().any(|l| l == "OnUnitActiveSec=1h"));
+    }
+    fn waiting() -> Value {
+        let mut v = host();
+        v["status"]["staged"] = entry(json!("44.2"));
+        v
+    }
+    fn offered(digest: &str) -> Value {
+        let mut v = host();
+        v["status"]["booted"]["cachedUpdate"] = entry(json!("44.3"))["image"].clone();
+        v["status"]["booted"]["cachedUpdate"]["imageDigest"] = json!(digest);
+        v
+    }
+    #[test]
+    fn a_downloaded_update_makes_restart_the_next_step() {
+        assert_eq!(next_step(&parse(waiting()), None, false), NextStep::Restart);
+        assert_eq!(next_step(&parse(waiting()), None, true), NextStep::Restart);
+        // Downloaded but not set to take over: a restart would not apply it.
+        let mut only = waiting();
+        only["status"]["staged"]["downloadOnly"] = json!(true);
+        assert_eq!(next_step(&parse(only), None, false), NextStep::Download);
+    }
+    #[test]
+    fn an_offered_update_makes_download_the_next_step() {
+        assert_eq!(next_step(&parse(offered("sha256:999")), None, false), NextStep::Download);
+        assert_eq!(next_step(&parse(host()), None, true), NextStep::Download);
+        // The one that did not start properly is not pushed forward again.
+        let failed = parse_failed(r#"{"failed":{"digest":"sha256:999"}}"#).unwrap();
+        assert_eq!(next_step(&parse(offered("sha256:999")), Some(&failed), false), NextStep::Check);
+    }
+    #[test]
+    fn otherwise_checking_is_the_next_step() {
+        assert_eq!(next_step(&parse(host()), None, false), NextStep::Check);
+        // What was cached is what already runs.
+        assert_eq!(next_step(&parse(offered("sha256:123")), None, false), NextStep::Check);
+        assert_eq!([NextStep::Restart, NextStep::Download, NextStep::Check].map(NextStep::words),
+                   ["Restart now", "Download update", "Check for updates"]);
+    }
+    /// Booted, plus a staged or queued-rollback entry with its own digest.
+    fn next_is(slot: &str, digest: &str) -> Value {
+        let mut v = host();
+        v["status"][slot] = entry(json!("44.9"));
+        v["status"][slot]["image"]["imageDigest"] = json!(digest);
+        if slot == "rollback" {
+            v["status"]["rollbackQueued"] = json!(true);
+        }
+        v
+    }
+    #[test]
+    fn the_version_that_failed_is_never_what_a_restart_is_offered_for() {
+        let failed = parse_failed(r#"{"failed":{"digest":"sha256:bad"}}"#).unwrap();
+        for slot in ["rollback", "staged"] {
+            let status = parse(next_is(slot, "sha256:bad"));
+            assert!(status.restart_needed, "{slot}");
+            assert_eq!(next_step(&status, Some(&failed), false), NextStep::Check, "{slot}");
+            assert_eq!(next_step(&parse(next_is(slot, "sha256:good")), Some(&failed), false), NextStep::Restart, "{slot}");
+        }
+    }
+    #[test]
+    fn a_remembered_version_is_offered_only_when_both_digests_are_known() {
+        let mut v = offered("sha256:999");
+        v["status"]["booted"]["image"].as_object_mut().unwrap().remove("imageDigest");
+        assert_eq!(parse(v.clone()).available, None);
+        assert_eq!(next_step(&parse(v), None, false), NextStep::Check);
     }
 }

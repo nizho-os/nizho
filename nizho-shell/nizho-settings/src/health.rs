@@ -262,7 +262,7 @@ mod tests {
     fn unread_versions_are_not_shown_as_none() {
         assert_eq!(versions(None).map(|v| v.1), ["Not read", "Not read", "Not read", "Not read"].map(String::from));
         let d = Deployment { version: Some("1.0".into()), image: None, download_only: false };
-        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false };
+        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None };
         assert_eq!(versions(Some(&u)).map(|v| v.1), ["1.0", "None", "No", "Available"].map(String::from));
     }
 }

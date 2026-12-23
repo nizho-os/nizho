@@ -123,6 +123,13 @@ pub fn confirm_step(published_again: bool, shown: bool, waited_seconds: u32) -> 
 pub const CONFIRMING: &str = "Finishing…";
 pub const UNCONFIRMED: &str = "The work ended without an error, but the new status has not arrived. Open Updates again in a few minutes.";
 
+const NEWER: &str = "A newer version is available. Choose Download update.";
+
+/// Whether this ending said that there is something newer to download.
+pub fn offers_update(result: &str) -> bool {
+    result == NEWER
+}
+
 /// What to tell the user when it ends. `code` is None if the helper was stopped by a signal.
 pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'static str {
     let low = output.to_lowercase();
@@ -135,7 +142,7 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
             _ if output.contains(HELD) && operation == Operation::Check =>
                 "The newest version is the one that did not start properly. A later one downloads as usual.",
             _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not start properly.",
-            Operation::Check if has(&["update available for", "availableupdate"]) => "A newer version is available. Choose Download update.",
+            Operation::Check if has(&["update available for", "availableupdate"]) => NEWER,
             Operation::Check if nothing => "No newer version was found.",
             Operation::Check => "The check finished. The details below show what it found.",
             _ if nothing => "There is no newer version to download.",
@@ -162,6 +169,14 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn only_a_check_that_found_something_offers_the_download() {
+        let found = outcome(Operation::Check, Some(0), "Update available for: docker://example");
+        assert!(offers_update(found), "{found}");
+        assert!(!offers_update(outcome(Operation::Check, Some(0), "No changes in docker://example")));
+        assert!(!offers_update(outcome(Operation::Upgrade, Some(0), "Queued for next boot")));
+    }
     const ALL: [Operation; 4] = [Operation::Check, Operation::Upgrade, Operation::Retry, Operation::Rollback];
 
     #[test]

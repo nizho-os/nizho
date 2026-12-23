@@ -3,6 +3,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 
 mod operation;
+use nizho_update::status::{next_step, NextStep};
 use operation::Operation;
 
 const APP_ID: &str = "org.nizho.update";
@@ -107,7 +108,6 @@ fn build_ui(app: &adw::Application) {
 
     // update actions
     let check_btn = gtk4::Button::with_label("Check for updates");
-    check_btn.add_css_class("suggested-action");
     check_btn.add_css_class("up-quiet");
     let update_btn = gtk4::Button::with_label("Download update");
     update_btn.add_css_class("up-quiet");
@@ -198,8 +198,11 @@ fn build_ui(app: &adw::Application) {
 
     // A change the helper reported that the published status does not show yet; true once given up on.
     let unconfirmed: Unconfirmed = Default::default();
+    // Set when a check made in this window said there is something newer.
+    let found: std::rc::Rc<std::cell::Cell<bool>> = Default::default();
     let refresh: std::rc::Rc<dyn Fn()> = {
         let unconfirmed = unconfirmed.clone();
+        let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
         let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
         let ref_warning = ref_warning.clone();
         let (failed_box, failed_text) = (failed_box.clone(), failed_text.clone());
@@ -211,12 +214,22 @@ fn build_ui(app: &adw::Application) {
             }
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
             let unconfirmed = unconfirmed.clone();
+            let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
+            let strong_restart = restart_btn.clone();
             let warning = nizho_update::status::read_image_ref_warning();
             ref_warning.set_visible(warning.is_some());
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
             gtk4::glib::spawn_future_local(async move {
                 let res = gtk4::gio::spawn_blocking(read_status).await.unwrap_or_else(|_| Err("status reader crashed".into()));
+                let step = res.as_ref().map_or(NextStep::Check, |u| {
+                    next_step(u, nizho_update::status::read_failed().as_ref(), found.get())
+                });
+                emphasise(step, &check_btn, &update_btn, &strong_restart);
                 show_status(res, &vals, &restart_btn, &rb_btn, &unconfirmed);
+                if step != NextStep::Restart {
+                    // Also when the version waiting is the one that failed.
+                    strong_restart.set_visible(false);
+                }
             });
         })
     };
@@ -241,6 +254,7 @@ fn build_ui(app: &adw::Application) {
         details,
         log,
         unconfirmed,
+        found,
     };
     let busy = std::rc::Rc::new(std::cell::Cell::new(false));
     for (button, operation, below) in [
@@ -257,13 +271,26 @@ fn build_ui(app: &adw::Application) {
             run(operation, &ui, &busy, refresh.clone());
         });
     }
-    restart_btn.connect_clicked(|_| {
-        let _ = std::process::Command::new("systemctl").arg("reboot").spawn();
+    let (parent, said_in) = (window.clone(), ui.clone());
+    restart_btn.connect_clicked(move |_| {
+        let said_in = said_in.clone();
+        nizho_update::restart::ask(Some(parent.clone().upcast()), move |why| said_in.say(why));
     });
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
     nizho_shell_common::theme::layout_probe(&window);
+}
+
+/// The next useful step is the one strong button; the others are plain.
+fn emphasise(step: NextStep, check: &gtk4::Button, download: &gtk4::Button, restart: &gtk4::Button) {
+    for (button, mine) in [(check, NextStep::Check), (download, NextStep::Download), (restart, NextStep::Restart)] {
+        if step == mine {
+            button.add_css_class("suggested-action");
+        } else {
+            button.remove_css_class("suggested-action");
+        }
+    }
 }
 
 /// Published by nizho-bootc-status.service; reading needs no privileges.
@@ -390,6 +417,7 @@ struct Ui {
     details: gtk4::Expander,
     log: gtk4::TextView,
     unconfirmed: Unconfirmed,
+    found: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl Ui {
@@ -475,6 +503,10 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         }
         busy.set(false);
         ui.set_busy(false);
+        // A check or a download settles whether something newer is waiting to be fetched.
+        if operation != Operation::Rollback {
+            ui.found.set(operation::offers_update(result));
+        }
         ui.say(result);
         ui.details.set_visible(!output.is_empty());
         refresh();
@@ -483,7 +515,132 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
 
 #[cfg(test)]
 mod tests {
-    use super::free_bytes;
+    use super::*;
+
+    /// The words of the strong buttons on the screen.
+    fn strong(widget: &gtk4::Widget, out: &mut Vec<String>) {
+        if let Some(button) = widget.downcast_ref::<gtk4::Button>() {
+            if button.is_visible() && button.has_css_class("suggested-action") {
+                out.push(button.label().map(Into::into).unwrap_or_default());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            strong(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    fn settle() {
+        let context = gtk4::glib::MainContext::default();
+        for _ in 0..300 {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn find(widget: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk4::Button>() {
+            if button.label().is_some_and(|l| l == label) {
+                return Some(button.clone());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(found) = find(&c, label) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    fn has_words(widget: &gtk4::Widget, words: &str) -> bool {
+        if widget.downcast_ref::<gtk4::Label>().is_some_and(|l| l.text().contains(words)) {
+            return true;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if has_words(&c, words) {
+                return true;
+            }
+            child = c.next_sibling();
+        }
+        false
+    }
+
+    /// A stand-in `systemctl` that notes it was run and refuses. Never the real one.
+    fn restart_asks_first(window: &gtk4::Window) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nizho-reboot-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, log) = (dir.join("systemctl"), dir.join("ran"));
+        std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> {}\nexit 1\n", log.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/usr/bin", dir.display()));
+        let press = || {
+            find(window.upcast_ref(), "Restart now").expect("button").emit_clicked();
+            settle();
+        };
+        let dialog = || {
+            gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()).find(|d| d.is_visible())
+        };
+        press();
+        assert!(!log.exists(), "restarted without asking");
+        let question = dialog().expect("a question");
+        assert_eq!(question.default_response().as_deref(), Some("no"));
+        assert_eq!(question.close_response().as_str(), "no");
+        question.response("no");
+        question.close();
+        settle();
+        assert!(!log.exists(), "restarted after Not now");
+        press();
+        let question = dialog().expect("a question");
+        question.response("yes");
+        question.close();
+        settle();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "reboot\n");
+        assert!(has_words(window.upcast_ref(), "did not restart"), "the refusal is not said");
+        std::fs::remove_file(&log).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn exactly_the_next_step_is_strong_in_each_state() {
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("status.json");
+        std::env::set_var("NIZHO_BOOTC_STATUS", &file);
+        std::env::set_var("NIZHO_UPDATE_RECORD", dir.join("none"));
+        let entry = |version: &str, digest: &str| format!(r#"{{"image":{{"image":{{"image":"example.invalid/nizho"}},"version":"{version}","imageDigest":"{digest}"}},"incompatible":false,"pinned":false}}"#);
+        let host = |booted: String, staged: &str| format!(r#"{{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","status":{{"booted":{booted},"staged":{staged},"rollback":null}}}}"#);
+        let offered = entry("1", "sha256:1").replace(r#""pinned":false"#, r#""pinned":false,"cachedUpdate":{"version":"2","imageDigest":"sha256:2"}"#);
+        let app = adw::Application::builder().application_id("org.nizho.update.test").flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        let states = [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now"),
+                      (host(offered, "null"), "Download update"),
+                      (host(entry("1", "sha256:1"), "null"), "Check for updates")];
+        app.connect_activate(move |app| {
+            for (json, want) in &states {
+                std::fs::write(&file, json).unwrap();
+                build_ui(app);
+                let window = app.windows().into_iter().find(|w| w.is_visible()).expect("window");
+                let context = gtk4::glib::MainContext::default();
+                for _ in 0..300 {
+                    context.iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                let mut out = Vec::new();
+                strong(window.upcast_ref(), &mut out);
+                assert_eq!(out, [*want]);
+                if *want == "Restart now" {
+                    restart_asks_first(window.upcast_ref());
+                }
+                window.destroy();
+            }
+        });
+        app.run_with_args::<&str>(&[]);
+    }
 
     #[test]
     fn free_space_is_read_for_a_real_path_and_unknown_for_a_missing_one() {
