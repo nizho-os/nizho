@@ -12,6 +12,11 @@ repository holds no record of where something came from, this file says so and d
 | Crystal Dock | `desktop/crystal-dock/` | GPL-3.0-only, as stated in Fedora's `crystal-dock` package | The repository holds two patches and settings, and no copy of the dock's source. The image build rebuilds Fedora's source package with those patches. See [desktop/crystal-dock/README.md](desktop/crystal-dock/README.md). |
 | Phosphor Icons 2.1.1, regular weight | `desktop/plasma-quicksettings/contents/icons/` | MIT, in `LICENSE` beside the icons | The SVG files of the top bar menu, copied without changes from the Phosphor set (https://phosphoricons.com). |
 
+## Rust crates built into Nizho's programs
+
+`qrcodegen` 1.8.0 (MIT, Project Nayuki) draws the code on the Share page of Settings. Cargo
+fetches it from crates.io; the lock file records its checksum. No copy is stored here.
+
 ## Installed from Fedora packages, not bundled
 
 The image build installs these with `dnf`. No font file is stored in this repository. The licence
