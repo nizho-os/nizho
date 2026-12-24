@@ -144,10 +144,15 @@ Nizho does not set it again.
   in between. If another network device claims all names as well, its server is asked
   too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
   on which you allowed unencrypted DNS is such a device: nizhod gives it the catch-all
-  domain itself. With a VPN on, every name then goes to the VPN's server and, in plain
-  text, to that network's server; the dashboard shows "Off on this network", and the
-  Activity page says that another connection's DNS server, usually that of the network
-  you are on, is asked as well. A VPN device that the resolver lists but does not use is
+  domain itself. If the resolver keeps that network's DNS server
+  while a VPN is on, every name goes to the VPN's server and, in plain text, to that
+  network's server too. The dashboard then shows "Off on this network", and the Activity
+  page says that another connection's DNS server, usually that of the network you are on,
+  is asked as well. NetworkManager decides whether that server stays. In a virtual machine
+  on 24 December 2026, with a WireGuard VPN and a cable network, it was removed while the
+  VPN was on, and nizhod reported that the VPN's DNS was in use. No packet capture has
+  confirmed yet that nothing went to the network's server. Wi-Fi and other kinds of VPN
+  were not tried, so do not rely on it. A VPN device that the resolver lists but does not use is
   left out of these checks. A network device is never left out, used or not: a Wi-Fi
   network that drops for a moment is back before the next check. The setting
   without the catch-all domain is a file: if nizhod is stopped or the computer is

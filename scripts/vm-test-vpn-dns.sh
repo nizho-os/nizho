@@ -233,7 +233,7 @@ part_default() {
     settle vpn_held; check "default 1a VpnDns and no ~. ($(status); $(global_dom))" vpn_held
     # NetworkManager decides this, not Nizho: seen to take the cable's server out of the resolver.
     if [ -n "$(link_dns "$CABLE")" ]; then pass "default 1b the cable still has its own DNS server ($(link_dns "$CABLE"))"
-    else skip "default 1b the cable keeps its own DNS server beside the VPN: NetworkManager removed it, so this case was not tested"; fi
+    else skip "default 1b the cable keeps its own DNS server beside the VPN: it has none here (on 24 December NetworkManager had removed it), so this case was not tested"; fi
     capture_lookups
     check "default 1c no name resolves ($RESOLVED of 2)" [ "$RESOLVED" = 0 ]
     packet_check "default 1d nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
@@ -315,7 +315,7 @@ part_allowed() {
         check "allowed 1b the text says that another DNS server is asked as well" has_ev vpn-dns 'usually that of the network you are on, is asked as well'
         check "allowed 1c the state is the allowed network's, not VpnDns ($(status))" is_status ForcedPlaintext
     else
-        skip "allowed 1b/1c another server asked beside the VPN's: NetworkManager removed the cable's server, so this case was not tested"
+        skip "allowed 1b/1c another server asked beside the VPN's: the cable has no server here (on 24 December NetworkManager had removed it), so this case was not tested"
         check "allowed 1b' with no server left on the cable the state is VpnDns ($(status))" is_status VpnDns
         if has_ev vpn-dns 'is asked as well'; then fail "allowed 1c' the text does not say that another server is asked"
         else pass "allowed 1c' the text does not say that another server is asked"; fi
