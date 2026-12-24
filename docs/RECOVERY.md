@@ -93,7 +93,7 @@ passphrase.
 | Black screen while every service looks healthy | No | The checks ask systemd, and cannot see the screen. |
 | Bad graphics driver | Only if it makes `sddm.service` fail. A wrong or frozen picture is not detected. The check is skipped when no graphics device appears. | Script logic only. |
 | Privacy daemon cannot start | Yes, since this change | Script logic only. |
-| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. | Not tested by Nizho. |
+| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. | VM, Nizho test build (2026-12-23): the network was cut during a download, and the same version started again after a restart. |
 | Power lost or `/boot` full while the update is applied at shutdown | The computer starts the version it had. `nizho-stale-trigger-check` stops greenboot from going back one version too far. | VM, before the rename, with a forced failure. Real power loss and a really full `/boot` were not tested. |
 | Power lost while files are being written to the boot partition | Unknown | Not tested. |
 | First start of a new install fails | No. There is no previous version. Reinstall from the USB stick. | Not tested. |
