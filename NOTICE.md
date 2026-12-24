@@ -11,6 +11,7 @@ repository holds no record of where something came from, this file says so and d
 | GeoNames places | `desktop/wallpapers/dynamic/cities.tsv` (installed as `/usr/share/nizho/cities.tsv`) | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) | Made by `make-cities.py` from GeoNames (https://www.geonames.org) `cities15000.txt`, `admin1CodesASCII.txt` and `countryInfo.txt`, downloaded 2026-12-21: names, regions, countries and coordinates of places with 15,000 or more people and some smaller capitals. Changes: columns cut, coordinates rounded to two decimals, other names kept only for places of a million or more. GeoNames gives the data "as is", without a promise of accuracy. |
 | Crystal Dock | `desktop/crystal-dock/` | GPL-3.0-only, as stated in Fedora's `crystal-dock` package | The repository holds two patches and settings, and no copy of the dock's source. The image build rebuilds Fedora's source package with those patches. See [desktop/crystal-dock/README.md](desktop/crystal-dock/README.md). |
 | Phosphor Icons 2.1.1, regular weight | `desktop/plasma-quicksettings/contents/icons/` | MIT, in `LICENSE` beside the icons | The SVG files of the top bar menu, copied without changes from the Phosphor set (https://phosphoricons.com). |
+| Nizho app icons | `desktop/nizho-icons/`, `desktop/nizho-icons-light/` | GPL-3.0, as the rest of the source | Drawn for Nizho with a script that is not in the repository. The Bluetooth mark belongs to Bluetooth SIG. |
 
 ## Rust crates built into Nizho's programs
 
@@ -44,6 +45,7 @@ These are generated when the image is built, so the repository holds the recipe 
 | Nizho sound theme | Synthesised with `sox` from sine tones and noise in the [Containerfile](Containerfile). No recording is used. |
 | Blue-accent, login and lock wallpapers | Drawn by [desktop/wallpapers/make-default.sh](desktop/wallpapers/make-default.sh) during the build. |
 | Green desktop wallpapers, one per screen shape | Cut by [desktop/wallpapers/make-ribbon.sh](desktop/wallpapers/make-ribbon.sh) during the build from the two pictures in `desktop/wallpapers/ribbon-*.png`. |
+| Small Trash icons in Nizho's icon folders | Copied during the build from Fedora's Breeze icon package, which keeps its own licence. |
 
 ## Mixed licence metadata
 

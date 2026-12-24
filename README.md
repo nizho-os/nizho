@@ -261,6 +261,8 @@ desktop/                           the Nizho look and the desktop around KWin
   desktop/panels/                  top bar on every screen
   desktop/crystal-dock/            dock patch and build
   desktop/nizho-icons/             icon theme
+  desktop/nizho-icons-light/       darker-edged copies of the pale icons, for the light look
+  desktop/app-names/               plain names for KDE's apps ("Files", with "Dolphin" under it)
   desktop/plymouth-theme-nizho/    boot splash
   desktop/sddm-theme-nizho/        login theme
   desktop/desktop-files/           launcher entries

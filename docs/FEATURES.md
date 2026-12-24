@@ -180,15 +180,18 @@ exactly that: we haven't tried it.
   the edge until you leave full screen. Tested in a VM (2026-10-18). Not yet on
   hardware.
 - **Launcher.** The button at the top left, or the Meta key, opens a panel
-  instead of KDE's full-screen menu: a search box for apps and settings, the app
-  categories, your pinned apps, and Lock, Log Out, Restart and Shut Down.
-  Right-click an app to pin or unpin it. The line at the bottom shows the same
-  privacy status as the tray and opens the Privacy page of Settings. The app list and
-  search are Plasma's own, so newly installed apps show up, and the panel
-  follows the Light or Dark look. New accounts get it. An older account keeps
-  KDE's menu until you right-click it and pick *Show Alternatives*. Tested in a
-  VM (2026-10-20) with mouse, keyboard and the Orca screen reader, in Light and
-  Dark, at 150% scaling, and on two virtual screens. Not yet on hardware.
+  instead of KDE's full-screen menu: a search box for apps and settings, your
+  pinned apps, all apps from A to Z in two columns (or as a grid), and Lock, Log
+  Out, Restart and Shut Down. In English, 13 KDE apps have plain names with their
+  own name below, such as Files and Dolphin; searching finds both. While you type, the
+  panel is only as tall as its results. Right-click an app to pin or unpin it.
+  The app list and search are Plasma's own, so newly installed apps show up, and
+  the panel follows the Light or Dark look. New accounts get it. An older account
+  keeps KDE's menu until you right-click it and pick *Show Alternatives*. An
+  earlier version was tested in a VM (2026-10-20) with mouse, keyboard and the
+  Orca screen reader, in Light and Dark, at 150% scaling, and on two virtual
+  screens. This layout ran in a test session only (2026-12-22), not yet in a VM
+  or on hardware.
 - **Top bar on every screen.** Each screen gets the bar with the launcher, clock
   and tray, including a screen plugged in later. A bar you remove from a screen
   stays removed. Tested in a VM with two virtual screens (2026-10-20). Not yet
@@ -227,8 +230,11 @@ exactly that: we haven't tried it.
   login screen does, so its white clock stays readable. New accounts' trays
   leave out Weather and Vaults. Both can be switched back on in the tray's
   settings. Tested in a VM (2026-10-20).
-- **App icons.** One family with a distinct colour per app. Firefox and the file
-  manager keep their own icons.
+- **App icons.** Nizho's settings apps and 14 everyday KDE apps have icons drawn
+  as one family, most with a folded ribbon. Small sizes use simpler drawings, and
+  pale icons get a darker edge on the light look. Firefox and LibreOffice keep
+  their own icons, and so do most apps you install. Not yet tested
+  in a VM or on hardware (2026-12-22).
 - **Night light.** Settings › Appearance has a switch for warmer screen colours
   from 8 pm to 6 am. KDE's own schedule looks up your location by default. This
   one uses fixed times, so the switch asks for no location (we read this in the

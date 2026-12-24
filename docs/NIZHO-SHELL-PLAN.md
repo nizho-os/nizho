@@ -117,9 +117,8 @@ it with Kickoff, Kicker or the Application Dashboard in either direction.
   account that switches keeps its pins. New accounts get the list in
   `/etc/xdg/kicker-extra-favoritesrc`; Fedora's kde-settings ships its own
   (Kontact, KWrite) with `IgnoreDefaults=true`, and `/etc/xdg` is read first.
-- The privacy line runs `nizho-privacy-tray --status`, which prints the tray's
-  level and header from one fresh reading, so the launcher never words the
-  status differently from the tray.
+- The first version had a privacy line at the bottom. It was removed on 2026-12-22,
+  because the top bar shows the same status.
 - Colours come from the Plasma colour scheme, so Light, Dark and a user's own
   scheme all apply.
 

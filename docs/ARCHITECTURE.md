@@ -58,7 +58,7 @@ nizho-shell/              — GTK4/libadwaita first-party apps (one crate each)
   nizho-perms/            — permission manager
   nizho-settings/ etc.    — settings, wifi, sound, update, welcome, hotkeys
 desktop/nizho-design-system/      — canonical design spec v1.0 (tokens, motion, rules)
-desktop/nizho-icons/              — Nizho icon theme (SVG, inherits breeze-dark)
+desktop/nizho-icons/              — Nizho icon theme (SVG, inherits breeze-dark); nizho-icons-light/ holds the light look's copies
 desktop/plymouth-theme-nizho/   — boot splash (script plugin)
 desktop/sddm-theme-nizho/       — login screen (QML)
 desktop/desktop-files/           — launcher entries for the nizho apps
