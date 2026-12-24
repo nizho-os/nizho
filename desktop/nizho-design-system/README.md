@@ -91,8 +91,11 @@ this in Plasma Desktop Effects.
 
 ## 7. Iconography
 
-The Nizho icon theme is in `desktop/nizho-icons/` (SVG, one color per app). It
-inherits `breeze-dark`.
+The Nizho icon theme is in `desktop/nizho-icons/` (SVG, inherits `breeze-dark`).
+Each icon is one clear object with a folded ribbon through it. `scalable/` is used
+from 24 px up; `small/` holds simpler drawings without folds for 16 and 22 px.
+`desktop/nizho-icons-light/` holds copies with a darker edge for the light look.
+Shapes are cut for real: Qt's SVG renderer ignores clip paths.
 
 ## 8. Cursor
 

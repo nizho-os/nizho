@@ -1,13 +1,21 @@
 [Icon Theme]
 Name=Nizho
-Comment=Nizho app icons — one family, a distinct colour per app
+Comment=Nizho app icons, drawn as one family
 Inherits=breeze-dark
-Directories=scalable/apps,scalable/actions
+Directories=small/apps,scalable/apps,scalable/actions,places/16,places/22,places/24,scalable/places
+
+# Simpler drawings, without folds and shadows, for sizes where fine detail blurs.
+[small/apps]
+Context=Applications
+Size=22
+MinSize=8
+MaxSize=23
+Type=Scalable
 
 [scalable/apps]
 Context=Applications
 Size=48
-MinSize=8
+MinSize=24
 MaxSize=512
 Type=Scalable
 
@@ -15,5 +23,29 @@ Type=Scalable
 Context=Actions
 Size=24
 MinSize=8
+MaxSize=512
+Type=Scalable
+
+# The small Trash icons are Breeze's own, copied in when the image is built, so the lists that
+# show them beside Breeze's folder icons stay one style. The large one is Nizho's.
+[places/16]
+Context=Places
+Size=16
+Type=Fixed
+
+[places/22]
+Context=Places
+Size=22
+Type=Fixed
+
+[places/24]
+Context=Places
+Size=24
+Type=Fixed
+
+[scalable/places]
+Context=Places
+Size=48
+MinSize=32
 MaxSize=512
 Type=Scalable
