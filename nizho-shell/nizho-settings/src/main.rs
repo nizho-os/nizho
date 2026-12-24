@@ -58,7 +58,7 @@ const PAGES: &[Page] = &[
     Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
     Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures printer printers mouse touchpad pointer scroll phone kde connect link", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock", group_start: true },
-    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices", group_start: false },
+    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy drive external usb key schedule", group_start: false },
     Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle quiet", group_start: false },
@@ -1315,6 +1315,27 @@ fn page_desktop() -> gtk4::Widget {
                 row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
                 row.set_sensitive(true);
                 row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
+            });
+        });
+        programs.add(&row);
+    }
+    // Crest: a user service, switched through its own script. No row where there is no Crest.
+    if desktop::crest_state() != desktop::Crest::Unavailable {
+        let row = adw::SwitchRow::new();
+        row.set_title(desktop::CREST_TITLE);
+        row.set_subtitle(desktop::CREST_SUBTITLE);
+        row.set_active(desktop::crest_state() == desktop::Crest::On);
+        row.connect_active_notify(move |row| {
+            let want = row.is_active();
+            if want == (desktop::crest_state() == desktop::Crest::On) { return; }
+            let row = row.clone();
+            row.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let ok = gtk4::gio::spawn_blocking(move || desktop::crest_set(want)).await.unwrap_or(false);
+                // The switch shows what is now set, not what was asked.
+                row.set_active(desktop::crest_state() == desktop::Crest::On);
+                row.set_sensitive(true);
+                row.set_subtitle(if ok { desktop::CREST_SUBTITLE } else { "Couldn't change this." });
             });
         });
         programs.add(&row);
@@ -2971,6 +2992,8 @@ mod sidebar_tests {
         for word in ["tamil", "hindi", "indian", "typing", "தமிழ்", "हिंदी"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
         assert_eq!(hits("dev"), ["Devices", "Developer tools"]);
         assert_eq!(hits("accent"), ["Appearance"]);
+        assert_eq!(hits("crest"), ["Desktop"]);
+        assert_eq!(hits("playing"), ["Desktop"]);
         assert_eq!(hits("time zone"), ["General"]);
         assert_eq!(hits("password"), ["Wi-Fi", "General"]);
         assert_eq!(hits("default apps"), ["General"]);

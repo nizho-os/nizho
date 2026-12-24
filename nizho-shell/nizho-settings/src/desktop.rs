@@ -127,6 +127,50 @@ pub fn set(a: &Auto, on: bool) -> bool {
     true
 }
 
+// ── Crest ───────────────────────────────────────────────────────────────────
+
+pub const CREST_TITLE: &str = "Crest";
+pub const CREST_SUBTITLE: &str = "The tab at the top of the screen that shows what is playing.";
+/// Crest is a user service the image turns on for every account. Only this script turns it off
+/// for one account in a way that lasts (it masks the unit), so the switch goes through it.
+pub const CREST_SWITCH: &str = "/usr/libexec/nizho-crest-switch";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crest {
+    On,
+    Off,
+    /// Not in this image, or not a Plasma session: there is nothing to switch.
+    Unavailable,
+}
+
+/// What `nizho-crest-switch status` printed.
+pub fn crest_from_status(stdout: &str) -> Crest {
+    match stdout.trim() {
+        "on" => Crest::On,
+        "off" => Crest::Off,
+        _ => Crest::Unavailable,
+    }
+}
+
+/// The state as the switch script reports it now.
+pub fn crest_state_with(switch: &Path) -> Crest {
+    Command::new(switch).arg("status").output()
+        .map(|o| crest_from_status(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(Crest::Unavailable)
+}
+
+/// Turn Crest on or off for this account. True when the script said it worked.
+pub fn crest_set_with(switch: &Path, on: bool) -> bool {
+    Command::new(switch).arg(if on { "on" } else { "off" }).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Preview and tests only: NIZHO_CREST_SWITCH names a stand-in for the script.
+fn crest_switch() -> PathBuf {
+    std::env::var_os("NIZHO_CREST_SWITCH").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(CREST_SWITCH))
+}
+pub fn crest_state() -> Crest { crest_state_with(&crest_switch()) }
+pub fn crest_set(on: bool) -> bool { crest_set_with(&crest_switch(), on) }
+
 // ── KWin scripts ────────────────────────────────────────────────────────────
 
 pub struct Script {
@@ -282,6 +326,52 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let media = std::fs::read_to_string(root.join("desktop/nizho-crest/media.cpp")).unwrap();
         assert!(media.contains(r#"if (!there) return QStringLiteral("off");"#), "Crest hides titles when the dots are not there");
+    }
+
+    #[test]
+    fn crest_state_is_what_the_switch_script_says() {
+        assert_eq!(crest_from_status("on\n"), Crest::On);
+        assert_eq!(crest_from_status("off\n"), Crest::Off);
+        for other in ["unavailable\n", "", "On", "enabled", "on off"] { assert_eq!(crest_from_status(other), Crest::Unavailable, "{other:?}"); }
+        assert_eq!(crest_state_with(Path::new("/nonexistent/nizho-crest-switch")), Crest::Unavailable);
+        assert!(!crest_set_with(Path::new("/nonexistent/nizho-crest-switch"), false), "a switch that is not there is not reported as done");
+    }
+
+    /// A stand-in for the script that keeps its state in a file and can be told to fail.
+    #[test]
+    fn crest_is_switched_through_the_script_and_shown_as_it_then_is() {
+        let d = tmp("crest");
+        let script = d.join("nizho-crest-switch");
+        let text = format!("#!/bin/sh\nd={}\ncase \"$1\" in\n status) cat \"$d/state\" ;;\n on|off) [ -e \"$d/fail\" ] && exit 1; echo \"$1\" > \"$d/state\"; echo \"$1\" >> \"$d/calls\" ;;\n *) exit 2 ;;\nesac\n", d.display());
+        // Another program writes it. Were it written here, a program that another test starts at
+        // that moment could still hold it open for writing, and Linux does not start such a file.
+        assert!(Command::new("sh").args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]).arg(&script).arg(&text).status().unwrap().success());
+        std::fs::write(d.join("state"), "on\n").unwrap();
+        assert_eq!(crest_state_with(&script), Crest::On);
+        assert!(crest_set_with(&script, false));
+        assert_eq!(crest_state_with(&script), Crest::Off);
+        assert!(crest_set_with(&script, true));
+        assert_eq!(crest_state_with(&script), Crest::On);
+        assert_eq!(std::fs::read_to_string(d.join("calls")).unwrap(), "off\non\n");
+        // the script fails: said so, and the state read afterwards is the real one
+        std::fs::write(d.join("fail"), "").unwrap();
+        assert!(!crest_set_with(&script, false));
+        assert_eq!(crest_state_with(&script), Crest::On);
+        std::fs::write(d.join("state"), "unavailable\n").unwrap();
+        assert_eq!(crest_state_with(&script), Crest::Unavailable);
+    }
+
+    #[test]
+    fn the_crest_switch_is_the_script_the_image_ships() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let c = std::fs::read_to_string(root.join("Containerfile")).unwrap();
+        assert!(c.contains(&format!("COPY system/nizho-crest-switch {CREST_SWITCH}")));
+        let script = std::fs::read_to_string(root.join("system/nizho-crest-switch")).unwrap();
+        for word in ["echo on", "echo off", "echo unavailable", " off) ", " on) ", " status)"] { assert!(script.contains(word), "{word}"); }
+        assert_eq!(CREST_SUBTITLE, "The tab at the top of the screen that shows what is playing.");
+        let features = std::fs::read_to_string(root.join("docs/FEATURES.md")).unwrap();
+        assert!(features.contains("- **Crest.**") && features.contains("Settings › Desktop"), "FEATURES says where Crest is turned off");
+        assert!(features.contains("the title can stay visible for about\n  a second"), "FEATURES says a title can stay for a moment when a share begins");
     }
 
     #[test]
