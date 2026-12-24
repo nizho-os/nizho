@@ -14,8 +14,8 @@ exactly that: we haven't tried it.
 
 ### Real hardware
 
-- **First boot on a real laptop.** An Intel i5-10210U laptop booted Nizho from
-  a USB stick, with the internal disk untouched: GRUB, then the KDE Plasma
+- **First boot on a real laptop.** An Intel i5-10210U laptop booted an ArkaOS build,
+  the project Nizho began as, from a USB stick, with the internal disk untouched: GRUB, then the KDE Plasma
   desktop. Wi-Fi, touchpad, display, brightness and suspend/resume worked, and
   `nizho-pulse` read a real temperature sensor. That is one machine, so treat it
   as a first data point.

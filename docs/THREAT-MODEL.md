@@ -3,6 +3,93 @@
 Reviewed 2026-10-04. These are implementation boundaries and limitations,
 not a certification of the deployed image. See [release validation](RELEASE-VALIDATION.md).
 
+## What Nizho does not protect against yet
+
+- **Changed start files.** Someone who has the laptop in their hands can change the files that start Nizho. They
+  are on partitions without encryption, and not all of them are checked. See [The start files](#the-start-files).
+- **A computer that is on.** While it runs, sleeps or shows the lock screen, the disk is already open. Then the
+  encryption does nothing, and only the screen lock is in the way. If the screen is unlocked too, whoever sits at
+  the computer can read your files.
+- **Programs with wide permissions.** A program can read and send whatever its permissions allow. A Flatpak app with
+  access to your home folder can read your files. A program without a sandbox can do what you can do, except for what
+  asks for an administrator's password.
+- **No anonymity.** Nizho does not hide who you are. Websites and your internet provider see your IP address, and
+  websites can recognise you by your accounts and your browser.
+- **No Secure Boot keys of our own.** Nizho starts with Fedora's signed boot programs. Keys of our own are planned
+  for after version 1.0.
+
+**What disk encryption does do.** Nizho's installer encrypts the system partition (LUKS2) unless you turn that off.
+Your files, apps, settings and saved passwords are on it. When the laptop is switched off, opening that partition takes
+one of these: the disk PIN together with this laptop's TPM chip, the passphrase, or the recovery key. The image for USB
+sticks is not encrypted.
+
+## The start files
+
+Written on 2026-12-23. Read in Nizho's source, in Fedora 44's GRUB source and on a VM installed with Nizho's installer.
+The sources are at the end of this section. Nobody has tried an attack on the start files.
+
+**What is not encrypted.**
+
+| Partition | What is on it |
+|---|---|
+| EFI partition | Fedora's boot programs (shim and GRUB) and GRUB's small settings files. Next to Windows it can be the same partition Windows uses. |
+| `/boot`, 2 GB | For each installed version of Nizho: the Linux kernel, the initramfs and the kernel options. Also the settings and pictures of the start menu. |
+
+The initramfs is the small system that runs before the disk is open. It asks for your PIN or passphrase. None of your
+files are on these two partitions.
+
+**What Secure Boot checks, when it is on.**
+
+1. The computer's firmware checks shim, which Microsoft signed.
+2. shim checks GRUB, which Fedora signed.
+3. GRUB has shim check the Linux kernel, which Fedora signed.
+4. The kernel refuses kernel modules that are not signed with a key it trusts.
+
+**What it does not check.**
+
+- The initramfs. Nizho's image build makes it, and it has no signature of its own.
+- The kernel options, Nizho's hardening options among them.
+- GRUB's settings files. The start menu has no password, so anyone at the keyboard can change the options for one start.
+
+With Secure Boot off, none of the checks above happen. Nizho also installs and starts that way.
+
+The signature on a Nizho update is checked when the update is downloaded. It is not checked again at each start.
+
+**What someone with the laptop in their hands could do.** They could take the disk out or start the laptop from their own
+stick, change the initramfs or the options, and put everything back. The next time you type your PIN or passphrase, the
+changed files could write it down, copy your files or add a program to the system. Nizho does not notice such a change
+and shows no warning.
+
+**What the disk PIN and the TPM chip change.**
+
+- The PIN works only together with the chip in this laptop. With the disk in another computer, the PIN opens nothing.
+  The recovery key does.
+- The chip counts wrong PINs and can refuse more tries for a while. How many and how long depends on the chip.
+- The chip gives its key only while its record of Secure Boot (called PCR 7) is the same as on the day of the install. If
+  someone turns Secure Boot off, or starts Nizho through a boot program signed with other keys, the PIN is not enough and
+  Nizho asks for the recovery key. A boot program signed with the same keys, such as another Fedora one, may not be
+  noticed. We saw the recovery key asked for once on a laptop, when an old boot program had run before it.
+- **PCR 7 does not cover the initramfs, the kernel options or GRUB's settings.** After a change to those, the PIN still
+  opens the disk. GRUB records them in PCR 8 and PCR 9, which Nizho does not use, because each update changes them.
+- With a passphrase the chip plays no part. Someone who has the disk can try passphrases on another computer as often as
+  they like, so a long one matters.
+
+So the PIN helps when a switched-off laptop is stolen. It does not help when someone changes the start files, gives the
+laptop back, and you then use it.
+
+**What would close this gap.** One signed file that holds the kernel, the initramfs and the options, so that Secure Boot
+checks all three. The image already contains the tools to make such a file, but Nizho still starts with GRUB. This and
+Secure Boot keys of our own are planned for after version 1.0. There is no date.
+
+Sources: `nizho-install/src/plan.rs` (the partitions) and `nizho-install/src/apply.rs` (PIN, chip, recovery key),
+`Containerfile` (initramfs, signature rule), `system/kernel/10-nizho-hardening.toml` (options),
+[GRUB for Fedora 44, `sb.c`](https://github.com/rhboot/grub2/blob/fedora-44/grub-core/kern/efi/sb.c) (kernel checked,
+initramfs and settings skipped), Fedora's pages on [Secure Boot](https://fedoraproject.org/wiki/Secureboot) and on
+[unified kernels](https://fedoraproject.org/wiki/Changes/Unified_Kernel_Support_Phase_1) (an initramfs loaded as a separate
+file is outside the signature), the
+[list of TPM records](https://uapi-group.org/specifications/specs/linux_tpm_pcr_registry/), and
+[systemd-cryptenroll](https://www.freedesktop.org/software/systemd/man/latest/systemd-cryptenroll.html) (PIN and wrong tries).
+
 ## Privileged changes and local applications
 
 nizhod runs with system privileges to maintain privacy configuration. Status is
@@ -128,9 +215,9 @@ Rollback selects a previous system deployment; it does not restore personal
 files or establish that either deployment is trustworthy. Repository object
 checks do not establish release authenticity, Secure Boot or TPM coverage.
 
-The current plain-root recipe does not provide disk encryption. Signing,
-end-to-end image verification, verified boot, key management and recovery remain
-release work. Immutability alone does not defend against theft of an unencrypted
+The installer encrypts the system partition unless you turn that off. The stick image is not
+encrypted. Updates are signed and unsigned images are refused; the start-up chain
+is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
 
 Build inputs trust Fedora, upstream tools and container registries. Rust

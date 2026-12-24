@@ -48,5 +48,5 @@
 <text x="845.0" y="339.4" text-anchor="middle" font-size="13" font-weight="700" fill="#f5f7fa">Compress and keep</text>
 <text x="845.0" y="356.8" text-anchor="middle" font-size="11" font-weight="400" fill="#a3adba">downloadable for 3 days</text>
 <path d="M710 344.0 L750 344.0" fill="none" stroke="#8b96a5" stroke-width="1.25" stroke-linejoin="miter" marker-end="url(#a)"/>
-<text x="60" y="418" text-anchor="start" font-size="12" font-weight="400" fill="#7a8696">CI does not boot the image. Boot tests are run by hand in a VM (see docs/TESTING.md).</text>
+<text x="60" y="418" text-anchor="start" font-size="12" font-weight="400" fill="#7a8696">Not shown: live-iso.yml, which runs the installer in VMs. The desktop is tried by hand (see docs/TESTING.md).</text>
 </svg>

@@ -13,14 +13,63 @@
 
 <p align="center">Listed on <a href="https://origintech.live/products/nizho-os">Origin Tech</a></p>
 
-> **Nizho is a separate project that began as a copy of [ArkaOS](https://github.com/thulasiramk-2310/Arka).** Both were
-> created by Thulasiram K ([thulasiramk-2310](https://github.com/thulasiramk-2310)); ArkaOS continues on its own. Every test result in this README and in
-> [docs/TEST-LOG.md](docs/TEST-LOG.md) dated before 2026-11-01 was recorded on ArkaOS builds. The first Nizho image
-> was built and booted in a VM on 2026-11-01 (splash, setup, login and desktop all came up). Nothing has been tested on real hardware under the Nizho name. ArkaOS builds have run on two laptops ([details](docs/HARDWARE.md)).
+> **Where Nizho stands on 23 December 2026: a developer preview.**
+>
+> - **What it is:** a desktop Linux made from Fedora 44 and KDE Plasma, with privacy settings that are on from the start.
+> - **What works today:** it installs next to Windows with the disk encrypted, checks its privacy settings about once a
+>   minute, and refuses a system update that does not carry Nizho's signature.
+> - **On one laptop:** a test build, newer than the public image (commit `9e8abd5`), installed from the USB installer on a
+>   Nokia PureBook X14 with Secure Boot on. Nizho and Windows both start. Sound, camera, Bluetooth, sleep and updates have
+>   not been tried by hand there yet.
+> - **In virtual machines:** the installer on eight made-up disk layouts, setup, the desktop, a refused update, and
+>   going back by itself after a broken update (the last two with test builds).
+> - **No download yet.** The installer is not published. You can [build it yourself](docs/BUILDING.md).
+>
+> Read next: [tested hardware and known limits](#tested-hardware-and-known-limits) and
+> [what Nizho does not protect against yet](docs/THREAT-MODEL.md#what-nizho-does-not-protect-against-yet).
 
 <p align="center">
   <img src="assets/branding/hero.svg" width="100%" alt="Nizho layers from top to bottom: you, the desktop, nizhod (the privacy daemon), the immutable image, the Linux kernel, hardware"/>
 </p>
+
+---
+
+## Tested hardware and known limits
+
+As of 23 December 2026. "VM" means a virtual machine. "ArkaOS build" means a build of the project Nizho was copied from.
+
+| | Tested where |
+|---|---|
+| Install next to Windows, disk encrypted | One laptop (Nokia PureBook X14, i5-10210U, 8 GB, Secure Boot on) with a test build, newer than the public image (commit `9e8abd5`), and VMs |
+| Nizho and Windows both start afterwards | The same laptop, and VMs with a stand-in for Windows |
+| Disk PIN and recovery key | The same laptop, and a VM |
+| An update with another signature, or with none, is refused | VM with a Nizho test build (23 December 2026). Not on a laptop |
+| Going back by itself after a broken update | VM with a Nizho test build (23 December 2026); VM and one laptop with ArkaOS builds. Not with the public image itself, and not on a laptop with Nizho |
+| Speakers, microphone, camera, Bluetooth, touchpad gestures, sleep and wake, installing an update, going back | Not tried by hand on the laptop yet |
+| Any other laptop | Not tested with Nizho. An HP Victus 15 ran an ArkaOS build |
+| NVIDIA's own driver | Experimental: an image is built, but it was never started on a laptop with an NVIDIA card and is not published. The normal image uses the open driver |
+
+**Known limits**
+
+- There is no download yet, and no date for one here.
+- In the current public image (commit `190a4a3`) an update can fail to apply when you restart; you then stay on the
+  version you have. Your network's own DNS server can be asked as well as Quad9, also encrypted. Fixes worked in a VM
+  and are not in that image yet. The test build `9e8abd5` has them.
+- Going back by itself worked in a VM on a Nizho test build that is newer than the public image. It has not been tried
+  with the public image itself, or on a laptop with Nizho.
+- On the Nokia the start order had to be set by hand in the firmware settings after the install. The first start of
+  Windows from the Nizho menu showed Windows' recovery screen. After Continue, Windows started. The cause is not known.
+- The start files are not encrypted, and Secure Boot does not check all of them
+  ([what that means](docs/THREAT-MODEL.md#the-start-files)).
+- Hibernate is turned off. Printing, scanning and several monitors have not been tried.
+- More in [what has not been tested](docs/HARDWARE.md#what-we-have-not-tested-at-all).
+
+**How to check what you get.** The system image is public. This shows whether it carries Nizho's signature
+([cosign](https://github.com/sigstore/cosign), run in a copy of this repository):
+
+    cosign verify --key cosign.pub ghcr.io/nizho-os/nizho:latest
+
+When the installer is published, its SHA-256 and the way to check its signature will be listed here.
 
 ---
 
@@ -29,6 +78,11 @@
 Nizho is a desktop Linux we are building around one idea: the privacy
 settings that matter should already be on when you first log in, and the
 system should say clearly what it checked.
+
+Nizho began as a copy of [ArkaOS](https://github.com/thulasiramk-2310/Arka). Both were created by
+Thulasiram K ([thulasiramk-2310](https://github.com/thulasiramk-2310)). Every test result in this README and in
+[docs/TEST-LOG.md](docs/TEST-LOG.md) dated before 2026-11-01 was recorded on ArkaOS builds. Nizho images have been
+built and booted in a VM since that day.
 
 It is not a new kernel and not a distribution from scratch. It is Fedora's
 bootc image with KDE Plasma on top, a small Rust daemon called
@@ -41,21 +95,25 @@ again about once a minute. When it says a setting is *Configured*, that
 setting is in place. It does not mean your apps or your network traffic are
 private.
 
+The kernel is Fedora's. Nizho starts it with extra options
+([10-nizho-hardening.toml](system/kernel/10-nizho-hardening.toml)): memory is wiped when it is handed out and when it is
+given back, and a running kernel cannot be changed through the usual ways (lockdown, `integrity`).
+
 > **Read this first.** Nizho is a developer preview. Don't rely on it to
-> protect anything important yet. ArkaOS builds have run on two laptops, installed
-> next to Windows; Nizho itself and its installer have only been tested in a VM,
-> and nothing here is a security guarantee. See the [threat model](docs/THREAT-MODEL.md) and
+> protect anything important yet. Nizho has run on one laptop since 23 December 2026, and
+> nothing here is a security guarantee. See the [threat model](docs/THREAT-MODEL.md) and
 > [SECURITY.md](SECURITY.md).
 
 ## Developer Preview 1
 
-DP1 is the first thing we released: a qcow2 disk image for QEMU/KVM, for
-developers, with no installer. Everything below was tested in a VM on an ArkaOS build. The last
+DP1 (0.1.0-dp1) was our first version, made under the name ArkaOS: a qcow2 disk
+image for QEMU/KVM, for developers, with no installer. It cannot be downloaded
+today. Everything below was tested in a VM on an ArkaOS build. The last
 column says where else we have seen it work.
 
-We released it, but its exit checklist
-([docs/DP1-EXIT-CRITERIA.md](docs/DP1-EXIT-CRITERIA.md)) was never filled in.
-So we can't show that every item on it was met.
+Its exit checklist
+([docs/DP1-EXIT-CRITERIA.md](docs/DP1-EXIT-CRITERIA.md)) was never filled in,
+so we can't show that every item on it was met.
 
 | Part | What it is | Seen working |
 |---|---|---|
@@ -76,11 +134,12 @@ Details: [Release Notes](docs/RELEASE-NOTES-DP1.md) · [Changelog](CHANGELOG.md)
 
 ## Since DP1: work toward DP2
 
-The work since DP1 is grouped below. Almost all of it has been tested in a virtual machine only, and each feature
-says exactly what was and was not tested. The full list is in [docs/FEATURES.md](docs/FEATURES.md).
+The work since DP1 is grouped below. Most of it has been tested in a virtual machine only, and each feature
+says what was and was not tested. The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 
-- **Real hardware (ArkaOS builds):** a USB boot and then an install next to Windows on one laptop, an install next to Windows on a second one, and what they found.
-- **Installing, updating, rolling back:** an installer ISO with disk encryption, signed updates, automatic rollback.
+- **Real hardware, Nizho:** an install next to Windows on one laptop, on 23 December 2026 ([what was seen](docs/TESTED-LAPTOPS.md)).
+- **Real hardware, ArkaOS builds:** a USB boot and then an install next to Windows on that same laptop, an install next to Windows on a second one, and what they found.
+- **Installing, updating, rolling back:** an installer ISO with disk encryption (PIN with the TPM chip, or a passphrase, and a recovery key), signed updates, automatic rollback.
 - **Privacy and security:** setting checks, the browser sandbox, app permissions, the firewall.
 - **Desktop:** the Nizho look, dock, launcher, top bar, spaces, shortcuts ([list](docs/SHORTCUTS.md)), Light and Dark, green or blue.
 - **Working with files:** the format wheel, the edit wheel, make smaller, ZIP, hide private details.
@@ -88,13 +147,13 @@ says exactly what was and was not tested. The full list is in [docs/FEATURES.md]
 - **For developers:** VARA and Git in setup.
 - **Toolbx and the developer container:** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](docs/INSTALLING-SOFTWARE.md).
 
-Still a developer preview: the Nizho installer is new and VM-tested only, only two
-laptops have run ArkaOS builds, and the known rough edges are in the release validation notes and the field notes.
+Still a developer preview: one laptop has run Nizho and two have run ArkaOS builds. The known rough edges are in
+[docs/HARDWARE.md](docs/HARDWARE.md), the release validation notes and the field notes.
 
 ### Merged to main on 17 and 18 December (#16-#22)
 
-What reached `main` in pull requests #16 to #22, with where each was tested, as the pull request says. Nizho has not
-been run on real hardware; none of these pull requests reports a hardware test of Nizho.
+What reached `main` in pull requests #16 to #22, with where each was tested, as the pull request says. At that time
+Nizho had not run on real hardware, so none of these pull requests reports a hardware test of Nizho.
 
 - **Hardware feedback fixes and smaller updates (#16):** dock, launcher, cursor, Firefox, clipboard, install percentage and
   frozen-browser fixes, and updates that keep unchanged layers identical. Tested in a VM with Secure Boot (desktop, dock, Privacy
@@ -189,7 +248,7 @@ All three start from the same container image, and all three end in the same
 first-boot setup. The ISO's installer also edits `/etc/fstab` and points the
 system at the published image, so the installed systems are not byte-for-byte
 the same. The qcow2 and raw images come out of different tools, and only the
-qcow2 is the DP1 release. The strategy doc is partly out of date. See
+qcow2 was DP1. The strategy doc is partly out of date. See
 [docs/INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md).
 
 ## How it's built
@@ -198,8 +257,10 @@ qcow2 is the DP1 release. The strategy doc is partly out of date. See
   <img src="assets/branding/workflow.svg" width="100%" alt="Three of our GitHub Actions workflows: Image (build, split into layers, push to ghcr.io, sign), Source checks (shell, Python and Rust tests), and Stick image (run by hand: verify signature, install to a raw disk, keep for 3 days)"/>
 </p>
 
-GitHub Actions builds and signs the image and runs the source tests. It does
-not boot the image. We do that by hand in a VM. Our rule is that nothing counts
+GitHub Actions builds and signs the image and runs the source tests. Its Live ISO
+workflow also runs the installer in virtual machines with eight made-up disk layouts
+(seven installs, and one it must refuse) and checks that Nizho and a stand-in for
+Windows start. The desktop we try by hand in a VM. Our rule is that nothing counts
 as done until we have watched it work in a booted VM, because **a build that
 compiles is not a build that works**. For security claims we also check the
 exact deployed file, path and user. `scripts/qa-boot-loop.sh` boots an image
@@ -217,7 +278,7 @@ retaken from the first Nizho image, after it is built and tested.
 ## Roadmap
 
 <p align="center">
-  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far two laptops with ArkaOS builds and a VM-tested installer); Beta, RC and 1.0 not started and not dated"/>
+  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1: first version (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far Nizho on one laptop and ArkaOS builds on two); Beta, RC and 1.0 not started and not dated"/>
 </p>
 
 We don't have dates for Beta, RC or 1.0. DP2's final scope is not fixed yet;
@@ -280,10 +341,10 @@ does anything, and [nizho-wm](https://github.com/nizho-os/nizho-wm), a composito
 | [Features](docs/FEATURES.md) | what has been built since DP1 and how each part was tested |
 | [Test log](docs/TEST-LOG.md) | what was tested, where, and what was not |
 | [Evidence](docs/EVIDENCE.md) | how each claim is labelled, and the status of the ten main claims |
-| [Hardware](docs/HARDWARE.md) | the two tested laptops, what is untested, how to send a report |
+| [Hardware](docs/HARDWARE.md) | the laptops tried, what is untested, how to send a report |
 | [Backup](docs/BACKUP.md) · [Import](docs/IMPORT.md) | the file backup and file import tools, with limits |
 | [Will my app run?](docs/APP-COMPATIBILITY.md) | what the read-only system means for your apps |
-| [Threat model](docs/THREAT-MODEL.md) | what Nizho does and does not protect against |
+| [Threat model](docs/THREAT-MODEL.md) | what Nizho does not protect against yet, the start files, and the limits of each part |
 | [Design System](desktop/nizho-design-system/README.md) | tokens, typography, motion, components |
 | [Release Notes](docs/RELEASE-NOTES-DP1.md) | what DP1 has, what is known to be incomplete |
 

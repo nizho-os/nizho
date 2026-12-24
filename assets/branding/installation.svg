@@ -16,8 +16,8 @@
 <text x="530.0" y="231.2" text-anchor="middle" font-size="11.5" font-weight="400" fill="#a3adba">for a USB stick; tried on one laptop</text>
 <path d="M348 274H712L720 282V344L712 352H348L340 344V282Z" fill="#0f141a" stroke="#3a4656" stroke-width="1.25" stroke-linejoin="miter"/>
 <text x="530.0" y="299.7" text-anchor="middle" font-size="14" font-weight="700" fill="#f5f7fa">Installer ISO</text>
-<text x="530.0" y="317.7" text-anchor="middle" font-size="11.5" font-weight="400" fill="#a3adba">bootc-image-builder with Anaconda; you pick the disk,</text>
-<text x="530.0" y="335.2" text-anchor="middle" font-size="11.5" font-weight="400" fill="#a3adba">encrypted by default (LUKS2). Tested in a VM only.</text>
+<text x="530.0" y="317.7" text-anchor="middle" font-size="11.5" font-weight="400" fill="#a3adba">starts Nizho Install; you pick the disk,</text>
+<text x="530.0" y="335.2" text-anchor="middle" font-size="11.5" font-weight="400" fill="#a3adba">encrypted by default (LUKS2). Tried on one laptop.</text>
 <path d="M280 209.0 L310 209.0" fill="none" stroke="#8b96a5" stroke-width="1.25" stroke-linejoin="miter"/>
 <path d="M310 105.0 L310 313.0" fill="none" stroke="#8b96a5" stroke-width="1.25" stroke-linejoin="miter"/>
 <path d="M310 105.0 L340 105.0" fill="none" stroke="#8b96a5" stroke-width="1.25" stroke-linejoin="miter" marker-end="url(#a)"/>

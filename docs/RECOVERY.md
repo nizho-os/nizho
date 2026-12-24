@@ -1,16 +1,20 @@
 # Recovery: going back to the previous version
 
-Status on 2026-11-10. Read this before trusting any line below.
+Status on 2026-12-23. Read this before trusting any line below.
 
 - The automatic rollback tests in [RELEASE-VALIDATION.md](RELEASE-VALIDATION.md) were run in
-  October 2026 in virtual machines, on images built before the project was renamed to Nizho. They
-  have not been repeated on an image published as `ghcr.io/nizho-os/nizho`.
+  October 2026 in virtual machines, on images built before the project was renamed to Nizho. On
+  2026-12-23 a failed health check, a good update and going back by hand were repeated in a virtual
+  machine on a Nizho test build (commit `27c4db3`), which is newer than the public image
+  (commit `190a4a3`).
 - Automatic rollback has been tested in a VM and on one real laptop (12 October 2026, an ArkaOS
   build) for an update that failed its health check; a healthy update also stayed installed there.
-  The case where a new version doesn't start at all has been tested only in a VM.
+  The case where a new version doesn't start at all has been tested only in a VM, on an ArkaOS
+  build. Going back has not been tried with the public image itself, or on a laptop with Nizho.
 - The Nizho health checks described here are new. Their logic is tested with fake commands
-  (`scripts/test-greenboot-checks.py`). They have not run under greenboot on a booted Nizho, and no
-  rollback caused by them has been observed.
+  (`scripts/test-greenboot-checks.py`). They ran and passed under greenboot in a virtual machine on
+  a Nizho test build (2026-12-23). No rollback caused by them has been observed: the test used a
+  check made to fail.
 
 ## What Nizho keeps
 
@@ -84,12 +88,12 @@ passphrase.
 | Problem after an update | Covered? | Evidence |
 |---|---|---|
 | Kernel panic, or a stop before the login screen can start | Yes, by GRUB's boot counter and the boot options `panic=10 rd.shell=0 rd.emergency=reboot` | VM, before the rename. Not on Nizho, not on hardware. |
-| A required greenboot check fails | Yes, after 3 starts | VM, before the rename, with a test check that always fails. |
+| A required greenboot check fails | Yes, after 3 starts | VM, before the rename, and on a Nizho test build (2026-12-23), with a test check that always fails. |
 | Login screen service failed or restarting in a loop | Yes, since this change | Script logic only. Before this change it was not detected. |
 | Black screen while every service looks healthy | No | The checks ask systemd, and cannot see the screen. |
 | Bad graphics driver | Only if it makes `sddm.service` fail. A wrong or frozen picture is not detected. The check is skipped when no graphics device appears. | Script logic only. |
 | Privacy daemon cannot start | Yes, since this change | Script logic only. |
-| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. | Not tested by Nizho. |
+| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. | VM, Nizho test build (2026-12-23): the network was cut during a download, and the same version started again after a restart. |
 | Power lost or `/boot` full while the update is applied at shutdown | The computer starts the version it had. `nizho-stale-trigger-check` stops greenboot from going back one version too far. | VM, before the rename, with a forced failure. Real power loss and a really full `/boot` were not tested. |
 | Power lost while files are being written to the boot partition | Unknown | Not tested. |
 | First start of a new install fails | No. There is no previous version. Reinstall from the USB stick. | Not tested. |

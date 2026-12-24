@@ -126,12 +126,86 @@ Not observed when this was written:
 - Nothing ran on real hardware.
 - No screen was seen on a physical display. All were VM screenshots.
 
+## Checked on 2026-12-22 (Nizho image, VM)
+
+- **Image:** the candidate image of commit `d923fc4` (branch `test/nizho-22dec`).
+- **Where:** a QEMU/KVM VM with Secure Boot on and a made-up TPM chip. Nothing here ran on real hardware.
+
+Observed:
+
+- **Another key is refused.** A Nizho system was told to switch to this image, which is signed with the test key
+  and not with the key Nizho trusts. bootc stopped with "cryptographic signature verification failed" before it
+  downloaded anything. After the test key was added inside the VM, the same switch worked.
+- **Installer.** Installed next to a stand-in for Windows, with the disk encrypted. Afterwards the disk had LUKS2, a
+  TPM key bound to PCR 7 that also needs the PIN, and a recovery key. `/boot` was a separate XFS partition
+  without encryption. The PIN opened the disk, setup ran, and the desktop came up. The stand-in for Windows still started.
+- **Boot options.** The kernel said lockdown was at `integrity`.
+
+Not observed on that day: an image with no signature at all, going back after a bad update (both were seen on
+2026-12-23, next entry), a real Windows.
+
+## Checked on 2026-12-23 (Nizho image, VM)
+
+- **Image:** the candidate image of commit `27c4db3` (branch `test/nizho-23dec-b`), a test build that is newer than the
+  public image. It was installed as an update to the image of commit `d923fc4`.
+- **Where:** a QEMU/KVM VM with the disk encrypted. Nothing here ran on real hardware.
+
+Observed:
+
+- **Going back by itself.** A start-up check was made to fail in the new version only. The new version started three
+  times, then the version before came back by itself. Nothing was typed except the disk PIN at each start.
+- **Going back by hand** with `bootc rollback` and a restart.
+- **Files.** The marker files in `/home` and `/var` were unchanged after both ways of going back.
+- **A good update stays.** Without the failing check, the new version stayed across two restarts.
+- **No signature is refused.** bootc and rpm-ostree both stopped with "A signature was required, but no signature
+  exists". Nothing was installed.
+- **Another key is refused.** An image signed with the test key was refused by the key Nizho trusts. Nothing was installed.
+- **Cut download.** The network was cut during a download. After a restart the same version started again.
+- **Full disk.** With 477 MB free, bootc refused an update that needed 496 MB. Nothing was installed.
+
+Not observed: a version that does not start at all, the message Nizho shows after going back, any of this on a laptop.
+The same session looked at other parts of Nizho too and found faults there. This entry is about updates only.
+
+## Checked on 2026-12-23 (Nizho image, one laptop)
+
+- **Image:** a test build, newer than the public image (commit `9e8abd5`), from the installer ISO of Live ISO run 51231858860.
+- **Where:** real hardware: a Nokia PureBook X14, Intel Core i5-10210U, 8 GB RAM, Secure Boot on. ArkaOS had been
+  installed on it before and was replaced. Windows stayed.
+
+Observed at the laptop:
+
+- **Install.** Started from the USB installer and installed next to Windows with the disk encrypted. Nizho and Windows both start.
+- **PIN and recovery key.** On a normal start the disk PIN was accepted. When Nizho was started through the boot loader
+  that ArkaOS had left behind, the PIN was not enough and the recovery key was asked for. The recovery key opened the disk.
+- **Setup, sign-in and the desktop** came up.
+
+Read over a remote login on the same day:
+
+- No failed system services. Secure Boot on. SELinux enforcing. `/usr` read-only.
+- Names were looked up at Quad9 over TLS, the Wi-Fi card used a made-up address, the computer name was `nizho`, and
+  Nizho's firewall zone was active. Temporary IPv6 addresses were switched on, but that network had no IPv6.
+- Inside the Firefox sandbox the home folder showed only Downloads, the profile and the cache. NetworkManager's
+  folder and the system bus were not there.
+- Six file conversions finished (pictures, PDF, Word and sound).
+
+What went wrong:
+
+- After the install the laptop started the old ArkaOS boot loader, which stopped at a `grub>` prompt. The start order
+  had to be set by hand in the firmware settings.
+- The first start of Windows from the Nizho menu showed Windows' recovery screen.
+  After Continue, Windows started. The cause is not known.
+- After the menu, the screen stayed black with one old line of text for about 15 seconds before the PIN was asked for.
+- Settings could not turn on remote login on the new install, because the SSH host keys did not exist yet.
+
+Not tried by hand yet: speakers, microphone, camera, Bluetooth, touchpad gestures, sleep and wake, installing an
+update, going back to the version before.
+
 ## Not yet checked
 
 - The two fixes found on 2026-11-01, in a booted image.
 - A real Archon install and remove.
 - The icon theme override and the Backup page as built into an image.
 - The CI images built from branches later than `3891a11`.
-- Anything on real hardware, including the Nokia laptop.
+- On real hardware: everything in the "Not tried by hand yet" list of 2026-12-23, and any other laptop.
 - Several monitors, a real touchpad and a real phone.
 - Whether the plasmashell crash is gone, beyond the two logins above.
