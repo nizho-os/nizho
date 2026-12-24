@@ -122,6 +122,13 @@ exactly that: we haven't tried it.
   reduce some tracking. They do not prevent fingerprinting. *Configured* means
   the checked setting is in place, not "you are protected". A check that is
   missing or stale shows as unknown. See the [threat model](THREAT-MODEL.md).
+- **Firefox is not silent.** A new profile contacts Mozilla and Google before you type
+  anything: block lists, Safe Browsing lists, a country lookup, media plugins and more.
+  The weather card of the New Tab page is off by default, because it asked Mozilla for
+  the place of your IP address and its weather when Firefox started (measured 2026-12-23,
+  Firefox 162.0, from India, not yet in a Nizho image). The hosts we saw, and how to
+  turn weather back on, are in the
+  [threat model](THREAT-MODEL.md#what-firefox-contacts-before-you-do-anything).
 - **What the sandboxed browser check reads.** `nizhod` confirms that
   `/usr/bin/firefox` resolves to the sandbox wrapper, that the wrapper passes
   `--tmpfs /home`, `--unshare-pid` and `--cap-drop ALL` to bubblewrap, that the

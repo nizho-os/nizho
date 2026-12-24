@@ -101,6 +101,10 @@ transactional first-run flow remains future work.
 - Firefox's policies save the session every 60 seconds (up to a minute of open tabs can
   be lost after a crash) and turn on tab unloading when memory runs low; both are
   defaults the user can change in about:config.
+- Firefox's policies also leave the New Tab weather card off
+  (`browser.newtabpage.activity-stream.feeds.weatherfeed`, a default the user can change in
+  about:config). What a new profile still contacts is listed in
+  [THREAT-MODEL.md](THREAT-MODEL.md#what-firefox-contacts-before-you-do-anything).
 - KWin scripts use private temporary directories and validate window UUIDs
   before interpolation, including values obtained through journal parsing.
 - The daemon and desktop lockfiles move `event-listener` to 5.4.2 for

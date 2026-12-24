@@ -89,6 +89,60 @@ same user, or network-accessible local services. Real Firefox startup, downloads
 audio, video and denied access still need guest tests. A shell smoke test alone
 does not prove every browser path works.
 
+### What Firefox contacts before you do anything
+
+Firefox talks to Mozilla and Google by itself. Nizho's policy file
+(`system/firefox-policies.json`) turns off telemetry, studies, sponsored tiles, stories,
+address-bar suggestions from Mozilla and the weather card of the New Tab page. It does not
+make Firefox silent, and we do not say it does.
+
+Measured on 2026-12-23 from India: Firefox 162.0 (the version in Fedora 44's updates that
+day; the test used Mozilla's own build, not Fedora's package and not a Nizho image), a
+brand-new profile, 90 seconds, nothing clicked or typed.
+`scripts/test-firefox-contacts.py` repeats the measurement. The test counts connections by
+host name. What the weather requests asked for was read from Firefox's own log, which the
+test leaves off unless asked.
+
+- **Weather card, off by default since this measurement.** Without the setting, every one
+  of 6 new-profile starts (one of them watched for 30 seconds) asked
+  `merino.services.mozilla.com` (Mozilla's suggestion service) first for the place that
+  belongs to the IP address and then for that city's weather. A start 12 minutes later asked again (Firefox's code refreshes it every 10
+  minutes). With the setting, none of 5 new-profile starts and neither of 2 later starts
+  contacted it. The card is gone from the New Tab page; the clocks, timer and checklist stay. To get
+  it back, set `browser.newtabpage.activity-stream.feeds.weatherfeed` to `true` in
+  about:config. Mozilla's own switch for the card (`FirefoxHome` → `Weather`) did not stop
+  the requests: Mozilla had switched weather on for India from its side, and that wrote
+  over the default.
+- **Mozilla, still contacted:** `firefox.settings.services.mozilla.com`,
+  `firefox-settings-attachments.cdn.mozilla.net` and `content-signature-2.cdn.mozilla.net`
+  (Remote Settings: the block lists for add-ons and certificates, the tracking-protection
+  lists, search settings, and features Mozilla switches on or off from its side);
+  `location.services.mozilla.com` (one lookup of the country from the IP address);
+  `push.services.mozilla.com` (web push, the connection stays open); `accounts.firefox.com`
+  (the sign-in offer on the welcome page); `aus5.mozilla.org` (update check for media
+  plugins and system add-ons); `archive.mozilla.org` (a newer New Tab page, which Mozilla
+  updates apart from Firefox); `services.addons.mozilla.org` (details of the built-in
+  themes); `firefox-portal-detection.com` over plain HTTP (is there a Wi-Fi sign-in page).
+- **Google, still contacted:** `safebrowsing.googleapis.com` (the Safe Browsing lists) and
+  `update.googleapis.com` with `dl.google.com`, `www.google.com` or `edgedl.me.gvt1.com`
+  (version check and download of the Widevine plugin for protected video).
+- **In 1 of the 5 starts:** `mozilla-ohttp.fastly-edge.com` and
+  `prod.ohttp-gateway.prod.webservices.mozgcp.net`, two connections each. This is the relay
+  the New Tab page uses for Mozilla's ad service. The request is wrapped, so the test could
+  not read it, and we have not found out which request it was.
+- **Names looked up, no connection made:** the shortcut tiles of the New Tab page (in India
+  `www.youtube.com`, `www.reddit.com`, `www.wikipedia.org`, `ndtv.com`),
+  `support.mozilla.org`, and Firefox's network checks (`example.org`, `ipv4only.arpa`,
+  `cloudflare-dns.com`). Whoever answers DNS sees these names.
+
+Not measured: other countries (Mozilla decides per country what the New Tab page shows),
+later Firefox versions, typing in the address bar, and anything after the first 90 seconds
+apart from the weather requests. The setting has not been tried in a Nizho image yet. A
+60-second capture in a Nizho VM on the same day, before the setting existed (Fedora's
+package; its version was not written down), showed Merino and the Mozilla and Google hosts
+above, without the relay. `ciscobinary.openh264.org` appeared only with Mozilla's build,
+which downloads OpenH264; Fedora's does not.
+
 ### Brave from Flathub
 
 This applies only to Brave installed as a Flatpak. Nizho sets
