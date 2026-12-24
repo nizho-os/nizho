@@ -390,6 +390,16 @@ public slots:
 };
 #endif
 
+// trace: how many players are given out with a name
+static int namesGiven(const Media &media)
+{
+    int n = 0;
+    const QVariantList list = media.players();
+    for (const QVariant &p : list)
+        if (!p.toMap().value(QStringLiteral("name")).toString().isEmpty()) ++n;
+    return n;
+}
+
 int main(int argc, char **argv)
 {
     T.start();
@@ -496,7 +506,8 @@ int main(int argc, char **argv)
     QObject::connect(&media, &Media::changed, &host, [&] {
         tlog("media", {{"live", media.live()}, {"playing", media.playing()}, {"players", int(media.players().size())},
                        {"titleChars", int(media.title().size())}, {"artistChars", int(media.artist().size())},
-                       {"art", !media.art().isEmpty()}, {"icon", !media.icon().isEmpty()}});
+                       {"art", !media.art().isEmpty()}, {"icon", !media.icon().isEmpty()}, {"hidden", media.hidden()},
+                       {"why", media.hiddenWhy()}, {"names", namesGiven(media)}});
     });
     // from the image thread: a cover was read (whether it may be shown, its size, how long it took)
     if (g_trace) media.artProvider()->onRead = [](bool shown, QSize size, double ms) {

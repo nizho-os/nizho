@@ -3,10 +3,13 @@
 // QML shows it as plain text), pictures come only from local files in a few places, are limited in
 // size and number, and are never fetched from the network or read from a network or FUSE mount.
 // A picture's path is followed and read only on Qt's image thread, never on the thread that draws.
+// Title, artist, picture, app icon and player names are given out only while the privacy dots are
+// there, have a reading, and report no screen capture. Not known counts as shared.
 // No timer runs while nothing changes: two single-shot timers gather a burst of changes into one
 // update, and keep the tab for a while after a pause.
 #pragma once
 #include <QDBusMessage>
+#include <QDBusServiceWatcher>
 #include <QElapsedTimer>
 #include <QMap>
 #include <QMutex>
@@ -90,6 +93,8 @@ class Media : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool live READ live NOTIFY liveChanged)
+    Q_PROPERTY(bool hidden READ hidden NOTIFY changed)
+    Q_PROPERTY(QString hiddenWhy READ hiddenWhy NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
     Q_PROPERTY(bool playing READ playing NOTIFY changed)
     Q_PROPERTY(QString title READ title NOTIFY changed)
@@ -109,8 +114,21 @@ public:
     MediaArt *artProvider() const { return provider; }   // the QML engine takes it over
 
     bool live() const { return isLive; }
+    // Title, artist, picture, icon and player names are empty while this is set. Why:
+    //   "shared"  the dots report that something records or shares the screen
+    //   "off"     the dots are not there (switched off, not started yet, or gone): nobody can tell
+    //   "unread"  the dots are there but have no reading (no answer, or their State is not "ok")
+    // and "" when nothing is hidden. It starts as "off": nothing is named before the dots have spoken.
+    bool hidden() const { return !why.isEmpty(); }
+    QString hiddenWhy() const { return why; }
+    // The rule itself, from what is known of the dots.
+    static QString whyHidden(bool there, bool answered, const QString &state, bool capture);
+    // what the privacy dots' `Captures` text means; anything that cannot be read counts as shared
+    static bool sharedFrom(const QString &captures);
 #ifdef CREST_TEST_HOOKS
     void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
+    void testDots(bool there, bool answered, const QString &state, const QString &captures);   // dots without a bus
+    void testDotsSignal(const QVariantMap &changed) { privacyChanged(QStringLiteral(CREST_PRIVACY_BUS), changed, {}); }
 #endif
     bool available() const { return cur() != nullptr; }
     bool playing() const;
@@ -151,6 +169,7 @@ signals:
 
 private slots:
     void ownerChanged(const QString &name, const QString &oldOwner, const QString &newOwner);
+    void privacyChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
 
 private:
     void add(const QString &service);
@@ -158,13 +177,20 @@ private:
     void publish();
     MediaPlayer *cur() const { return byName.value(current, nullptr); }
     void call(const char *method);
+    void askDots();
+    void judge();
 
     QMap<QString, MediaPlayer *> byName;
     QString current, chosen, artUrl, artSource, iconUrl, iconEntry;
     MediaArt *provider;
     QElapsedTimer clock, artClock;
-    QTimer gather, linger, artWait;
+    QTimer gather, linger, artWait, dotsRetry;
+    int dotsRetries = 0;
     quint64 order = 0;
     int rev = 0, artSerial = 0, iconSerial = 0;
     bool isLive = false, wasPlaying = false;
+    // the privacy dots, as last heard
+    bool dotsThere = false, dotsAnswered = false, dotsCapture = true, askingDots = false, askDotsAgain = false;
+    QString dotsState;
+    QString why = QStringLiteral("off");
 };

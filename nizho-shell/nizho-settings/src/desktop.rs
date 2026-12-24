@@ -24,7 +24,8 @@ pub const AUTOSTARTS: &[Auto] = &[
     Auto {
         file: "nizho-privacy-dots.desktop",
         title: "Camera and microphone dots",
-        subtitle: "Tells the top bar which program is using the camera, microphone or screen.",
+        // Crest hides titles whenever it cannot ask these dots if the screen is shared (desktop/nizho-crest/media.cpp).
+        subtitle: "Tells the top bar which program is using the camera, microphone or screen. Crest shows titles only while this is on.",
         start: &["env", "GSK_RENDERER=cairo", "/usr/bin/nizho-privacy-dots"],
         pattern: "^/usr/bin/nizho-privacy-dots( |$)",
         own_file: None,
@@ -271,6 +272,16 @@ mod tests {
         assert!(root.join("convert/nizho-wheel-autostart.desktop").is_file());
         let c = std::fs::read_to_string(root.join("Containerfile")).unwrap();
         for a in AUTOSTARTS { assert!(c.contains(a.file), "{}", a.file); }
+    }
+
+    /// Crest names nothing without the dots; the switch that turns them off has to say so, and
+    /// Crest has to keep that rule.
+    #[test]
+    fn the_dots_switch_says_what_crest_does_without_them() {
+        assert!(AUTOSTARTS[0].file == "nizho-privacy-dots.desktop" && AUTOSTARTS[0].subtitle.ends_with("Crest shows titles only while this is on."));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let media = std::fs::read_to_string(root.join("desktop/nizho-crest/media.cpp")).unwrap();
+        assert!(media.contains(r#"if (!there) return QStringLiteral("off");"#), "Crest hides titles when the dots are not there");
     }
 
     #[test]

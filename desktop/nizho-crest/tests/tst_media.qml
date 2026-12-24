@@ -17,6 +17,8 @@ TestCase {
     QtObject {
         id: fake
         property bool available: true
+        property bool hidden: false
+        property string hiddenWhy: ""
         property bool playing: true
         property string title: "La mer"
         property string artist: "Claude Debussy"
@@ -53,7 +55,7 @@ TestCase {
     Component { id: tabC; MediaTab { shell: host } }
 
     function init() {
-        fake.available = true; fake.playing = true; fake.art = ""; fake.icon = ""; fake.title = "La mer"; fake.artist = "Claude Debussy"
+        fake.available = true; fake.hidden = false; fake.hiddenWhy = ""; fake.playing = true; fake.art = ""; fake.icon = ""; fake.title = "La mer"; fake.artist = "Claude Debussy"
         fake.length = 538000000; fake.hasPosition = true
         fake.canPrevious = true; fake.canNext = true; fake.canToggle = true; fake.players = []; fake.calls = []
         host.dpr = 1; host.keyboardUsed = false; host.wantOpen = true
@@ -194,6 +196,73 @@ TestCase {
             verify(!/No music|not playing|nothing is playing/i.test(shown[i].text))
         }
         verify(shown[1].y + shown[1].height <= 284, "inside the page")
+    }
+
+    // While the screen is shared or recorded, or Crest cannot tell, the tab and the page name
+    // nothing, even if a title, an artist, pictures and player names were still handed to them.
+    function test_nothing_is_named_while_hidden_data() {
+        return [
+            { tag: "shared", title: "Hidden while the screen is shared or recorded", line: "Title and cover come back when that ends." },
+            { tag: "off", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: Camera and microphone dots aren't running." },
+            { tag: "unread", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: the camera and microphone dots have no reading." }
+        ]
+    }
+    function test_nothing_is_named_while_hidden(data) {
+        fake.title = "Secret title"; fake.artist = "Secret artist"
+        fake.art = "image://none/cover"; fake.icon = "image://none/icon"
+        fake.players = [{ service: "a", name: "Secret One", current: true }]
+        var page = createTemporaryObject(pageC, tc), tab = createTemporaryObject(tabC, tc, { y: 400 })
+        var named = function (item) {
+            return texts(item).filter(function (t) { return /Secret/.test(t.text) }).length
+                + find(item, function (c) { return c.label !== undefined && /Secret/.test(c.label + c.text + c.Accessible.name) }).length
+        }
+        var pictures = function (item) { return find(item, function (c) { return c.sourceSize !== undefined && c.source.toString() !== "" }).length }
+        verify(named(page) === 3 && named(tab) === 1, "shown while nothing is hidden: " + named(page) + ", " + named(tab))
+        verify(pictures(page) > 0 && pictures(tab) > 0)
+        compare(tab.Accessible.name, "Now playing: Secret title")
+
+        fake.hiddenWhy = data.tag; fake.hidden = true
+        compare(named(page), 0, "the page names nothing")
+        compare(named(tab), 0, "the tab names nothing")
+        compare(pictures(page), 0, "no cover and no app icon on the page")
+        compare(pictures(tab), 0, "no cover and no app icon in the tab")
+        verify(!/Secret/.test(tab.Accessible.name) && !/Secret/.test(JSON.stringify(texts(page).map(function (t) { return t.Accessible.name }))))
+        compare(tab.Accessible.name, "Playing. Titles are hidden.")
+        // what stays: the state in the tab, the reason in one line on the page, and the controls
+        var words = texts(tab).filter(function (t) { return t.visible })
+        compare(words.map(function (t) { return t.text }).join("|"), "Playing")
+        var shown = texts(page).filter(function (t) { return t.visible && !/^\d+:\d\d/.test(t.text) })
+        compare(shown.map(function (t) { return t.text }).join("|"), data.title + "|" + data.line)
+        for (var i = 0; i < shown.length; i++) verify(!shown[i].truncated, "all of it is readable: " + shown[i].text)
+        compare(buttons(tab).map(function (b) { return b.label }).join(), "Pause")
+        compare(buttons(page).map(function (b) { return b.label }).join(), "Previous track,Pause,Next track")
+        verify(!find(tab, function (c) { return c.known !== undefined })[0].visible, "no progress line in the tab")
+        fake.reads = 0
+        wait(700)
+        compare(fake.reads, 0, "and the tab reads no position")
+        fake.playing = false
+        compare(tab.Accessible.name, "Paused. Titles are hidden.")
+        fake.playing = true
+
+        // two players: the switch stays, with numbers for names
+        fake.players = [{ service: "a", name: "Secret One", current: true }, { service: "b", name: "Secret Two", current: false }]
+        compare(named(page), 0, "no player names either")
+        compare(buttons(page).map(function (b) { return b.label }).join(), "Previous track,Pause,Next track,Player 1, shown,Player 2")
+        mouseClick(button(page, "Player 2"))
+        compare(fake.calls.join(), "select b")
+
+        fake.hidden = false; fake.hiddenWhy = ""
+        verify(named(page) >= 4, "back: " + named(page))
+        compare(named(tab), 1)
+        verify(pictures(tab) > 0)
+    }
+
+    // a screen reader hears "Paused" during the time the tab stays after a pause
+    function test_tab_says_paused_when_paused() {
+        var tab = createTemporaryObject(tabC, tc)
+        compare(tab.Accessible.name, "Now playing: La mer")
+        fake.playing = false
+        compare(tab.Accessible.name, "Paused: La mer")
     }
 
     // the line reads the position only while it is on screen, playing, with a length

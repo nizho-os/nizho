@@ -1,5 +1,6 @@
 // The parts of media.cpp that judge what a player sends: text, picture addresses, picture files,
-// and how often and on which thread a picture is read.
+// how often and on which thread a picture is read, and what is given out while the screen is shared
+// or nobody can tell whether it is.
 // It never reaches a session bus: main() points the bus address at a socket that does not exist.
 #include "../media.h"
 #include <QDir>
@@ -33,6 +34,8 @@ class TestMedia : public QObject
         return p;
     }
     QString address(const QString &path) { return QUrl::fromLocalFile(path).toString(); }
+    // privacy dots that are there, have a reading and report no screen capture
+    static void dotsFine(Media &media) { media.testDots(true, true, QStringLiteral("ok"), QStringLiteral("[]")); }
     static QImage ask(MediaArt &art, const QString &id, const QSize &box)
     {
         QImage got;
@@ -148,6 +151,7 @@ private slots:
         QCOMPARE(reads, 1);
 
         Media media;
+        dotsFine(media);
         before = MediaArt::fileWork;
         media.testShow(QStringLiteral("t"), QStringLiteral("a"), address(file));
         QVERIFY(!media.art().isEmpty());
@@ -170,6 +174,7 @@ private slots:
         QVERIFY2(t.elapsed() >= 900, qPrintable(QString::number(t.elapsed())));
 
         Media media;
+        dotsFine(media);
         media.testShow(QStringLiteral("1"), QString(), address(a));
         const QString first = media.art();
         QVERIFY(!first.isEmpty());
@@ -181,6 +186,98 @@ private slots:
         QCOMPARE(changes, 0);
         QTRY_VERIFY_WITH_TIMEOUT(!media.art().isEmpty() && media.art() != first, 1500);
         QVERIFY2(t.elapsed() >= 900, qPrintable(QString::number(t.elapsed())));
+    }
+    // Nothing that names the track or the player leaves the service while the screen is recorded or
+    // shared, and none while nobody can tell: not known counts as shared.
+    void nothingIsGivenOutWhileSharedOrNotKnown()
+    {
+        QVERIFY(!Media::sharedFrom(QStringLiteral("[]")));
+        QVERIFY(!Media::sharedFrom(QStringLiteral("[{\"kind\":\"microphone\",\"name\":\"x\"},{\"kind\":\"camera\",\"name\":\"y\"}]")));
+        QVERIFY(Media::sharedFrom(QStringLiteral("[{\"kind\":\"microphone\"},{\"kind\":\"screen\",\"name\":\"OBS\",\"source\":\"portal\"}]")));
+        // what cannot be read counts as shared
+        for (const char *odd : {"", "{}", "null", "[1]", "[{\"kind\":\"screen\"", "not json"})
+            QVERIFY2(Media::sharedFrom(QLatin1String(odd)), odd);
+        QVERIFY(Media::sharedFrom(QStringLiteral("[") + QString(300000, QLatin1Char(' ')) + QStringLiteral("]")));
+
+        // the rule: shown only with dots that are there, have answered, say "ok" and report no capture
+        const QString ok = QStringLiteral("ok");
+        QCOMPARE(Media::whyHidden(true, true, ok, false), QString());
+        QCOMPARE(Media::whyHidden(true, true, ok, true), QStringLiteral("shared"));
+        QCOMPARE(Media::whyHidden(false, true, ok, false), QStringLiteral("off"));      // no owner of the name
+        QCOMPARE(Media::whyHidden(true, false, ok, false), QStringLiteral("unread"));   // no answer
+        QCOMPARE(Media::whyHidden(true, true, QStringLiteral("unknown"), false), QStringLiteral("unread"));   // PipeWire could not be read
+        QCOMPARE(Media::whyHidden(true, true, QString(), false), QStringLiteral("unread"));
+
+        const QString file = picture(QStringLiteral("secret.png"), 100, 100);
+        Media media;
+        auto nothingNamed = [&](const char *why) {
+            QVERIFY(media.hidden());
+            QCOMPARE(media.hiddenWhy(), QLatin1String(why));
+            QCOMPARE(media.title(), QString());
+            QCOMPARE(media.artist(), QString());
+            QCOMPARE(media.art(), QString());
+            QCOMPARE(media.icon(), QString());
+            const QVariantList players = media.players();
+            QCOMPARE(players.size(), 1);
+            QCOMPARE(players[0].toMap().value(QStringLiteral("name")).toString(), QString());
+            QVERIFY(media.available() && media.playing());   // play and pause still work
+        };
+        // before the dots have said anything (sign-in, dots switched off): nothing, from the first moment
+        media.testShow(QStringLiteral("Secret title"), QStringLiteral("Secret artist"), address(file));
+        nothingNamed("off");
+        media.testDots(true, false, QString(), QStringLiteral("[]"));
+        nothingNamed("unread");
+        media.testDots(true, true, QStringLiteral("unknown"), QStringLiteral("[]"));
+        nothingNamed("unread");
+
+        int told = 0;
+        connect(&media, &Media::changed, this, [&] { ++told; });
+        dotsFine(media);
+        QVERIFY(told > 0);
+        QVERIFY(!media.hidden());
+        QCOMPARE(media.hiddenWhy(), QString());
+        QCOMPARE(media.title(), QStringLiteral("Secret title"));
+        QCOMPARE(media.artist(), QStringLiteral("Secret artist"));
+        QCOMPARE(media.players()[0].toMap().value(QStringLiteral("name")).toString(), QStringLiteral("test"));
+        const QString shown = media.art();
+        QVERIFY(!shown.isEmpty());
+
+        media.testDots(true, true, ok, QStringLiteral("[{\"kind\":\"screen\",\"name\":\"OBS\"}]"));
+        nothingNamed("shared");
+        // an item that still holds the old address gets nothing
+        QCOMPARE(ask(*media.artProvider(), shown.section(QLatin1Char('/'), -1), QSize(100, 100)).size(), QSize(1, 1));
+        media.testShow(QStringLiteral("Another secret"), QStringLiteral("x"), address(file));   // a new track while shared
+        nothingNamed("shared");
+        // the dots crash during the share: their name goes, and still nothing is named
+        media.testDots(false, false, QString(), QStringLiteral("[]"));
+        nothingNamed("off");
+
+        dotsFine(media);
+        QCOMPARE(media.title(), QStringLiteral("Another secret"));
+        QTRY_VERIFY_WITH_TIMEOUT(!media.art().isEmpty(), 1500);
+    }
+    // The dots send State first and the list after it. Dots that come back to "ok" during a share
+    // must not name the track between the two messages: a changed State alone is not an answer.
+    void aChangedStateAloneNamesNothing()
+    {
+        Media media;
+        media.testShow(QStringLiteral("Secret title"), QStringLiteral("Secret artist"), QString());
+        media.testDots(true, true, QStringLiteral("unknown"), QStringLiteral("[]"));   // no reading, empty list
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("unread"));
+        int named = 0;
+        connect(&media, &Media::changed, this, [&] { if (!media.hidden() || !media.title().isEmpty()) ++named; });
+        media.testDotsSignal({{QStringLiteral("State"), QStringLiteral("ok")}});
+        QVERIFY(media.hidden());
+        QCOMPARE(media.title(), QString());
+        media.testDotsSignal({{QStringLiteral("Captures"), QStringLiteral("[{\"kind\":\"screen\"}]")}});
+        QVERIFY(media.hidden());
+        QCOMPARE(named, 0);
+        // the same State again is no change: an answer that was given still counts
+        dotsFine(media);
+        media.testDotsSignal({{QStringLiteral("State"), QStringLiteral("ok")}});
+        QVERIFY(!media.hidden());
+        media.testDotsSignal({{QStringLiteral("Captures"), QStringLiteral("[{\"kind\":\"screen\"}]")}});
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
     }
     void times()
     {

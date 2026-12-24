@@ -22,12 +22,16 @@ if(CREST_BRAND STREQUAL "nizho")
     set(CREST_TEST_BUS "org.nizho.CrestTest")
     set(CREST_MEETING_BUS "org.nizho.Meeting1")
     set(CREST_DESKTOP_ID "org.nizho.crest")
+    set(CREST_PRIVACY_BUS "org.nizho.PrivacyIndicator")
+    set(CREST_PRIVACY_PATH "/org/nizho/PrivacyIndicator")
 elseif(CREST_BRAND STREQUAL "arka")
     set(CREST_APP "arka-crest")
     set(CREST_BUS "org.arka.Crest")
     set(CREST_TEST_BUS "org.arka.CrestTest")
     set(CREST_MEETING_BUS "org.arka.Meeting1")
     set(CREST_DESKTOP_ID "org.arka.crest")
+    set(CREST_PRIVACY_BUS "org.arka.PrivacyIndicator")
+    set(CREST_PRIVACY_PATH "/org/arka/PrivacyIndicator")
 else()
     message(FATAL_ERROR "CREST_BRAND must be nizho or arka")
 endif()
@@ -50,13 +54,16 @@ if(CREST_TEST_HOOKS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     qt_add_executable(tst_media tests/tst_media.cpp media.cpp media.h)
     target_link_libraries(tst_media PRIVATE Qt6::Quick Qt6::DBus Qt6::Test)
-    target_compile_definitions(tst_media PRIVATE CREST_TEST_HOOKS)
+    target_compile_definitions(tst_media PRIVATE CREST_TEST_HOOKS
+        CREST_PRIVACY_BUS="${CREST_PRIVACY_BUS}" CREST_PRIVACY_PATH="${CREST_PRIVACY_PATH}")
 endif()
 target_compile_definitions(nizho-crest PRIVATE
     CREST_APP="${CREST_APP}"
     CREST_BUS="${CREST_BUS}"
     CREST_TEST_BUS="${CREST_TEST_BUS}"
     CREST_MEETING_BUS="${CREST_MEETING_BUS}"
+    CREST_PRIVACY_BUS="${CREST_PRIVACY_BUS}"
+    CREST_PRIVACY_PATH="${CREST_PRIVACY_PATH}"
     CREST_DESKTOP_ID="${CREST_DESKTOP_ID}"
     CREST_QML_DIR="${CREST_QML_DIR}"
     CREST_LOOK="${CREST_LOOK}")

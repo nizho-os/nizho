@@ -9,8 +9,9 @@ any real screen) and drives a Crest built with -DCREST_TEST_HOOKS=ON through its
 
 A stand-in player (crest-fake-player.py, needs PyGObject) checks the media tab: it comes and goes
 with the music, survives a player that vanishes or floods (titles, and large cover pictures: one
-is read a second, memory stays under the service's MemoryMax), takes no cover from a network
-folder's place, costs no processor time while nothing moves, hides in meeting mode and sits below a bar of 36 or 48 px.
+is read a second, memory stays under the service's MemoryMax), names nothing while stand-in privacy
+dots report a screen recording, have no reading, or are not there at all, takes no cover from a network folder's place, costs no processor
+time while nothing moves, hides in meeting mode and sits below a bar of 36 or 48 px.
 
 It needs kwin_wayland, dbus-daemon and gdbus; the edge check also needs kscreen-doctor and
 spectacle. Without them it prints SKIP and leaves with 0 (the CI container has no KWin).
@@ -287,10 +288,21 @@ def media_checks(binary, extra):
         time.sleep(3)
         check(not tab_shown(s) and cpu_ms(s.crest.pid) - start <= 10, "nothing plays: no window, %.0f ms of processor time in 3 s" % (cpu_ms(s.crest.pid) - start))
 
+        # no privacy dots yet (as right after sign-in, or with their switch off): nothing is named
         p = player(s, "one", art="file:///etc/hostname")
         time.sleep(1.5)
         last = last_media(s)
         check(tab_shown(s) and last["live"], "a player starts: the tab is there")
+        seen = [e for e in s.events() if e["ev"] == "media"]
+        check(not [e for e in seen if not e.get("hidden") or e["titleChars"] or e["artistChars"] or e["art"] or e["icon"] or e.get("names")]
+              and last.get("why") == "off" and not [e for e in s.events() if e["ev"] == "art"],
+              "no privacy dots: no title, artist, cover, icon or player name at any moment, and no picture is read")
+        dots = player(s, "dots", status="Stopped")
+        n = len(s.events())
+        send(dots, captures="[]", brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+        check(bool(got) and got["titleChars"] == len("La mer") and got["names"] == 1, "the dots start and report no screen capture: the title is shown")
+        s.wait(lambda e: e["ev"] == "art", 5, n)
         reads = [e for e in s.events() if e["ev"] == "art"]
         check(len(reads) == 1 and not reads[0]["shown"], "a picture outside the allowed places is not shown (%d read(s))" % len(reads))
         for url in ("http://example.invalid/a.png", "file://otherhost/tmp/a.png"):
@@ -318,6 +330,7 @@ def media_checks(binary, extra):
         check(len(reads) == len(refused) and not [e for e in reads if e["shown"]],
               "missing file, pipe, SVG, network-folder, GVfs and portal places: %d read(s), %d shown" % (len(reads), len([e for e in reads if e["shown"]])))
 
+        # the screen is recorded or shared (the privacy dots say so): nothing is named on any screen
         cover = s.rt + "/cover.png"
         write_png(cover, 600, 600, (200, 60, 40))
         n = len(s.events())
@@ -325,7 +338,70 @@ def media_checks(binary, extra):
         got = s.wait(lambda e: e["ev"] == "art", 5, n)
         last = last_media(s)
         check(bool(got) and got["shown"] and last["titleChars"] == 12 and last["artistChars"] == 13 and last["art"],
-              "title, artist and a cover from the runtime folder are shown")
+              "nothing is shared: title, artist and a cover from the runtime folder are shown")
+        screen = '[{"kind":"microphone","name":"Call","source":"program","path":null,"app_id":null,"since":0},' \
+                 '{"kind":"screen","name":"Recorder","source":"portal","path":null,"app_id":null,"since":0}]'
+        n = len(s.events())
+        send(dots, captures=screen, brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden"), 5, n)
+        check(bool(got) and got["why"] == "shared" and got["titleChars"] == 0 and got["artistChars"] == 0 and not got["art"]
+              and not got["icon"] and got["names"] == 0,
+              "the dots report a screen recording: no title, artist, cover, app icon or player name is given out")
+        check(tab_shown(s) and bool(got) and got["live"] and got["playing"], "and the tab stays, for play and pause")
+        n = len(s.events())
+        send(p, set={"title": "Another secret", "art": "file://" + s.rt + "/kio-fuse-AbCdEf/../cover.png"})
+        time.sleep(1.5)
+        after = [e for e in s.events()[n:] if e["ev"] in ("media", "art")]
+        check(bool(after) and not [e for e in after if e["ev"] == "art" or e["titleChars"] or e["art"]],
+              "a new track while it is shared: still nothing, and no picture is read")
+        n = len(s.events())
+        send(dots, captures=screen.replace("screen", "camera"), brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+        check(bool(got) and got["titleChars"] == len("Another secret"), "the recording ends (camera and microphone go on): the title is back")
+        n = len(s.events())
+        send(dots, captures="not json", brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden"), 5, n)
+        check(bool(got) and got["titleChars"] == 0, "dots that send what cannot be read: hidden")
+        send(dots, captures="[]", brand=BRAND)
+        s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+        # the dots could not read PipeWire: State "unknown" with an empty list is "not checked", not "no use"
+        n = len(s.events())
+        send(dots, captures="[]", state="unknown", brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden"), 5, n)
+        check(bool(got) and got["why"] == "unread" and got["titleChars"] == 0 and got["names"] == 0, "dots without a reading (State unknown): hidden")
+        # The dots get their reading back while the screen is already shared. They send the new State
+        # and the list as two messages: between the two no title may appear.
+        n = len(s.events())
+        send(dots, captures=screen, gap=0.4, brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("why") == "shared", 5, n)
+        time.sleep(0.6)
+        check(bool(got) and not [e for e in s.events()[n:] if e["ev"] == "media" and (not e["hidden"] or e["titleChars"] or e["names"])],
+              "the dots read again during a recording (State, then the list): no title in between")
+        # the dots crash in the middle of a recording: their name goes, and no title may appear
+        n = len(s.events())
+        dots.kill()
+        dots.wait()
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("why") == "off", 5, n)
+        time.sleep(0.5)
+        check(bool(got) and not [e for e in s.events()[n:] if e["ev"] == "media" and (not e["hidden"] or e["titleChars"] or e["names"])],
+              "the dots are killed during a recording: still no title or name (not known counts as shared)")
+        dots = player(s, "dots", status="Stopped")
+        n = len(s.events())
+        send(dots, captures="[]", brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+        check(bool(got) and got["titleChars"] == len("Another secret"), "new dots with a reading and no capture: the title is back")
+        # dots that own their name before they can answer (a slow sign-in), and then send nothing:
+        # Crest asks again by itself after some seconds
+        dots.kill()
+        dots.wait()
+        dots = player(s, "dots", status="Stopped")
+        n = len(s.events())
+        send(dots, captures="[]", own_only=True, brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("why") == "unread", 5, n)
+        check(bool(got), "dots that are there but do not answer: hidden, no reading")
+        send(dots, captures="[]", announce=False, brand=BRAND)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 9, n)
+        check(bool(got) and got["titleChars"] == len("Another secret"), "they can answer a moment later and say nothing: Crest asks again, the title is back")
         send(p, set={"art": ""})
 
         send(p, set={"title": "x" * 100000})
@@ -373,8 +449,19 @@ def media_checks(binary, extra):
         time.sleep(1.5)
         check(not tab_shown(s), "the player is killed: the tab goes at once")
 
+        # a recording that is already running when Crest starts
+        send(dots, captures='[{"kind":"screen","name":"Recorder","source":"program","path":null,"app_id":null,"since":0}]', brand=BRAND)
+        time.sleep(0.5)
         q = player(s, "two")
+        s.start_crest(binary, *extra)
         time.sleep(1.5)
+        named = [e for e in s.events() if e["ev"] == "media" and (e["titleChars"] or e["art"] or e["names"] or not e["hidden"])]
+        check(tab_shown(s) and bool([e for e in s.events() if e["ev"] == "media"]) and not named,
+              "Crest starts during a recording: the tab is there and never named the track")
+        n = len(s.events())
+        send(dots, captures="[]", brand=BRAND)
+        s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+
         # a player that sends a new large cover all the time
         big = []
         for i in range(6):

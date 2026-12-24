@@ -12,6 +12,9 @@
 #include <QIcon>
 #include <QRegularExpression>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QStandardPaths>
 #include <QThread>
@@ -25,6 +28,13 @@ static const QString OBJECT = QStringLiteral("/org/mpris/MediaPlayer2");
 static const QString ROOT = QStringLiteral("org.mpris.MediaPlayer2");
 static const QString PLAYER = QStringLiteral("org.mpris.MediaPlayer2.Player");
 static const QString PROPS = QStringLiteral("org.freedesktop.DBus.Properties");
+// The privacy dots: `Captures` lists what uses camera, microphone and screen (PipeWire).
+#ifndef CREST_PRIVACY_BUS
+#define CREST_PRIVACY_BUS "org.nizho.PrivacyIndicator"
+#define CREST_PRIVACY_PATH "/org/nizho/PrivacyIndicator"
+#endif
+static const QString PRIVACY = QStringLiteral(CREST_PRIVACY_BUS);
+static const QString PRIVACY_PATH = QStringLiteral(CREST_PRIVACY_PATH);
 
 constexpr int MAX_PLAYERS = 8;
 constexpr int MAX_TEXT = 200;                  // characters kept of a title or an artist
@@ -34,6 +44,10 @@ constexpr qint64 MAX_ART_BYTES = 8 << 20;
 constexpr int MAX_ART_SIDE = 3000;
 constexpr int ART_GAP_MS = 1000;               // a new picture at most once a second
 constexpr qint64 MAX_TIME_US = 100LL * 24 * 3600 * 1000000;   // 100 days: places and lengths beyond are cut
+constexpr int MAX_CAPTURES_TEXT = 256 << 10;
+// Dots that are there but gave no answer are asked again after 5, 15 and 45 seconds, then no more
+// until they send something. Nothing is asked while they have answered.
+constexpr int DOTS_RETRY_MS[] = {5000, 15000, 45000};
 
 // A player can send any number as a place or a length; adding to one near the largest would overflow.
 qint64 Media::time(qlonglong us) { return qBound<qint64>(0, us, MAX_TIME_US); }
@@ -448,6 +462,8 @@ Media::Media(QObject *parent) : QObject(parent), provider(new MediaArt)
     connect(&linger, &QTimer::timeout, this, &Media::publish);
     artWait.setSingleShot(true);
     connect(&artWait, &QTimer::timeout, this, &Media::publish);
+    dotsRetry.setSingleShot(true);
+    connect(&dotsRetry, &QTimer::timeout, this, [this] { if (dotsThere && !dotsAnswered) askDots(); });
 }
 
 void Media::start()
@@ -457,9 +473,100 @@ void Media::start()
     // a trailing * watches the whole namespace
     auto *watch = new QDBusServiceWatcher(PREFIX.chopped(1) + QStringLiteral("*"), bus, QDBusServiceWatcher::WatchForOwnerChange, this);
     connect(watch, &QDBusServiceWatcher::serviceOwnerChanged, this, &Media::ownerChanged);
+    // The privacy dots tell when the screen is recorded or shared. Their change signal and the
+    // coming and going of their name are listened to; nothing is asked again and again. Until they
+    // are there and have a reading nobody can tell, and that counts as shared: dots that crash
+    // during a share, or are still starting after sign-in, must not put a title on the screen.
+    bus.connect(PRIVACY, PRIVACY_PATH, PROPS, QStringLiteral("PropertiesChanged"), this,
+                SLOT(privacyChanged(QString,QVariantMap,QStringList)));
+    auto *dots = new QDBusServiceWatcher(PRIVACY, bus, QDBusServiceWatcher::WatchForOwnerChange, this);
+    connect(dots, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString &, const QString &, const QString &owner) {
+        dotsThere = !owner.isEmpty();
+        dotsAnswered = false;   // what was heard came from the dots before
+        dotsState.clear();
+        dotsCapture = true;
+        dotsRetries = 0;
+        dotsRetry.stop();
+        judge();
+        if (dotsThere) askDots();
+    });
     const QStringList names = bus.interface()->registeredServiceNames().value();
+    if (names.contains(PRIVACY)) { dotsThere = true; judge(); askDots(); }
     for (const QString &n : names)
         if (n.startsWith(PREFIX)) add(n);
+}
+
+bool Media::sharedFrom(const QString &captures)
+{
+    if (captures.size() > MAX_CAPTURES_TEXT) return true;
+    const QJsonDocument doc = QJsonDocument::fromJson(captures.toUtf8());
+    if (!doc.isArray()) return true;
+    const QJsonArray list = doc.array();
+    for (const QJsonValue &v : list)
+        if (!v.isObject() || v.toObject().value(QLatin1String("kind")).toString() == QLatin1String("screen")) return true;
+    return false;
+}
+
+QString Media::whyHidden(bool there, bool answered, const QString &state, bool capture)
+{
+    if (!there) return QStringLiteral("off");
+    if (!answered || state != QLatin1String("ok")) return QStringLiteral("unread");
+    return capture ? QStringLiteral("shared") : QString();
+}
+
+void Media::judge()
+{
+    const QString now = whyHidden(dotsThere, dotsAnswered, dotsState, dotsCapture);
+    if (now == why) return;
+    why = now;
+    publish();
+}
+
+void Media::askDots()
+{
+    // one question at a time; dots that came anew while one is open are asked again when it ends
+    if (askingDots) { askDotsAgain = true; return; }
+    askingDots = true;
+    QDBusMessage q = QDBusMessage::createMethodCall(PRIVACY, PRIVACY_PATH, PROPS, QStringLiteral("GetAll"));
+    q << PRIVACY;
+    auto *w = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(q, 2000), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *c) {
+        const QDBusPendingReply<QVariantMap> r = *c;
+        c->deleteLater();
+        askingDots = false;
+        if (askDotsAgain) { askDotsAgain = false; if (dotsThere) askDots(); return; }   // that answer may be the old dots'
+        if (!dotsThere) return;
+        if (r.isError()) {
+            // no answer from dots that are there (a slow sign-in): still not known, and asked again later
+            if (dotsRetries < int(std::size(DOTS_RETRY_MS))) dotsRetry.start(DOTS_RETRY_MS[dotsRetries++]);
+            return;
+        }
+        dotsRetries = 0;
+        dotsRetry.stop();
+        const QVariantMap all = r.value();
+        const QVariant list = all.value(QStringLiteral("Captures"));
+        dotsAnswered = true;
+        dotsState = all.value(QStringLiteral("State")).toString();
+        dotsCapture = list.metaType().id() != QMetaType::QString || sharedFrom(list.toString());
+        judge();
+    });
+}
+
+void Media::privacyChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated)
+{
+    if (iface != PRIVACY) return;
+    // The dots send `State` and `Captures` as two messages. A new State with the list from before
+    // (from "unknown" to "ok" while the screen is already shared) would name the track until the
+    // second message came. So a State that changed counts as no answer, and both are asked anew.
+    if (const auto it = changed.constFind(QStringLiteral("State")); it != changed.constEnd() && it->toString() != dotsState) {
+        dotsState = it->toString();
+        dotsAnswered = false;
+    }
+    if (const auto it = changed.constFind(QStringLiteral("Captures")); it != changed.constEnd())
+        dotsCapture = it->metaType().id() != QMetaType::QString || sharedFrom(it->toString());
+    // anything from dots that have not answered (or whose answer no longer counts) is a reason to ask
+    if (!dotsAnswered || !invalidated.isEmpty()) askDots();
+    judge();
 }
 
 #ifdef CREST_TEST_HOOKS
@@ -473,6 +580,15 @@ void Media::testShow(const QString &title, const QString &artist, const QString 
     p->artUrl = artUrl;
     p->status = QStringLiteral("Playing");
     publish();
+}
+
+void Media::testDots(bool there, bool answered, const QString &state, const QString &captures)
+{
+    dotsThere = there;
+    dotsAnswered = answered;
+    dotsState = state;
+    dotsCapture = sharedFrom(captures);
+    judge();
 }
 #endif
 
@@ -541,8 +657,9 @@ void Media::publish()
     wasPlaying = isPlaying;
 
     // The picture: only the address of a file on this machine goes on (told from the text alone; the
-    // image thread follows the path), and a new one at most once a second. Until that second is over no picture is shown, never the old one under a new title.
-    QString pic = best ? best->artUrl : QString();
+    // image thread follows the path), none while titles are hidden, and a new one at most once
+    // a second. Until that second is over no picture is shown, never the old one under a new title.
+    QString pic = best && !hidden() ? best->artUrl : QString();
     if (MediaArt::localPath(pic).isEmpty()) pic.clear();
     if (pic != artSource) {
         if (!pic.isEmpty() && artClock.isValid() && artClock.elapsed() < ART_GAP_MS) {
@@ -564,7 +681,7 @@ void Media::publish()
     const bool turned = l != isLive;
     isLive = l;
     // the player's own icon stands in for a missing picture (drawn here: themes are for this thread)
-    const QString entry = best ? best->desktopEntry : QString();
+    const QString entry = best && !hidden() ? best->desktopEntry : QString();
     if (entry != iconEntry) {
         iconEntry = entry;
         const QString name = iconName(entry);
@@ -583,9 +700,9 @@ bool Media::playing() const { return cur() && cur()->status == QLatin1String("Pl
 QString Media::title() const
 {
     const MediaPlayer *p = cur();
-    return !p ? QString() : p->title.isEmpty() ? p->identity : p->title;
+    return !p || hidden() ? QString() : p->title.isEmpty() ? p->identity : p->title;
 }
-QString Media::artist() const { return cur() ? cur()->artist : QString(); }
+QString Media::artist() const { return cur() && !hidden() ? cur()->artist : QString(); }
 double Media::length() const { return cur() ? double(cur()->length) : 0; }
 bool Media::hasPosition() const { return cur() && cur()->positionSeen; }
 bool Media::canPrevious() const { return cur() && cur()->canControl && cur()->canPrevious; }
@@ -597,7 +714,8 @@ QVariantList Media::players() const
     QVariantList out;
     for (const MediaPlayer *p : std::as_const(byName))
         if (p->status == QLatin1String("Playing") || p->status == QLatin1String("Paused"))
-            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), p->identity},
+            // a player's name is its own claim ("Elisa", or anything): not given out while titles are hidden
+            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->identity},
                                {QStringLiteral("current"), p->service == current}};
     return out;
 }

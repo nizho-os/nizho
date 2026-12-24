@@ -2,6 +2,9 @@ import QtQuick
 import "Icons.js" as Icons
 
 // The face of the tab while something plays: picture, title, play or pause, and the progress line.
+// The tab is on every screen, also the ones other people see in a call. While the screen is shared
+// or recorded, or Crest cannot tell (media.hidden), it names nothing: the note, "Playing" or
+// "Paused", and play or pause. The open panel says why.
 Item {
     id: tab
     property var shell
@@ -12,13 +15,16 @@ Item {
     height: look.geo.tideDepth
 
     Accessible.role: Accessible.Grouping
-    Accessible.name: "Now playing: " + media.title
+    readonly property bool hidden: !!media.hidden
+    readonly property string hiddenText: media.playing ? "Playing" : "Paused"
+    Accessible.name: hidden ? hiddenText + ". Titles are hidden."
+                            : (media.playing ? "Now playing: " : "Paused: ") + media.title
 
     Image {
         id: art
         x: tab.s(14); y: tab.s(4)
         width: tab.s(22); height: tab.s(22)
-        source: tab.media.art
+        source: tab.hidden ? "" : tab.media.art
         sourceSize: Qt.size(Math.ceil(22 * tab.shell.dpr), Math.ceil(22 * tab.shell.dpr))
         fillMode: Image.PreserveAspectCrop
         cache: false
@@ -30,7 +36,7 @@ Item {
         id: playerIcon
         x: tab.s(14); y: tab.s(4)
         width: tab.s(22); height: tab.s(22)
-        source: art.there ? "" : tab.media.icon
+        source: art.there || tab.hidden ? "" : tab.media.icon
         sourceSize: Qt.size(Math.ceil(22 * tab.shell.dpr), Math.ceil(22 * tab.shell.dpr))
         cache: false
         readonly property bool there: status === Image.Ready && implicitWidth > 1
@@ -52,8 +58,8 @@ Item {
         elide: Text.ElideRight
         maximumLineCount: 1
         clip: true
-        text: tab.media.title
-        color: tab.look.ink
+        text: tab.hidden ? tab.hiddenText : tab.media.title
+        color: tab.hidden ? tab.look.ink2 : tab.look.ink
         font.pixelSize: 13
     }
     Button {
@@ -70,6 +76,7 @@ Item {
         shell: tab.shell
         x: tab.s(14); y: tab.s(28)
         width: tab.s(tab.width - 28)
-        shown: tab.visible
+        shown: tab.visible && !tab.hidden
+        visible: known && !tab.hidden
     }
 }

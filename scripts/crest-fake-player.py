@@ -6,8 +6,11 @@ under /run/user, so it can never appear in a real session. It reads one JSON com
 {"set": {"title": .., "artist": .., "art": .., "length": microseconds or null, "status": ..}},
 {"flood": N} (N changes of the title, sent at once), {"artflood": {"files": [..], "seconds": S,
 "per_second": R}} (a new title and the next picture R times a second), {"own": name} or
-{"release": name} (a bus name, to stand for the meeting service) or {"quit": true}. It prints one
-line for every method called on it.
+{"release": name} (a bus name, to stand for the meeting service), {"captures": text} (it becomes the
+privacy dots of the brand in "brand", default nizho, and publishes that `Captures` text with the
+`State` in "state", default "ok"; "gap" waits that many seconds between the two change messages,
+"own_only" takes the name without an object behind it, "announce": false sends no change message) or
+{"quit": true}. It prints one line for every method called on it.
 """
 import json
 import os
@@ -110,6 +113,39 @@ def method(_c, _sender, _path, _iface, what, _args, invocation):
 
 
 owned = {}
+dots = {"Captures": "[]", "State": "ok", "name": None}
+
+
+def captures(text, state, brand, gap=0, own_only=False, announce=True):
+    """Stand for the privacy dots: own their name, serve `State` and `Captures`, tell when they change."""
+    name, path = "org.%s.PrivacyIndicator" % brand, "/org/%s/PrivacyIndicator" % brand
+    dots["Captures"], dots["State"] = text, state
+    if dots["name"] is None:
+        dots["name"] = name
+        Gio.bus_own_name_on_connection(bus, name, Gio.BusNameOwnerFlags.NONE, None, None)
+    if own_only:
+        return
+    if not dots.get("object"):
+        dots["object"] = True
+        xml = ('<node><interface name="%s"><property name="Captures" type="s" access="read"/>'
+               '<property name="State" type="s" access="read"/></interface></node>' % name)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], None,
+                                lambda _c, _s, _p, _i, key: GLib.Variant("s", dots[key]), None)
+    if not announce:
+        return
+    # State first, then the list, as the real dots do: two messages. Like them, a question asked in
+    # between is answered with both new values.
+    for key in ("State", "Captures"):
+        bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                        GLib.Variant("(sa{sv}as)", (name, {key: GLib.Variant("s", dots[key])}, [])))
+        bus.flush_sync(None)
+        if key == "State" and gap:
+            end = time.monotonic() + gap
+            while time.monotonic() < end:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.005)
 
 
 def art_flood(files, seconds, per_second):
@@ -145,6 +181,8 @@ def command(_fd, condition):
         print("flooded", flush=True)
     if "artflood" in c:
         art_flood(c["artflood"]["files"], c["artflood"]["seconds"], c["artflood"]["per_second"])
+    if "captures" in c:
+        captures(c["captures"], c.get("state", "ok"), c.get("brand", "nizho"), c.get("gap", 0), c.get("own_only", False), c.get("announce", True))
     if "own" in c:
         owned[c["own"]] = Gio.bus_own_name_on_connection(bus, c["own"], Gio.BusNameOwnerFlags.NONE, None, None)
     if "release" in c:

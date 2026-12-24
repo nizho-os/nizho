@@ -6,6 +6,9 @@ import "Icons.js" as Icons
 // the column takes the width.
 // With no player it says so, and that Nizho's own Firefox is not among the apps that report (its
 // sandbox has no session bus): "No music playing" would be false for music in the default browser.
+// While the screen is shared or recorded, or Crest cannot tell because the privacy dots are not running or
+// have no reading (media.hidden, media.hiddenWhy), it names nothing: no title, artist, cover, app
+// icon or player name. It says why in one line, and the controls stay.
 Item {
     id: page
     property var shell
@@ -20,8 +23,14 @@ Item {
     width: 2 * look.geo.openHalfW
     height: look.geo.openDepth
     readonly property bool hasArt: art.status === Image.Ready && art.implicitWidth > 1
+    readonly property bool hidden: !!media.hidden
+    readonly property string why: hidden ? media.hiddenWhy || "shared" : ""
+    readonly property string hiddenTitle: why === "shared" ? "Hidden while the screen is shared or recorded" : "Titles are hidden"
+    readonly property string hiddenLine: why === "shared" ? "Title and cover come back when that ends."
+        : why === "off" ? "Crest can't tell if the screen is shared: Camera and microphone dots aren't running."
+        : "Crest can't tell if the screen is shared: the camera and microphone dots have no reading."
     // a line of Crest's own in place of the title and the artist
-    readonly property bool note: !media.available
+    readonly property bool note: !media.available || hidden
     readonly property real column: 437
     readonly property real columnWidth: width - 44 - column
 
@@ -35,7 +44,7 @@ Item {
             id: playerIcon
             x: page.s((parent.width - width) / 2); y: page.s((parent.height - height) / 2)
             width: page.s(128); height: page.s(128)
-            source: page.media.icon
+            source: page.hidden ? "" : page.media.icon
             sourceSize: Qt.size(Math.ceil(128 * page.shell.dpr), Math.ceil(128 * page.shell.dpr))
             cache: false
             visible: status === Image.Ready && implicitWidth > 1
@@ -53,7 +62,7 @@ Item {
         id: art
         x: 1 / page.shell.dpr; y: 0
         width: page.s(404); height: page.s(284)
-        source: page.media.art
+        source: page.hidden ? "" : page.media.art
         sourceSize: Qt.size(Math.ceil(404 * page.shell.dpr), Math.ceil(284 * page.shell.dpr))
         fillMode: Image.PreserveAspectCrop
         cache: false
@@ -79,7 +88,7 @@ Item {
             wrapMode: Text.Wrap
             elide: Text.ElideRight
             maximumLineCount: 2
-            text: page.media.available ? page.media.title : "No player to show"
+            text: !page.media.available ? "No player to show" : page.hidden ? page.hiddenTitle : page.media.title
             color: page.look.ink
             font.family: page.look.serif
             font.pixelSize: 36
@@ -99,7 +108,8 @@ Item {
             elide: Text.ElideRight
             maximumLineCount: page.note ? 2 : 1
             clip: true
-            text: page.media.available ? page.media.artist : "Music apps that report to the desktop show up here. Nizho's Firefox does not."
+            text: !page.media.available ? "Music apps that report to the desktop show up here. Nizho's Firefox does not."
+                : page.hidden ? page.hiddenLine : page.media.artist
             color: page.look.ink2
             font.pixelSize: 15
         }
@@ -185,14 +195,14 @@ Item {
     // switch when there is more than one.
     Text {
         readonly property var list: page.media.players
-        visible: list.length === 1
+        visible: list.length === 1 && !page.hidden
         x: page.s(page.column); y: page.s(300)
         width: page.s(page.columnWidth); height: page.s(30)
         horizontalAlignment: Text.AlignRight
         verticalAlignment: Text.AlignVCenter
         textFormat: Text.PlainText
         elide: Text.ElideRight
-        text: list.length === 1 ? list[0].name : ""
+        text: list.length === 1 && !page.hidden ? list[0].name : ""
         color: page.look.ink2
         font.pixelSize: 13
     }
@@ -211,8 +221,10 @@ Item {
                 shell: page.shell
                 width: page.s(Math.min(players.most, Math.max(72, Math.ceil(implicitTextWidth) + 32)))
                 height: page.s(30)
-                text: entry.name
-                label: "Player " + entry.name + (entry.current ? ", shown" : "")
+                // a player's name is its own claim: numbered while titles are hidden
+                readonly property string name: page.hidden ? "Player " + (index + 1) : entry.name
+                text: name
+                label: (page.hidden ? name : "Player " + name) + (entry.current ? ", shown" : "")
                 current: entry.current
                 onActivated: page.media.select(entry.service)
             }
