@@ -34,10 +34,11 @@ particular app works.
 - **Games.** Many Windows games run through Steam's Proton. Some games with kernel-level
   anti-cheat do not run at all, and this changes from game to game. Check ProtonDB or
   areweanticheatyet.com for the title before you move. Nizho has not been tested with games.
-- **NVIDIA graphics.** Nizho uses the open driver. The proprietary NVIDIA driver is not included
-  yet, so performance and power use on NVIDIA cards will be lower and CUDA is not available.
-- **Printers, Wi-Fi, Bluetooth, sleep.** These depend on your hardware. Nizho has booted on one real
-  laptop and has no list of tested machines yet. Try it from a USB stick before you install.
+- **NVIDIA graphics.** Nizho uses the open driver. The proprietary NVIDIA driver is not included,
+  so expect lower performance and higher power use on NVIDIA cards, and no CUDA. An image with that driver is
+  experimental: built, never started on a laptop with an NVIDIA card, and not published.
+- **Printers, Wi-Fi, Bluetooth, sleep.** These depend on your hardware. Nizho has been installed on one real
+  laptop ([what was tested](HARDWARE.md)). Try it from a USB stick before you install.
 - **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file
   does not play, tell us which format it was.
 - **Command-line tools.** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](INSTALLING-SOFTWARE.md).

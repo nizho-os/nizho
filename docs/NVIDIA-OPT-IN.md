@@ -1,6 +1,8 @@
 # Proprietary NVIDIA driver as an opt-in image
 
-Status: design only. Nothing here is built, and nothing here has run on a machine.
+Status on 2026-12-23: **experimental, built, never started on a laptop with an NVIDIA card.** CI built an image from the
+branch `test/nvidia-image` on 2026-12-22. It is not published and not part of `main`. The text below is the plan from
+before that build.
 
 ## Why it is not in the default image
 
