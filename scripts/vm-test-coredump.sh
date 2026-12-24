@@ -16,6 +16,11 @@ pass() { PASSN=$((PASSN+1)); printf 'PASS  %s\n' "$1"; shift; for l in "$@"; do 
 fail() { FAILN=$((FAILN+1)); printf 'FAIL  %s\n' "$1"; shift; for l in "$@"; do printf '        %s\n' "$l"; done; }
 info() { printf 'INFO  %s\n' "$1"; shift; for l in "$@"; do printf '        %s\n' "$l"; done; }
 free_kb() { df -k --output=avail "$DIR" | tail -1 | tr -d ' '; }
+# The journal entry of one crash. When systemd 259 compresses a dump it logs no "truncated to" line
+# (coredump-submit.c); the field COREDUMP_TRUNCATED=1 in the entry is what says it was cut off.
+dump_entry() { journalctl -q --no-pager -o export --output-fields=COREDUMP_PID,COREDUMP_TRUNCATED COREDUMP_PID="$1"; }
+has_entry()  { dump_entry "$1" | grep -qx "COREDUMP_PID=$1"; }
+cut_off()    { dump_entry "$1" | grep -qx 'COREDUMP_TRUNCATED=1'; }
 
 [ "$(id -u)" = 0 ] || { echo "run as root inside the test VM"; exit 2; }
 systemd-detect-virt -q || { echo "this is not a virtual machine; refusing to run"; exit 2; }
@@ -33,7 +38,9 @@ START=$(date '+%Y-%m-%d %H:%M:%S')
 sleep 1; kill -SEGV $SMALL; wait $SMALL 2>/dev/null
 sleep 5
 if coredumpctl --since "$START" --no-pager list 2>/dev/null | grep -q " $SMALL .*present"; then pass "an ordinary crash is recorded (coredumpctl says present)"; else fail "the ordinary crash was not recorded" "$(coredumpctl --since "$START" --no-pager list 2>&1 | tail -3)"; fi
-journalctl --since "$START" -t systemd-coredump --no-pager | grep -q "truncated" && fail "the ordinary dump was cut off" || pass "and it was not cut off"
+if ! has_entry "$SMALL"; then fail "no journal entry for the ordinary crash: cannot tell whether it was cut off"
+elif cut_off "$SMALL"; then fail "the ordinary dump was cut off"
+else pass "and it was not cut off"; fi
 
 # 2. A crash with a 12 GiB address space, one byte of it used. The kernel dumps a private mapping that
 #    was touched at all in full, and to a pipe it writes the unused pages out as zeros, so
@@ -51,7 +58,8 @@ T1=$(date +%s); sleep 2; kill $WATCH 2>/dev/null
 LOST=$(( (BEFORE - $(cat /run/nzh-core-min)) * 1024 ))
 LOG=$(journalctl --since "$START" -t systemd-coredump --no-pager)
 [ "$LOST" -le $((CAP + CAP / 2)) ] && pass "while it was written the disk lost at most $((LOST / 1048576)) MiB (limit 2048 MiB, plus the compressed copy)" || fail "the disk lost $((LOST / 1048576)) MiB while the dump was written"
-printf '%s' "$LOG" | grep -q "Core file was truncated to $CAP bytes" && pass "the dump was cut off at 2 GiB" || fail "no 'truncated to $CAP bytes' in the journal" "$(printf '%s' "$LOG" | tail -4)"
+SIZE=$(zstd -dcq "$DIR"/core.*."$BIG".*.zst 2>/dev/null | wc -c)     # the kept file, unpacked
+cut_off "$BIG" && [ "$SIZE" = "$CAP" ] && pass "the dump was cut off at 2 GiB and marked so" || fail "the large dump is not marked as cut off at $CAP bytes (kept: $SIZE bytes)" "$(dump_entry "$BIG" | grep '^COREDUMP_')"
 printf '%s' "$LOG" | grep -qi "No space left" && fail "the disk ran full" || pass "no 'No space left on device'"
 # coredumpctl lists a dump that was cut off as "truncated" (a whole one as "present").
 coredumpctl --since "$START" --no-pager list 2>/dev/null | grep -qE " $BIG .* truncated " && pass "the cut-off dump is kept and listed as truncated" || fail "the cut-off dump is not listed as truncated" "$(coredumpctl --since "$START" --no-pager list 2>&1 | tail -2)"

@@ -143,6 +143,10 @@ on:
       - "scripts/test-dhcp-hostname.py"
       - "system/NetworkManager/11-nizho-dhcp6-id.conf"
       - "scripts/test-dhcp6-id.py"
+      - "scripts/vm-test-coredump.sh"
+      - "scripts/vm-test-dhcp-id.sh"
+      - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
@@ -291,6 +295,10 @@ on:
       - "scripts/test-dhcp-hostname.py"
       - "system/NetworkManager/11-nizho-dhcp6-id.conf"
       - "scripts/test-dhcp6-id.py"
+      - "scripts/vm-test-coredump.sh"
+      - "scripts/vm-test-dhcp-id.sh"
+      - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
@@ -397,6 +405,8 @@ jobs:
         run: python3 -I scripts/test-dhcp-hostname.py
       - name: Test that the DHCPv6 identifier follows the card's address
         run: python3 -I scripts/test-dhcp6-id.py
+      - name: Test how the VM test scripts read captures and journal entries
+        run: python3 -I scripts/test-vm-script-parsing.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Test what the first sign-in asks Plasma to do, and which panels it removes

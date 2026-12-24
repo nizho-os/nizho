@@ -36,6 +36,10 @@
 # skipped. Parts other than "basic" ask nizhod to check at once (EnforceAll as root) so that
 # they do not wait a minute each time. Everything made here is removed on exit: connections
 # in files named nzh-vpn-*, the devices wg7 wg8 wg9 tun9, the file 10-nzh-test.conf.
+#
+# Each packet capture also holds two UDP packets the script sends to 192.0.2.53 port 9 (an
+# address reserved for examples), before and after the lookups. A capture without both proves
+# nothing and its checks fail. TCPDUMP=/path names another tcpdump binary.
 
 set -u
 CONF=/etc/systemd/resolved.conf.d/99-nizhod-dot.conf
@@ -47,6 +51,9 @@ B_NAME='nzh vpn 2'; B_IF=wg8         # dns-priority -50
 D_NAME='nzh vpn default'; D_IF=wg9   # no dns-priority line
 U_NAME='nzh vpn user'; U_IF=wg7
 DEAD=10.99.0.1
+MARK=192.0.2.53
+TCPDUMP=${TCPDUMP:-tcpdump}
+CAP=/run/nzh-vpn-cap.txt
 PASSN=0; FAILN=0; SKIPN=0
 WHO=
 if [ "${1:-}" = -u ]; then WHO=${2:-}; shift 2; fi
@@ -119,7 +126,7 @@ restore_cable() {
 }
 CAP_PID=; KEEP_FOR_REBOOT=
 cleanup() {
-    [ -n "$CAP_PID" ] && kill "$CAP_PID" 2>/dev/null
+    [ -n "$CAP_PID" ] && kill "$CAP_PID" "$(cat "$CAP.pid" 2>/dev/null)" 2>/dev/null
     # A run stopped inside part "oldfile" can leave nizhod stopped.
     systemctl start nizhod 2>/dev/null
     [ -n "$KEEP_FOR_REBOOT" ] && return 0
@@ -129,23 +136,43 @@ cleanup() {
     for f in wg7 wg8 wg9 tun9; do ip link delete $f 2>/dev/null; done
     restore_cable
     if [ -e "$OWN" ]; then rm -f "$OWN"; systemctl reload systemd-resolved; fi
-    rm -f /run/nzh-vpn-cap.txt
+    rm -f "$CAP" "$CAP.pid"
 }
 trap cleanup EXIT
 
+# Says why the capture proves nothing; says nothing when it is usable.
+cap_why() { # file
+    if ! grep -q 'listening on' "$1" 2>/dev/null; then
+        if [ -s "$1" ]; then echo "tcpdump did not start: $(head -1 "$1")"
+        else echo "the capture file is empty: tcpdump did not start, or SELinux kept its output out of the file"; fi
+    elif [ "$(grep -c " > ${MARK//./\\.}\.9:" "$1")" -lt 2 ]; then
+        echo "the capture lacks the script's two marker packets: it did not see the cable for the whole time"
+    fi
+}
+send_mark() { { echo nzh > "/dev/udp/$MARK/9"; } 2>/dev/null; }
+# A check that rests on the last capture.
+packet_check() { local what=$1; shift; if [ -n "$CAP_WHY" ]; then fail "$what" "no usable capture: $CAP_WHY"; else check "$what" "$@"; fi; }
+
 # Capture on the cable while two names are looked up. Sets TO_USUAL (packets to 9.9.9.9 port
-# 853), TO_NET (packets to the network's own server, port 53 or 853) and RESOLVED. Needs tcpdump.
+# 853), TO_NET (packets to the network's own server, port 53 or 853), RESOLVED and CAP_WHY.
 capture_lookups() {
     TO_USUAL=0; TO_NET=0; RESOLVED=0
-    tcpdump -ni "$CABLE" -l 'port 53 or port 853' > /run/nzh-vpn-cap.txt 2>/dev/null &
-    CAP_PID=$!; sleep 2
+    : > "$CAP"; rm -f "$CAP.pid"
+    # SELinux does not let tcpdump write a file under /run, also not one the shell opened for it.
+    # It writes into a pipe and cat, in this script's domain, writes the file.
+    { "$TCPDUMP" -nn -i "$CABLE" -l "port 53 or port 853 or (udp and dst host $MARK and port 9)" 2>&1 & echo $! > "$CAP.pid"; wait; } | cat > "$CAP" &
+    CAP_PID=$!
+    local _; for _ in $(seq 20); do grep -q 'listening on' "$CAP" && break; sleep 0.5; done
+    sleep 1; send_mark
     LOOKUP_SECS=8
     if lookup; then RESOLVED=$((RESOLVED+1)); fi
     if lookup; then RESOLVED=$((RESOLVED+1)); fi
     LOOKUP_SECS=15
-    sleep 2; kill "$CAP_PID" 2>/dev/null; wait "$CAP_PID" 2>/dev/null; CAP_PID=
-    TO_USUAL=$(grep -c ' > 9\.9\.9\.9\.853:' /run/nzh-vpn-cap.txt)
-    if [ -n "$NET_DNS" ]; then TO_NET=$(grep -cE " > ${NET_DNS//./\\.}\.(53|853):" /run/nzh-vpn-cap.txt); fi
+    sleep 2; send_mark; sleep 1
+    kill "$(cat "$CAP.pid")" 2>/dev/null; wait "$CAP_PID" 2>/dev/null; CAP_PID=
+    CAP_WHY=$(cap_why "$CAP")
+    TO_USUAL=$(grep -c ' > 9\.9\.9\.9\.853:' "$CAP")
+    if [ -n "$NET_DNS" ]; then TO_NET=$(grep -cE " > ${NET_DNS//./\\.}\.(53|853):" "$CAP"); fi
 }
 
 # Every part starts from the usual state and counts events, reloads and restarts from here.
@@ -199,16 +226,19 @@ part_default() {
     begin "default: a VPN without dns-priority, with a packet capture" || return
     command -v tcpdump >/dev/null || { skip "default: tcpdump is not installed"; return; }
     capture_lookups
-    if [ "$TO_USUAL" -gt 0 ]; then pass "default 0 before the VPN the capture shows the usual server ($TO_USUAL packets to 9.9.9.9 port 853)"
+    if [ -n "$CAP_WHY" ]; then fail "default 0 before the VPN the capture shows the usual server" "no usable capture: $CAP_WHY"
+    elif [ "$TO_USUAL" -gt 0 ]; then pass "default 0 before the VPN the capture shows the usual server ($TO_USUAL packets to 9.9.9.9 port 853)"
     else fail "default 0 before the VPN the capture shows the usual server" "without this the captures below prove nothing"; fi
     mk "$D_NAME" $D_IF nzh-vpn-d 2; up "$D_NAME"
     settle vpn_held; check "default 1a VpnDns and no ~. ($(status); $(global_dom))" vpn_held
+    # NetworkManager decides this, not Nizho: seen to take the cable's server out of the resolver.
     if [ -n "$(link_dns "$CABLE")" ]; then pass "default 1b the cable still has its own DNS server ($(link_dns "$CABLE"))"
-    else fail "default 1b the cable still has its own DNS server" "this part is then the same as basic"; fi
+    else skip "default 1b the cable keeps its own DNS server beside the VPN: NetworkManager removed it, so this case was not tested"; fi
     capture_lookups
     check "default 1c no name resolves ($RESOLVED of 2)" [ "$RESOLVED" = 0 ]
-    check "default 1d nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
-    check "default 1e nothing to the network's server ${NET_DNS:-?} port 53 or 853 ($TO_NET packets)" [ "$TO_NET" = 0 ]
+    packet_check "default 1d nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
+    if [ -z "$NET_DNS" ]; then fail "default 1e the network's own server is not known"
+    else packet_check "default 1e nothing to the network's server $NET_DNS port 53 or 853 ($TO_NET packets)" [ "$TO_NET" = 0 ]; fi
     check "default 1f DNS over TLS: Global $(tls_of Global), $CABLE $(tls_of "$CABLE"), $D_IF $(tls_of $D_IF)" tls_three $D_IF
     check "default 1g not restarted" same_pid
     down "$D_NAME"; end_part default
@@ -277,12 +307,24 @@ part_allowed() {
     settle is_status ForcedPlaintext; check "allowed 0c the cable is back and allowed unencrypted DNS ($(status))" is_status ForcedPlaintext
     mk "$D_NAME" $D_IF nzh-vpn-d 2; up "$D_NAME"
     settle dev_ev vpn-dns $D_IF; check "allowed 1a the VPN is recorded" dev_ev vpn-dns $D_IF
-    check "allowed 1b the text says that another DNS server is asked as well" has_ev vpn-dns 'usually that of the network you are on, is asked as well'
-    check "allowed 1c the state is the allowed network's, not VpnDns ($(status))" is_status ForcedPlaintext
+    # What nizhod says has to match what the resolver does. Whether the cable keeps its server
+    # beside a VPN is NetworkManager's choice; without it the "asked as well" case cannot be made.
+    local shared=
+    [ -n "$(link_dns "$CABLE")" ] && shared=1
+    if [ -n "$shared" ]; then
+        check "allowed 1b the text says that another DNS server is asked as well" has_ev vpn-dns 'usually that of the network you are on, is asked as well'
+        check "allowed 1c the state is the allowed network's, not VpnDns ($(status))" is_status ForcedPlaintext
+    else
+        skip "allowed 1b/1c another server asked beside the VPN's: NetworkManager removed the cable's server, so this case was not tested"
+        check "allowed 1b' with no server left on the cable the state is VpnDns ($(status))" is_status VpnDns
+        if has_ev vpn-dns 'is asked as well'; then fail "allowed 1c' the text does not say that another server is asked"
+        else pass "allowed 1c' the text does not say that another server is asked"; fi
+    fi
     check "allowed 1d the running resolver's Global scope has no ~. ($(global_dom))" no_global_all
     capture_lookups
-    check "allowed 1e the capture shows questions to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" -gt 0 ]
-    check "allowed 1f nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
+    if [ -n "$shared" ]; then packet_check "allowed 1e the capture shows questions to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" -gt 0 ]
+    else packet_check "allowed 1e nothing to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" = 0 ]; fi
+    packet_check "allowed 1f nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
     down "$D_NAME"; settle dev_ev vpn-dns-ended $D_IF; check "allowed 2 the end is recorded" dev_ev vpn-dns-ended $D_IF
     restore_cable
     end_part allowed

@@ -21,9 +21,11 @@
 # `bootc switch` (it then leaves its cable connection "nzh-id-cable" in place), and again after.
 #
 # Needs dnsmasq, tcpdump, iw, wpa_supplicant and wpa_passphrase in the VM. Takes about 4 minutes.
+# TCPDUMP=/path names another tcpdump binary.
 
 set -u
 KEEP=${KEEP:-0}
+TCPDUMP=${TCPDUMP:-tcpdump}
 CAB=nzh-idc0; CAB_NS=nzh-id-r; CAB_PEER=nzh-idc1
 WL=wlan0
 W1_NS=nzh-id-w1; W1_IF=wlan1; W1_NAME=nzh-id-one
@@ -61,25 +63,43 @@ server() { # namespace card ipv4-prefix ipv6-prefix
 # Bring a connection up while capturing what the card sends to DHCP servers. Prints nothing; fills
 # /run/nzh-id-cap-<tag>.txt (verbose text) for the checks below.
 capture_up() { # tag card connection
-    timeout 40 tcpdump -lni "$2" -vvv -e 'udp dst port 547 or udp dst port 67' > "/run/nzh-id-cap-$1.txt" 2>/dev/null &
-    local cap=$!
-    sleep 2; nmcli connection up "$3" >/dev/null 2>&1; sleep 14
-    kill $cap 2>/dev/null; wait $cap 2>/dev/null
+    local out="/run/nzh-id-cap-$1.txt" pidf="/run/nzh-id-cap-$1.pid" cat_pid
+    : > "$out"; rm -f "$pidf"
+    # SELinux does not let tcpdump write a file under /run, also not one the shell opened for it.
+    # It writes into a pipe and cat, in this script's domain, writes the file.
+    { timeout 40 "$TCPDUMP" -lni "$2" -vvv -e 'udp dst port 547 or udp dst port 67' 2>&1 & echo $! > "$pidf"; wait; } | cat > "$out" &
+    cat_pid=$!
+    wait_for 10 grep -q 'listening on' "$out"
+    sleep 1; nmcli connection up "$3" >/dev/null 2>&1; sleep 14
+    kill "$(cat "$pidf")" 2>/dev/null; wait $cat_pid 2>/dev/null
+}
+# Says why a capture proves nothing; says nothing when tcpdump was listening.
+cap_why() { # tag
+    grep -q 'listening on' "/run/nzh-id-cap-$1.txt" 2>/dev/null && return 0
+    if [ -s "/run/nzh-id-cap-$1.txt" ]; then echo "tcpdump did not start: $(head -1 "/run/nzh-id-cap-$1.txt")"
+    else echo "the capture file is empty: tcpdump did not start, or SELinux kept its output out of the file"; fi
 }
 v6_requests() { grep -ciE 'dhcp6 (solicit|request|renew|rebind|confirm)' "/run/nzh-id-cap-$1.txt"; }
 v4_requests() { grep -ciE 'DHCP-Message.*(Discover|Request)' "/run/nzh-id-cap-$1.txt"; }
-duids()       { grep -oiE 'client-ID [^)]*' "/run/nzh-id-cap-$1.txt" | sort -u; }
+# DHCPv6 identifiers only, printed as "(client-ID ...)". The IPv4 option "Client-ID (61)" is another thing.
+duids()       { grep -oiE '\(client-ID [^)]*' "/run/nzh-id-cap-$1.txt" | tr -d '(' | sort -u; }
+# A name that is SENT: IPv4 option 12 or 81 on its own line with a length, or the DHCPv6 option itself.
+# The lists of options asked for ("Parameter-Request", "option-request") name them without either.
+names_sent()  { grep -iE '^[[:space:]]*(Hostname|FQDN) \((12|81)\), length|\(Client-FQDN' "/run/nzh-id-cap-$1.txt"; }
+# tcpdump prints the machine-ID form (DUID type 4) as "uuid".
+machine_id()  { duids "$1" | grep -qiE 'client-ID (uuid|type 4)'; }
 ALL_CAPS=""
 
 # The checks every capture gets: DHCPv6 was really used, the identifier is the address of that moment,
 # the machine-ID form is absent, and (patch 02) no name is sent.
 judge() { # tag card what
-    local tag=$1 dev=$2 what=$3 addr; addr=$(now_addr "$dev"); ALL_CAPS="$ALL_CAPS $tag"
+    local tag=$1 dev=$2 what=$3 addr why; addr=$(now_addr "$dev"); ALL_CAPS="$ALL_CAPS $tag"
+    why=$(cap_why "$tag"); [ -z "$why" ] || { fail "$what: no usable capture" "$why"; return; }
     if [ "$(v6_requests "$tag")" -gt 0 ]; then pass "$what: DHCPv6 requests were captured ($(v6_requests "$tag"))"; else fail "$what: no DHCPv6 request was captured: this network did not get the computer to use DHCPv6" "$(tail -3 "/run/nzh-id-cap-$tag.txt")"; return; fi
     if duids "$tag" | grep -qi "hwaddr type 1 $addr" && [ "$(duids "$tag" | wc -l)" = 1 ]; then pass "$what: the identifier is 'hwaddr type 1' with the card's address of that moment" "$(duids "$tag")"; else fail "$what: the identifier is not the card's current address ($addr)" "$(duids "$tag")"; fi
-    duids "$tag" | grep -qi 'type 4' && fail "$what: the machine-ID form (type 4) was sent" || pass "$what: no machine-ID form (type 4)"
+    machine_id "$tag" && fail "$what: the machine-ID form (type 4) was sent" || pass "$what: no machine-ID form (type 4)"
     [ "$(v4_requests "$tag")" -gt 0 ] && { grep -qiE "Client-ID.*ether $(sed 's/../&:/g; s/:$//' <<<"$addr")" "/run/nzh-id-cap-$tag.txt" && pass "$what: the IPv4 identifier is that address too" || info "$what: no IPv4 client identifier line matched the address" "$(grep -i 'Client-ID' "/run/nzh-id-cap-$tag.txt" | sort -u | head -2)"; }
-    grep -qiE 'hostname|fqdn' "/run/nzh-id-cap-$tag.txt" && fail "$what: a name is sent in the request" "$(grep -iE 'hostname|fqdn' "/run/nzh-id-cap-$tag.txt" | sort -u | head -2)" || pass "$what: no computer name in the requests"
+    names_sent "$tag" >/dev/null && fail "$what: a name is sent in the request" "$(names_sent "$tag" | sort -u | head -2)" || pass "$what: no computer name in the requests"
 }
 
 cleanup() {
@@ -135,7 +155,7 @@ wait_for 20 has_v6 $CAB fd91:0:0:1: && pass "the computer got an IPv6 address fr
 FIRST=$(duids cable1)
 nmcli connection down nzh-id-cable >/dev/null 2>&1
 capture_up cable2 $CAB nzh-id-cable; judge cable2 $CAB "the same cable connection, a second time"
-[ "$(duids cable2)" = "$FIRST" ] && pass "the same saved cable connection sends the same identifier each time" || fail "the identifier changed between two connections of one saved cable connection" "$FIRST / $(duids cable2)"
+[ -n "$FIRST" ] && [ "$(duids cable2)" = "$FIRST" ] && pass "the same saved cable connection sends the same identifier each time" || fail "the identifier changed between two connections of one saved cable connection" "$FIRST / $(duids cable2)"
 nmcli connection down nzh-id-cable >/dev/null 2>&1
 nmcli connection add type ethernet ifname $CAB con-name nzh-id-cable-new autoconnect no >/dev/null
 capture_up cablenew $CAB nzh-id-cable-new; judge cablenew $CAB "a new cable connection"
@@ -163,16 +183,19 @@ for pair in "one $W1_NAME" "two $W2_NAME"; do
 done
 [ -n "$(duids wifione)" ] && [ "$(duids wifione)" != "$(duids wifitwo)" ] && pass "the two Wi-Fi networks see different identifiers" "$(duids wifione) / $(duids wifitwo)" || fail "the two Wi-Fi networks see the same identifier" "$(duids wifione)"
 capture_up wifione2 $WL nzh-id-wifi-one; judge wifione2 $WL "Wi-Fi network $W1_NAME, a second time"
-[ "$(duids wifione2)" = "$(duids wifione)" ] && pass "one Wi-Fi network sees the same identifier each time" || fail "the identifier changed on the same Wi-Fi network" "$(duids wifione) / $(duids wifione2)"
+[ -n "$(duids wifione)" ] && [ "$(duids wifione2)" = "$(duids wifione)" ] && pass "one Wi-Fi network sees the same identifier each time" || fail "the identifier changed on the same Wi-Fi network" "$(duids wifione) / $(duids wifione2)"
 nmcli connection down nzh-id-wifi-one >/dev/null 2>&1
 
 head_ "The real address is in no capture (4)"
 [ "$ADDR_one" != "$REAL" ] && [ "$ADDR_two" != "$REAL" ] && pass "the Wi-Fi card ran with made-up addresses (real: $REAL)" || fail "the Wi-Fi card ran with its real address" "$ADDR_one $ADDR_two"
-LEAK=""
+LEAK=""; BLIND=""
 for tag in $ALL_CAPS; do
+    [ -z "$(cap_why "$tag")" ] && [ $(( $(v4_requests "$tag") + $(v6_requests "$tag") )) -gt 0 ] || BLIND="$BLIND $tag"
     grep -qiE "$REAL|$(sed 's/../&:/g; s/:$//' <<<"$REAL")" "/run/nzh-id-cap-$tag.txt" && LEAK="$LEAK $tag"
 done
-[ -z "$LEAK" ] && pass "the real address appears in none of the $(set -- $ALL_CAPS; echo $#) captures, IPv4 and IPv6" || fail "the real address appears in:$LEAK"
+if [ -n "$LEAK" ]; then fail "the real address appears in:$LEAK"
+elif [ -n "$BLIND" ] || [ -z "$ALL_CAPS" ]; then fail "no DHCP request in these captures, so they cannot show that the real address is absent:$BLIND"
+else pass "the real address appears in none of the $(set -- $ALL_CAPS; echo $#) captures, IPv4 and IPv6"; fi
 
 head_ "A network set to the real address (5)"
 nmcli connection modify nzh-id-wifi-two wifi.cloned-mac-address permanent
