@@ -132,6 +132,8 @@ on:
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
+      - "scripts/test-plain-names.py"
+      - "desktop/app-names/**"
       - "scripts/check-plasma-api.py"
       - "scripts/test-plasma-api.py"
       - "system/nizho-meeting-wait"
@@ -288,6 +290,8 @@ on:
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
       - "scripts/test-qml-accent-copies.py"
+      - "scripts/test-plain-names.py"
+      - "desktop/app-names/**"
       - "scripts/check-plasma-api.py"
       - "scripts/test-plasma-api.py"
       - "system/nizho-meeting-wait"
@@ -341,6 +345,8 @@ jobs:
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
         run: python3 -I scripts/test-qml-accent-copies.py
+      - name: Plain app names
+        run: python3 -I scripts/test-plain-names.py
       - name: Test the check that the image's Plasma modules have the names the menu uses
         run: python3 -I scripts/test-plasma-api.py
       - name: Test that the repository layout matches what the image build copies

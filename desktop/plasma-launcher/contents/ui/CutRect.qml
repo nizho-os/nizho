@@ -1,7 +1,7 @@
 /*
     A rectangle with its corners cut at 45 degrees: the shape of Nizho's
     popups (desktop/plasma-style/make-panel-svg.py), used for the launcher's search
-    field, highlights, tiles and privacy line.
+    field, highlights and tiles.
 
     SPDX-License-Identifier: GPL-3.0-or-later
 */

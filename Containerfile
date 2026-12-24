@@ -642,8 +642,13 @@ RUN rpm -e plasma-welcome && \
     printf '[Unit]\nConditionVirtualization=false\n' \
       > /etc/systemd/system/mcelog.service.d/10-hardware-only.conf
 
-# Nizho icon theme (dark plates, green line glyphs; inherits breeze-dark).
+# Nizho icon theme: the ribbon icons, with simpler drawings for small sizes; inherits breeze-dark.
+# Small Trash icons are Breeze's own, so lists that show them beside its folders stay one style.
 COPY desktop/nizho-icons/ /usr/share/icons/Nizho/
+RUN for s in 16 22 24; do \
+      install -d /usr/share/icons/Nizho/places/$s && \
+      cp -L /usr/share/icons/breeze-dark/places/$s/user-trash.svg /usr/share/icons/breeze-dark/places/$s/user-trash-full.svg /usr/share/icons/Nizho/places/$s/ || exit 1; \
+    done
 # The start button, dock and menus name these icons, and an icon that only the Nizho theme has
 # is not found when another icon theme is in use. hicolor is searched by every theme.
 RUN mkdir -p /usr/share/icons/hicolor/scalable/apps && \
@@ -760,11 +765,17 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 # Nizho Light icons: the same Nizho app icons, falling back to Breeze's
 # light-background set instead of breeze-dark, so tray and launcher glyphs stay
 # visible on the light look. nizho-plasma-firstrun switches to it for Light.
+# The pale icons have a darker edge on light panels (desktop/nizho-icons-light).
+COPY desktop/nizho-icons-light/ /tmp/nizho-icons-light/
 RUN cp -a /usr/share/icons/Nizho /usr/share/icons/Nizho-Light && \
+    cp -r /tmp/nizho-icons-light/. /usr/share/icons/Nizho-Light/ && rm -r /tmp/nizho-icons-light && \
+    for s in 16 22 24; do \
+      cp -L /usr/share/icons/breeze/places/$s/user-trash.svg /usr/share/icons/breeze/places/$s/user-trash-full.svg /usr/share/icons/Nizho-Light/places/$s/ || exit 1; \
+    done && \
     sed -i -e 's/^Name=.*/Name=Nizho Light/' -e 's/^Inherits=.*/Inherits=breeze/' \
            -e 's/^Comment=.*/Comment=Nizho icon theme for the light look/' \
            /usr/share/icons/Nizho-Light/index.theme && \
-    gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Light 2>/dev/null || true
+    { gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Light 2>/dev/null || true; }
 
 # Update status for unprivileged apps (bootc status needs root): written to
 # /run/nizho/bootc-status.json at boot, every 10 min, and when deployments change.
@@ -857,7 +868,7 @@ RUN test -x /usr/bin/kstart && test -x /usr/bin/timeout && test -x /usr/bin/bash
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
 # first in XDG_CONFIG_DIRS, so this list is the one Plasma reads.
 RUN printf '[General]\nPrepend=%s\nIgnoreDefaults=true\n' \
-      'org.mozilla.firefox.desktop;org.kde.dolphin.desktop;org.kde.konsole.desktop;org.kde.discover.desktop;org.nizho.settings.desktop;org.nizho.dashboard.desktop;libreoffice-writer.desktop;libreoffice-calc.desktop;org.kde.kcalc.desktop;org.kde.okular.desktop;org.kde.gwenview.desktop;org.kde.plasma-systemmonitor.desktop' \
+      'org.mozilla.firefox.desktop;org.kde.dolphin.desktop;org.kde.konsole.desktop;org.nizho.capsule.desktop;org.nizho.settings.desktop;org.nizho.dashboard.desktop;libreoffice-writer.desktop;libreoffice-calc.desktop;org.kde.kcalc.desktop;org.kde.okular.desktop;org.kde.gwenview.desktop;org.kde.plasma-systemmonitor.desktop' \
       > /etc/xdg/kicker-extra-favoritesrc
 
 # A top bar on every screen, including one connected later (panels/).
@@ -1193,12 +1204,18 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
-# "Open with". They stay installed and run from a terminal.
+# "Open with". They stay installed and run from a terminal. The same goes for Crystal Dock, which nizho-dock-start
+# starts, and for the PIM Data Exporter, which saves and restores mail, contacts and calendars.
 RUN for f in gcdmaster org.kde.contactprintthemeeditor org.kde.contactthemeeditor \
-      org.kde.drkonqi.coredump.gui org.kde.headerthemeeditor org.kde.kdebugsettings; do \
+      org.kde.drkonqi.coredump.gui org.kde.headerthemeeditor org.kde.kdebugsettings \
+      crystal-dock org.kde.akonadi.pimdataexporter org.kde.pimdataexporter pimdataexporter; do \
       d=/usr/share/applications/$f.desktop; [ -f "$d" ] || continue; \
       grep -q '^NoDisplay=true' "$d" || sed -i '0,/^\[Desktop Entry\]/s//[Desktop Entry]\nNoDisplay=true/' "$d"; \
     done
+
+# KDE's apps under the names people look for ("Files", with "Dolphin" under it).
+COPY desktop/app-names/plain-names.py /tmp/plain-names.py
+RUN python3 -I /tmp/plain-names.py && rm /tmp/plain-names.py
 
 # Built binaries go in LAST: they change on every Rust edit, and anything after
 # a changed layer rebuilds. Units and configs that reference them are installed

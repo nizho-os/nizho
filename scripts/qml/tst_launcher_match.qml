@@ -10,6 +10,7 @@ TestCase {
         return [
             { tag: "name", typed: "konsole", name: "Konsole", desc: "Terminal", want: true },
             { tag: "name start", typed: "kon", name: "Konsole", desc: "Terminal", want: true },
+            { tag: "plain name, own name typed", typed: "dolphin", name: "Files", desc: "Dolphin", want: true },
             { tag: "line under the name", typed: "term", name: "Konsole", desc: "Terminal", want: true },
             { tag: "later word", typed: "browser", name: "Firefox", desc: "Web Browser", want: true },
             { tag: "two words", typed: "web brow", name: "Firefox", desc: "Web Browser", want: true },
@@ -33,8 +34,19 @@ TestCase {
             { tag: "password does not list other accounts", typed: "password", name: "Online Accounts", desc: "Configure your internet accounts", want: false },
             { tag: "name in two words", typed: "libreoffice", name: "Libre Office", desc: "", want: true },
             { tag: "everyday word, resolution", typed: "resolution", name: "Display Configuration", desc: "Manage and configure monitors and displays", want: true },
-            { tag: "everyday word, uninstall", typed: "uninstall", name: "Discover", desc: "Software Center", want: true },
-            { tag: "everyday word being typed", typed: "unins", name: "Discover", desc: "Software Center", want: true },
+            { tag: "everyday word, uninstall", typed: "uninstall", name: "App Library", desc: "Find and install apps", want: true },
+            { tag: "everyday word, remove", typed: "remove", name: "App Library", desc: "Find and install apps", want: true },
+            { tag: "everyday word, uninstall in Discover", typed: "uninstall", name: "Discover", desc: "Software Center", want: true },
+            { tag: "kind of app, file manager", typed: "file manager", name: "Files", desc: "Dolphin", want: true },
+            { tag: "kind of app, image", typed: "image", name: "Gallery", desc: "Gwenview", want: true },
+            { tag: "kind of app, image viewer", typed: "image viewer", name: "Gallery", desc: "Gwenview", want: true },
+            { tag: "kind of app, document viewer", typed: "document viewer", name: "Documents", desc: "Okular", want: true },
+            { tag: "kind of app, mail client", typed: "mail client", name: "Mail", desc: "KMail", want: true },
+            { tag: "kind of app, music player", typed: "music player", name: "Music", desc: "Elisa", want: true },
+            { tag: "kind of app, archiving", typed: "archiving", name: "Archives", desc: "Ark", want: true },
+            { tag: "kind of app, capture", typed: "capture", name: "Screenshot", desc: "Spectacle", want: true },
+            { tag: "kind of app, file manager is not Ark", typed: "file manager", name: "Archives", desc: "Ark", want: false },
+            { tag: "everyday word being typed", typed: "unins", name: "App Library", desc: "Find and install apps", want: true },
             { tag: "everyday word, vscode", typed: "vscode", name: "Visual Studio Code", desc: "Text Editor", want: true },
             { tag: "everyday word, vpn", typed: "vpn", name: "Wi-Fi & Networking", desc: "", want: true },
             { tag: "everyday word, email", typed: "email", name: "KMail", desc: "Mail Client", want: true },
@@ -48,5 +60,15 @@ TestCase {
     }
     function test_shown(d) {
         compare(Match.shown(d.typed, d.name, d.desc), d.want)
+    }
+
+    // The letter each app is listed under in the A to Z list.
+    function test_letter() {
+        compare(Match.letter("Files"), "F");
+        compare(Match.letter("élan"), "E");
+        compare(Match.letter("  \"Quoted\""), "Q");
+        compare(Match.letter("7-Zip"), "#");
+        compare(Match.letter("தமிழ் அகராதி"), "த");
+        compare(Match.letter(""), "#");
     }
 }

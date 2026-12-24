@@ -1,7 +1,7 @@
 /*
     The launcher popup: search on top, then the pinned apps, then all apps as an
-    A-Z list or a grid, and the account, privacy status and session buttons along
-    the bottom. There are no categories: people search or scroll the A-Z list, and
+    A-Z list in two columns or a grid, and the account and session buttons along
+    the bottom. While typing it is only as tall as its results. There are no categories: people search or scroll the A-Z list, and
     a category list sorted apps into groups nobody looked in (launcher research,
     2026-11-12).
 
@@ -15,11 +15,11 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQuick.Controls as QQC2
 import org.kde.plasma.plasmoid
 import org.kde.plasma.components as PC3
 import org.kde.plasma.extras as PlasmaExtras
-import org.kde.plasma.plasma5support as P5Support
 import org.kde.plasma.private.kicker as Kicker
 import org.kde.plasma.private.sessions as Sessions
 import org.kde.kirigami as Kirigami
@@ -46,10 +46,16 @@ Item {
     }
 
     readonly property int unit: Kirigami.Units.gridUnit
-    Layout.preferredWidth: unit * 36
-    Layout.preferredHeight: unit * 38
+    // Less on a short screen, so the popup never runs under its edge.
+    readonly property int fullHeight: Math.max(unit * 26, Math.min(unit * 39, Screen.height - unit * 5))
+    // While typing, the popup is as tall as the results: no empty panel under two lines.
+    readonly property int wantedHeight: searching ? Math.min(fullHeight, content.implicitHeight) : fullHeight
+    Layout.preferredWidth: unit * 37
+    Layout.preferredHeight: wantedHeight
     Layout.minimumWidth: unit * 28
-    Layout.minimumHeight: unit * 26
+    // The smallest size too: Plasma does not grow a popup back to its preferred size by itself.
+    Layout.minimumHeight: wantedHeight
+    Layout.maximumHeight: searching ? wantedHeight : -1
 
     readonly property bool searching: searchField.text.length > 0
     // "=12*8", or a bare "12*8" (digits and operators only, so never an app name): a sum, worked out
@@ -79,9 +85,13 @@ Item {
         }
     }
 
+    // An icon and two lines of name; the icons of a row stay level when only one name wraps.
+    readonly property int tileHeight: Kirigami.Units.iconSizes.large + Kirigami.Units.smallSpacing * 5
+        + Math.ceil(tileFont.lineSpacing) * 2
+    FontMetrics { id: tileFont; font: Kirigami.Theme.defaultFont }
+
     // Highlights, tiles and fields share the popups' cut corners (CutRect).
     readonly property real cut: Math.round(Kirigami.Units.smallSpacing * 1.5)
-    readonly property color selectedBackground: Qt.alpha(acc.accent, 0.16)
     readonly property color hoverBackground: Qt.alpha(Kirigami.Theme.textColor, 0.06)
 
     Connections {
@@ -98,7 +108,6 @@ Item {
                 searchField.text = "";
                 scroller.contentItem.contentY = 0;
                 searchField.forceActiveFocus();
-                privacy.refresh();
                 acc.refresh();
             }
         }
@@ -175,47 +184,6 @@ Item {
         }
     }
 
-    // The privacy line is the tray's own text: nizho-privacy-tray --status
-    // prints the same level and header the tray shows, from one fresh reading.
-    P5Support.DataSource {
-        id: privacy
-
-        // Programs are started through this helper: apps get a systemd unit of their own and print nothing
-        // back, short commands are time-limited and their output capped (system/nizho-shell-run).
-        readonly property string shellRun: "/usr/libexec/nizho-shell-run "
-        readonly property string statusCommand: shellRun + "read 3 nizho-privacy-tray --status"
-        property string level: "unknown"
-        property string header: ""
-
-        engine: "executable"
-        connectedSources: []
-
-        function refresh() {
-            disconnectSource(statusCommand);
-            connectSource(statusCommand);
-        }
-
-        function run(args) {
-            disconnectSource(shellRun + args);
-            connectSource(shellRun + args);
-        }
-
-        onNewData: (source, data) => {
-            if (source === statusCommand) {
-                const line = (data["stdout"] || "").trim();
-                const tab = line.indexOf("\t");
-                if (data["exit code"] === 0 && tab > 0) {
-                    level = line.slice(0, tab);
-                    header = line.slice(tab + 1);
-                } else {
-                    level = "unknown";
-                    header = "";
-                }
-            }
-            disconnectSource(source);
-        }
-    }
-
     Sessions.SessionManagement {
         id: session
     }
@@ -225,6 +193,7 @@ Item {
     }
 
     ColumnLayout {
+        id: content
         anchors.fill: parent
         spacing: 0
 
@@ -232,6 +201,7 @@ Item {
         // behind the field rather than as its background: Plasma's TextField
         // sizes itself from its background, which loops with a Shape.
         Item {
+            id: searchBox
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
             Layout.bottomMargin: Kirigami.Units.smallSpacing
@@ -348,9 +318,18 @@ Item {
             ListView {
                 id: searchView
 
-                visible: !searchField.text.startsWith("=")
+                readonly property int leadHeight: Math.round(full.unit * 4.2)
+                readonly property int rowHeight: Math.round(full.unit * 2.9)
+                readonly property int emptyHeight: full.unit * 6
+                // Worked out, not contentHeight: that is only an estimate while rows are off screen.
+                readonly property int rowsHeight: count > 0 ? leadHeight + (count - 1) * (rowHeight + spacing)
+                    : sumRow.visible ? 0 : emptyHeight
+
+                visible: !full.sumAsked
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+                Layout.preferredHeight: rowsHeight
                 clip: true
                 spacing: 2
                 leftMargin: Kirigami.Units.largeSpacing
@@ -377,8 +356,11 @@ Item {
                 delegate: AppRow {
                     view: searchView
                     // Enter in the search field opens the first result, so it is marked while typing.
-                    marked: index === 0 && searchField.activeFocus
-                    keyHint: index === 0 ? i18nc("@info keyboard key", "Enter")
+                    lead: index === 0
+                    marked: lead && searchField.activeFocus
+                    width: searchView.width - searchView.leftMargin - searchView.rightMargin
+                    height: lead ? searchView.leadHeight : searchView.rowHeight
+                    keyHint: lead ? i18nc("@info pressing Enter opens this app", "Enter opens")
                         : index < 9 ? i18nc("@info keyboard shortcut, %1 is a digit", "Ctrl+%1", index + 1) : ""
                 }
 
@@ -390,14 +372,43 @@ Item {
                 }
             }
 
+            Kirigami.Separator {
+                visible: !sumRow.visible
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+            }
+            PC3.Label {
+                visible: !sumRow.visible
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing * 2
+                text: i18nc("@info", "Start with = to work out a sum, for example =12*8")
+                font: Kirigami.Theme.smallFont
+                opacity: 0.75
+                wrapMode: Text.Wrap
+            }
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                Layout.topMargin: sumRow.visible ? Kirigami.Units.largeSpacing : 0
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
+            }
             // Said where it is true: the launcher's search runs only the apps and settings runners.
             PC3.Label {
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
+                Layout.leftMargin: Kirigami.Units.largeSpacing * 2
                 text: i18nc("@info", "Searches apps and settings on this computer. Nothing you type is sent online.")
                 font: Kirigami.Theme.smallFont
                 opacity: 0.75
                 wrapMode: Text.Wrap
+            }
+            // Keeps a sum at the top if the popup is taller than it needs to be.
+            Item {
+                visible: !searchView.visible || searchView.count === 0
+                Layout.fillHeight: true
             }
         }
 
@@ -443,7 +454,7 @@ Item {
                     leftMargin: Kirigami.Units.largeSpacing
                     rightMargin: Kirigami.Units.largeSpacing
                     cellWidth: Math.floor((width - leftMargin - rightMargin) / columns)
-                    cellHeight: Math.round(full.unit * 5.2)
+                    cellHeight: full.tileHeight
                     keyNavigationWraps: false
                     activeFocusOnTab: true
                     model: root.rootModel.favoritesModel
@@ -512,7 +523,7 @@ Item {
                     leftMargin: Kirigami.Units.largeSpacing
                     rightMargin: Kirigami.Units.largeSpacing
                     cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
-                    cellHeight: Math.round(full.unit * 5.2)
+                    cellHeight: full.tileHeight
                     activeFocusOnTab: true
                     keyNavigationWraps: false
                     model: root.recentModel
@@ -564,33 +575,25 @@ Item {
                     }
                 }
 
-                ListView {
+                // A to Z in two columns, read down the first and then down the second. The letter sits
+                // beside the first app of its letter, so letters take no rows of their own.
+                GridView {
                     id: allList
 
+                    readonly property int rows: Math.max(1, Math.ceil(count / 2))
                     visible: !full.asGrid
                     Layout.fillWidth: true
-                    Layout.preferredHeight: contentHeight
+                    Layout.preferredHeight: rows * cellHeight
                     interactive: false
-                    spacing: 2
+                    flow: GridView.FlowTopToBottom
                     leftMargin: Kirigami.Units.largeSpacing
-                    rightMargin: Kirigami.Units.largeSpacing
+                    cellWidth: Math.floor((width - leftMargin - Kirigami.Units.largeSpacing) / 2)
+                    cellHeight: Math.round(full.unit * 2.5)
+                    keyNavigationWraps: false
                     activeFocusOnTab: true
                     model: full.allAppsModel
                     Accessible.name: i18nc("@label", "All apps")
                     Accessible.role: Accessible.List
-
-                    section.property: "display"
-                    section.criteria: ViewSection.FirstCharacter
-                    section.delegate: PC3.Label {
-                        required property string section
-                        width: ListView.view.width
-                        leftPadding: Kirigami.Units.largeSpacing * 2
-                        topPadding: Kirigami.Units.smallSpacing
-                        text: section.toUpperCase()
-                        font.weight: Font.Bold
-                        // Text colour, not the accent: the light look's green is about 2.3:1 on the popup.
-                        Accessible.role: Accessible.Heading
-                    }
 
                     Keys.onReturnPressed: full.launch(model, currentIndex)
                     Keys.onEnterPressed: full.launch(model, currentIndex)
@@ -601,6 +604,15 @@ Item {
 
                     delegate: AppRow {
                         view: allList
+                        width: allList.cellWidth
+                        height: allList.cellHeight
+                        inList: true
+                        letter: {
+                            const own = Match.letter(model.display);
+                            const above = index % allList.rows === 0 ? ""
+                                : Match.letter(allList.model.data(allList.model.index(index - 1, 0), Qt.DisplayRole));
+                            return own !== above ? own : "";
+                        }
                     }
                 }
 
@@ -614,7 +626,7 @@ Item {
                     leftMargin: Kirigami.Units.largeSpacing
                     rightMargin: Kirigami.Units.largeSpacing
                     cellWidth: Math.floor((width - leftMargin - rightMargin) / 6)
-                    cellHeight: Math.round(full.unit * 5.2)
+                    cellHeight: full.tileHeight
                     activeFocusOnTab: true
                     keyNavigationWraps: false
                     model: full.allAppsModel
@@ -633,12 +645,15 @@ Item {
         }
 
         Kirigami.Separator {
+            visible: !full.searching
             Layout.fillWidth: true
         }
 
         RowLayout {
+            visible: !full.searching
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing
+            Layout.leftMargin: Kirigami.Units.largeSpacing * 2
             Layout.topMargin: Kirigami.Units.smallSpacing
             Layout.bottomMargin: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.largeSpacing
@@ -658,62 +673,7 @@ Item {
             PC3.Label {
                 text: kuser.fullName || kuser.loginName
                 elide: Text.ElideRight
-                Layout.maximumWidth: full.unit * 8
-            }
-
-            QQC2.AbstractButton {
-                id: privacyChip
-
-                readonly property color dotColor: privacy.level === "ok" ? Kirigami.Theme.positiveTextColor
-                    : privacy.level === "warn" ? Kirigami.Theme.neutralTextColor
-                    : privacy.level === "critical" ? Kirigami.Theme.negativeTextColor
-                    : Kirigami.Theme.disabledTextColor
-
-                Layout.fillWidth: true
-                Layout.maximumWidth: implicitWidth
-                implicitHeight: Math.round(full.unit * 1.8)
-                implicitWidth: chipRow.implicitWidth + Kirigami.Units.largeSpacing * 2
-                hoverEnabled: true
-                text: privacy.header !== "" ? privacy.header : i18nc("@action:button", "Privacy Dashboard")
-                Accessible.name: privacy.header !== ""
-                    ? i18nc("@action:button %1 is the privacy status", "Privacy status: %1. Open the Privacy Dashboard", privacy.header)
-                    : i18nc("@action:button", "Open the Privacy Dashboard")
-                PC3.ToolTip.text: i18nc("@info:tooltip", "Open the Privacy Dashboard")
-                PC3.ToolTip.visible: hovered && contentLabel.truncated
-                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
-
-                onClicked: {
-                    privacy.run("app org.nizho.dashboard");
-                    root.expanded = false;
-                }
-
-                background: CutRect {
-                    cut: full.cut
-                    color: privacyChip.hovered ? full.hoverBackground : "transparent"
-                    borderWidth: 1
-                    borderColor: privacyChip.visualFocus ? acc.accent
-                        : Qt.alpha(Kirigami.Theme.textColor, 0.15)
-                }
-
-                contentItem: RowLayout {
-                    id: chipRow
-                    spacing: Kirigami.Units.smallSpacing
-                    Rectangle {
-                        Layout.leftMargin: Kirigami.Units.largeSpacing
-                        implicitWidth: Kirigami.Units.smallSpacing * 2
-                        implicitHeight: implicitWidth
-                        radius: width / 2
-                        color: privacyChip.dotColor
-                    }
-                    PC3.Label {
-                        id: contentLabel
-                        Layout.fillWidth: true
-                        Layout.rightMargin: Kirigami.Units.largeSpacing
-                        text: privacyChip.text
-                        elide: Text.ElideRight
-                        font: Kirigami.Theme.smallFont
-                    }
-                }
+                Layout.maximumWidth: full.unit * 14
             }
 
             Item {
@@ -775,6 +735,36 @@ Item {
         }
     }
 
+    // Nizho's line: under the words typed, down to the app that Enter opens. Drawn only when it is
+    // true: there is a first result and the search field has the keyboard.
+    Shape {
+        id: line
+
+        readonly property bool wanted: full.searching && searchField.activeFocus && searchView.visible && searchView.count > 0
+            && !sumRow.visible && searchView.contentY <= searchView.originY && !full.LayoutMirroring.enabled && searchField.effectiveHorizontalAlignment !== TextInput.AlignRight
+        readonly property real edge: Kirigami.Units.largeSpacing + 1
+        readonly property real under: Math.round(searchBox.y + searchBox.height * 0.5 + searchField.contentHeight / 2) + 2
+        readonly property real from: searchBox.x + searchField.leftPadding
+        readonly property real to: Math.min(from + searchField.contentWidth, searchBox.x + searchBox.width - searchField.rightPadding)
+        readonly property real resultTop: searchView.mapToItem(full, 0, 0).y + (full.wantedHeight, searchView.y, 0)
+        readonly property real bend: Math.min(from - edge, full.unit * 1.6)
+
+        anchors.fill: parent
+        visible: wanted
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: root.look === "dark" ? acc.accent : acc.accentText
+            strokeWidth: 2
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            startX: line.to
+            startY: line.under
+            PathLine { x: line.edge + line.bend; y: line.under }
+            PathQuad { x: line.edge; y: line.under + line.bend; controlX: line.edge; controlY: line.under }
+            PathLine { x: line.edge; y: line.resultTop + searchView.leadHeight }
+        }
+    }
+
     // A pinned app: large icon over its name.
     component AppTile: QQC2.AbstractButton {
         id: tile
@@ -810,10 +800,8 @@ Item {
 
         contentItem: ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
-            Item {
-                Layout.fillHeight: true
-            }
             Kirigami.Icon {
+                Layout.topMargin: Kirigami.Units.smallSpacing * 2
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: Kirigami.Units.iconSizes.large
                 Layout.preferredHeight: Kirigami.Units.iconSizes.large
@@ -828,7 +816,6 @@ Item {
                 elide: Text.ElideRight
                 maximumLineCount: 2
                 wrapMode: Text.Wrap
-                font: Kirigami.Theme.smallFont
             }
             Item {
                 Layout.fillHeight: true
@@ -842,14 +829,17 @@ Item {
 
         required property int index
         required property var model
-        property ListView view
+        property Flickable view
         property bool marked: false
         property string keyHint: ""
+        // The first result while typing: larger, because Enter opens it.
+        property bool lead: false
+        // In the A to Z list, with room for the letter in front.
+        property bool inList: false
+        property string letter: ""
 
         readonly property string details: model.description ?? ""
 
-        width: view.width - view.leftMargin - view.rightMargin
-        height: Math.round(full.unit * 2.7)
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
         text: model.display
@@ -874,10 +864,24 @@ Item {
 
         contentItem: RowLayout {
             spacing: Kirigami.Units.largeSpacing
+            PC3.Label {
+                visible: row.inList
+                Layout.leftMargin: Kirigami.Units.largeSpacing
+                Layout.preferredWidth: full.unit * 0.8
+                text: row.letter
+                font.weight: Font.DemiBold
+                opacity: 0.75
+                Accessible.ignored: true
+            }
             Kirigami.Icon {
-                Layout.leftMargin: Kirigami.Units.smallSpacing
-                Layout.preferredWidth: Kirigami.Units.iconSizes.medium
-                Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+                // Large and small icons share one centre line down the list of results.
+                readonly property int size: row.lead ? Kirigami.Units.iconSizes.large : row.inList ? Kirigami.Units.iconSizes.medium
+                    : Math.round((Kirigami.Units.iconSizes.medium + Kirigami.Units.iconSizes.large) / 2)
+                readonly property int side: row.inList ? 0 : Math.round((Kirigami.Units.iconSizes.large - size) / 2)
+                Layout.leftMargin: row.inList ? 0 : Kirigami.Units.largeSpacing * 2 + side
+                Layout.rightMargin: side
+                Layout.preferredWidth: size
+                Layout.preferredHeight: size
                 source: row.model.decoration
             }
             ColumnLayout {
@@ -887,36 +891,30 @@ Item {
                     Layout.fillWidth: true
                     text: row.model.display
                     elide: Text.ElideRight
-                    font.weight: Font.Medium
+                    font.weight: row.lead ? Font.DemiBold : Font.Medium
+                    font.pointSize: Kirigami.Theme.defaultFont.pointSize * (row.lead ? 1.3 : 1)
                 }
                 PC3.Label {
                     Layout.fillWidth: true
                     visible: text !== "" && text !== row.model.display
                     text: row.details
                     elide: Text.ElideRight
-                    font: Kirigami.Theme.smallFont
+                    font: row.lead ? Kirigami.Theme.defaultFont : Kirigami.Theme.smallFont
                     opacity: 0.75
                 }
             }
-            // The key that opens it: "Enter" for the first result, Ctrl+2 .. Ctrl+9 for the next.
+            // The key that opens it: Enter for the first result, Ctrl+2 .. Ctrl+9 for the next.
             PC3.Label {
                 visible: row.keyHint !== ""
-                Layout.rightMargin: Kirigami.Units.smallSpacing
+                Layout.rightMargin: Kirigami.Units.largeSpacing
                 text: row.keyHint
                 font: Kirigami.Theme.smallFont
                 opacity: 0.75
-                leftPadding: Kirigami.Units.smallSpacing
-                rightPadding: Kirigami.Units.smallSpacing
-                background: Rectangle {
-                    radius: 3
-                    color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
-                }
             }
         }
     }
 
     Component.onCompleted: {
         root.rootModel.refresh();
-        privacy.refresh();
     }
 }

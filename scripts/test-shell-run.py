@@ -137,7 +137,7 @@ class WidgetsTest(unittest.TestCase):
 
     def test_the_widgets_are_found(self):
         names = {p.relative_to(ROOT / "desktop").parts[0] for p in self.files()}
-        for want in ("plasma-quicksettings", "plasma-launcher", "plasma-search", "plasma-brand", "plasma-statuspill"):
+        for want in ("plasma-quicksettings", "plasma-search", "plasma-brand", "plasma-statuspill"):
             self.assertIn(want, names)
 
     def test_every_start_goes_through_the_helper(self):

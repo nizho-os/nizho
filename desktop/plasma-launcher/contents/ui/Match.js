@@ -13,16 +13,29 @@ function words(text) {
 }
 
 // What people type for things whose name says it differently, and the words to look for instead:
-// "resolution" is Display Configuration, "vscode" is Visual Studio Code.
+// "resolution" is Display Configuration, "vscode" is Visual Studio Code, and
+// "file manager" is Files, whose second line is its own name, Dolphin.
 const KNOWN = {
+    "archiving tool": ["ark"],
     "brightness": ["display", "power"],
+    "capture": ["spectacle"],
+    "contact manager": ["kaddressbook"],
     "dark mode": ["colors", "colours"],
     "dark theme": ["colors", "colours"],
+    "document viewer": ["okular"],
     "email": ["mail"],
+    "file manager": ["dolphin"],
     "gimp": ["image manipulation"],
+    "image viewer": ["gwenview"],
+    "mail client": ["kmail"],
+    "music player": ["elisa"],
+    "organizer": ["korganizer"],
     "password": ["wallet", "user accounts"],
+    "remove": ["app library", "discover"],
     "resolution": ["display"],
-    "uninstall": ["discover", "software"],
+    "scientific calculator": ["kcalc"],
+    "uninstall": ["app library", "discover"],
+    "video player": ["dragon player"],
     "volume": ["sound", "audio"],
     "vpn": ["networking"],
     "vscode": ["visual studio code"]
@@ -51,4 +64,11 @@ function shown(typed, name, description) {
     const have = short ? words(name) : words(name).concat(words(description))
     return want.every(w => have.some(h => h.startsWith(w))) || together(want, words(name))
         || known(want, words(name).concat(words(description)))
+}
+
+// The letter an app is listed under: accents dropped, digits and signs together under "#".
+function letter(name) {
+    const w = words(name)
+    const first = w.length > 0 ? w[0].charAt(0).toUpperCase() : "#"
+    return /[0-9]/.test(first) ? "#" : first
 }
