@@ -547,6 +547,19 @@ class PolicyTests(unittest.TestCase):
                 self.assertIs(policies[name][key], False, (name, key))
             self.assertIs(policies[name]['Locked'], False, 'the user can turn them back on')
 
+    def test_a_new_profile_does_not_ask_mozilla_for_the_weather(self):
+        # The New Tab weather card asks merino.services.mozilla.com for the place and its weather when
+        # Firefox starts. FirefoxHome.Weather is not enough: a rollout from Mozilla writes over that
+        # default (measured on Firefox 162.0, 2026-12-23), so the feed itself is off by default.
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertEqual(policies['Preferences']['browser.newtabpage.activity-stream.feeds.weatherfeed'],
+                         {'Value': False, 'Status': 'default'})
+
+    def test_every_preference_is_a_default_the_user_can_change(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        for name, setting in policies['Preferences'].items():
+            self.assertEqual(setting['Status'], 'default', name)
+
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],

@@ -29,6 +29,10 @@
         "Value": "[]",
         "Status": "default"
       },
+      "browser.newtabpage.activity-stream.feeds.weatherfeed": {
+        "Value": false,
+        "Status": "default"
+      },
       "browser.sessionstore.interval": {
         "Value": 60000,
         "Status": "default"
