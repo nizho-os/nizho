@@ -11,6 +11,8 @@ DIRS = [
     "desktop/plasma-search", "desktop/plasma-quicksettings", "desktop/nizho-dock/org.nizho.dock",
 ]
 FILES = ["Accent.qml", "accent.js"]
+# Crest keeps only the JS, in its look directory (a different layout from the Plasma pieces).
+CREST_JS = "desktop/nizho-crest/qml/looks/nizho/accent.js"
 fails = []
 
 
@@ -29,6 +31,11 @@ for f in FILES:
         if p.is_file():
             digests[d] = hashlib.sha256(p.read_bytes()).hexdigest()
     check(len(set(digests.values())) == 1, f"{f} copies differ: {digests}")
+
+p = ROOT / CREST_JS
+check(p.is_file(), f"missing {p}")
+if p.is_file():
+    check(p.read_bytes() == (ROOT / DIRS[0] / "contents/ui/accent.js").read_bytes(), "Crest accent.js differs from the Plasma copies")
 
 # 1a. Accent.qml must not start processes or poll
 for d in DIRS:
@@ -105,5 +112,5 @@ for bad in ("garbage", "", "300,0,0", "10,20"):
 check(by["239,68,68,255"][0] == "#ef4444", "alpha component ignored")
 check(1.05 / (luminance("#1f7a5c") + 0.05) >= 4.5, "#1f7a5c itself below 4.5:1")
 
-print("FAILED" if fails else "OK: %d copies x %d files identical, colour maths pass" % (len(DIRS), len(FILES)))
+print("FAILED" if fails else "OK: %d copies x %d files identical (plus the Crest accent.js), colour maths pass" % (len(DIRS), len(FILES)))
 sys.exit(1 if fails else 0)

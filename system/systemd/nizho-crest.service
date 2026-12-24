@@ -1,0 +1,32 @@
+[Unit]
+Description=Nizho Crest
+PartOf=graphical-session.target
+After=graphical-session.target
+# Plasma only: the cover script that makes the tab step aside for full-screen windows is a KWin
+# script. NizhoWM and ArkaWM set XDG_CURRENT_DESKTOP to their own names, so Crest stays off there.
+ConditionEnvironment=XDG_CURRENT_DESKTOP=KDE
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# The tab at the top edge of every screen. Starts with the Plasma session and is
+# restarted if it fails (every 5 s, at most 5 starts in 60 s, then it stays failed). "nizho-crest-switch off" masks it for that account.
+[Service]
+Type=simple
+# Idle with no window until the tab or the panel is first needed. Crest draws on the processor
+# with Qt's software renderer on every machine and loads no graphics driver.
+# Measured 23 Dec 2026 in a hidden KWin session on the build host (Arch, Qt 6.11), not in this
+# image: 23 MiB PSS idle, 25 MiB after 31 openings, 26 MiB open with music, first frame after 5 ms.
+ExecStart=/usr/bin/nizho-crest --idle hidden
+# Crest uses no portal. Qt registers the app with the host portal twice on one bus connection and
+# prints "Failed to register with host portal ... already associated with an application ID" at every
+# start; opting out of the portal removes the registration (and the warning).
+Environment=QT_NO_XDG_DESKTOP_PORTAL=1
+Slice=session.slice
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=graphical-session.target

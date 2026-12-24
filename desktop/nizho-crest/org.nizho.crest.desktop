@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Nizho Crest
+Exec=/usr/bin/nizho-crest
+Icon=nizho
+NoDisplay=true
+X-KDE-StartupNotify=false
