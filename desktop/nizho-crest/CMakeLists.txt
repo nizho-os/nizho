@@ -43,10 +43,13 @@ set(CREST_QML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/qml" CACHE PATH "Directory holdin
 # Test hooks (the brand's CrestTest interface, --test-hooks, --key) exist only in harness builds.
 option(CREST_TEST_HOOKS "Build the test-only D-Bus interface and flags" OFF)
 
-qt_add_executable(nizho-crest main.cpp)
+qt_add_executable(nizho-crest main.cpp media.cpp media.h)
 set_target_properties(nizho-crest PROPERTIES OUTPUT_NAME "${CREST_APP}")
 if(CREST_TEST_HOOKS)
     target_compile_definitions(nizho-crest PRIVATE CREST_TEST_HOOKS)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(tst_media tests/tst_media.cpp media.cpp media.h)
+    target_link_libraries(tst_media PRIVATE Qt6::Quick Qt6::DBus Qt6::Test)
 endif()
 target_compile_definitions(nizho-crest PRIVATE
     CREST_APP="${CREST_APP}"

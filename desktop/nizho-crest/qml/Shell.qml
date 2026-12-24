@@ -12,6 +12,11 @@ Window {
     readonly property var look: Look
     readonly property var geo: Look.geo
     readonly property var tm: Look.timing
+    // what is playing (media.cpp); absent in the QML tests
+    readonly property var media: typeof Media !== "undefined" ? Media : null
+    property bool keyboardUsed: false   // focus rings show only for the keyboard
+    property int overControls: 0        // controls under the pointer: resting there does not open the panel
+    signal focusFirst()
     // The window's own scale, set by the host. Screen.devicePixelRatio is the output's whole-number
     // scale on Wayland (2 at 150 %), which put the outline on the wrong pixel grid.
     property real dpr: 1
@@ -118,18 +123,21 @@ Window {
         if (on === live) return
         live = on
         if (covered) { td = on ? geo.tideDepth : 0; tdT = td; return }
+        // An open panel stays where it is (it may be the reason the music paused); only the shape it
+        // closes to changes. A close or ebb in flight keeps its name, or it would never be finished.
+        if (wantOpen) { if (on) map(); td = tdT = on ? geo.tideDepth : 0; vel.td = 0; return }
+        if (on && moving && label === "close") { tdT = geo.tideDepth; return }
         if (on) {
             map()
             if (reduced) {
-                if (wantOpen) { td = tdT = geo.tideDepth; vel.td = 0 }
-                else crossFade("fade-in", function () { td = tdT = geo.tideDepth; vel.td = 0; Host.setMask(win, tidePoly(), "tab") }, null)
+                crossFade("fade-in", function () { td = tdT = geo.tideDepth; vel.td = 0; Host.setMask(win, tidePoly(), "tab") }, null)
             } else {
                 tdT = geo.tideDepth
-                if (!wantOpen) Host.setMask(win, tidePoly(), "before-swell")
+                Host.setMask(win, tidePoly(), "before-swell")
                 begin("swell")
             }
         } else {
-            if (wantOpen) { closePanel(); return }
+            if (moving && label === "close") { tdT = 0; return }
             if (reduced) crossFade("fade-out", function () { td = tdT = 0; vel.td = 0; Host.setMask(win, [], "idle") }, function () { unmapIfIdle() })
             else { tdT = 0; begin("ebb") }
         }
@@ -138,6 +146,7 @@ Window {
         if (covered) return
         if (wantOpen) { closePanel(); return }
         if (!live && !openWhenIdle) return
+        keyboardUsed = true   // the shortcut
         openPanel(true)
     }
     function openPanel(pin) {
@@ -146,6 +155,7 @@ Window {
         // the morph turns round at once from where it is (the springs keep position and speed).
         var sized = big && width === bnd.open.w && height === bnd.open.h
         wantOpen = true; pinned = pin
+        if (media) media.refreshPosition()
         map()
         growing = true
         big = true
@@ -164,6 +174,7 @@ Window {
         Host.setMask(win, openPoly(), "before-open")
         if (pinned) Host.setKeyboard(win, true)
         content.forceActiveFocus()
+        if (pinned && keyboardUsed) focusFirst()
         if (reduced) {
             crossFade("fade-in", function () { p = pT = 1; vel.p = 0 }, null)
         } else {
@@ -316,28 +327,48 @@ Window {
     Timer { id: hoverOpenTimer; interval: win.tm.hoverOpenMs; onTriggered: if (win.live && !win.wantOpen) win.openPanel(false) }
     Timer { id: hoverCloseTimer; interval: win.tm.hoverCloseMs; onTriggered: if (win.wantOpen && !win.pinned) win.closePanel() }
 
+    function hover(over) {
+        if (over) {
+            hoverCloseTimer.stop()
+            if (win.live && !win.wantOpen && !win.covered && win.overControls === 0) hoverOpenTimer.restart()
+        } else {
+            hoverOpenTimer.stop()
+            if (win.wantOpen && !win.pinned) hoverCloseTimer.restart()
+        }
+    }
+    onOverControlsChanged: {
+        if (overControls > 0) hoverOpenTimer.stop()
+        else if (pointer.hovered) hover(true)
+    }
+
     Item {
         id: content
         anchors.fill: parent
         focus: true
         Keys.onEscapePressed: { Host.log("esc", {}); win.closePanel() }
-        Keys.onPressed: (e) => { if (Host.trace) Host.log("key", { key: e.key }); e.accepted = false }
+        Keys.onPressed: (e) => {
+            if (Host.trace) Host.log("key", { key: e.key })
+            if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) win.keyboardUsed = true
+            e.accepted = false
+        }
+        // over the whole outline, the controls on it included
+        HoverHandler { id: pointer; onHoveredChanged: win.hover(hovered) }
+
+        // under the look's controls: a click anywhere else on the outline opens or pins
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {
+                Host.log("click", { x: mouseX, y: mouseY, open: win.wantOpen })
+                win.keyboardUsed = false
+                if (!win.wantOpen) { if (win.live) win.openPanel(true) }
+                else if (!win.pinned) { win.pinned = true; hoverCloseTimer.stop(); Host.setKeyboard(win, true) }
+            }
+        }
 
         Loader {
             id: frameLoader
             anchors.fill: parent
             Component.onCompleted: setSource(Host.frameUrl, { shell: win })
-        }
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onEntered: { hoverCloseTimer.stop(); if (win.live && !win.wantOpen && !win.covered) hoverOpenTimer.restart() }
-            onExited: { hoverOpenTimer.stop(); if (win.wantOpen && !win.pinned) hoverCloseTimer.restart() }
-            onClicked: {
-                Host.log("click", { x: mouseX, y: mouseY, open: win.wantOpen })
-                if (!win.wantOpen) { if (win.live) win.openPanel(true) }
-                else if (!win.pinned) { win.pinned = true; hoverCloseTimer.stop(); Host.setKeyboard(win, true) }
-            }
         }
         DropArea {
             anchors.fill: parent

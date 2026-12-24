@@ -48,6 +48,7 @@
 #include <KGlobalAccel>
 #include <LayerShellQt/Window>
 #include <cstdio>
+#include "media.h"
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -109,6 +110,7 @@ public:
     int m_margin = 0;
     QString m_frameUrl, m_qmlDir, m_look;
     QQmlEngine *engine = nullptr;
+    Media *media = nullptr;
     QMap<QScreen *, QQuickWindow *> wins;
     QMap<QQuickWindow *, Rec> recs;
     bool m_systemReduced = false;
@@ -156,6 +158,7 @@ public:
         recs[w] = Rec();
         QMetaObject::invokeMethod(w, "start");
         if (m_meeting || m_kwinCover.value(s->name(), false)) applyCover(s->name());
+        if (media && media->live()) QMetaObject::invokeMethod(w, "setLive", Q_ARG(QVariant, true));
         connect(w, &QWindow::widthChanged, this, [this, w](int) { geom(w, "size"); });
         connect(w, &QWindow::heightChanged, this, [this, w](int) { geom(w, "size"); });
         connect(w, &QWindow::visibleChanged, this, [this, w](bool v) { tlog("visible", {{"v", v}, {"screen", w->screen() ? w->screen()->name() : ""}}); if (v) geom(w, "visible"); });
@@ -434,6 +437,10 @@ int main(int argc, char **argv)
     host.m_frameUrl = QUrl::fromLocalFile(lookDir + QStringLiteral("/Frame.qml")).toString();
     QQmlEngine engine;
     host.engine = &engine;
+    Media media;
+    host.media = &media;
+    engine.addImageProvider(QStringLiteral("media-art"), media.artProvider());
+    engine.rootContext()->setContextProperty(QStringLiteral("Media"), &media);
     QQmlComponent lookComp(&engine, QUrl::fromLocalFile(lookDir + QStringLiteral("/Look.qml")));
     QObject *look = lookComp.create();
     if (!look) { jlog("look-error", {{"err", lookComp.errorString()}}); return 1; }
@@ -483,9 +490,17 @@ int main(int argc, char **argv)
     KGlobalAccel::self()->setShortcut(act, {}, KGlobalAccel::Autoloading);
     QObject::connect(act, &QAction::triggered, &host, [&] { tlog("shortcut"); host.toggle(); });
 
+    // The tab is there while something plays.
+    QObject::connect(&media, &Media::liveChanged, &host, [&] { host.liveAll(media.live()); });
+    // under --trace only: what the media service published (lengths and flags, never the text)
+    QObject::connect(&media, &Media::changed, &host, [&] {
+        tlog("media", {{"live", media.live()}, {"playing", media.playing()}, {"players", int(media.players().size())},
+                       {"titleChars", int(media.title().size())}, {"art", !media.art().isEmpty()}});
+    });
     // Screens first, then the owner check, so a meeting that is already on covers them at once.
     for (QScreen *s : QGuiApplication::screens()) host.addScreen(s);
     if (bus.interface()) host.setMeeting(bus.interface()->isServiceRegistered(meetingName));
+    media.start();
     QObject::connect(&app, &QGuiApplication::screenAdded, &host, [&](QScreen *s) { tlog("screenAdded", {{"name", s->name()}}); host.addScreen(s); });
     QObject::connect(&app, &QGuiApplication::screenRemoved, &host, [&](QScreen *s) {
         tlog("screenRemoved", {{"name", s->name()}});

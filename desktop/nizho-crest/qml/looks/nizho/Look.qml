@@ -13,6 +13,12 @@ QtObject {
     readonly property color ink: pal.windowText
     // a solid edge colour: the ink blended 20 % into the face (no alpha in the result)
     readonly property color edge: Qt.tint(pal.window, Qt.rgba(pal.windowText.r, pal.windowText.g, pal.windowText.b, 0.2))
+    function blend(k) { return Qt.tint(pal.window, Qt.rgba(pal.windowText.r, pal.windowText.g, pal.windowText.b, k)) }
+    // second text, the line behind a progress line and under the pointer: solid blends of ink and face
+    readonly property color ink2: blend(0.66)
+    readonly property color track: blend(0.13)
+    readonly property color hover: blend(0.07)
+    readonly property string serif: "Noto Serif"
     readonly property color accent: A.accentOf(Math.round(pal.highlight.r * 255) + "," + Math.round(pal.highlight.g * 255) + "," + Math.round(pal.highlight.b * 255))
 
     readonly property var geo: ({
