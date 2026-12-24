@@ -51,6 +51,10 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/nizho-crest/**"
+      - "scripts/test-crest-shared.py"
+      - "system/nizho-crest-switch"
+      - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
@@ -203,6 +207,10 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/nizho-crest/**"
+      - "scripts/test-crest-shared.py"
+      - "system/nizho-crest-switch"
+      - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
       - "desktop/plasma-statuspill/**"
@@ -435,6 +443,8 @@ jobs:
         run: shellcheck system/nizho-meeting-wait && sh -n system/nizho-meeting-wait && python3 -I scripts/test-meeting-wait.py
       - name: Test the background app update (skip rules and the record it writes) against fakes
         run: sudo apt-get update && sudo apt-get install -y python3-gi && shellcheck system/nizho-app-update && sh -n system/nizho-app-update && python3 -I scripts/test-app-update.py
+      - name: Check that the Crest on/off switch is plain POSIX shell
+        run: shellcheck system/nizho-crest-switch && sh -n system/nizho-crest-switch
 
   rust:
     runs-on: ubuntu-24.04
@@ -498,7 +508,7 @@ jobs:
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
-            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg
+            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils
       - name: Allow user namespaces on the runner
         # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
         # process without CAP_SYS_ADMIN on the host. mat2 reads pictures through glycin, which starts its own
@@ -534,6 +544,17 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+      - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_frame.qml
+          python3 -I scripts/test-crest-shared.py
+      - name: Build Crest and check the shipped binary has no test hooks
+        run: |
+          cmake -S desktop/nizho-crest -B /tmp/crest-build -DCMAKE_BUILD_TYPE=Release -DCREST_BRAND=nizho && cmake --build /tmp/crest-build -j"$(nproc)"
+          strings /tmp/crest-build/nizho-crest > /tmp/crest-strings.txt
+          ! grep -q CrestTest /tmp/crest-strings.txt
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
