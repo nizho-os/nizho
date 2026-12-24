@@ -8,8 +8,9 @@ any real screen) and drives a Crest built with -DCREST_TEST_HOOKS=ON through its
   scripts/test-crest-live.py BUILD/nizho-crest [--brand arka] [-- arguments for Crest]
 
 A stand-in player (crest-fake-player.py, needs PyGObject) checks the media tab: it comes and goes
-with the music, survives a player that vanishes or floods, costs no processor time while nothing
-moves, hides in meeting mode and sits below a bar of 36 or 48 px.
+with the music, survives a player that vanishes or floods (titles, and large cover pictures: one
+is read a second, memory stays under the service's MemoryMax), takes no cover from a network
+folder's place, costs no processor time while nothing moves, hides in meeting mode and sits below a bar of 36 or 48 px.
 
 It needs kwin_wayland, dbus-daemon and gdbus; the edge check also needs kscreen-doctor and
 spectacle. Without them it prints SKIP and leaves with 0 (the CI container has no KWin).
@@ -231,6 +232,40 @@ def send(p, **command):
     p.stdin.flush()
 
 
+def write_png(path, w, h, rgb):
+    """A plain PNG of one colour: small as a file, full size when it is decoded."""
+    raw = (b"\0" + bytes(rgb) * w) * h
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 1)) + chunk(b"IEND", b""))
+
+
+def peak_mib(pid):
+    """The most memory the process has held at once (VmHWM)."""
+    with open("/proc/%d/status" % pid) as f:
+        for line in f:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) / 1024
+    return 0
+
+
+def memory_max_mib():
+    """MemoryMax= of the service, the limit the cover flood must stay under."""
+    unit = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "system", "systemd", "%s-crest.service" % BRAND)
+    with open(unit) as f:
+        for line in f:
+            if line.startswith("MemoryMax=") and line.strip().endswith("M"):
+                return int(line.strip()[len("MemoryMax="):-1])
+    return None
+
+
+def last_media(s):
+    return [e for e in s.events() if e["ev"] == "media"][-1]
+
+
 def cpu_ms(pid):
     with open("/proc/%d/stat" % pid) as f:
         fields = f.read().rsplit(")", 1)[1].split()
@@ -254,21 +289,44 @@ def media_checks(binary, extra):
 
         p = player(s, "one", art="file:///etc/hostname")
         time.sleep(1.5)
-        last = [e for e in s.events() if e["ev"] == "media"][-1]
+        last = last_media(s)
         check(tab_shown(s) and last["live"], "a player starts: the tab is there")
-        check(not last["art"], "a picture address outside the allowed places is not taken")
-        for url in ("http://example.invalid/a.png", "file://otherhost/tmp/a.png", "file://" + art):
+        reads = [e for e in s.events() if e["ev"] == "art"]
+        check(len(reads) == 1 and not reads[0]["shown"], "a picture outside the allowed places is not shown (%d read(s))" % len(reads))
+        for url in ("http://example.invalid/a.png", "file://otherhost/tmp/a.png"):
             send(p, set={"art": url})
             time.sleep(0.4)
-        check(not [e for e in s.events() if e["ev"] == "media" and e["art"]], "no network, other-host or missing picture is taken")
+        check(not last_media(s)["art"] and len([e for e in s.events() if e["ev"] == "art"]) == 1,
+              "a network or other-host address is dropped from its text alone: nothing is read")
+        # places a player may not use: a missing file, a pipe, an SVG, and where network folders, GVfs
+        # and the document portal are mounted below the runtime folder
         fifo = s.rt + "/pipe.png"
         os.mkfifo(fifo)
         svg = s.rt + "/a.svg"
         with open(svg, "w") as f:
             f.write('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>')
-        for url in ("file://" + fifo, "file://" + svg):
+        refused = ["file://" + art, "file://" + fifo, "file://" + svg]
+        for sub in ("kio-fuse-AbCdEf/smb/server/share", "gvfs/smb-share", "doc/by-app/org.example.Player"):
+            os.makedirs(os.path.join(s.rt, sub))
+            write_png(os.path.join(s.rt, sub, "cover.png"), 64, 64, (10, 120, 200))
+            refused.append("file://" + os.path.join(s.rt, sub, "cover.png"))
+        n = len(s.events())
+        for url in refused:
             send(p, set={"art": url})
-            time.sleep(0.8)
+            time.sleep(1.3)
+        reads = [e for e in s.events()[n:] if e["ev"] == "art"]
+        check(len(reads) == len(refused) and not [e for e in reads if e["shown"]],
+              "missing file, pipe, SVG, network-folder, GVfs and portal places: %d read(s), %d shown" % (len(reads), len([e for e in reads if e["shown"]])))
+
+        cover = s.rt + "/cover.png"
+        write_png(cover, 600, 600, (200, 60, 40))
+        n = len(s.events())
+        send(p, set={"title": "Secret title", "artist": "Secret artist", "art": "file://" + cover})
+        got = s.wait(lambda e: e["ev"] == "art", 5, n)
+        last = last_media(s)
+        check(bool(got) and got["shown"] and last["titleChars"] == 12 and last["artistChars"] == 13 and last["art"],
+              "title, artist and a cover from the runtime folder are shown")
+        send(p, set={"art": ""})
 
         send(p, set={"title": "x" * 100000})
         time.sleep(0.6)
@@ -317,6 +375,33 @@ def media_checks(binary, extra):
 
         q = player(s, "two")
         time.sleep(1.5)
+        # a player that sends a new large cover all the time
+        big = []
+        for i in range(6):
+            big.append(s.rt + "/big-%d.png" % i)
+            write_png(big[-1], 3000, 3000, (40 * i, 200 - 30 * i, 90))
+        write_png(s.rt + "/too-big.png", 3001, 3001, (1, 2, 3))
+        big.append(s.rt + "/too-big.png")
+        s.toggle_and_settle()   # the panel open: the large tile asks for the picture too
+        n, c0, t0 = len(s.events()), cpu_ms(s.crest.pid), time.monotonic()
+        send(q, artflood={"files": big, "seconds": 8, "per_second": 12})
+        time.sleep(3)
+        s.toggle_and_settle()
+        moved = s.toggle_and_settle()
+        sent = int(q.stdout.readline().split()[1])
+        time.sleep(1.5)
+        took, used = time.monotonic() - t0, cpu_ms(s.crest.pid) - c0
+        reads = [e for e in s.events()[n:] if e["ev"] == "art"]
+        peak, limit = peak_mib(s.crest.pid), memory_max_mib()
+        check(0 < len(reads) <= took + 1, "%d large covers in 8 s: %d picture(s) read in %.1f s (at most one a second)" % (sent, len(reads), took))
+        check(not [e for e in reads if e["w"] > 1212 or e["h"] > 1212], "none is kept larger than the tile at 300 %% (largest %s px)"
+              % max([max(e["w"], e["h"]) for e in reads] or [0]))
+        check(used <= 0.5 * took * 1000, "cover flood: %.0f ms of processor time in %.1f s (limit half of one core)" % (used, took))
+        check(moved is not None and moved["maxMs"] <= 50, "cover flood: Crest still opens and closes (longest frame %.1f ms)" % (moved["maxMs"] if moved else -1))
+        check(limit is not None and peak <= 0.5 * limit, "cover flood: at most %.0f MiB held at once (MemoryMax=%sM, limit half of it)" % (peak, limit))
+        s.set_panel(False)
+        send(q, set={"title": "La mer", "art": ""})
+        time.sleep(1.5)
         for _ in range(3):
             s.toggle_and_settle()
             s.toggle_and_settle()
@@ -333,8 +418,9 @@ def media_checks(binary, extra):
         check(openp <= 70, "open with music: %.1f MiB PSS (limit 70)" % openp)
         check(anon30 - anon3 <= 1.0, "30 openings with music: private memory %.1f MiB after 3, %.1f after 30" % (anon3, anon30))
         slow = [e for e in s.events() if e["ev"] == "frames" and e["maxMs"] > 25]
-        print("NOTE  frames over 25 ms with music: %d of %d motions, worst %.1f ms"
-              % (len(slow), len([e for e in s.events() if e["ev"] == "frames"]), max(e["maxMs"] for e in s.events() if e["ev"] == "frames")))
+        print("NOTE  frames over 25 ms with music: %d of %d motions, worst %.1f ms%s"
+              % (len(slow), len([e for e in s.events() if e["ev"] == "frames"]), max(e["maxMs"] for e in s.events() if e["ev"] == "frames"),
+                 "".join("; %s frame %d of %d" % (e["label"], e["dts"].index(max(e["dts"])) + 1, e["n"]) for e in slow[:4])))
         send(q, quit=True)
         warn = [e for e in s.events() if e["ev"] in ("qt-warning", "qt-error", "qml-error")]
         check(not warn, "no Qt or QML warnings with players (%s)" % (warn[0]["msg"] if warn else "none"))

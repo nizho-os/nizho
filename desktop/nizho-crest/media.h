@@ -1,7 +1,8 @@
 // Crest media: what is playing, over MPRIS on the session bus. No look in here.
 // Every string and address a player sends is treated as hostile: text is cut and cleaned (and the
 // QML shows it as plain text), pictures come only from local files in a few places, are limited in
-// size and are never fetched from the network.
+// size and number, and are never fetched from the network or read from a network or FUSE mount.
+// A picture's path is followed and read only on Qt's image thread, never on the thread that draws.
 // No timer runs while nothing changes: two single-shot timers gather a burst of changes into one
 // update, and keep the tab for a while after a pause.
 #pragma once
@@ -14,6 +15,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
+#include <atomic>
+#include <functional>
 
 class Media;
 
@@ -25,7 +28,8 @@ public:
     MediaPlayer(Media *media, const QString &service);
     ~MediaPlayer() override;
     const QString service;
-    QString identity, desktopEntry, status, title, artist, trackId, artPath;
+    QString identity, desktopEntry, status, title, artist, trackId;
+    QString artUrl;                    // the picture's address as the player sent it; nothing is done with it here
     qint64 length = 0, position = 0;   // microseconds
     qint64 stamp = 0;                  // when `position` was true, ms on the media clock
     double rate = 1;
@@ -45,20 +49,41 @@ private:
     Media *m;
 };
 
-// The picture of the current track, decoded on Qt's image thread.
+// The picture of the current track. Everything that touches a file (following the path, reading,
+// decoding) happens in requestImage, on Qt's image thread: a path that hangs holds up pictures
+// only. One picture is read at most once a second and once per address, however many items show it.
 class MediaArt : public QQuickImageProvider
 {
 public:
     MediaArt();
-    void set(const QString &path);
+    void set(const QString &url, int serial);   // any thread; no file is touched
     void setIcon(const QImage &icon);
     QImage requestImage(const QString &id, QSize *size, const QSize &requested) override;
+
+    // Text only, no file is touched: the path in a file:// address of this machine, or nothing.
+    static QString localPath(const QString &url);
+    // The mount points Crest never reads below (network and FUSE file systems, automounts that
+    // are not mounted yet), from the text of /proc/self/mountinfo.
+    static QStringList refusedMounts(const QByteArray &mountinfo);
+    // The real path of `path` when it lies in a place a player may use, or nothing. Links are
+    // followed one step at a time, and nothing at or below a refused mount is ever asked about.
+    static QString resolve(const QString &path, const QStringList &refused);
     // the picture at `path`, at most `box` large; null when it is not one Crest may show
-    static QImage load(const QString &path, const QSize &box);
+    static QImage load(const QString &path, const QSize &box, bool *whole = nullptr);
+
+    static std::atomic<int> fileWork;                    // how often a path was followed (tests)
+    std::function<void(bool, QSize, double)> onRead;     // trace: a picture was read (shown?, size, ms)
 private:
-    QMutex mutex;
-    QString path;
+    QMutex mutex;        // url, serial, icon
+    QString url;
+    int serial = 0;
     QImage icon;
+    QMutex reading;      // the rest: one read at a time
+    QString cachedFor;
+    QSize cachedBox;
+    QImage cached;
+    bool cachedWhole = false;
+    QElapsedTimer lastRead;
 };
 
 class Media : public QObject
@@ -84,6 +109,9 @@ public:
     MediaArt *artProvider() const { return provider; }   // the QML engine takes it over
 
     bool live() const { return isLive; }
+#ifdef CREST_TEST_HOOKS
+    void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
+#endif
     bool available() const { return cur() != nullptr; }
     bool playing() const;
     QString title() const;
@@ -113,7 +141,7 @@ public:
     void positionKnown(MediaPlayer *p);
 
     static QString clean(const QString &s);
-    static QString localArt(const QString &url);
+    static qint64 time(qlonglong microseconds);   // a place or length, kept between 0 and 100 days
     static QString iconName(const QString &desktopEntry);
 
 signals:
@@ -132,10 +160,10 @@ private:
     void call(const char *method);
 
     QMap<QString, MediaPlayer *> byName;
-    QString current, chosen, artUrl, artPath, iconUrl, iconEntry;
+    QString current, chosen, artUrl, artSource, iconUrl, iconEntry;
     MediaArt *provider;
-    QElapsedTimer clock;
-    QTimer gather, linger;
+    QElapsedTimer clock, artClock;
+    QTimer gather, linger, artWait;
     quint64 order = 0;
     int rev = 0, artSerial = 0, iconSerial = 0;
     bool isLive = false, wasPlaying = false;

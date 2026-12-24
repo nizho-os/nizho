@@ -4,9 +4,10 @@
 It owns org.mpris.MediaPlayer2.<name> on the bus in DBUS_SESSION_BUS_ADDRESS and refuses any bus
 under /run/user, so it can never appear in a real session. It reads one JSON command per line:
 {"set": {"title": .., "artist": .., "art": .., "length": microseconds or null, "status": ..}},
-{"flood": N} (N changes of the title, sent at once), {"own": name} or {"release": name} (a bus
-name, to stand for the meeting service) or {"quit": true}. It prints one line for
-every method called on it.
+{"flood": N} (N changes of the title, sent at once), {"artflood": {"files": [..], "seconds": S,
+"per_second": R}} (a new title and the next picture R times a second), {"own": name} or
+{"release": name} (a bus name, to stand for the meeting service) or {"quit": true}. It prints one
+line for every method called on it.
 """
 import json
 import os
@@ -111,6 +112,23 @@ def method(_c, _sender, _path, _iface, what, _args, invocation):
 owned = {}
 
 
+def art_flood(files, seconds, per_second):
+    end, n = time.monotonic() + seconds, [0]
+
+    def step():
+        global track
+        n[0] += 1
+        track += 1
+        state["title"], state["art"] = "Cover %d" % n[0], "file://" + files[n[0] % len(files)]
+        changed("Metadata")
+        if time.monotonic() < end:
+            return True
+        bus.flush_sync(None)
+        print("artflooded %d" % n[0], flush=True)
+        return False
+    GLib.timeout_add(int(1000 / per_second), step)
+
+
 def command(_fd, condition):
     line = sys.stdin.readline()
     if not line:
@@ -125,6 +143,8 @@ def command(_fd, condition):
             changed("Metadata")
         bus.flush_sync(None)
         print("flooded", flush=True)
+    if "artflood" in c:
+        art_flood(c["artflood"]["files"], c["artflood"]["seconds"], c["artflood"]["per_second"])
     if "own" in c:
         owned[c["own"]] = Gio.bus_own_name_on_connection(bus, c["own"], Gio.BusNameOwnerFlags.NONE, None, None)
     if "release" in c:

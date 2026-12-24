@@ -495,8 +495,13 @@ int main(int argc, char **argv)
     // under --trace only: what the media service published (lengths and flags, never the text)
     QObject::connect(&media, &Media::changed, &host, [&] {
         tlog("media", {{"live", media.live()}, {"playing", media.playing()}, {"players", int(media.players().size())},
-                       {"titleChars", int(media.title().size())}, {"art", !media.art().isEmpty()}});
+                       {"titleChars", int(media.title().size())}, {"artistChars", int(media.artist().size())},
+                       {"art", !media.art().isEmpty()}, {"icon", !media.icon().isEmpty()}});
     });
+    // from the image thread: a cover was read (whether it may be shown, its size, how long it took)
+    if (g_trace) media.artProvider()->onRead = [](bool shown, QSize size, double ms) {
+        tlog("art", {{"shown", shown}, {"w", size.width()}, {"h", size.height()}, {"ms", ms}});
+    };
     // Screens first, then the owner check, so a meeting that is already on covers them at once.
     for (QScreen *s : QGuiApplication::screens()) host.addScreen(s);
     if (bus.interface()) host.setMeeting(bus.interface()->isServiceRegistered(meetingName));

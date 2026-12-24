@@ -50,6 +50,7 @@ if(CREST_TEST_HOOKS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     qt_add_executable(tst_media tests/tst_media.cpp media.cpp media.h)
     target_link_libraries(tst_media PRIVATE Qt6::Quick Qt6::DBus Qt6::Test)
+    target_compile_definitions(tst_media PRIVATE CREST_TEST_HOOKS)
 endif()
 target_compile_definitions(nizho-crest PRIVATE
     CREST_APP="${CREST_APP}"

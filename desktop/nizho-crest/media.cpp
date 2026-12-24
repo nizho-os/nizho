@@ -12,7 +12,9 @@
 #include <QIcon>
 #include <QRegularExpression>
 #include <QImageReader>
+#include <QMap>
 #include <QStandardPaths>
+#include <QThread>
 #include <QUrl>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -27,7 +29,15 @@ static const QString PROPS = QStringLiteral("org.freedesktop.DBus.Properties");
 constexpr int MAX_PLAYERS = 8;
 constexpr int MAX_TEXT = 200;                  // characters kept of a title or an artist
 constexpr qint64 MAX_ART_BYTES = 8 << 20;
-constexpr int MAX_ART_SIDE = 6000;
+// A PNG is decoded whole before it is made smaller: 3000 a side is 34 MiB for a moment (6000 was
+// 137). The tile is 404 x 284 px, 1212 x 852 at 300 %, so nothing that is shown is lost.
+constexpr int MAX_ART_SIDE = 3000;
+constexpr int ART_GAP_MS = 1000;               // a new picture at most once a second
+constexpr qint64 MAX_TIME_US = 100LL * 24 * 3600 * 1000000;   // 100 days: places and lengths beyond are cut
+
+// A player can send any number as a place or a length; adding to one near the largest would overflow.
+qint64 Media::time(qlonglong us) { return qBound<qint64>(0, us, MAX_TIME_US); }
+static qint64 timeOf(qlonglong us) { return Media::time(us); }
 constexpr int GATHER_MS = 80;                  // a burst of changes becomes one update
 constexpr int LINGER_MS = 30000;               // the tab stays this long after a pause
 
@@ -63,7 +73,7 @@ void MediaPlayer::get(const QString &iface, const QString &name)
         if (name == QLatin1String("Position")) {
             askingPosition = false;
             if (r.isError()) return;
-            position = qMax<qint64>(0, r.value().variant().toLongLong());
+            position = timeOf(r.value().variant().toLongLong());
             stamp = m->now();
             positionSeen = true;
             m->positionKnown(this);
@@ -109,7 +119,7 @@ void MediaPlayer::propertiesChanged(const QString &iface, const QVariantMap &cha
 
 void MediaPlayer::seeked(qlonglong p)
 {
-    position = qMax<qint64>(0, p);
+    position = timeOf(p);
     stamp = m->now();
     positionSeen = true;
     m->positionKnown(this);
@@ -144,14 +154,16 @@ void MediaPlayer::apply(const QVariantMap &p)
         trackId = id;
         title = t;
         artist = a;
-        length = qMax<qint64>(0, md.value(QStringLiteral("mpris:length")).toLongLong());
-        artPath = Media::localArt(md.value(QStringLiteral("mpris:artUrl")).toString());
+        length = timeOf(md.value(QStringLiteral("mpris:length")).toLongLong());
+        // kept as text: the path is followed on the image thread, when the picture is asked for
+        const QString pic = md.value(QStringLiteral("mpris:artUrl")).toString();
+        artUrl = pic.size() <= 4096 ? pic : QString();
     }
     if (const auto it = p.constFind(QStringLiteral("PlaybackStatus")); it != p.constEnd()) {
         const QString s = it->toString();
         if ((s == QLatin1String("Playing") || s == QLatin1String("Paused") || s == QLatin1String("Stopped")) && s != status) {
             // keep the place reached so far before the clock stops or starts
-            if (status == QLatin1String("Playing")) position += qint64((m->now() - stamp) * 1000 * rate);
+            if (status == QLatin1String("Playing")) position = timeOf(position + qint64(qMin<double>((m->now() - stamp) * 1000.0 * rate, MAX_TIME_US)));
             stamp = m->now();
             startedNow = s == QLatin1String("Playing");
             status = s;
@@ -163,7 +175,7 @@ void MediaPlayer::apply(const QVariantMap &p)
         rate = r > 0 && r <= 16 ? r : 1;
     }
     if (const auto it = p.constFind(QStringLiteral("Position")); it != p.constEnd()) {
-        position = qMax<qint64>(0, it->toLongLong());
+        position = timeOf(it->toLongLong());
         positionSeen = true;
         stamp = m->now();
     } else if (newTrack) {
@@ -181,8 +193,10 @@ QString Media::clean(const QString &s)
     QString out;
     for (const QChar c : s.left(MAX_TEXT * 4)) {
         const ushort u = c.unicode();
-        // direction overrides and isolates could turn the rest of the line around
-        if ((u >= 0x202a && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069)) continue;
+        // marks that turn the rest of the line around or cannot be seen: the same list as plain_text
+        // in nizho-shell-common
+        if ((u >= 0x202a && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069) || u == 0x061c || u == 0x200b || u == 0x200e
+            || u == 0x200f || u == 0xfeff) continue;
         out += c.category() == QChar::Other_Control || u == 0x2028 || u == 0x2029 ? QLatin1Char(' ') : c;
     }
     out = out.simplified();
@@ -193,27 +207,112 @@ QString Media::clean(const QString &s)
     return out;
 }
 
-// The real path of a file:// picture inside a place a player may use, or nothing.
-QString Media::localArt(const QString &url)
+// Text only: the path in a file:// address of this machine. No file is touched.
+QString MediaArt::localPath(const QString &url)
 {
-    if (url.size() > 4096) return {};
+    if (url.isEmpty() || url.size() > 4096) return {};
     const QUrl u(url, QUrl::StrictMode);
     if (u.scheme() != QLatin1String("file") || !(u.host().isEmpty() || u.host() == QLatin1String("localhost"))) return {};
-    const QString real = QFileInfo(u.path(QUrl::FullyDecoded)).canonicalFilePath();   // links are followed first
-    if (real.isEmpty()) return {};
-    const QString home = QDir::homePath();
-    QStringList roots{QStringLiteral("/tmp"),
-                      QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation),
-                      QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
-                      QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
-                      QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
-                      home + QStringLiteral("/.var/app"), home + QStringLiteral("/.mozilla"),
-                      home + QStringLiteral("/.config")};
-    for (const QString &root : std::as_const(roots)) {
-        const QString r = QFileInfo(root).canonicalFilePath();
+    const QString path = u.path(QUrl::FullyDecoded);
+    return path.startsWith(QLatin1Char('/')) && !path.contains(QChar(0)) ? path : QString();
+}
+
+// A file system that can stop answering (a server that is gone) or that another program serves
+// (FUSE: network folders opened in Dolphin, GVfs, the document portal, sshfs).
+static bool fileSystemRefused(const QByteArray &type)
+{
+    static const char *const network[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "afs", "ncpfs", "ncp", "coda",
+                                          "davfs", "glusterfs", "lustre", "gfs2", "ocfs2", "beegfs", "pvfs2", "orangefs",
+                                          "autofs"};
+    if (type.startsWith("fuse")) return true;
+    for (const char *n : network)
+        if (type == n) return true;
+    return false;
+}
+
+QStringList MediaArt::refusedMounts(const QByteArray &mountinfo)
+{
+    // "36 35 98:0 /root /mount/point options ... - type source options"; a later mount on the same
+    // point hides the earlier one (an automount that is mounted is its real file system)
+    QMap<QString, bool> at;
+    for (const QByteArray &line : mountinfo.split('\n')) {
+        const int dash = line.indexOf(" - ");
+        const QList<QByteArray> f = line.left(qMax(0, dash)).split(' ');
+        if (dash < 0 || f.size() < 5) continue;
+        QByteArray point = f[4], type = line.mid(dash + 3).split(' ').value(0);
+        for (int i = 0; i + 3 < point.size(); ++i)   // \040 and the like
+            if (point[i] == '\\') {
+                bool ok = false;
+                const int c = point.mid(i + 1, 3).toInt(&ok, 8);
+                if (ok) point.replace(i, 4, QByteArray(1, char(c)));
+            }
+        at[QFile::decodeName(point)] = fileSystemRefused(type);
+    }
+    QStringList out;
+    for (auto it = at.cbegin(); it != at.cend(); ++it)
+        if (it.value()) out << it.key();
+    return out;
+}
+
+std::atomic<int> MediaArt::fileWork{0};
+
+QString MediaArt::resolve(const QString &path, const QStringList &refused)
+{
+    ++fileWork;
+    if (!path.startsWith(QLatin1Char('/'))) return {};
+    const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    auto below = [](const QString &p, const QString &dir) {
+        return p == dir || dir == QLatin1String("/") || p.startsWith(dir + QLatin1Char('/'));
+    };
+    auto barred = [&](const QString &p) {
+        for (const QString &m : refused)
+            if (below(p, m)) return true;
+        // where those folders are mounted, also when they are not mounted at this moment
+        if (!runtime.isEmpty() && p.startsWith(runtime + QLatin1Char('/'))) {
+            const QString first = p.mid(runtime.size() + 1).section(QLatin1Char('/'), 0, 0);
+            return first == QLatin1String("doc") || first == QLatin1String("gvfs") || first.startsWith(QLatin1String("kio-fuse"));
+        }
+        return false;
+    };
+    // realpath, one step at a time: each step is checked before the kernel is asked about it
+    auto real = [&](const QString &in) -> QString {
+        QStringList todo = in.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        QString at;
+        int links = 0;
+        while (!todo.isEmpty()) {
+            const QString part = todo.takeFirst();
+            if (part == QLatin1String(".")) continue;
+            if (part == QLatin1String("..")) { at.truncate(qMax(0, at.lastIndexOf(QLatin1Char('/')))); continue; }
+            const QString next = at + QLatin1Char('/') + part;
+            if (barred(next)) return {};
+            const QByteArray name = QFile::encodeName(next);
+            struct stat st{};
+            if (::lstat(name.constData(), &st) != 0) return {};
+            if (!S_ISLNK(st.st_mode)) { at = next; continue; }
+            char buf[4096];
+            const ssize_t n = ::readlink(name.constData(), buf, sizeof buf);
+            if (n <= 0 || n >= ssize_t(sizeof buf) || ++links > 16) return {};
+            const QString target = QFile::decodeName(QByteArray(buf, n));
+            if (target.startsWith(QLatin1Char('/'))) at.clear();
+            todo = target.split(QLatin1Char('/'), Qt::SkipEmptyParts) + todo;
+            if (todo.size() > 256) return {};
+        }
+        return at;
+    };
+    const QString file = real(path);
+    if (file.isEmpty()) return {};
+    const QString home = QDir::homePath(), realHome = real(home);
+    const QStringList roots{QStringLiteral("/tmp"), runtime,
+                            QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
+                            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
+                            QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
+                            home + QStringLiteral("/.var/app"), home + QStringLiteral("/.mozilla"),
+                            home + QStringLiteral("/.config")};
+    for (const QString &root : roots) {
+        const QString r = root.isEmpty() ? QString() : real(root);
         // a folder that is the home folder or "/" (an unset user directory) would open everything
-        if (r.isEmpty() || r == QLatin1String("/") || r == QFileInfo(home).canonicalFilePath()) continue;
-        if (real.startsWith(r + QLatin1Char('/'))) return real;
+        if (r.isEmpty() || r == realHome) continue;
+        if (file.startsWith(r + QLatin1Char('/'))) return file;
     }
     return {};
 }
@@ -240,10 +339,11 @@ QString Media::iconName(const QString &entry)
 
 MediaArt::MediaArt() : QQuickImageProvider(QQuickImageProvider::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
 
-void MediaArt::set(const QString &p)
+void MediaArt::set(const QString &u, int n)
 {
     QMutexLocker lock(&mutex);
-    path = p;
+    url = u;
+    serial = n;
 }
 
 void MediaArt::setIcon(const QImage &i)
@@ -252,8 +352,9 @@ void MediaArt::setIcon(const QImage &i)
     icon = i;
 }
 
-QImage MediaArt::load(const QString &file, const QSize &box)
+QImage MediaArt::load(const QString &file, const QSize &box, bool *whole)
 {
+    if (whole) *whole = false;
     // O_NONBLOCK: a pipe put where the picture should be must not stop the thread
     const int fd = ::open(QFile::encodeName(file).constData(), O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return {};
@@ -283,19 +384,49 @@ QImage MediaArt::load(const QString &file, const QSize &box)
     // large enough to fill the box, never enlarged
     const QSize fill = s.scaled(box, Qt::KeepAspectRatioByExpanding);
     if (fill.width() < s.width()) reader.setScaledSize(fill.boundedTo(QSize(2048, 2048)));
+    else if (whole) *whole = true;
     return reader.read();
 }
 
 QImage MediaArt::requestImage(const QString &id, QSize *size, const QSize &requested)
 {
-    QString file;
+    QString address;
     QImage img;
+    bool current = false;
     {
         QMutexLocker lock(&mutex);
         if (id.startsWith(QLatin1String("icon/"))) img = icon;
-        else file = path;
+        else if (id == QString::number(serial)) { address = url; current = true; }
     }
-    if (!file.isEmpty()) img = load(file, requested.isValid() ? requested : QSize(808, 568));
+    if (current && !address.isEmpty()) {
+        const QSize box = requested.isValid() ? requested : QSize(808, 568);
+        QMutexLocker one(&reading);
+        const bool have = cachedFor == id && (cachedWhole || cached.isNull()
+                                              || (cachedBox.width() >= box.width() && cachedBox.height() >= box.height()));
+        if (!have) {
+            // one picture a second at most, whoever asks and however often the address changes
+            if (lastRead.isValid() && lastRead.elapsed() < ART_GAP_MS) QThread::msleep(ART_GAP_MS - lastRead.elapsed());
+            {
+                QMutexLocker lock(&mutex);
+                if (id != QString::number(serial)) current = false;   // replaced while waiting: nothing is read
+            }
+            if (current) {
+                lastRead.start();
+                QFile mounts(QStringLiteral("/proc/self/mountinfo"));
+                const QStringList refused = refusedMounts(mounts.open(QIODevice::ReadOnly) ? mounts.readAll() : QByteArray());
+                const QString file = resolve(localPath(address), refused);
+                cached = file.isEmpty() ? QImage() : load(file, box, &cachedWhole);
+                cachedFor = id;
+                cachedBox = box;
+                if (onRead) onRead(!cached.isNull(), cached.size(), lastRead.nsecsElapsed() / 1e6);
+            }
+        }
+        if (current) {
+            img = cached;
+            const QSize fill = img.size().scaled(box, Qt::KeepAspectRatioByExpanding);
+            if (!img.isNull() && fill.width() < img.width()) img = img.scaled(fill, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        }
+    }
     if (img.isNull()) img = QImage(1, 1, QImage::Format_ARGB32_Premultiplied), img.fill(0);   // the page reads 1x1 as none
     if (size) *size = img.size();
     return img;
@@ -315,6 +446,8 @@ Media::Media(QObject *parent) : QObject(parent), provider(new MediaArt)
     if (qEnvironmentVariableIsSet("CREST_LINGER_MS")) linger.setInterval(qEnvironmentVariableIntValue("CREST_LINGER_MS"));
 #endif
     connect(&linger, &QTimer::timeout, this, &Media::publish);
+    artWait.setSingleShot(true);
+    connect(&artWait, &QTimer::timeout, this, &Media::publish);
 }
 
 void Media::start()
@@ -328,6 +461,20 @@ void Media::start()
     for (const QString &n : names)
         if (n.startsWith(PREFIX)) add(n);
 }
+
+#ifdef CREST_TEST_HOOKS
+void Media::testShow(const QString &title, const QString &artist, const QString &artUrl)
+{
+    const QString name = PREFIX + QStringLiteral("test");
+    MediaPlayer *p = byName.value(name, nullptr);
+    if (!p) byName.insert(name, p = new MediaPlayer(this, name));
+    p->title = clean(title);
+    p->artist = clean(artist);
+    p->artUrl = artUrl;
+    p->status = QStringLiteral("Playing");
+    publish();
+}
+#endif
 
 void Media::ownerChanged(const QString &name, const QString &, const QString &newOwner)
 {
@@ -393,11 +540,25 @@ void Media::publish()
     else if (wasPlaying) linger.start();
     wasPlaying = isPlaying;
 
-    const QString pic = best ? best->artPath : QString();
-    if (pic != artPath) {
-        artPath = pic;
-        provider->set(pic);
-        artUrl = pic.isEmpty() ? QString() : QStringLiteral("image://media-art/%1").arg(++artSerial);
+    // The picture: only the address of a file on this machine goes on (told from the text alone; the
+    // image thread follows the path), and a new one at most once a second. Until that second is over no picture is shown, never the old one under a new title.
+    QString pic = best ? best->artUrl : QString();
+    if (MediaArt::localPath(pic).isEmpty()) pic.clear();
+    if (pic != artSource) {
+        if (!pic.isEmpty() && artClock.isValid() && artClock.elapsed() < ART_GAP_MS) {
+            if (!artSource.isEmpty()) {
+                artSource.clear();
+                artUrl.clear();
+                provider->set(QString(), ++artSerial);
+            }
+            if (!artWait.isActive()) artWait.start(ART_GAP_MS - int(artClock.elapsed()));
+        } else {
+            artWait.stop();
+            artSource = pic;
+            provider->set(pic, ++artSerial);
+            artUrl = pic.isEmpty() ? QString() : QStringLiteral("image://media-art/%1").arg(artSerial);
+            if (!pic.isEmpty()) artClock.start();
+        }
     }
     const bool l = isPlaying || linger.isActive();
     const bool turned = l != isLive;
@@ -445,7 +606,7 @@ double Media::position() const
 {
     const MediaPlayer *p = cur();
     if (!p) return 0;
-    double at = p->position + (playing() ? (now() - p->stamp) * 1000.0 * p->rate : 0);
+    const double at = qMin<double>(MAX_TIME_US, p->position + (playing() ? (now() - p->stamp) * 1000.0 * p->rate : 0));
     return p->length > 0 ? qMin(at, double(p->length)) : at;
 }
 

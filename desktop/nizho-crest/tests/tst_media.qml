@@ -53,7 +53,7 @@ TestCase {
     Component { id: tabC; MediaTab { shell: host } }
 
     function init() {
-        fake.available = true; fake.playing = true; fake.title = "La mer"; fake.artist = "Claude Debussy"
+        fake.available = true; fake.playing = true; fake.art = ""; fake.icon = ""; fake.title = "La mer"; fake.artist = "Claude Debussy"
         fake.length = 538000000; fake.hasPosition = true
         fake.canPrevious = true; fake.canNext = true; fake.canToggle = true; fake.players = []; fake.calls = []
         host.dpr = 1; host.keyboardUsed = false; host.wantOpen = true

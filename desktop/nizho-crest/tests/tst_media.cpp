@@ -1,11 +1,15 @@
-// The parts of media.cpp that judge what a player sends: text, picture addresses, picture files.
+// The parts of media.cpp that judge what a player sends: text, picture addresses, picture files,
+// and how often and on which thread a picture is read.
+// It never reaches a session bus: main() points the bus address at a socket that does not exist.
 #include "../media.h"
 #include <QDir>
 #include <QFile>
 #include <QImage>
 #include <QStandardPaths>
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QUrl>
 #include <sys/stat.h>
 
@@ -28,9 +32,21 @@ class TestMedia : public QObject
         img.save(p);
         return p;
     }
+    QString address(const QString &path) { return QUrl::fromLocalFile(path).toString(); }
+    static QImage ask(MediaArt &art, const QString &id, const QSize &box)
+    {
+        QImage got;
+        QThread *t = QThread::create([&] { QSize s; got = art.requestImage(id, &s, box); });   // as the image thread does
+        t->start();
+        t->wait();
+        delete t;
+        return got;
+    }
 private slots:
     void text()
     {
+        // the marks plain_text in nizho-shell-common removes
+        QCOMPARE(Media::clean(QStringLiteral("a\u061cb\u200ec\u200fd\u200be\ufefff")), QStringLiteral("abcdef"));
         QCOMPARE(Media::clean(QStringLiteral("a\nb\tc\u0007d")), QStringLiteral("a b c d"));
         QCOMPARE(Media::clean(QStringLiteral("x\u202egpj.exe\u2066y")), QStringLiteral("xgpj.exey"));
         QCOMPARE(Media::clean(QString(100000, QLatin1Char('a'))).size(), 200);
@@ -42,14 +58,137 @@ private slots:
     }
     void addresses()
     {
-        const QString ok = picture(QStringLiteral("a.png"), 4, 4);
-        QCOMPARE(Media::localArt(QUrl::fromLocalFile(ok).toString()), QFileInfo(ok).canonicalFilePath());
+        // telling a local file's address from the text alone: no file is touched
+        const int before = MediaArt::fileWork;
         for (const char *bad : {"", "http://example.invalid/a.png", "https://example.invalid/a.png", "data:image/png;base64,AAAA",
-                                "file://host/tmp/a.png", "/tmp/a.png", "file:///etc/hostname", "file:///proc/self/environ",
-                                "file:///dev/zero", "file:///tmp/../etc/hostname", "file:///tmp/%2e%2e/etc/hostname"})
-            QVERIFY2(Media::localArt(QLatin1String(bad)).isEmpty(), bad);
+                                "file://host/tmp/a.png", "/tmp/a.png", "smb://server/share/a.png"})
+            QVERIFY2(MediaArt::localPath(QLatin1String(bad)).isEmpty(), bad);
+        QCOMPARE(MediaArt::localPath(QStringLiteral("file:///tmp/a%20b.png")), QStringLiteral("/tmp/a b.png"));
+        QCOMPARE(MediaArt::localPath(QStringLiteral("file://localhost/tmp/a.png")), QStringLiteral("/tmp/a.png"));
+        QCOMPARE(int(MediaArt::fileWork), before);
+
+        const QString ok = picture(QStringLiteral("a.png"), 4, 4);
+        QCOMPARE(MediaArt::resolve(ok, {}), QFileInfo(ok).canonicalFilePath());
+        for (const char *bad : {"", "tmp/a.png", "/etc/hostname", "/proc/self/environ", "/dev/zero", "/tmp/../etc/hostname", "/tmp/nothing-here.png"})
+            QVERIFY2(MediaArt::resolve(QLatin1String(bad), {}).isEmpty(), bad);
+        QCOMPARE(MediaArt::resolve(MediaArt::localPath(QStringLiteral("file:///tmp/%2e%2e/etc/hostname")), {}), QString());
         QVERIFY(QFile::link(QStringLiteral("/etc/hostname"), dir.filePath(QStringLiteral("link.png"))));
-        QVERIFY(Media::localArt(QUrl::fromLocalFile(dir.filePath(QStringLiteral("link.png"))).toString()).isEmpty());
+        QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("link.png")), {}).isEmpty());
+        // a link to a picture in an allowed place is followed, also a relative one and one through a linked folder
+        QVERIFY(QFile::link(QStringLiteral("a.png"), dir.filePath(QStringLiteral("to-a.png"))));
+        QVERIFY(QFile::link(dir.path(), dir.filePath(QStringLiteral("loop"))));
+        QCOMPARE(MediaArt::resolve(dir.filePath(QStringLiteral("to-a.png")), {}), QFileInfo(ok).canonicalFilePath());
+        QCOMPARE(MediaArt::resolve(dir.filePath(QStringLiteral("loop/loop/to-a.png")), {}), QFileInfo(ok).canonicalFilePath());
+        QVERIFY(QFile::link(QStringLiteral("self.png"), dir.filePath(QStringLiteral("self.png"))));
+        QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("self.png")), {}).isEmpty());   // and it ends
+    }
+    // Network and FUSE mounts are never read, and nothing below one is even asked about: a server that
+    // no longer answers would hold the thread for minutes.
+    void networkMounts()
+    {
+        const QByteArray info =
+            "36 35 98:0 / / rw,relatime shared:1 - ext4 /dev/a rw\n"
+            "40 36 0:50 / /run/user/1000/kio-fuse-AbCdEf rw,nosuid - fuse.kio-fuse kio-fuse rw\n"
+            "41 36 0:51 / /mnt/my\\040share rw - cifs //server/x rw\n"
+            "42 36 0:52 / /data rw - autofs systemd-1 rw\n"
+            "43 42 8:1 / /data rw - ext4 /dev/b rw\n"
+            "44 36 0:53 / /net rw - autofs auto.net rw\n"
+            "45 36 0:54 / /home/u/nfs rw shared:9 master:2 - nfs4 server:/x rw\n"
+            "46 36 0:55 / /run/user/1000/doc rw - fuse.portal portal rw\n"
+            "broken line\n";
+        QStringList got = MediaArt::refusedMounts(info);
+        got.sort();
+        QCOMPARE(got, QStringList({QStringLiteral("/home/u/nfs"), QStringLiteral("/mnt/my share"), QStringLiteral("/net"),
+                                   QStringLiteral("/run/user/1000/doc"), QStringLiteral("/run/user/1000/kio-fuse-AbCdEf")}));
+
+        // a folder that stands for a share
+        const QString share = dir.filePath(QStringLiteral("share"));
+        QVERIFY(QDir().mkpath(share));
+        const QString inside = picture(QStringLiteral("share/a.png"), 4, 4);
+        QVERIFY(QFile::link(inside, dir.filePath(QStringLiteral("cover.png"))));
+        QVERIFY(QFile::link(share, dir.filePath(QStringLiteral("folder"))));
+        QVERIFY(!MediaArt::resolve(inside, {}).isEmpty());
+        QVERIFY(!MediaArt::resolve(dir.filePath(QStringLiteral("cover.png")), {}).isEmpty());
+        const QStringList refused{QFileInfo(share).canonicalFilePath()};
+        QVERIFY(MediaArt::resolve(inside, refused).isEmpty());
+        QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("cover.png")), refused).isEmpty());        // through a link
+        QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("folder/a.png")), refused).isEmpty());     // through a linked folder
+        QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("share/../share/a.png")), refused).isEmpty());
+
+        // where network folders, GVfs and the document portal live under the runtime folder, mounted or not
+        const QString runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+        QVERIFY(runtime.startsWith(QDir::tempPath()));
+        for (const char *sub : {"doc/by-app/x", "gvfs/smb-share", "kio-fuse-QwErTy/smb/server"}) {
+            QVERIFY(QDir().mkpath(runtime + QLatin1Char('/') + QLatin1String(sub)));
+            QImage img(4, 4, QImage::Format_RGB32);
+            const QString file = runtime + QLatin1Char('/') + QLatin1String(sub) + QStringLiteral("/a.png");
+            QVERIFY(img.save(file));
+            QVERIFY2(MediaArt::resolve(file, {}).isEmpty(), sub);
+        }
+        QImage img(4, 4, QImage::Format_RGB32);
+        QVERIFY(img.save(runtime + QStringLiteral("/cover.png")));
+        QVERIFY(!MediaArt::resolve(runtime + QStringLiteral("/cover.png"), {}).isEmpty());
+    }
+    // The address goes to the picture provider as text. Paths are followed and files read only when
+    // the image thread asks, once for each picture.
+    void pathsAreFollowedOnTheImageThreadOnly()
+    {
+        const QString file = picture(QStringLiteral("thread.png"), 200, 200);
+        MediaArt art;
+        int reads = 0;
+        art.onRead = [&](bool, QSize, double) { ++reads; };
+        int before = MediaArt::fileWork;
+        art.set(address(file), 1);
+        QCOMPARE(int(MediaArt::fileWork), before);
+        QCOMPARE(ask(art, QStringLiteral("1"), QSize(22, 22)).size(), QSize(22, 22));
+        QCOMPARE(int(MediaArt::fileWork), before + 1);
+        QCOMPARE(ask(art, QStringLiteral("1"), QSize(22, 22)).size(), QSize(22, 22));   // the tab on a second screen
+        QCOMPARE(int(MediaArt::fileWork), before + 1);
+        QCOMPARE(ask(art, QStringLiteral("0"), QSize(22, 22)).size(), QSize(1, 1));     // a picture no longer current
+        QCOMPARE(reads, 1);
+
+        Media media;
+        before = MediaArt::fileWork;
+        media.testShow(QStringLiteral("t"), QStringLiteral("a"), address(file));
+        QVERIFY(!media.art().isEmpty());
+        media.testShow(QStringLiteral("t"), QStringLiteral("a"), QStringLiteral("file:///etc/hostname"));
+        media.testShow(QStringLiteral("t"), QStringLiteral("a"), QStringLiteral("http://example.invalid/a.png"));
+        QVERIFY(media.art().isEmpty());
+        QCOMPARE(int(MediaArt::fileWork), before);
+    }
+    // One new picture a second, however fast a player changes it.
+    void oneNewPictureASecond()
+    {
+        const QString a = picture(QStringLiteral("one.png"), 300, 300), b = picture(QStringLiteral("two.png"), 300, 300);
+        MediaArt art;
+        art.set(address(a), 1);
+        QCOMPARE(ask(art, QStringLiteral("1"), QSize(50, 50)).size(), QSize(50, 50));
+        QElapsedTimer t;
+        t.start();
+        art.set(address(b), 2);
+        QCOMPARE(ask(art, QStringLiteral("2"), QSize(50, 50)).size(), QSize(50, 50));
+        QVERIFY2(t.elapsed() >= 900, qPrintable(QString::number(t.elapsed())));
+
+        Media media;
+        media.testShow(QStringLiteral("1"), QString(), address(a));
+        const QString first = media.art();
+        QVERIFY(!first.isEmpty());
+        int changes = 0;
+        connect(&media, &Media::changed, this, [&] { if (!media.art().isEmpty() && media.art() != first) ++changes; });
+        t.start();
+        for (int i = 0; i < 200; ++i) media.testShow(QString::number(i), QString(), address(i % 2 ? a : b));
+        QVERIFY(media.art().isEmpty());   // not the old picture under a new title
+        QCOMPARE(changes, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!media.art().isEmpty() && media.art() != first, 1500);
+        QVERIFY2(t.elapsed() >= 900, qPrintable(QString::number(t.elapsed())));
+    }
+    void times()
+    {
+        const qint64 day = 24LL * 3600 * 1000000;
+        QCOMPARE(Media::time(-5), 0);
+        QCOMPARE(Media::time(538000000), 538000000);
+        QCOMPARE(Media::time(std::numeric_limits<qlonglong>::max()), 100 * day);
+        QCOMPARE(Media::time(std::numeric_limits<qlonglong>::min()), 0);
     }
     void icons()
     {
@@ -67,6 +206,10 @@ private slots:
     {
         const QSize box(404, 284);
         QCOMPARE(MediaArt::load(picture(QStringLiteral("big.png"), 2000, 2000), box).size(), QSize(404, 404));
+        // the tile at 300 % is 1212 x 852: the largest picture taken fills it, a larger one is refused
+        QCOMPARE(MediaArt::load(picture(QStringLiteral("largest.png"), 3000, 3000), QSize(1212, 852)).size(), QSize(1212, 1212));
+        QVERIFY(MediaArt::load(picture(QStringLiteral("over.png"), 3001, 10), box).isNull());
+        QVERIFY(MediaArt::load(picture(QStringLiteral("tall.jpg"), 10, 3001), box).isNull());
         QCOMPARE(MediaArt::load(picture(QStringLiteral("small.jpg"), 40, 40), box).size(), QSize(40, 40));
         QVERIFY(MediaArt::load(picture(QStringLiteral("wide.png"), 7000, 10), box).isNull());
         QVERIFY(MediaArt::load(write(QStringLiteral("a.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>"), box).isNull());
@@ -79,5 +222,16 @@ private slots:
         QVERIFY(MediaArt::load(dir.path(), box).isNull());
     }
 };
-QTEST_GUILESS_MAIN(TestMedia)
+
+int main(int argc, char **argv)
+{
+    // no bus of the person's is ever reached from here, and the runtime folder is the test's own
+    qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/crest-test-bus");
+    QTemporaryDir runtime;
+    QFile::setPermissions(runtime.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
+    QCoreApplication app(argc, argv);
+    TestMedia test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_media.moc"

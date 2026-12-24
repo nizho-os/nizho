@@ -17,6 +17,12 @@ Type=simple
 # Measured 23 Dec 2026 in a hidden KWin session on the build host (Arch, Qt 6.11), not in this
 # image: 23 MiB PSS idle, 25 MiB after 31 openings, 26 MiB open with music, first frame after 5 ms.
 ExecStart=/usr/bin/nizho-crest --idle hidden
+# Cover pictures come from media players and are decoded in this process: at most 3000 px a side
+# and one a second. In the same session, while a stand-in player sent a new 3000 x 3000 px cover
+# twelve times a second with the panel open, Crest held at most 110 MiB at once (VmHWM, shared
+# libraries counted). More than twice that means something is wrong: the service is stopped, and
+# started again by the rule above.
+MemoryMax=256M
 # Crest uses no portal. Qt registers the app with the host portal twice on one bus connection and
 # prints "Failed to register with host portal ... already associated with an application ID" at every
 # start; opting out of the portal removes the registration (and the warning).
