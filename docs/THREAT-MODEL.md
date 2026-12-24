@@ -215,9 +215,9 @@ Rollback selects a previous system deployment; it does not restore personal
 files or establish that either deployment is trustworthy. Repository object
 checks do not establish release authenticity, Secure Boot or TPM coverage.
 
-The current plain-root recipe does not provide disk encryption. Signing,
-end-to-end image verification, verified boot, key management and recovery remain
-release work. Immutability alone does not defend against theft of an unencrypted
+The installer encrypts the system partition unless you turn that off. The stick image is not
+encrypted. Updates are signed and unsigned images are refused; the start-up chain
+is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
 
 Build inputs trust Fedora, upstream tools and container registries. Rust
