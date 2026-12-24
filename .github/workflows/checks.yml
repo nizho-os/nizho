@@ -444,7 +444,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Same environment the image builds these apps in (Containerfile
     # shell-builder): Ubuntu has no gtk4-layer-shell, which the privacy dots need.
-    container: docker.io/library/fedora:44
+    container: public.ecr.aws/docker/library/fedora:44
     steps:
       - name: Install the private bus the hotspot tests start
         run: dnf install -y -q dbus-daemon
@@ -479,7 +479,7 @@ jobs:
     # wheel and the edit window are tested against the same versions. Privileged: nizho-convert runs every
     # tool in a bubblewrap sandbox, which needs user namespaces inside the job's container.
     container:
-      image: docker.io/library/fedora:44
+      image: public.ecr.aws/docker/library/fedora:44
       options: --privileged
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)

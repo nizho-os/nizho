@@ -1,6 +1,6 @@
 ARG FEDORA_VERSION=44
 # Stage 1: build nizhod as a static musl binary
-FROM docker.io/library/rust:alpine AS builder
+FROM public.ecr.aws/docker/library/rust:alpine AS builder
 RUN apk add --no-cache musl-dev
 COPY nizhod/ /build/
 COPY nizho-shell/nizho-shell-common/ /nizho-shell/nizho-shell-common/
@@ -22,7 +22,7 @@ RUN cargo build --locked --release --target x86_64-unknown-linux-musl \
       --manifest-path /nizho-install/Cargo.toml
 
 # Stage 2: build the nizho-shell GTK4 apps (glibc required, not musl)
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS shell-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS shell-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
 COPY nizho-shell/ /build/
 WORKDIR /build
@@ -30,7 +30,7 @@ RUN cargo build --locked --release
 
 # App Library (binary nizho-capsule) is its own public repository, built from an exact commit.
 # The commit is on main and has no tag; source-ref there is for people only.
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS applib-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS applib-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel libadwaita-devel rust cargo gcc git pkgconf-pkg-config
 COPY integrations/app-library/source-revision /integration/source-revision
 RUN git init /applib && cd /applib && \
@@ -41,7 +41,7 @@ RUN git init /applib && cd /applib && \
     cargo build --locked --release
 
 # Archon remains an independent source project, checked out at an exact revision.
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS archon-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS archon-builder
 RUN dnf install -y rust cargo gcc git pkgconf-pkg-config
 COPY integrations/archon/source-tag integrations/archon/source-revision integrations/archon/flathub.flatpakrepo integrations/archon/flathub.sha256 /integration/
 RUN cd /integration && sha256sum -c flathub.sha256 && \
@@ -62,7 +62,7 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 # dock runs), nizho-scopes.patch (each app runs apart from the dock) and
 # nizho-windows.patch (a click shows all the windows of an app that has several) and
 # nizho-starting.patch (a starting app's icon dims to half, no bounce).
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS dock-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
 COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
      desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh /build/
@@ -70,7 +70,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-
 
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS wheel-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS wheel-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
     wayland-devel wayland-protocols-devel plasma-wayland-protocols
 COPY desktop/nizho-motion/ /build-motion/
@@ -87,7 +87,7 @@ RUN sh /build-paste/build.sh /build-paste/nizho-paste
 # KWin loads binary plugins only when built for its exact release, so the version of
 # kwin-devel used here is written down and the final stage refuses to ship the plugin
 # if its kwin differs.
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS gestures-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS gestures-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
 COPY desktop/kwin-gestures/ /build-gestures/
 RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
@@ -98,7 +98,7 @@ RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release &
 # from its v0.4.4 release, with the web files of its Hub. The checkout must be
 # exactly the release commit, so a moved tag fails the build instead of
 # changing what ships. Pure Go, static.
-FROM docker.io/library/golang:alpine AS vara-builder
+FROM public.ecr.aws/docker/library/golang:alpine AS vara-builder
 RUN apk add --no-cache git
 ARG VARA_TAG=v0.4.4
 ARG VARA_COMMIT=33098ed279a8bb731a049f2512f0ef04836058fb
@@ -113,7 +113,7 @@ RUN git clone --quiet --depth 1 --branch "$VARA_TAG" https://github.com/thulasir
 # final stage takes each tree in ONE step instead of ~35. COPY into an empty
 # stage is near-instant.
 # Stage 2f: the boot menu theme (fonts need grub2-mkfont, images need ImageMagick; neither ships).
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS grub-theme-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS grub-theme-builder
 RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra rsms-inter-fonts ImageMagick fontconfig
 COPY desktop/grub-theme-nizho/ /src/
 RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/select_c.png
@@ -121,7 +121,7 @@ RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/sel
 # The boot splash ("Ribbon lands"): make-assets.py cuts logo-src.png into its three parts and draws
 # the opening (the ribbon flying onto the stones) as frames, plus the name, line and prompt
 # pieces. Only its output goes into the image.
-FROM docker.io/library/fedora:${FEDORA_VERSION} AS plymouth-builder
+FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS plymouth-builder
 RUN dnf install -y -q --setopt=retries=25 python3-pillow python3-numpy rsms-inter-fonts fontconfig
 COPY desktop/plymouth-theme-nizho/ /src/
 RUN python3 /src/make-assets.py /src /out && \
