@@ -1,9 +1,9 @@
 # Tested laptops: installing next to Windows
 
-**No Nizho install is recorded on real hardware.** The two laptops below were installed with
-**ArkaOS** images, the project Nizho comes from. They say something about the installer's approach
-and about these two machines. They are not a Nizho test, and they do not mean Nizho works on these
-or any other laptops.
+**One Nizho install is recorded on real hardware:** the Nokia in the top row, on 2026-12-23. The two
+other rows are **ArkaOS** installs, the project Nizho comes from. They say something about the
+installer's approach and about these machines, but they are not Nizho tests. One install does not
+mean Nizho works on other laptops.
 
 This page is about installing to the internal disk. Booting from a USB stick and what worked
 afterwards is in [HARDWARE.md](HARDWARE.md).
@@ -12,11 +12,12 @@ afterwards is in [HARDWARE.md](HARDWARE.md).
 
 | Laptop | Image | Date | Secure Boot | What was done |
 | --- | --- | --- | --- | --- |
-| Nokia laptop, Intel Core i5-10210U | ArkaOS, not Nizho | 2026-11-21 | On | Dual boot with Windows |
+| Nokia PureBook X14, Intel Core i5-10210U, 8 GB RAM | **Nizho**, a test build, newer than the public image (commit `9e8abd5`) | 2026-12-23 | On | From the USB installer, next to Windows, disk encrypted. Both systems start. The disk PIN and the recovery key both opened the disk. The start order had to be set by hand in the firmware settings, because the laptop kept starting an old ArkaOS boot loader. The first start of Windows from the Nizho menu showed Windows' recovery screen. After Continue, Windows started. The cause is not known. |
+| The same Nokia, before | ArkaOS, not Nizho | 2026-11-21 | On | Dual boot with Windows |
 | HP Victus, Intel Raptor Lake, NVIDIA RTX 3050 | ArkaOS, not Nizho | 2026-12-11 | Not recorded | Dual boot with Windows |
 
-Both are the project's own notes of one install each. Hardware reports (`nizho-hwreport`) were not
-collected.
+All three are the project's own notes of one install each. No hardware report (`nizho-hwreport`) is
+published for them. What was not tried on the Nokia with Nizho is in [HARDWARE.md](HARDWARE.md).
 
 ## Add a laptop
 
