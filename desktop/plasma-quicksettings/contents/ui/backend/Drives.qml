@@ -1,5 +1,6 @@
 // Removable drives: Plasma's device engines, the ones its Disks & Devices list was built on. Eject
-// unmounts the volume, which writes out what is still waiting.
+// unmounts the volume, which writes out what is still waiting, and then ejects or powers off the drive
+// unless another part of it is in use.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -19,12 +20,22 @@ Item {
 
     signal openFolder(string path)
 
+    // The hotplug engine lists the computer's own partitions too. Only drives that can be taken out belong here
+    // (Plasma sets Removable on a volume for sticks, cards and USB disks). Not known counts as no.
+    function takesOut(d) {
+        return !!d && !!d["Device Types"] && d["Device Types"].indexOf("Storage Access") >= 0
+            && (d["Removable"] === true || d["Hotpluggable"] === true) && !holdsSystem(String(d["File Path"] || ""))
+    }
+    // Nizho can run from a USB disk itself: what the system is mounted from is not offered either.
+    function holdsSystem(path) {
+        return ["/", "/var", "/home", "/var/home"].indexOf(path) >= 0 || /^\/(boot|sysroot|etc|usr)(\/|$)/.test(path)
+    }
     function refresh() {
         var out = []
         var udis = hotplug.sources
         for (var i = 0; i < udis.length; i++) {
             var d = solid.data[udis[i]]
-            if (!d || !d["Device Types"] || d["Device Types"].indexOf("Storage Access") < 0) continue
+            if (!takesOut(d)) continue
             out.push({ udi: udis[i], name: String(d["Description"] || ""), open: !!d["Accessible"],
                        path: String(d["File Path"] || ""), free: Number(d["Free Space"] || 0) })
         }

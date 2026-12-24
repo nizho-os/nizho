@@ -75,6 +75,24 @@ TestCase {
         compare(menu.drives.ejecting, "udi/1")
     }
 
+    // The engine also lists the computer's own partitions: those never get an Eject button.
+    function test_own_disk_is_not_a_removable_drive() {
+        var drives = createTemporaryObject(drivesC, test)
+        compare(drives.list.map(function (d) { return d.name }), ["KAVI-32GB"])
+        // Either mark is enough.
+        var usb = { "Device Types": ["Storage Access"], "Removable": false, "Hotpluggable": true }
+        verify(drives.takesOut(usb))
+        verify(!drives.takesOut({ "Device Types": ["Storage Access"], "Removable": false, "Hotpluggable": false }))
+        verify(!drives.takesOut({ "Device Types": ["Storage Access"] }))
+        verify(!drives.takesOut({ "Device Types": ["Storage Drive"], "Removable": true }))
+        verify(!drives.takesOut(undefined))
+        // Nizho started from a USB disk: its own parts are marked removable too, but stay out of the menu.
+        var paths = ["/", "/boot", "/boot/efi", "/sysroot", "/etc", "/var", "/home", "/var/home"]
+        for (var i = 0; i < paths.length; i++) verify(!drives.takesOut(Object.assign({ "File Path": paths[i] }, usb)), paths[i])
+        verify(drives.takesOut(Object.assign({ "File Path": "/run/media/kavi/boot" }, usb)))
+        verify(drives.takesOut(Object.assign({ "File Path": "/var/mnt/films" }, usb)))
+    }
+
     function test_printing_and_music() {
         var menu = everything(10000), print = one(menu, "print")
         compare(print.title, "Printing Letter.pdf")
