@@ -14,7 +14,7 @@ HELPER = Path(__file__).resolve().parent.parent / "system" / "nizho-remote-login
 
 # One fake for all four commands, told apart by $0. firewall-cmd keeps runtime/permanent service lists of the
 # zone it is given; systemctl keeps enabled/active/timer flags. FAKE_FAIL=<word> makes the call whose arguments
-# contain that word fail.
+# contain that word fail. Like the real one, sshd -t fails until the host keys exist.
 FAKE = r'''#!/bin/sh
 d=$FAKE_DIR
 me=${0##*/}
@@ -35,6 +35,8 @@ case $me in
       "enable --now sshd.service") touch "$d/sshd-enabled" "$d/sshd-active" ;;
       "disable --now sshd.service") rm -f "$d/sshd-enabled" "$d/sshd-active" ;;
       "reload sshd.service") ;;
+      "start sshd-keygen.target") touch "$d/hostkeys"
+        if [ -n "${FAKE_EMPTY_KEY:-}" ]; then : > "$d/ssh_host_ed25519_key"; else echo key > "$d/ssh_host_ed25519_key"; fi ;;
       "stop nizho-remote-login-off.timer") rm -f "$d/timer" ;;
       "is-active --quiet nizho-remote-login-off.timer") [ -e "$d/timer" ] ;;
       *) exit 2 ;;
@@ -44,7 +46,7 @@ case $me in
       if [ -e "$FAKE_NOTE_STATE" ]; then echo present; else echo absent; fi > "$d/flag-at-timer"
     fi
     touch "$d/timer" ;;
-  sshd) [ "$*" = "-t" ] || exit 2 ;;
+  sshd) [ "$*" = "-t" ] || exit 2; [ -e "$d/hostkeys" ] ;;
 esac
 '''
 
@@ -68,7 +70,7 @@ class RemoteLogin(unittest.TestCase):
         d = self.dir
         e = {"PATH": os.environ["PATH"], "FAKE_DIR": str(d), "NIZHO_REMOTE_LOGIN_TEST": "1",
              "NIZHO_REMOTE_LOGIN_STATE": str(self.state), "NIZHO_REMOTE_LOGIN_DROPIN": str(self.dropin),
-             "NIZHO_REMOTE_LOGIN_OFFAT": str(self.offat), "NIZHO_REMOTE_LOGIN_NOW": "1000000",
+             "NIZHO_REMOTE_LOGIN_OFFAT": str(self.offat), "NIZHO_REMOTE_LOGIN_NOW": "1000000", "NIZHO_REMOTE_LOGIN_KEYS": str(d),
              "NIZHO_FIREWALL_CMD": str(d / "firewall-cmd"), "NIZHO_SYSTEMCTL": str(d / "systemctl"),
              "NIZHO_SYSTEMD_RUN": str(d / "systemd-run"), "NIZHO_SSHD": str(d / "sshd"), **env}
         return subprocess.run(["sh", str(HELPER), *args], env=e, capture_output=True, text=True)
@@ -98,6 +100,26 @@ class RemoteLogin(unittest.TestCase):
             self.assertIn(line, conf)
         self.assertEqual(stat.S_IMODE(self.dropin.stat().st_mode), 0o644)
         self.assertEqual(self.run_helper("status").stdout.split(), ["on", "keys"])
+
+    def test_a_fresh_install_gets_its_host_keys_before_the_settings_are_checked(self):
+        self.assertFalse((self.dir / "hostkeys").exists())
+        r = self.run_helper("on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = (self.dir / "log").read_text().splitlines()
+        self.assertLess(log.index("systemctl start sshd-keygen.target"), log.index("sshd -t"))
+
+    def test_nothing_opens_when_the_host_keys_cannot_be_made(self):
+        r = self.run_helper("on", FAKE_FAIL="sshd-keygen.target")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SSH keys", r.stderr)
+        self.assert_closed()
+
+    def test_nothing_opens_when_the_key_service_ends_well_without_a_key(self):
+        r = self.run_helper("on", FAKE_EMPTY_KEY="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SSH keys", r.stderr)
+        self.assert_closed()
+        self.assertNotIn("sshd -t", (self.dir / "log").read_text())
 
     def test_passwords_only_when_asked(self):
         self.run_helper("on", "passwords")
