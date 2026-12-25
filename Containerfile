@@ -802,7 +802,8 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
 # also installed as plain wallpapers. The plugin's automatic location is off by default because it
 # asks the system location service, which can look the computer up over the network; nizho-wallpaper
 # fills the coordinates from the place chosen in Settings, or else the time zone. As shipped, the plugin also starts that service
-# every time the wallpaper loads, even with automatic location off; patch-location.py stops that.
+# every time the wallpaper loads, even with automatic location off; patch-location.py stops that, and
+# the fade from black with which it showed its first picture.
 # The dynamic package has no metadata.json, like the plugin's own sample, so the Image plugin does
 # not list it as a picture it cannot show. Frame order in the AVIF: night, sunrise, morning, day,
 # afternoon, evening.

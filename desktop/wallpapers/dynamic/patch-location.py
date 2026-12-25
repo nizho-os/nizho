@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Keep the dynamic wallpaper from starting the location service when automatic location is off.
+"""Two changes to the dynamic wallpaper plugin: no location service while automatic location is off,
+and no fade from black when it shows its first picture.
 
     patch-location.py UI_DIR      (the plugin's contents/ui folder)
 
@@ -9,7 +10,14 @@ server (api.beacondb.net) even though no position is asked for. Measured in an A
 login with this wallpaper started GeoClue; with a plain image wallpaper it did not.
 
 This wraps each PositionSource in a Loader that only exists while automatic location is on, and
-reads the position through it. Each change must match exactly once, so the image build fails if a
+reads the position through it.
+
+At start the plugin's fill mode is set before it knows which picture to show, and that made it put up
+an empty picture first. The real one then faded in over it from black, at every sign-in (seen in a
+hidden Plasma 6.7 session, 23 December). Now nothing is put up until there is a picture, and the first
+one appears at once; later changes still blend.
+
+Each change must match exactly once, so the image build fails if a
 newer plugin changes these lines.
 """
 import os
@@ -58,6 +66,16 @@ PATCHES = {
         (
             "            value: automaticLocationProvider.position.coordinate.longitude\n",
             "            value: automaticLocationProvider.item ? automaticLocationProvider.item.position.coordinate.longitude : 0\n",
+        ),
+    ],
+    "WallpaperView.qml": [
+        (
+            "    function reload() {\n",
+            "    function reload() {\n"
+            "        // Nizho: an empty first picture would make the real one fade in from black.\n"
+            "        if (String(bottomLayer) === \"\" && String(topLayer) === \"\")\n"
+            "            return;\n"
+            "\n",
         ),
     ],
 }
