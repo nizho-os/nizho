@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,6 +19,18 @@ CACHE = '.cache/nizho-firefox'
 
 APP_ID = 'org.nizho.SandboxedFirefox'
 HOST_BUS = f'/run/user/{os.getuid()}/bus'
+# Everything the browser may ask of the desktop. A longer list opens the sandbox further.
+_DESK = 'org.freedesktop.portal.Desktop'
+_PATH = '@/org/freedesktop/portal/desktop'
+PROXY_RULES = [
+    '--filter',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.*{_PATH}',
+    f'--call={_DESK}=org.freedesktop.DBus.Properties.Get{_PATH}',
+    f'--broadcast={_DESK}=org.freedesktop.portal.Request.*{_PATH}/request/*',
+]
+
+# Names the browser may take on the desktop's bus. Never for a private session.
+OWN_NAMES = ['--own=org.mozilla.firefox.*', '--own=org.mpris.MediaPlayer2.firefox.*']
 
 
 def host_has_portal_inputs():
@@ -425,14 +438,7 @@ os.execvp(args[0], args)
         self.assertEqual(rest[2], f'unix:path={HOST_BUS}')
         self.assertRegex(rest[3], r'/nizho-firefox/proxy-\d+$')
         rules = rest[4:]
-        portal = 'org.freedesktop.portal.Desktop'
-        path = '@/org/freedesktop/portal/desktop'
-        self.assertEqual(sorted(rules), sorted([
-            '--filter',
-            f'--call={portal}=org.freedesktop.portal.FileChooser.*{path}',
-            f'--call={portal}=org.freedesktop.DBus.Properties.Get{path}',
-            f'--broadcast={portal}=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*',
-            '--own=org.mozilla.firefox.*']))
+        self.assertEqual(sorted(rules), sorted(PROXY_RULES + OWN_NAMES))
 
     @needs_portal
     def test_a_private_session_does_not_own_firefox_names(self):
@@ -453,16 +459,14 @@ os.execvp(args[0], args)
         block = text[text.index('local rules=(') + len('local rules=('):]
         block = block[:block.index('\n    )\n')]
         lines = [line.strip().strip("'") for line in block.splitlines() if line.strip()]
-        portal = 'org.freedesktop.portal.Desktop'
-        path = '@/org/freedesktop/portal/desktop'
-        self.assertEqual(lines, [
-            '--filter',
-            f'--call={portal}=org.freedesktop.portal.FileChooser.*{path}',
-            f'--call={portal}=org.freedesktop.DBus.Properties.Get{path}',
-            f'--broadcast={portal}=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*'])
+        self.assertEqual(lines, PROXY_RULES)
         self.assertNotIn('--see', text)
         self.assertNotIn('--talk', text)
-        self.assertEqual(re.findall(r"--own=\S+", text), ["--own=org.mozilla.firefox.*')"])
+        self.assertEqual(re.findall(r"'(--own=[^']+)'", text), OWN_NAMES)
+        self.assertEqual(text.count('--own='), len(OWN_NAMES))
+        # As a media player its titles would be on the lock screen, before the password, so that stays off by default.
+        self.assertRegex((REPO / 'Containerfile').read_text(),
+                         r"(?m)^RUN printf '\\n\[Greeter\]\[LnF\]\[General\]\\nshowMediaControls=false\\n' >> /etc/xdg/kscreenlockerrc$")
 
     @needs_portal
     def test_without_a_working_proxy_the_browser_starts_with_no_bus(self):
@@ -537,6 +541,68 @@ os.execvp(args[0], args)
         self.assertEqual(result.stdout.split(), ['Downloads'])
         self.assertFalse((self.home / PROFILE / 'gone').exists())
         self.assertFalse((self.home / '.mozilla').exists())
+
+
+FAKE_PLAYER = """
+import sys
+from gi.repository import Gio, GLib
+X = '<node><interface name="org.mpris.MediaPlayer2.Player"><method name="Next"/></interface></node>'
+def answer(conn, sender, path, iface, method, args, call): call.return_value(None)
+def got(conn, name): conn.register_object('/org/mpris/MediaPlayer2', Gio.DBusNodeInfo.new_for_xml(X).interfaces[0], answer, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, sys.argv[1], 0, got, lambda c, n: print('ready', flush=True), None)
+GLib.MainLoop().run()
+"""
+
+
+@unittest.skipUnless(shutil.which('xdg-dbus-proxy') and shutil.which('dbus-run-session') and shutil.which('gdbus')
+                     and subprocess.run([sys.executable, '-c', 'import gi'], capture_output=True).returncode == 0,
+                     'the D-Bus proxy or the GLib bindings are not installed')
+class RealFilterTests(unittest.TestCase):
+    """The real proxy, with the wrapper's own rules, in front of another media player on a private bus."""
+
+    # Names a program behind the filter tries to take, and whether it may.
+    NAMES = {
+        'org.mpris.MediaPlayer2.firefox.instance_1_23': True,
+        'org.mpris.MediaPlayer2.firefoxy': False,
+        'org.mpris.MediaPlayer2.spotify': False,
+        'org.mpris.MediaPlayer2': False,
+        'org.nizho.PrivacyIndicator': False,
+        'org.kde.plasmashell': False,
+    }
+
+    def media_names(self, own):
+        """With the wrapper's rules and `own`: which names can be taken, then whether another player can be called."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'player.py').write_text(FAKE_PLAYER)
+            proxy = 'gdbus call --address "unix:path=$1/proxy"'
+            asks = '\n'.join(
+                f'{proxy} -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.RequestName {name} 4 2>/dev/null '
+                f'| grep -q "uint32 1" && echo yes || echo no' for name in self.NAMES)
+            other = '-d org.mpris.MediaPlayer2.other -o /org/mpris/MediaPlayer2 -m org.mpris.MediaPlayer2.Player.Next'
+            (root / 'run.sh').write_text(f"""
+{sys.executable} "$1/player.py" org.mpris.MediaPlayer2.other > "$1/ready" & P=$!
+mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, *own])} 3>"$1/up" & X=$!
+read -r -N1 -t 5 -u 4 _
+for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
+{asks}
+gdbus call --address "$DBUS_SESSION_BUS_ADDRESS" {other} >/dev/null 2>&1 && echo yes || echo no
+{proxy} {other} >/dev/null 2>&1 && echo yes || echo no
+kill $P $X
+""")
+            result = subprocess.run(['dbus-run-session', '--', 'bash', str(root / 'run.sh'), folder],
+                                    capture_output=True, text=True, timeout=40)
+        lines = [line == 'yes' for line in result.stdout.split()]
+        self.assertEqual(len(lines), len(self.NAMES) + 2, result.stderr)
+        self.assertTrue(lines[-2], 'the other player answers on the bus itself')
+        return dict(zip(self.NAMES, lines)), lines[-1]
+
+    def test_firefox_can_be_a_media_player_but_not_another_one(self):
+        self.assertEqual(self.media_names(OWN_NAMES), (self.NAMES, False))
+
+    def test_a_private_session_can_not_be_a_media_player(self):
+        self.assertEqual(self.media_names([]), (dict.fromkeys(self.NAMES, False), False))
 
 
 class PolicyTests(unittest.TestCase):

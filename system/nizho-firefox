@@ -26,9 +26,11 @@
 #     desktop portal treats the browser as a sandboxed app: the file dialog runs
 #     outside the sandbox and only the files you pick are handed back (through
 #     the document portal folder bound at /run/user/UID/doc). The proxy allows
-#     only the file chooser, one property read, the portal's reply signals
-#     and Firefox's own org.mozilla.firefox.* names (how a second launch reaches
-#     the running window). Everything else on the bus, notifications and screen
+#     only the file chooser, one property read, the portal's reply signals,
+#     Firefox's own org.mozilla.firefox.* names (how a second launch reaches
+#     the running window) and its media player name org.mpris.MediaPlayer2.firefox.*
+#     (Crest, quick settings and the media keys show and control what plays; not from
+#     a private session). Everything else on the bus, notifications and screen
 #     sharing included, is refused. A private session runs as its own app,
 #     org.nizho.SandboxedFirefox.Private, so it never sees files picked in the
 #     saved session. Without the proxy, the bus or the document portal folder the
@@ -244,14 +246,15 @@ start_portal_proxy() {
     }
     INFO_DIR="$info_dir"
     # --own is only for the saved profile: a private session must not answer to
-    # the saved window's name or hand its links to it.
+    # the saved window's name or hand its links to it, and it tells the desktop's media
+    # controls nothing.
     local rules=(
         --filter
         '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop'
         '--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop'
         '--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*'
     )
-    (( PRIVATE )) || rules+=('--own=org.mozilla.firefox.*')
+    (( PRIVATE )) || rules+=('--own=org.mozilla.firefox.*' '--own=org.mpris.MediaPlayer2.firefox.*')
     # The portal decides what an app is by reading /.flatpak-info in the
     # process that holds the bus connection. Only the proxy has this file.
     exec 6<<<"[Application]
