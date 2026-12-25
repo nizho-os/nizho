@@ -663,7 +663,49 @@ class PolicyTests(unittest.TestCase):
         self.assertIs(policies['DisableTelemetry'], True)
         self.assertIs(policies['DisableFirefoxStudies'], True)
         self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': True})
-        self.assertIs(policies['EnableTrackingProtection']['Value'], True)
+
+    def test_firefox_starts_with_its_own_strict_tracking_protection(self):
+        # With an EnableTrackingProtection or Cookies policy Firefox calls the result Custom and leaves
+        # the rest of its Strict list out, and with a Category in the policy nobody can change it. A
+        # default for the category does nothing: Firefox reads only a value set in the profile.
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertNotIn('EnableTrackingProtection', policies)
+        self.assertNotIn('Cookies', policies)
+        for name in policies['Preferences']:
+            self.assertFalse(name.startswith(('browser.contentblocking.', 'privacy.', 'network.cookie.', 'network.http.referer.')), name)
+        build = (REPO / 'Containerfile').read_text()
+        self.assertIn('\nCOPY system/firefox-autoconfig.js /usr/lib64/firefox/defaults/pref/nizho-autoconfig.js\n', build)
+        self.assertIn('\nCOPY system/firefox-nizho.cfg /usr/lib64/firefox/nizho.cfg\n', build)
+        autoconfig = (REPO / 'system' / 'firefox-autoconfig.js').read_text()
+        self.assertIn('\npref("general.config.filename", "nizho.cfg");\n', autoconfig)
+        self.assertIn('\npref("general.config.sandbox_enabled", true);\n', autoconfig, 'else nizho.cfg may run any code in some builds')
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    def test_strict_is_set_once_and_the_choice_after_that_stays(self):
+        # The file as Firefox runs it: without the first line, with its getPref and pref.
+        first, script = (REPO / 'system' / 'firefox-nizho.cfg').read_text().split('\n', 1)
+        self.assertTrue(first.startswith('//'))
+        run = '''const all = JSON.parse(process.argv[1]), getPref = n => n in all ? all[n] : null;
+let left = Number(process.argv[3]);
+const pref = (n, v) => { if (left-- == 0) throw 'stop'; all[n] = v };
+try { new Function('getPref', 'pref', process.argv[2])(getPref, pref) } catch (e) { if (e != 'stop') throw e }
+console.log(JSON.stringify(all));'''
+        def start(profile, stop_after=-1):
+            return json.loads(subprocess.run(['node', '-e', run, json.dumps(profile), script, str(stop_after)], capture_output=True, text=True, check=True).stdout)
+        category = 'browser.contentblocking.category'
+        for profile in ({}, {category: 'custom'}):
+            after = start(profile)
+            self.assertEqual(after[category], 'strict')
+            self.assertIs(after['privacy.trackingprotection.allow_list.baseline.enabled'], True, 'else more sites break than with a click on Strict')
+            self.assertIs(after['privacy.trackingprotection.allow_list.convenience.enabled'], False)
+            for choice in ('standard', 'custom', 'strict'):
+                chosen = {**after, category: choice, 'privacy.trackingprotection.allow_list.convenience.enabled': True}
+                self.assertEqual(start(chosen), chosen)
+            # A start that stops after some of the settings does not count: the next one does it all.
+            for done in range(len(set(after) - set(profile)) + (category in profile)):
+                stopped = start(profile, done)
+                self.assertNotEqual(stopped, after)
+                self.assertEqual(start(stopped), after, f'stopped after {done} settings')
 
     def test_fedora_start_page_tile_and_bookmarks_are_off_and_can_be_changed(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']

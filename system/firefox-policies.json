@@ -6,17 +6,7 @@
       "Enabled": false,
       "Locked": true
     },
-    "EnableTrackingProtection": {
-      "Value": true,
-      "Locked": false,
-      "Cryptomining": true,
-      "Fingerprinting": true
-    },
     "Preferences": {
-      "browser.contentblocking.category": {
-        "Value": "strict",
-        "Status": "default"
-      },
       "widget.use-xdg-desktop-portal.file-picker": {
         "Value": 1,
         "Status": "default"

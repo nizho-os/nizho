@@ -30,6 +30,12 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   that their older results come from ArkaOS builds. `docs/TESTING.md` no longer
   names a removed crate or a built-in login.
 - Dependabot also watches `archon-service`.
+- Firefox's tracking protection is now set to Strict once, also in the Firefox profile you already have. If a
+  site doesn't work, switch the shield off for that site, or choose Standard or Custom in Firefox's privacy
+  settings; your choice then stays. If you had switched off a part of it before, please do that once more.
+  Tried with Firefox 162 on a development computer, not yet in a Nizho image.
+- If you go back to an older Nizho and then forward again, look at Firefox's privacy settings: they can show
+  Custom with tracking protection off in normal windows. Choose Strict again if you want it.
 - The Privacy dashboard no longer shows a privacy score. It lists each setting as
   Configured or not.
 

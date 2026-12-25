@@ -373,6 +373,8 @@ COPY nizho-pulse/org.nizho.pulse.conf /etc/dbus-1/system.d/org.nizho.pulse.conf
 COPY nizho-pulse/org.nizho.pulse.service /usr/share/dbus-1/system-services/org.nizho.pulse.service
 COPY docs/RELIABILITY-NIZHO-PULSE.md /usr/share/doc/nizho/RELIABILITY-NIZHO-PULSE.md
 COPY system/firefox-policies.json /usr/lib64/firefox/distribution/policies.json
+COPY system/firefox-autoconfig.js /usr/lib64/firefox/defaults/pref/nizho-autoconfig.js
+COPY system/firefox-nizho.cfg /usr/lib64/firefox/nizho.cfg
 COPY system/pipewire-firefox-names.conf /usr/share/pipewire/pipewire-pulse.conf.d/50-nizho-firefox-names.conf
 
 FROM scratch AS bins
@@ -452,11 +454,11 @@ RUN systemctl enable --force sddm.service && \
 
 
 
-# Firefox managed privacy policy: Enhanced Tracking Protection (strict) with
-# cryptomining + fingerprinting blocking. Placed in Firefox's app-dir under /usr
-# (which the bwrap sandbox binds read-only) — NOT /etc/firefox, which the sandbox
-# deliberately does not expose. Backs the dashboard's "Blocks fingerprinting
-# scripts" claim; verify at runtime via about:policies. Copied in the late
+# Firefox's policies (no telemetry, DNS from the system, a quiet start page) and
+# nizho.cfg, which starts each profile with Firefox's own Strict tracking protection.
+# Placed in Firefox's app-dir under /usr (which the bwrap sandbox binds read-only),
+# NOT in /etc/firefox, which the sandbox deliberately does not expose. Verify at
+# runtime in about:policies and in Firefox's privacy settings. Copied in the late
 # block below so editing it doesn't bust the KDE cache.
 
 # skel/Pictures for screenshots. Plasma shows the notifications.

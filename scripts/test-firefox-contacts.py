@@ -290,8 +290,12 @@ class Recorder:
 def start_firefox(firefox, policies, out, seconds):
     """One start of Firefox with a new home; returns the recorder's summary."""
     out.mkdir(parents=True)
-    (out / 'distribution').mkdir()
-    (out / 'distribution' / 'policies.json').write_text(json.dumps({'policies': policies}, indent=2))
+    ours = out / 'ours'  # laid over Firefox's folder, as the Containerfile does
+    (ours / 'distribution').mkdir(parents=True)
+    (ours / 'distribution' / 'policies.json').write_text(json.dumps({'policies': policies}, indent=2))
+    (ours / 'defaults' / 'pref').mkdir(parents=True)
+    shutil.copy(REPO / 'system' / 'firefox-autoconfig.js', ours / 'defaults' / 'pref' / 'nizho-autoconfig.js')
+    shutil.copy(REPO / 'system' / 'firefox-nizho.cfg', ours / 'nizho.cfg')
     (out / 'resolv.conf').write_text('nameserver 127.0.0.1\n')
     (out / 'inner.sh').write_text(INNER)
     etc = [arg for name in ('hosts', 'nsswitch.conf', 'ssl', 'pki', 'crypto-policies', 'ca-certificates', 'fonts',
@@ -307,8 +311,7 @@ def start_firefox(firefox, policies, out, seconds):
                '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', '/run', '--dir', '/run/user/1000',
                '--tmpfs', '/home', '--tmpfs', '/var', '--dir', '/etc', *etc,
                '--ro-bind', str(out / 'resolv.conf'), '/etc/resolv.conf',
-               '--ro-bind', str(firefox), '/opt/firefox',
-               '--ro-bind', str(out / 'distribution'), '/opt/firefox/distribution',
+               '--overlay-src', str(firefox), '--overlay-src', str(ours), '--ro-overlay', '/opt/firefox',
                '--bind', str(out), '/out', '--clearenv', '--setenv', 'PATH', '/usr/bin',
                '--setenv', 'LANG', 'C.UTF-8',
                '--setenv', 'NIZHO_FIREFOX_LOG', os.environ.get('NIZHO_FIREFOX_LOG', ''),
