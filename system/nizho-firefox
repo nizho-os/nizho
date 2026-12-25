@@ -137,6 +137,9 @@ find_gpu() {
     # Only the link's name is read ("this is a PCI device"). /sys/bus/pci must not exist: Firefox's
     # graphics test would look for a list of every device there, fail, and turn the card off.
     GPU_ARGS+=(--symlink /sys/bus/pci "$dev/subsystem")
+    # Also only a name. Without this link Firefox answers "not allowed" instead of "not there", and Intel's video
+    # driver (26.3) crashes on that answer: the video process then dies again and again.
+    f="$(readlink -- "$dev/driver")" && GPU_ARGS+=(--symlink "$f" "$dev/driver")
     # The compositor names the card by its display node (cardN). The driver looks that up to find
     # the render node, so the display node is there to be seen; "nodev" on the mount (--ro-bind,
     # not --dev-bind) means it can't be opened.

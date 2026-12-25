@@ -292,6 +292,20 @@ os.execvp(args[0], args)
                                                           'subsystem_device', 'revision', 'class'])
             self.assertNotIn('/sys', [src for flag in ['--bind', '--ro-bind'] for src, _ in self.pairs(args, flag)])
 
+    def test_the_graphics_card_has_the_name_of_its_driver(self):
+        # Intel's video driver crashes in Firefox when this link is missing. Needs a card, so CI skips it.
+        args = json.loads(self.run_wrapper().stdout)
+        devices = self.pairs(args, '--dev-bind')
+        if not devices:
+            self.skipTest('no graphics card to pass in')
+        dev = os.path.realpath('/sys/class/drm/%s/device' % os.path.basename(devices[0][0]))
+        self.assertIn((os.readlink(dev + '/driver'), dev + '/driver'), self.pairs(args, '--symlink'))
+
+    def test_the_card_part_of_the_wrapper_adds_the_driver_link(self):
+        # The same without a card: the line itself has to be there, after the bus link.
+        text = (REPO / 'system/nizho-firefox').read_text()
+        self.assertLess(text.index('"$dev/subsystem")'), text.index('--symlink "$f" "$dev/driver"'))
+
     def test_symlinked_profile_folder_is_refused(self):
         outside = self.root / 'outside'
         outside.mkdir()
