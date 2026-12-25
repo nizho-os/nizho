@@ -524,7 +524,7 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
 # one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). The blue ones and the login and
 # lock screen pictures are the generated outline of the Nizho mark, with three neutral contour lines around it, no text,
 # rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh). default.png (the dark mark) backs the
-# dark login and lock screens, login-light.png the light login. Users can change them.
+# dark login screen, login-light.png the light one; the lock screen shows Nizho-Ribbon-Night. Users can change them.
 COPY desktop/wallpapers/make-default.sh desktop/wallpapers/make-ribbon.sh /tmp/
 COPY desktop/wallpapers/ribbon-light.png desktop/wallpapers/ribbon-dark.png /tmp/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick && \
@@ -595,7 +595,7 @@ RUN printf 'd /var/lib/sddm/.config 0755 sddm sddm -\nC /var/lib/sddm/.config/kd
       > /usr/lib/tmpfiles.d/nizho-sddm-accent.conf
 
 # Lock screen: Nizho wallpaper behind the (already dark+green) Plasma locker.
-RUN printf '[Greeter][Wallpaper][org.kde.image][General]\nImage=/usr/share/nizho/wallpapers/default.png\n' \
+RUN printf '[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Nizho-Ribbon-Night/\n' \
       > /etc/skel/.config/kscreenlockerrc
 
 # (The desktop wallpaper and panel layout now come from the Nizho global

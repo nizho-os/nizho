@@ -6,6 +6,7 @@
 #   nizho-wallpaper coords                    print "LAT LON": the chosen place, else the time zone
 #   nizho-wallpaper location                  fill the dynamic wallpaper's coordinates
 #   nizho-wallpaper prepare                   the same, in the saved settings, before Plasma starts
+#   nizho-wallpaper lock                      the Ribbon at night on the lock screen, unless the user chose a picture
 #   nizho-wallpaper place                     print the chosen place's name, then "LAT LON" (exit 1: none)
 #   nizho-wallpaper place set LAT LON NAME    use this place for sunrise and sunset, then location
 #   nizho-wallpaper place clear               go back to the time zone, then location
@@ -39,7 +40,7 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: nizho-wallpaper coords | location | prepare | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
+    echo "usage: nizho-wallpaper coords | location | prepare | lock | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
     exit 2
 }
 
@@ -269,6 +270,20 @@ cmd_location() {
 # the first picture is already the right one. Doing this in the running session showed the old
 # place's picture first and changed it seconds later. A new account has no settings yet;
 # nizho-layout.js takes the coordinates from the stamp written here.
+# The lock screen's picture. Only nothing, or the outline of the mark that Nizho used until December 2026, is replaced.
+cmd_lock() {
+    local now
+    now=$(kreadconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image \
+        --group General --key Image 2>/dev/null) || now=
+    case "${now#file://}" in
+        ""|/usr/share/nizho/wallpapers/default.png|/usr/share/wallpapers/Fedora/) ;;
+        *) return 0 ;;
+    esac
+    if [ "$DRY" = 1 ]; then echo lock; return 0; fi
+    kwriteconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image \
+        --group General --key Image "file:///usr/share/wallpapers/Nizho-Ribbon-Night/"
+}
+
 cmd_prepare() {
     local c lat lon slat slon file tmp=""
     [ -n "${HOME:-}" ] && [ -d "$PLUGIN_DIR" ] || exit 0
@@ -391,7 +406,8 @@ case "${1:-}" in
     coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
     place) shift; cmd_place "$@" ;;
     location) [ $# -eq 1 ] || usage; cmd_location ;;
-    prepare) [ $# -eq 1 ] || usage; cmd_prepare ;;
+    prepare) [ $# -eq 1 ] || usage; [ "$DRY" = 1 ] || cmd_lock; cmd_prepare ;;
+    lock) [ $# -eq 1 ] || usage; cmd_lock ;;
     apply) shift; cmd_apply "$@" ;;
     *) usage ;;
 esac

@@ -345,6 +345,29 @@ with tempfile.TemporaryDirectory() as d:
     rc, out, _ = run(["coords"], {"NIZHO_LOCALTIME": link})
     check("the zone comes from the localtime link", rc == 0 and out.strip() == "52.50 13.37", out)
 
+# The lock screen: Nizho's old picture, or none, becomes the Ribbon at night; a picture the user chose stays.
+LOCKBIN = tempfile.mkdtemp()
+for tool, body in (("kreadconfig6", 'cat "$HOME/lock" 2>/dev/null'), ("kwriteconfig6", 'for v; do :; done; printf %s "$v" > "$HOME/lock"; echo "$@" > "$HOME/args"')):
+    with open(os.path.join(LOCKBIN, tool), "w") as f:
+        f.write("#!/bin/sh\n" + body + "\n")
+    os.chmod(os.path.join(LOCKBIN, tool), 0o755)
+NIGHT = "file:///usr/share/wallpapers/Nizho-Ribbon-Night/"
+for before, after in (("", NIGHT), ("/usr/share/nizho/wallpapers/default.png", NIGHT), ("file:///usr/share/nizho/wallpapers/default.png", NIGHT),
+                      ("file:///home/a/Pictures/cat.jpg", None), ("file:///usr/share/wallpapers/Altai/", None)):
+    home = tempfile.mkdtemp()
+    with open(os.path.join(home, "lock"), "w") as f:
+        f.write(before)
+    rc, _, err = run(["lock"], {"PATH": LOCKBIN + os.pathsep + os.environ["PATH"]}, home=home)
+    now = open(os.path.join(home, "lock")).read()
+    check(f"lock screen picture from {before or 'nothing'}", rc == 0 and now == (after or before), f"rc={rc} {now} {err}")
+    if after:
+        args = open(os.path.join(home, "args")).read()
+        check("it is written where the lock screen reads it", "--file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image --group General --key Image" in args, args)
+cf = open(os.path.join(os.path.dirname(HERE), "Containerfile")).read()
+check("a new account starts with the same lock screen picture", "Image=" + NIGHT + "\\n' \\\n      > /etc/skel/.config/kscreenlockerrc" in cf)
+look = open(os.path.join(os.path.dirname(HERE), "system", "nizho-apply-look")).read()
+check("changing the look leaves the lock screen to nizho-wallpaper", "nizho-wallpaper lock" in look and "kscreenlockerrc" not in look)
+
 for args in (["place", "set", "1.00"], ["place", "bogus"], ["place", "clear", "x"]):
     rc, _, err = run(args)
     check("usage error " + " ".join(args), rc == 2 and "usage" in err, f"rc={rc}")
