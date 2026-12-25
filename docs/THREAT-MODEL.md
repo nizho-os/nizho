@@ -60,8 +60,9 @@ playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on
 127.0.0.1:8737, are reachable from the browser. The host session D-Bus is not
 bound. The browser gets a socket from xdg-dbus-proxy that allows the file
-chooser portal, a property read on the portal, and Firefox's own org.mozilla.firefox.*
-names (how a second launch reaches the running Firefox); other bus calls are
+chooser portal, a property read on the portal, Firefox's own org.mozilla.firefox.*
+names (how a second launch reaches the running Firefox) and its media player name
+(org.mpris.MediaPlayer2.firefox.*, see below); other bus calls are
 refused. Because that proxy is the only thing between the browser and the host
 session bus, a flaw in its filter would expose the bus. There is no seccomp filter and no
 separate user namespace from the wrapper.
@@ -78,6 +79,36 @@ hand a URL to any other Firefox on the session bus, including a Flathub one; tha
 Firefox is not sandboxed by this wrapper. (b) The browser chooses the title and
 button label of the file dialog, so a compromised browser can make the dialog look
 like something else. Files you have picked in the dialog stay granted until revoked.
+(c) With its media player name a browser that has been taken over can show any title and app name in
+the media controls, control what plays in another Firefox on the session bus, and learn the process
+number of a program that asks it what is playing. It can also name a file for Crest to open as the
+cover outside the sandbox (Crest checks its place, kind and size), and, with the phone link on, for
+KDE Connect to send to the paired phone (it does not check). The lock screen would open it too if
+its media controls are turned on. It cannot take the name of another player, such as Spotify, or
+reach one (tested with the real proxy).
+
+What Firefox tells about what plays. From when a page in the saved Firefox plays sound until it is
+stopped or closed, also while it is paused, Firefox gives the desktop the title, artist, album,
+length and position, the address of the page, and where it keeps the cover. A page that names no
+track gives its page title. Every program running as your user outside a sandbox can read this, and
+so can a Flatpak app that may talk to media players. A program outside a sandbox can also read the
+history in the profile folder. Crest and the quick settings show the title and artist. Plasma's lock
+screen shows them only if you turn on its media controls, and then before the password. Crest hides
+them while the screen is shared; the quick settings and the lock screen do not. While the phone link
+is on, KDE Connect sends the title, artist, album, length and page address to the paired phone, and
+the phone can pause and skip. We found no Firefox setting that leaves out only the page address
+(read in the source of Firefox 162). In a private window the title is "Firefox is playing media",
+with the length and position and no artist, address or cover. A private session
+(`--private-session`) gets no media player name and tells nothing this way. The sound server is
+separate: it gets the page title as the name of the sound, also from a private session. From a
+private window it gets no title for videos and music, but it does for calls and other sound a page
+makes itself. A program that uses the sound server can read that name. To turn the media controls
+off, untick "Control media via keyboard, headset, or virtual interface" in Firefox's settings.
+Firefox deletes the cover when the sound is stopped or Firefox closes; after a crash the file stays
+in the profile folder until Firefox next clears it. Measured with Firefox 153, the real wrapper and
+a private bus on a development computer; the lock screen setting was tried with Plasma 6.7's lock
+screen in its test mode, and KDE Connect was read in its source. Not yet tried in a booted image or
+with a phone, apart from the song showing in Crest on one laptop with a test copy.
 
 The sandbox only applies to launches through `/usr/bin/firefox`.
 `/usr/bin/firefox-unwrapped` stays executable by every user, so a program

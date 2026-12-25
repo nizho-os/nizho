@@ -119,10 +119,20 @@ bubblewrap, with a `/.flatpak-info` that names the app `org.nizho.SandboxedFiref
 - calls to the file chooser portal and `Properties.Get` on
   `/org/freedesktop/portal/desktop` (portal settings are not readable);
 - the portal's `Request` reply signals;
-- owning and talking to `org.mozilla.firefox.*` (saved profile only; a private
-  session does not get this).
+- owning and talking to `org.mozilla.firefox.*` and `org.mpris.MediaPlayer2.firefox.*`, its name as
+  a media player (saved profile only; a private session gets neither).
 
 Everything else, including notifications, screen sharing and OpenURI, is refused.
+
+**Media controls (24 December 2026).** The saved Firefox can take a name under
+`org.mpris.MediaPlayer2.firefox.` on the session bus, so Crest, the quick settings and the media
+keys can show and control what plays in it. Firefox has the name from when a page plays sound
+until it is stopped or closed, also while it is paused. Firefox names the cover by its path inside
+the sandbox (`~/.mozilla/firefox/firefox-mpris/`); only Crest knows where that folder is outside,
+so the others show no cover. What becomes visible to whom is in `docs/THREAT-MODEL.md`. Tested on
+a development computer with Firefox 153, the real wrapper and proxy, and Crest in a hidden desktop
+session. On one laptop with a booted image (25 December 2026) a test copy of the wrapper with this
+name made a song show in Crest. The finished change has not been tried in a booted image.
 The portal sees an app with that name, so its file dialog opens outside the sandbox
 and the files you pick are handed over through the document portal folder, which
 the wrapper binds at `/run/user/UID/doc`. A private session runs under its own app

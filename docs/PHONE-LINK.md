@@ -61,7 +61,9 @@ seen it on screen yet; the test checklist asks you to look.
 
 These plugins are enabled by default on the computer side, read from the plugin files in the KDE
 source: clipboard, notifications, remote commands (`runcommand`), file browsing (`sftp`), remote
-mouse and keyboard (`mousepad`) and telephony. Whether each one does anything depends on the phone
+mouse and keyboard (`mousepad`), media control (`mpriscontrol`) and telephony. Media control sends the
+phone the title, artist, album, length and address of what plays, also of a page playing sound in Firefox, and lets
+the phone pause and skip. Whether each one does anything depends on the phone
 app's own settings and Android permissions, which we did not check.
 
 Two things from `shareplugin.cpp` that you should know. A file sent from the phone is saved to your
