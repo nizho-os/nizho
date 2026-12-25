@@ -136,6 +136,7 @@ on:
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
+      - "desktop/wallpapers/reveal/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
@@ -299,6 +300,7 @@ on:
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
+      - "desktop/wallpapers/reveal/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
@@ -553,6 +555,7 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_match.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_state.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_rows.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml

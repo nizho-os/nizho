@@ -916,6 +916,10 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         let (win, row) = (window.clone(), sun_row.clone());
         change.connect_clicked(move |_| sun_place_dialog(&win, row.clone()));
     }
+    // The opening after a start belongs to the changing Ribbon, so only with its plugin.
+    if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+        group.add(&reveal_row());
+    }
     let gallery = wallpaper_gallery(&wp_row);
 
     let theme_group = adw::PreferencesGroup::new();
@@ -2680,6 +2684,36 @@ fn open_app(from: &impl IsA<gtk4::Widget>, name: &'static str, argv: &'static [&
             });
         }
     }
+}
+
+/// On or off: the Ribbon's strands opening on the first desktop after a start.
+fn reveal_row() -> adw::SwitchRow {
+    const SUBTITLE: &str = "The Ribbon's strands open one after another the first time you sign in after a start. With Reduce motion on, it stays still.";
+    let row = adw::SwitchRow::new();
+    row.set_title("Animate the wallpaper after a start");
+    row.set_subtitle(SUBTITLE);
+    let on = || nizho_wallpaper(&["reveal"]).map_or(true, |out| out.trim() != "off");
+    row.set_active(on());
+    row.connect_active_notify(move |row| {
+        let want = row.is_active();
+        if want == on() {
+            return; // the change made below, shown back to the switch
+        }
+        let row = row.clone();
+        row.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let stored = gtk4::gio::spawn_blocking(move || store_sun_place(&["reveal", if want { "on" } else { "off" }]))
+                .await.ok().flatten();
+            row.set_active(on());
+            row.set_sensitive(true);
+            row.set_subtitle(match stored {
+                Some(true) => SUBTITLE,
+                Some(false) => "Saved. The desktop could not be reached; switch it again later.",
+                None => "Couldn't change this.",
+            });
+        });
+    });
+    row
 }
 
 /// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.

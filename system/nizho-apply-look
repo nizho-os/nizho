@@ -137,10 +137,10 @@ else
     kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
 fi
 
-# The lock screen shows the Ribbon at night in both looks: its clock and text are
-# white, and on a light wallpaper they were hard to read. A picture the user chose
-# for the lock screen stays.
-/usr/libexec/nizho-wallpaper lock || true
+# The lock screen shows the Ribbon too, in both looks, unless the user chose its
+# picture in System Settings. Its clock is white: nizho-lockscreen-patch.py
+# darkens the lock screen's wallpaper so it stays readable over the day sky.
+/usr/libexec/nizho-wallpaper lock >/dev/null 2>&1
 
 # The panel keeps the old Plasma style's icon colours until it restarts (seen
 # in the VM: tray icons stayed light-on-light). Restart it once (about 2 s),

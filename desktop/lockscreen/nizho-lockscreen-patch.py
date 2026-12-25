@@ -2,8 +2,8 @@
 """Restyle Plasma's session lock screen (Meta+L) to the Nizho design, at image build time.
 
 While idle the clock is large, light and to the left, as on the Nizho login screen; when the password
-field appears it moves back above the account, where KDE puts it. Only the clock block and its shadow
-change. If Plasma's file no longer contains the exact blocks below, this exits non-zero and the image
+field appears it moves back above the account, where KDE puts it. Only the clock block, its shadow and
+a darkening over the wallpaper change. If Plasma's file no longer contains the exact blocks below, this exits non-zero and the image
 build stops, so a changed upstream file can never ship half-patched. kscreenlocker also falls back to
 its built-in locker if the QML fails to load, so a mistake here cannot lock anyone out.
 """
@@ -12,6 +12,19 @@ import sys
 PATH = "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreenUi.qml"
 
 EDITS = [
+    ("""            Component.onCompleted: source = wallpaper
+        }
+""", """            Component.onCompleted: source = wallpaper
+        }
+
+        // Nizho: the lock screen shows the same Ribbon as the desktop, and its day sky is light.
+        // Darken the picture so the white clock and date stay readable (only the picture).
+        Rectangle {
+            anchors.fill: parent
+            color: "black"
+            opacity: 0.45
+        }
+"""),
     ("""        DropShadow {
             id: clockShadow
             anchors.fill: clock

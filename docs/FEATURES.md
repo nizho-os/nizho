@@ -233,9 +233,14 @@ exactly that: we haven't tried it.
   shadow. The launcher's search field, highlights and tiles match. It is part of
   the Nizho Plasma style, so it follows Light and Dark. Tested in a VM
   (2026-10-20).
-- **Lock screen picture.** The lock screen shows the Ribbon at night in both
-  looks, so its white clock stays readable. A picture you chose for it in KDE's
-  System Settings stays when you change the look. Not yet tested in an image.
+- **Lock screen picture.** The lock screen shows the same Ribbon as the desktop,
+  a little darker so its white clock stays readable. A picture you chose for it
+  in KDE's System Settings stays when you change the look. Not yet tested in an
+  image.
+- **The Ribbon opens after a start.** On the first desktop after the computer
+  starts, the Ribbon rises strand by strand into the full wallpaper. It does not
+  play after a lock or sleep, with your own wallpaper, or with Reduce motion on.
+  Settings › Appearance has a switch for it. Not yet tested in an image.
 - **Tray.** New accounts' trays leave out Weather and Vaults. Both can be
   switched back on in the tray's settings. Tested in a VM (2026-10-20).
 - **App icons.** Nizho's settings apps and 14 everyday KDE apps have icons drawn

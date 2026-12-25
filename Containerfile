@@ -819,6 +819,8 @@ RUN for look in Dark Light; do for acc in "" -Blue; do \
 # afternoon, evening.
 COPY desktop/wallpapers/dynamic/nizho-ribbon.avif /tmp/nizho-ribbon.avif
 COPY desktop/wallpapers/dynamic/patch-location.py /tmp/patch-location.py
+# The Ribbon opens strand by strand on the first desktop after a start.
+COPY desktop/wallpapers/reveal /tmp/reveal
 # Places for "Sun times for" in Settings (GeoNames, CC BY 4.0; see NOTICE.md), read offline.
 COPY desktop/wallpapers/dynamic/cities.tsv /usr/share/nizho/cities.tsv
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q plasma-wallpapers-dynamic ImageMagick ImageMagick-heic && \
@@ -831,6 +833,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
       printf '{"KPlugin":{"Id":"Nizho-Ribbon-%s","Name":"Nizho Ribbon, %s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$name" "$label" > $d/metadata.json || exit 1; \
     done && \
     python3 -I /tmp/patch-location.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/ui && \
+    python3 -I /tmp/reveal/patch-reveal.py /usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents && \
     k=/usr/share/plasma/wallpapers/com.github.zzag.dynamic/contents/config/main.xml && \
     python3 -I -c "import re,sys; p=sys.argv[1]; s=open(p).read(); s,n=re.subn(r'(<entry name=\"AutoDetectLocation\".*?<default>)true(</default>)', r'\1false\2', s, flags=re.S); assert n==1; open(p,'w').write(s)" $k && \
     python3 -I -c "import sys,xml.etree.ElementTree as E; ns={'k':'http://www.kde.org/standards/kcfg/1.0'}; es=[e for e in E.parse(sys.argv[1]).iter() if e.tag.endswith('entry') and e.get('name')=='AutoDetectLocation']; assert len(es)==1 and es[0].find('k:default',ns).text.strip()=='false', 'AutoDetectLocation default is not false'" $k && \
@@ -841,7 +844,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
       test -s /usr/share/wallpapers/Nizho-Ribbon-$n/metadata.json || exit 1; \
     done && \
     test ! -e /usr/share/wallpapers/Nizho-Ribbon/metadata.json && \
-    rm /tmp/nizho-ribbon.avif /tmp/patch-location.py && \
+    rm -r /tmp/nizho-ribbon.avif /tmp/patch-location.py /tmp/reveal && \
     dnf remove -y -q ImageMagick ImageMagick-heic && \
     rpm -q plasma-wallpapers-dynamic
 
