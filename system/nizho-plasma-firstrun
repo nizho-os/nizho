@@ -4,6 +4,12 @@
 # /etc/skel/.config/kdeglobals, so this only handles what needs the running
 # Plasma session (the official plasma-apply-* tools talk to plasmashell).
 
+# nizho-panels adds the top bars at sign-in and is not waited for by the session. Let it end
+# first (up to 30 s): the look below may restart plasmashell.
+for _ in $(seq 1 60); do
+    systemctl --user --quiet is-active nizho-panels.service 2>/dev/null || break
+    sleep 0.5
+done
 # Give plasmashell a moment to be ready for the apply tools.
 sleep 3
 
