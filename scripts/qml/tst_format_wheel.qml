@@ -271,6 +271,56 @@ TestCase {
         compare(picker.hubText(), "Pick one")
     }
 
+    // The middle is a small octagon. Every line shown there has to stay inside it, cut corners included.
+    // The test screen is 800 px high, so this is the ring at its smallest, as on a 768 or 720 px screen.
+    function hubLines() {
+        const column = findChild(picker.contentItem, "hubColumn")
+        const lines = []
+        for (let i = 0; i < column.children.length; i++)
+            if (column.children[i].visible) lines.push(column.children[i])
+        return lines
+    }
+    function outsideTheMiddle() {
+        const a = picker.innerR * Math.cos(Math.PI / 8), diagonal = a * (1 + Math.tan(Math.PI / 8))
+        const ring = findChild(picker.contentItem, "hubColumn").parent
+        const out = []
+        for (const line of hubLines()) {
+            const at = line.mapToItem(ring, line.width / 2, 0)
+            const x = Math.abs(at.x - picker.outerR) + line.paintedWidth / 2
+            const y = Math.max(Math.abs(at.y - picker.outerR), Math.abs(at.y + line.height - picker.outerR))
+            if (x > a || y > a || x + y > diagonal)
+                out.push('"' + line.text + '" reaches ' + Math.round(x + y) + " of " + Math.round(diagonal))
+        }
+        return out.join(", ")
+    }
+    function test_the_middle_text_stays_inside_the_middle_data() {
+        const rows = []
+        for (const f of ["pdf", "png", "jpg", "webp", "avif", "tiff", "bmp", "mp3", "wav", "flac", "ogg", "m4a", "mp4", "mkv",
+                         "docx", "webm", "opus", "text", "zip", "zip-all", "smaller-pdf", "more"])
+            rows.push({ tag: "format " + f, edit: false, slot: f })
+        for (const f of ["crop", "annotate", "redact", "hide-private", "background", "smaller", "clean", "rotate-left",
+                         "rotate-right", "open-editor", "extract", "pdf-combine", "searchable", "resize", "copy-path", "trim",
+                         "split-media", "bleep", "join", "merge", "split"])
+            rows.push({ tag: "edit " + f, edit: true, slot: f })
+        return rows
+    }
+    function test_the_middle_text_stays_inside_the_middle(row) {
+        picker.open(["file:///tmp/Quarterly budget figures 2026.odp"], row.edit)
+        picker.formats = [row.slot]
+        picker.place(picker.width / 2, picker.height / 2)
+        wait(50)
+        mouseMove(picker.contentItem, picker.cx, picker.cy - (picker.innerR + picker.outerR) / 2)
+        wait(20)
+        verify(hubLines()[0].text !== "Pick one", "not on the slot")
+        compare(outsideTheMiddle(), "")
+        verify(!hubLines()[0].truncated, "words cut off: " + hubLines()[0].text)
+        verify(hubLines()[0].lineCount > 2 || hubLines().length >= 2, "two lines leave room for the file name")
+        mouseMove(picker.contentItem, picker.cx, picker.cy)     // back to the middle: nothing is picked there
+        wait(20)
+        compare(outsideTheMiddle(), "")
+        compare(hubLines().length, 3)        // nothing hovered: what to do, the file and its size
+    }
+
     function test_the_ring_keeps_clear_of_the_dock_at_the_bottom() {
         picker.open(["file:///tmp/photo.jpg"], false)
         picker.placed = false

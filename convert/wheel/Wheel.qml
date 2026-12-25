@@ -135,7 +135,7 @@ Window {
         try { return decodeURIComponent(name) } catch (e) { return name }
     }
     readonly property var effects: ({ crop: "Choose what to keep", annotate: "Draw and write on it", redact: "Cover parts in black",
-                                      "hide-private": "Suggest boxes over private text", background: "Set it on a colour",
+                                      "hide-private": "Suggest what to cover", background: "Set it on a colour",
                                       smaller: "Choose how much smaller", clean: "A copy without hidden details",
                                       "rotate-left": "A copy turned left", "rotate-right": "A copy turned right", "open-editor": "Change the words", extract: "Unpack into a folder",
                                       "pdf-combine": "A page per picture", searchable: "Words you can find",
@@ -573,23 +573,40 @@ Window {
             Rectangle { anchors.fill: parent; color: win.accent }
         }
         Column {
+            id: hub
+            objectName: "hubColumn"
             visible: win.formats.length > 0
-            x: win.outerR - width / 2; y: win.outerR - height / 2
-            width: 2 * win.innerR - 22
+            // The middle is an octagon: the further a line is from the centre, the more its corners are cut away.
+            // A centred line stays inside when its width plus the height of the whole block is within this.
+            readonly property real room: 2 * win.innerR * Math.cos(Math.PI / 8) * (1 + Math.tan(Math.PI / 8))
+            // As wide as the corners allow for two lines of text and the file name.
+            width: Math.min(Math.floor(2 * win.innerR) - 22,
+                            Math.floor(room - 2 * Math.ceil(labelFont.height) - spacing - Math.ceil(nameFont.height)))
+            x: Math.round(win.outerR - width / 2); y: Math.round(win.outerR - height / 2)
             spacing: 5
+            FontMetrics { id: labelFont; font: hubLabel.font }
+            FontMetrics { id: nameFont; font: hubName.font }
             Text { textFormat: Text.PlainText;
+                id: hubLabel
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                maximumLineCount: 2
+                maximumLineCount: 4    // the longest texts need this many on a small ring; no word is cut off
+                elide: Text.ElideRight
                 text: win.hubText()
                 color: win.ink
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
                 font.letterSpacing: 0.3
             }
+            // Under a long text the file name gets narrower, and waits when there is no room for it.
             Text { textFormat: Text.PlainText;
-                width: parent.width
+                id: hubName
+                readonly property real fit: Math.floor(hub.room - hubLabel.height - hub.spacing - implicitHeight)
+                readonly property bool fits: fit >= 56 && hubLabel.paintedWidth <= fit
+                width: Math.max(0, Math.min(hub.width, fit))
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: fits
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideMiddle
                 text: win.fileLabel()
@@ -598,7 +615,10 @@ Window {
             }
             Text { textFormat: Text.PlainText;   // how big it is now, so "Smaller" has something to be compared with
                 width: parent.width
-                visible: text.length > 0
+                // A third line: left out when it would push a line past a corner (small ring, long text).
+                visible: text.length > 0 && hubName.fits
+                         && Math.max(hubLabel.paintedWidth, implicitWidth)
+                            + hubLabel.height + hubName.implicitHeight + implicitHeight + 2 * hub.spacing <= hub.room
                 horizontalAlignment: Text.AlignHCenter
                 text: win.sizeLabel
                 color: win.muted
