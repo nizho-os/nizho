@@ -286,7 +286,7 @@ impl Notifier {
         let critical = if is_down && lasted && !self.fired_this_episode && self.rate_ok(now) {
             Some(Notification {
                 summary: "A privacy setting needs attention".to_string(),
-                body: format!("Needs attention: {}. The Privacy Dashboard shows it.", down.join(", ")),
+                body: format!("Needs attention: {}. Privacy in Settings shows it.", down.join(", ")),
                 critical: true,
             })
         } else {

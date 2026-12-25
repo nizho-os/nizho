@@ -178,7 +178,7 @@ fn build_ui(app: &adw::Application) {
     col.append(&failed);
 
     let note = label(
-        "Nizho sets a few privacy settings for you. The Privacy dashboard lists exactly which ones, \
+        "Nizho sets a few privacy settings for you. The Privacy page in Settings lists exactly which ones, \
          and whether each is in place.",
         "wl-note",
     );

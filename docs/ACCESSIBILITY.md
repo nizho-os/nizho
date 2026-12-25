@@ -131,7 +131,7 @@ Start Orca with Super+Alt+S, or run `orca` from a terminal. Use only the keyboar
 8. Bluetooth: does the header switch say "Bluetooth" and its state? Does the menu button say "More actions for" and the device name?
 9. Capsule: Tab to a star. Does it say "Add ... as a favourite"? Press Space, does the name change to Remove? Search for an app, arrow to a result, press Enter. Does it start?
 10. Sound: Tab to the slider. Does Orca say "Volume" and the value? Do the arrow keys change it?
-11. Privacy Dashboard: does each row say its state in words?
+11. Privacy in Settings: does each row say its state in words?
 12. Top bar: Tab to the Spaces switcher with two desktops. Is each one named "Desktop 1, current" and so on? Is the focus outline visible?
 13. Setup (use a fresh VM): can every page be finished with the keyboard alone? Is the focus line visible in the name and password fields?
 14. Switch to Light mode. Open Permissions, Bluetooth and Wi-Fi. Is every line readable?

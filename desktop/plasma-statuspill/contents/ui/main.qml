@@ -321,7 +321,7 @@ PlasmoidItem {
             Layout.fillWidth: true
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
-            text: i18n("Open Privacy Dashboard")
+            text: i18n("Open Privacy settings")
             icon.name: "security-high-symbolic"
             onClicked: root.openDashboard()
         }
