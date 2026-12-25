@@ -773,6 +773,43 @@ class NizhoConvertTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["notes.docx", "notes.odt", "notes.pdf"])
 
+    @unittest.skipUnless(shutil.which("soffice"), "needs LibreOffice (Nizho has it)")
+    def test_every_office_type_converts_whatever_its_folder_is_called(self):
+        made = self.dir / "made"
+        made.mkdir()
+        (made / "a.txt").write_text("Words kept\n")
+        (made / "b.csv").write_text("name,score\nana,9\n")
+        (made / "c.fodp").write_text(
+            '<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+            ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" office:version="1.3"'
+            ' office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation>'
+            '<draw:page draw:name="One"/></office:presentation></office:body></office:document>')
+        sources = {"a.txt": ["doc", "docx", "odt", "rtf"], "b.csv": ["ods", "xls", "xlsx"], "c.fodp": ["odp", "ppt", "pptx"]}
+        for src, exts in sources.items():
+            for ext in exts:
+                # one after another: LibreOffice runs once at a time for each profile
+                subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", str(made), str(made / src)],
+                               capture_output=True, check=True)
+        docs = [made / f"{Path(src).stem}.{ext}" for src, exts in sources.items() for ext in exts]
+        self.assertEqual(len(docs), 10)
+        # every type in the first folder, then one file in each of the others
+        folders = {"Q%20report": docs}
+        for name in ("Cost%24", "Cost$", "a;b", "C# project", "Why?", "x&y", "50% off", "-draft"):
+            folders[name] = [made / "a.odt"]
+        for name, files in folders.items():
+            folder = self.dir / name
+            folder.mkdir()
+            for doc in files:
+                with self.subTest(folder=name, type=doc.suffix):
+                    shutil.copyfile(doc, folder / f"-x{doc.suffix}")     # a name that starts like an option
+                    r = convert("pdf", str(folder / f"-x{doc.suffix}"))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertTrue((folder / "-x.pdf").read_bytes().startswith(b"%PDF"))
+                    (folder / "-x.pdf").unlink()
+                    (folder / f"-x{doc.suffix}").unlink()
+            with self.subTest(folder=name, left_behind=True):
+                self.assertEqual([p.name for p in folder.iterdir() if p.name.startswith(".")], [])
+
     @unittest.skipUnless("libmp3lame" in encoders(), "this ffmpeg has no MP3 encoder (Nizho's does)")
     def test_smaller_sound_is_an_mp3_and_a_small_mp3_is_refused(self):
         wav = self.dir / "tone.wav"

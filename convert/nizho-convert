@@ -668,7 +668,11 @@ def convert_one(src, fmt, on_progress=None, level="light"):
     # mat2 copies the file's mode onto its result, which a FAT or exFAT drive refuses (EPERM), so for
     # "clean" the work happens in a private folder in the cache (on disk, not memory) and only the result is
     # copied next to the original (put_file below).
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=work_folder() if fmt == "clean" else out_dir))
+    # LibreOffice reads "%20" or "%24" in a path as a space or a "$", and cannot use a folder with ";" in its
+    # name, so its work happens in the private folder too, away from the name of the user's folder.
+    libre = fmt == "docx" or (kind in ("office", "text") and fmt != "zip")
+    private = fmt == "clean" or libre
+    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=work_folder() if private else out_dir))
     try:
         inp = str(src)
         if fmt == "clean":
