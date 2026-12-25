@@ -259,6 +259,7 @@ COPY system/nizho-dns-after-clock /usr/libexec/nizho-dns-after-clock
 COPY system/systemd/nizho-dns-after-clock.service /usr/lib/systemd/system/nizho-dns-after-clock.service
 COPY system/systemd/nizho-remote-login-resume.service /usr/lib/systemd/system/nizho-remote-login-resume.service
 COPY system/tmpfiles/nizho-nizhosetup.conf /usr/lib/tmpfiles.d/nizho-nizhosetup.conf
+COPY system/systemd/user@.service.d/50-nizho-stop.conf /usr/lib/systemd/system/user@.service.d/50-nizho-stop.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf
 COPY system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf /usr/lib/systemd/system/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf
 COPY system/systemd/10-nizho-low-memory.preset /usr/lib/systemd/system-preset/10-nizho-low-memory.preset
