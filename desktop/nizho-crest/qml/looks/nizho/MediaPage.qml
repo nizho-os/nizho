@@ -26,7 +26,7 @@ Item {
     readonly property bool hidden: !!media.hidden
     readonly property string why: hidden ? media.hiddenWhy || "shared" : ""
     readonly property string hiddenTitle: why === "shared" ? "Hidden while the screen is shared or recorded" : "Titles are hidden"
-    readonly property string hiddenLine: why === "shared" ? "Title and cover come back when that ends."
+    readonly property string hiddenLine: why === "shared" ? "Title and cover come back shortly after."
         : why === "off" ? "Crest can't tell if the screen is shared: Camera and microphone dots aren't running."
         : "Crest can't tell if the screen is shared: the camera and microphone dots have no reading."
     // a line of Crest's own in place of the title and the artist

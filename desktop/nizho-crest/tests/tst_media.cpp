@@ -252,9 +252,38 @@ private slots:
         media.testDots(false, false, QString(), QStringLiteral("[]"));
         nothingNamed("off");
 
+        media.testCalm(50);
         dotsFine(media);
-        QCOMPARE(media.title(), QStringLiteral("Another secret"));
+        QTRY_COMPARE(media.title(), QStringLiteral("Another secret"));
         QTRY_VERIFY_WITH_TIMEOUT(!media.art().isEmpty(), 1500);
+    }
+    // The question "share your screen" records the screen for its previews and ends before the share
+    // itself is seen. In between nothing is named; seen in a VM on 25 December 2026, for 1.9 seconds.
+    void nothingIsNamedBetweenTheQuestionAndTheShare()
+    {
+        const QString screen = QStringLiteral("[{\"kind\":\"screen\"}]");
+        Media media;
+        media.testCalm(300);
+        media.testShow(QStringLiteral("Secret title"), QStringLiteral("Secret artist"), QString());
+        dotsFine(media);
+        QVERIFY(!media.hidden());   // no share seen: nothing to wait for
+        int named = 0;
+        media.testDots(true, true, QStringLiteral("ok"), screen);   // the question is open
+        connect(&media, &Media::changed, this, [&] { if (!media.hidden() || !media.title().isEmpty()) ++named; });
+        dotsFine(media);                                            // it was answered
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        QTest::qWait(150);
+        media.testDots(true, true, QStringLiteral("ok"), screen);   // the share is seen
+        QTest::qWait(400);                                          // the wait from before must not end it
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        dotsFine(media);
+        media.testDots(false, false, QString(), QStringLiteral("[]"));   // the dots go, for longer than the wait
+        QTest::qWait(400);
+        dotsFine(media);
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        QCOMPARE(named, 0);
+        QTRY_VERIFY(!media.hidden());
+        QCOMPARE(media.title(), QStringLiteral("Secret title"));
     }
     // The dots send State first and the list after it. Dots that come back to "ok" during a share
     // must not name the track between the two messages: a changed State alone is not an answer.
@@ -273,7 +302,9 @@ private slots:
         QVERIFY(media.hidden());
         QCOMPARE(named, 0);
         // the same State again is no change: an answer that was given still counts
+        media.testCalm(20);
         dotsFine(media);
+        QTRY_VERIFY(!media.hidden());
         media.testDotsSignal({{QStringLiteral("State"), QStringLiteral("ok")}});
         QVERIFY(!media.hidden());
         media.testDotsSignal({{QStringLiteral("Captures"), QStringLiteral("[{\"kind\":\"screen\"}]")}});

@@ -387,12 +387,15 @@ exactly that: we haven't tried it.
   session bus. Title, artist, cover and player names are shown only while the
   camera and microphone dots are on, have a reading and report no screen
   sharing or recording; otherwise the tab says only "Playing" or "Paused" and
-  the panel says why. When sharing starts, the title can stay visible for about
-  a second, until the dots have noticed. The dots see screen captures that go through PipeWire, not
+  the panel says why. When sharing starts, the title can stay visible for a
+  moment, until the dots have noticed: usually for less than half a second, and
+  the longest we measured in a VM was about 1.7 seconds. After sharing ends it
+  stays hidden for about five to seven seconds. The dots see screen captures that go through PipeWire, not
   every way a screen can be recorded. Meeting mode hides Crest completely.
   Settings › Desktop has a switch that turns Crest off for your account.
   Tested in a hidden desktop session on the build computer (2026-12-23), with a
-  stand-in player; not yet in a VM or on a laptop.
+  stand-in player, and in a VM (2026-12-25); not yet on a laptop. The wait after
+  sharing was added after that VM run.
 - **Edit from the right-click menu.** For a picture: *Crop* (drag the corners, or
   pick 1:1, 16:9, 3:2, 4:3 or 3:4), *Black out parts*, *Add a background* (a
   colour or gradient, and how much room to leave) and *Rotate left* or *right*.

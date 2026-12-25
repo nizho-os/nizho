@@ -115,7 +115,7 @@ public:
 
     bool live() const { return isLive; }
     // Title, artist, picture, icon and player names are empty while this is set. Why:
-    //   "shared"  the dots report that something records or shares the screen
+    //   "shared"  the dots report that something records or shares the screen, or did a moment ago
     //   "off"     the dots are not there (switched off, not started yet, or gone): nobody can tell
     //   "unread"  the dots are there but have no reading (no answer, or their State is not "ok")
     // and "" when nothing is hidden. It starts as "off": nothing is named before the dots have spoken.
@@ -128,6 +128,7 @@ public:
 #ifdef CREST_TEST_HOOKS
     void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
     void testDots(bool there, bool answered, const QString &state, const QString &captures);   // dots without a bus
+    void testCalm(int ms) { calmMs = ms; }
     void testDotsSignal(const QVariantMap &changed) { privacyChanged(QStringLiteral(CREST_PRIVACY_BUS), changed, {}); }
 #endif
     bool available() const { return cur() != nullptr; }
@@ -184,13 +185,15 @@ private:
     QString current, chosen, artUrl, artSource, iconUrl, iconEntry;
     MediaArt *provider;
     QElapsedTimer clock, artClock;
-    QTimer gather, linger, artWait, dotsRetry;
+    QTimer gather, linger, artWait, dotsRetry, calm;
     int dotsRetries = 0;
     quint64 order = 0;
     int rev = 0, artSerial = 0, iconSerial = 0;
     bool isLive = false, wasPlaying = false;
     // the privacy dots, as last heard
     bool dotsThere = false, dotsAnswered = false, dotsCapture = true, askingDots = false, askDotsAgain = false;
+    bool sawShare = false;   // a share was seen and has not been over for `calmMs` yet
+    int calmMs = 5000;
     QString dotsState;
     QString why = QStringLiteral("off");
 };

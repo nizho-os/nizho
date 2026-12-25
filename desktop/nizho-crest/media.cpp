@@ -462,6 +462,8 @@ Media::Media(QObject *parent) : QObject(parent), provider(new MediaArt)
     connect(&linger, &QTimer::timeout, this, &Media::publish);
     artWait.setSingleShot(true);
     connect(&artWait, &QTimer::timeout, this, &Media::publish);
+    calm.setSingleShot(true);
+    connect(&calm, &QTimer::timeout, this, [this] { sawShare = false; judge(); });
     dotsRetry.setSingleShot(true);
     connect(&dotsRetry, &QTimer::timeout, this, [this] { if (dotsThere && !dotsAnswered) askDots(); });
 }
@@ -516,7 +518,18 @@ QString Media::whyHidden(bool there, bool answered, const QString &state, bool c
 
 void Media::judge()
 {
-    const QString now = whyHidden(dotsThere, dotsAnswered, dotsState, dotsCapture);
+    QString now = whyHidden(dotsThere, dotsAnswered, dotsState, dotsCapture);
+    // Between the "share your screen" question, which records the screen for its previews, and the share
+    // itself the dots report nothing for a moment. So a share counts for a while after it was last seen.
+    if (now == QLatin1String("shared")) {
+        sawShare = true;
+        calm.stop();
+    } else if (now.isEmpty() && sawShare) {
+        if (!calm.isActive()) calm.start(calmMs);
+        now = QStringLiteral("shared");
+    } else {
+        calm.stop();   // dots that went away during the wait: it starts anew when they are back
+    }
     if (now == why) return;
     why = now;
     publish();

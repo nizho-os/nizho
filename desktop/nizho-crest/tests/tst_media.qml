@@ -202,7 +202,7 @@ TestCase {
     // nothing, even if a title, an artist, pictures and player names were still handed to them.
     function test_nothing_is_named_while_hidden_data() {
         return [
-            { tag: "shared", title: "Hidden while the screen is shared or recorded", line: "Title and cover come back when that ends." },
+            { tag: "shared", title: "Hidden while the screen is shared or recorded", line: "Title and cover come back shortly after." },
             { tag: "off", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: Camera and microphone dots aren't running." },
             { tag: "unread", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: the camera and microphone dots have no reading." }
         ]
