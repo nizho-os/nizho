@@ -39,7 +39,7 @@ that needs an open port opens it only on networks the user marks as *home*, neve
 
 ## Warnings (one sentence each, shown before turning on)
 
-- Phone link: "Devices on your home network can see this computer and ask to pair. Pair only phones you own."
+- Phone link: "Devices on your home network can see this computer and ask to pair. Pair only phones you own. A paired phone also sees what is playing, for a web page also its address, and can pause or skip it."
 - Remote login: "Anyone on your home network can try to sign in to this computer with a key you added."
 - Passwords for remote login: "Passwords can be guessed by anyone on your home network; keys can't."
 

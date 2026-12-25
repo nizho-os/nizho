@@ -17,7 +17,8 @@ KDE Connect. You still pair each phone yourself in the KDE Connect app.";
 pub const ON_NO_HOME: &str = "On, but no network is marked as home, so KDE Connect's ports stay closed for now. \
 To mark your home network, open it on the Wi-Fi page and turn on Home network.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).
-pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own.";
+pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own. \
+A paired phone also sees what is playing, for a web page also its address, and can pause or skip it.";
 pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open because the \
 password prompt was cancelled. Turn this off again to close it.";
 pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but the firewall rule is closed, so phones on \
@@ -230,6 +231,8 @@ mod tests {
             "KDE Connect is stopped, but the firewall rule is still open because the password prompt was cancelled. Turn this off again to close it."
         );
         assert!(subtitle(true, false).contains("firewall rule is closed"));
+        // Shown before the switch goes on: what a phone gets to see belongs there.
+        assert!(WARNING.ends_with("A paired phone also sees what is playing, for a web page also its address, and can pause or skip it."));
     }
 
     #[test]
