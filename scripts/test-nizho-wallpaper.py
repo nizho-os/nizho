@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for nizho-wallpaper: coordinates from the time zone, and the Plasma
-scripts it would send (dry-run only, nothing touches D-Bus)."""
+"""Tests for nizho-wallpaper: coordinates from the time zone, the Plasma scripts it would send
+(dry-run only, nothing touches D-Bus), and what it writes before Plasma starts."""
 import os
 import subprocess
 import sys
@@ -236,6 +236,114 @@ with tempfile.TemporaryDirectory() as home:
     check("the sign-in run does not force", "var force=0;" in open(rec).read(), open(rec).read())
     rc, out, _ = run(["--print-js", "place", "set", "13.09", "80.28", "Chennai"], pe, home)
     check("dry run of place set changes nothing", rc == 0 and out.strip() == "place set 13.09 80.28 Chennai" and run(["coords"], pe, home)[1].strip() == "22.53 88.37", out)
+
+# prepare: the saved settings get today's place before Plasma reads them, so the first picture is right.
+GROUP = "[Containments][%s][Wallpaper][com.github.zzag.dynamic][General]"
+DESKTOPS = """[Containments][1]
+plugin=org.kde.plasma.folder
+wallpaperplugin=com.github.zzag.dynamic
+
+""" + GROUP % 1 + """
+AutoDetectLocation=false
+FillMode=2
+Image=file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
+ManualLatitude=22.53
+ManualLongitude=88.37
+
+[Containments][2][Wallpaper][org.kde.image][General]
+Image=file:///home/u/mine.png
+
+""" + GROUP % 3 + """
+Image=file:///x.avif
+ManualLatitude=59.33
+ManualLongitude=18.07
+
+""" + GROUP % 4 + """
+AutoDetectLocation=true
+ManualLatitude=22.53
+ManualLongitude=88.37
+
+""" + GROUP % 5 + """
+Image=file:///x.avif
+"""
+
+
+def prepared(zone, text=DESKTOPS, stamp="[Location]\nLatitude=22.53\nLongitude=88.37\n", link=False, **env):
+    """Run prepare on a home with these saved settings; returns (settings, stamp, folder listing, D-Bus traffic)."""
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as plug:
+        conf = os.path.join(home, ".config")
+        os.makedirs(conf)
+        src = os.path.join(conf, "plasma-org.kde.plasma.desktop-appletsrc")
+        if text is not None:
+            real = os.path.join(home, "elsewhere") if link else src
+            with open(real, "w") as f:
+                f.write(text)
+            os.chmod(real, 0o600)
+            if link:
+                os.symlink(real, src)
+        if stamp is not None:
+            with open(os.path.join(conf, "nizhowallpaperrc"), "w") as f:
+                f.write(stamp)
+        rec = os.path.join(home, "sent")
+        before = os.stat(src).st_ino if text is not None else None
+        rc, out, err = run(["prepare"], dict({"NIZHO_TZ": zone, "NIZHO_WALLPAPER_PLUGIN_DIR": plug, "DBUS_RECORD": rec}, **env), home)
+        check("prepare exits 0, quietly", rc == 0 and out == "" and err == "", f"rc={rc} {out!r} {err!r}")
+        check("prepare asks Plasma nothing", not os.path.exists(rec))
+        read = lambda n: open(os.path.join(conf, n)).read() if os.path.exists(os.path.join(conf, n)) else None
+        return dict(settings=read("plasma-org.kde.plasma.desktop-appletsrc"), stamp=read("nizhowallpaperrc"),
+                    files=sorted(os.listdir(conf)), link=os.path.islink(src), mode=os.stat(src).st_mode & 0o777 if text is not None else None,
+                    rewritten=text is not None and os.stat(src).st_ino != before)
+
+
+def group(text, n):
+    return text.split(GROUP % n + "\n")[1].split("\n[")[0].strip().split("\n")
+
+
+# A dry run writes nothing, and a run stopped halfway leaves no copy behind.
+with tempfile.TemporaryDirectory() as home:
+    conf = os.path.join(home, ".config"); slow = os.path.join(home, "bin"); plug = os.path.join(home, "plug")
+    for d in (conf, slow, plug): os.mkdir(d)
+    saved = os.path.join(conf, "plasma-org.kde.plasma.desktop-appletsrc")
+    with open(saved, "w") as f: f.write(DESKTOPS)
+    with open(os.path.join(slow, "sync"), "w") as f: f.write("#!/bin/sh\nsleep 20\n")
+    os.chmod(os.path.join(slow, "sync"), 0o755)
+    env = dict(os.environ, HOME=home, PATH=FAKEBIN + ":" + os.environ["PATH"], NIZHO_TZ="Europe/Berlin", NIZHO_ZONEINFO=ZONEINFO, NIZHO_WALLPAPER_PLUGIN_DIR=plug)
+    dry = subprocess.run(["bash", SCRIPT, "prepare"], env=dict(env, NIZHO_WALLPAPER_DRY_RUN="1"), capture_output=True, text=True)
+    check("prepare: a dry run says the place", dry.stdout == "prepare 52.50 13.37\n", repr(dry.stdout))
+    check("prepare: a dry run writes nothing", os.listdir(conf) == [os.path.basename(saved)] and open(saved).read() == DESKTOPS, str(os.listdir(conf)))
+    subprocess.run(["timeout", "1", "bash", SCRIPT, "prepare"], env=dict(env, PATH=slow + ":" + env["PATH"]), capture_output=True)
+    check("prepare: stopped halfway leaves no copy", os.listdir(conf) == [os.path.basename(saved)] and open(saved).read() == DESKTOPS, str(os.listdir(conf)))
+r = prepared("Europe/Berlin")
+check("prepare: our coordinates follow the time zone", sorted(group(r["settings"], 1))[-2:] == ["ManualLatitude=52.50", "ManualLongitude=13.37"], r["settings"])
+check("prepare: the rest of that desktop's settings stay", group(r["settings"], 1)[:3] == group(DESKTOPS, 1)[:3], r["settings"])
+check("prepare: a desktop without coordinates gets them", "ManualLatitude=52.50" in group(r["settings"], 5), r["settings"])
+check("prepare: coordinates typed by hand stay", group(r["settings"], 3) == group(DESKTOPS, 3), r["settings"])
+check("prepare: automatic location stays", group(r["settings"], 4) == group(DESKTOPS, 4), r["settings"])
+check("prepare: the person's own picture stays", "Image=file:///home/u/mine.png" in r["settings"] and r["settings"].count("ManualLatitude=52.50") == 2, r["settings"])
+check("prepare: the stamp follows", "Latitude=52.50" in r["stamp"], r["stamp"])
+check("prepare: no other file left, same mode", r["files"] == ["nizhowallpaperrc", "plasma-org.kde.plasma.desktop-appletsrc"] and r["mode"] == 0o600, str(r["files"]))
+again = prepared("Europe/Berlin", r["settings"], r["stamp"])
+check("prepare: nothing to change, nothing written", again["settings"] == r["settings"] and not again["rewritten"])
+r = prepared("Europe/Berlin", stamp="[Place]\nLatitude=13.09\nLongitude=80.28\nName=x\n[Location]\nLatitude=22.53\nLongitude=88.37\n")
+check("prepare: the city chosen in Settings wins", "ManualLatitude=13.09" in group(r["settings"], 1), r["settings"])
+r = prepared("America/Lima")
+check("prepare: south and west keep their signs", {"ManualLatitude=-12.05", "ManualLongitude=-77.05"} <= set(group(r["settings"], 1)), r["settings"])
+r = prepared("Europe/Berlin", text=None, stamp=None)
+check("prepare: a new account gets the stamp the layout reads, and no settings file",
+      r["files"] == ["nizhowallpaperrc"] and "Latitude=52.50" in r["stamp"], str(r))
+r = prepared("UTC")
+check("prepare: a zone without a place changes nothing", r["settings"] == DESKTOPS and "22.53" in r["stamp"])
+r = prepared("Europe/Berlin", NIZHO_WALLPAPER_PLUGIN_DIR="/nonexistent")
+check("prepare: without the plugin nothing changes", r["settings"] == DESKTOPS)
+r = prepared("Europe/Berlin", link=True)
+check("prepare: a linked settings file stays a link", r["link"] and "ManualLatitude=52.50" in r["settings"])
+
+# The zone is read from the /etc/localtime link; timedatectl, which starts a service, is only asked without one.
+with tempfile.TemporaryDirectory() as d:
+    link = os.path.join(d, "localtime")
+    os.symlink("../usr/share/zoneinfo/Europe/Berlin", link)
+    rc, out, _ = run(["coords"], {"NIZHO_LOCALTIME": link})
+    check("the zone comes from the localtime link", rc == 0 and out.strip() == "52.50 13.37", out)
 
 for args in (["place", "set", "1.00"], ["place", "bogus"], ["place", "clear", "x"]):
     rc, _, err = run(args)

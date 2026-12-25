@@ -291,7 +291,7 @@ COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-un
 COPY system/greenboot/green.d/ /usr/lib/greenboot/green.d/
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
 COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
-COPY system/autostart/nizho-wallpaper-location.desktop /etc/xdg/autostart/nizho-wallpaper-location.desktop
+COPY system/plasma-env/nizho-wallpaper.sh /etc/xdg/plasma-workspace/env/nizho-wallpaper.sh
 COPY convert/nizho-convert /usr/bin/nizho-convert
 COPY apps/nizho-install /usr/bin/nizho
 COPY apps/apps.json /usr/share/nizho/apps.json
