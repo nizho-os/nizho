@@ -88,8 +88,9 @@ one, and a normal user may not look into root's home. Without sudo the answer is
 not tell" (exit 4), with that reason.
 
 It judges the image this computer follows, as `nizho-bootc-status.service` publishes it in
-`/run/nizho/bootc-status.json`. If that file is missing or names no image, the answer is "could not
-tell": no other image is judged in its place. `check --image ADDRESS` judges one address. An address
+`/run/nizho/bootc-status.json`. If that file is missing, from before the last start, more than 65
+minutes old, or writable by anyone but root, it runs `bootc status` itself. If no image is named, the
+answer is "could not tell": no other image is judged in its place. `check --image ADDRESS` judges one address. An address
 without a tag is looked up as `:latest`, as skopeo does.
 
 `nizho-update-trust.service` runs at every start:
@@ -247,7 +248,7 @@ Point a test rule, key and registries.d entry at the local repository first (sam
 | 14 | `systemctl status nizho-update-trust`; `systemd-analyze security nizho-update-trust`; step 8 again under the unit's limits | Unit ends with success, no "Read-only file system" in its journal; rule, stamp and copy written |
 | 15 | `ls -Z` and `restorecon -nv` on `policy.json`, `nizho.pub`, `nizho.yaml`, the stamp | Labels as `restorecon` wants them |
 | 16 | After 8: go back a version (`bootc rollback`, restart), update again, restart, `check` | Rule and stamp absent after going back; both there after the update; exit 0 |
-| 17 | `check` without sudo; `check` with sudo after `rm /run/nizho/bootc-status.json`; restart with `nizho-bootc-status.service` masked | Exit 4 each time; the warning file says the followed image could not be read |
+| 17 | `check` without sudo; `check` with sudo after `rm /run/nizho/bootc-status.json`; restart with `nizho-bootc-status.service` masked | Exit 4 without sudo. With sudo and after the restart `bootc status` is asked: exit 0, no warning file |
 | 18 | Edit `nizho.yaml` (lookup `false`, plus an entry for another registry), remove the rule and the stamp, restart | `nizho.yaml` unchanged, no new `.before-nizho-*` file, exit 1, warning file |
 | 19 | A second registries.d file that names the repository; `check`; `repair`; `podman pull` of another image after removing that file | `check` exit 3 naming both files (skopeo 1.22.4 refuses the pull while both are there); `repair` changes nothing; the pull works afterwards |
 | 20 | Write `{ not json` to `policy.json`; restart; the two `cp` commands; `bootc upgrade --check` | Warning file with the commands; the check works after them |

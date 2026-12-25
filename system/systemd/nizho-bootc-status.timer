@@ -2,7 +2,8 @@
 Description=Refresh Nizho update status
 
 [Timer]
-OnBootSec=20s
+# Not at start: nizho-image-ref-check.service and nizho-update-trust.service start the status service
+# then, and this counts from that run.
 OnUnitActiveSec=1h
 
 [Install]

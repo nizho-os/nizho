@@ -12,8 +12,8 @@ every fetch from a registry goes through containers-policy.json, also when the o
 decides is the rule the policy holds for the image: Nizho ships a `sigstoreSigned` rule for
 ghcr.io/nizho-os/nizho. `check` reads the same files skopeo reads and says which rule applies.
 
-`check` judges the image this computer follows (from /run/nizho/bootc-status.json). When that
-file is missing or names no image, the answer is "could not tell": no other image is judged in
+`check` judges the image this computer follows (from /run/nizho/bootc-status.json, or from
+`bootc status` when that file is missing or old). When neither names an image, the answer is "could not tell": no other image is judged in
 its place. A root fetch reads root's own policy file first. A normal user may not look into
 root's home, so without sudo the answer is "could not tell" as well.
 
@@ -43,11 +43,14 @@ check's code for the followed image. `boot` exits 0 whatever happens.
 
 Test hook: NIZHO_ROOT (a folder used in place of /), used by scripts/test-update-trust.py.
 """
+import functools
 import json
 import os
 import pwd
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import time
 
@@ -63,6 +66,8 @@ USR_POLICY = "/usr/share/containers/policy.json"
 # Where an ostree-based system keeps the /etc files the running version shipped.
 SHIPPED_ETC_POLICY = "/usr/etc/containers/policy.json"
 STATUS_FILE = "/run/nizho/bootc-status.json"
+MAX_AGE = 3900  # seconds; the file is refreshed every hour
+BOOTC = "/usr/bin/bootc"
 WARNING_FILE = "/run/nizho/update-trust-warning"
 STAMP = "/etc/nizho/update-trust-1.done"
 # Where test images before 23 December 2026 kept the stamp. /var is shared by all versions on
@@ -330,11 +335,41 @@ def same_file(a, b):
         return False
 
 
-def followed_reference():
-    """The registry image this computer follows, from the status file Nizho publishes, or None."""
+def published_status(path):
+    """The status nizho-bootc-status.service wrote, or None when bootc has to be asked instead: the file
+    is missing, from before the last start, older than the hourly refresh, or in a place or with rights
+    that let anyone but root (or whoever runs this) write it."""
     try:
-        with open(p(STATUS_FILE), encoding="utf-8") as handle:
-            status = json.load(handle)["status"]
+        folder = os.lstat(os.path.dirname(path))
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as handle:
+            file = os.fstat(handle.fileno())
+            now = time.time()
+            started = now - time.clock_gettime(time.CLOCK_BOOTTIME)
+            if stat.S_ISDIR(folder.st_mode) and stat.S_ISREG(file.st_mode) \
+                    and all(s.st_uid in (0, os.geteuid()) and not s.st_mode & 0o022 for s in (folder, file)) \
+                    and max(started, now - MAX_AGE) <= file.st_mtime <= now:
+                return handle.read()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+@functools.lru_cache
+def ask_bootc(program):
+    """`bootc status`, or "" when it gives none. Asked once per run: the unit has 30 seconds."""
+    try:
+        result = subprocess.run([program, "status", "--json", "--format-version=1"],
+                                capture_output=True, text=True, timeout=20)
+        return result.stdout if result.returncode == 0 else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def followed_reference():
+    """The registry image this computer follows, from the status file Nizho publishes or bootc, or None."""
+    try:
+        text = published_status(p(STATUS_FILE))
+        status = json.loads(ask_bootc(p(BOOTC)) if text is None else text)["status"]
         for slot in ("staged", "booted"):
             image = ((status.get(slot) or {}).get("image") or {}).get("image")
             if image and isinstance(image.get("image"), str) and image["image"]:

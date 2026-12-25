@@ -351,7 +351,7 @@ def notice():
 
 
 def wait_and_notice(tries, pause):
-    """At sign-in the record may not be written yet (it follows the status refresh, 20 s after start)."""
+    """At sign-in the record may not be written yet (it follows the status refresh at start)."""
     for attempt in range(tries):
         if attempt:
             time.sleep(pause)
