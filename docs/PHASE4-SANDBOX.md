@@ -89,8 +89,10 @@ Not restricted:
                         record the microphone. This is not a portal grant.
 
 nizhod's DNS-over-TLS enforcer (Quad9) and IPv6 privacy extensions apply to the
-system resolver and the kernel. Firefox's own DNS over HTTPS is turned off and
-locked by policy, so its lookups go to the system resolver. We have not checked
+system resolver and the kernel. Firefox's own DNS over HTTPS starts turned off, so
+its lookups go to the system resolver. It is not locked: a person who turns it on in
+Firefox sends Firefox's lookups to the provider chosen there. They then go around the
+system resolver, and around a Pi-hole or the local names of a network. We have not checked
 whether Firefox's own content process sandbox works inside this one.
 ```
 

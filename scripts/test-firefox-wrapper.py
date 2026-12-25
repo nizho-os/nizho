@@ -662,7 +662,8 @@ class PolicyTests(unittest.TestCase):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertIs(policies['DisableTelemetry'], True)
         self.assertIs(policies['DisableFirefoxStudies'], True)
-        self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': True})
+        # Off at the start, and not locked: the person may choose Firefox's own DNS, and it stays chosen.
+        self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': False})
 
     def test_firefox_starts_with_its_own_strict_tracking_protection(self):
         # With an EnableTrackingProtection or Cookies policy Firefox calls the result Custom and leaves
