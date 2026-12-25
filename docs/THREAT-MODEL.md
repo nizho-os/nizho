@@ -230,8 +230,9 @@ Nizho does not set it again.
   Networks with the same Wi-Fi name see the same address. There is usually one saved
   cable connection, so different cable networks see the same address too. A connection
   set to the real address (Settings, Wi-Fi) shows that address, and nizhod then
-  reports the control as not confirmed while it is in use. Accounts, cookies and other
-  signals can still identify devices or users.
+  reports the address as not private while it is in use and does not try to change it.
+  nizhod does not write hardware addresses to the system log, but NetworkManager itself
+  does. Accounts, cookies and other signals can still identify devices or users.
 - **Sharing this computer's network (hotspot, shared cable):** the `nm-shared` zone
   shipped by Nizho lets joined devices get an address and look up names on this
   computer, and passes their other traffic on, including to the network this computer is on and

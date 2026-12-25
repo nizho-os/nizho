@@ -46,6 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let failed = reconcile::reconcile(&enforcers, &shared, true).await;
     // Plain counts only: Nizho never presents privacy as a score.
     log::log_event("system", "ready", &match failed.len() {
+        0 if shared.read().await.real_mac_chosen =>
+            "Startup check finished: every setting confirmed, except that a network set to use the real address sees it".to_string(),
         0 => "Startup check finished: every setting confirmed".to_string(),
         1 => "Startup check finished: 1 setting not confirmed".to_string(),
         n => format!("Startup check finished: {n} settings not confirmed"),

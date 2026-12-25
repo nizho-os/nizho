@@ -62,7 +62,9 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
             crate::log::log_event(e.name(), "drift", "Setting could not be confirmed; trying again");
             lock_recovering(drifted()).insert(e.name());
         } else if healthy && lock_recovering(drifted()).remove(e.name()) {
-            crate::log::log_event(e.name(), "recovered", "Setting confirmed again");
+            let chosen = e.name() == "mac" && state.read().await.real_mac_chosen;
+            crate::log::log_event(e.name(), "recovered",
+                if chosen { "The real address is in use on a network that is set to use it" } else { "Setting confirmed again" });
         }
         let held = !healthy && state.read().await.held.get(e.name())
             .is_some_and(|h| Some(&h.finding) == found.as_ref() && h.at.elapsed() < RETRY_EVERY);
