@@ -198,6 +198,24 @@ class NotConvertedTest(unittest.TestCase):
         self.assertLessEqual(kinds, set(NOT_CONVERTED))
 
 
+class RichTextTest(unittest.TestCase):
+    """.rtf is a kind of plain text to the desktop; it is an office document to nizho-convert."""
+
+    def test_the_plain_text_menus_leave_rtf_alone(self):
+        for menu in ("nizho-convert-text.desktop", "nizho-wheel-edit-servicemenu.desktop"):
+            with self.subTest(menu=menu):
+                self.assertLessEqual({"application/rtf", "text/rtf"}, excluded_types(menu))
+
+    def test_the_office_menu_and_the_format_wheel_still_take_rtf(self):
+        for menu in ("nizho-convert-office.desktop", "nizho-wheel-servicemenu.desktop"):
+            with self.subTest(menu=menu):
+                self.assertFalse({"application/rtf", "text/rtf"} & excluded_types(menu))
+
+    def test_the_edit_wheel_does_not_open_rtf_in_the_text_editor(self):
+        body = re.search(r"static QStringList toolsForFile\(.*?\n}\n", SOURCE, re.S).group(0)
+        self.assertRegex(body, r'ext != QLatin1String\("rtf"\) && [^\n]*"text/plain"[^\n]*\n(\s*//[^\n]*\n)*\s*out = \{"open-editor"\};')
+
+
 class EditToolsTest(unittest.TestCase):
     """Every edit the edit wheel can show has a name on the ring and something that runs it."""
 

@@ -119,7 +119,8 @@ static QStringList toolsForFile(const QString &path)
         out = {"trim", "split-media", "bleep", "smaller", "clean"};
     } else if (video.contains(ext)) {
         out = {"trim", "crop", "redact", "bleep", "smaller", "split-media", "clean"};
-    } else if (QMimeDatabase().mimeTypeForFile(path).inherits(QStringLiteral("text/plain"))) {
+    } else if (ext != QLatin1String("rtf") && QMimeDatabase().mimeTypeForFile(path).inherits(QStringLiteral("text/plain"))) {
+        // (.rtf counts as plain text too, but the text editor would show its codes, not the document.)
         out = {"open-editor"};   // any text file (notes, Markdown, code) is edited in the text editor
     }
     if (!trimmable.contains(ext))
