@@ -100,9 +100,12 @@ address to the paired phone, and the phone can pause and skip. We found no Firef
 leaves out only the page address (read in the source of Firefox 162). In a private window the title
 is "Firefox is playing media", with the length and position and no artist, address or cover. A
 private session (`--private-session`) gets no media player name and tells nothing this way. The
-sound server is separate: it gets the page title as the name of the sound, also from a private
-session. From a private window it gets no title for videos and music, but it does for calls and
-other sound a page makes itself. A program that uses the sound server can read that name. To turn
+sound server is separate, and every program that uses it can read the names of sounds. Firefox names
+its sounds after the page, for calls and other sound a page makes itself also in a private window or
+session. Nizho's rule for the sound server gives all of them, played and recorded, the name "Firefox"
+instead. From the sound server a program can see that Firefox plays or records, not from which page.
+The media controls described above still give the title and address from normal windows. The rule is
+for Firefox as it ships. A Firefox that is taken over could use another name and pass on any text. To turn
 the media controls off, untick "Control media via keyboard, headset, or virtual interface" in
 Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after a
 crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox 153,

@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -603,6 +604,57 @@ kill $P $X
 
     def test_a_private_session_can_not_be_a_media_player(self):
         self.assertEqual(self.media_names([]), (dict.fromkeys(self.NAMES, False), False))
+
+
+class SoundNameTests(unittest.TestCase):
+    """Other programs can read the names of sounds; Firefox's must not be the title of the page."""
+    RULE = REPO / 'system' / 'pipewire-firefox-names.conf'
+
+    def test_the_rule_is_installed_where_the_sound_server_reads_it(self):
+        self.assertIn('\nCOPY system/pipewire-firefox-names.conf /usr/share/pipewire/pipewire-pulse.conf.d/50-nizho-firefox-names.conf\n',
+                      (REPO / 'Containerfile').read_text())
+
+    @unittest.skipUnless(all(map(shutil.which, ('pipewire', 'pipewire-pulse', 'pacat', 'parecord', 'pw-dump'))), 'needs PipeWire and the PulseAudio tools')
+    def test_a_private_sound_server_gives_firefox_one_name_and_leaves_others(self):
+        with tempfile.TemporaryDirectory() as run:
+            conf = Path(run, 'config/pipewire/pipewire-pulse.conf.d')
+            conf.mkdir(parents=True)
+            shutil.copy(self.RULE, conf)
+            env = {'PATH': '/usr/bin', 'HOME': run, 'XDG_RUNTIME_DIR': run, 'XDG_CONFIG_HOME': f'{run}/config', 'LANG': 'C.UTF-8',
+                   'PULSE_SERVER': f'unix:{run}/pulse/native', 'DBUS_SESSION_BUS_ADDRESS': f'unix:path={run}/none'}
+            started = []
+            def start(*command, **more):
+                started.append(subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **more))
+            def names():
+                dump = json.loads(subprocess.run(['pw-dump'], env=env, capture_output=True, text=True, timeout=10).stdout or '[]')
+                props = [(o.get('info') or {}).get('props') or {} for o in dump]
+                return sorted((p['media.class'], p.get('media.name')) for p in props if p.get('media.class', '').startswith('Stream/')), dump
+            try:
+                start('pipewire')
+                self.wait_for(Path(run, 'pipewire-0'))
+                start('pipewire-pulse')
+                self.wait_for(Path(run, 'pulse/native'))
+                for client, title in (('Firefox', 'page title'), ('Player', 'song title')):
+                    start('pacat', '--playback', f'--client-name={client}', f'--stream-name={title}', '/dev/zero')
+                    start('parecord', '--raw', f'--client-name={client}', f'--stream-name={title}', '/dev/null')
+                until = time.monotonic() + 10
+                while len(names()[0]) < 4 and time.monotonic() < until:
+                    time.sleep(.2)
+                got, dump = names()
+            finally:
+                for process in reversed(started):
+                    process.kill()
+                    process.wait()
+        self.assertEqual(got, [('Stream/Input/Audio', 'Firefox'), ('Stream/Input/Audio', 'song title'),
+                               ('Stream/Output/Audio', 'Firefox'), ('Stream/Output/Audio', 'song title')])
+        # Also not in the ports. pacat puts the name on its connection too; Firefox does not.
+        self.assertNotIn('page title', json.dumps([o for o in dump if not o['type'].endswith(':Client')]))
+
+    def wait_for(self, path):
+        until = time.monotonic() + 10
+        while not path.exists():
+            self.assertLess(time.monotonic(), until, f'{path.name} did not start')
+            time.sleep(.1)
 
 
 class PolicyTests(unittest.TestCase):
