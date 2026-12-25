@@ -30,11 +30,15 @@
 //!    or *improving* metric predicts nothing (no phantom failures).
 //! 4. **Consistent trend** — the fit's R² must clear [`R2_MIN`]; a noisy, jagged
 //!    series is rejected rather than extrapolated (spike immunity).
-//! 5. **Not already there** — if the current (fitted) value is at/over the
+//! 5. **Still rising** — the newest reading must be higher than the one
+//!    [`RECENT_SECS`] before it, by at least half of what the trend says. One
+//!    jump followed by a level line also fits a rising line quite well, but
+//!    nothing is coming.
+//! 6. **Not already there** — if the current (fitted) value is at/over the
 //!    threshold, that's DETECT's job now; PREDICT stays silent (no double alarm).
-//! 6. **Within the horizon** — a crossing must be sooner than [`HORIZON_SECS`];
+//! 7. **Within the horizon** — a crossing must be sooner than [`HORIZON_SECS`];
 //!    projecting hours ahead from minutes of data is not credible, so it's cut.
-//! 7. **Finite math** — every intermediate is checked for `NaN`/`inf`, and the
+//! 8. **Finite math** — every intermediate is checked for `NaN`/`inf`, and the
 //!    reported probability is clamped to `[0,1]`.
 //!
 //! The probability is an honest heuristic (proximity-weighted, gated by fit),
@@ -53,6 +57,10 @@ const MIN_SAMPLES: usize = 6;
 const MIN_SPAN_SECS: f64 = 30.0;
 /// Minimum coefficient of determination for the fit to be trusted.
 const R2_MIN: f64 = 0.6;
+/// How far back the newest reading is compared, in seconds.
+const RECENT_SECS: f64 = 30.0;
+/// Share of the fitted slope that the newest readings must still show.
+const RECENT_SHARE: f64 = 0.5;
 /// Farthest ahead a crossing may be projected, in seconds (30 min).
 const HORIZON_SECS: f64 = 1800.0;
 
@@ -169,6 +177,13 @@ fn linreg(pts: &[(f64, f64)]) -> Option<Trend> {
     })
 }
 
+/// Whether the newest readings still climb at a fair share of the fitted slope.
+fn still_rising(pts: &[(f64, f64)], slope: f64) -> bool {
+    let Some(&(t_last, v_last)) = pts.last() else { return false };
+    let Some(&(t, v)) = pts.iter().rev().find(|p| t_last - p.0 >= RECENT_SECS) else { return false };
+    (v_last - v) / (t_last - t) >= slope * RECENT_SHARE
+}
+
 /// Project a rising metric toward `warn`, returning a `Prediction` only if every
 /// gate in the module docs passes.
 fn predict_rising(
@@ -190,14 +205,17 @@ fn predict_rising(
     if tr.r2 < R2_MIN {
         return None; // gate 4: too noisy to trust
     }
+    if !still_rising(series, tr.slope_per_sec) {
+        return None; // gate 5: it jumped earlier and is level now
+    }
     let current = tr.current_fit;
     if current >= warn {
-        return None; // gate 5: already in DETECT's territory
+        return None; // gate 6: already in DETECT's territory
     }
 
     let lead = (warn - current) / tr.slope_per_sec;
     if !lead.is_finite() || lead <= 0.0 || lead > HORIZON_SECS {
-        return None; // gate 6/7: non-finite, past, or beyond the horizon
+        return None; // gate 7/8: non-finite, past, or beyond the horizon
     }
 
     let proximity = 1.0 - lead / HORIZON_SECS;
@@ -282,6 +300,17 @@ mod tests {
             .map(|i| (i as f64 * 10.0, if i % 2 == 0 { 50.0 } else { 88.0 }))
             .collect();
         assert!(predict_rising("Memory", "memory", "%", &s, 90.0, 0.01).is_none());
+    }
+
+    #[test]
+    fn one_jump_and_then_level_predicts_nothing() {
+        // Seen in a VM: memory went up once and stayed at 68 %, and "approaching 90%" stayed for over a minute.
+        let mut s: Vec<(f64, f64)> = (0..10).map(|i| (i as f64 * 10.0, 50.0 + (i % 2) as f64 * 0.1)).collect();
+        s.extend((10..20).map(|i| (i as f64 * 10.0, 68.0 + (i % 2) as f64 * 0.1)));
+        assert!(linreg(&s).unwrap().r2 >= R2_MIN, "the old gates alone let this through");
+        for n in 14..=s.len() {
+            assert!(predict_rising("Memory", "memory", "%", &s[..n], 90.0, 0.01).is_none(), "{n} readings");
+        }
     }
 
     #[test]
