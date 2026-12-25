@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use gtk4::prelude::ToVariant;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub const BACKEND: &str = "/usr/libexec/nizho-install";
@@ -110,6 +111,8 @@ pub struct Outcome {
 /// One line of "Check this laptop". The backend decides everything; the screen only shows it.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct CheckItem {
+    #[serde(default)]
+    pub id: String,
     pub title: String,
     /// "fine", "action" or "unknown".
     pub status: String,
@@ -123,18 +126,27 @@ pub struct Report {
     pub items: Vec<CheckItem>,
 }
 
-/// The check's lines under their headings: needs action first, then what could not be checked,
-/// then the rest. A status this screen does not know counts as not checked, never as fine.
-pub fn grouped(r: &Report) -> Vec<(&'static str, &'static str, Vec<&CheckItem>)> {
-    let of = |s: &str| match s {
-        "fine" | "action" => s.to_string(),
-        _ => "unknown".to_string(),
+/// The check's headings, in the order they are shown.
+pub const GROUPS: [(&str, &str); 3] = [("action", "Needs action"), ("unknown", "Could not check"), ("fine", "Fine")];
+
+/// The heading a line goes under. A status this screen does not know counts as not checked,
+/// never as fine.
+pub fn group(i: &CheckItem) -> &'static str {
+    match i.status.as_str() {
+        "action" => "action",
+        "fine" => "fine",
+        _ => "unknown",
+    }
+}
+
+/// How many lines need action, could not be checked, and are fine.
+pub fn counts(r: &Report) -> String {
+    let count = |k: &str| r.items.iter().filter(|i| group(i) == k).count();
+    let need = match count("action") {
+        1 => "1 needs action".to_string(),
+        n => format!("{n} need action"),
     };
-    [("action", "Needs action"), ("unknown", "Could not check"), ("fine", "Fine")]
-        .into_iter()
-        .map(|(k, title)| (k, title, r.items.iter().filter(|i| of(&i.status) == k).collect::<Vec<_>>()))
-        .filter(|(_, _, v)| !v.is_empty())
-        .collect()
+    format!("{need} · {} could not be checked · {} fine", count("unknown"), count("fine"))
 }
 
 pub fn check() -> Said<Report> {
@@ -357,28 +369,85 @@ pub fn keymaps() -> Vec<String> {
     }
 }
 
-/// True when the computer has a battery and no charger is connected (read from
-/// /sys/class/power_supply). A desktop without a battery is never "on battery".
-/// NIZHO_INSTALL_POWER=battery|mains overrides it for previews.
-pub fn on_battery() -> bool {
-    match std::env::var("NIZHO_INSTALL_POWER").as_deref() {
-        Ok("battery") => return true,
-        Ok("mains") => return false,
-        _ => {}
+/// The battery and the charger, as the screens show them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Power {
+    pub battery: bool,
+    /// None when neither a charger nor the battery says, so it cannot be told.
+    pub charger: Option<bool>,
+    /// The fullest battery, when there are two.
+    pub percent: Option<u8>,
+}
+
+impl Power {
+    /// A computer without a battery, or one that says nothing either way, is not "on battery".
+    pub fn on_battery(&self) -> bool {
+        self.battery && self.charger == Some(false)
     }
-    let read = |p: &std::path::Path, f: &str| std::fs::read_to_string(p.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
-    let (mut battery, mut charger) = (false, false);
-    if let Ok(dir) = std::fs::read_dir("/sys/class/power_supply") {
-        for e in dir.flatten() {
-            let p = e.path();
-            match read(&p, "type").as_str() {
-                "Battery" if read(&p, "scope") != "Device" => battery = true,
-                "Mains" | "USB" if read(&p, "online") == "1" => charger = true,
-                _ => {}
+}
+
+/// Reads the battery and the charger afresh. NIZHO_INSTALL_POWER=battery|mains overrides it for
+/// previews; a path is read instead of /sys/class/power_supply.
+pub fn power() -> Power {
+    let set = std::env::var("NIZHO_INSTALL_POWER").unwrap_or_default();
+    match set.as_str() {
+        "battery" | "mains" => Power { battery: true, charger: Some(set == "mains"), percent: None },
+        dir if dir.starts_with('/') => power_in(Path::new(dir)),
+        _ => power_in(Path::new("/sys/class/power_supply")),
+    }
+}
+
+/// The reading behind `power`; "Check this laptop" reads the same way (nizho-install's check.rs).
+fn power_in(dir: &Path) -> Power {
+    let mut p = Power::default();
+    let (mut online, mut charging, mut discharging, mut full) = (None, false, false, false);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let read = |f: &str| std::fs::read_to_string(e.path().join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+        match read("type").as_str() {
+            // "Device" is a mouse's or headset's own battery.
+            "Battery" if read("scope") != "Device" => {
+                p.battery = true;
+                p.percent = p.percent.max(read("capacity").parse().ok());
+                match read("status").as_str() {
+                    "Charging" => charging = true,
+                    "Discharging" => discharging = true,
+                    "Full" | "Not charging" => full = true,
+                    _ => {}
+                }
             }
+            "Mains" | "USB" => match read("online").as_str() {
+                // 2 is a USB-C charger that adjusts its voltage.
+                "1" | "2" => online = Some(true),
+                "0" => online = online.or(Some(false)),
+                _ => {}
+            },
+            _ => {}
         }
     }
-    battery && !charger
+    // A charger can report late or not at all: then the battery's own status tells. Of two
+    // batteries the idle one says Full or Not charging even while the other one runs the computer.
+    p.charger = match (online, charging, discharging, full) {
+        (Some(true), ..) | (_, true, ..) => Some(true),
+        (_, _, true, _) => Some(false),
+        (.., true) => Some(true),
+        _ => online,
+    };
+    p
+}
+
+/// The check's Power line for what was just read, in the backend's words. None when there is no
+/// battery to follow.
+pub fn power_item(p: &Power) -> Option<CheckItem> {
+    if !p.battery {
+        return None;
+    }
+    let level = p.percent.map(|n| format!(" Battery at {n}%.")).unwrap_or_default();
+    let (status, detail, action) = match p.charger {
+        Some(true) => ("fine", "The charger is connected.", ""),
+        Some(false) => ("action", "Running on battery.", "Connect the charger before installing."),
+        None => ("unknown", "Whether a charger is connected could not be read.", "Connect the charger before installing."),
+    };
+    Some(CheckItem { id: "power".into(), title: "Power".into(), status: status.into(), detail: format!("{detail}{level}"), action: action.into() })
 }
 
 /// A readable name for a console keymap: "English (US) · us". Layouts not listed keep their code.
@@ -687,8 +756,8 @@ mod tests {
             r#"{"items":[{"id":"a","title":"A","status":"fine","detail":"d","action":""},{"id":"b","title":"B","status":"action","detail":"d","action":"do"},{"id":"c","title":"C","status":"new-kind","detail":"d","action":""}]}"#,
         )
         .unwrap();
-        let g: Vec<(&str, Vec<&str>)> = grouped(&r).iter().map(|(_, h, v)| (*h, v.iter().map(|i| i.title.as_str()).collect())).collect();
-        assert_eq!(g, [("Needs action", vec!["B"]), ("Could not check", vec!["C"]), ("Fine", vec!["A"])]);
+        assert_eq!(r.items.iter().map(group).collect::<Vec<_>>(), ["fine", "action", "unknown"]);
+        assert_eq!(counts(&r), "1 needs action · 1 could not be checked · 1 fine");
     }
 
     #[test]
@@ -712,6 +781,94 @@ mod tests {
     fn keymap_names() {
         assert_eq!(keymap_name("us"), "English (US) · us");
         assert_eq!(keymap_name("de-latin1"), "de-latin1");
+    }
+
+    /// A made-up /sys/class/power_supply: each supply's name with its files. The same trees are
+    /// in nizho-install's check.rs.
+    fn on_battery_with(supplies: &[(&str, &[(&str, &str)])]) -> bool {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("nizho-power-{}-{n}", std::process::id()));
+        for (name, files) in supplies {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            for (f, v) in *files {
+                std::fs::write(root.join(name).join(f), format!("{v}\n")).unwrap();
+            }
+        }
+        let on = power_in(&root).on_battery();
+        let _ = std::fs::remove_dir_all(&root);
+        on
+    }
+    const AC_OFF: (&str, &[(&str, &str)]) = ("AC", &[("type", "Mains"), ("online", "0")]);
+    const PORT_OFF: (&str, &[(&str, &str)]) = ("ucsi1", &[("type", "USB"), ("online", "0"), ("status", "Not charging")]);
+
+    #[test]
+    fn a_charging_battery_means_a_charger_even_when_none_reports_online() {
+        for status in ["Charging", "Full", "Not charging"] {
+            assert!(!on_battery_with(&[AC_OFF, ("BAT0", &[("type", "Battery"), ("status", status)])]), "{status}");
+        }
+        assert!(on_battery_with(&[AC_OFF, ("BAT0", &[("type", "Battery"), ("status", "Discharging")])]));
+    }
+
+    #[test]
+    fn of_two_batteries_the_one_in_use_tells() {
+        let bat = |status| [("type", "Battery"), ("status", status)];
+        let (run, up) = (bat("Discharging"), bat("Charging"));
+        for idle in [bat("Not charging"), bat("Full")] {
+            assert!(on_battery_with(&[AC_OFF, ("BAT0", &idle), ("BAT1", &run)]), "{idle:?}");
+            assert!(on_battery_with(&[AC_OFF, ("BAT0", &run), ("BAT1", &idle)]), "{idle:?}");
+            assert!(!on_battery_with(&[AC_OFF, ("BAT0", &idle), ("BAT1", &up)]));
+            assert!(!on_battery_with(&[("AC", &[("type", "Mains"), ("online", "1")]), ("BAT0", &idle), ("BAT1", &run)]));
+        }
+    }
+
+    #[test]
+    fn the_power_line_uses_the_checks_own_words() {
+        // The backend writes this line once; the page then keeps it true with the same words.
+        let check = include_str!("../../../nizho-install/src/check.rs");
+        for charger in [Some(true), Some(false), None] {
+            let i = power_item(&Power { battery: true, charger, percent: Some(8) }).unwrap();
+            let words = i.detail.strip_suffix(" Battery at 8%.").unwrap();
+            let status = format!("Status::{}{}", i.status[..1].to_uppercase(), &i.status[1..]);
+            let line = format!("{status}, format!(\"{words}{{level}}\"), \"{}\")", i.action);
+            assert!(check.contains(&line), "check.rs has no {line}");
+        }
+        assert!(check.contains("format!(\" Battery at {n}%.\")"));
+        assert_eq!(power_item(&Power::default()), None);
+    }
+
+    #[test]
+    fn a_charger_on_either_usb_c_port_counts() {
+        let bat: (&str, &[(&str, &str)]) = ("BAT0", &[("type", "Battery"), ("status", "Discharging")]);
+        assert!(!on_battery_with(&[PORT_OFF, ("ucsi2", &[("type", "USB"), ("online", "1")]), bat]));
+        assert!(!on_battery_with(&[PORT_OFF, ("ucsi2", &[("type", "USB"), ("online", "2")]), bat]), "adjustable voltage");
+        // A port's own "Not charging" says nothing about the battery.
+        assert!(on_battery_with(&[PORT_OFF, ("ucsi2", &[("type", "USB"), ("online", "0")]), bat]));
+    }
+
+    #[test]
+    fn an_unknown_status_leaves_it_to_the_charger() {
+        let bat: (&str, &[(&str, &str)]) = ("BAT0", &[("type", "Battery"), ("status", "Unknown")]);
+        assert!(on_battery_with(&[AC_OFF, bat]));
+        assert!(!on_battery_with(&[("AC", &[("type", "Mains"), ("online", "1")]), bat]));
+        // No charger is listed and the battery does not say: no warning.
+        assert!(!on_battery_with(&[bat]));
+    }
+
+    #[test]
+    fn no_warning_without_a_battery_or_without_an_answer() {
+        assert!(!on_battery_with(&[AC_OFF, PORT_OFF]));
+        assert!(!on_battery_with(&[AC_OFF, ("hidpp", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging")])]));
+        assert!(!on_battery_with(&[("BAT0", &[("type", "Battery")])]));
+        assert_eq!(power_in(Path::new("/nonexistent-nizho-power")), Power::default());
+    }
+
+    #[test]
+    fn a_mouse_battery_does_not_count() {
+        let mouse = |status| ("hidpp", [("type", "Battery"), ("scope", "Device"), ("status", status)]);
+        let (up, down) = (mouse("Charging"), mouse("Discharging"));
+        assert!(on_battery_with(&[AC_OFF, (up.0, &up.1), ("BAT0", &[("type", "Battery"), ("status", "Discharging")])]));
+        assert!(!on_battery_with(&[AC_OFF, (down.0, &down.1), ("BAT0", &[("type", "Battery"), ("status", "Charging")])]));
     }
 
     #[test]
