@@ -50,6 +50,7 @@ for f in image pdf audio video; do
   install -Dm644 convert/nizho-convert-$f.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-convert-$f.desktop
 done
 install -Dm644 convert/nizho-wheel-servicemenu.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-wheel.desktop
+install -Dm644 convert/nizho-wheel-edit-servicemenu.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-wheel-edit.desktop
 install -Dm644 convert/nizho-clean.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-clean.desktop
 for f in image pdf pdf-merge media; do
   install -Dm644 convert/nizho-edit-$f.desktop %{buildroot}%{_datadir}/kio/servicemenus/nizho-edit-$f.desktop

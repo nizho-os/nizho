@@ -332,6 +332,7 @@ COPY convert/nizho-zip.desktop /usr/share/kio/servicemenus/nizho-zip.desktop
 COPY convert/nizho-convert-audio.desktop /usr/share/kio/servicemenus/nizho-convert-audio.desktop
 COPY convert/nizho-convert-video.desktop /usr/share/kio/servicemenus/nizho-convert-video.desktop
 COPY convert/nizho-wheel-servicemenu.desktop /usr/share/kio/servicemenus/nizho-wheel.desktop
+COPY convert/nizho-wheel-edit-servicemenu.desktop /usr/share/kio/servicemenus/nizho-wheel-edit.desktop
 COPY convert/nizho-clean.desktop /usr/share/kio/servicemenus/nizho-clean.desktop
 COPY convert/nizho-edit-image.desktop /usr/share/kio/servicemenus/nizho-edit-image.desktop
 COPY convert/nizho-edit-pdf.desktop /usr/share/kio/servicemenus/nizho-edit-pdf.desktop

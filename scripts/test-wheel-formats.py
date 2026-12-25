@@ -93,6 +93,69 @@ class SmallerPictureRuleTest(unittest.TestCase):
         self.assertEqual(wheel_smaller_images(), converter)
 
 
+# The extension of each type in "Convert to > PDF" for office files. A type added to that menu needs a line here.
+OFFICE_MENU = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/msword": "doc",
+    "application/vnd.oasis.opendocument.text": "odt",
+    "application/rtf": "rtf",
+    "text/rtf": "rtf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.oasis.opendocument.spreadsheet": "ods",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/vnd.ms-powerpoint": "ppt",
+    "application/vnd.oasis.opendocument.presentation": "odp",
+}
+
+
+def menu_types(name):
+    text = (ROOT / "convert" / name).read_text()
+    return re.search(r"^MimeType=(.*)$", text, re.M).group(1).strip(";").split(";")
+
+
+def menu_actions(name):
+    text = (ROOT / "convert" / name).read_text()
+    return re.search(r"^Actions=(.*)$", text, re.M).group(1).strip(";").split(";")
+
+
+class OfficeRightClickTest(unittest.TestCase):
+    """The format wheel is in the right-click menu of every file the office "Convert to" menu is in."""
+
+    def test_every_office_menu_type_has_the_format_wheel(self):
+        office = menu_types("nizho-convert-office.desktop")
+        self.assertEqual(set(office), set(OFFICE_MENU))
+        wheel = menu_types("nizho-wheel-servicemenu.desktop")
+        for mime in office:
+            with self.subTest(mime=mime):
+                self.assertIn(mime, wheel)
+
+    def test_the_wheel_and_the_converter_give_those_files_a_pdf(self):
+        self.assertEqual(set(cpp_list("office")), set(OFFICE_MENU.values()))
+        self.assertIn("pdf", wheel_slots()["office"])
+        for ext in set(OFFICE_MENU.values()):
+            with self.subTest(ext=ext):
+                self.assertIn("pdf", targets(f"file.{ext}"))
+
+    def test_the_edit_wheel_is_not_listed_for_office_types(self):
+        # (.rtf is also a kind of plain text, so the text/plain line still brings the text editor to it.)
+        edit = menu_types("nizho-wheel-edit-servicemenu.desktop")
+        for mime in OFFICE_MENU:
+            with self.subTest(mime=mime):
+                self.assertNotIn(mime, edit)
+
+    def test_each_wheel_menu_file_has_its_own_entry_only(self):
+        self.assertEqual(menu_actions("nizho-wheel-servicemenu.desktop"), ["wheel"])
+        self.assertEqual(menu_actions("nizho-wheel-edit-servicemenu.desktop"), ["wheel_edit"])
+
+    def test_the_image_and_the_rpm_install_both_wheel_menu_files(self):
+        for where in ("Containerfile", "convert/packaging/nizho-convert.spec"):
+            text = (ROOT / where).read_text()
+            for name in ("nizho-wheel-servicemenu.desktop", "nizho-wheel-edit-servicemenu.desktop"):
+                with self.subTest(where=where, name=name):
+                    self.assertRegex(text, r"(?m)^(COPY|install -Dm644) convert/%s " % re.escape(name))
+
+
 class EditToolsTest(unittest.TestCase):
     """Every edit the edit wheel can show has a name on the ring and something that runs it."""
 
