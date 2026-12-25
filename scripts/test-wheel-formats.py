@@ -156,6 +156,48 @@ class OfficeRightClickTest(unittest.TestCase):
                     self.assertRegex(text, r"(?m)^(COPY|install -Dm644) convert/%s " % re.escape(name))
 
 
+# Kinds of the listed office types (by the shared MIME database) that nizho-convert does not accept. The menus
+# match by that inheritance, so each has to be excluded by name.
+NOT_CONVERTED = {
+    "application/vnd.ms-word.document.macroEnabled.12": "docm",
+    "application/msword-template": "dot",
+    "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsm",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12": "xlsb",
+    "application/vnd.ms-excel.addin.macroEnabled.12": "xlam",
+    "application/vnd.ms-powerpoint.presentation.macroEnabled.12": "pptm",
+}
+
+
+def excluded_types(name):
+    text = (ROOT / "convert" / name).read_text()
+    m = re.search(r"^ExcludeServiceTypes=(.*)$", text, re.M)
+    return set(m.group(1).split(",")) if m else set()   # KIO splits this key at commas, not at ";"
+
+
+class NotConvertedTest(unittest.TestCase):
+    def test_no_pdf_is_offered_for_macro_files_and_templates(self):
+        for menu in ("nizho-convert-office.desktop", "nizho-wheel-servicemenu.desktop"):
+            for mime, ext in NOT_CONVERTED.items():
+                with self.subTest(menu=menu, ext=ext):
+                    self.assertNotIn("pdf", targets(f"file.{ext}"))
+                    self.assertIn(mime, excluded_types(menu))
+
+    def test_the_list_covers_every_kind_of_a_listed_type(self):
+        database = Path("/usr/share/mime/packages/freedesktop.org.xml")
+        if not database.is_file():
+            self.skipTest("no shared MIME database here")
+        import xml.etree.ElementTree as ET
+        ns = "{http://www.freedesktop.org/standards/shared-mime-info}"
+        parents = {t.get("type"): [s.get("type") for s in t.findall(ns + "sub-class-of")]
+                   for t in ET.parse(database).getroot()}
+
+        def is_office(mime):
+            return any(p in OFFICE_MENU or is_office(p) for p in parents.get(mime, []))
+
+        kinds = {mime for mime in parents if mime not in OFFICE_MENU and is_office(mime)}
+        self.assertLessEqual(kinds, set(NOT_CONVERTED))
+
+
 class EditToolsTest(unittest.TestCase):
     """Every edit the edit wheel can show has a name on the ring and something that runs it."""
 
