@@ -9,6 +9,7 @@
 // Shutting down or restarting: the beats play backwards (the tagline goes, the line closes, the
 // letters sink, the line draws back in), the ribbon lifts off and flies back out the way it came,
 // and the two stones breathe there until the power goes.
+// When the same disk question comes back after an answer, one line under the box says so.
 // While a password prompt shows, the line and the tagline are hidden so the prompt stays clear, and
 // everything else goes on: the opening finishes and the glint keeps coming. When the prompt goes,
 // the line and the tagline fade back in.
@@ -29,6 +30,7 @@ Window.SetBackgroundBottomColor(0.020, 0.024, 0.035);
 // @FRAMES@
 global.PROMPT_DY = 270;
 global.BOX_DY = 326;
+global.AGAIN_DY = 380;
 global.STATUS_DY = 270;
 global.MSG_DY = 420;
 global.STORY = 6.3;                           // the last beat (the glint across the name) ends here
@@ -108,6 +110,25 @@ fun prompt_words(text) {
     local.what = text.SubString(13, local.e);
     if (local.what == "LUKS2 token PIN") local.what = "PIN";
     return "Enter the " + local.what + " to unlock the disk";
+}
+
+// The line under the box when a question comes back after an answer, or "" when nothing can be said
+// truthfully. All the script is told is the question's text, so that has to carry it:
+// - "Please enter ... for disk NAME:" names the disk. systemd-cryptsetup asks it again only after
+//   it has tried the answer on that disk and failed, so the answer did not unlock it.
+// - The PIN questions name no disk. The same words can come back for a second disk whose PIN
+//   differs, and whether the first PIN was tried there depends on the kernel keyring. So this one
+//   says only what the question itself shows: a disk is still locked.
+// Any other question gets no line.
+fun again_words(text) {
+    if (text.SubString(0, 13) != "Please enter ") return "";
+    if (str_find(text, " for disk ", 13) >= 0) return "That didn't unlock the disk. Try again.";
+    local.e = str_find(text, ":", 13);
+    if (local.e < 0) return "";
+    local.what = text.SubString(13, local.e);
+    if (local.what == "LUKS2 token PIN" || local.what == "TPM2 PIN" || local.what == "security token PIN")
+        return "The disk is still locked. Enter its PIN.";
+    return "";
 }
 
 // CSS cubic-bezier(X1, Y1, X2, Y2) at X (0..1), by bisection.
@@ -315,6 +336,12 @@ global.dotmax = 32;
 dot.src = Image("dot.png");
 for (i = 0; i < global.dotmax; i++) dot[i] = sprite_at(21);
 global.dotcount = 0;
+again.sprite = sprite_at(20);                 // "That didn't unlock the disk. Try again."
+global.again_text = "";                       // what it says now ("": nothing)
+global.ask_text = "";                         // the question that is open, as Plymouth gave it
+global.ask_typed = 0;                         // 1 while there is something in its box
+global.prev_text = "";                        // the question before it, and whether that one
+global.prev_typed = 0;                        // had something in its box when it closed
 
 // --- layout: (re)scale and position everything for the current screen ------------------------------
 fun layout() {
@@ -358,6 +385,7 @@ fun layout() {
     if (global.prompt.image) put(prompt.sprite, global.prompt.image, 0, global.PROMPT_DY);
     if (global.msg.image) put(msg.sprite, global.msg.image, 0, global.MSG_DY);
     draw_dots(global.dotcount);
+    show_again(global.again_text);
 }
 
 fun draw_bar() {
@@ -510,7 +538,45 @@ fun draw_dots(n) {
     global.dotcount = n;
 }
 
+// The line under the box, in the look of the boot messages. "" takes it away.
+fun show_again(text) {
+    global.again_text = text;
+    if (text == "") {
+        again.sprite.SetOpacity(0);
+    } else {
+        global.again.image = label(text, 17, 0.70, 0.73, 0.78);
+        again.sprite.SetImage(global.again.image);
+        put(again.sprite, global.again.image, 0, global.AGAIN_DY);
+        again.sprite.SetOpacity(1);
+    }
+}
+
+// The open question is over: remember it for the next one.
+fun close_question() {
+    global.prev_text = global.ask_text;
+    global.prev_typed = global.ask_typed;
+    global.ask_text = "";
+    global.ask_typed = 0;
+    if (global.again_text != "") show_again("");
+}
+
+// Plymouth calls this for a new question and again at every key. A question is new when none was
+// open or its text differs. It gets the line when the one before it had the very same text and
+// closed with something in the box; the line goes at the first key. An empty box does not count:
+// systemd's agent throws an empty answer away and shows the question again with nothing tried.
 fun display_password_callback(prompt_text, bullets) {
+    if (global.prompting != 1 || prompt_text != global.ask_text) {
+        if (global.prompting == 1) close_question();
+        global.ask_text = prompt_text;
+        local.words = "";
+        if (prompt_text == global.prev_text && global.prev_typed == 1) local.words = again_words(prompt_text);
+        show_again(local.words);
+    }
+    global.ask_typed = 0;
+    if (bullets > 0) {
+        global.ask_typed = 1;
+        if (global.again_text != "") show_again("");
+    }
     text = prompt_words(prompt_text);
     if (text == "") text = "Enter the passphrase to unlock this disk";
     show_prompt(text);
@@ -520,6 +586,9 @@ fun display_password_callback(prompt_text, bullets) {
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 
 fun display_question_callback(prompt_text, entry) {
+    close_question();
+    global.prev_text = "";
+    global.prev_typed = 0;
     show_prompt(prompt_words(prompt_text));
     draw_dots(0);
     global.dots.image = label(entry, 26, 0.09, 0.78, 0.52);
@@ -532,6 +601,7 @@ Plymouth.SetDisplayQuestionFunction(display_question_callback);
 // After the answer is accepted: clear the prompt so it doesn't linger.
 fun display_normal_callback() {
     if (global.prompting == 1) global.cleared_at = global.tlast;
+    if (global.prompting == 1) close_question();
     global.prompting = 0;
     global.settled = 0;
     prompt.sprite.SetOpacity(0);
