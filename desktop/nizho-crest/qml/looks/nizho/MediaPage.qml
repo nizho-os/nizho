@@ -4,8 +4,8 @@ import "Icons.js" as Icons
 // The Home page while it holds media only: the picture at the left, then title, artist, position,
 // previous, play or pause, next, and the players when there is more than one. Without a picture
 // the column takes the width.
-// With no player it says so, and that Nizho's own Firefox is not among the apps that report (its
-// sandbox has no session bus): "No music playing" would be false for music in the default browser.
+// With no player it says so, and that a private Firefox session is not among the apps that report (it
+// gets no media player name): "No music playing" would be false for music in that session.
 // While the screen is shared or recorded, or Crest cannot tell because the privacy dots are not running or
 // have no reading (media.hidden, media.hiddenWhy), it names nothing: no title, artist, cover, app
 // icon or player name. It says why in one line, and the controls stay.
@@ -108,7 +108,7 @@ Item {
             elide: Text.ElideRight
             maximumLineCount: page.note ? 2 : 1
             clip: true
-            text: !page.media.available ? "Music apps that report to the desktop show up here. Nizho's Firefox does not."
+            text: !page.media.available ? "Music apps that report to the desktop show up here. A private Firefox session does not."
                 : page.hidden ? page.hiddenLine : page.media.artist
             color: page.look.ink2
             font.pixelSize: 15

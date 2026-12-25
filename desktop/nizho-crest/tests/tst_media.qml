@@ -182,15 +182,15 @@ TestCase {
         compare(buttons(page).length, 0)
     }
 
-    // Nizho's Firefox never reports to Crest (its sandbox has no session bus), so with music in the
-    // default browser "No music playing" would be false. The page says what it can know.
+    // A private Firefox session never reports to Crest (it gets no media player name), so with music
+    // in it "No music playing" would be false. The page says what it can know.
     function test_no_player_says_only_what_is_true() {
         fake.available = false; fake.title = ""; fake.artist = ""
         fake.canToggle = false; fake.canPrevious = false; fake.canNext = false
         var page = createTemporaryObject(pageC, tc)
         var shown = texts(page).filter(function (t) { return t.visible })
         compare(shown.map(function (t) { return t.text }).join("|"),
-                "No player to show|Music apps that report to the desktop show up here. Nizho's Firefox does not.")
+                "No player to show|Music apps that report to the desktop show up here. A private Firefox session does not.")
         for (var i = 0; i < shown.length; i++) {
             verify(!shown[i].truncated, "all of it is readable: " + shown[i].text)
             verify(!/No music|not playing|nothing is playing/i.test(shown[i].text))
