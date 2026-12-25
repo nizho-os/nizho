@@ -622,6 +622,9 @@ def image_worker(src, dst, fmt):
             im = flat
         elif fmt in ("jpg", "pdf", "bmp") and im.mode != "RGB":
             im = im.convert("RGB")
+        elif fmt == "tiff" and im.mode in ("P", "PA"):
+            # A colour table shorter than 256 entries (most GIFs) cannot be written to a TIFF.
+            im = im.convert("RGBA" if im.mode == "PA" or "transparency" in im.info else "RGB")
         names = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF", "bmp": "BMP"}
         if fmt == "tiff":
             save_tiff(im, dst, compression="tiff_adobe_deflate")

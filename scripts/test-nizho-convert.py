@@ -1440,6 +1440,22 @@ class NewPictureFormatsTest(unittest.TestCase):
         im = self.open("logo.tiff")
         self.assertEqual((im.mode, im.getpixel((2, 2))[3], im.getpixel((60, 40))), ("RGBA", 0, (220, 40, 60, 255)))
 
+    def test_tiff_from_pictures_with_few_colours(self):
+        # A GIF, or a PNG with a short colour table, failed: "Tag value does not match libtiff field definition".
+        from PIL import Image
+        few = self.open("logo.png").convert("RGB").convert("P", palette=Image.Palette.ADAPTIVE, colors=40)
+        few.save(self.dir / "few.gif")
+        few.save(self.dir / "clear.png", transparency=few.getpixel((2, 2)))
+        for name, mode, corner in (("few.gif", "RGB", None), ("clear.png", "RGBA", 0)):
+            with self.subTest(name=name):
+                done = convert("tiff", str(self.dir / name))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                im = self.open(Path(name).stem + ".tiff")
+                self.assertEqual((im.mode, im.size), (mode, few.size))
+                self.assertTrue(all(abs(x - y) < 12 for x, y in zip(im.getpixel((60, 40)), (220, 40, 60))), im.getpixel((60, 40)))
+                if corner is not None:
+                    self.assertEqual(im.getpixel((2, 2))[3], corner)
+
     def test_bmp_puts_white_behind_see_through_parts(self):
         self.assertEqual(convert("bmp", str(self.logo)).returncode, 0)
         im = self.open("logo.bmp")
