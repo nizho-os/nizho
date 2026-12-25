@@ -1,6 +1,6 @@
 //! The "running on battery" line, and keeping it true while its page is on screen.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,36 +12,65 @@ use crate::backend::{self, Power};
 /// How often the charger is read while a page that shows the line is on screen.
 const EVERY: Duration = Duration::from_secs(2);
 
+/// What the line says.
+#[derive(Clone, PartialEq)]
+pub enum Say {
+    Nothing,
+    Text(&'static str),
+    /// A first sentence that stands out, then the rest.
+    Low(String, &'static str),
+}
+
+impl Say {
+    /// `text` while the computer runs on battery.
+    pub fn on_battery(p: &Power, text: &'static str) -> Self {
+        if p.on_battery() { Self::Text(text) } else { Self::Nothing }
+    }
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Nothing => 0,
+            Self::Text(_) => 1,
+            Self::Low(..) => 2,
+        }
+    }
+}
+
 /// A line that is on screen only while the computer runs on battery.
 pub struct PowerLine {
     /// What is shown or hidden as a whole: the line, or the box it shares.
     area: gtk4::Widget,
-    line: gtk4::Widget,
-    /// Other lines share the box, so it stays when this one goes.
+    label: gtk4::Label,
+    /// Other lines share the area, so it stays when this one goes.
     shared: bool,
-    text: &'static str,
-    on: Cell<bool>,
+    said: RefCell<Say>,
 }
 
 impl PowerLine {
-    /// Hidden until `show(true)`.
-    pub fn new(area: &impl IsA<gtk4::Widget>, line: &impl IsA<gtk4::Widget>, shared: bool, text: &'static str) -> Self {
-        line.set_visible(false);
+    /// Hidden until `show` says otherwise.
+    pub fn new(area: &impl IsA<gtk4::Widget>, label: gtk4::Label, shared: bool) -> Self {
+        label.set_visible(false);
         area.set_visible(shared);
-        Self { area: area.clone().upcast(), line: line.clone().upcast(), shared, text, on: Cell::new(false) }
+        Self { area: area.clone().upcast(), label, shared, said: RefCell::new(Say::Nothing) }
     }
 
-    /// Follows the real state. A screen reader is told once, when the line appears.
-    pub fn show(&self, on: bool) {
-        if self.on.replace(on) == on {
+    /// Follows the real state. A screen reader is told when the line appears and when the
+    /// battery becomes low, not at every change of the number.
+    pub fn show(&self, say: Say) {
+        let was = self.said.replace(say.clone());
+        if was == say {
             return;
         }
         keep_place(below(&self.area), || {
-            self.line.set_visible(on);
-            self.area.set_visible(on || self.shared);
+            match &say {
+                Say::Nothing => {}
+                Say::Text(t) => self.label.set_text(t),
+                Say::Low(first, rest) => self.label.set_markup(&format!("<span weight=\"600\">{}</span> {}", glib::markup_escape_text(first), glib::markup_escape_text(rest))),
+            }
+            self.label.set_visible(say != Say::Nothing);
+            self.area.set_visible(say != Say::Nothing || self.shared);
         });
-        if on {
-            announce(&self.area, self.text);
+        if say.rank() > was.rank() {
+            announce(&self.area, &self.label.text());
         }
     }
 }

@@ -28,7 +28,7 @@ use backend::{Choice, Disk, Event, Outcome, Plan, Said};
 use gtk4::{gio, glib};
 use libadwaita as adw;
 use look::sp;
-use power::PowerLine;
+use power::{PowerLine, Say};
 
 const APP_ID: &str = "org.nizho.install";
 const PLAN_FILE: &str = "/run/nizho-install/plan.json";
@@ -48,6 +48,26 @@ const STEPS: &[(&str, &str)] = &[
 const POWER_BEFORE: &str = "This computer is running on battery. Connect the charger before installing.";
 const POWER_REVIEW: &str = "This computer is running on battery. Connect the charger first. If the computer switches off during the install, Nizho is left half-installed.";
 const POWER_INSTALLING: &str = "This computer is running on battery. Connect the charger. If the computer switches off before the install finishes, Nizho is left half-installed.";
+/// On the review when the battery is also low, after a first sentence with the percentage.
+const POWER_LOW: &str = "Connect the charger first. If it is plugged in, check the cable and the socket. If the computer switches off during the install, Nizho is left half-installed.";
+
+fn low_battery(percent: u8) -> String {
+    format!("The battery is at {percent}% and no charger is detected.")
+}
+
+/// The review's battery line.
+fn review_says(p: &backend::Power) -> Say {
+    match p.low() {
+        Some(n) => Say::Low(low_battery(n), POWER_LOW),
+        None => Say::on_battery(p, POWER_REVIEW),
+    }
+}
+
+/// The text label a row or box from `dot_line` or `warnbox` holds; the battery line is the
+/// first one in a box.
+fn first_label(w: &gtk4::Box) -> gtk4::Label {
+    std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| c.downcast().ok()).expect("a label")
+}
 
 fn main() {
     let mut flags = gio::ApplicationFlags::empty();
@@ -317,6 +337,8 @@ struct App {
     review_body: gtk4::Box,
     /// Its battery line; None while there is no plan on screen.
     review_power: RefCell<Option<PowerLine>>,
+    /// The question about installing on a low battery, while it is open.
+    low_dialog: RefCell<Option<adw::AlertDialog>>,
     // installing
     step_rows: Vec<StepRow>,
     log_lbl: gtk4::Label,
@@ -411,13 +433,13 @@ impl App {
             "",
         ));
         before.append(&dot_line(
-            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines. No Nizho install on a real laptop is recorded yet.",
+            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines and on one laptop.",
             "",
         ));
         let row = dot_line(POWER_BEFORE, "erase");
         before.append(&row);
-        let line = PowerLine::new(&row, &row, false, POWER_BEFORE);
-        power::follow(&wbody, move |p| line.show(p.on_battery()));
+        let line = PowerLine::new(&row, first_label(&row), false);
+        power::follow(&wbody, move |p| line.show(Say::on_battery(p, POWER_BEFORE)));
         wbody.append(&before);
         let wsub = label("Nothing is written to any disk until you confirm on the review page.", "oobe-sub");
         pages.add_named(&page("Before you install", &wsub, &wbody), Some("welcome"));
@@ -499,8 +521,8 @@ impl App {
         let warn = warnbox(&[POWER_INSTALLING.into()]);
         warn.set_margin_top(sp(8));
         ibody.append(&warn);
-        let line = PowerLine::new(&warn, &warn.first_child().expect("the line"), false, POWER_INSTALLING);
-        power::follow(&ibody, move |p| line.show(p.on_battery()));
+        let line = PowerLine::new(&warn, first_label(&warn), false);
+        power::follow(&ibody, move |p| line.show(Say::on_battery(p, POWER_INSTALLING)));
         let details = gtk4::Expander::new(Some("Details"));
         details.add_css_class("ai-adv");
         details.set_margin_top(sp(20));
@@ -571,6 +593,7 @@ impl App {
             enc_sub: esub,
             review_body,
             review_power: RefCell::new(None),
+            low_dialog: RefCell::new(None),
             step_rows,
             log_lbl,
             done_body,
@@ -622,8 +645,9 @@ impl App {
             let a = a.clone();
             power::follow(&a.review_body.clone(), move |p| {
                 if let Some(line) = &*a.review_power.borrow() {
-                    line.show(p.on_battery());
+                    line.show(review_says(p));
                 }
+                a.low_dialog_follow(p);
             });
         }
         {
@@ -768,7 +792,7 @@ impl App {
                 self.go("review");
                 self.load_plan();
             }
-            "review" => self.confirm_install(),
+            "review" => self.ask_low_battery(),
             "done" => self.restart(),
             "failed" => {
                 {
@@ -1035,7 +1059,7 @@ impl App {
         self.review_body.append(&head);
         let warn = warnbox(&[vec![POWER_REVIEW.to_string()], p.warnings.clone()].concat());
         self.review_body.append(&warn);
-        let line = PowerLine::new(&warn, &warn.first_child().expect("the line"), !p.warnings.is_empty(), POWER_REVIEW);
+        let line = PowerLine::new(&warn, first_label(&warn), !p.warnings.is_empty());
         let group = |title: &str| {
             let g = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
             g.set_margin_top(sp(14));
@@ -1084,13 +1108,59 @@ impl App {
         self.review_body.append(&security);
         // Not on screen yet: it is read when the page is.
         if self.review_body.is_mapped() {
-            line.show(backend::power().on_battery());
+            line.show(review_says(&backend::power()));
         }
         self.review_power.replace(Some(line));
         self.st.borrow_mut().plan = Some(p);
         self.refresh();
         if self.preview.is_some() {
             self.auto();
+        }
+    }
+
+    /// Asks once before installing on a low battery. It never refuses: the reading can be wrong.
+    fn ask_low_battery(self: &Rc<Self>) {
+        let p = backend::power();
+        if p.low().is_none() {
+            self.confirm_install();
+            return;
+        }
+        let d = adw::AlertDialog::new(None, None);
+        d.add_response("cancel", "Not yet");
+        d.add_response("install", "Install anyway");
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let a = self.clone();
+        d.connect_response(None, move |_, r| {
+            a.low_dialog.take();
+            if r == "install" {
+                a.confirm_install();
+            }
+        });
+        self.low_dialog.replace(Some(d.clone()));
+        self.low_dialog_follow(&p);
+        d.present(Some(&self.window));
+    }
+
+    /// Keeps the open question true when the charger is connected or the battery goes down.
+    fn low_dialog_follow(&self, p: &backend::Power) {
+        let Some(d) = &*self.low_dialog.borrow() else { return };
+        let answer = |label: &str, look| {
+            d.set_response_label("install", label);
+            d.set_response_appearance("install", look);
+        };
+        if let Some(n) = p.low() {
+            answer("Install anyway", adw::ResponseAppearance::Destructive);
+            d.set_heading(Some("Install on a low battery?"));
+            d.set_body(&format!("{} If the computer switches off during the install, Nizho is left half-installed.", low_battery(n)));
+        } else if p.charger == Some(true) {
+            answer("Install Nizho", adw::ResponseAppearance::Default);
+            d.set_heading(Some("Install now?"));
+            d.set_body("The charger is connected.");
+        } else if let (true, Some(n)) = (p.on_battery(), p.percent) {
+            answer("Install Nizho", adw::ResponseAppearance::Default);
+            d.set_heading(Some("Install now?"));
+            d.set_body(&format!("The computer runs on its battery, at {n} %. Connect the charger if you can."));
         }
     }
 
@@ -1464,10 +1534,11 @@ mod tests {
             std::fs::write(dir.join("AC/online"), if on { "1" } else { "0" }).unwrap();
             std::fs::write(dir.join("BAT0/status"), if on { "Charging" } else { "Discharging" }).unwrap();
         };
-        std::fs::write(dir.join("BAT0/capacity"), "8").unwrap();
+        std::fs::write(dir.join("BAT0/capacity"), "80").unwrap();
         charger(true);
         std::env::set_var("NIZHO_INSTALL_POWER", &dir);
         std::env::set_var("NIZHO_INSTALL_PREVIEW", "welcome");
+        std::env::set_var("NIZHO_INSTALL_BACKEND", "/usr/bin/false");
         std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
         let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).expect("GTK display");
@@ -1492,22 +1563,22 @@ mod tests {
         };
         charger(false);
         a.show(1, false);
-        a.fill_check(Said::Ok(report("Running on battery. Battery at 8%.")));
+        a.fill_check(Said::Ok(report("Running on battery. Battery at 80%.")));
         assert!(run(WITHIN, || shown(&w, "Needs action").is_some()));
         a.next.grab_focus();
         assert!(shown(&w, "1 needs action · 0 could not be checked · 2 fine").is_some());
         charger(true);
-        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 8%.").is_some()), "plugged in on the check, the line stayed");
+        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 80%.").is_some()), "plugged in on the check, the line stayed");
         assert!(shown(&w, "Needs action").is_none() && shown(&w, "0 need action · 0 could not be checked · 3 fine").is_some());
         charger(false);
-        assert!(run(WITHIN, || shown(&w, "Running on battery. Battery at 8%.").is_some()), "unplugged on the check, no line");
+        assert!(run(WITHIN, || shown(&w, "Running on battery. Battery at 80%.").is_some()), "unplugged on the check, no line");
         assert!(shown(&w, "Needs action").is_some() && shown(&w, "Connect the charger before installing.").is_some());
         assert_eq!(gtk4::prelude::GtkWindowExt::focus(&w), focus, "the keyboard focus moved");
         // Someone reading that very line keeps it.
-        let row = shown(&w, "Running on battery. Battery at 8%.").unwrap().ancestor(gtk4::ListBoxRow::static_type()).unwrap();
+        let row = shown(&w, "Running on battery. Battery at 80%.").unwrap().ancestor(gtk4::ListBoxRow::static_type()).unwrap();
         row.grab_focus();
         charger(true);
-        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 8%.").is_some()));
+        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 80%.").is_some()));
         assert!(row.is_focus(), "the line being read lost the focus");
         // Scrolled past the headings that change: what is being read stays where it is.
         let scrolled = |body: &gtk4::Box, last: &str| {
@@ -1519,7 +1590,7 @@ mod tests {
             adj
         };
         let y = |text: &str| shown(&w, text).unwrap().compute_point(&w, &gtk4::graphene::Point::zero()).unwrap().y();
-        let mut long: backend::Report = report("Running on battery. Battery at 8%.");
+        let mut long: backend::Report = report("Running on battery. Battery at 80%.");
         long.items.rotate_left(1);
         long.items.extend((0..30).map(|i| backend::CheckItem { id: format!("x{i}"), title: format!("Line {i}"), status: "fine".into(), detail: "d".into(), action: "".into() }));
         charger(false);
@@ -1569,6 +1640,56 @@ mod tests {
             assert_eq!(y(last), before, "the text being read moved");
         }
         assert_eq!(adj.upper(), height);
+
+        // A low battery: said in the same box, and asked about before installing.
+        let capacity = |n: &str| std::fs::write(dir.join("BAT0/capacity"), n).unwrap();
+        let low = |n: u8| format!("{} {POWER_LOW}", low_battery(n));
+        a.fill_review(Said::Ok(plan(3, &[OTHER])));
+        capacity("24");
+        assert!(run(WITHIN, || shown(&w, &low(24)).is_some()), "24% on battery is not said to be low");
+        assert!(shown(&w, OTHER).is_some());
+        capacity("8");
+        assert!(run(WITHIN, || shown(&w, &low(8)).is_some()), "the percentage does not follow");
+        let press = |name: &str| {
+            fn button(w: &gtk4::Widget, name: &str) -> Option<gtk4::Button> {
+                if let Some(b) = w.downcast_ref::<gtk4::Button>().filter(|b| b.label().as_deref() == Some(name) && b.is_mapped()) {
+                    return Some(b.clone());
+                }
+                std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| button(&c, name))
+            }
+            assert!(run(WITHIN, || button(w.upcast_ref(), name).is_some()), "no button {name}");
+            button(w.upcast_ref(), name).unwrap().emit_clicked();
+        };
+        let question = || w.visible_dialog().and_downcast::<adw::AlertDialog>();
+        press("Install Nizho");
+        assert!(run(WITHIN, || question().is_some()), "8% on battery, not asked");
+        assert!(!a.st.borrow().installing);
+        let d = question().unwrap();
+        assert_eq!((d.default_response().as_deref(), d.close_response().as_str()), (Some("cancel"), "cancel"));
+        assert!(d.body().starts_with("The battery is at 8% and no charger is detected."));
+        charger(true);
+        assert!(run(WITHIN, || d.body() == "The charger is connected."), "the open question no longer says what is true");
+        press("Not yet");
+        assert!(run(WITHIN, || question().is_none()) && a.name() == "review" && !a.st.borrow().installing);
+        // With the charger, or with enough charge, nothing is asked.
+        let installs = |ask: bool| {
+            a.show(4, false);
+            a.fill_review(Said::Ok(plan(3, &[])));
+            press("Install Nizho");
+            assert_eq!(question().is_some(), ask);
+            if ask {
+                press("Install anyway");
+            }
+            assert!(run(WITHIN, || a.name() != "review"), "it did not install");
+            // The stand-in backend stops at once: nothing is installed.
+            assert!(run(WITHIN, || a.name() == "failed" && !a.st.borrow().installing));
+            run(600, || false);
+        };
+        installs(false);
+        charger(false);
+        installs(true);
+        capacity("25");
+        installs(false);
 
         // Installing: unplugging adds the line and touches nothing else.
         charger(true);

@@ -369,6 +369,9 @@ pub fn keymaps() -> Vec<String> {
     }
 }
 
+/// Below this, installing on battery is asked about first. A round number, not a measured one.
+const LOW_BATTERY: u8 = 25;
+
 /// The battery and the charger, as the screens show them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Power {
@@ -383,6 +386,11 @@ impl Power {
     /// A computer without a battery, or one that says nothing either way, is not "on battery".
     pub fn on_battery(&self) -> bool {
         self.battery && self.charger == Some(false)
+    }
+
+    /// The battery's percentage when it is low and nothing charges it.
+    pub fn low(&self) -> Option<u8> {
+        self.percent.filter(|n| self.on_battery() && *n < LOW_BATTERY)
     }
 }
 
@@ -820,6 +828,14 @@ mod tests {
             assert!(!on_battery_with(&[AC_OFF, ("BAT0", &idle), ("BAT1", &up)]));
             assert!(!on_battery_with(&[("AC", &[("type", "Mains"), ("online", "1")]), ("BAT0", &idle), ("BAT1", &run)]));
         }
+    }
+
+    #[test]
+    fn a_low_battery_counts_only_without_a_charger() {
+        let p = |charger, percent| Power { battery: true, charger, percent }.low();
+        assert_eq!(p(Some(false), Some(8)), Some(8));
+        assert_eq!((p(Some(false), Some(24)), p(Some(false), Some(25))), (Some(24), None));
+        assert_eq!((p(Some(true), Some(8)), p(None, Some(8)), p(Some(false), None)), (None, None, None));
     }
 
     #[test]
