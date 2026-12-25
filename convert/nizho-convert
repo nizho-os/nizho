@@ -721,7 +721,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             # LibreOffice does the work, inside the same sandbox, on a copy with a plain name.
             work = scratch / f"in{src.suffix.lower()}"
             shutil.copyfile(src, work)
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", "--convert-to", "pdf", "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)
             made = [scratch / "in.pdf"]
@@ -736,7 +736,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             except UnicodeDecodeError:
                 charset = "MS_1252"
             out_filter = {"docx": "docx:MS Word 2007 XML", "pdf": "pdf:writer_pdf_Export", "odt": "odt:writer8"}[fmt]
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", f"--infilter=Text (encoded):{charset},LF,,,", "--convert-to", out_filter,
                           "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)
@@ -751,7 +751,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
                                    "use Text (read by OCR) to get its words")
             work = scratch / "in.pdf"
             shutil.copyfile(src, work)
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", "--infilter=writer_pdf_import", "--convert-to",
                           "docx:MS Word 2007 XML", "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)

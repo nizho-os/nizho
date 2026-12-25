@@ -759,6 +759,20 @@ class NizhoConvertTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.dir / "data.pdf").read_bytes().startswith(b"%PDF"))
 
+    @unittest.skipUnless(shutil.which("soffice"), "needs LibreOffice (Nizho has it)")
+    def test_documents_convert_in_a_folder_with_a_space_in_its_name(self):
+        folder = self.dir / "My reports"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("Words kept from a folder with a space\n")
+        r = convert("odt", str(folder / "notes.txt"))        # plain text, read by LibreOffice
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (folder / "notes.txt").unlink()
+        r = convert("pdf", str(folder / "notes.odt"))        # an office file
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = convert("docx", str(folder / "notes.pdf"))       # PDF back to Word
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["notes.docx", "notes.odt", "notes.pdf"])
+
     @unittest.skipUnless("libmp3lame" in encoders(), "this ffmpeg has no MP3 encoder (Nizho's does)")
     def test_smaller_sound_is_an_mp3_and_a_small_mp3_is_refused(self):
         wav = self.dir / "tone.wav"
