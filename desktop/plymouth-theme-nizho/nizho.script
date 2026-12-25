@@ -6,9 +6,8 @@
 // line opens in the middle and OPERATING SYSTEM settles into the gap, and a glint runs once across
 // the name (6.3 s). Then it rests, and about every 4 s a glint runs along the ribbon, so a slow
 // start still shows that something is happening.
-// Shutting down or restarting: the beats play backwards (the tagline goes, the line closes, the
-// letters sink, the line draws back in), the ribbon lifts off and flies back out the way it came,
-// and the two stones breathe there until the power goes.
+// Shutting down or restarting: the whole mark fades in and stays, slowly dimming and brightening
+// until the power goes. Nothing moves.
 // When the same disk question comes back after an answer, one line under the box says so.
 // While a password prompt shows, the line and the tagline are hidden so the prompt stays clear, and
 // everything else goes on: the opening finishes and the glint keeps coming. When the prompt goes,
@@ -35,7 +34,6 @@ global.STATUS_DY = 270;
 global.MSG_DY = 420;
 global.STORY = 6.3;                           // the last beat (the glint across the name) ends here
 global.LAST = (global.NA - 1) / global.FPS;   // story time of the last opening frame
-global.HOLD = 0.55;                           // shutdown ends on this moment: the stones alone
 
 // Screen geometry. The display often changes size during boot (firmware framebuffer -> real GPU
 // driver at native resolution), so layout() runs again whenever the size changes.
@@ -429,22 +427,17 @@ fun rest(r) {
 }
 
 // --- shutting down or restarting ------------------------------------------------------------------
-// The beats play backwards in the first 0.95 s (the tagline goes, the line closes, the letters sink,
-// the line draws back in); the ribbon flies back out from 0.8 s on.
+// The whole mark, without the name: it fades in over 0.5 s, then breathes, one breath every 3 s.
 fun leave(t) {
     global.settled = 0;
-    show_tag(1 - ease(seg(t, 0, 0.3)));
-    show_line(1 - eio(seg(t, 0.5, 0.95)), 1 - eio(seg(t, 0, 0.55)));
-    for (local.k = 0; local.k < 5; local.k++) {
-        show_letter(local.k, 1 - ease(seg(t, 0.1 + 0.04 * local.k, 0.45 + 0.04 * local.k)));
-    }
+    show_tag(0);
+    show_line(0, 0);
+    for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 0);
     show_wglint(-1);
     show_glint(-1, 0);
-    T = global.LAST - (global.LAST - global.HOLD) * inout(seg(t, 0.8, 2.75));
-    op = 1;
-    if (t > 2.75) op = 0.65 + 0.35 * Math.Cos(2 * Math.Pi * (t - 2.75) / 3.0);
-    show_frame(T, op);
-    status.sprite.SetOpacity(seg(t, 1.75, 2.15));
+    local.b = Math.Max(0, t - 0.5);
+    show_frame(global.LAST, ease(seg(t, 0, 0.5)) * (0.65 + 0.35 * Math.Cos(2 * Math.Pi * local.b / 3.0)));
+    status.sprite.SetOpacity(seg(t, 0.2, 0.6));
 }
 
 // --- the refresh loop (50 times a second) --------------------------------------------------------------
