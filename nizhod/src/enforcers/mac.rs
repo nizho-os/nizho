@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use crate::config::Config;
 use crate::error::NizhodError;
 use crate::state::SharedState;
@@ -6,10 +8,12 @@ use super::AsyncEnforcer;
 const NM_CONF: &str = "/etc/NetworkManager/conf.d/00-nizho-mac-random.conf";
 const NM_CONF_CONTENT: &str = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=stable\n";
 
-pub struct MacEnforcer;
+pub struct MacEnforcer {
+    seen: Mutex<Option<String>>,
+}
 
 impl MacEnforcer {
-    pub fn new(_cfg: &Config) -> Self { Self }
+    pub fn new(_cfg: &Config) -> Self { Self { seen: Mutex::new(None) } }
 }
 
 #[async_trait::async_trait]
@@ -33,15 +37,20 @@ impl AsyncEnforcer for MacEnforcer {
         // No activated Ethernet/Wi-Fi connection exposes no address, so the
         // configuration alone decides. With connections up, every one must be
         // using a private address. A D-Bus failure counts as unconfirmed.
-        let active = match active_addresses_randomized().await {
+        let found = active_addresses_randomized().await;
+        let active = match &found {
             Ok(v) => v.unwrap_or(true),
             Err(e) => {
                 tracing::warn!("mac: could not read NetworkManager devices: {e}");
                 false
             }
         };
+        *self.seen.lock().unwrap_or_else(|p| p.into_inner()) =
+            configured.then(|| format!("{:?}", found.ok()));
         state.write().await.mac_randomization = configured && active;
     }
+
+    fn finding(&self) -> Option<String> { self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone() }
 }
 
 /// A connection where the user chose the real address (Settings > Internet) reads as not private,

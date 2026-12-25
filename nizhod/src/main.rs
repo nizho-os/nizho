@@ -63,6 +63,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
 
+    // Nobody listened to firewalld until now, so what the first pass could not confirm is looked at once more.
+    if failed.iter().any(|name| name == "firewall") {
+        firewall_changed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     // Check the firewall when firewalld reports a change (the full check also runs every 10 minutes).
     firewalld_watch::spawn(enforcers.clone(), shared.clone(), enforcement_lock.clone(), firewall_changed, firewall_watching);
 

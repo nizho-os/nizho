@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 
 pub type SharedState = Arc<RwLock<NizhodState>>;
@@ -47,8 +49,17 @@ impl NizhodState {
     }
 }
 
+/// A repair that did not help: when it ended, and what the check found right after it.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub at: Instant,
+    pub finding: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NizhodState {
+    /// Repairs that are not repeated for now, by control (reconcile.rs). Not published.
+    pub held: HashMap<&'static str, Held>,
     /// Unix seconds of the last completed reconcile; zero until one completes.
     pub last_check: u64,
     pub privacy_score: u8,
@@ -69,6 +80,7 @@ pub struct NizhodState {
 impl Default for NizhodState {
     fn default() -> Self {
         Self {
+            held: HashMap::new(),
             last_check: 0,
             privacy_score: 0,
             mac_randomization: false,

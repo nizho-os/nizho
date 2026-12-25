@@ -36,6 +36,9 @@ impl AsyncEnforcer for Ipv6Enforcer {
     async fn update_state(&self, state: &SharedState) {
         state.write().await.ipv6_privacy = verify_interfaces(std::path::Path::new("/proc/sys/net/ipv6/conf"));
     }
+
+    /// enforce() sets everything the check reads: if that is wrong again, somebody else changed it.
+    fn finding(&self) -> Option<String> { None }
 }
 
 fn verify_interfaces(root: &std::path::Path) -> bool {

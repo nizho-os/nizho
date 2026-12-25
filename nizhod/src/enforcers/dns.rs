@@ -48,6 +48,8 @@ pub struct DnsEnforcer {
     /// VPN links this run turned DNS over TLS off on, to turn it on again when they stop
     /// being a VPN with its own DNS for all names.
     vpn_tls_off: Mutex<BTreeSet<String>>,
+    /// The status the last check ended with.
+    last_status: Mutex<Option<DnsStatus>>,
 }
 
 /// Remembers which NetworkManager connections are using the per-network
@@ -511,6 +513,7 @@ impl DnsEnforcer {
             resync_tried: std::sync::atomic::AtomicBool::new(false),
             last_restart: Mutex::new(None),
             vpn_tls_off: Mutex::new(BTreeSet::new()),
+            last_status: Mutex::new(None),
         }
     }
 
@@ -1027,6 +1030,7 @@ impl AsyncEnforcer for DnsEnforcer {
             (DnsStatus::Encrypted, Some(r)) => r.into(),
             (other, _) => other,
         };
+        *self.last_status.lock().unwrap_or_else(|p| p.into_inner()) = Some(st.dns_status.clone());
         drop(st);
         // After an update: networks the user already allowed to use their own DNS get the
         // catch-all domain too, as the dashboard now gives them. Tried at every check until it
@@ -1034,6 +1038,19 @@ impl AsyncEnforcer for DnsEnforcer {
         if configured {
             route_user_exceptions_once("nmcli", Path::new(EXCEPTIONS_ROUTED)).await;
         }
+    }
+
+    fn finding(&self) -> Option<String> {
+        self.finding_with(&std::fs::read_to_string(RESOLVED_CONF).unwrap_or_default())
+    }
+}
+
+impl DnsEnforcer {
+    /// The status, when the resolver answered and `conf` is one of our two files.
+    fn finding_with(&self, conf: &str) -> Option<String> {
+        let status = self.last_status.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+        let ours = conf == self.conf_content(false) || conf == self.conf_content(true);
+        (ours && status != DnsStatus::Error).then(|| format!("{status:?}"))
     }
 }
 
@@ -1275,6 +1292,20 @@ fn strict_tls_scopes(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_resolver_that_does_not_answer_holds_no_repair_back() {
+        let e = DnsEnforcer::new(&Config::default());
+        let (ours, theirs) = (e.conf_content(false), "[Resolve]\n");
+        for (status, conf, held) in [
+            (DnsStatus::Degraded, ours.as_str(), true),
+            (DnsStatus::Error, ours.as_str(), false),
+            (DnsStatus::Degraded, theirs, false),
+        ] {
+            *e.last_status.lock().unwrap() = Some(status.clone());
+            assert_eq!(e.finding_with(conf).is_some(), held, "{status:?} {conf}");
+        }
+    }
+
     #[test]
     fn rejects_resolver_bypass_and_empty_configuration() {
         assert!(uses_stub_only("# local resolver\nnameserver 127.0.0.53\n"));

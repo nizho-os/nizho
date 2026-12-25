@@ -49,6 +49,9 @@ impl AsyncEnforcer for HostnameEnforcer {
     async fn update_state(&self, state: &SharedState) {
         state.write().await.hostname_privacy = self.matches();
     }
+
+    /// enforce() sets everything the check reads: if that is wrong again, somebody else changed it.
+    fn finding(&self) -> Option<String> { None }
 }
 
 #[cfg(test)]

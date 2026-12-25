@@ -1,13 +1,21 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::time::Instant;
 
-use crate::{enforcers::AsyncEnforcer, score, state::SharedState};
+use crate::{enforcers::AsyncEnforcer, score, state::{Held, SharedState}};
 
-async fn observe(e: &dyn AsyncEnforcer, state: &SharedState) {
+/// A repair that ran without an error and did not help is repeated this often at most, unless the check finds something
+/// else than it did right after that repair, or the user asks for it.
+pub const RETRY_EVERY: Duration = Duration::from_secs(600);
+
+/// Checks one control and returns what was found (see `AsyncEnforcer::finding`).
+async fn observe(e: &dyn AsyncEnforcer, state: &SharedState) -> Option<String> {
     if tokio::time::timeout(Duration::from_secs(15), e.update_state(state)).await.is_err() {
         state.write().await.invalidate(e.name());
+        return None;
     }
+    e.finding()
 }
 
 /// Controls that logged a drift and have not been confirmed since. Lets the
@@ -33,7 +41,9 @@ fn lock_recovering<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Called under one shared mutex by the periodic loop and the D-Bus method.
-/// Every failed control is retried, regardless of the aggregate score.
+/// Every failed control is repaired, regardless of the aggregate score. When that ran without
+/// an error and did not help, it stays reported as failed and the same repair waits (`RETRY_EVERY`). The finding it is compared
+/// with was made after our own repair, so the change signal that repair causes repeats nothing.
 pub async fn reconcile(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: bool) -> Vec<String> {
     reconcile_only(enforcers, state, force, None).await
 }
@@ -44,7 +54,7 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
     for e in enforcers.iter().filter(|e| only.is_none_or(|n| e.name() == n)) {
         let was_healthy = state.read().await.control_healthy(e.name());
         let t = Instant::now();
-        observe(e.as_ref(), state).await;
+        let found = observe(e.as_ref(), state).await;
         let observe_ms = t.elapsed().as_millis() as u64;
         let healthy = state.read().await.control_healthy(e.name());
         let (mut enforce_ms, mut verify_ms, mut ok) = (0, 0, healthy);
@@ -54,7 +64,14 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
         } else if healthy && lock_recovering(drifted()).remove(e.name()) {
             crate::log::log_event(e.name(), "recovered", "Setting confirmed again");
         }
-        if force || !healthy {
+        let held = !healthy && state.read().await.held.get(e.name())
+            .is_some_and(|h| Some(&h.finding) == found.as_ref() && h.at.elapsed() < RETRY_EVERY);
+        if !held || force {
+            state.write().await.held.remove(e.name());
+        }
+        if held && !force {
+            failed.push(e.name().to_owned());
+        } else if force || !healthy {
             let t = Instant::now();
             let applied = tokio::time::timeout(Duration::from_secs(15), e.enforce()).await;
             let apply_ok = matches!(applied, Ok(Ok(())));
@@ -63,9 +80,12 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
             }
             enforce_ms = t.elapsed().as_millis() as u64;
             let t = Instant::now();
-            observe(e.as_ref(), state).await;
+            let finding = observe(e.as_ref(), state).await;
             verify_ms = t.elapsed().as_millis() as u64;
             let verified = state.read().await.control_healthy(e.name());
+            if let (true, false, Some(finding)) = (apply_ok, verified, finding) {
+                state.write().await.held.insert(e.name(), Held { at: Instant::now(), finding });
+            }
             ok = apply_ok && verified;
             if !apply_ok || !verified {
                 failed.push(e.name().to_owned());
@@ -89,31 +109,106 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
     use crate::{error::NizhodError, state::NizhodState};
 
-    struct FailingControl(Arc<AtomicUsize>);
+    #[test]
+    fn a_repair_of_the_computer_name_or_the_ipv6_values_is_never_held_back() {
+        let cfg = crate::config::Config::default();
+        assert_eq!(crate::enforcers::hostname::HostnameEnforcer::new(&cfg).finding(), None);
+        assert_eq!(crate::enforcers::ipv6::Ipv6Enforcer::new(&cfg).finding(), None);
+    }
+
+    /// Never good. The repair counts itself and ends as the first field says.
+    struct Unhelped(bool, Arc<AtomicUsize>);
     #[async_trait::async_trait]
-    impl AsyncEnforcer for FailingControl {
+    impl AsyncEnforcer for Unhelped {
         fn name(&self) -> &'static str { "hostname" }
         async fn enforce(&self) -> Result<(), NizhodError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(NizhodError::Enforce("test failure".into()))
+            self.1.fetch_add(1, Ordering::SeqCst);
+            if self.0 { Ok(()) } else { Err(NizhodError::Enforce("test failure".into())) }
         }
         async fn update_state(&self, s: &SharedState) { s.write().await.hostname_privacy = false; }
     }
 
-    #[tokio::test]
-    async fn unchanged_failure_is_retried_and_returned_to_the_caller() {
+    #[tokio::test(start_paused = true)]
+    async fn unchanged_failure_is_reported_every_time_and_retried_every_ten_minutes() {
         let attempts = Arc::new(AtomicUsize::new(0));
-        let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(FailingControl(attempts.clone()))];
+        let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(Unhelped(true, attempts.clone()))];
         let s = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
-        for _ in 0..3 {
+        for minute in 0..=20 {
             assert_eq!(reconcile(&es, &s, false).await, ["hostname"]);
+            assert_eq!(attempts.load(Ordering::SeqCst), 1 + minute / 10);
+            tokio::time::advance(Duration::from_secs(60)).await;
         }
-        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        assert_eq!(reconcile(&es, &s, true).await, ["hostname"]);
+        assert_eq!(attempts.load(Ordering::SeqCst), 4, "asked for: not held back");
         assert!(!s.read().await.hostname_privacy);
         assert!(s.read().await.last_check > 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repair_that_itself_failed_is_tried_again_every_round() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(Unhelped(false, attempts.clone()))];
+        let s = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
+        // As in main.rs: five seconds apart just after the start, then a minute.
+        for round in 1..=20 {
+            assert_eq!(reconcile(&es, &s, false).await, ["hostname"]);
+            assert_eq!(attempts.load(Ordering::SeqCst), round);
+            tokio::time::advance(Duration::from_secs(if round <= 4 { 5 } else { 60 })).await;
+        }
+    }
+
+    /// The repair runs, but no check ever finishes.
+    struct NoAnswer(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl AsyncEnforcer for NoAnswer {
+        fn name(&self) -> &'static str { "hostname" }
+        async fn enforce(&self) -> Result<(), NizhodError> { self.0.fetch_add(1, Ordering::SeqCst); Ok(()) }
+        async fn update_state(&self, _: &SharedState) { std::future::pending::<()>().await; }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repair_is_not_held_back_by_a_check_that_did_not_finish() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(NoAnswer(attempts.clone()))];
+        let s = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
+        for round in 1..=3 {
+            assert_eq!(reconcile(&es, &s, false).await, ["hostname"]);
+            assert_eq!(attempts.load(Ordering::SeqCst), round);
+        }
+    }
+
+    /// A value somebody can set wrong; the repair works while `works`.
+    #[derive(Clone, Default)]
+    struct Value { wrong: Arc<AtomicBool>, works: Arc<AtomicBool>, attempts: Arc<AtomicUsize> }
+    #[async_trait::async_trait]
+    impl AsyncEnforcer for Value {
+        fn name(&self) -> &'static str { "hostname" }
+        async fn enforce(&self) -> Result<(), NizhodError> {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.works.load(Ordering::SeqCst) { self.wrong.store(false, Ordering::SeqCst); }
+            Ok(())
+        }
+        async fn update_state(&self, s: &SharedState) { s.write().await.hostname_privacy = !self.wrong.load(Ordering::SeqCst); }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reapply_that_helped_leaves_no_repair_waiting() {
+        let v = Value::default();
+        let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(v.clone())];
+        let s = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
+        v.wrong.store(true, Ordering::SeqCst);
+        for _ in 0..2 { assert_eq!(reconcile(&es, &s, false).await, ["hostname"]); }
+        assert_eq!(v.attempts.load(Ordering::SeqCst), 1, "waiting");
+        v.works.store(true, Ordering::SeqCst);
+        assert!(reconcile(&es, &s, true).await.is_empty());
+        assert_eq!(v.attempts.load(Ordering::SeqCst), 2);
+        // The same wrong value again, before any other check.
+        v.wrong.store(true, Ordering::SeqCst);
+        assert!(reconcile(&es, &s, false).await.is_empty(), "repaired at once");
+        assert_eq!(v.attempts.load(Ordering::SeqCst), 3);
     }
 }
 

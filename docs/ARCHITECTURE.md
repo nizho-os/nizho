@@ -72,7 +72,12 @@ nizho-firstboot         — first-boot TUI: user creation, autologin choice
 A Tokio loop attempts configuration on startup and checks each control on a
 bounded 10–60 second interval; the firewall control runs its full check when firewalld
 reports a change (debounced for one second) and at least every 10 minutes. If the watcher loses the bus it reconnects (1 s, doubling to 30 s) and the full check runs every minute until it is back. Changes made outside firewalld (direct nft edits) are not visible to this check, as before. Manual and periodic reconciliation share a mutex;
-subprocesses have timeouts. Failures stay unconfirmed and are retried. Selected
+subprocesses have timeouts. Failures stay unconfirmed. A repair that failed, or whose
+result could not be checked, is tried again at every check. A repair that ran and did not help is
+repeated when the check finds something else than it did right after that repair, when firewalld was
+started again, when the user asks (Re-apply settings), and otherwise every 10 minutes. A
+default zone, a phone link or remote login rule, the computer name or an IPv6 value that is wrong is
+put right at every check. Selected
 enforcement/drift/recovery events are appended to
 `/var/log/nizho/privacy.jsonl` — that file supplies the
 dashboard timeline and weekly event counts, not traffic or DNS uptime.

@@ -13,4 +13,9 @@ pub trait AsyncEnforcer: Send + Sync {
     fn name(&self) -> &'static str;
     async fn enforce(&self) -> Result<(), NizhodError>;
     async fn update_state(&self, state: &SharedState);
+    /// What the last check saw, as text that only changes when the situation does: a repair that did
+    /// not help is held back while it stays the same. None when the check got no answer, or still
+    /// sees something that enforce() puts right by itself, so somebody else undid it: then the repair
+    /// is never held back.
+    fn finding(&self) -> Option<String> { Some(String::new()) }
 }
