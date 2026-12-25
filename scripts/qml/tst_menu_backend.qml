@@ -67,10 +67,35 @@ TestCase {
         tryCompare(list, "titlesHidden", "shared")
         compare(list.captures.length, 1)
         // Sharing starts while a title is shown: gone at once.
+        list.calm.interval = 50
         dots(list, true, "ok", "[]")
-        compare(list.titlesHidden, "")
+        tryCompare(list, "titlesHidden", "")
         dots(list, true, "ok", '[{"kind":"screen","name":"OBS"}]')
         compare(list.titlesHidden, "shared")
+    }
+
+    // The question "share your screen" records the screen and ends before the share itself is seen.
+    function test_titles_stay_hidden_between_the_question_and_the_share() {
+        var screen = '[{"kind":"screen"}]', list = createTemporaryObject(capturesC, this), named = 0
+        list.calm.interval = 300
+        dots(list, true, "ok", "[]")
+        tryCompare(list, "titlesHidden", "", 450)    // no share seen: nothing to wait for
+        dots(list, true, "ok", screen)
+        compare(list.titlesHidden, "shared")
+        list.titlesHiddenChanged.connect(function () { if (list.titlesHidden === "") named++ })
+        dots(list, true, "ok", "[]")                 // the question was answered
+        compare(list.titlesHidden, "shared")
+        wait(150)
+        dots(list, true, "ok", screen)               // the share is seen
+        wait(400)
+        dots(list, true, "ok", "[]")                 // the service goes, for longer than the wait, and comes back
+        list.watcher.registered = false
+        wait(400)
+        dots(list, true, "ok", "[]")
+        wait(400)
+        compare(list.titlesHidden, "shared")
+        compare(named, 0)
+        tryCompare(list, "titlesHidden", "")
     }
 
     function test_media_names_nothing_while_hidden() {

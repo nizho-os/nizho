@@ -18,7 +18,15 @@ import "../Captures.js" as C
 QtObject {
     id: list
     readonly property var captures: C.parse(text || "[]")
-    readonly property string titlesHidden: !watcher.registered ? "off" : reading !== "ok" || settling.running ? "unread" : shared(text) ? "shared" : ""
+    readonly property string titlesHidden: !watcher.registered ? "off" : reading !== "ok" || settling.running ? "unread" : shared(text) || sawShare ? "shared" : ""
+
+    // Between the "share your screen" question, which records the screen for its previews, and the share itself the
+    // service reports nothing for a moment. So a share counts for a while after it was last seen, as in Crest.
+    readonly property bool told: watcher.registered && reading === "ok" && !settling.running && text !== ""
+    readonly property bool sharing: told && shared(text)
+    property bool sawShare: false
+    onSharingChanged: if (sharing) sawShare = true
+    property Timer calm: Timer { interval: 5000; running: list.sawShare && list.told && !list.sharing; onTriggered: list.sawShare = false }
 
     // A list that can't be read counts as shared.
     function shared(text) {
