@@ -98,9 +98,16 @@ void MediaPlayer::get(const QString &iface, const QString &name)
         }
         const QString v = r.isError() ? QString() : Media::clean(r.value().variant().toString());
         if (v.isEmpty()) return;
-        (name == QLatin1String("DesktopEntry") ? desktopEntry : identity) = v;
+        if (name == QLatin1String("DesktopEntry")) setEntry(v);
+        else identity = v;
         m->touched();
     });
+}
+
+void MediaPlayer::setEntry(const QString &entry)
+{
+    desktopEntry = entry;
+    appName = Media::appName(entry);
 }
 
 void MediaPlayer::askPosition()
@@ -346,12 +353,17 @@ QString MediaArt::resolve(const QString &path, const QStringList &refused)
     return {};
 }
 
-// The icon name of the installed application a player says it is: its desktop file is looked up by
-// a name with no path in it, and only an icon name (never a file) is taken from it.
-QString Media::iconName(const QString &entry)
+static bool plainName(const QString &s)
 {
     static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$"));
-    if (!plain.match(entry).hasMatch()) return {};
+    return plain.match(s).hasMatch();
+}
+
+// One line of the desktop file of the installed application a player says it is: the file is looked
+// up by a name with no path in it.
+static QString fromDesktopFile(const QString &entry, const QByteArray &key)
+{
+    if (!plainName(entry)) return {};
     QString path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, entry + QStringLiteral(".desktop"));
     // Firefox calls itself "firefox", and its desktop file in the image has the longer name.
     if (path.isEmpty() && entry == QLatin1String("firefox"))
@@ -362,13 +374,19 @@ QString Media::iconName(const QString &entry)
     for (int lines = 0; lines < 2000 && !f.atEnd(); ++lines) {
         const QByteArray line = f.readLine(4096).trimmed();
         if (line.startsWith('[')) inEntry = line == "[Desktop Entry]";
-        else if (inEntry && line.startsWith("Icon=")) {
-            const QString name = QString::fromUtf8(line.mid(5));
-            return plain.match(name).hasMatch() ? name : QString();
-        }
+        else if (inEntry && line.startsWith(key + '=')) return QString::fromUtf8(line.mid(key.size() + 1));
     }
     return {};
 }
+
+// Only an icon name is taken, never a file.
+QString Media::iconName(const QString &entry)
+{
+    const QString name = fromDesktopFile(entry, "Icon");
+    return plainName(name) ? name : QString();
+}
+
+QString Media::appName(const QString &entry) { return clean(fromDesktopFile(entry, "Name")); }
 
 MediaArt::MediaArt() : QQuickImageProvider(QQuickImageProvider::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
 
@@ -732,7 +750,7 @@ bool Media::playing() const { return cur() && cur()->status == QLatin1String("Pl
 QString Media::title() const
 {
     const MediaPlayer *p = cur();
-    return !p || hidden() ? QString() : p->title.isEmpty() ? p->identity : p->title;
+    return !p || hidden() ? QString() : p->title.isEmpty() ? p->name() : p->title;
 }
 QString Media::artist() const { return cur() && !hidden() ? cur()->artist : QString(); }
 double Media::length() const { return cur() ? double(cur()->length) : 0; }
@@ -746,8 +764,8 @@ QVariantList Media::players() const
     QVariantList out;
     for (const MediaPlayer *p : std::as_const(byName))
         if (p->status == QLatin1String("Playing") || p->status == QLatin1String("Paused"))
-            // a player's name is its own claim ("Elisa", or anything): not given out while titles are hidden
-            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->identity},
+            // a player's name is its own claim ("Elisa", or any app): not given out while titles are hidden
+            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->name()},
                                {QStringLiteral("current"), p->service == current}};
     return out;
 }

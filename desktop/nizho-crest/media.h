@@ -32,6 +32,10 @@ public:
     ~MediaPlayer() override;
     const QString service;
     QString identity, desktopEntry, status, title, artist, trackId;
+    QString appName;                   // of the installed app `desktopEntry` names, or nothing
+    void setEntry(const QString &entry);
+    // The installed app's own name goes before what the player calls itself.
+    QString name() const { return appName.isEmpty() ? identity : appName; }
     QString artUrl;                    // the picture's address as the player sent it; nothing is done with it here
     qint64 length = 0, position = 0;   // microseconds
     qint64 stamp = 0;                  // when `position` was true, ms on the media clock
@@ -163,6 +167,7 @@ public:
     static QString clean(const QString &s);
     static qint64 time(qlonglong microseconds);   // a place or length, kept between 0 and 100 days
     static QString iconName(const QString &desktopEntry);
+    static QString appName(const QString &desktopEntry);
 
 signals:
     void changed();

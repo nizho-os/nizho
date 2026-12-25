@@ -376,6 +376,39 @@ private slots:
         write(QStringLiteral("applications/firefox.desktop"), "[Desktop Entry]\nIcon=firefox-short\n");
         QCOMPARE(Media::iconName(QStringLiteral("firefox")), QStringLiteral("firefox-short"));
     }
+    void appNames()
+    {
+        qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+        qputenv("XDG_DATA_DIRS", dir.path().toUtf8());
+        QDir(dir.path()).mkpath(QStringLiteral("applications"));
+        write(QStringLiteral("applications/n.desktop"), "[Other]\nName=no\n[Desktop Entry]\nGenericName=no\nName[ta]=no\nName= My\tApp \n[More]\nName=no\n");
+        write(QStringLiteral("applications/none.desktop"), "[Desktop Entry]\nIcon=a\n");
+        QCOMPARE(Media::appName(QStringLiteral("n")), QStringLiteral("My App"));
+        QCOMPARE(Media::appName(QStringLiteral("none")), QString());
+        QCOMPARE(Media::appName(QStringLiteral("missing")), QString());
+        QCOMPARE(Media::appName(QStringLiteral("../applications/n")), QString());
+        QCOMPARE(Media::appName(dir.path() + QStringLiteral("/applications/n")), QString());
+        QCOMPARE(Media::appName(QString()), QString());
+        // the image's own file, and the name Firefox gives there
+        QFile ours(QFINDTESTDATA("../../../system/org.mozilla.firefox.desktop"));
+        QVERIFY(ours.open(QIODevice::ReadOnly));
+        write(QStringLiteral("applications/org.mozilla.firefox.desktop"), ours.readAll());
+        QCOMPARE(Media::appName(QStringLiteral("org.mozilla.firefox")), QStringLiteral("Firefox"));
+        // the installed app's name goes first; a player without an installed app keeps its own
+        Media media;
+        media.testShow(QString(), QString(), QString());
+        dotsFine(media);
+        MediaPlayer *p = media.findChild<MediaPlayer *>();
+        auto shown = [&] { return media.players()[0].toMap().value(QStringLiteral("name")).toString() + QLatin1Char('|') + media.title(); };
+        p->identity = QStringLiteral("Mozilla org.mozilla.firefox");
+        p->setEntry(QStringLiteral("missing"));
+        QCOMPARE(shown(), QStringLiteral("Mozilla org.mozilla.firefox|Mozilla org.mozilla.firefox"));
+        p->setEntry(QStringLiteral("org.mozilla.firefox"));
+        QCOMPARE(shown(), QStringLiteral("Firefox|Firefox"));
+        QCOMPARE(p->desktopEntry, QStringLiteral("org.mozilla.firefox"));   // the icon still goes by it
+        media.testDots(false, false, QString(), QString());
+        QCOMPARE(shown(), QStringLiteral("|"));
+    }
     void pictures()
     {
         const QSize box(404, 284);
