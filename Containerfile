@@ -293,6 +293,7 @@ COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
 COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
 COPY system/plasma-env/nizho-wallpaper.sh /etc/xdg/plasma-workspace/env/nizho-wallpaper.sh
 COPY convert/nizho-convert /usr/bin/nizho-convert
+COPY convert/tmpfiles/nizho-convert.conf /usr/share/user-tmpfiles.d/nizho-convert.conf
 COPY apps/nizho-install /usr/bin/nizho
 COPY apps/apps.json /usr/share/nizho/apps.json
 # nizho-backup: encrypted backups of your files, to a drive you choose. nizho-import brings
