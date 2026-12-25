@@ -313,9 +313,13 @@ QString MediaArt::resolve(const QString &path, const QStringList &refused)
         }
         return at;
     };
-    const QString file = real(path);
-    if (file.isEmpty()) return {};
     const QString home = QDir::homePath(), realHome = real(home);
+    QString file = real(path);
+    // Nizho's Firefox gives the path it sees inside its sandbox, where ~/.mozilla is this folder of the home.
+    const QString inside = home + QStringLiteral("/.mozilla/firefox/firefox-mpris/");
+    if (file.isEmpty() && path.startsWith(inside))
+        file = real(home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/firefox-mpris/") + path.mid(inside.size()));
+    if (file.isEmpty()) return {};
     const QStringList roots{QStringLiteral("/tmp"), runtime,
                             QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
                             QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
@@ -337,7 +341,11 @@ QString Media::iconName(const QString &entry)
 {
     static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$"));
     if (!plain.match(entry).hasMatch()) return {};
-    QFile f(QStandardPaths::locate(QStandardPaths::ApplicationsLocation, entry + QStringLiteral(".desktop")));
+    QString path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, entry + QStringLiteral(".desktop"));
+    // Firefox calls itself "firefox", and its desktop file in the image has the longer name.
+    if (path.isEmpty() && entry == QLatin1String("firefox"))
+        path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, QStringLiteral("org.mozilla.firefox.desktop"));
+    QFile f(path);
     if (f.fileName().isEmpty() || !f.open(QIODevice::ReadOnly)) return {};
     bool inEntry = false;
     for (int lines = 0; lines < 2000 && !f.atEnd(); ++lines) {

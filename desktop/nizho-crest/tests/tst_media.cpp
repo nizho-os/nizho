@@ -85,6 +85,33 @@ private slots:
         QVERIFY(QFile::link(QStringLiteral("self.png"), dir.filePath(QStringLiteral("self.png"))));
         QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("self.png")), {}).isEmpty());   // and it ends
     }
+    // Nizho's Firefox names its cover by the path inside its sandbox; the file is in the saved profile.
+    void coversOfTheSandboxedFirefox()
+    {
+        const QByteArray before = qgetenv("HOME");
+        const QString home = dir.filePath(QStringLiteral("home"));
+        qputenv("HOME", home.toUtf8());
+        const QString kept = home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/firefox-mpris");
+        const QString named = home + QStringLiteral("/.mozilla/firefox/firefox-mpris/");
+        QVERIFY(QDir().mkpath(kept));
+        QImage img(4, 4, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(kept + QStringLiteral("/2_0.png")));
+        QVERIFY(img.save(home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/other.png")));
+        QVERIFY(QFile::link(QStringLiteral("/etc/hostname"), kept + QStringLiteral("/link.png")));
+        const QString found = MediaArt::resolve(named + QStringLiteral("2_0.png"), {});
+        const QString want = QFileInfo(kept + QStringLiteral("/2_0.png")).canonicalFilePath();
+        const QString gone = MediaArt::resolve(named + QStringLiteral("2_1.png"), {});
+        const QString link = MediaArt::resolve(named + QStringLiteral("link.png"), {});
+        const QString elsewhere = MediaArt::resolve(home + QStringLiteral("/.mozilla/firefox/other.png"), {});
+        const QString refused = MediaArt::resolve(named + QStringLiteral("2_0.png"), {QFileInfo(home).canonicalFilePath() + QStringLiteral("/.local")});
+        qputenv("HOME", before);
+        QCOMPARE(found, want);
+        QCOMPARE(gone, QString());
+        QCOMPARE(link, QString());
+        QCOMPARE(elsewhere, QString());   // only the folder Firefox keeps covers in
+        QCOMPARE(refused, QString());
+    }
     // Network and FUSE mounts are never read, and nothing below one is even asked about: a server that
     // no longer answers would hold the thread for minutes.
     void networkMounts()
@@ -321,6 +348,7 @@ private slots:
     void icons()
     {
         qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+        qputenv("XDG_DATA_DIRS", dir.path().toUtf8());   // not the build computer's own firefox.desktop
         QDir(dir.path()).mkpath(QStringLiteral("applications"));
         write(QStringLiteral("applications/a.desktop"), "[Desktop Entry]\nIcon=my-icon\n[Other]\nIcon=no\n");
         write(QStringLiteral("applications/b.desktop"), "[Desktop Entry]\nIcon=/etc/hostname\n");
@@ -329,6 +357,11 @@ private slots:
         QCOMPARE(Media::iconName(QStringLiteral("../a")), QString());
         QCOMPARE(Media::iconName(QStringLiteral("/etc/passwd")), QString());
         QCOMPARE(Media::iconName(QString()), QString());
+        // Firefox says "firefox"; the image's desktop file is org.mozilla.firefox.desktop
+        write(QStringLiteral("applications/org.mozilla.firefox.desktop"), "[Desktop Entry]\nIcon=firefox-long\n");
+        QCOMPARE(Media::iconName(QStringLiteral("firefox")), QStringLiteral("firefox-long"));
+        write(QStringLiteral("applications/firefox.desktop"), "[Desktop Entry]\nIcon=firefox-short\n");
+        QCOMPARE(Media::iconName(QStringLiteral("firefox")), QStringLiteral("firefox-short"));
     }
     void pictures()
     {
