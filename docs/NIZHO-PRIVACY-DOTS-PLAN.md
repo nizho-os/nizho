@@ -181,7 +181,8 @@ Anything not listed here was not seen live.
 
 ## 7. Known gaps
 
-- A full-screen window covers the bar, and then no indicator shows.
+- Over a full-screen window the corner dots should show; not yet seen on a real
+  screen.
 - There is no hardware layer, so an app that opens a device directly is not shown.
 - The kinds differ by colour only; the tooltip and quick settings name them.
 - The light-bar colours (10 Dec) are calculated, not yet re-measured on a light bar in the VM.

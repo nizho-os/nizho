@@ -28,7 +28,7 @@ use state::{Reading, Step};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -172,6 +172,10 @@ const INTROSPECTION_XML: &str = r#"
     <method name="ClearAnchor">
       <arg name="screen" type="s" direction="in"/>
     </method>
+    <method name="SetCovered">
+      <arg name="screen" type="s" direction="in"/>
+      <arg name="covered" type="b" direction="in"/>
+    </method>
   </interface>
 </node>"#;
 
@@ -188,6 +192,8 @@ struct Anchor {
 /// What the bus methods and properties read, and the display code writes.
 struct Shared {
     anchors: HashMap<String, Anchor>,
+    /// Screens where a full-screen window covers the bar, as KWin's script reports them.
+    covered: HashSet<String>,
     run_screen: String,
     /// Meeting mode is on (org.nizho.Meeting1 has an owner): no run animation.
     meeting_on: bool,
@@ -230,6 +236,24 @@ fn valid_screen(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
+/// Only KWin may say that a screen is covered: another program could hide the corner dots with it.
+fn is_kwin(conn: &gio::DBusConnection, sender: &str) -> bool {
+    conn.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        Some(&("org.kde.KWin",).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        1000,
+        gio::Cancellable::NONE,
+    )
+    .ok()
+    .and_then(|v| v.get::<(String,)>())
+    .is_some_and(|(owner,)| owner == sender)
+}
+
 fn in_range(n: i32) -> bool {
     (0..=16384).contains(&n)
 }
@@ -270,7 +294,7 @@ fn watch_sender(conn: &gio::DBusConnection, sender: &str, shared: &SharedRef) {
     shared.borrow_mut().watchers.insert(sender.to_string(), unwatch);
 }
 
-/// Own the name and serve `Captures`, `State`, `RunScreen`, `RunInMs` and `SetAnchor`.
+/// Own the name and serve `Captures`, `State`, `RunScreen`, `RunInMs`, `SetAnchor` and `SetCovered`.
 /// If the name is taken (another instance), say so once and carry on without the bus.
 fn publish_start(shared: &SharedRef) -> Published {
     // Nothing has been read yet: the board starts as State "unknown".
@@ -321,6 +345,25 @@ fn publish_start(shared: &SharedRef) -> Published {
                                 update_corners(&shared_call);
                             }
                             _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "ClearAnchor wants (screen [A-Za-z0-9._-]{1,64})"),
+                        },
+                        "SetCovered" => match (params.get::<(String, bool)>(), sender) {
+                            (Some((screen, covered)), Some(sender)) if valid_screen(&screen) => {
+                                if !is_kwin(&conn, sender) {
+                                    invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "only KWin may call SetCovered");
+                                    return;
+                                }
+                                {
+                                    let mut s = shared_call.borrow_mut();
+                                    if covered {
+                                        s.covered.insert(screen);
+                                    } else {
+                                        s.covered.remove(&screen);
+                                    }
+                                }
+                                invocation.return_value(None);
+                                update_corners(&shared_call);
+                            }
+                            _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "SetCovered wants (screen [A-Za-z0-9._-]{1,64}, covered)"),
                         },
                         _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "no such method"),
                     }
@@ -406,7 +449,7 @@ fn update_corners(shared: &SharedRef) {
     let connectors: Vec<String> = monitors.iter().map(|(c, _)| c.clone()).collect();
     let mut s = shared.borrow_mut();
     let anchored: Vec<String> = s.anchors.keys().cloned().collect();
-    let wanted = motion::corner_screens(&connectors, &anchored, &s.quiet_until, s.startup_until, now, !s.uses.is_empty());
+    let wanted = motion::corner_screens(&connectors, &motion::seen_bars(&anchored, &s.covered), &s.quiet_until, s.startup_until, now, !s.uses.is_empty());
     s.quiet_until.retain(|_, q| *q > now);
     let tip = state::tooltip(&s.uses);
     let kinds: Vec<Kind> = [Kind::Camera, Kind::Microphone, Kind::Screen].into_iter().filter(|k| s.uses.iter().any(|u| u.kind == *k)).collect();
@@ -607,6 +650,7 @@ fn build(app: &gtk4::Application) {
     let slowmo = motion::parse_slowmo(std::env::var("NIZHO_DOTS_SLOWMO").ok().as_deref());
     let shared: SharedRef = Rc::new(RefCell::new(Shared {
         anchors: HashMap::new(),
+        covered: HashSet::new(),
         run_screen: String::new(),
         meeting_on: false,
         slowmo,

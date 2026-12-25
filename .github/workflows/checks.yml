@@ -13,6 +13,7 @@ on:
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
+      - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
@@ -175,6 +176,7 @@ on:
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
+      - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
@@ -347,6 +349,9 @@ jobs:
         run: python3 -I scripts/test-unstick.py
       - name: Test the focus script that tells the priority service which window is in front
         run: python3 -I scripts/test-focus.py
+
+      - name: Crest and the privacy dots hear about full-screen windows
+        run: python3 -I scripts/test-crest-cover.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
       - name: Test the change that makes the clipboard history paste
