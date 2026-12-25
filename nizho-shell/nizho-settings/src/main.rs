@@ -27,6 +27,9 @@ mod home;
 mod lock_row;
 mod meeting;
 mod more;
+mod netlist;
+mod ondemand;
+mod overview;
 mod parts;
 mod permissions;
 mod phone;
@@ -49,6 +52,9 @@ mod fake;
 #[cfg(test)]
 #[path = "../examples/fake/net.rs"]
 mod fake_net;
+#[cfg(test)]
+#[path = "../examples/fake/machine.rs"]
+mod fake_machine;
 
 const APP_ID: &str = "org.nizho.settings";
 
@@ -63,7 +69,8 @@ struct Page {
 }
 
 const PAGES: &[Page] = &[
-    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: false },
+    Page { name: "Overview", icon: "nizho-house-symbolic", keywords: "overview summary status dashboard storage disk space free", group_start: false },
+    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: true },
     Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
     Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
     Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link", group_start: false },
@@ -288,10 +295,10 @@ fn build_ui(app: &adw::Application) {
     let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
         PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
-    let privacy_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    privacy_dot.add_css_class("side-dot");
-    privacy_dot.set_visible(false);
-    let mut privacy_row = None;
+    let attention_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    attention_dot.add_css_class("side-dot");
+    attention_dot.set_visible(false);
+    let mut overview_row = None;
     for page in pages.iter() {
         let row = gtk4::ListBoxRow::new();
         row.add_css_class("nizho-nav-row");
@@ -316,14 +323,14 @@ fn build_ui(app: &adw::Application) {
         bar.set_valign(gtk4::Align::Center);
         bar.set_can_target(false);
         overlay.add_overlay(&bar);
-        if page.name == "Privacy" {
-            // Shown while a privacy setting needs attention.
-            privacy_dot.set_halign(gtk4::Align::End);
-            privacy_dot.set_valign(gtk4::Align::Center);
-            privacy_dot.set_margin_end(10);
-            privacy_dot.set_can_target(false);
-            overlay.add_overlay(&privacy_dot);
-            privacy_row = Some(row.clone());
+        if page.name == "Overview" {
+            // Shown while the Overview's attention list has rows.
+            attention_dot.set_halign(gtk4::Align::End);
+            attention_dot.set_valign(gtk4::Align::Center);
+            attention_dot.set_margin_end(10);
+            attention_dot.set_can_target(false);
+            overlay.add_overlay(&attention_dot);
+            overview_row = Some(row.clone());
         }
         row.set_child(Some(&overlay));
         sidebar_list.append(&row);
@@ -416,6 +423,8 @@ fn build_ui(app: &adw::Application) {
     // of their own fold too.
     let folded = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
     folded.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    // The Wi-Fi panel is a page of its own as soon as the sidebar folds.
+    folded.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     window.add_breakpoint(folded);
     let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
     narrowest.add_setter(&nav, "collapsed", Some(&true.to_value()));
@@ -425,7 +434,7 @@ fn build_ui(app: &adw::Application) {
         let mark = move |_: &adw::Breakpoint| if let Some(w) = window.upgrade() { if narrow { w.add_css_class("narrow") } else { w.remove_css_class("narrow") } };
         if narrow { narrowest.connect_apply(mark); } else { narrowest.connect_unapply(mark); }
     }
-    narrowest.add_setter(shell.wifi.widget(), "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.privacy.widget(), "collapsed", Some(&true.to_value()));
@@ -509,9 +518,9 @@ fn build_ui(app: &adw::Application) {
     }
     app.add_action(&show_page);
 
-    // The dot on Privacy reads the service itself, so it is right before the page is opened.
-    if let Some(row) = privacy_row {
-        watch_privacy(&privacy_dot, &row);
+    // The dot on Overview reads for itself, so it is right before the page is opened.
+    if let Some(row) = overview_row {
+        overview::watch_dot(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), attention_dot.clone(), row);
     }
 
     // Start on the list, not in the search box (a focused entry would show its ring on every open).
@@ -567,26 +576,6 @@ fn backup_card(within: &gtk4::Widget) -> Option<gtk4::Widget> {
         child = c.next_sibling();
     }
     None
-}
-
-/// Marks the Privacy row while a privacy setting needs attention.
-fn watch_privacy(dot: &gtk4::Box, row: &gtk4::ListBoxRow) {
-    let (to, from) = std::sync::mpsc::channel();
-    privacy::Backend::watch(&privacy::System, to);
-    let (dot, row) = (dot.clone(), row.clone());
-    let mut known = privacy::Known::default();
-    glib::timeout_add_seconds_local(1, move || {
-        while let Ok(update) = from.try_recv() {
-            if let nizho_dashboard::state::StateUpdate::Full(state) = update {
-                known.state = Some(*state);
-            }
-        }
-        let attention = privacy::attention(&known, nizho_dashboard::checks::now_secs());
-        dot.set_visible(attention);
-        let name = if attention { "Privacy, needs attention" } else { "Privacy" };
-        row.update_property(&[gtk4::accessible::Property::Label(name)]);
-        glib::ControlFlow::Continue
-    });
 }
 
 fn page_general() -> gtk4::Widget {
@@ -3111,14 +3100,14 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Wi-Fi", "Bluetooth", "Sound", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
     #[test]
     fn groups_open_at_appearance_and_updates() {
         let starts: Vec<_> = PAGES.iter().filter(|p| p.group_start).map(|p| p.name).collect();
-        assert_eq!(starts, ["Appearance", "Updates"]);
+        assert_eq!(starts, ["Wi-Fi", "Appearance", "Updates"]);
     }
 
     #[test]

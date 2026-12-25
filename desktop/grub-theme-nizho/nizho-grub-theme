@@ -20,18 +20,22 @@ step fails, its old files stay and the next step still runs.
 
 An older Nizho keeps its own theme in themes/nizho and puts its own block back, so going back works too.
 """
+import errno
 import fcntl
 import hashlib
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
+import time
 
 SRC_THEME = "/usr/lib/nizho/grub-theme"
 DROPINS = "/usr/lib/bootupd/grub2-static/configs.d"
 DRM = "/sys/class/drm"
+LOCK = "/run/nizho-grub-theme.lock"
 LINK, OLD_LINK = "nizho-start", "nizho"
 OLD_NAMES = ("12_nizho_menu_hidden.cfg", "12_nizho_menu.cfg")
 CUSTOM_FIRST = re.compile(r"# BEGIN custom-first\n.*?# END custom-first\n", re.S)
@@ -99,19 +103,58 @@ class Batch:
 def settle(boot):
     """Bring the changes to where GRUB looks. /boot is XFS, whose newest changes are first only in its journal,
     and GRUB does not read that: after a power cut it would see the state before. Freezing the file system for
-    a moment writes them out; ostree does the same after writing its entries."""
+    a moment writes them out; ostree does the same after writing its entries.
+
+    It must not stay frozen: every later write to /boot would hang, the next update too. Signals wait until it
+    is over. Against SIGKILL a second process stands by, and against systemd, which kills both, the units thaw
+    in ExecStopPost."""
     os.sync()
     fd = os.open(boot, os.O_RDONLY | os.O_DIRECTORY)
     held = signal.pthread_sigmask(signal.SIG_BLOCK, set(signal.Signals) - {signal.SIGKILL, signal.SIGSTOP})
     try:
+        end, ours = os.pipe()
+        helper = os.fork()
+        if helper == 0:
+            try:
+                os.close(ours)
+                thaw_unless_told(fd, end)
+            finally:
+                os._exit(0)
+        os.close(end)
         try:
             fcntl.ioctl(fd, FIFREEZE, 0)
         except OSError:
-            return      # not supported, or already frozen by someone who will thaw it
-        fcntl.ioctl(fd, FITHAW, 0)
+            pass        # not supported, or already frozen by someone who will thaw it
+        else:
+            thaw(fd)
+        os.write(ours, b"done")
+        os.close(ours)
+        os.waitpid(helper, 0)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, held)
         os.close(fd)
+
+
+def thaw(fd):
+    try:
+        fcntl.ioctl(fd, FITHAW, 0)
+    except OSError as e:
+        if e.errno != errno.EINVAL:     # EINVAL: it is not frozen (any more)
+            raise
+
+
+def thaw_unless_told(fd, end, wait=10):
+    """The second process: thaws when the first one ends without a word, and every 10 s while it hangs."""
+    while True:
+        heard = select.select([end], [], [], wait)[0]
+        if heard and os.read(end, 1):
+            return
+        try:
+            thaw(fd)
+        except OSError:
+            pass
+        if heard:
+            return
 
 
 # ---- 1. the theme ----
@@ -228,7 +271,7 @@ def system_name(root):
 def built(repo, checksum):
     """When a version was built, in seconds, or None. ostree keeps the time the image was made with its commit."""
     try:
-        r = subprocess.run(["ostree", f"--repo={repo}", "show", checksum], capture_output=True, text=True, timeout=20,
+        r = subprocess.run(["ostree", f"--repo={repo}", "show", checksum], capture_output=True, text=True, timeout=5,
                            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
         m = re.search(r"^Date: +(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+) \+0000$", r.stdout, re.M)
         return tuple(int(x) for x in m.groups()) if m else None
@@ -236,21 +279,36 @@ def built(repo, checksum):
         return None
 
 
+def key(line):
+    """The first word of a line of an entry."""
+    return line.replace(b"\t", b" ").lstrip(b" ").split(b" ", 1)[0]
+
+
 def entry_text(text, title, cls):
-    """An entry with this title and class. Everything else must come out as it went in."""
+    """An entry (bytes) with this title and class. Everything else must come out byte for byte as it went in.
+    Lines end at a newline and nowhere else, as for GRUB and ostree: splitlines() would also cut an option at a
+    form feed or U+2028."""
     def rest(t):
-        return [line for line in t.splitlines() if line.split(None, 1)[:1] not in (["title"], ["grub_class"])]
-    lines = text.splitlines()
-    at = [i for i, line in enumerate(lines) if line.split(None, 1)[:1] == ["title"]]
-    if len(at) != 1 or not all(any(line.startswith(k + " ") for line in lines) for k in ("linux", "options")):
+        return [line for line in t.split(b"\n") if key(line) not in (b"title", b"grub_class")]
+    text.decode()       # not UTF-8: not written by ostree as we know it, so it stays as it is
+    new = [line for line in text.split(b"\n") if key(line) != b"grub_class"]
+    keys = [key(line) for line in new]
+    if keys.count(b"title") != 1 or not {b"linux", b"options"} <= set(keys):
         raise ValueError("not an entry this program understands")
-    new = [line for line in lines if line.split(None, 1)[:1] != ["grub_class"]]
-    i = next(i for i, line in enumerate(new) if line.split(None, 1)[:1] == ["title"])
-    new[i:i + 1] = [f"title {title}", f"grub_class {cls}"]
-    out = "\n".join(new) + "\n"
+    i = keys.index(b"title")
+    new[i:i + 1] = [f"title {title}".encode(), f"grub_class {cls}".encode()]
+    out = b"\n".join(new)
     if rest(out) != rest(text):
         raise ValueError("the kernel, initrd or options would change")
     return out
+
+
+def utf8(data):
+    try:
+        data.decode()
+        return True
+    except UnicodeDecodeError:
+        return False
 
 
 def name_entries(boot, sysroot, batch, pictures):
@@ -266,13 +324,13 @@ def name_entries(boot, sysroot, batch, pictures):
     found = []
     for f in os.listdir(folder):
         path = os.path.join(folder, f)
-        text = read(path).decode() if f.endswith(".conf") else ""
+        text = read(path) if f.endswith(".conf") else b""
         m = re.fullmatch(r"ostree-(\d+)\D.*", f)
-        root = re.search(r"^options .*?\bostree=(/ostree/\S+)", text, re.M)
+        root = re.search(rb"^options .*?\bostree=(/ostree/\S+)", text, re.M)
         if m and root:
-            found.append((int(m[1]), path, text, os.path.realpath(sysroot + root[1])))
-        elif text and not pictures & set(re.findall(r"^grub_class\s+(\S+)", text, re.M)):
-            batch.add(path, (text.rstrip("\n") + "\ngrub_class os\n").encode())      # someone else's entry: a class, nothing more
+            found.append((int(m[1]), path, text, os.path.realpath(sysroot + os.fsdecode(root[1]))))
+        elif text and utf8(text) and not pictures & {c.decode() for c in re.findall(rb"^grub_class[ \t]+(\S+)", text, re.M)}:
+            batch.add(path, text.rstrip(b"\n") + b"\ngrub_class os\n")      # someone else's entry: a class, nothing more
     first, mark = None, os.path.join(folder, NAMED)
     missed = 0
     for _, path, text, root in sorted(found, reverse=True):
@@ -288,7 +346,7 @@ def name_entries(boot, sysroot, batch, pictures):
                 title = f"{title}, {say}"
             new = entry_text(text, title, cls)
             if new != text:
-                batch.add(path, new.encode())
+                batch.add(path, new)
         except (OSError, ValueError, KeyError) as e:
             first, missed = first or (None,), missed + 1
             log(f"{os.path.basename(path)} keeps its name: {e}")
@@ -393,7 +451,37 @@ def update_scripts(grubdir, dropins, batch, pictures, whole, modes):
         batch.add(cfg, new.encode())
 
 
-def main(boot="/boot", sysroot="/sysroot", src=SRC_THEME, dropins=DROPINS, drm=DRM):
+def alone(path, wait=5):
+    """A lock, so that two runs never write the same files at once. None when the other run is still busy after
+    `wait` seconds: it does the same work, and a start must not wait for it. Without /run there is no lock."""
+    try:
+        f = open(path, "ab")
+    except OSError:
+        return open(os.devnull, "rb")
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                f.close()
+                return None
+            time.sleep(0.1)
+        except OSError:
+            return f
+
+
+def main(*folders, lock=LOCK, wait=5):
+    held = alone(lock, wait)
+    if held is None:
+        log("another run is still busy; nothing done")
+        return 0
+    with held:
+        return update(*folders)
+
+
+def update(boot="/boot", sysroot="/sysroot", src=SRC_THEME, dropins=DROPINS, drm=DRM):
     grubdir, failed = os.path.join(boot, "grub2"), []
 
     def step(what, f, *args):

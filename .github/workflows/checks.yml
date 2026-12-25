@@ -78,6 +78,7 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/kwin-crest-edge/**"
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
@@ -276,6 +277,7 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/kwin-crest-edge/**"
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
@@ -673,7 +675,11 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_frame.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_media.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_line.qml
           python3 -I scripts/test-crest-shared.py
+      - name: Test when a push at the top edge is a push
+        run: |
+          cmake -S desktop/kwin-crest-edge -B /tmp/crest-edge -DNIZHO_CREST_EDGE_PLUGIN=OFF && cmake --build /tmp/crest-edge && /tmp/crest-edge/test_push
       - name: Build Crest and check the shipped binary has no test hooks
         run: |
           cmake -S desktop/nizho-crest -B /tmp/crest-build -DCMAKE_BUILD_TYPE=Release -DCREST_BRAND=nizho && cmake --build /tmp/crest-build -j"$(nproc)"

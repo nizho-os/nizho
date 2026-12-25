@@ -6,11 +6,15 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
+# Without an end of its own a broken drive could hold up the start. The menu works without this.
+TimeoutStartSec=60s
 # /boot may be mounted read-only. Make it writable only in this service's own mount namespace,
 # as ostree does, so the rest of the system never sees /boot writable. The remount and the copy
 # run in one process: each Exec line gets its own namespace, so a remount in ExecStartPre is lost.
 PrivateMounts=yes
 ExecStart=/bin/sh -c 'touch /boot/grub2/.nizho-w 2>/dev/null && rm -f /boot/grub2/.nizho-w || mount -o remount,rw /boot; exec /usr/libexec/nizho-grub-theme'
+# Killed in the moment /boot is frozen (settle() in the program): thaw it, or every later write there hangs.
+ExecStopPost=-/bin/sh -c '[ "$SERVICE_RESULT" = success ] || fsfreeze --unfreeze /boot'
 
 [Install]
 WantedBy=multi-user.target

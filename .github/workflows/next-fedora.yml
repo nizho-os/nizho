@@ -3,7 +3,7 @@ name: Next Fedora
 # Early warning only. Builds the Nizho image on the next Fedora releases (45 and the
 # rawhide-based 46 tag) so a break shows up weeks before a rebase is needed.
 # Nothing is pushed or signed, and no secrets are used.
-# Note: the KWin gestures plugin (desktop/kwin-gestures) must rebuild for every KWin release; its
+# Note: the KWin plugins (desktop/kwin-gestures, desktop/kwin-crest-edge) must rebuild for every KWin release; their
 # Containerfile stage and version guard fail this build when the next Fedora ships a different KWin.
 
 on:

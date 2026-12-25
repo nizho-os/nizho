@@ -47,7 +47,7 @@ These are generated when the image is built, so the repository holds the recipe 
 |---|---|
 | Nizho sound theme | Synthesised with `sox` from sine tones and noise in the [Containerfile](Containerfile). No recording is used. |
 | Blue-accent, login and lock wallpapers | Drawn by [desktop/wallpapers/make-default.sh](desktop/wallpapers/make-default.sh) during the build. |
-| Start menu pictures, with words in Inter (`rsms-inter-vf-fonts`, OFL-1.1) and the icons listed above | Drawn by [desktop/grub-theme-nizho/make-theme.py](desktop/grub-theme-nizho/make-theme.py) during the build. |
+| Start menu pictures, with words in Inter (`rsms-inter-vf-fonts`, OFL-1.1) and the icons listed above, and `sans.pf2`, the same Inter converted for GRUB (also OFL-1.1) | Drawn by [desktop/grub-theme-nizho/make-theme.py](desktop/grub-theme-nizho/make-theme.py) during the build. |
 | Green desktop wallpapers, one per screen shape | Cut by [desktop/wallpapers/make-ribbon.sh](desktop/wallpapers/make-ribbon.sh) during the build from the two pictures in `desktop/wallpapers/ribbon-*.png`. |
 | Small Trash icons in Nizho's icon folders | Copied during the build from Fedora's Breeze icon package, which keeps its own licence. |
 

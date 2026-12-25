@@ -26,6 +26,8 @@ pub fn resolve(address: &str) -> (&str, Part) {
             ("Privacy", PRIVACY.iter().find(|k| **k == rest).map_or(Part::Top, |k| Part::Privacy(k)))
         }
         Some(("General", "health")) => ("General", Part::Health),
+        // The same health page, opened from the Overview: its back arrow returns there.
+        Some(("Overview", "health")) => ("Overview", Part::Health),
         Some((page, _)) => (page, Part::Top),
         None => (address, Part::Top),
     }
@@ -37,7 +39,7 @@ pub fn of_old_name(program: &str) -> Option<&'static str> {
     match std::path::Path::new(program).file_name()?.to_str()? {
         "nizho-sound" => Some("Sound"),
         "nizho-perms" => Some("Privacy/apps"),
-        "nizho-dashboard" => Some("Privacy"),
+        "nizho-dashboard" => Some("Overview"),
         "nizho-wifi" => Some("Wi-Fi"),
         "nizho-bluetooth" => Some("Bluetooth"),
         _ => None,
@@ -61,6 +63,8 @@ mod tests {
         assert_eq!(resolve("Privacy/nothing"), ("Privacy", Part::Top));
         assert_eq!(resolve("General/health"), ("General", Part::Health));
         assert_eq!(resolve("Devices/touchpad"), ("Devices", Part::Touchpad));
+        assert_eq!(resolve("Overview/health"), ("Overview", Part::Health));
+        assert_eq!(resolve("Overview"), ("Overview", Part::Top));
         assert_eq!(resolve("Devices"), ("Devices", Part::Top));
     }
 
@@ -70,7 +74,7 @@ mod tests {
         assert_eq!(of_old_name("nizho-perms"), Some("Privacy/apps"));
         assert_eq!(of_old_name("/usr/bin/nizho-wifi"), Some("Wi-Fi"));
         assert_eq!(of_old_name("nizho-bluetooth"), Some("Bluetooth"));
-        assert_eq!(of_old_name("/usr/bin/nizho-dashboard"), Some("Privacy"));
+        assert_eq!(of_old_name("/usr/bin/nizho-dashboard"), Some("Overview"));
         assert_eq!(of_old_name("/usr/bin/nizho-settings-gtk"), None);
         assert_eq!(of_old_name(""), None);
     }

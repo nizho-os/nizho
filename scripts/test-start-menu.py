@@ -9,13 +9,16 @@ with files it does not know it leaves the menu that is there. GRUB itself is not
 """
 import contextlib
 import errno
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -93,12 +96,12 @@ class Computer:
         self.put(self.drm / name / "status", status + "\n")
         self.put(self.drm / name / "modes", mode + "\n")
 
-    def run(self):
+    def run(self, **how):
         out = io.StringIO()
         kept, tool.built = tool.built, lambda repo, commit: self.dates.get(commit)
         try:
             with contextlib.redirect_stdout(out):
-                code = tool.main(*map(str, (self.boot, self.sys, self.src, self.dropins, self.drm)))
+                code = tool.main(*map(str, (self.boot, self.sys, self.src, self.dropins, self.drm)), lock=str(self.top / "lock"), **how)
         finally:
             tool.built = kept
         self.said = out.getvalue()
@@ -131,8 +134,8 @@ class StartMenu(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.top = t.name
         self.settled = []
-        kept, tool.settle = tool.settle, self.settled.append     # needs root; ostree does the same
-        self.addCleanup(setattr, tool, "settle", kept)
+        self.settle, tool.settle = tool.settle, self.settled.append     # needs root; ostree does the same
+        self.addCleanup(setattr, tool, "settle", self.settle)
         self.pc = Computer(t.name)
 
     def patch(self, where, name, new):
@@ -227,6 +230,74 @@ class StartMenu(unittest.TestCase):
         before = (self.pc.boot / "loader/entries/ostree-1.conf").read_text()
         self.pc.run()
         self.assertEqual((self.pc.boot / "loader/entries/ostree-1.conf").read_text(), before)
+
+    def test_every_other_byte_of_an_entry_stays(self):
+        # Python's splitlines() cuts at all of these, GRUB and ostree only at a newline.
+        path = self.pc.boot / "loader/entries/ostree-2.conf"
+        text = path.read_bytes()
+        for odd in ("\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\r", "\t", "\u00a0"):
+            for data in (text.replace(b"rw quiet", f"rw a=1{odd}title b{odd}grub_class c quiet".encode()),
+                         text.replace(b"/vmlinuz", f"/vm{odd}linuz".encode()), text.rstrip(b"\n")):
+                with self.subTest(odd=odd, data=data):
+                    path.write_bytes(data)
+                    self.pc.run()
+                    self.assertEqual(path.read_bytes(), data.replace(b"title Nizho 1.0 (ostree:0)", b"title Nizho 1.0\ngrub_class nizho", 1))
+
+    def test_an_entry_that_is_not_utf8_stays_as_it_is(self):
+        ours, theirs = (self.pc.boot / "loader/entries" / n for n in ("ostree-1.conf", "mine.conf"))
+        theirs.write_bytes(b"title Caf\xe9\nlinux /k\noptions x\n")
+        self.assertEqual(self.pc.run(), 0, self.pc.said)
+        self.assertEqual(theirs.read_bytes(), b"title Caf\xe9\nlinux /k\noptions x\n")
+        self.assertTrue((self.pc.boot / "loader/entries/nizho-named").exists(), "all of Nizho's lines have their names")
+        data = ours.read_bytes().replace(b"quiet", b"quiet a=\xff")
+        ours.write_bytes(data)
+        self.assertEqual(self.pc.run(), 0, self.pc.said)
+        self.assertEqual(ours.read_bytes(), data)
+        self.assertFalse((self.pc.boot / "loader/entries/nizho-named").exists(), "one line without its name: no pictures")
+        self.assertEqual(self.pc.entry(2)["title"], "Nizho 1.0")
+
+    def test_two_runs_at_once(self):
+        before = self.pc.state()
+        with open(self.pc.top / "lock", "wb") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            start = time.monotonic()
+            self.assertEqual(self.pc.run(wait=0.3), 0, "a start does not fail for this")
+            self.assertLess(time.monotonic() - start, 2)
+            self.assertIn("another run is still busy", self.pc.said)
+            self.assertEqual(self.pc.state(), before)
+        self.assertEqual(self.pc.run(wait=0), 0)
+        self.assertNotEqual(self.pc.state(), before, "the lock is free again")
+        with tool.alone(str(self.pc.top / "no such folder/lock")):
+            pass        # no /run: no lock, but it runs
+
+    def frozen(self, die):
+        """What settle() asks of the file system: (call, first process or second). With `die` it is killed while frozen."""
+        log = self.pc.top / "calls"
+        log.write_text("")
+        child = os.fork()
+        if child == 0:
+            me = os.getpid()
+
+            def ioctl(fd, call, arg):
+                with open(log, "a") as f:
+                    f.write(f"{'freeze' if call == tool.FIFREEZE else 'thaw'} {'first' if os.getpid() == me else 'second'}\n")
+                if die and call == tool.FIFREEZE:
+                    os.kill(me, signal.SIGKILL)
+            tool.fcntl.ioctl = ioctl
+            self.settle(str(self.pc.boot))
+            os._exit(0)
+        status = os.waitpid(child, 0)[1]
+        end = time.monotonic() + 5
+        while "thaw" not in log.read_text() and time.monotonic() < end:
+            time.sleep(0.02)
+        return status, log.read_text().splitlines()
+
+    def test_boot_never_stays_frozen(self):
+        self.assertEqual(self.frozen(die=False), (0, ["freeze first", "thaw first"]))
+        self.assertEqual(self.frozen(die=True), (signal.SIGKILL, ["freeze first", "thaw second"]))
+        # systemd kills both processes: then the unit thaws.
+        for unit in ("nizho-start-menu-names.service", "nizho-grub-theme.service"):
+            self.assertIn("ExecStopPost=-/bin/sh -c '[ \"$SERVICE_RESULT\" = success ] || fsfreeze --unfreeze /boot'\n", (FOLDER / unit).read_text())
 
     def test_someone_elses_entry_gets_a_class_and_nothing_more(self):
         path, text = self.pc.boot / "loader/entries/mine.conf", "title My kernel\nlinux /k\noptions x\n"
@@ -387,11 +458,13 @@ class StartMenu(unittest.TestCase):
 
     def test_the_names_are_put_right_after_ostree_at_shutdown(self):
         unit = (FOLDER / "nizho-start-menu-names.service").read_text()
-        for line in ("Before=ostree-finalize-staged.service final.target", "Conflicts=final.target", "DefaultDependencies=no", "RemainAfterExit=yes"):
+        for line in ("Before=ostree-finalize-staged.service final.target", "Conflicts=final.target", "DefaultDependencies=no", "RemainAfterExit=yes", "TimeoutStopSec=30s"):
             self.assertIn(line + "\n", unit)
         self.assertRegex(unit, r"ExecStop=.*exec /usr/libexec/nizho-grub-theme'")
         self.assertNotIn("ExecStart", unit)     # nothing to do while the computer starts
-        self.assertIn("systemctl enable nizho-grub-theme.service nizho-start-menu-names.service", (ROOT / "Containerfile").read_text())
+        self.assertIn("TimeoutStartSec=60s\n", (FOLDER / "nizho-grub-theme.service").read_text())
+        self.assertIn("RUN command -v grub2-script-check && command -v fsfreeze && \\\n    systemctl enable nizho-grub-theme.service nizho-start-menu-names.service",
+                      (ROOT / "Containerfile").read_text())
 
 
 if __name__ == "__main__":

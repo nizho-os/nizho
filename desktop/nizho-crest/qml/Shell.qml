@@ -30,6 +30,8 @@ Window {
     property bool wantOpen: false
     property bool pinned: false
     property bool covered: false
+    property bool pushed: false   // Rest=always: the tab is out because of a push, and goes back by itself
+    property int dots: 0          // so many dots hang over the middle of the tab (camera, microphone, screen)
     property bool mapped: false
     property bool big: false
     property bool moving: false
@@ -142,6 +144,21 @@ Window {
             else { tdT = 0; begin("ebb") }
         }
     }
+    // The pointer pushed against the top edge above this tab.
+    function push() {
+        if (covered || wantOpen) return
+        pushed = true
+        setLive(true)
+        pushTimer.interval = tm.pushStayMs
+        pushTimer.restart()
+    }
+    function endPush() {
+        if (!pushed) return
+        pushTimer.stop()
+        pushed = false
+        if (wantOpen) live = false   // the panel closes to nothing
+        else setLive(false)
+    }
     function togglePanel(openWhenIdle) {
         if (covered) return
         if (wantOpen) { closePanel(); return }
@@ -184,8 +201,9 @@ Window {
     }
     function closePanel() {
         if (!wantOpen) return
+        if (pushed) { pushed = false; live = false }
         wantOpen = false; pinned = false
-        hoverOpenTimer.stop(); hoverCloseTimer.stop()
+        hoverOpenTimer.stop(); hoverCloseTimer.stop(); pushTimer.stop()
         if (growing) { growing = false; growTimer.stop(); p = pT = 0; settleClosed(); return }
         Host.setKeyboard(win, false)
         tdT = live ? geo.tideDepth : 0
@@ -206,6 +224,7 @@ Window {
         if (c === covered) return
         covered = c
         if (c) {
+            if (pushed) { pushed = false; live = false; tdT = 0; pushTimer.stop() }
             finish("covered")
             xfA.stop(); xfOn = false; xf = 1
             if (wantOpen || growing) { Host.setKeyboard(win, false) }
@@ -327,7 +346,16 @@ Window {
     Timer { id: hoverOpenTimer; interval: win.tm.hoverOpenMs; onTriggered: if (win.live && !win.wantOpen) win.openPanel(false) }
     Timer { id: hoverCloseTimer; interval: win.tm.hoverCloseMs; onTriggered: if (win.wantOpen && !win.pinned) win.closePanel() }
 
+    // Without a pointer on it the pushed tab goes back after a while; with one, when it leaves. Resting on
+    // it does not open the panel: after a push the pointer is there already.
+    Timer { id: pushTimer; onTriggered: win.endPush() }
+
     function hover(over) {
+        if (pushed && !wantOpen) {
+            if (over) pushTimer.stop()
+            else { pushTimer.interval = tm.hoverCloseMs; pushTimer.restart() }
+            return
+        }
         if (over) {
             hoverCloseTimer.stop()
             if (win.live && !win.wantOpen && !win.covered && win.overControls === 0) hoverOpenTimer.restart()

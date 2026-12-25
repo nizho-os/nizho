@@ -414,7 +414,7 @@ class NextVersion(unittest.TestCase):
             shutil.rmtree(self.tmp / "got", ignore_errors=True)
             done = subprocess.run(["skopeo", "--policy", self.tmp / "policy.json", "--registries.d", self.tmp / "d", "copy",
                                    f"docker://{IMAGE}:{TAG}", f"dir:{self.tmp}/got"], capture_output=True, text=True,
-                                  env={"PATH": os.environ["PATH"], "HOME": str(self.tmp)}, timeout=120)
+                                  env={"PATH": os.environ["PATH"], "HOME": str(self.tmp), "XDG_RUNTIME_DIR": str(self.tmp)}, timeout=120)
             return done.returncode, done.stderr
 
         def rule(key):

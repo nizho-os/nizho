@@ -98,9 +98,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 COPY desktop/nizho-crest/ /build-crest/
 RUN cmake -S /build-crest -B /build-crest/out -DCMAKE_BUILD_TYPE=Release -DCREST_QML_DIR=/usr/share/nizho-crest/qml && cmake --build /build-crest/out -j"$(nproc)"
 
-# Stage 2c2: Nizho touchpad gestures, a KWin binary plugin (desktop/kwin-gestures/).
+# Stage 2c2: two KWin binary plugins, the touchpad gestures (desktop/kwin-gestures/) and Crest at the
+# top edge (desktop/kwin-crest-edge/).
 # KWin loads binary plugins only when built for its exact release, so the version of
-# kwin-devel used here is written down and the final stage refuses to ship the plugin
+# kwin-devel used here is written down and the final stage refuses to ship the plugins
 # if its kwin differs.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS gestures-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q kwin-devel extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kconfig-devel kf6-kcoreaddons-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel wayland-devel libepoxy-devel libdrm-devel vulkan-headers cmake gcc-c++
@@ -108,6 +109,12 @@ COPY desktop/kwin-gestures/ /build-gestures/
 RUN cmake -S /build-gestures -B /build-gestures/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-gestures/out -j"$(nproc)" && \
     (cd /build-gestures/out && ./test_decision && QT_QPA_PLATFORM=offscreen ./check_load ./nizho-gestures.so) && \
     rpm -q kwin-devel --qf '%{VERSION}-%{RELEASE}' > /build-gestures/out/kwin-version
+# check_load.cpp is the one of the gestures plugin, so the two folders stay side by side as in the source.
+COPY desktop/kwin-crest-edge/ /build-crest-edge/
+RUN mkdir /kwin-gestures && cp /build-gestures/check_load.cpp /kwin-gestures/ && \
+    cmake -S /build-crest-edge -B /build-crest-edge/out -DCMAKE_BUILD_TYPE=Release && cmake --build /build-crest-edge/out -j"$(nproc)" && \
+    (cd /build-crest-edge/out && ./test_push && QT_QPA_PLATFORM=offscreen ./check_load ./nizho-crest-edge.so) && \
+    cp /build-crest-edge/out/nizho-crest-edge.so /build-gestures/out/
 
 # Stage 2d: VARA, version control (github.com/thulasiramk-2310/vara), built
 # from its v0.4.4 release, with the web files of its Hub. The checkout must be
@@ -802,8 +809,10 @@ COPY --from=grub-theme-builder /out/ /usr/lib/nizho/grub-theme/
 COPY desktop/grub-theme-nizho/nizho-grub-theme /usr/libexec/nizho-grub-theme
 COPY desktop/grub-theme-nizho/nizho-grub-theme.service /usr/lib/systemd/system/nizho-grub-theme.service
 COPY desktop/grub-theme-nizho/nizho-start-menu-names.service /usr/lib/systemd/system/nizho-start-menu-names.service
-# Keep kernel and udev chatter off the boot screen.
-RUN systemctl enable nizho-grub-theme.service nizho-start-menu-names.service && \
+# The program asks grub2-script-check before it writes a GRUB file, so an image without it must not be built.
+# The second file keeps kernel and udev chatter off the boot screen.
+RUN command -v grub2-script-check && command -v fsfreeze && \
+    systemctl enable nizho-grub-theme.service nizho-start-menu-names.service && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-nizho-quiet.toml
 
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of
@@ -1338,11 +1347,13 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-hotspot /usr/bin/nizho-crest /usr/bin/nizho-ribbon-dock \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
-# The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for
-# another release, so the build stops if this image's kwin is not the one the plugin was built for.
+# The gestures plugin and Crest's at the top edge (desktop/kwin-gestures/, desktop/kwin-crest-edge/). KWin
+# ignores or crashes on a plugin built for another release, so the build stops if this image's kwin is not
+# the one they were built for.
 RUN --mount=type=bind,from=gestures-builder,source=/build-gestures/out,target=/tmp/gestures \
     test "$(rpm -q kwin --qf '%{VERSION}-%{RELEASE}')" = "$(cat /tmp/gestures/kwin-version)" && \
-    install -D -m 755 /tmp/gestures/nizho-gestures.so /usr/lib64/qt6/plugins/kwin/plugins/nizho-gestures.so
+    install -D -m 755 /tmp/gestures/nizho-gestures.so /usr/lib64/qt6/plugins/kwin/plugins/nizho-gestures.so && \
+    install -D -m 755 /tmp/gestures/nizho-crest-edge.so /usr/lib64/qt6/plugins/kwin/plugins/nizho-crest-edge.so
 
 # Keep updates small: leave out the package manager's logs, which differ on every build, and give the
 # files that no Fedora package owns a piece of their own (the script says why). Must stay last.

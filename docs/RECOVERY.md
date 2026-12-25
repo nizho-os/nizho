@@ -140,26 +140,29 @@ What the lines of the start menu mean:
 
 The exact name of the chosen line is on its right. A plain text menu works the same way. You see it at the
 first start after installing, when the power went off while an update was put in place, and when the
-pictures are missing. The start menu was tried in a virtual machine, not on
+pictures are missing. After a power cut the names can be out of date once. The first line is still the one that
+starts by itself, and the menu puts itself right at that start. The start menu was tried in a virtual machine, not on
 real computers yet.
 
 **The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
-gestures can do this, because they run inside the desktop. To turn them off:
+gestures or in the part of Crest that watches the top edge can do this, because both run inside the desktop. To turn them off:
 
 1. Wait for the sign-in screen. If it does not come, go on anyway. Press Ctrl + Alt + F3 (on some laptops with Fn too). If the
    picture jumps back, press it again.
 2. Type your username, not your full name: it is the one you chose when you set up Nizho. Press Enter, then type your password.
    Nothing shows while you type it.
-3. Type this line and press Enter:
+3. Type these two lines and press Enter after each:
 
        kwriteconfig6 --file kwinrc --group Plugins --key nizho-gesturesEnabled false
+       kwriteconfig6 --file kwinrc --group Plugins --key nizho-crest-edgeEnabled false
 
 4. Type `systemctl reboot` and press Enter.
 
 Your choices under Settings › Devices › Touchpad then have no effect, and three fingers up and down do nothing (with more than
-one row of desktops they change the row). KWin's own gestures stay. The same line with `true` turns ours on again. If it does not help, start the previous version in the boot menu, as above.
+one row of desktops they change the row). KWin's own gestures stay. Pushing the pointer against the top edge no longer opens Crest. The same
+lines with `true` turn both on again. If it does not help, start the previous version in the start menu, as above.
 
-Not tried in a VM or on a laptop yet. Only the setting itself was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
+Not tried in a VM or on a laptop yet. Only the setting for the gestures was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
 
 **Nothing starts at all.** Start from the Nizho USB stick. Reinstalling erases the disk. Restore
 your files from your backup ([BACKUP.md](BACKUP.md)).

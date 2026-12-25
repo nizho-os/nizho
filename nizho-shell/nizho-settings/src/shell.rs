@@ -2,11 +2,13 @@
 //! themselves out (Sound, Privacy) or stand inside another (Health, Share, Touchpad).
 
 use crate::address::Part;
-use crate::{bluetooth, health, parts, privacy, share, sound, split, touchpad, wifi};
+use crate::{bluetooth, health, overview, parts, privacy, share, sound, split, touchpad, wifi};
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The Wi-Fi in use, if a code can be made for it. Blocks.
@@ -22,6 +24,7 @@ pub struct Backends {
     pub wifi: Arc<dyn wifi::Backend>,
     pub bluetooth: Arc<dyn bluetooth::Backend>,
     pub touchpad: Arc<dyn touchpad::Backend>,
+    pub machine: Arc<dyn overview::Machine>,
 }
 
 impl Backends {
@@ -35,16 +38,20 @@ impl Backends {
             wifi: Arc::new(wifi::System),
             bluetooth: Arc::new(bluetooth::System),
             touchpad: Arc::new(touchpad::System),
+            machine: Arc::new(overview::System),
         }
     }
 }
 
 /// Pages that fill the right side themselves, with their own header and scrolling.
-pub const WHOLE: [&str; 4] = ["Wi-Fi", "Bluetooth", "Sound", "Privacy"];
+pub const WHOLE: [&str; 5] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy"];
 
 #[derive(Clone)]
 pub struct Shell {
     root: gtk4::Stack,
+    health: health::Health,
+    /// The sidebar page shown last: where Health's back arrow leads.
+    last: Rc<Cell<&'static str>>,
     pub sound: sound::Sound,
     pub privacy: privacy::Privacy,
     pub wifi: wifi::Wifi,
@@ -62,6 +69,10 @@ impl Shell {
         root.set_vhomogeneous(false);
         root.add_named(plain, Some("page"));
 
+        let overview = overview::Overview::new(backends.privacy.clone(), backends.health.clone(), backends.machine);
+        overview.widget().set_vexpand(true);
+        root.add_named(overview.widget(), Some("Overview"));
+
         let wifi = wifi::Wifi::new(backends.wifi);
         root.add_named(wifi.widget(), Some("Wi-Fi"));
         let bluetooth = bluetooth::Bluetooth::new(backends.bluetooth);
@@ -77,7 +88,9 @@ impl Shell {
 
         let health = health::Health::new(backends.health, crate::more::health());
         let to_general = back.clone();
-        health.on_back(move || to_general("General"));
+        let last = Rc::new(Cell::new("General"));
+        let from = last.clone();
+        health.on_back(move || to_general(from.get()));
         root.add_named(health.widget(), Some("Health"));
 
         let touchpad = touchpad::Page::new(backends.touchpad);
@@ -97,10 +110,10 @@ impl Shell {
         root.add_named(&view, Some("Share"));
 
         // The widgets hold only weak links to their page: the shell keeps them all.
-        let keep = (health.clone(), touchpad.clone());
+        let keep = (health.clone(), touchpad.clone(), overview.clone());
         root.connect_destroy(move |_| { let _ = &keep; });
 
-        Shell { root, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
+        Shell { root, health, last, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
     }
 
     pub fn widget(&self) -> &gtk4::Stack {
@@ -109,6 +122,9 @@ impl Shell {
 
     /// Shows a whole page, or the ordinary pages' scroller for any other name.
     pub fn show(&self, page: &str) {
+        let last = if page == "Overview" { "Overview" } else { "General" };
+        self.last.set(last);
+        self.health.leads_back_to(last);
         self.root.set_visible_child_name(if WHOLE.contains(&page) { page } else { "page" });
     }
 
@@ -153,7 +169,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{address, fake, fake_net, page_matches, PAGES};
+    use crate::{address, fake, fake_machine, fake_net, page_matches, PAGES};
 
     fn settle() {
         let context = glib::MainContext::default();
@@ -188,6 +204,7 @@ mod tests {
             wifi: Arc::new(fake_net::Wifi::new("wifi")),
             bluetooth: Arc::new(fake_net::Bluetooth::new("devices")),
             touchpad: Arc::new(fake::Touchpad::new(5)),
+            machine: Arc::new(fake_machine::Machine::new("good")),
         }
     }
 
@@ -231,6 +248,13 @@ mod tests {
         window.present();
         settle();
 
+        // Overview, and Health opened from it goes back to it.
+        opens(&shell, "Overview", "Overview");
+        assert_eq!(found("storage"), ["Overview"]);
+        opens(&shell, "Overview/health", "Health");
+        shell.health.go_back();
+        settle();
+        assert_eq!(backed.borrow_mut().drain(..).collect::<Vec<_>>(), ["Overview"]);
         // Sound.
         opens(&shell, "Sound", "Sound");
         assert_eq!(found("volume"), ["Sound"]);
@@ -318,17 +342,19 @@ mod tests {
         let page = wifi::Wifi::new(backend.clone());
         let window = open_window(page.widget());
         let root: gtk4::Widget = page.widget().clone().upcast();
+        let view = page.panel_view().clone();
         // One reading when the page comes on screen, none because it drew itself or moved its switch.
         for _ in 0..5 { settle(); }
         assert_eq!(*backend.calls.lock().unwrap(), ["read"]);
-        assert!(words_of(&root).contains("Connected. Strong signal."));
+        // The panel is closed until something is clicked, also with a network in use.
+        assert!(!view.shows_sidebar());
+        assert!(!words_of(&root).contains("Connected. Strong signal."));
 
-        // A network with a password: typed, turned down, and what was typed is still there.
         let row = |name: &str| {
             let mut all = Vec::new();
             descendants(&root, &mut all);
             all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
-                .find(|r| { let mut out = Vec::new(); shown(r.upcast_ref(), &mut out); out.iter().any(|t| t == name) })
+                .find(|r| r.tooltip_text().is_some_and(|t| t == name))
                 .unwrap_or_else(|| panic!("no row {name}"))
         };
         let choose = |name: &str| {
@@ -336,7 +362,31 @@ mod tests {
             row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
             settle();
         };
+        // What counts for every network has its own row, and nothing of it shows before the click.
+        assert!(!words_of(&root).contains("Works on home networks"));
+        choose("Settings for every network");
+        for words in ["Works on home networks", "Phone linking", "Remote login", "Private network address", "Firewall", "Home network on your saved networks"] {
+            assert!(words_of(&root).contains(words), "{words}");
+        }
+        assert!(view.shows_sidebar());
+        choose("Settings for every network");
+        assert!(!view.shows_sidebar());
+
+        // A click on the connected network opens its details, a second one closes them.
+        choose("Home-5G");
+        assert!(view.shows_sidebar() && words_of(&root).contains("Connected. Strong signal."));
+        // What can be changed stands before the technical lines, and only this network's switch is here.
+        let said = words_of(&root);
+        let at: Vec<_> = ["Disconnect", "On this network", "Encrypted DNS", "Choices for this network", "Forget this network", "Details", "Interface"]
+            .iter().map(|w| said.rfind(w).unwrap_or_else(|| panic!("{w}: {said}"))).collect();
+        assert!(at.windows(2).all(|p| p[0] < p[1]), "{at:?}");
+        assert!(!said.contains("Home network on your"));
+        choose("Home-5G");
+        assert!(!view.shows_sidebar());
+
+        // A network with a password: typed, turned down, and what was typed is still there.
         choose("Hostel Block C");
+        assert!(view.shows_sidebar());
         assert!(!button(&root, "Join").is_sensitive());
         let password = || {
             let mut all = Vec::new();
@@ -347,12 +397,14 @@ mod tests {
         *backend.outcome.lock().unwrap() = Outcome::NotAccepted;
         button(&root, "Join").emit_clicked();
         settle();
-        assert!(words_of(&root).contains("The password was not accepted."), "{}", words_of(&root));
+        assert!(words_of(&root).contains(wifi::NOT_ACCEPTED), "{}", words_of(&root));
+        assert!(words_of(&root).contains("Could not connect."));
+        assert!(view.shows_sidebar());
         assert_eq!(password().text(), "wrong-password");
         assert_eq!(calls(&backend.calls, "read"), ["join Hostel Block C password false"]);
 
         // What was typed does not stay for the next person: not after another row, not after leaving.
-        choose("Banyan-5G");
+        choose("Home-5G");
         choose("Hostel Block C");
         assert_eq!(password().text(), "", "kept after another row");
         password().set_text("typed-again");
@@ -360,18 +412,27 @@ mod tests {
         settle();
         window.set_child(Some(page.widget()));
         settle();
+        assert!(!view.shows_sidebar(), "open after leaving the page");
+        choose("Hostel Block C");
         assert_eq!(password().text(), "", "kept after leaving the page");
 
-        // A saved network connects; one in use disconnects.
+        // A saved network connects at the click, with no panel; turned down, the panel asks.
         backend.calls.lock().unwrap().clear();
         *backend.outcome.lock().unwrap() = Outcome::Connected;
         choose("Banyan-5G");
-        button(&root, "Connect").emit_clicked();
-        settle();
+        assert!(!view.shows_sidebar());
+        assert_eq!(calls(&backend.calls, "read"), ["connect /p/2"]);
+        *backend.outcome.lock().unwrap() = Outcome::NotAccepted;
+        choose("Banyan-5G");
+        assert!(view.shows_sidebar() && words_of(&root).contains(wifi::NOT_ACCEPTED));
+        assert_eq!(password().text(), "");
+
+        // The connected network disconnects.
+        backend.calls.lock().unwrap().clear();
         choose("Home-5G");
         button(&root, "Disconnect").emit_clicked();
         settle();
-        assert_eq!(calls(&backend.calls, "read"), ["connect /p/2", "disconnect"]);
+        assert_eq!(calls(&backend.calls, "read"), ["disconnect"]);
 
         // Home network is saved for the network it stands on.
         backend.calls.lock().unwrap().clear();
@@ -402,14 +463,17 @@ mod tests {
         settle();
         respond("yes");
         assert_eq!(calls(&backend.calls, "read"), ["forget /p/1"]);
+        assert!(!view.shows_sidebar());
 
-        // A company network asks for a user name; a hidden one for its name. Both are joined.
+        // A company network asks for a user name; a hidden one for its name. Both are joined,
+        // and the panel closes by itself.
         let entries = || {
             let mut all = Vec::new();
             descendants(&root, &mut all);
             all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<adw::EntryRow>().ok()).collect::<Vec<_>>()
         };
         let fill = |title: &str, text: &str| entries().into_iter().find(|e| e.title() == title).unwrap_or_else(|| panic!("no {title}")).set_text(text);
+        *backend.outcome.lock().unwrap() = Outcome::Connected;
         backend.calls.lock().unwrap().clear();
         choose("Vaigai College");
         fill("User name", "made-up-user");
@@ -418,12 +482,14 @@ mod tests {
         settle();
         button(&root, "Join").emit_clicked();
         settle();
+        assert!(!view.shows_sidebar());
         choose("Join another network");
         fill("Network name", "Quiet House");
         fill("Password", "made-up-password");
         settle();
         button(&root, "Join").emit_clicked();
         settle();
+        assert!(!view.shows_sidebar());
         assert_eq!(calls(&backend.calls, "read"), ["join Vaigai College enterprise false", "join Quiet House password true"]);
         window.destroy();
     }
@@ -577,6 +643,12 @@ mod tests {
         for (view, want) in [("nosaved", "The saved networks could not be read."), ("wifi", "only registered computers")] {
             let page = wifi::Wifi::new(Arc::new(fake_net::Wifi::new(view)));
             let window = open_window(page.widget());
+            let mut all = Vec::new();
+            descendants(page.widget().upcast_ref(), &mut all);
+            let row = all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| r.tooltip_text().is_some_and(|t| t == "Home-5G")).expect("the connected row");
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
             let words = words_of(page.widget().upcast_ref());
             assert!(words.contains(want), "{view}: {words}");
             window.destroy();

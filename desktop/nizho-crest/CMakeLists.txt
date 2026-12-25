@@ -22,6 +22,7 @@ if(CREST_BRAND STREQUAL "nizho")
     set(CREST_TEST_BUS "org.nizho.CrestTest")
     set(CREST_MEETING_BUS "org.nizho.Meeting1")
     set(CREST_DESKTOP_ID "org.nizho.crest")
+    set(CREST_CONFIG "nizhocrestrc")
     set(CREST_PRIVACY_BUS "org.nizho.PrivacyIndicator")
     set(CREST_PRIVACY_PATH "/org/nizho/PrivacyIndicator")
 elseif(CREST_BRAND STREQUAL "arka")
@@ -30,6 +31,7 @@ elseif(CREST_BRAND STREQUAL "arka")
     set(CREST_TEST_BUS "org.arka.CrestTest")
     set(CREST_MEETING_BUS "org.arka.Meeting1")
     set(CREST_DESKTOP_ID "org.arka.crest")
+    set(CREST_CONFIG "arkacrestrc")
     set(CREST_PRIVACY_BUS "org.arka.PrivacyIndicator")
     set(CREST_PRIVACY_PATH "/org/arka/PrivacyIndicator")
 else()
@@ -65,6 +67,7 @@ target_compile_definitions(nizho-crest PRIVATE
     CREST_PRIVACY_BUS="${CREST_PRIVACY_BUS}"
     CREST_PRIVACY_PATH="${CREST_PRIVACY_PATH}"
     CREST_DESKTOP_ID="${CREST_DESKTOP_ID}"
+    CREST_CONFIG="${CREST_CONFIG}"
     CREST_QML_DIR="${CREST_QML_DIR}"
     CREST_LOOK="${CREST_LOOK}")
 target_link_libraries(nizho-crest PRIVATE Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg

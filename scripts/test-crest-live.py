@@ -65,7 +65,8 @@ def check(ok, text):
 class Session:
     """One hidden KWin with its own bus, home and runtime directory."""
 
-    def __init__(self, outputs):
+    def __init__(self, outputs, prepare=None):
+        """prepare(self) runs with the bus and the home there, before KWin starts."""
         self.procs = []
         self.home = tempfile.mkdtemp(prefix="crest-test-home.")
         self.rt = tempfile.mkdtemp(prefix="crest-test-rt.")
@@ -91,6 +92,8 @@ class Session:
             self.close()
             raise RuntimeError("refusing: the test bus is not under /tmp: %r" % addr)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = addr
+        if prepare:
+            prepare(self)
         self.kwin_log = open(os.path.join(self.home, "kwin.log"), "w")
         self.procs.append(subprocess.Popen(
             ["kwin_wayland", "--virtual", "-s", self.sock, "--width", "1920", "--height", "1080",

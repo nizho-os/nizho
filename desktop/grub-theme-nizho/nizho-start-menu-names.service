@@ -17,9 +17,12 @@ Conflicts=final.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# See nizho-grub-theme.service for the two lines below.
+# It takes under a second. A broken drive must not hold up the shutdown.
+TimeoutStopSec=30s
+# See nizho-grub-theme.service for the lines below.
 PrivateMounts=yes
 ExecStop=/bin/sh -c 'touch /boot/grub2/.nizho-w 2>/dev/null && rm -f /boot/grub2/.nizho-w || mount -o remount,rw /boot; exec /usr/libexec/nizho-grub-theme'
+ExecStopPost=-/bin/sh -c '[ "$SERVICE_RESULT" = success ] || fsfreeze --unfreeze /boot'
 
 [Install]
 WantedBy=multi-user.target
