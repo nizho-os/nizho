@@ -19,8 +19,9 @@ const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
 
-/// How long a new connection may take before we call it unanswered.
-const NEW_WAIT: Duration = Duration::from_secs(60);
+/// How long a new connection may take before we call it unanswered. NetworkManager itself stops
+/// after 25 s without a link and 45 s without an address; ours must not run out before that.
+const NEW_WAIT: Duration = Duration::from_secs(90);
 /// A saved one may stop to ask for its password in the desktop's own box.
 const SAVED_WAIT: Duration = Duration::from_secs(120);
 
@@ -235,27 +236,52 @@ pub fn explain(outcome: Outcome, security: Security) -> &'static str {
 
 /// Follows the device's state changes for one attempt.
 pub struct Watch {
-    /// We sent the secrets ourselves, so being asked for them again means they were turned down.
-    /// A saved profile may keep its password with the desktop, and then asking is normal.
+    /// We sent the secrets ourselves, so there is nobody else to wait for once an attempt with
+    /// them has ended. A saved profile may keep its password with the desktop, which may ask.
     secrets_sent: bool,
     started: bool,
+    /// How often NetworkManager has asked for the secrets without a refusal.
+    asked: u32,
+    /// The network turned the password down and NetworkManager has not tried again since.
+    refused: bool,
 }
 
 impl Watch {
     pub fn new(secrets_sent: bool) -> Self {
-        Watch { secrets_sent, started: false }
+        Watch { secrets_sent, started: false, asked: 0, refused: false }
     }
 
-    /// `state` and `reason` are NMDeviceState and NMDeviceStateReason.
-    pub fn feed(&mut self, state: u32, reason: u32) -> Option<Outcome> {
-        // Changes before "prepare" belong to the connection being left.
-        if state == 40 { self.started = true; }
+    /// `state` and `old` are NMDeviceState, `reason` is NMDeviceStateReason.
+    pub fn feed(&mut self, state: u32, old: u32, reason: u32) -> Option<Outcome> {
+        // Changes before "prepare" belong to the connection being left, which may be our own last
+        // attempt. So does a "prepare" that only goes on after a question.
+        if state == 40 {
+            self.started |= old != 60;
+            self.refused = false;
+        }
         match state {
-            _ if !self.started && state != 120 => None,
+            _ if !self.started && (state != 120 || old >= 40) => None,
             100 => Some(Outcome::Connected),
-            60 if self.secrets_sent => Some(Outcome::NotAccepted),
+            // Reason 8: the network broke off while the password was checked.
+            60 if reason == 8 => {
+                self.refused = true;
+                self.secrets_sent.then_some(Outcome::NotAccepted)
+            }
+            // Being asked is no refusal by itself: NetworkManager asks once on every join with a
+            // password, reads the one it was given back from the profile and goes on. Asked again
+            // means 25 s without a link, from a weak signal as well as from a wrong password.
+            // (nm-device-wifi.c 1.56.1: act_stage2_config, supplicant_connection_timeout_cb.)
+            60 => {
+                self.asked += 1;
+                (self.secrets_sent && self.asked > 1).then_some(Outcome::Failed)
+            }
             20 | 30 | 120 => Some(match reason {
-                7 => Outcome::NotAccepted,
+                // No secrets. Without a refusal before it, the tries ran out of time or the desktop's
+                // box was closed.
+                7 if self.refused => Outcome::NotAccepted,
+                // "Not found" is also what a wrong WPA3 password ends in, so with one just typed it
+                // cannot be said that nobody answered.
+                53 if self.secrets_sent && self.asked > 0 => Outcome::Failed,
                 8 | 10 | 11 | 53 => Outcome::NoAnswer,
                 5 | 6 | 15 | 16 | 17 => Outcome::NoAddress,
                 _ => Outcome::Failed,
@@ -433,11 +459,11 @@ impl Nm {
             // its own so that closing it ends the thread.
             let ears = self.connection()?;
             let signals = Self::proxy(&ears, &device, DEVICE)?.receive_signal("StateChanged")?;
-            let (tx, rx) = mpsc::channel::<(u32, u32)>();
+            let (tx, rx) = mpsc::channel::<(u32, u32, u32)>();
             let listener = std::thread::spawn(move || {
                 for message in signals {
-                    let Ok((new, _old, reason)) = message.body().deserialize::<(u32, u32, u32)>() else { continue };
-                    if tx.send((new, reason)).is_err() { break; }
+                    let Ok(change) = message.body().deserialize() else { continue };
+                    if tx.send(change).is_err() { break; }
                 }
             });
             let made = start(&conn, &device);
@@ -445,10 +471,10 @@ impl Nm {
                 let mut watch = Watch::new(secrets_sent);
                 let until = Instant::now() + wait;
                 loop {
-                    let Ok((state, reason)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+                    let Ok((state, old, reason)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) else {
                         break Outcome::NoAnswer;
                     };
-                    if let Some(end) = watch.feed(state, reason) { break end; }
+                    if let Some(end) = watch.feed(state, old, reason) { break end; }
                 }
             });
             drop(rx);

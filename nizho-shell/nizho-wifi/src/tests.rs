@@ -107,15 +107,41 @@ fn personal_hidden_and_open_profiles() {
 #[test]
 fn device_states_become_one_plain_outcome() {
     let run = |sent: bool, states: &[(u32, u32)]| {
-        let mut w = Watch::new(sent);
-        states.iter().find_map(|&(s, r)| w.feed(s, r))
+        let (mut w, mut old) = (Watch::new(sent), 30);
+        states.iter().find_map(|&(s, r)| w.feed(s, std::mem::replace(&mut old, s), r))
     };
     // Leaving the old network first must not count against the new one.
     assert_eq!(run(true, &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)]), Some(Outcome::Connected));
-    assert_eq!(run(true, &[(40, 0), (50, 0), (60, 8)]), Some(Outcome::NotAccepted));
+    // Every join with a password is asked for it once, with reason 0. That ends nothing, and
+    // neither does our own limit while NetworkManager still looks for a link and an address.
+    assert!(NEW_WAIT > Duration::from_secs(25 + 45));
+    assert_eq!(run(true, ASKED), None);
+    assert_eq!(run(true, &[ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[ASKED, REFUSED].concat()), Some(Outcome::NotAccepted));
+    // 25 s without a link says nothing about the password, for a shared one or a user name.
+    assert_eq!(run(true, &[ASKED, TIMED_OUT].concat()), Some(Outcome::Failed));
+    assert_eq!(run(true, &[ASKED, NOT_FOUND].concat()), Some(Outcome::Failed));
+    assert_eq!(run(false, &[ASKED, NOT_FOUND].concat()), Some(Outcome::NoAnswer));
+    // The end of our own last attempt can arrive after the next one was asked for.
+    assert_eq!(run(true, &[DELETED, ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[&[(60, 8), (40, 0), (50, 0)], DELETED, ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[&[(60, 8)], GIVEN_UP, ASKED, UP].concat()), Some(Outcome::Connected));
+    // A certificate without a password is first asked about when the time is up.
+    assert_eq!(run(true, &[(40, 0), (50, 0), (60, 0), (120, 7)]), Some(Outcome::Failed));
+
     // A saved profile may be asked for its password; only giving up is a failure.
-    assert_eq!(run(false, &[(40, 0), (50, 0), (60, 0)]), None);
-    assert_eq!(run(false, &[(40, 0), (60, 0), (120, 7)]), Some(Outcome::NotAccepted));
+    assert_eq!(run(false, ASKED), None);
+    assert_eq!(run(false, &[ASKED, REFUSED].concat()), None);
+    assert_eq!(run(false, &[ASKED, REFUSED, GIVEN_UP].concat()), Some(Outcome::NotAccepted));
+    // Refused, another one typed, connected.
+    assert_eq!(run(false, &[ASKED, &[(60, 8), (40, 0), (50, 0), (70, 0), (100, 0)]].concat()), Some(Outcome::Connected));
+    // Refused, another one typed, then no link: the last try says nothing about the password.
+    assert_eq!(run(false, &[ASKED, &[(60, 8), (40, 0), (50, 0), (60, 0), (120, 7)]].concat()), Some(Outcome::Failed));
+    // The desktop's box was closed, or the network has no password (Enhanced Open) and timed out.
+    assert_eq!(run(false, &[(40, 0), (50, 0), (60, 0), (120, 7)]), Some(Outcome::Failed));
+    // A weak signal: three tries of 25 s with the stored password, then NetworkManager gives up.
+    assert_eq!(run(false, &[ASKED, &[(60, 0), (40, 0), (50, 0), (60, 0), (40, 0), (50, 0), (120, 7)]].concat()), Some(Outcome::Failed));
+
     assert_eq!(run(true, &[(40, 0), (50, 0), (120, 11)]), Some(Outcome::NoAnswer));
     assert_eq!(run(true, &[(40, 0), (70, 0), (120, 5)]), Some(Outcome::NoAddress));
     assert_eq!(run(true, &[(40, 0), (70, 0), (30, 17)]), Some(Outcome::NoAddress));
@@ -188,6 +214,8 @@ struct World {
     profiles: Vec<(String, Saved)>,
     next: u32,
     connectivity: u32,
+    /// The NMDeviceState it was left in (0: nothing was played yet).
+    device: u32,
 }
 type Shared = Arc<Mutex<World>>;
 
@@ -214,21 +242,50 @@ fn ssid_of(s: &Saved) -> String {
     String::from_utf8(bytes.unwrap_or_default()).unwrap()
 }
 
+// What a real device sends (state, reason), from nm-device-wifi.c of NetworkManager 1.56.1. ASKED,
+// UP and DELETED are also what a laptop logged on 25 Dec 2026 (WPA2, right password).
+/// act_stage2_config -> handle_auth_or_fail, then wifi_secrets_cb starts again with the stored one.
+const ASKED: &[(u32, u32)] = &[(40, 0), (50, 0), (60, 0), (40, 0), (50, 0)];
+/// handle_8021x_or_psk_auth_fail or supplicant_iface_notify_wpa_psk_mismatch_cb. The desktop's box
+/// is asked for another password, and nothing more comes until somebody answers it.
+const REFUSED: &[(u32, u32)] = &[(60, 8)];
+/// supplicant_connection_timeout_cb -> handle_auth_or_fail: the network was reached, no link in 25 s.
+const TIMED_OUT: &[(u32, u32)] = &[(60, 0)];
+/// The same function when the network was never reached, or turned a WPA3 password down: that happens
+/// before the state from which NetworkManager counts it as found (supplicant_iface_state).
+const NOT_FOUND: &[(u32, u32)] = &[(120, 53), (30, 0)];
+/// wifi_secrets_cb: the box was closed, or there is none.
+const GIVEN_UP: &[(u32, u32)] = &[(120, 7), (30, 0)];
+/// The profile was deleted while the device was still using it.
+const DELETED: &[(u32, u32)] = &[(110, 38), (30, 38)];
+const LEAVING: &[(u32, u32)] = &[(110, 60), (30, 60)];
+const UP: &[(u32, u32)] = &[(70, 0), (80, 0), (90, 0), (100, 0)];
+
 /// The states a real device goes through. The right password is "right-pass".
 async fn play(conn: &zbus::Connection, world: &Shared, profile: &Saved) {
     let ssid = ssid_of(profile);
     let sent = if profile.contains_key("802-1x") { text(profile, "802-1x", "password") } else { text(profile, "802-11-wireless-security", "psk") };
     let secured = profile.contains_key("802-11-wireless-security");
-    let states: &[(u32, u32)] = match ssid.as_str() {
-        "Test Silent" => &[(30, 60), (40, 0), (50, 0), (120, 11)],
-        _ if secured && sent != "right-pass" => &[(40, 0), (50, 0), (60, 8)],
-        "Test NoAddress" => &[(40, 0), (50, 0), (70, 0), (120, 5)],
-        _ => &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)],
+    // A refused user name looks like a time-out: need_new_8021x_secrets speaks up only for a
+    // password that is never stored.
+    let then = match ssid.as_str() {
+        "Test Silent" => NOT_FOUND,
+        _ if profile.contains_key("802-1x") && sent != "right-pass" => TIMED_OUT,
+        _ if secured && sent != "right-pass" => REFUSED,
+        "Test NoAddress" => &[(70, 0), (120, 5), (30, 0)],
+        "Test Weak" => TIMED_OUT,
+        _ => UP,
     };
+    let mut old = world.lock().unwrap().device;
+    // An attempt whose profile was deleted ends while the next one is asked for.
+    let left = match old { 30 => &[], 60 => DELETED, _ => LEAVING };
+    let states = &[left, if secured { ASKED } else { &[(40, 0), (50, 0)] }, then].concat();
     world.lock().unwrap().connectivity = if ssid == "Test Portal" { 2 } else { 4 };
     for &(state, reason) in states {
-        conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, 0u32, reason)).await.unwrap();
+        conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, old, reason)).await.unwrap();
+        old = state;
     }
+    world.lock().unwrap().device = old;
 }
 
 struct FakeManager(Shared);
@@ -400,12 +457,16 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert!(log().contains(&format!("delete {saved}")));
 
     assert_eq!(nm.join(b"Test NoAddress", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAddress);
-    assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAnswer);
+    assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
+    assert_eq!(nm.join(b"Test Silent", Security::Open, &Secret::None, false, None), Outcome::NoAnswer);
     assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::SignIn);
     assert!(nm.list().unwrap().unwrap().portal);
     assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
-    let college = Secret::Enterprise(peap("example.edu", None));
-    assert_eq!(nm.join(b"Test College", Security::Enterprise, &college, false, None), Outcome::NotAccepted);
+    assert_eq!(nm.join(b"Test Weak", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
+    let mut college = peap("example.edu", None);
+    assert_eq!(nm.join(b"Test College", Security::Enterprise, &Secret::Enterprise(college.clone()), false, None), Outcome::Failed);
+    college.password = "right-pass".into();
+    assert_eq!(nm.join(b"Test College", Security::Enterprise, &Secret::Enterprise(college), false, None), Outcome::Connected);
 
     let saved = nm.list().unwrap().unwrap().networks.into_iter().find(|n| n.name == "Test Portal").unwrap().saved.unwrap();
     log();
