@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared: SharedState = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
 
     let enforcement_lock = Arc::new(tokio::sync::Mutex::new(()));
-    let failed = reconcile::reconcile(&enforcers, &shared, true).await;
+    let failed = reconcile::reconcile_at_start(&enforcers, &shared).await;
     // Plain counts only: Nizho never presents privacy as a score.
     log::log_event("system", "ready", &match failed.len() {
         0 if shared.read().await.real_mac_chosen =>

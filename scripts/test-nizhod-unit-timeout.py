@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nizhod signals READY only after a forced full check, so the unit's TimeoutStartSec
+"""nizhod signals READY only after a full check with repairs, so the unit's TimeoutStartSec
 must be above the worst case that check can take. Run with: python3 -I scripts/test-nizhod-unit-timeout.py"""
 import re
 import sys

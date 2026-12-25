@@ -69,7 +69,9 @@ nizho-firstboot         — first-boot TUI: user creation, autologin choice
 
 ## How nizhod works
 
-A Tokio loop attempts configuration on startup and checks each control on a
+On startup nizhod checks each control and applies what is wrong. The computer name and the IPv6
+and MAC address settings are applied at every start, because their check does not cover everything the
+repair sets. A Tokio loop then checks each control on a
 bounded 10–60 second interval; the firewall control runs its full check when firewalld
 reports a change (debounced for one second) and at least every 10 minutes. If the watcher loses the bus it reconnects (1 s, doubling to 30 s) and the full check runs every minute until it is back. Changes made outside firewalld (direct nft edits) are not visible to this check, as before. Manual and periodic reconciliation share a mutex;
 subprocesses have timeouts. Failures stay unconfirmed. A repair that failed, or whose

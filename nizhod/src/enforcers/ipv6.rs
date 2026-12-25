@@ -37,6 +37,8 @@ impl AsyncEnforcer for Ipv6Enforcer {
         state.write().await.ipv6_privacy = verify_interfaces(std::path::Path::new("/proc/sys/net/ipv6/conf"));
     }
 
+    // check_covers_repair stays false: the check reads the values in use, not the file for the next start.
+
     /// enforce() sets everything the check reads: if that is wrong again, somebody else changed it.
     fn finding(&self) -> Option<String> { None }
 }

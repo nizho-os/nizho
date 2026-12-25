@@ -1043,6 +1043,9 @@ impl AsyncEnforcer for DnsEnforcer {
     fn finding(&self) -> Option<String> {
         self.finding_with(&std::fs::read_to_string(RESOLVED_CONF).unwrap_or_default())
     }
+
+    /// Every good status needs our file in place and an answer from the running resolver.
+    fn check_covers_repair(&self) -> bool { true }
 }
 
 impl DnsEnforcer {

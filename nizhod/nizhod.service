@@ -5,7 +5,7 @@ Wants=NetworkManager.service systemd-resolved.service
 
 [Service]
 Type=notify
-# nizhod sends READY only after a forced check of every control (main.rs, reconcile.rs).
+# nizhod sends READY only after a full check of every control, with a repair where needed (main.rs, reconcile.rs).
 # Worst case per control: observe 15 s + enforce 15 s + observe again 15 s = 45 s.
 # Six controls: 6 x 45 s = 270 s. 330 s adds 60 s for config load and D-Bus setup.
 # systemd's default of 90 s would kill a slow but good start, and a restart during an

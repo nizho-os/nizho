@@ -48,10 +48,22 @@ pub async fn reconcile(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState
     reconcile_only(enforcers, state, force, None).await
 }
 
+/// The first pass after nizhod started: repairs what the check finds wrong, and what it cannot
+/// vouch for (see `AsyncEnforcer::check_covers_repair`).
+pub async fn reconcile_at_start(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState) -> Vec<String> {
+    pass(enforcers, state, |e| !e.check_covers_repair(), true, None).await
+}
+
 /// The same, for one control by name (None = all).
 pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: bool, only: Option<&str>) -> Vec<String> {
+    pass(enforcers, state, |_| force, force, only).await
+}
+
+async fn pass(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: impl Fn(&dyn AsyncEnforcer) -> bool,
+              log_times: bool, only: Option<&str>) -> Vec<String> {
     let mut failed = Vec::new();
     for e in enforcers.iter().filter(|e| only.is_none_or(|n| e.name() == n)) {
+        let force = force(e.as_ref());
         let was_healthy = state.read().await.control_healthy(e.name());
         let t = Instant::now();
         let found = observe(e.as_ref(), state).await;
@@ -96,7 +108,7 @@ pub async fn reconcile_only(enforcers: &[Box<dyn AsyncEnforcer>], state: &Shared
                 crate::log::log_event(e.name(), "recovered", "Setting confirmed after applying it again");
             }
         }
-        if force {
+        if log_times {
             tracing::info!(control = e.name(), observe_ms, enforce_ms, verify_ms, ok, "full check of one control");
         }
         // A slow control must not starve the service watchdog between controls.
@@ -211,6 +223,44 @@ mod tests {
         v.wrong.store(true, Ordering::SeqCst);
         assert!(reconcile(&es, &s, false).await.is_empty(), "repaired at once");
         assert_eq!(v.attempts.load(Ordering::SeqCst), 3);
+    }
+
+    /// A control that is right already; the switch says whether its check covers its repair.
+    struct Right(bool, Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl AsyncEnforcer for Right {
+        fn name(&self) -> &'static str { "hostname" }
+        async fn enforce(&self) -> Result<(), NizhodError> { self.1.fetch_add(1, Ordering::SeqCst); Ok(()) }
+        async fn update_state(&self, s: &SharedState) { s.write().await.hostname_privacy = true; }
+        fn check_covers_repair(&self) -> bool { self.0 }
+    }
+
+    #[tokio::test]
+    async fn at_start_only_a_control_the_check_cannot_vouch_for_is_applied_again() {
+        for (covered, at_start) in [(true, 0), (false, 1)] {
+            let repairs = Arc::new(AtomicUsize::new(0));
+            let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(Right(covered, repairs.clone()))];
+            let s = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
+            assert!(reconcile_at_start(&es, &s).await.is_empty());
+            assert_eq!(repairs.load(Ordering::SeqCst), at_start);
+            reconcile(&es, &s, false).await;
+            assert_eq!(repairs.load(Ordering::SeqCst), at_start);
+            reconcile(&es, &s, true).await;
+            assert_eq!(repairs.load(Ordering::SeqCst), at_start + 1, "the user asked: all of them");
+        }
+    }
+
+    #[test]
+    fn the_checks_that_cover_their_repair_are_these_three() {
+        use crate::enforcers::*;
+        let cfg = crate::config::Config::default();
+        let all: [Box<dyn AsyncEnforcer>; 6] = [
+            Box::new(mac::MacEnforcer::new(&cfg)), Box::new(dns::DnsEnforcer::new(&cfg)),
+            Box::new(hostname::HostnameEnforcer::new(&cfg)), Box::new(ipv6::Ipv6Enforcer::new(&cfg)),
+            Box::new(firewall::FirewallEnforcer::new(&cfg)), Box::new(sandbox::SandboxEnforcer::new()),
+        ];
+        let covered: Vec<_> = all.iter().filter(|e| e.check_covers_repair()).map(|e| e.name()).collect();
+        assert_eq!(covered, ["dns", "firewall", "sandbox"]);
     }
 }
 

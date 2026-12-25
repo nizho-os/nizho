@@ -171,6 +171,9 @@ fn missing_markers(script: &str) -> Vec<String> {
 impl AsyncEnforcer for SandboxEnforcer {
     fn name(&self) -> &'static str { "sandbox" }
 
+    /// enforce() sets nothing.
+    fn check_covers_repair(&self) -> bool { true }
+
     async fn enforce(&self) -> Result<(), NizhodError> {
         // Sandbox is baked in at build time via the Containerfile.
         // Nothing to enforce at runtime.

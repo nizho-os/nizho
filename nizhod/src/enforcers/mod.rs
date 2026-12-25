@@ -18,4 +18,7 @@ pub trait AsyncEnforcer: Send + Sync {
     /// sees something that enforce() puts right by itself, so somebody else undid it: then the repair
     /// is never held back.
     fn finding(&self) -> Option<String> { Some(String::new()) }
+    /// Whether a good check proves everything enforce() sets. If not, enforce() also runs when
+    /// nizhod starts and the check is good.
+    fn check_covers_repair(&self) -> bool { false }
 }

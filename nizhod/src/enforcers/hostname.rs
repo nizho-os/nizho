@@ -50,6 +50,9 @@ impl AsyncEnforcer for HostnameEnforcer {
         state.write().await.hostname_privacy = self.matches();
     }
 
+    // check_covers_repair stays false: the check reads /etc/hostname, not the name in use now or the
+    // pretty name, which enforce() also sets.
+
     /// enforce() sets everything the check reads: if that is wrong again, somebody else changed it.
     fn finding(&self) -> Option<String> { None }
 }

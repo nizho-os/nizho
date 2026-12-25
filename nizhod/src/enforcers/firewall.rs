@@ -316,7 +316,9 @@ impl FirewallEnforcer {
     /// Whether the answers `check` collected (in its order) leave only what is allowed open.
     async fn judge(&self, allowed: &[&str], answers: &[String]) -> Result<bool, NizhodError> {
         let [z, r, rh, d, t, p, h, perm, perm_home] = answers else { return Ok(false) };
-        let base = only_zones_active(z, &[ZONE, HOME, SHARED])
+        // firewalld always lists the default zone, marked, also when no network is in it.
+        let base = z.lines().any(|l| l == "nizho (default)")
+            && only_zones_active(z, &[ZONE, HOME, SHARED])
             && restrictive_zone(r, &[])
             && restrictive_zone(rh, allowed)
             && d.trim().is_empty()
@@ -374,6 +376,10 @@ impl AsyncEnforcer for FirewallEnforcer {
     fn finding(&self) -> Option<String> {
         self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.found.seen.clone()
     }
+
+    /// `judge` asks for a running firewalld, our default zone, and each exception right in both zones, in
+    /// the rules in use and in the saved ones.
+    fn check_covers_repair(&self) -> bool { true }
 }
 
 /// `firewall-cmd --get-active-zones` lists each zone name on an unindented
@@ -1102,6 +1108,29 @@ esac
                 std::fs::write(f.dir.join(file), good).unwrap();
                 d.signal().await;
                 assert!(d.healthy().await, "{what}: good again with the first check after the cause is gone");
+            }
+        }
+
+        #[tokio::test]
+        async fn nizhod_repairs_a_firewall_at_start_only_when_it_is_wrong() {
+            let home_default = "nizho-home (default)\n  interfaces: wlp2s0\n";
+            for (what, saved, saved_home, zones, wanted) in [
+                ("right", "", "", None, 0),
+                ("a saved rule that is not in use yet", "ssh\n", "", None, 1),
+                ("the same in the home zone", "", "kdeconnect\n", None, 1),
+                ("another zone of ours is the default", "", "", Some(home_default), 1),
+            ] {
+                let mut f = Fixture::zones("at-start", "", saved, "", saved_home);
+                if let Some(z) = zones { std::fs::write(f.dir.join("active-zones"), z).unwrap(); }
+                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _| {}));
+                let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(std::mem::replace(&mut f.enforcer, idle))];
+                let state: SharedState = Default::default();
+                let failed = crate::reconcile::reconcile_at_start(&es, &state).await;
+                assert_eq!(repairs(&f), wanted, "{what}");
+                assert!(f.list("nizho-permanent").is_empty() && f.list("nizho-home-permanent").is_empty(), "{what}");
+                assert_eq!(failed.is_empty(), zones.is_none(), "{what}");
+                assert_eq!(state.read().await.firewall, zones.is_none(), "{what}");
+                if wanted == 0 { assert_eq!(calls(&f), 9, "one check; check, repair, check were 27"); }
             }
         }
 

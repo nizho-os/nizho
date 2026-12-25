@@ -71,6 +71,7 @@ impl AsyncEnforcer for MacEnforcer {
         s.real_mac_chosen = chosen;
     }
 
+    // check_covers_repair stays false: the check cannot see whether NetworkManager has read the file.
     fn finding(&self) -> Option<String> { self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone() }
 }
 
