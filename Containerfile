@@ -1074,6 +1074,11 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
 RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imsettings imsettings-qt imsettings-libs | grep -v ' ') && \
     ! rpm -q PackageKit-command-not-found imsettings >/dev/null && \
     test ! -e /etc/xdg/autostart/imsettings-start.desktop
+# Discover without its PackageKit parts: PackageKit never runs on an image-based system, so Discover showed
+# "There was an issue during the update or installation process" at every start. Flatpak apps and firmware stay.
+RUN dnf remove -y -q --no-autoremove plasma-discover-packagekit plasma-discover-offline-updates && \
+    ! rpm -q plasma-discover-packagekit plasma-discover-offline-updates >/dev/null && \
+    rpm -q plasma-discover plasma-discover-flatpak fwupd >/dev/null
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
 # sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
