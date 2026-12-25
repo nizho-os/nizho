@@ -1,0 +1,3 @@
+# Nizho: write the container (CDI) file again once the NVIDIA driver has taken a card. NVIDIA's
+# own rule fires when the module is added, which can be before the card is bound.
+ACTION=="bind", SUBSYSTEM=="pci", DRIVER=="nvidia", RUN+="/usr/bin/systemctl --no-block start nvidia-cdi-refresh.service"

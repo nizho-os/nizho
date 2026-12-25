@@ -37,7 +37,8 @@ def host(booted, staged=None):
 class ParsingTest(unittest.TestCase):
     def test_the_published_image_gives_no_warning(self):
         for reference in ("ghcr.io/nizho-os/nizho:latest", "ghcr.io/nizho-os/nizho",
-                          "ghcr.io/nizho-os/nizho:candidate", "ghcr.io/nizho-os/nizho@sha256:abc"):
+                          "ghcr.io/nizho-os/nizho:candidate", "ghcr.io/nizho-os/nizho@sha256:abc",
+                          "ghcr.io/nizho-os/nizho-nvidia:latest", "ghcr.io/nizho-os/nizho-nvidia@sha256:abc"):
             self.assertIsNone(check.warning_for(host(entry(reference))), reference)
 
     def test_the_iso_copy_gives_the_warning_with_the_documented_command(self):
@@ -47,7 +48,8 @@ class ParsingTest(unittest.TestCase):
         self.assertTrue(text.endswith("\nsudo bootc switch ghcr.io/nizho-os/nizho:latest"))
 
     def test_other_images_and_look_alikes_give_the_warning(self):
-        for reference in ("ghcr.io/nizho-os/nizho-nvidia:latest", "ghcr.io/someone/nizho:latest",
+        for reference in ("ghcr.io/nizho-os/nizho-other:latest", "ghcr.io/someone/nizho:latest",
+                          "ghcr.io/someone/nizho-nvidia:latest",
                           "quay.io/nizho-os/nizho:latest", "localhost:5000/nizho:dev",
                           "ghcr.io/nizho-os/nizho/extra:latest"):
             self.assertIsNotNone(check.warning_for(host(entry(reference))), reference)

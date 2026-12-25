@@ -1,0 +1,44 @@
+#!/bin/sh
+# nizho-nvidia-flatpak: Flatpak apps use their own copy of NVIDIA's libraries, from Flathub, and
+# it must be the same version as the driver. Run for your own account by a user timer in the
+# NVIDIA image. It downloads several hundred MB, so it waits on a metered connection. It does
+# nothing without the driver or without Flatpak apps. Every skip is exit 0.
+# Test override: NIZHO_NVIDIA_VERSION_FILE, NIZHO_NVIDIA_REMOTE_FILE.
+set -u
+version_file=${NIZHO_NVIDIA_VERSION_FILE:-/sys/module/nvidia/version}
+remote_file=${NIZHO_NVIDIA_REMOTE_FILE:-/usr/share/nizho/flathub.flatpakrepo}
+skip() { echo "nizho-nvidia-flatpak: $1"; exit 0; }
+
+[ -r "$version_file" ] || skip "the NVIDIA driver is not loaded"
+read -r version < "$version_file"
+case "$version" in '' | *[!0-9.]*) skip "cannot read the driver version" ;; esac
+suffix=nvidia-$(printf '%s' "$version" | tr . -)
+
+command -v flatpak >/dev/null 2>&1 || skip "no flatpak"
+apps=$(flatpak list --app --columns=application 2>/dev/null) || skip "cannot list apps"
+[ -n "$apps" ] || skip "no Flatpak apps"
+
+have=$(flatpak list --runtime --columns=application 2>/dev/null) || skip "cannot list runtimes"
+want=""
+for name in GL GL32; do
+    ref=org.freedesktop.Platform.$name.$suffix
+    printf '%s\n' "$have" | grep -qxF "$ref" || want="$want $ref//1.4"
+done
+
+if [ -n "$want" ]; then
+    out=$(nmcli -t -f GENERAL.METERED dev show 2>/dev/null) || out=""
+    if printf '%s\n' "$out" | grep -qE '^GENERAL\.METERED:(yes|guess-yes)'; then
+        skip "metered connection, the download waits"
+    fi
+    flatpak remote-add --user --if-not-exists flathub "$remote_file" || exit 1
+    # shellcheck disable=SC2086  # one word per ref
+    flatpak install --user -y --noninteractive flathub $want || exit 1
+fi
+
+# Remove the copies for other driver versions that this account installed. Nothing else.
+old=$(flatpak list --user --runtime --columns=application 2>/dev/null |
+      grep -E '^org\.freedesktop\.Platform\.GL(32)?\.nvidia-[0-9-]+$' | grep -vE "\.$suffix\$")
+for ref in $old; do
+    flatpak uninstall --user -y --noninteractive "$ref" || echo "nizho-nvidia-flatpak: could not remove $ref" >&2
+done
+exit 0

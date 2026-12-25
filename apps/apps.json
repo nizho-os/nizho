@@ -92,7 +92,7 @@
   {
     "id": "com.spotify.Client",
     "name": "Spotify",
-    "about": "Music streaming. Closed-source app.",
+    "about": "Music streaming. Closed-source app. Flathub has not verified that the package comes from Spotify.",
     "category": "Media"
   },
   {
@@ -135,6 +135,12 @@
     "id": "de.haeckerfelix.Shortwave",
     "name": "Shortwave",
     "about": "Plays radio stations from the internet.",
+    "category": "Media"
+  },
+  {
+    "id": "com.valvesoftware.Steam",
+    "name": "Steam",
+    "about": "Game store and launcher. Closed-source app. Flathub has not verified that the package comes from Valve.",
     "category": "Media"
   }
 ]

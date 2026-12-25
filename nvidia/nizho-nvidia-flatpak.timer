@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Flatpak's NVIDIA libraries after login and once a day
+
+[Timer]
+OnStartupSec=3min
+OnUnitInactiveSec=1d
+
+[Install]
+WantedBy=timers.target

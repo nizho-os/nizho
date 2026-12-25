@@ -1070,7 +1070,8 @@ class ShippedRemote(unittest.TestCase):
 
     def test_the_command_holds_no_web_address_for_the_remote(self):
         with open(os.path.join(HERE, "nizho-install")) as f:
-            self.assertNotIn("://", f.read())
+            # "docker://ghcr.io/..." (nizho gpu status asks the image registry) is not one.
+            self.assertNotRegex(f.read(), r"https?://")
 
 
 
