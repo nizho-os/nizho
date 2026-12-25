@@ -1168,6 +1168,12 @@ RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' '
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen /tmp/lockscreen
 RUN python3 -I /tmp/lockscreen/nizho-lockscreen-patch.py && rm -r /tmp/lockscreen
+# No music title, artist or buttons on the lock screen: anyone passing by could read them. A default for every account;
+# System Settings > Screen Locking > Configure Appearance turns them on. Appended, so a file from Fedora is kept.
+RUN printf '\n[Greeter][LnF][General]\nshowMediaControls=false\n' >> /etc/xdg/kscreenlockerrc
+# Stop the build if Plasma renames that setting.
+RUN d=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen && \
+    grep -q '<entry name="showMediaControls" type="Bool">' $d/config.xml && grep -q 'active: config.showMediaControls$' $d/LockScreenUi.qml
 # Nizho's greenboot checks sit next to the ones the greenboot package installed
 # above. Fail the build if the package's own checks are missing.
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh && \

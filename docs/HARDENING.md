@@ -87,6 +87,11 @@ transactional first-run flow remains future work.
 - New-user defaults turn off optional heavy window effects and file indexing.
   The image includes Fedora's zram defaults. Core desktop and privacy services
   do not require an AI model, GPU inference or a network connection to a model.
+- The lock screen does not show what is playing (`showMediaControls=false` in
+  `/etc/xdg/kscreenlockerrc`). Plasma's default shows the title, artist and buttons
+  to anyone at the locked screen. To turn them on for your account: System Settings ›
+  Screen Locking › Configure Appearance, then "Show under unlocking prompt" at Media
+  controls.
 
 ## Remaining release gates
 
