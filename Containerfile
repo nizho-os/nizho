@@ -1079,6 +1079,14 @@ RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imse
 RUN dnf remove -y -q --no-autoremove plasma-discover-packagekit plasma-discover-offline-updates && \
     ! rpm -q plasma-discover-packagekit plasma-discover-offline-updates >/dev/null && \
     rpm -q plasma-discover plasma-discover-flatpak fwupd >/dev/null
+# Firmware lists are not shared with other computers on the network: fwupd's helper for that (passim) would
+# announce this computer, which avahi refuses here, so it failed at every firmware check.
+RUN mkdir -p /etc/fwupd && touch /etc/fwupd/fwupd.conf && \
+    sed -i '/^P2pPolicy=/d' /etc/fwupd/fwupd.conf && \
+    { grep -qx '\[fwupd\]' /etc/fwupd/fwupd.conf || printf '[fwupd]\n' >> /etc/fwupd/fwupd.conf; } && \
+    sed -i 's/^\[fwupd\]$/[fwupd]\nP2pPolicy=nothing/' /etc/fwupd/fwupd.conf && \
+    test "$(grep -c '^P2pPolicy=nothing$' /etc/fwupd/fwupd.conf)" = 1 && \
+    ln -sf /dev/null /etc/systemd/system/passim.service
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
 # sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
