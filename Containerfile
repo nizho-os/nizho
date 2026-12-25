@@ -61,10 +61,11 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 # computer), nizho-discovery.patch (new apps and their icons found while the
 # dock runs), nizho-scopes.patch (each app runs apart from the dock) and
 # nizho-windows.patch (a click shows all the windows of an app that has several) and
-# nizho-starting.patch (a starting app's icon dims to half, no bounce).
+# nizho-starting.patch (a starting app's icon dims to half, no bounce) and
+# nizho-screens.patch (the dock stays when a screen changes).
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
-COPY desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
+COPY desktop/crystal-dock/nizho-screens.patch desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
      desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 

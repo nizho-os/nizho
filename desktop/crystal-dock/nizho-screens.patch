@@ -1,0 +1,152 @@
+Keep the dock when a screen changes. The dock hides when a window lies over its place, and it also
+counted windows that are in neither the taskbar nor the switcher. Xwayland Video Bridge keeps one such
+window, invisible and 640x360, and KWin moves it over the dock when the scale, the size or the number
+of screens changes. Those windows no longer hide the dock.
+The dock also takes over the new size of its screen, so it hides for the right windows after a change.
+When its own screen goes away it moves to one that is left instead of ending, and it goes back when
+that screen returns.
+diff --git a/src/display/kde_window_manager.cc b/src/display/kde_window_manager.cc
+--- a/src/display/kde_window_manager.cc
++++ b/src/display/kde_window_manager.cc
+@@ -278,6 +278,7 @@
+   }
+ 
+   windows_[window]->skipTaskbar = flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_SKIPTASKBAR;
++  windows_[window]->skipSwitcher = flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_SKIPSWITCHER;
+   windows_[window]->onAllDesktops = flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ON_ALL_DESKTOPS;
+   windows_[window]->demandsAttention = flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_DEMANDS_ATTENTION;
+   windows_[window]->minimized = flags & ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_MINIMIZED;
+diff --git a/src/display/window_system.cc b/src/display/window_system.cc
+--- a/src/display/window_system.cc
++++ b/src/display/window_system.cc
+@@ -94,6 +94,9 @@
+   }
+ 
+   initScreens();
++  // Keep the list current: a screen that is unplugged is deleted by Qt.
++  connect(qGuiApp, &QGuiApplication::screenAdded, self(), &WindowSystem::initScreens);
++  connect(qGuiApp, &QGuiApplication::screenRemoved, self(), &WindowSystem::initScreens);
+ 
+   return true;
+ }
+diff --git a/src/display/window_system.h b/src/display/window_system.h
+--- a/src/display/window_system.h
++++ b/src/display/window_system.h
+@@ -65,6 +65,7 @@
+   std::string activity;
+   bool initialized;
+   bool skipTaskbar;
++  bool skipSwitcher;
+   bool onAllDesktops;
+   bool demandsAttention;
+   bool minimized;
+diff --git a/src/view/dock_panel.cc b/src/view/dock_panel.cc
+--- a/src/view/dock_panel.cc
++++ b/src/view/dock_panel.cc
+@@ -134,6 +134,15 @@
+           this, SLOT(onWindowGeometryChanged(const WindowInfo*)));
+   connect(WindowSystem::self(), SIGNAL(currentActivityChanged(std::string_view)),
+           this, SLOT(onCurrentActivityChanged()));
++  // KWin closes the dock's surface when its screen goes away. Do not close the dock then
++  // (that ended the program); Qt gives the window another screen, and the dock moves there.
++  LayerShellQt::Window::get(WindowSystem::getWindow(this))->setCloseOnDismissed(false);
++  connect(WindowSystem::getWindow(this), &QWindow::screenChanged,
++          this, &DockPanel::moveToWindowScreen, Qt::QueuedConnection);
++  connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen* screen) {
++    // The dock's own screen is back.
++    if (screen->name() == screenName_) { WindowSystem::getWindow(this)->setScreen(screen); }
++  });
+   connect(model_, SIGNAL(appearanceOutdated()), this, SLOT(update()));
+   connect(model_, SIGNAL(appearanceChanged()), this, SLOT(reload()));
+   // A new, changed or removed application launcher: match the windows and launchers
+@@ -200,9 +209,42 @@
+   for (int i = 0; i < static_cast<int>(screenActions_.size()); ++i) {
+     screenActions_[i]->setChecked(i == screen);
+   }
+-  screenGeometry_ = WindowSystem::screens()[screen]->geometry();
+-  screenOutput_ = WindowSystem::getWlOutputForScreen(screen);
+   WindowSystem::setScreen(this, screen);
++  updateScreenGeometry();
++  screenName_ = WindowSystem::getWindow(this)->screen()->name();
++}
++
++void DockPanel::updateScreenGeometry() {
++  QWindow* window = WindowSystem::getWindow(this);
++  QScreen* screen = window ? window->screen() : nullptr;
++  if (!screen) {
++    return;
++  }
++
++  disconnect(screenGeometryConnection_);
++  screenGeometryConnection_ = connect(screen, &QScreen::geometryChanged,
++                                      this, &DockPanel::onScreenGeometryChanged);
++  screenGeometry_ = screen->geometry();
++  auto* waylandScreen = screen->nativeInterface<QNativeInterface::QWaylandScreen>();
++  screenOutput_ = waylandScreen ? waylandScreen->output() : nullptr;
++}
++
++void DockPanel::moveToWindowScreen() {
++  if (!isVisible()) {
++    return;
++  }
++
++  // A layer surface keeps the screen that it was made for, so make a new one.
++  hide();
++  show();
++  isHidden_ = false;
++  setMask();
++  onScreenGeometryChanged();
++}
++
++void DockPanel::onScreenGeometryChanged() {
++  updateScreenGeometry();
++  intellihideHideUnhide();
+ }
+ 
+ void DockPanel::changeScreen(int screen) {
+@@ -892,6 +934,13 @@
+         return true;
+       }
+ 
++      // A window that is in neither the taskbar nor the switcher is not one the user works
++      // with, so it does not hide the dock. Xwayland Video Bridge always has
++      // one: invisible, 640x360, and KWin moves it when a screen changes.
++      if (task->skipTaskbar && task->skipSwitcher) {
++        continue;
++      }
++
+       QRect windowGeometry(task->x, task->y, task->width, task->height);
+       if (windowGeometry.isValid() && !task->minimized && windowGeometry.intersects(dockGeometry)) {
+         return true;
+diff --git a/src/view/dock_panel.h b/src/view/dock_panel.h
+--- a/src/view/dock_panel.h
++++ b/src/view/dock_panel.h
+@@ -227,6 +227,8 @@
+   // Thus 0 is screen 1 and so on.
+   // This doesn't refresh the dock.
+   void setScreen(int screen);
++  // Takes over the size and the place of the screen that the dock is on.
++  void updateScreenGeometry();
+   // Moves the dock to the new screen.
+   void changeScreen(int screen);
+ 
+@@ -256,6 +258,10 @@
+   void onWindowLeftCurrentDesktop(void* window);
+   void onWindowLeftCurrentActivity(void* window);
+   void onWindowGeometryChanged(const WindowInfo* task);
++  // The dock's screen has a new size, scale or place, or the dock is on another screen.
++  void onScreenGeometryChanged();
++  // Shows the dock again on the screen that its window has now.
++  void moveToWindowScreen();
+   void onWindowStateChanged(const WindowInfo* info);
+   void onWindowTitleChanged(const WindowInfo* info);
+   void onActiveWindowChanged();
+@@ -434,6 +440,8 @@
+ 
+   int parabolicMaxX_;
+   QRect screenGeometry_;  // the geometry of the screen that the dock is on.
++  QMetaObject::Connection screenGeometryConnection_;
++  QString screenName_;  // the screen the dock belongs to, also while it is unplugged.
+   wl_output* screenOutput_;
+ 
+   // Number of animation steps when zooming in and out.

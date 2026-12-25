@@ -62,6 +62,14 @@ turned off.
 (set in `appearance.conf`), the icon of an app that is starting is dimmed to half and
 the running dot lights, until the app's window opens or 3 seconds pass.
 
+`nizho-screens.patch` keeps the dock when the scale, the size or the number of
+screens changes. The dock hides when a window lies over its place, and it also
+counted windows that are in neither the taskbar nor the switcher. Xwayland Video
+Bridge keeps an invisible one, and KWin moved it over the dock on such a change.
+The dock now leaves those windows out, and it takes over the new size of its
+screen. When its own screen goes away it moves to one that is left (before, the
+program ended), and it goes back when that screen returns.
+
 The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
 so a click on desktop 2 opens the app there instead of jumping to its window on
 desktop 1. Task Manager Settings in the right-click menu changes that.
