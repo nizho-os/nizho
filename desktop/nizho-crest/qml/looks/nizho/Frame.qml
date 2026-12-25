@@ -65,10 +65,10 @@ Item {
     Loader {
         id: tabFace
         z: 2
-        x: frame.s((frame.width - 2 * frame.shell.look.geo.tabHalfW) / 2)
+        x: frame.s((frame.width - 2 * frame.shell.geo.tabHalfW) / 2)
         active: frame.hasMedia && frame.shell.media.available && frame.shell.mapped && frame.shell.td > 0.01
         visible: opacity > 0.01
-        opacity: Math.max(0, Math.min(1, (frame.shell.td / frame.shell.look.geo.tideDepth - 0.6) / 0.4))
+        opacity: Math.max(0, Math.min(1, (frame.shell.td / frame.shell.geo.tideDepth - 0.6) / 0.4))
                  * Math.max(0, 1 - frame.shell.p * 8) * frame.shell.mainOpacity
         sourceComponent: MediaTab { shell: frame.shell; visible: tabFace.visible }
     }
@@ -76,9 +76,9 @@ Item {
     Item {
         id: panel
         z: 2
-        x: frame.s(frame.width / 2 - frame.shell.look.geo.openHalfW)
-        width: 2 * frame.shell.look.geo.openHalfW
-        height: frame.shell.look.geo.openDepth + frame.shell.look.geo.hillMax
+        x: frame.s(frame.width / 2 - frame.shell.geo.openHalfW)
+        width: 2 * frame.shell.geo.openHalfW
+        height: frame.shell.geo.openDepth + frame.shell.geo.hillMax
         // in once the shape is nearly there, so nothing hangs over its edge
         opacity: Math.max(0, Math.min(1, (frame.shell.p - 0.82) / 0.18)) * frame.shell.mainOpacity
         visible: opacity > 0.01
@@ -116,7 +116,7 @@ Item {
 
     // the part of the lower edge that is the hill under the first tab
     function hillLine(pts, left) {
-        var out = [], low = frame.shell.look.geo.openDepth - 2
+        var out = [], low = frame.shell.geo.openDepth - 2
         for (var i = 0; i < pts.length; i++)
             if (pts[i].y > low + 2.5 && pts[i].x - left > 8 && pts[i].x - left < 100)
                 out.push(Qt.point(pts[i].x, pts[i].y - 0.5))

@@ -48,8 +48,9 @@ Filesystem binds (all read-only unless noted):
   /tmp (tmpfs)                   — ephemeral scratch
   /run (tmpfs)                   — host session and system D-Bus not bound
   /run/user/UID/wayland-0 (bind) — the Wayland display socket
-  /run/user/UID/pipewire-0 (bind), /run/user/UID/pulse/native (bind)
-                                 — audio sockets, microphone included
+  /run/user/UID/pulse/native (bind)
+                                 — audio socket: plays, and records the
+                                   microphone and what other apps play
   /home (tmpfs)                  — real home HIDDEN
   /root (tmpfs)                  — real root home HIDDEN
   ~/Downloads (bind rw)          — your Downloads folder
@@ -85,8 +86,9 @@ Not restricted:
                         the VARA Hub at 127.0.0.1:8737.
   user namespace      — no --unshare-user; the browser runs as your user id
   seccomp             — the wrapper adds no seccomp filter
-  audio               — direct PipeWire and PulseAudio access, which can
-                        record the microphone. This is not a portal grant.
+  audio               — direct PulseAudio access, which can record the
+                        microphone and what other apps play, and change the
+                        sound setup. This is not a portal grant.
 
 nizhod's DNS-over-TLS enforcer (Quad9) and IPv6 privacy extensions apply to the
 system resolver and the kernel. Firefox's own DNS over HTTPS is turned off and
@@ -116,13 +118,69 @@ bubblewrap, with a `/.flatpak-info` that names the app `org.nizho.SandboxedFiref
 (Firefox itself does not see that file), and binds the proxy's socket at
 `/run/user/UID/bus`. The proxy allows only:
 
-- calls to the file chooser portal and `Properties.Get` on
-  `/org/freedesktop/portal/desktop` (portal settings are not readable);
-- the portal's `Request` reply signals;
-- owning and talking to `org.mozilla.firefox.*` (saved profile only; a private
-  session does not get this).
+- calls to the file chooser, camera and screen sharing portals, handing a link to the
+  app that opens it (`OpenURI`, not files or folders), and reading portal
+  properties, on `/org/freedesktop/portal/desktop` (the desktop's settings are not readable);
+- closing its own requests and sessions, and the portal's `Request` and `Session` signals;
+- owning and talking to `org.mozilla.firefox.*` and `org.mpris.MediaPlayer2.firefox.*`, its name as
+  a media player (saved profile only; a private session gets neither).
 
-Everything else, including notifications, screen sharing and OpenURI, is refused.
+Everything else, including notifications and opening files in other apps, is refused.
+
+**Camera and screen sharing (22 December 2026).** Web pages and Firefox have to ask the
+desktop for both. The desktop asks about the camera once. A yes holds until every sandboxed
+Firefox, private ones included, is closed. A no holds until that Firefox is closed; closing the
+question counts as no.
+The portal's own setting for asking every time does not work in 1.22: it refuses the camera even
+after a yes. Forgetting a yes during a call does not work either: the camera stops at once, and
+Firefox asks the desktop only once per run, so the camera stays away until Firefox is started
+again. Firefox remembers a no in the same way; close that Firefox and start it again, and the desktop
+asks. Firefox's own question for each website is separate, and can be told to remember.
+The desktop asks before a screen or window is shared, and its window can remember the choice:
+"do this without asking next time" is ticked by default. The wrapper makes the desktop forget
+both when the first sandboxed Firefox starts and when the last one closes.
+Until this change the sandbox had PipeWire's own socket, described here as an audio socket. A program with that socket can open every camera without anyone being
+asked (seen on a laptop, 22 December 2026), so it is no longer passed in. Sound and the
+microphone use the PulseAudio socket. The filter was tested with the real proxy and a
+stand-in desktop. The desktop's own questions for camera and screen have not been seen on a
+booted image yet, and a call with a real camera has not been tried.
+
+**Media controls (24 December 2026).** The saved Firefox can take a name under
+`org.mpris.MediaPlayer2.firefox.` on the session bus, so Crest, the quick settings and the media
+keys can show and control what plays in it. Firefox has the name from when a page plays sound
+until it is stopped or closed, also while it is paused. Firefox names the cover by its path inside
+the sandbox (`~/.mozilla/firefox/firefox-mpris/`); only Crest knows where that folder is outside,
+so the others show no cover. What becomes visible to whom is in `docs/THREAT-MODEL.md`. Tested on
+a development computer with Firefox 153, the real wrapper and proxy, and Crest in a hidden desktop
+session. On one laptop with a booted image (25 December 2026) a test copy of the wrapper with this
+name made a song show in Crest. The finished change has not been tried in a booted image.
+
+**What KWin offers the browser.** KWin 6.8.4 offers every program on the Wayland socket ways to
+fake key presses and clicks, read the clipboard in the background and list windows, unless it
+recognises the program as sandboxed. A browser that had been taken over could use them to answer
+the questions above by itself. The wrapper therefore starts the browser in a systemd scope named
+`app-flatpak-org.nizho.SandboxedFirefox-<number>`, the name KWin looks for. In a VM on 22 December
+2026 a plain program lost these in such a scope. The browser itself has not been checked in a
+booted image yet. Without a user service manager the browser starts without the scope and says so
+on the terminal.
+
+**Links to other apps (22 December 2026).** Signing in to an app often ends with the
+website handing you back to it, for example with a `vscode:` link. Firefox may now pass
+such a link to the desktop. Firefox asks, unless you told it to always allow that site. The
+desktop asks only when more than one app can open the link; it does not ask for web, mail and
+calendar links, and it stops asking after you pick the same app three times. So if a website
+took over Firefox itself, it could open links in your apps without a question, for example
+LibreOffice's `ms-word:` links and remote desktop links. The image takes `ssh:`, `telnet:`,
+`rlogin:` and LibreOffice command and server links away from the apps that registered them
+(`system/nizho-link-types`), for the whole desktop. That covers the apps in the image; an app you install
+later can take them. For these links the wrapper therefore makes the desktop ask every time, and if
+that can't be set, Firefox may pass no links at all in that run. `file:` links are refused by the portal. The
+sandbox hides which installed apps open which links, so that the desktop starts the app
+and it does not end up inside Firefox's sandbox. Tested on a development computer with
+Firefox 153, the real wrapper and a stand-in desktop: Firefox asked, the link arrived
+after "Open Link", and nothing was started inside the sandbox. Not yet tried in a booted
+image or with a real app.
+
 The portal sees an app with that name, so its file dialog opens outside the sandbox
 and the files you pick are handed over through the document portal folder, which
 the wrapper binds at `/run/user/UID/doc`. A private session runs under its own app
@@ -186,7 +244,6 @@ tmpfs and were discarded.
 
 **The proof uses `firefox --shell`, not a hand-reconstructed bwrap invocation.**
 The sandbox args are a single array in the wrapper; `--shell` reuses them directly.
-There is no gap between what was tested and what ships.
 
 ## Regression checks (same boot, verified)
 
@@ -204,9 +261,8 @@ There is no gap between what was tested and what ships.
 **Not yet implemented (known scope boundaries):**
 - Encryption of the saved profile beyond what the disk itself has
 - Blocking the unsandboxed launch path (`/usr/bin/firefox-unwrapped`)
-- Wayland socket isolation (the compositor socket is bound as is)
-- Portals (no host D-Bus, so no portal file chooser or screen sharing)
-- Microphone control (the audio sockets allow recording)
+- Wayland socket isolation (the compositor socket is bound as is; KWin is told the browser is sandboxed)
+- Microphone control (the audio socket allows recording)
 - A seccomp filter or a separate network namespace
 - Per-app sandboxing beyond Firefox (Phase 4 scopes to one reference app)
 - TPM-sealed browser profile (requires PCRs 11-15, which are blocked by Phase 3

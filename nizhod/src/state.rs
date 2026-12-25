@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+use tokio::time::Instant;
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 
 pub type SharedState = Arc<RwLock<NizhodState>>;
@@ -7,7 +9,9 @@ pub type SharedState = Arc<RwLock<NizhodState>>;
 impl NizhodState {
     pub fn control_healthy(&self, name: &str) -> bool {
         match name {
-            "mac" => self.mac_randomization,
+            // A network where the user chose the real address (Settings > Internet): there is
+            // nothing to put right, and MacRandomization still says it is not private.
+            "mac" => self.mac_randomization || self.real_mac_chosen,
             // A per-network exception the user chose isn't a failure: there is
             // nothing to re-apply, and retrying would log a "drift" every cycle.
             // The dashboard and tray still show DNS as unencrypted there. The same
@@ -29,7 +33,10 @@ impl NizhodState {
 
     pub fn invalidate(&mut self, name: &str) {
         match name {
-            "mac" => self.mac_randomization = false,
+            "mac" => {
+                self.mac_randomization = false;
+                self.real_mac_chosen = false;
+            }
             "dns" => self.dns_status = DnsStatus::Error,
             "hostname" => self.hostname_privacy = false,
             "ipv6" => self.ipv6_privacy = false,
@@ -47,12 +54,23 @@ impl NizhodState {
     }
 }
 
+/// A repair that did not help: when it ended, and what the check found right after it.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub at: Instant,
+    pub finding: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NizhodState {
+    /// Repairs that are not repeated for now, by control (reconcile.rs). Not published.
+    pub held: HashMap<&'static str, Held>,
     /// Unix seconds of the last completed reconcile; zero until one completes.
     pub last_check: u64,
     pub privacy_score: u8,
     pub mac_randomization: bool,
+    /// The real hardware address is in use, and only where the user chose it. Not published.
+    pub real_mac_chosen: bool,
     pub dns_status: DnsStatus,
     pub hostname_privacy: bool,
     pub ipv6_privacy: bool,
@@ -69,9 +87,11 @@ pub struct NizhodState {
 impl Default for NizhodState {
     fn default() -> Self {
         Self {
+            held: HashMap::new(),
             last_check: 0,
             privacy_score: 0,
             mac_randomization: false,
+            real_mac_chosen: false,
             dns_status: DnsStatus::Unknown("Initializing".into()),
             hostname_privacy: false,
             ipv6_privacy: false,
@@ -87,6 +107,15 @@ impl Default for NizhodState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_chosen_real_address_needs_no_repair_and_is_not_private() {
+        let mut s = NizhodState { real_mac_chosen: true, ..NizhodState::default() };
+        assert!(s.control_healthy("mac"));
+        assert!(!s.mac_randomization);
+        assert_eq!(crate::score::compute(&s), 0);
+        s.invalidate("mac");
+        assert!(!s.control_healthy("mac"));
+    }
     #[test]
     fn a_user_dns_exception_needs_no_retry_but_other_plaintext_does() {
         let mut s = NizhodState::default();

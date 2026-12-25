@@ -15,9 +15,9 @@ mod privacy;
 use nizho_shell_common::DnsStatus;
 use privacy::{
     browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
-    drifts_since, level, methods_args, parse_log, pause_args, uuid_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
-    device_is_full, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
-    PortalAction, ACTION_PAUSE,
+    drifts_since, level, parse_log, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
+    device_is_full, offer_now, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
+    ACTION_PAUSE,
 };
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -302,20 +302,10 @@ async fn run_nmcli(args: Vec<String>) -> bool {
     }
 }
 
-/// What an nmcli command printed, None when it failed.
-async fn read_nmcli(args: Vec<String>) -> Option<String> {
-    let child = tokio::process::Command::new("nmcli").args(&args).env("LC_ALL", "C").kill_on_drop(true).output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(5), child).await.ok()?.ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// Switch encrypted DNS off on the running connection of this interface, for its sign-in page.
+/// The same change the first-apps window makes, on a thread of its own.
 async fn pause_encrypted_dns(iface: &str) -> bool {
-    let methods = match read_nmcli(uuid_args(iface)).await {
-        Some(uuid) if !uuid.is_empty() => read_nmcli(methods_args(&uuid)).await,
-        _ => None,
-    };
-    run_nmcli(pause_args(iface, methods.as_deref())).await
+    let iface = iface.to_string();
+    tokio::task::spawn_blocking(move || nizho_shell_common::dns_pause::pause(&iface)).await.unwrap_or(false)
 }
 
 async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32> {
@@ -326,11 +316,17 @@ async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32>
     p.notify("Nizho Privacy", 0, "network-wireless", &offer.summary, &offer.body, &actions, hints, 0).await.ok()
 }
 
+use nizho_shell_common::dns_pause::ASKING_NAME;
+
 async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
     use futures_util::StreamExt;
     let (Ok(mgr), Ok(np)) = (NmManagerProxy::new(&sys).await, NotificationsProxy::new(&ses).await) else { return };
     let Ok(mut actions) = np.receive_action_invoked().await else { return };
     let mut changes = mgr.receive_connectivity_changed().await;
+    // The first-apps window asks the same question on its Wi-Fi page.
+    let Ok(bus) = zbus::fdo::DBusProxy::new(&ses).await else { return };
+    let Ok(mut window) = bus.receive_name_owner_changed_with_args(&[(0, ASKING_NAME)]).await else { return };
+    let Ok(asking) = zbus::names::BusName::try_from(ASKING_NAME) else { return };
     // The offer on screen: (notification id, interface to pause).
     let mut offer: Option<(u32, String)> = None;
     // The activation the last offer was made for: one offer per activation.
@@ -364,6 +360,20 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                     }
                     continue
                 },
+                Some(owner) = window.next() => {
+                    let Ok(args) = owner.args() else { continue };
+                    if args.new_owner.is_some() {
+                        // The window asks now: no offer stays on screen beside it.
+                        if let Some((id, _)) = offer.take() {
+                            let _ = np.close_notification(id).await;
+                            offered_for = None;
+                        }
+                        continue
+                    }
+                    // Closed, or gone: ask as before.
+                    pending = mgr.connectivity().await.ok();
+                    continue
+                },
                 _ = tick.tick(), if paused_iface.is_some() => {}
                 else => return,
             }
@@ -374,7 +384,8 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             let primary = read_primary(&sys).await;
             if let Some(p) = primary.as_ref() {
                 let action = portal_action(new, &dns, p.is_vpn, &p.activation, offered_for.as_deref());
-                if action == PortalAction::Offer {
+                let window_asks = bus.name_has_owner(asking.clone()).await.unwrap_or(false);
+                if offer_now(action, window_asks) {
                     if let Some(id) = send_offer(&np, &p.name).await {
                         if let Some((old, _)) = offer.replace((id, p.iface.clone())) { let _ = np.close_notification(old).await; }
                         offered_for = Some(p.activation.clone());

@@ -2,7 +2,6 @@
 //! The service holds the saver on while on battery at 20% or less, or when the switch (BatterySaver) is on;
 //! `Active` says whether it is on right now. This file only decides what the row shows.
 
-pub const GROUP_TITLE: &str = "Battery saver";
 pub const ROW_TITLE: &str = "Battery saver";
 pub const ERROR_TEXT: &str = "Couldn't change this.";
 

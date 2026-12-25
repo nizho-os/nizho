@@ -200,35 +200,54 @@ while true; do
     err="passwords do not match -- try again"
 done
 
-# ── Step 3: autologin ────────────────────────────────────────────────────────
-if [[ $COLS -ge 80 ]]; then
-    draw_wide \
-        "" \
-        "   ${Y}PREFERENCES${E}                             ${D}3 / 3${E}" \
-        "$SEP" \
-        "" \
-        "   ${B}Should Nizho log you in automatically on boot?${E}" \
-        "" \
-        "   ${G}Y  Autologin ON${E}" \
-        "      Boots straight to your desktop. No password prompt." \
-        "      ${D}Best for a personal laptop or single-user machine.${E}" \
-        "" \
-        "   ${R}N  Autologin OFF${E}" \
-        "      Asks for your password on every boot." \
-        "      ${D}Better if others have physical access to this machine.${E}" \
-        "" \
-        "" \
-        "" \
-        "" "" "" \
-        "   ${D}[*] [*] [*]${E}"
-else
-    draw_narrow "PREFERENCES  3/3" \
-        "" \
-        "   ${G}Y${E} = auto-login (no password prompt)" \
-        "   ${R}N${E} = ask password each boot" ""
+# ── Step 3: how Nizho starts ──────────────────────────────────────────────────
+# The same rule and words as the graphical setup (nizho-shell-common, disk_unlock.rs): after a PIN or passphrase for
+# the disk, the desktop opens by itself unless the user wants the password too. In every other case, also when it is
+# not known how the disk is opened, the password is asked. nizho-disk-unlock.service wrote the word.
+start_choices() { # the word in /run/nizho/disk-unlock
+    local secret=
+    case "$1" in pin) secret=PIN ;; passphrase) secret=passphrase ;; esac
+    if [ -n "$secret" ]; then
+        first_auto=1
+        first_title="Only my disk $secret"
+        first_text="Type the $secret when the computer starts, and your desktop opens. Anyone who knows the $secret can open it."
+        second_title="My disk $secret, then my password"
+        second_text="For a computer you share. Your desktop opens only with your password."
+        start_note="Nizho still asks for your password when the screen is locked, after sleep, and for important changes such as remote login."
+    else
+        first_auto=0
+        first_title="Ask for my password"
+        first_text="Anyone who turns on this computer needs your password to reach your desktop."
+        second_title="Sign in automatically"
+        second_text="Faster start-up. Anyone who turns on this computer goes straight to your desktop."
+        start_note=
+    fi
+}
+start_choices "$(cat /run/nizho/disk-unlock 2>/dev/null || true)"
+start_lines=("   ${B}How should Nizho start?${E}" "")
+add_choice() { # number title text
+    local line
+    start_lines+=("   ${G}$1  $2${E}")
+    while IFS= read -r line; do start_lines+=("      ${D}$line${E}"); done < <(printf '%s\n' "$3" | fold -s -w "$wrap")
+    start_lines+=("")
+}
+if [[ $COLS -ge 80 ]]; then wrap=$(( RW - 8 )); else wrap=$(( COLS - 10 )); fi
+add_choice 1 "$first_title" "$first_text"
+add_choice 2 "$second_title" "$second_text"
+if [ -n "$start_note" ]; then
+    while IFS= read -r line; do start_lines+=("   ${D}$line${E}"); done < <(printf '%s\n' "$start_note" | fold -s -w "$wrap")
 fi
-printf "\n   Autologin [Y/n] > "
-read -r al_choice
+if [[ $COLS -ge 80 ]]; then
+    draw_wide "" "   ${Y}PREFERENCES${E}                             ${D}3 / 3${E}" "$SEP" "" "${start_lines[@]}"
+else
+    draw_narrow "PREFERENCES  3/3" "" "${start_lines[@]}"
+fi
+start_choice=
+while [[ "$start_choice" != 1 && "$start_choice" != 2 ]]; do
+    printf "\n   1 or 2 [1] > "
+    read -r start_choice || start_choice=1
+    start_choice="${start_choice:-1}"
+done
 
 # ── Configuring (show what makes Nizho different) ───────────────────────────
 if [[ $COLS -ge 80 ]]; then
@@ -262,12 +281,12 @@ fi
 printf "\n"
 
 # Both first-run interfaces use the same validated, serialized root helper.
-if [[ "${al_choice,,}" != "n" ]]; then
-    autologin=1
-    al_note="${G}Autologin ON${E}  -- desktop loads automatically on boot"
+# first_auto: whether the first choice signs in by itself.
+if [[ "$start_choice" = 1 ]]; then autologin=$first_auto; else autologin=$(( 1 - first_auto )); fi
+if [ "$autologin" = 1 ]; then
+    al_note="Your desktop opens by itself when the computer starts."
 else
-    autologin=0
-    al_note="${Y}Autologin OFF${E} -- SDDM shows a login page each boot"
+    al_note="Nizho asks for your password when the computer starts."
 fi
 
 configure_account() {

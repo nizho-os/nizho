@@ -242,6 +242,23 @@ PlasmoidItem {
     }
 
     fullRepresentation: ColumnLayout {
+        // The rows can't take the focus, so what the popup shows is said once when it opens. The button holds the focus.
+        Connections {
+            target: root
+            function onExpandedChanged() { if (root.expanded) tell.ask() }
+        }
+        Component.onCompleted: if (root.expanded) tell.ask()
+        Timer {
+            id: tell
+            interval: 300
+            // Asks nizhod and reads the clock first: just after sleep both are from before it.
+            function ask() { root.readNizhod(); restart() }
+            onTriggered: {
+                dashboard.forceActiveFocus(Qt.PopupFocusReason)
+                const rows = R.ROWS.map((row, i) => row.name + ": " + root.states[i])
+                dashboard.Accessible.announce([root.heading, root.note].concat(rows).map(t => String(t).replace(/\.$/, "")).join(". "), Accessible.Polite)
+            }
+        }
         Layout.preferredWidth: Kirigami.Units.gridUnit * 22
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         spacing: Kirigami.Units.largeSpacing
@@ -318,10 +335,11 @@ PlasmoidItem {
             Kirigami.Separator { Layout.fillWidth: true }
         }
         PlasmaComponents.Button {
+            id: dashboard
             Layout.fillWidth: true
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()
-            text: i18n("Open Privacy Dashboard")
+            text: i18n("Open Privacy settings")
             icon.name: "security-high-symbolic"
             onClicked: root.openDashboard()
         }

@@ -9,11 +9,28 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
+      - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -25,6 +42,8 @@ on:
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
       - "scripts/test-plasma-firstrun.py"
+      - "scripts/test-lock-screen.py"
+      - "desktop/panels/**"
       - "scripts/test-layout.py"
       - "system/nizho-layout.js"
       - "Containerfile"
@@ -34,10 +53,18 @@ on:
       - "scripts/*archon*"
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
+      - "scripts/test-sleep-again.py"
+      - "scripts/test-lockscreen-patch.py"
+      - "system/nizho-sleep-again"
       - "system/nizho-firefox"
+      - "system/nizho-link-types"
       - "scripts/test-firefox-wrapper.py"
       - "system/org.mozilla.firefox.desktop"
+      - "system/org.nizho.SandboxedFirefox*.desktop"
       - "system/firefox-policies.json"
+      - "system/firefox-autoconfig.js"
+      - "system/firefox-nizho.cfg"
+      - "system/pipewire-firefox-names.conf"
       - "scripts/flash-usb.sh"
       - "scripts/test-flash-preflight.py"
       - "system/systemd/nizho-bootc-status.*"
@@ -65,6 +92,7 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
@@ -91,8 +119,11 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
+      - "scripts/test-first-wallpaper.py"
+      - "system/plasma-env/nizho-wallpaper.sh"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "system/nizho-shell-run"
@@ -102,6 +133,7 @@ on:
       - "system/nizho-polkit-agent-env"
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
+      - "scripts/test-grub-theme.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -125,12 +157,18 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-sign-in"
+      - "system/polkit/org.nizho.sign-in.policy"
+      - "system/systemd/nizho-disk-unlock.service"
+      - "scripts/test-sign-in.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
+      - "desktop/wallpapers/reveal/**"
+      - "desktop/lockscreen/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
@@ -157,6 +195,7 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
@@ -167,11 +206,28 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
+      - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -183,6 +239,8 @@ on:
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
       - "scripts/test-plasma-firstrun.py"
+      - "scripts/test-lock-screen.py"
+      - "desktop/panels/**"
       - "scripts/test-layout.py"
       - "system/nizho-layout.js"
       - "Containerfile"
@@ -192,10 +250,18 @@ on:
       - "scripts/*archon*"
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
+      - "scripts/test-sleep-again.py"
+      - "scripts/test-lockscreen-patch.py"
+      - "system/nizho-sleep-again"
       - "system/nizho-firefox"
+      - "system/nizho-link-types"
       - "scripts/test-firefox-wrapper.py"
       - "system/org.mozilla.firefox.desktop"
+      - "system/org.nizho.SandboxedFirefox*.desktop"
       - "system/firefox-policies.json"
+      - "system/firefox-autoconfig.js"
+      - "system/firefox-nizho.cfg"
+      - "system/pipewire-firefox-names.conf"
       - "scripts/flash-usb.sh"
       - "scripts/test-flash-preflight.py"
       - "system/systemd/nizho-bootc-status.*"
@@ -223,6 +289,7 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
@@ -249,8 +316,11 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
+      - "scripts/test-first-wallpaper.py"
+      - "system/plasma-env/nizho-wallpaper.sh"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
       - "system/nizho-shell-run"
@@ -260,6 +330,7 @@ on:
       - "system/nizho-polkit-agent-env"
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
+      - "scripts/test-grub-theme.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -283,12 +354,18 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-sign-in"
+      - "system/polkit/org.nizho.sign-in.policy"
+      - "system/systemd/nizho-disk-unlock.service"
+      - "scripts/test-sign-in.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
       - "scripts/qml/**"
+      - "desktop/wallpapers/reveal/**"
+      - "desktop/lockscreen/**"
       - "scripts/test-qml-accent-copies.py"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
@@ -315,6 +392,7 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
@@ -333,14 +411,25 @@ jobs:
           cosign-release: v2.4.1
       - name: Test image signing and verification
         run: python3 -I scripts/test-signing.py
+      - name: Test when an update is published, put back or paused, against a made-up registry
+        run: python3 -I scripts/test-release.py
+      - name: Test that the start test stops a broken image, with a made-up machine
+        run: shellcheck scripts/start-test/guest-facts.sh scripts/start-test/install-disk.sh && python3 -I scripts/test-start-test.py
       - name: Test the Meta+D Show Desktop that keeps the dock
         run: python3 -I scripts/test-showdesktop.py
       - name: Test that a stuck browser is freed and nothing else is touched
         run: python3 -I scripts/test-unstick.py
       - name: Test the focus script that tells the priority service which window is in front
         run: python3 -I scripts/test-focus.py
+
+      - name: Crest and the privacy dots hear about full-screen windows
+        run: python3 -I scripts/test-crest-cover.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
+      - name: Test the dock switch (Ribbon or Classic, positions, fallback once per sign-in)
+        run: shellcheck system/nizho-dock-switch && sh -n system/nizho-dock-switch && python3 -I scripts/test-dock-switch.py
+      - name: Test that the Ribbon Dock takes the spaces switcher out of the top bar and Classic puts it back
+        run: shellcheck system/nizho-dock-spaces && sh -n system/nizho-dock-spaces && python3 -I scripts/test-dock-spaces.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
@@ -353,6 +442,8 @@ jobs:
         run: python3 -I scripts/test-build-context.py
       - name: Test that the start-up menu lists Windows right after Nizho
         run: python3 -I scripts/test-grub-menu-order.py
+      - name: Test that the boot menu leaves no text behind while the system loads
+        run: python3 -I scripts/test-grub-theme.py
       - name: Test the nizho install, remove and update command
         run: cd apps && python3 -m unittest test_nizho_install
       - name: Test nizho-backup against the real restic
@@ -369,12 +460,19 @@ jobs:
         run: bash -n system/nizho-oobe-apply && bash -n system/nizho-firstboot && bash -n scripts/measure-baseline.sh
       - name: Test setup with isolated accounts and paths
         run: python3 scripts/test-oobe-apply.py
+
+      - name: Sleep again only with the lid closed
+        run: python3 scripts/test-sleep-again.py
+      - name: Lock screen patch
+        run: python3 scripts/test-lockscreen-patch.py
       - name: Test USB source preflight without devices
         run: python3 scripts/test-flash-preflight.py
       - name: Test browser sandbox launch boundary
         run: bash -n system/nizho-firefox && python3 -I scripts/test-firefox-wrapper.py
       - name: Test that the format wheel offers only what nizho-convert accepts
         run: python3 scripts/test-wheel-formats.py
+      - name: Test that the wheel shortcuts are described as they work
+        run: python3 -I scripts/test-wheel-shortcut-text.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n system/nizho-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
       - name: Test Nizho's greenboot checks with fake systemctl and a fake /sys
@@ -401,6 +499,8 @@ jobs:
         run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
       - name: Test the update helper against a fake rpm-ostree and bootc
         run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Test the sign-in helper, how it reads the disk, and the text setup's choices
+        run: python3 -m py_compile system/nizho-sign-in && python3 -I scripts/test-sign-in.py
       - name: Check and test the dnf hook for interactive bash
         run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Check and test the python hook for interactive bash
@@ -409,6 +509,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test that Discover's update notifier stays off
+        run: python3 -I scripts/test-discover-notifier.py
       - name: Test the hotspot devices helper against fakes
         run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
@@ -423,8 +525,12 @@ jobs:
         run: python3 -I scripts/test-vm-script-parsing.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
+      - name: Test that a desktop's first picture is already the right one
+        run: shellcheck system/plasma-env/nizho-wallpaper.sh && python3 -I scripts/test-first-wallpaper.py
       - name: Test what the first sign-in asks Plasma to do, and which panels it removes
         run: python3 -I scripts/test-plasma-firstrun.py
+      - name: Test that the lock screen shows no music unless someone turns it on
+        run: python3 -I scripts/test-lock-screen.py
       - name: Test what the layout script does to made-up panels for the top bar menu
         run: python3 -I scripts/test-layout.py
       - name: Check the udev rule that starts ModemManager when a modem appears
@@ -536,6 +642,8 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_match.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_state.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_password.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_rows.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml
@@ -550,6 +658,11 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+      - name: Test the Ribbon Dock's shapes, overflow, motion and launcher mark
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_ribbon.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_motion.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_launcher.qml
       - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
         run: |
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml

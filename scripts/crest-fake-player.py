@@ -10,7 +10,8 @@ under /run/user, so it can never appear in a real session. It reads one JSON com
 privacy dots of the brand in "brand", default nizho, and publishes that `Captures` text with the
 `State` in "state", default "ok"; "gap" waits that many seconds between the two change messages,
 "own_only" takes the name without an object behind it, "announce": false sends no change message) or
-{"quit": true}. It prints one line for every method called on it.
+{"quit": true}. It prints one line for every method called on it. With "late": seconds in its first
+state it answers nothing for that long after it took its name, as a player that is still starting.
 """
 import json
 import os
@@ -194,11 +195,21 @@ def command(_fd, condition):
 
 bus = Gio.DBusConnection.new_for_address_sync(
     ADDRESS, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
-for iface in Gio.DBusNodeInfo.new_for_xml(XML).interfaces:
-    # the newer name of this call is not in the PyGObject of every test machine
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        bus.register_object(OBJECT, iface, method, lambda _c, _s, _p, _i, key: prop(key), None)
+
+
+def serve():
+    for iface in Gio.DBusNodeInfo.new_for_xml(XML).interfaces:
+        # the newer name of this call is not in the PyGObject of every test machine
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            bus.register_object(OBJECT, iface, method, lambda _c, _s, _p, _i, key: prop(key), None)
+    return False
+
+
+if state.get("late"):
+    GLib.timeout_add(int(1000 * state["late"]), serve)
+else:
+    serve()
 loop = GLib.MainLoop()
 Gio.bus_own_name_on_connection(bus, "org.mpris.MediaPlayer2." + name, Gio.BusNameOwnerFlags.NONE,
                                lambda *a: print("ready", flush=True), None)

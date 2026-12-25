@@ -18,11 +18,16 @@ const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 
-/// How long a new connection may take before we call it unanswered.
-const NEW_WAIT: Duration = Duration::from_secs(60);
+/// How long a new connection may take before we call it unanswered. NetworkManager itself stops
+/// after 25 s without a link and 45 s without an address; ours must not run out before that.
+const NEW_WAIT: Duration = Duration::from_secs(90);
 /// A saved one may stop to ask for its password in the desktop's own box.
 const SAVED_WAIT: Duration = Duration::from_secs(120);
+/// All of `in_use` together may take this long: a window is waiting for it.
+const IN_USE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Security {
@@ -69,6 +74,77 @@ pub struct Listing {
     pub portal: bool,
 }
 
+/// The connection in use, as NetworkManager and the card report it. What they do not
+/// report is None.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Link {
+    /// MHz.
+    pub frequency: Option<u32>,
+    /// kbit/s: the speed the card and the access point agreed on, not the internet's.
+    pub bitrate: Option<u32>,
+    /// The hardware address the network sees, and the one built into the card.
+    pub used_address: Option<String>,
+    pub card_address: Option<String>,
+    /// The name programs use for the card: "wlan0".
+    pub interface: Option<String>,
+    pub ipv4: Option<String>,
+    pub router: Option<String>,
+}
+
+/// What NetworkManager already knows about reaching the internet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Online {
+    Full,
+    SignIn,
+    Limited,
+    Offline,
+    /// A connection is up, but NetworkManager's own check is off, so "full" would be a guess.
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Via {
+    /// The network's name.
+    Wifi(String),
+    Cable,
+    /// A VPN, WireGuard, a bridge, a phone modem, or a connection that went away while being read.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InUse {
+    pub online: Online,
+    /// What the primary connection goes through. None when there is no primary connection, unless
+    /// a Wi-Fi network or a cable is joined that leads nowhere ("none").
+    pub via: Option<Via>,
+}
+
+pub fn status_words(now: &InUse) -> String {
+    match (&now.online, &now.via) {
+        (Online::Full, Some(Via::Wifi(name))) => format!("Connected to {name}"),
+        (Online::Full, Some(Via::Cable)) => "Connected by cable".into(),
+        (Online::Full, _) => "Connected".into(),
+        (Online::SignIn, _) => "Sign-in needed".into(),
+        (Online::Limited, _) => "No internet found".into(),
+        (Online::Offline, None) => "Not connected".into(),
+        // Joined, and it leads nowhere.
+        (Online::Offline, Some(_)) => "No internet found".into(),
+        // Nothing was checked, so nothing is said.
+        (Online::Unchecked, _) => String::new(),
+    }
+}
+
+/// The band and the channel of a frequency in MHz (IEEE 802.11 channel numbers).
+pub fn channel(mhz: u32) -> Option<(&'static str, u32)> {
+    match mhz {
+        2484 => Some(("2.4 GHz", 14)),
+        2412..=2472 => Some(("2.4 GHz", (mhz - 2407) / 5)),
+        5160..=5895 => Some(("5 GHz", (mhz - 5000) / 5)),
+        5955..=7115 => Some(("6 GHz", (mhz - 5950) / 5)),
+        _ => None,
+    }
+}
+
 /// One row per name and kind of security: the access point in use, else the strongest. In use
 /// first, then saved, then by signal.
 pub fn arrange(mut seen: Vec<Network>) -> Vec<Network> {
@@ -83,7 +159,7 @@ pub fn arrange(mut seen: Vec<Network>) -> Vec<Network> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Method { Peap, Ttls, Tls }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Enterprise {
     pub method: Method,
     pub identity: String,
@@ -108,11 +184,28 @@ impl Enterprise {
 pub const WARN_PASSWORD: &str = "Without the server name or a certificate, a fake network with the same name could read your password.";
 pub const WARN_CERTIFICATE: &str = "Without the server name or a certificate, this computer cannot tell a fake network with the same name from the real one.";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Secret {
     None,
     Password(String),
     Enterprise(Enterprise),
+}
+
+// Written by hand: a password or a user name must not reach a log through `{:?}`.
+impl std::fmt::Debug for Enterprise {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enterprise").field("method", &self.method).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Secret::None => f.write_str("None"),
+            Secret::Password(_) => f.write_str("Password(..)"),
+            Secret::Enterprise(e) => e.fmt(f),
+        }
+    }
 }
 
 /// Why the Connect button is not ready, or None when it is.
@@ -235,27 +328,52 @@ pub fn explain(outcome: Outcome, security: Security) -> &'static str {
 
 /// Follows the device's state changes for one attempt.
 pub struct Watch {
-    /// We sent the secrets ourselves, so being asked for them again means they were turned down.
-    /// A saved profile may keep its password with the desktop, and then asking is normal.
+    /// We sent the secrets ourselves, so there is nobody else to wait for once an attempt with
+    /// them has ended. A saved profile may keep its password with the desktop, which may ask.
     secrets_sent: bool,
     started: bool,
+    /// How often NetworkManager has asked for the secrets without a refusal.
+    asked: u32,
+    /// The network turned the password down and NetworkManager has not tried again since.
+    refused: bool,
 }
 
 impl Watch {
     pub fn new(secrets_sent: bool) -> Self {
-        Watch { secrets_sent, started: false }
+        Watch { secrets_sent, started: false, asked: 0, refused: false }
     }
 
-    /// `state` and `reason` are NMDeviceState and NMDeviceStateReason.
-    pub fn feed(&mut self, state: u32, reason: u32) -> Option<Outcome> {
-        // Changes before "prepare" belong to the connection being left.
-        if state == 40 { self.started = true; }
+    /// `state` and `old` are NMDeviceState, `reason` is NMDeviceStateReason.
+    pub fn feed(&mut self, state: u32, old: u32, reason: u32) -> Option<Outcome> {
+        // Changes before "prepare" belong to the connection being left, which may be our own last
+        // attempt. So does a "prepare" that only goes on after a question.
+        if state == 40 {
+            self.started |= old != 60;
+            self.refused = false;
+        }
         match state {
-            _ if !self.started && state != 120 => None,
+            _ if !self.started && (state != 120 || old >= 40) => None,
             100 => Some(Outcome::Connected),
-            60 if self.secrets_sent => Some(Outcome::NotAccepted),
+            // Reason 8: the network broke off while the password was checked.
+            60 if reason == 8 => {
+                self.refused = true;
+                self.secrets_sent.then_some(Outcome::NotAccepted)
+            }
+            // Being asked is no refusal by itself: NetworkManager asks once on every join with a
+            // password, reads the one it was given back from the profile and goes on. Asked again
+            // means 25 s without a link, from a weak signal as well as from a wrong password.
+            // (nm-device-wifi.c 1.56.1: act_stage2_config, supplicant_connection_timeout_cb.)
+            60 => {
+                self.asked += 1;
+                (self.secrets_sent && self.asked > 1).then_some(Outcome::Failed)
+            }
             20 | 30 | 120 => Some(match reason {
-                7 => Outcome::NotAccepted,
+                // No secrets. Without a refusal before it, the tries ran out of time or the desktop's
+                // box was closed.
+                7 if self.refused => Outcome::NotAccepted,
+                // "Not found" is also what a wrong WPA3 password ends in, so with one just typed it
+                // cannot be said that nobody answered.
+                53 if self.secrets_sent && self.asked > 0 => Outcome::Failed,
                 8 | 10 | 11 | 53 => Outcome::NoAnswer,
                 5 | 6 | 15 | 16 | 17 => Outcome::NoAddress,
                 _ => Outcome::Failed,
@@ -296,11 +414,16 @@ impl Nm {
     }
 
     fn connection(&self) -> zbus::Result<Connection> {
+        self.connection_within(Duration::from_secs(90))
+    }
+
+    /// `limit` is how long each call may take.
+    fn connection_within(&self, limit: Duration) -> zbus::Result<Connection> {
         let builder = match &self.bus {
             Some(a) => Builder::address(a.as_str())?,
             None => Builder::system()?,
         };
-        builder.method_timeout(Duration::from_secs(90)).build()
+        builder.method_timeout(limit).build()
     }
 
     fn proxy<'a>(conn: &Connection, path: &str, iface: &'static str) -> zbus::Result<Proxy<'a>> {
@@ -322,6 +445,107 @@ impl Nm {
         Ok(None)
     }
 
+    /// Details of the Wi-Fi connection in use. None when there is none.
+    pub fn link(&self) -> Option<Link> {
+        let conn = self.connection().ok()?;
+        let path = Self::wifi_device(&conn).ok()??;
+        let wireless = Self::proxy(&conn, &path, WIRELESS).ok()?;
+        let point: OwnedObjectPath = wireless.get_property("ActiveAccessPoint").ok()?;
+        if point.as_str() == "/" { return None; }
+        let text = |s: String| (!s.is_empty()).then_some(s);
+        let number = |n: u32| (n > 0).then_some(n);
+        let mut link = Link {
+            frequency: Self::proxy(&conn, point.as_str(), AP).ok()?.get_property("Frequency").ok().and_then(number),
+            bitrate: wireless.get_property("Bitrate").ok().and_then(number),
+            used_address: wireless.get_property("HwAddress").ok().and_then(text),
+            card_address: wireless.get_property("PermHwAddress").ok().and_then(text),
+            ..Link::default()
+        };
+        let device = Self::proxy(&conn, &path, DEVICE).ok()?;
+        link.interface = device.get_property("Interface").ok().and_then(text);
+        let config = device.get_property::<OwnedObjectPath>("Ip4Config").ok().filter(|p| p.as_str() != "/");
+        if let Some(ip) = config.and_then(|p| Self::proxy(&conn, p.as_str(), IP4).ok()) {
+            let all: Vec<HashMap<String, OwnedValue>> = ip.get_property("AddressData").unwrap_or_default();
+            link.ipv4 = all.first().and_then(|a| <&str>::try_from(a.get("address")?).ok().map(str::to_owned));
+            link.router = ip.get_property("Gateway").ok().and_then(text);
+        }
+        Some(link)
+    }
+
+    /// Which connection is in use and whether it reaches the internet. Only reads: no scan and no
+    /// new check. An error means "not known", never "offline".
+    pub fn in_use(&self) -> zbus::Result<InUse> {
+        self.in_use_within(IN_USE_WAIT)
+    }
+
+    fn in_use_within(&self, limit: Duration) -> zbus::Result<InUse> {
+        let (tx, rx) = mpsc::channel();
+        let nm = self.clone();
+        // On a thread of its own, so that the limit is for all the calls together.
+        std::thread::spawn(move || { let _ = tx.send(nm.read_in_use(limit)); });
+        rx.recv_timeout(limit).unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()))
+    }
+
+    fn read_in_use(&self, limit: Duration) -> zbus::Result<InUse> {
+        let conn = self.connection_within(limit)?;
+        let manager = Self::proxy(&conn, NM_PATH, NM)?;
+        let mut online = match manager.get_property::<u32>("Connectivity")? {
+            4 => Online::Full,
+            3 => Online::Limited,
+            2 => Online::SignIn,
+            1 => Online::Offline,
+            // Not known: NetworkManager's own state says how far it got.
+            _ => match manager.get_property::<u32>("State")? {
+                70 => Online::Full,
+                50 | 60 => Online::Limited,
+                _ => Online::Offline,
+            },
+        };
+        // nizhod's rule (dns.rs): without NetworkManager's own check its "full" says nothing about the
+        // internet. A property that cannot be read counts as on.
+        let on = |name| manager.get_property::<bool>(name).unwrap_or(true);
+        if online == Online::Full && !(on("ConnectivityCheckAvailable") && on("ConnectivityCheckEnabled")) {
+            online = Online::Unchecked;
+        }
+        let primary: OwnedObjectPath = manager.get_property("PrimaryConnection")?;
+        let mut via = (primary.as_str() != "/").then(|| Self::via(&conn, primary.as_str()).unwrap_or(Via::Other));
+        // A network with no way out is never the primary connection, and it is still joined.
+        if via.is_none() && matches!(online, Online::Offline | Online::Limited) {
+            let all: Vec<OwnedObjectPath> = manager.get_property("ActiveConnections").unwrap_or_default();
+            via = all.iter().find_map(|path| {
+                let state: u32 = Self::proxy(&conn, path.as_str(), ACTIVE).ok()?.get_property("State").ok()?;
+                // 2: activated, so not one that is still being tried.
+                (state == 2).then(|| Self::via(&conn, path.as_str())).flatten()
+            });
+        }
+        Ok(InUse { online, via })
+    }
+
+    /// None for everything that is neither a cable nor a named Wi-Fi network.
+    fn via(conn: &Connection, active: &str) -> Option<Via> {
+        let active = Self::proxy(conn, active, ACTIVE).ok()?;
+        // The type comes first: a VPN can list the cable's device as its own.
+        if active.get_property::<bool>("Vpn").ok()? { return None; }
+        let kind: String = active.get_property("Type").ok()?;
+        let devices: Vec<OwnedObjectPath> = active.get_property("Devices").ok()?;
+        let device = devices.first()?.as_str();
+        match kind.as_str() {
+            "802-3-ethernet" => {
+                let of: u32 = Self::proxy(conn, device, DEVICE).ok()?.get_property("DeviceType").ok()?;
+                (of == 1).then_some(Via::Cable)
+            }
+            "802-11-wireless" => {
+                let point: OwnedObjectPath = Self::proxy(conn, device, WIRELESS).ok()?.get_property("ActiveAccessPoint").ok()?;
+                let ssid: Vec<u8> = Self::proxy(conn, point.as_str(), AP).ok()?.get_property("Ssid").ok()?;
+                // Network names come from strangers.
+                let name = nizho_shell_common::plain_text(&String::from_utf8_lossy(&ssid));
+                let name = name.trim();
+                (!name.is_empty()).then(|| Via::Wifi(name.to_string()))
+            }
+            _ => None,
+        }
+    }
+
     /// Saved Wi-Fi profiles (not hotspots): name bytes and object path.
     fn saved(conn: &Connection) -> zbus::Result<Vec<(Vec<u8>, String)>> {
         let list: Vec<OwnedObjectPath> = Self::proxy(conn, SETTINGS_PATH, SETTINGS)?.call("ListConnections", &())?;
@@ -336,12 +560,30 @@ impl Nm {
         }).collect())
     }
 
+    /// The saved connections whose own setting allows unencrypted DNS (`connection.dns-over-tls`
+    /// is "no", which is what the privacy service counts as an exception). None when unread.
+    pub fn unencrypted_dns(&self) -> Option<Vec<String>> {
+        let conn = self.connection().ok()?;
+        let list: Vec<OwnedObjectPath> = Self::proxy(&conn, SETTINGS_PATH, SETTINGS).ok()?.call("ListConnections", &()).ok()?;
+        let mut out = Vec::new();
+        for path in list {
+            let all: HashMap<String, HashMap<String, OwnedValue>> =
+                Self::proxy(&conn, path.as_str(), PROFILE).ok()?.call("GetSettings", &()).ok()?;
+            let Some(connection) = all.get("connection") else { continue };
+            if connection.get("dns-over-tls").and_then(|v| i32::try_from(v).ok()) == Some(0) {
+                out.extend(connection.get("id").and_then(|v| <&str>::try_from(v).ok()).map(str::to_owned));
+            }
+        }
+        Some(out)
+    }
+
     /// The networks in range. None when this computer has no Wi-Fi adapter.
     pub fn list(&self) -> zbus::Result<Option<Listing>> {
         let conn = self.connection()?;
         let manager = Self::proxy(&conn, NM_PATH, NM)?;
         let Some(device) = Self::wifi_device(&conn)? else { return Ok(None) };
-        if !manager.get_property::<bool>("WirelessEnabled")? {
+        // A key or a switch on the computer can hold the radio off while the setting says on.
+        if !manager.get_property::<bool>("WirelessEnabled")? || !manager.get_property::<bool>("WirelessHardwareEnabled").unwrap_or(true) {
             return Ok(Some(Listing { wifi_off: true, ..Default::default() }));
         }
         let wireless = Self::proxy(&conn, &device, WIRELESS)?;
@@ -433,11 +675,11 @@ impl Nm {
             // its own so that closing it ends the thread.
             let ears = self.connection()?;
             let signals = Self::proxy(&ears, &device, DEVICE)?.receive_signal("StateChanged")?;
-            let (tx, rx) = mpsc::channel::<(u32, u32)>();
+            let (tx, rx) = mpsc::channel::<(u32, u32, u32)>();
             let listener = std::thread::spawn(move || {
                 for message in signals {
-                    let Ok((new, _old, reason)) = message.body().deserialize::<(u32, u32, u32)>() else { continue };
-                    if tx.send((new, reason)).is_err() { break; }
+                    let Ok(change) = message.body().deserialize() else { continue };
+                    if tx.send(change).is_err() { break; }
                 }
             });
             let made = start(&conn, &device);
@@ -445,10 +687,10 @@ impl Nm {
                 let mut watch = Watch::new(secrets_sent);
                 let until = Instant::now() + wait;
                 loop {
-                    let Ok((state, reason)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) else {
+                    let Ok((state, old, reason)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) else {
                         break Outcome::NoAnswer;
                     };
-                    if let Some(end) = watch.feed(state, reason) { break end; }
+                    if let Some(end) = watch.feed(state, old, reason) { break end; }
                 }
             });
             drop(rx);
@@ -504,6 +746,33 @@ impl Nm {
         let conn = self.connection().ok()?;
         let path: OwnedObjectPath = Self::proxy(&conn, SETTINGS_PATH, SETTINGS).ok()?.call("GetConnectionByUuid", &(uuid,)).ok()?;
         Some(path.as_str().to_string())
+    }
+
+    /// Makes NetworkManager look again now whether the internet is there; left to itself it may take
+    /// minutes to see that a sign-in page has been passed.
+    pub fn check_connectivity(&self) {
+        let Ok(conn) = self.connection() else { return };
+        let Ok(manager) = Self::proxy(&conn, NM_PATH, NM) else { return };
+        let _: zbus::Result<u32> = manager.call("CheckConnectivity", &());
+    }
+
+    /// The Wi-Fi card's interface name.
+    pub fn wifi_interface(&self) -> Option<String> {
+        let conn = self.connection().ok()?;
+        let device = Self::wifi_device(&conn).ok()??;
+        Self::proxy(&conn, &device, DEVICE).ok()?.get_property("Interface").ok()
+    }
+
+    /// What nizhod says about encrypted DNS; None when it does not answer.
+    pub fn nizhod_dns(&self) -> Option<String> {
+        let conn = self.connection_within(IN_USE_WAIT).ok()?;
+        let nizhod: Proxy = proxy::Builder::new(&conn)
+            .destination("org.nizho.nizhod").ok()?
+            .path("/org/nizho/nizhod").ok()?
+            .interface("org.nizho.nizhod").ok()?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build().ok()?;
+        nizhod.get_property("DnsStatus").ok()
     }
 
     /// The page NetworkManager uses to spot a sign-in network; opening it shows that sign-in.

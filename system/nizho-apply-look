@@ -87,8 +87,9 @@ else
 fi
 
 # The dock (Crystal Dock) has its own colour settings: match the look, and
-# restart it if it is running so it picks them up.
-if [ "$LOOK" = light ]; then
+# restart it if it is running so it picks them up. The look is read back from
+# the file: when two changes overlap, both then write the colours of the last one.
+if [ "$(cat "$HOME/.config/nizho-look")" = light ]; then
     dock_bg='#99f6f7f9' dock_border='#33000000' dock_dot='#3c4148'
 else
     dock_bg='#a61c2027' dock_border='#33ffffff' dock_dot='#e6e8eb'
@@ -101,16 +102,8 @@ for DOCKCONF in "$HOME"/.config/crystal-dock/KDE/appearance.conf "$HOME"/.config
     kwriteconfig6 --file "$DOCKCONF" --group General --key inactiveIndicatorColor2D "$dock_dot"
     kwriteconfig6 --file "$DOCKCONF" --group General --key borderColor2D --delete
 done
-if [ -d "$HOME/.config/crystal-dock" ]; then
-    if pkill -u "$(id -u)" -x crystal-dock; then
-        sleep 0.5
-        # Start the dock as its own transient user service, not as a child of whoever ran this script.
-        # Run from Nizho Settings, a setsid'd dock still lived in Settings' cgroup: it did not show while
-        # Settings was open and was killed with it when Settings closed (seen 2026-11-06, Light to Dark).
-        systemd-run --user --quiet --collect --unit="nizho-dock-$(date +%s)" /usr/libexec/nizho-dock-start \
-            >/dev/null 2>&1 || setsid /usr/libexec/nizho-dock-start >/dev/null 2>&1 < /dev/null &
-    fi
-fi
+# Only if Classic is on: the Ribbon Dock takes the accent by itself. Quick changes end in one restart.
+/usr/libexec/nizho-dock-switch restart classic >/dev/null 2>&1 || true
 
 # The accent. None given: whatever the user has stays (restored if applying the scheme moved it).
 # Given: live through plasma-apply-colorscheme when it can, else written to kdeglobals. It stays
@@ -137,11 +130,10 @@ else
     kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
 fi
 
-# The lock screen keeps the dark wallpaper in both looks, as the login screen
-# does: its clock and text are white, and on the light wallpaper they were
-# hard to read.
-kwriteconfig6 --file kscreenlockerrc --group Greeter --group Wallpaper --group org.kde.image \
-    --group General --key Image "file:///usr/share/nizho/wallpapers/default.png"
+# The lock screen shows the Ribbon too, in both looks, unless the user chose its
+# picture in System Settings. Its clock is white: nizho-lockscreen-patch.py
+# darkens the lock screen's wallpaper so it stays readable over the day sky.
+/usr/libexec/nizho-wallpaper lock >/dev/null 2>&1
 
 # The panel keeps the old Plasma style's icon colours until it restarts (seen
 # in the VM: tray icons stayed light-on-light). Restart it once (about 2 s),

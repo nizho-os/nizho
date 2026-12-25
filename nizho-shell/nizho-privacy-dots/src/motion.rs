@@ -3,7 +3,7 @@
 //! without a display.
 
 use nizho_sensors::Kind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Dot diameter in px. The bar draws the resting dots in
 /// desktop/plasma-statuspill/contents/ui (CaptureDot.qml: 8 px dots; the Row in main.qml: spacing 5); keep
@@ -148,6 +148,11 @@ pub fn run_screen_for(meeting_on: bool, connectors: &[String], override_: Option
 pub const GRACE_MS: u64 = 800;
 /// After startup, wait this long for the bars to report in before showing any corner dots.
 pub const STARTUP_MS: u64 = 3000;
+
+/// Screens whose bar really shows the dots now: a full-screen window covers the bar and its dots.
+pub fn seen_bars(anchored: &[String], covered: &HashSet<String>) -> Vec<String> {
+    anchored.iter().filter(|c| !covered.contains(*c)).cloned().collect()
+}
 
 /// Screens that should show corner dots now: while something is captured, every screen without a bar
 /// anchor, except for a short quiet time after its anchor went away and during startup.
@@ -319,6 +324,17 @@ mod tests {
         assert!(corner_screens(&two, &[], &none, 0, 10_000, false).is_empty());
         assert_eq!(corner_screens(&two, &names(&["eDP-1"]), &none, 0, 10_000, true), names(&["HDMI-A-1"]));
         assert_eq!(corner_screens(&two, &[], &none, 0, 10_000, true), two);
+    }
+
+    #[test]
+    fn a_full_screen_window_brings_the_corner_dots() {
+        let two = names(&["eDP-1", "HDMI-A-1"]);
+        let none = HashMap::new();
+        let covered: HashSet<String> = ["eDP-1".to_string()].into();
+        let corners = |covered: &HashSet<String>, active| corner_screens(&two, &seen_bars(&two, covered), &none, 0, 10_000, active);
+        assert_eq!(corners(&covered, true), names(&["eDP-1"]));
+        assert!(corners(&covered, false).is_empty());
+        assert!(corners(&HashSet::new(), true).is_empty());
     }
 
     #[test]

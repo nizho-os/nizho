@@ -6,19 +6,17 @@
       "Enabled": false,
       "Locked": true
     },
-    "EnableTrackingProtection": {
-      "Value": true,
-      "Locked": false,
-      "Cryptomining": true,
-      "Fingerprinting": true
-    },
     "Preferences": {
-      "browser.contentblocking.category": {
-        "Value": "strict",
+      "widget.use-xdg-desktop-portal.mime-handler": {
+        "Value": 1,
         "Status": "default"
       },
       "widget.use-xdg-desktop-portal.file-picker": {
         "Value": 1,
+        "Status": "default"
+      },
+      "media.webrtc.camera.allow-pipewire": {
+        "Value": true,
         "Status": "default"
       },
       "browser.startup.homepage": {
@@ -42,6 +40,7 @@
         "Status": "default"
       }
     },
+    "DontCheckDefaultBrowser": true,
     "NoDefaultBookmarks": true,
     "FirefoxHome": {
       "SponsoredTopSites": false,

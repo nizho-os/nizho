@@ -81,7 +81,7 @@ def graphics_processes(pid):
             up, steps = (s[1] if s else 0), steps + 1
         if up == pid and own and flatpak(p.name) == app:     # nor a sandboxed browser that this program started
             mine.append(int(p.name))
-        elif same:
+        elif same and up != pid:
             detached.append(int(p.name))
     return mine or (detached if only else [])
 

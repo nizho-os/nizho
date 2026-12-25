@@ -54,27 +54,53 @@ pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(600);
 /// While nobody is listening for firewalld's signals, the full check runs this often instead.
 pub const UNWATCHED_CHECK_EVERY: Duration = Duration::from_secs(60);
 
+/// What one full check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Found {
+    confirmed: bool,
+    /// False when a firewall-cmd call failed or took too long, so nothing is known.
+    answered: bool,
+    /// The answers themselves, when they show something no repair can fix (`AsyncEnforcer::finding`).
+    seen: Option<String>,
+}
+
 /// The last full check: when it ran, what it found, and which exceptions the flag files allowed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LastCheck {
     at: Instant,
-    confirmed: bool,
+    found: Found,
     allowed: Option<Vec<&'static str>>,
 }
 
 /// Does this minute's observation need the full firewall-cmd check? Yes when firewalld reported a
-/// change, there is no earlier result, the earlier result was not a confirmation (keep retrying),
-/// the flag files now say something else, or the earlier check is `every` old.
+/// change, there is no earlier result, the earlier check got no answer (a slow firewalld sends no
+/// signal when it is ready), the flag files now say something else, or it is `every` old.
 fn needs_full_check(last: Option<&LastCheck>, now: Instant, changed: bool,
                     allowed: &Option<Vec<&'static str>>, every: Duration) -> bool {
     match last {
         None => true,
-        Some(l) => changed || !l.confirmed || &l.allowed != allowed || now.duration_since(l.at) >= every,
+        Some(l) => changed || !l.found.answered || &l.allowed != allowed || now.duration_since(l.at) >= every,
     }
+}
+
+/// Whether --list-services or --list-all names this service.
+fn lists_service(answer: &str, service: &str) -> bool {
+    let list = answer.lines().find_map(|l| l.trim().strip_prefix("services:")).unwrap_or(answer);
+    list.split_whitespace().any(|s| s == service)
+}
+
+/// firewall-cmd's answers with the words of each line sorted: firewalld keeps some lists as sets.
+fn in_order(text: &str) -> String {
+    text.lines().map(|l| {
+        let mut words: Vec<&str> = l.split_whitespace().collect();
+        words.sort_unstable();
+        words.join(" ") + "\n"
+    }).collect()
 }
 
 pub struct FirewallEnforcer {
     firewall_cmd: String,
+    systemctl: String,
     exceptions: Vec<Exception>,
     log: EventLog,
     /// Set when firewalld reported a change; the next observation runs the full check.
@@ -127,7 +153,7 @@ impl FirewallEnforcer {
                 found_away: "A rule opening the remote login port was found on networks that are not marked as home, so it was removed",
             },
         ];
-        Self { firewall_cmd: firewall_cmd.into(), exceptions, log,
+        Self { firewall_cmd: firewall_cmd.into(), systemctl: "systemctl".into(), exceptions, log,
                changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
                watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY }
     }
@@ -196,8 +222,8 @@ impl FirewallEnforcer {
     }
 
     async fn enforce_zone(&self) -> Result<(), NizhodError> {
-        if crate::command::run("systemctl", &["is-active", "--quiet", "firewalld"]).await.is_err() {
-            crate::command::run("systemctl", &["start", "firewalld"]).await?;
+        if crate::command::run(&self.systemctl, &["is-active", "--quiet", "firewalld"]).await.is_err() {
+            crate::command::run(&self.systemctl, &["start", "firewalld"]).await?;
         }
         let out = self.fw(&["--get-default-zone"]).await?;
         if out.trim() != ZONE {
@@ -224,28 +250,28 @@ impl FirewallEnforcer {
 
     /// While a network is shared, devices on it may reach DHCP and DNS here and nothing else,
     /// both now and after a firewalld reload.
-    async fn shared_is_narrow(&self) -> bool {
+    async fn shared_is_narrow(&self) -> Result<bool, NizhodError> {
         let zone = format!("--zone={SHARED}");
         let now = [zone.as_str(), "--list-all"];
         let saved = ["--permanent", zone.as_str(), "--list-all"];
-        let (now, saved, dhcp, dns) = tokio::join!(
+        let (now, saved, dhcp, dns) = tokio::try_join!(
             self.fw(&now),
             self.fw(&saved),
             self.fw(&["--info-service=dhcp"]),
             self.fw(&["--info-service=dns"]),
-        );
-        matches!((now, saved, dhcp, dns), (Ok(now), Ok(saved), Ok(dhcp), Ok(dns))
-            if shared_zone_is_narrow(&now) && shared_zone_is_narrow(&saved)
-                && service_is_narrow(&dhcp, &["67/udp"]) && service_is_narrow(&dns, &["53/tcp", "53/udp"]))
+        )?;
+        Ok(shared_zone_is_narrow(&now) && shared_zone_is_narrow(&saved)
+            && service_is_narrow(&dhcp, &["67/udp"]) && service_is_narrow(&dns, &["53/tcp", "53/udp"]))
     }
 
-    async fn check(&self) -> bool {
-        let Some(allowed) = self.allowed_at_home() else { return false };
+    async fn check(&self) -> Found {
+        let allowed = self.allowed_at_home();
         // Check runtime rules, not just the zones' names: firewall-config and
         // other applications can add exceptions without changing the names.
         let home = format!("--zone={HOME}");
         let home_list_all = [home.as_str(), "--list-all"];
-        let (zones, rules, home_rules, direct, passthroughs, policies, dhcp, perm, perm_home) = tokio::join!(
+        let home_saved = ["--permanent", home.as_str(), "--list-services"];
+        let answers: [Result<String, NizhodError>; 9] = tokio::join!(
             self.fw(&["--get-active-zones"]),
             self.fw(&["--zone=nizho", "--list-all"]),
             self.fw(&home_list_all),
@@ -253,34 +279,66 @@ impl FirewallEnforcer {
             self.fw(&["--direct", "--get-all-passthroughs"]),
             self.fw(&["--list-all-policies"]),
             self.fw(&["--info-service=dhcpv6-client"]),
-            self.zone_services(ZONE, true),
-            self.zone_services(HOME, true),
-        );
-        let (Ok(z), Ok(r), Ok(rh), Ok(d), Ok(t), Ok(p), Ok(h), Ok(perm), Ok(perm_home)) =
-            (zones, rules, home_rules, direct, passthroughs, policies, dhcp, perm, perm_home) else { return false };
-        let base = only_zones_active(&z, &[ZONE, HOME, SHARED])
-            && restrictive_zone(&r, &[])
-            && restrictive_zone(&rh, &allowed)
+            self.fw(&["--permanent", "--zone=nizho", "--list-services"]),
+            self.fw(&home_saved),
+        ).into();
+        let all: Result<Vec<String>, NizhodError> = answers.into_iter().collect();
+        let judged = match (&allowed, &all) {
+            (_, Err(_)) => None,
+            (None, Ok(_)) => Some(false),
+            (Some(allowed), Ok(all)) => self.judge(allowed, all).await.ok(),
+        };
+        let seen = match &all {
+            Ok(all) if judged == Some(false) && !self.can_be_repaired(allowed.as_deref().unwrap_or_default(), all) => {
+                // Differs after every start of firewalld, so a restart is a reason to repair again.
+                let id = crate::command::run(&self.systemctl, &["show", "--property=InvocationID", "--value", "firewalld"]).await;
+                let id = id.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned());
+                Some(format!("{allowed:?}\n{}{id}", all.iter().map(|a| in_order(a)).collect::<String>()))
+            }
+            // Also when an answer is missing: firewalld may be stopped, and enforce() starts it.
+            _ => None,
+        };
+        Found { confirmed: judged == Some(true), answered: judged.is_some(), seen }
+    }
+
+    /// Whether the answers `check` collected (in its order) show something `enforce` puts right: another
+    /// default zone, or one of the exceptions where it does not belong or missing where it does.
+    fn can_be_repaired(&self, allowed: &[&str], answers: &[String]) -> bool {
+        let [zones, now, home_now, _, _, _, _, saved, home_saved] = answers else { return true };
+        let other_default = zones.lines().any(|l| l.ends_with(" (default)") && l != "nizho (default)");
+        other_default || self.exceptions.iter().any(|x| {
+            let home = allowed.contains(&x.service);
+            [(now, false), (saved, false), (home_now, home), (home_saved, home)].into_iter()
+                .any(|(answer, wanted)| lists_service(answer, x.service) != wanted)
+        })
+    }
+
+    /// Whether the answers `check` collected (in its order) leave only what is allowed open.
+    async fn judge(&self, allowed: &[&str], answers: &[String]) -> Result<bool, NizhodError> {
+        let [z, r, rh, d, t, p, h, perm, perm_home] = answers else { return Ok(false) };
+        // firewalld always lists the default zone, marked, also when no network is in it.
+        let base = z.lines().any(|l| l == "nizho (default)")
+            && only_zones_active(z, &[ZONE, HOME, SHARED])
+            && restrictive_zone(r, &[])
+            && restrictive_zone(rh, allowed)
             && d.trim().is_empty()
             && t.trim().is_empty()
-            && !has_inbound_policy(&p)
-            && dhcp_service_is_narrow(&h);
-        if !base { return false; }
-        if zone_is_active(&z, SHARED) && !self.shared_is_narrow().await { return false; }
+            && !has_inbound_policy(p)
+            && dhcp_service_is_narrow(h);
+        if !base { return Ok(false); }
+        if zone_is_active(z, SHARED) && !self.shared_is_narrow().await? { return Ok(false); }
         // The saved (permanent) rules must agree too, or a firewalld reload
         // would change what is open.
         for x in &self.exceptions {
-            if perm.iter().any(|s| s == x.service) { return false; }
-            if perm_home.iter().any(|s| s == x.service) != allowed.contains(&x.service) { return false; }
+            if perm.split_whitespace().any(|s| s == x.service) { return Ok(false); }
+            if perm_home.split_whitespace().any(|s| s == x.service) != allowed.contains(&x.service) { return Ok(false); }
         }
         // A service definition can be overridden without changing its name.
         for x in self.exceptions.iter().filter(|x| allowed.contains(&x.service)) {
-            match self.fw(&[&format!("--info-service={}", x.service)]).await {
-                Ok(info) if service_is_narrow(&info, x.ports) => {}
-                _ => return false,
-            }
+            let info = self.fw(&[&format!("--info-service={}", x.service)]).await?;
+            if !service_is_narrow(&info, x.ports) { return Ok(false); }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -300,21 +358,28 @@ impl AsyncEnforcer for FirewallEnforcer {
         let allowed_now = self.allowed_at_home();
         let changed = self.changed.swap(false, Ordering::SeqCst);
         let now = Instant::now();
-        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let on = if needs_full_check(last.as_ref(), now, changed, &allowed_now, self.check_every()) {
-            let confirmed = self.check().await;
-            *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(LastCheck { at: Instant::now(), confirmed, allowed: allowed_now.clone() });
-            confirmed
-        } else {
-            true
+        // Taken out while the check runs: one that is cut off leaves no older result to rely on.
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let last = match last {
+            Some(l) if !needs_full_check(Some(&l), now, changed, &allowed_now, self.check_every()) => l,
+            _ => LastCheck { found: self.check().await, at: Instant::now(), allowed: allowed_now.clone() },
         };
+        let on = last.found.confirmed;
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
         let at_home = allowed_now.unwrap_or_default();
         let mut s = state.write().await;
         s.firewall = on;
         s.phone_link_at_home = on && at_home.contains(&KDECONNECT);
         s.remote_login_at_home = on && at_home.contains(&SSH);
     }
+
+    fn finding(&self) -> Option<String> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.found.seen.clone()
+    }
+
+    /// `judge` asks for a running firewalld, our default zone, and each exception right in both zones, in
+    /// the rules in use and in the saved ones.
+    fn check_covers_repair(&self) -> bool { true }
 }
 
 /// `firewall-cmd --get-active-zones` lists each zone name on an unindented
@@ -612,14 +677,29 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
                 std::fs::create_dir_all(&dir).unwrap();
                 for (file, text) in [("nizho-runtime", runtime), ("nizho-permanent", permanent),
                                      ("nizho-home-runtime", home_runtime), ("nizho-home-permanent", home_permanent),
-                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO)] {
+                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO), ("invocation", "first\n"),
+                                     ("active-zones", "nizho (default)\n  interfaces: wlp2s0\n")] {
                     std::fs::write(dir.join(file), text).unwrap();
                 }
                 let policies = concat!(env!("CARGO_MANIFEST_DIR"), "/src/enforcers/testdata/fedora44-list-all-policies.txt");
                 let script = format!(r#"#!/bin/sh
 [ "$1" = --ready ] && exit 0
 d='{dir}'
+case "${{0##*/}} $*" in
+  "systemctl show "*) cat "$d/invocation"; exit 0 ;;
+  "systemctl is-active "*) [ ! -e "$d/stopped" ]; exit $? ;;
+  "systemctl start "*) echo start >> "$d/starts"
+    case "$(cat "$d/stopped")" in fails) exit 1 ;; dies) exit 0 ;; esac
+    rm "$d/stopped"; exit 0 ;;
+esac
 echo "$*" >> "$d/calls"
+[ ! -e "$d/down" ] || exit 252
+case "$(cat "$d/stopped" 2>/dev/null) $*" in
+  "fails "*) exit 252 ;;
+  # it lives as long as the repair lasts: what only a check asks gets no answer
+  "dies "*--get-active-zones*|"dies "*--list-all*|"dies "*--direct*|"dies "*--info-service*) exit 252 ;;
+esac
+[ ! -e "$d/slow" ] || sleep 2
 zone=nizho; kind=runtime
 for a in "$@"; do
   case "$a" in --permanent) kind=permanent ;; --zone=*) zone=${{a#--zone=}} ;; esac
@@ -627,15 +707,16 @@ done
 list="$d/$zone-$kind"
 case "$*" in
   *--get-default-zone*) echo nizho ;;
-  *--get-active-zones*) printf 'nizho (default)\n  interfaces: wlp2s0\n' ;;
+  *--get-active-zones*) cat "$d/active-zones" ;;
   *--list-services*) cat "$list" ;;
   *--list-all-policies*) cat '{policies}' ;;
-  *--list-all*) printf '%s (active)\n  target: %%%%REJECT%%%%\n  services: dhcpv6-client %s\n  ports: \n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n' "$zone" "$(tr "\n" " " < "$d/$zone-runtime")" ;;
+  *--list-all*) printf '%s (active)\n  target: %%%%REJECT%%%%\n  services: dhcpv6-client %s\n  ports: %s\n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n' "$zone" "$(tr "\n" " " < "$d/$zone-runtime")" "$(cat "$d/$zone-ports" 2>/dev/null)" ;;
   *--direct*) ;;
   *--info-service=dhcpv6-client*) printf 'dhcpv6-client\n  ports: 546/udp\n  protocols: \n  source-ports: \n  helpers: \n  destination: ipv6:fe80::/64\n  includes: \n' ;;
   *--info-service=*) s=${{1#--info-service=}}; cat "$d/$s-info" ;;
   *--add-service=*) for a in "$@"; do case "$a" in --add-service=*) echo "${{a#--add-service=}}" >> "$list" ;; esac; done ;;
-  *--remove-service=*) for a in "$@"; do case "$a" in --remove-service=*) grep -vx "${{a#--remove-service=}}" "$list" > "$list.new"; mv "$list.new" "$list" ;; esac; done ;;
+  *--remove-service=*) for a in "$@"; do case "$a" in --remove-service=*) grep -vx "${{a#--remove-service=}}" "$list" > "$list.new"; mv "$list.new" "$list" ;; esac; done
+    [ ! -e "$d/fighter" ] || echo ssh > "$d/nizho-runtime" ;;
   *) exit 1 ;;
 esac
 "#, dir = dir.display(), policies = policies);
@@ -648,11 +729,13 @@ esac
                 while std::process::Command::new(&cmd).arg("--ready").status().is_err_and(|e| e.raw_os_error() == Some(26)) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                std::os::unix::fs::symlink(&cmd, dir.join("systemctl")).unwrap();
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let sink = events.clone();
                 let log: EventLog = Arc::new(move |cat, ev, msg| sink.lock().unwrap().push(format!("{cat}/{ev}: {msg}")));
-                let enforcer = FirewallEnforcer::with_parts(cmd.to_str().unwrap(), dir.join("phone-link").to_str().unwrap(),
+                let mut enforcer = FirewallEnforcer::with_parts(cmd.to_str().unwrap(), dir.join("phone-link").to_str().unwrap(),
                                                             dir.join("remote-login").to_str().unwrap(), log);
+                enforcer.systemctl = dir.join("systemctl").to_str().unwrap().into();
                 Self { dir, events, enforcer, _serial: serial }
             }
             fn flag(&self, content: &str) { std::fs::write(self.dir.join("phone-link"), content).unwrap(); }
@@ -660,7 +743,7 @@ esac
             fn list(&self, which: &str) -> Vec<String> {
                 std::fs::read_to_string(self.dir.join(which)).unwrap().split_whitespace().map(str::to_owned).collect()
             }
-            async fn confirmed(&self) -> bool { self.enforcer.check().await }
+            async fn confirmed(&self) -> bool { self.enforcer.check().await.confirmed }
             fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
         }
         impl Drop for Fixture { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
@@ -846,7 +929,7 @@ esac
             let state: SharedState = Default::default();
             f.enforcer.update_state(&state).await;
             assert!(!state.read().await.phone_link_at_home, "not confirmed yet");
-            f.enforcer.enforce_exceptions().await.unwrap();
+            f.enforcer.enforce().await.unwrap();
             f.enforcer.update_state(&state).await;
             let s = state.read().await;
             assert!(s.firewall && s.phone_link_at_home && !s.remote_login_at_home);
@@ -911,10 +994,14 @@ esac
             assert_eq!(FULL_CHECK_EVERY, Duration::from_secs(600));
         }
 
+        fn last(at: Instant, answered: bool) -> LastCheck {
+            LastCheck { at, found: Found { confirmed: answered, answered, seen: None }, allowed: Some(vec![]) }
+        }
+
         #[tokio::test(start_paused = true)]
         async fn ten_minutes_pass_on_a_paused_clock() {
             let ten = FULL_CHECK_EVERY;
-            let l = LastCheck { at: Instant::now(), confirmed: true, allowed: Some(vec![]) };
+            let l = last(Instant::now(), true);
             for _ in 0..9 {
                 tokio::time::advance(Duration::from_secs(60)).await;
                 assert!(!needs_full_check(Some(&l), Instant::now(), false, &Some(vec![]), ten));
@@ -934,24 +1021,282 @@ esac
             f.enforcer.update_state(&state).await;
             assert!(calls(&f) > first);
             assert!(!state.read().await.firewall, "service not open yet, so not confirmed");
-            // Not confirmed: every observation checks again until it is.
+            // An answer that is not a confirmation stands until something changes.
             let before = calls(&f);
             f.enforcer.update_state(&state).await;
-            assert!(calls(&f) > before);
+            assert_eq!(calls(&f), before);
+            assert!(!state.read().await.firewall, "and it is never turned into a confirmation");
+            // No answer at all: every observation checks again until there is one.
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            for _ in 0..2 {
+                let before = calls(&f);
+                f.enforcer.update_state(&state).await;
+                assert!(calls(&f) > before);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_check_that_was_cut_off_leaves_no_older_confirmation_behind() {
+            let f = Fixture::new("cutoff", "", "");
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            std::fs::write(f.dir.join("slow"), "").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            assert!(tokio::time::timeout(Duration::from_millis(200), f.enforcer.update_state(&state)).await.is_err());
+            std::fs::remove_file(f.dir.join("slow")).unwrap();
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall, "the port is open and the last finished check is older than that");
+        }
+
+        // ---- a repair that does not help ----
+
+        /// The firewall control alone, under the real reconcile code, with a clock the test moves.
+        struct Daemon { enforcers: Vec<Box<dyn AsyncEnforcer>>, changed: Arc<AtomicBool>, state: SharedState }
+
+        impl Daemon {
+            async fn start(f: &mut Fixture) -> Self {
+                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _| {}));
+                let e = std::mem::replace(&mut f.enforcer, idle);
+                e.watching_flag().store(true, Ordering::SeqCst);
+                let d = Self { changed: e.changed_flag(), enforcers: vec![Box::new(e)], state: Default::default() };
+                crate::reconcile::reconcile(&d.enforcers, &d.state, false).await;
+                d
+            }
+            async fn healthy(&self) -> bool { self.state.read().await.firewall }
+            /// One round of the main loop, a minute later. The clock only stands still while it is moved:
+            /// a paused clock would also run out the time limits of the firewall-cmd processes.
+            async fn minute(&self) {
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(60)).await;
+                tokio::time::resume();
+                crate::reconcile::reconcile(&self.enforcers, &self.state, false).await;
+            }
+            /// What the watcher does when firewalld reports a change.
+            async fn signal(&self) {
+                self.changed.store(true, Ordering::SeqCst);
+                crate::reconcile::reconcile_only(&self.enforcers, &self.state, false, Some("firewall")).await;
+            }
+        }
+
+        /// Every repair asks for the default zone once; a check never does.
+        fn repairs(f: &Fixture) -> usize {
+            std::fs::read_to_string(f.dir.join("calls")).unwrap().lines().filter(|l| *l == "--get-default-zone").count()
+        }
+
+        #[tokio::test]
+        async fn a_firewall_no_repair_can_fix_is_repaired_every_ten_minutes_and_stays_unconfirmed() {
+            for (what, file, text) in [("a port", "nizho-ports", "8080/tcp"),
+                                       ("a foreign zone", "active-zones", "nizho (default)\n  interfaces: wlp2s0\ndocker\n  interfaces: docker0\n")] {
+                let mut f = Fixture::new("stuck", "", "");
+                let good = std::fs::read_to_string(f.dir.join(file)).unwrap_or_default();
+                std::fs::write(f.dir.join(file), text).unwrap();
+                let d = Daemon::start(&mut f).await;
+                assert!(!d.healthy().await);
+                assert_eq!((repairs(&f), calls(&f)), (1, 27), "{what}: check, repair, check");
+                for minute in 1..=60 {
+                    d.minute().await;
+                    assert!(!d.healthy().await, "{what}: needs attention the whole time");
+                    assert_eq!(repairs(&f), 1 + minute / 10, "{what}, minute {minute}");
+                }
+                // Two checks and a repair every ten minutes; every minute it was 27 x 60 = 1620.
+                assert_eq!(calls(&f) - 27, 6 * 27, "{what}: firewall-cmd starts in an hour");
+
+                std::fs::write(f.dir.join(file), good).unwrap();
+                d.signal().await;
+                assert!(d.healthy().await, "{what}: good again with the first check after the cause is gone");
+            }
+        }
+
+        #[tokio::test]
+        async fn nizhod_repairs_a_firewall_at_start_only_when_it_is_wrong() {
+            let home_default = "nizho-home (default)\n  interfaces: wlp2s0\n";
+            for (what, saved, saved_home, zones, wanted) in [
+                ("right", "", "", None, 0),
+                ("a saved rule that is not in use yet", "ssh\n", "", None, 1),
+                ("the same in the home zone", "", "kdeconnect\n", None, 1),
+                ("another zone of ours is the default", "", "", Some(home_default), 1),
+            ] {
+                let mut f = Fixture::zones("at-start", "", saved, "", saved_home);
+                if let Some(z) = zones { std::fs::write(f.dir.join("active-zones"), z).unwrap(); }
+                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _| {}));
+                let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(std::mem::replace(&mut f.enforcer, idle))];
+                let state: SharedState = Default::default();
+                let failed = crate::reconcile::reconcile_at_start(&es, &state).await;
+                assert_eq!(repairs(&f), wanted, "{what}");
+                assert!(f.list("nizho-permanent").is_empty() && f.list("nizho-home-permanent").is_empty(), "{what}");
+                assert_eq!(failed.is_empty(), zones.is_none(), "{what}");
+                assert_eq!(state.read().await.firewall, zones.is_none(), "{what}");
+                if wanted == 0 { assert_eq!(calls(&f), 9, "one check; check, repair, check were 27"); }
+            }
+        }
+
+        #[tokio::test]
+        async fn the_signal_our_own_repair_causes_repeats_nothing() {
+            // A port nizhod cannot close, and a rule it can remove: the repair changes firewalld and does not help.
+            let mut f = Fixture::zones("own-signal", "kdeconnect\n", "kdeconnect\n", "", "");
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            let d = Daemon::start(&mut f).await;
+            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
+            assert_eq!(repairs(&f), 1);
+            for _ in 0..5 {
+                d.signal().await;
+                assert_eq!(repairs(&f), 1);
+                assert!(!d.healthy().await);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_change_from_outside_is_repaired_at_once_also_while_another_repair_waits() {
+            let mut f = Fixture::new("outside", "", "");
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await);
+            std::fs::write(f.dir.join("nizho-runtime"), "ssh\n").unwrap();
+            d.signal().await;
+            assert!(d.healthy().await && f.list("nizho-runtime").is_empty(), "repaired in the same round");
+
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            d.signal().await;
+            d.minute().await;
+            assert_eq!(repairs(&f), 2, "the port: tried once, then waiting");
+            for round in 0..3 {
+                for (list, service) in [("nizho-runtime", "ssh"), ("nizho-permanent", "kdeconnect"), ("nizho-home-runtime", "ssh")] {
+                    std::fs::write(f.dir.join(list), format!("{service}\n")).unwrap();
+                    d.signal().await;
+                    assert!(f.list(list).is_empty(), "round {round}: {service} in {list} is closed at once");
+                    let before = repairs(&f);
+                    d.signal().await;
+                    assert_eq!(repairs(&f), before);
+                }
+            }
+        }
+
+        fn starts(f: &Fixture) -> usize {
+            std::fs::read_to_string(f.dir.join("starts")).map_or(0, |t| t.lines().count())
+        }
+
+        #[tokio::test]
+        async fn a_stopped_firewalld_is_started_again_every_minute() {
+            // It cannot be started, or it starts, lets the repair run and is gone before the check.
+            for how in ["fails", "dies"] {
+                let mut f = Fixture::new("stopped", "", "");
+                std::fs::write(f.dir.join("stopped"), how).unwrap();
+                let d = Daemon::start(&mut f).await;
+                for minute in 1..=15 {
+                    assert!(!d.healthy().await, "{how}: needs attention the whole time");
+                    assert_eq!(starts(&f), minute, "{how}");
+                    d.minute().await;
+                }
+                std::fs::write(f.dir.join("stopped"), "").unwrap();
+                d.minute().await;
+                assert!(d.healthy().await, "{how}: good with the first start that works");
+            }
+        }
+
+        #[tokio::test]
+        async fn an_open_port_that_waits_does_not_hold_back_the_start_of_firewalld() {
+            let mut f = Fixture::new("stopped-port", "", "");
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            let d = Daemon::start(&mut f).await;
+            for _ in 0..2 { d.minute().await; }
+            assert_eq!((repairs(&f), starts(&f)), (1, 0), "the port waits");
+            std::fs::write(f.dir.join("stopped"), "fails").unwrap();
+            d.signal().await; // its name leaves the bus
+            for minute in 1..=5 {
+                assert_eq!(starts(&f), minute);
+                assert!(!d.healthy().await);
+                if minute < 5 { d.minute().await; }
+            }
+            std::fs::write(f.dir.join("stopped"), "").unwrap();
+            for _ in 0..5 {
+                d.minute().await;
+                assert_eq!((repairs(&f), starts(&f)), (2, 6), "it runs again, and the port waits again");
+                assert!(!d.healthy().await);
+            }
+            std::fs::remove_file(f.dir.join("nizho-ports")).unwrap();
+            d.signal().await;
+            assert!(d.healthy().await);
+        }
+
+        #[tokio::test]
+        async fn a_rule_that_is_put_back_right_after_the_repair_is_removed_every_time() {
+            let mut f = Fixture::zones("fight", "ssh\n", "", "", "");
+            std::fs::write(f.dir.join("fighter"), "").unwrap();
+            let d = Daemon::start(&mut f).await;
+            for n in 2..5 {
+                assert_eq!(f.list("nizho-runtime"), ["ssh"]);
+                d.signal().await;
+                assert_eq!(repairs(&f), n);
+            }
+            std::fs::remove_file(f.dir.join("fighter")).unwrap();
+            d.minute().await;
+            assert!(d.healthy().await && f.list("nizho-runtime").is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_flag_file_a_firewalld_restart_and_the_user_do_not_have_to_wait() {
+            let mut f = Fixture::new("at-once", "", "");
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            let d = Daemon::start(&mut f).await;
+            assert_eq!(repairs(&f), 1);
+            f.flag("on");
+            d.minute().await;
+            assert_eq!(repairs(&f), 2, "the flag file changed");
+            assert_eq!(f.list("nizho-home-runtime"), ["kdeconnect"]);
+            std::fs::write(f.dir.join("invocation"), "second\n").unwrap();
+            d.signal().await;
+            assert_eq!(repairs(&f), 3, "firewalld was started again");
+            crate::reconcile::reconcile(&d.enforcers, &d.state, true).await;
+            assert_eq!(repairs(&f), 4, "asked for over D-Bus");
+            d.minute().await;
+            d.signal().await;
+            assert_eq!(repairs(&f), 4, "and then it waits again");
+        }
+
+        #[tokio::test]
+        async fn a_rule_is_closed_at_once_also_while_the_setting_cannot_be_read() {
+            let mut f = Fixture::new("unreadable-outside", "", "");
+            std::fs::create_dir(f.dir.join("phone-link")).unwrap();
+            let d = Daemon::start(&mut f).await;
+            assert!(!d.healthy().await);
+            std::fs::write(f.dir.join("nizho-home-runtime"), "kdeconnect\n").unwrap();
+            d.signal().await;
+            assert!(f.list("nizho-home-runtime").is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_firewalld_that_was_only_slow_is_good_again_at_the_next_round() {
+            let mut f = Fixture::new("slow-start", "", "");
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            let d = Daemon::start(&mut f).await;
+            d.minute().await;
+            assert!(!d.healthy().await);
+            std::fs::remove_file(f.dir.join("down")).unwrap();
+            d.minute().await;
+            assert!(d.healthy().await, "no signal needed");
+        }
+
+        #[test]
+        fn the_order_firewalld_lists_things_in_is_not_a_change() {
+            assert_eq!(in_order("  services: ssh dns\n"), in_order("  services: dns ssh\n"));
+            assert_ne!(in_order("a\n  interfaces: x\nb\n  interfaces: y\n"), in_order("a\n  interfaces: y\nb\n  interfaces: x\n"));
         }
 
         #[test]
         fn the_decision_is_pure() {
             let now = Instant::now();
             let ten = Duration::from_secs(600);
-            let l = LastCheck { at: now, confirmed: true, allowed: Some(vec![]) };
+            let l = last(now, true);
             assert!(needs_full_check(None, now, false, &Some(vec![]), ten));
             assert!(!needs_full_check(Some(&l), now, false, &Some(vec![]), ten));
             assert!(needs_full_check(Some(&l), now, true, &Some(vec![]), ten));
             assert!(needs_full_check(Some(&l), now, false, &None, ten));
             assert!(needs_full_check(Some(&l), now + ten, false, &Some(vec![]), ten));
             assert!(!needs_full_check(Some(&l), now + ten - Duration::from_secs(1), false, &Some(vec![]), ten));
-            assert!(needs_full_check(Some(&LastCheck { confirmed: false, ..l }), now, false, &Some(vec![]), ten));
+            assert!(needs_full_check(Some(&last(now, false)), now, false, &Some(vec![]), ten));
         }
     }
 }

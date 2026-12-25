@@ -26,6 +26,35 @@ function desktopOnScreen(screen) {
     return null;
 }
 
+// A new account's desktop starts on the Ribbon that changes through the day. Set later, by the first-login
+// script, the global theme's plain picture showed first and changed about six seconds after sign-in
+// (Nokia, 23 December). nizho-wallpaper prepare wrote the place just before Plasma started. Only a desktop
+// still on the theme's picture (no picture of its own saved) is changed.
+var RIBBON = '/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif';
+var RIBBON_PLUGIN = 'com.github.zzag.dynamic';
+function startOnRibbon(desk) {
+    if (desk.wallpaperPlugin != 'org.kde.image' || !fileExists(RIBBON)
+        || !fileExists('/usr/share/plasma/wallpapers/' + RIBBON_PLUGIN + '/metadata.json')) {
+        return;
+    }
+    desk.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];
+    if (String(desk.readConfig('Image', '')) != '') {
+        return;
+    }
+    var place = ConfigFile('nizhowallpaperrc', 'Location');
+    var lat = String(place.readEntry('Latitude')), lon = String(place.readEntry('Longitude'));
+    var number = /^-?[0-9]{1,3}\.[0-9]{2}$/;
+    desk.wallpaperPlugin = RIBBON_PLUGIN;
+    desk.currentConfigGroup = ['Wallpaper', RIBBON_PLUGIN, 'General'];
+    desk.writeConfig('Image', 'file://' + RIBBON);
+    desk.writeConfig('FillMode', 2);
+    desk.writeConfig('AutoDetectLocation', false);
+    if (number.test(lat) && number.test(lon)) {
+        desk.writeConfig('ManualLatitude', Number(lat));
+        desk.writeConfig('ManualLongitude', Number(lon));
+    }
+}
+
 // The object that holds a tray's entries: the tray itself on Plasma 6.7,
 // a separate containment named by SystrayContainmentId on older versions.
 function trayItems(tray) {
@@ -158,6 +187,9 @@ for (var s = 0; s < screenCount; s++) {
     desk.currentConfigGroup = ['General'];
     if (keepPanels && desk.readConfig('nizhoTopBar', '') == 'added') {
         continue;
+    }
+    if (!keepPanels) {
+        startOnRibbon(desk);
     }
     var hasBar = keepPanels && all.some(function (p) { return p.screen == s && p.location == 'top'; });
     if (!hasBar) {

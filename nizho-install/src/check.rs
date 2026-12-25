@@ -86,8 +86,9 @@ pub struct NetIf {
 #[serde(default)]
 pub struct Power {
     pub battery: bool,
-    /// None when no charger is listed at all, so it cannot be told.
+    /// None when neither a charger nor the battery says, so it cannot be told.
     pub charger: Option<bool>,
+    /// The fullest battery, when there are two.
     pub percent: Option<u8>,
 }
 
@@ -179,24 +180,41 @@ pub fn read_system(root: &Path) -> Facts {
             })
         })
         .collect();
+    // The installer's screens read it the same way (power_in in nizho-install-ui).
     let power = entries(&root.join("sys/class/power_supply")).map(|v| {
         let mut p = Power::default();
+        let (mut online, mut charging, mut discharging, mut full) = (None, false, false, false);
         for s in v {
             let read = |f: &str| text(&s.join(f)).unwrap_or_default();
             match read("type").as_str() {
                 // "Device" is a mouse's or headset's own battery.
                 "Battery" if read("scope") != "Device" => {
                     p.battery = true;
-                    p.percent = read("capacity").parse().ok().or(p.percent);
+                    p.percent = p.percent.max(read("capacity").parse().ok());
+                    match read("status").as_str() {
+                        "Charging" => charging = true,
+                        "Discharging" => discharging = true,
+                        "Full" | "Not charging" => full = true,
+                        _ => {}
+                    }
                 }
                 "Mains" | "USB" => match read("online").as_str() {
-                    "1" => p.charger = Some(true),
-                    "0" => p.charger = p.charger.or(Some(false)),
+                    // 2 is a USB-C charger that adjusts its voltage.
+                    "1" | "2" => online = Some(true),
+                    "0" => online = online.or(Some(false)),
                     _ => {}
                 },
                 _ => {}
             }
         }
+        // A charger can report late or not at all: then the battery's own status tells. Of two
+        // batteries the idle one says Full or Not charging even while the other one runs the computer.
+        p.charger = match (online, charging, discharging, full) {
+            (Some(true), ..) | (_, true, ..) => Some(true),
+            (_, _, true, _) => Some(false),
+            (.., true) => Some(true),
+            _ => online,
+        };
         p
     });
     let mem_kib = text(&root.join("proc/meminfo"))
@@ -654,5 +672,59 @@ mod tests {
         // A tree with nothing in it reads as unknown, not as "no".
         let none = read_system(Path::new("/nonexistent-nizho-check"));
         assert!(none.uefi.is_none() && none.pci.is_none() && none.power.is_none() && none.mem_kib.is_none());
+    }
+
+    /// The charger as read from a made-up power_supply folder: (supply, type, scope, status, online).
+    fn charger(name: &str, supplies: &[(&str, &str, &str, &str, &str)]) -> (bool, Option<bool>) {
+        let root = std::env::temp_dir().join(format!("nizho-check-power-{}-{name}", std::process::id()));
+        for (supply, kind, scope, status, online) in supplies {
+            let d = root.join("sys/class/power_supply").join(supply);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in [("type", kind), ("scope", scope), ("status", status), ("online", online)] {
+                if !v.is_empty() {
+                    std::fs::write(d.join(f), format!("{v}\n")).unwrap();
+                }
+            }
+        }
+        let p = read_system(&root).power.unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        (p.battery, p.charger)
+    }
+
+    #[test]
+    fn the_battery_status_tells_when_the_charger_does_not() {
+        let ac = ("AC", "Mains", "", "", "0");
+        for status in ["Charging", "Full", "Not charging"] {
+            assert_eq!(charger("status", &[ac, ("BAT0", "Battery", "", status, "")]), (true, Some(true)), "{status}");
+        }
+        assert_eq!(charger("status", &[ac, ("BAT0", "Battery", "", "Unknown", "")]), (true, Some(false)));
+        assert_eq!(charger("status", &[("BAT0", "Battery", "", "Discharging", "")]), (true, Some(false)));
+        assert_eq!(charger("status", &[("BAT0", "Battery", "", "Unknown", "")]), (true, None));
+        // A mouse's battery says nothing about the computer's.
+        let mouse = ("hidpp", "Battery", "Device", "Charging", "");
+        assert_eq!(charger("status", &[ac, mouse]), (false, Some(false)));
+        assert_eq!(charger("status", &[ac, mouse, ("BAT0", "Battery", "", "Discharging", "")]), (true, Some(false)));
+    }
+
+    #[test]
+    fn of_two_batteries_the_one_in_use_tells() {
+        let ac = |online| ("AC", "Mains", "", "", online);
+        let bat = |name, status| (name, "Battery", "", status, "");
+        for idle in ["Not charging", "Full"] {
+            assert_eq!(charger("two", &[ac("0"), bat("BAT0", idle), bat("BAT1", "Discharging")]), (true, Some(false)), "{idle}");
+            assert_eq!(charger("two", &[ac("0"), bat("BAT0", "Discharging"), bat("BAT1", idle)]), (true, Some(false)), "{idle}");
+            assert_eq!(charger("two", &[ac("0"), bat("BAT0", idle), bat("BAT1", "Charging")]), (true, Some(true)), "{idle}");
+            assert_eq!(charger("two", &[ac("1"), bat("BAT0", idle), bat("BAT1", "Discharging")]), (true, Some(true)), "{idle}");
+        }
+    }
+
+    #[test]
+    fn a_charger_on_either_usb_c_port_counts() {
+        let bat = ("BAT0", "Battery", "", "Discharging", "");
+        let port = ("ucsi1", "USB", "", "Not charging", "0");
+        assert_eq!(charger("ports", &[port, ("ucsi2", "USB", "", "", "0"), bat]), (true, Some(false)));
+        for online in ["1", "2"] {
+            assert_eq!(charger("ports", &[port, ("ucsi2", "USB", "", "", online), bat]), (true, Some(true)), "{online}");
+        }
     }
 }

@@ -8,11 +8,14 @@ rpm-ostree, systemctl and notifications are never called, and nothing outside a 
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-upgrade"
@@ -39,6 +42,14 @@ OTHER = """#!/bin/sh
 printf '%s\\n' "${0##*/} $*" >> "$FAKE_LOG"
 exit "${FAKE_EXIT:-0}"
 """
+# Starts the command after its options the way systemd does: in a session of its own, away from the caller.
+SYSTEMD_RUN = """#!/bin/sh
+printf '%s\\n' "systemd-run $*" >> "$FAKE_LOG"
+[ -e "$FAKE_DIR/busy" ] && { echo "Failed to start transient service unit: Unit x.service was already loaded or has a fragment file." >&2; exit 1; }
+while [ "${1#--}" != "$1" ]; do shift; done
+unset PKEXEC_UID
+setsid python3 -I "$@"
+"""
 OLD, NEW, NEWER = "sha256:" + "a" * 64, "sha256:" + "b" * 64, "sha256:" + "c" * 64
 
 
@@ -55,7 +66,8 @@ class UpgradeTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        for name, body in (("rpm-ostree", RPMOSTREE), ("bootc", BOOTC), ("systemctl", OTHER), ("gdbus", OTHER)):
+        for name, body in (("rpm-ostree", RPMOSTREE), ("bootc", BOOTC), ("systemctl", OTHER), ("gdbus", OTHER),
+                           ("systemd-run", SYSTEMD_RUN)):
             (self.dir / name).write_text(body)
             (self.dir / name).chmod(0o755)
         self.log = self.dir / "log"
@@ -64,16 +76,20 @@ class UpgradeTest(unittest.TestCase):
     def status(self, *deployments):
         (self.dir / "status.json").write_text(json.dumps({"deployments": list(deployments)}) + "\n")
 
-    def run_helper(self, *args, **extra):
+    def environment(self, **extra):
         env = {"PATH": "/usr/bin:/bin", "NIZHO_UPGRADE_TEST": "1", "FAKE_LOG": str(self.log), "FAKE_DIR": str(self.dir),
                "NIZHO_UPGRADE_RPMOSTREE": str(self.dir / "rpm-ostree"), "NIZHO_UPGRADE_BOOTC": str(self.dir / "bootc"),
+               "NIZHO_UPGRADE_SYSTEMD_RUN": str(self.dir / "systemd-run"),
                "NIZHO_UPGRADE_SYSTEMCTL": str(self.dir / "systemctl"), "NIZHO_UPGRADE_GDBUS": str(self.dir / "gdbus"),
                "NIZHO_UPGRADE_STATE": str(self.dir / "state"), "NIZHO_UPGRADE_BOOT_ID": str(self.dir / "boot_id"),
                "NIZHO_UPGRADE_PUBLISHED": str(self.dir / "published.json"),
                "XDG_STATE_HOME": str(self.dir / "home-state"), "HOME": str(self.dir)}
         env.update(extra)
-        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=env, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL)
+        return env
+
+    def run_helper(self, *args, **extra):
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], env=self.environment(**extra),
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def runs(self):
         """What was run, without the status questions and the status refresh."""
@@ -154,18 +170,107 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotIn("sudo", text)
         self.assertNotIn("bootc upgrade", text.replace("//", "\n"))
 
-    def test_every_action_keeps_the_password_question(self):
-        policy = (ROOT / "system" / "polkit" / "org.nizho.update.policy").read_text()
-        self.assertEqual(policy.count("<action id="), 3)
-        for tag in ("allow_any", "allow_inactive", "allow_active"):
-            self.assertEqual(policy.count(f"<{tag}>auth_admin</{tag}>"), 3, tag)
-        for verb in ("check", "upgrade", "rollback"):
-            self.assertIn(f'<annotate key="org.freedesktop.policykit.exec.argv1">{verb}</annotate>', policy)
+    def test_only_checking_and_downloading_in_an_active_local_session_ask_no_password(self):
+        seen = {}
+        for action in ET.parse(ROOT / "system" / "polkit" / "org.nizho.update.policy").getroot().iter("action"):
+            notes = {a.get("key").rsplit(".", 1)[1]: a.text for a in action.iter("annotate")}
+            self.assertEqual(notes["path"], "/usr/libexec/nizho-upgrade")
+            seen[notes["argv1"]] = [action.find(f"defaults/allow_{who}").text for who in ("any", "inactive", "active")]
+        ask, free = ["auth_admin"] * 3, ["auth_admin", "auth_admin", "yes"]
+        self.assertEqual(seen, {"check": free, "upgrade": free, "retry": ask, "rollback": ask})
+
+    def test_what_asks_no_password_takes_nothing_from_its_caller(self):
+        """`check` and `upgrade` run a fixed command whatever else is on the command line, in the environment,
+        in the working folder or on standard input."""
+        self.status(deployment(booted=True))
+        for word in ("check", "upgrade"):
+            for more in ("docker://evil/image:tag", "--image=x", "--tag=old", "--apply", "--from-downloaded", "/tmp/x", "--retry",
+                         "rollback", "-", "--", ""):
+                self.assertEqual(self.run_helper(word, more).returncode, 2, (word, more))
+        self.assertEqual(self.runs(), [])
+        self.run_helper("check", BOOTC_IMAGE="evil", http_proxy="http://evil", PYTHONPATH=str(self.dir))
+        self.run_helper("upgrade", REGISTRY_AUTH_FILE="/tmp/x", CONTAINERS_POLICY="/tmp/x")
+        self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade"])
+        text = SCRIPT.read_text()
+        self.assertTrue(text.startswith("#!/usr/bin/python3 -I\n"))
+        # Every variable it reads is behind the test switch, which root ignores, or used by `notice` only, or PKEXEC_UID,
+        # which pkexec sets itself.
+        self.assertIn('TESTING = os.environ.get("NIZHO_UPGRADE_TEST") == "1" and os.geteuid() != 0', text)
+        work = text.split("\nif TESTING:\n", 1)[1].split("\n\n", 1)[1].split("\ndef seen_path", 1)[0]
+        self.assertNotIn("environ", work)
+        self.assertEqual(text.split("\ndef main", 1)[1].count("environ"), 1)
+        self.assertIn('if "PKEXEC_UID" in os.environ:', text)
+
+    def test_what_pkexec_starts_runs_in_a_service_and_passes_on_output_and_status(self):
+        self.status(deployment(booted=True))
+        (self.dir / "check.txt").write_text("No changes in: docker://x \u00e4\n")
+        for word in ("check", "upgrade", "retry", "rollback"):
+            self.log.write_text("")
+            result = self.run_helper(word, PKEXEC_UID="1000", FAKE_EXIT="7")
+            self.assertEqual(result.returncode, 7, word)
+            first, *work = self.runs()
+            self.assertEqual(first, "systemd-run --quiet --pipe --wait --collect --service-type=exec "
+                                    f"--unit=nizho-update-{word} {SCRIPT} {word}")
+            self.assertEqual(len(work), 1, work)
+            if word == "check":
+                self.assertEqual(result.stdout, "No changes in: docker://x \u00e4\n")
+
+    def test_a_second_one_is_refused_in_words_the_app_knows(self):
+        (self.dir / "busy").touch()
+        result = self.run_helper("upgrade", PKEXEC_UID="1000")
+        self.assertEqual(result.returncode, 1)
+        line = "nizho-upgrade: this is already running"
+        self.assertIn(line, result.stdout)
+        self.assertIn(f'"{line}"', (ROOT / "nizho-shell/nizho-update/src/operation.rs").read_text())
+        self.assertEqual(len(self.runs()), 1, "bootc must not be started")
+
+    def test_a_caller_that_stops_or_does_not_read_does_not_hold_up_the_work(self):
+        """The fake bootc prints more than a pipe holds. Nobody reads it, and the process pkexec started is frozen
+        or killed while bootc works."""
+        self.status(deployment(booted=True))
+        (self.dir / "bootc").write_text(
+            '#!/bin/sh\n[ "$1" = upgrade ] || exit 1\ntouch "$FAKE_DIR/began"\nsleep 0.5\n'
+            'head -c 300000 /dev/zero | tr "\\0" "x" | fold -w 99\ntouch "$FAKE_DIR/ended"\n')
+
+        def wait_for(name):
+            for _ in range(100):
+                if (self.dir / name).exists():
+                    return True
+                time.sleep(0.1)
+            return False
+
+        for what in (None, signal.SIGSTOP, signal.SIGKILL):
+            with self.subTest(signal=what):
+                for name in ("began", "ended"):
+                    (self.dir / name).unlink(missing_ok=True)
+                caller = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "upgrade"],
+                                          env=self.environment(PKEXEC_UID="1000"), stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, start_new_session=True)
+                try:
+                    self.assertTrue(wait_for("began"))
+                    if what:
+                        os.killpg(caller.pid, what)
+                    self.assertTrue(wait_for("ended"), "bootc was held up by its caller")
+                finally:
+                    os.killpg(caller.pid, signal.SIGKILL)
+                    caller.communicate()
+
+    def test_a_careless_umask_does_not_reach_the_update_tool(self):
+        self.status(deployment(booted=True))
+        tool = self.dir / "bootc"
+        tool.write_text('#!/bin/sh\numask > "$FAKE_DIR/umask"\n')
+        old = os.umask(0)
+        try:
+            self.run_helper("upgrade")
+        finally:
+            os.umask(old)
+        self.assertEqual(int((self.dir / "umask").read_text(), 8), 0o022)
 
 
 class FailedUpdateTest(unittest.TestCase):
     """A version that did not start: noted before the restart, held afterwards, told once."""
 
+    environment = UpgradeTest.environment
     setUp, run_helper, runs = UpgradeTest.setUp, UpgradeTest.run_helper, UpgradeTest.runs
 
     def bootc(self, booted, staged=None, rollback=None, cached=None):
@@ -253,10 +358,50 @@ class FailedUpdateTest(unittest.TestCase):
         self.run_helper("upgrade", "--quiet")
         self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade --quiet"])
 
+    def test_nothing_is_downloaded_while_it_is_not_known_what_is_offered(self):
+        """With the network cut during the check, the held version must not come in without `retry`. The timer runs
+        the same words, gets an error, and downloads at its next run once the check works again."""
+        self.fail_update()
+        unknown = ("could not find out which version is offered", "Nothing was downloaded")
+        for args in (["upgrade", "--quiet"], ["upgrade"]):
+            self.log.write_text("")
+            result = self.run_helper(*args, FAKE_EXIT="1")
+            self.assertEqual(result.returncode, 1, "a success would be stamped as a finished download")
+            for words in unknown:
+                self.assertIn(words, result.stdout)
+            self.assertEqual(self.runs(), ["bootc upgrade --check"])
+            self.assertEqual(self.record()["failed"]["digest"], NEW, "still held")
+        self.offer(NEWER)
+        self.log.write_text("")
+        result = self.run_helper("upgrade", FAKE_EXIT="1")
+        self.assertEqual((result.returncode, self.runs()), (1, ["bootc upgrade --check"]), "a check that ended badly does not count")
+        self.assertIn(NEWER, result.stdout, "what the check said is passed on")
+        (self.dir / "check.txt").write_text("something new\n")
+        self.log.write_text("")
+        self.assertEqual(self.run_helper("upgrade").returncode, 1)
+        self.assertEqual(self.runs(), ["bootc upgrade --check"])
+        self.offer(NEWER)
+        self.log.write_text("")
+        self.assertEqual(self.run_helper("upgrade", "--quiet").returncode, 0)
+        self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade --quiet"])
+
+    def test_an_offer_that_is_on_the_computer_already_is_not_used_while_one_is_held(self):
+        """bootc says "No changes in" and no digest for an image it has, and it still has the failed one."""
+        self.fail_update()
+        (self.dir / "check.txt").write_text("No changes in: docker://x\n")
+        result = self.run_helper("upgrade")
+        self.assertEqual((result.returncode, result.stdout), (0, "No changes in: docker://x\n"))
+        self.assertEqual(self.runs(), ["bootc upgrade --check"])
+
+    def test_a_retry_that_failed_leaves_it_held(self):
+        self.fail_update()
+        self.assertEqual(self.run_helper("retry", FAKE_EXIT="1").returncode, 1)
+        self.assertEqual(self.record()["failed"]["digest"], NEW)
+
     def test_retry_downloads_the_failed_one_and_forgets_it(self):
         self.fail_update()
         self.offer(NEW)
-        self.run_helper("upgrade", "--retry")
+        self.run_helper("retry")
         self.assertEqual(self.runs(), ["bootc upgrade"])
         self.assertNotIn("failed", self.record())
 
@@ -339,7 +484,7 @@ class FailedUpdateTest(unittest.TestCase):
         self.assertEqual(len([l for l in self.runs() if l.startswith("gdbus ")]), 2)
 
     def test_retry_belongs_to_upgrade_only(self):
-        for args in (["check", "--retry"], ["rollback", "--quiet"], ["notice", "--retry"]):
+        for args in (["check", "--quiet"], ["rollback", "--quiet"], ["retry", "--quiet"], ["upgrade", "--retry"]):
             self.assertEqual(self.run_helper(*args).returncode, 2, args)
         self.assertEqual(self.runs(), [])
 

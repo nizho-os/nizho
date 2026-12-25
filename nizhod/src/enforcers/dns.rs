@@ -48,6 +48,8 @@ pub struct DnsEnforcer {
     /// VPN links this run turned DNS over TLS off on, to turn it on again when they stop
     /// being a VPN with its own DNS for all names.
     vpn_tls_off: Mutex<BTreeSet<String>>,
+    /// The status the last check ended with.
+    last_status: Mutex<Option<DnsStatus>>,
 }
 
 /// Remembers which NetworkManager connections are using the per-network
@@ -125,9 +127,12 @@ impl PauseTracker {
             )));
         }
         self.active = now;
-        let active = &self.active;
-        self.full.retain(|name, _| active.contains(name));
         events
+    }
+
+    /// Forgets the counts of connections that are no longer paused.
+    fn keep(&mut self, paused: &BTreeMap<String, String>) {
+        self.full.retain(|name, _| paused.contains_key(name));
     }
 
     /// Feed one reading for a paused connection's device: `full` is whether it
@@ -511,6 +516,7 @@ impl DnsEnforcer {
             resync_tried: std::sync::atomic::AtomicBool::new(false),
             last_restart: Mutex::new(None),
             vpn_tls_off: Mutex::new(BTreeSet::new()),
+            last_status: Mutex::new(None),
         }
     }
 
@@ -581,6 +587,7 @@ impl DnsEnforcer {
     /// device itself has full internet access (IPv4 or IPv6), turn encrypted DNS
     /// back on for that connection.
     async fn lift_pause_when_online(&self, nmcli: &str, paused: &BTreeMap<String, String>) {
+        self.pauses.lock().unwrap_or_else(|p| p.into_inner()).keep(paused);
         for (conn, dev) in paused {
             let full = self.probe.device_connectivity(dev).await
                 .is_some_and(|(ip4, ip6)| ip4 == NM_CONNECTIVITY_FULL || ip6 == NM_CONNECTIVITY_FULL);
@@ -1015,9 +1022,10 @@ impl AsyncEnforcer for DnsEnforcer {
         }
         self.note_exceptions(excepted);
         self.note_pauses(paused);
-        if status == DnsStatus::PausedForSignIn {
-            self.lift_pause_when_online("nmcli", &paused_links).await;
-        }
+        // Asked of NetworkManager itself, not taken from the status: a pause has to end also
+        // while the status is something else (a second link in the clear, a broken resolver).
+        paused_links.extend(running_pauses("nmcli", self.probe.as_ref()).await);
+        self.lift_pause_when_online("nmcli", &paused_links).await;
         let _ = self.reach_check(state, status.is_encrypted(), Instant::now()).await;
         // The state first, then the tracker (the same order as the background
         // check), so a result stored meanwhile is not overwritten by an older one.
@@ -1027,6 +1035,7 @@ impl AsyncEnforcer for DnsEnforcer {
             (DnsStatus::Encrypted, Some(r)) => r.into(),
             (other, _) => other,
         };
+        *self.last_status.lock().unwrap_or_else(|p| p.into_inner()) = Some(st.dns_status.clone());
         drop(st);
         // After an update: networks the user already allowed to use their own DNS get the
         // catch-all domain too, as the dashboard now gives them. Tried at every check until it
@@ -1034,6 +1043,22 @@ impl AsyncEnforcer for DnsEnforcer {
         if configured {
             route_user_exceptions_once("nmcli", Path::new(EXCEPTIONS_ROUTED)).await;
         }
+    }
+
+    fn finding(&self) -> Option<String> {
+        self.finding_with(&std::fs::read_to_string(RESOLVED_CONF).unwrap_or_default())
+    }
+
+    /// Every good status needs our file in place and an answer from the running resolver.
+    fn check_covers_repair(&self) -> bool { true }
+}
+
+impl DnsEnforcer {
+    /// The status, when the resolver answered and `conf` is one of our two files.
+    fn finding_with(&self, conf: &str) -> Option<String> {
+        let status = self.last_status.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
+        let ours = conf == self.conf_content(false) || conf == self.conf_content(true);
+        (ours && status != DnsStatus::Error).then(|| format!("{status:?}"))
     }
 }
 
@@ -1054,6 +1079,28 @@ struct PlaintextLinks {
     /// not (a pause for a sign-in page), with the interface name.
     paused: BTreeMap<String, String>,
 }
+
+/// Every network connection in use whose running setting is "no" while its saved profile is
+/// not: a pause, whoever made it and whenever nizhod started. A VPN's own link is left to
+/// `follow_vpn`, and a saved "no" is the user's exception and stays.
+async fn running_pauses(nmcli: &str, probe: &dyn NmProbe) -> BTreeMap<String, String> {
+    let mut paused = BTreeMap::new();
+    let Ok(out) = crate::command::run(nmcli, &["-g", "UUID,TYPE,DEVICE", "connection", "show", "--active"]).await else { return paused };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut f = line.trim().splitn(3, ':');
+        let (Some(uuid), Some(kind), Some(dev)) = (f.next(), f.next(), f.next()) else { continue };
+        if !NETWORK_TYPES.contains(&kind) || dev.is_empty() || probe.applied_dns_over_tls(dev).await != Some(0) { continue; }
+        let Ok(out) = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", uuid]).await else { continue };
+        if is_user_exception(&String::from_utf8_lossy(&out.stdout)) { continue; }
+        let Ok(out) = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await else { continue };
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.is_empty() { paused.insert(name, dev.to_string()); }
+    }
+    paused
+}
+
+/// Connection types that are a network of their own, not a tunnel over one.
+const NETWORK_TYPES: [&str; 9] = ["802-11-wireless", "802-3-ethernet", "gsm", "cdma", "bluetooth", "vlan", "bond", "bridge", "team"];
 
 /// The connection names, when the global scope is strict and every non-strict
 /// link is either a connection the user exempted (saved connection.dns-over-tls
@@ -1129,8 +1176,7 @@ async fn route_user_exceptions(nmcli: &str) -> bool {
     let networks: BTreeMap<&str, &str> = list.lines().filter_map(|l| {
         let mut f = l.trim().splitn(3, ':');
         let (uuid, kind, dev) = (f.next()?, f.next()?, f.next().unwrap_or(""));
-        matches!(kind, "802-11-wireless" | "802-3-ethernet" | "gsm" | "cdma" | "bluetooth" | "vlan" | "bond" | "bridge" | "team")
-            .then_some((uuid, dev))
+        NETWORK_TYPES.contains(&kind).then_some((uuid, dev))
     }).collect();
     if networks.is_empty() { return true; }
     let mut args = vec!["-g", "connection.uuid,connection.dns-over-tls,ipv4.method,ipv6.method,ipv4.dns-search,ipv6.dns-search", "connection", "show"];
@@ -1275,6 +1321,20 @@ fn strict_tls_scopes(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_resolver_that_does_not_answer_holds_no_repair_back() {
+        let e = DnsEnforcer::new(&Config::default());
+        let (ours, theirs) = (e.conf_content(false), "[Resolve]\n");
+        for (status, conf, held) in [
+            (DnsStatus::Degraded, ours.as_str(), true),
+            (DnsStatus::Error, ours.as_str(), false),
+            (DnsStatus::Degraded, theirs, false),
+        ] {
+            *e.last_status.lock().unwrap() = Some(status.clone());
+            assert_eq!(e.finding_with(conf).is_some(), held, "{status:?} {conf}");
+        }
+    }
+
     #[test]
     fn rejects_resolver_bypass_and_empty_configuration() {
         assert!(uses_stub_only("# local resolver\nnameserver 127.0.0.53\n"));
@@ -2812,5 +2872,117 @@ mod tests {
                     "http://-oops.example/", "http://a b.example/", "http://.example/", "http://exa_mple.org/"] {
             assert_eq!(check_host(bad), None, "{bad}");
         }
+    }
+
+    // ---- a pause ends whatever else is going on ----
+
+    /// A stand-in for nmcli with a Wi-Fi network, a cable and a VPN in use. Writes what it was
+    /// asked, and the saved setting of `excepted` is "no".
+    fn pause_nmcli(tag: &str, excepted: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nizhod-pause-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tool, log) = (dir.join("nmcli"), dir.join("calls"));
+        let script = format!("#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n'-g UUID,TYPE,DEVICE connection show --active') printf 'u-wifi:802-11-wireless:wlp2s0\\nu-wire:802-3-ethernet:enp1s0\\nu-vpn:wireguard:wg9\\n' ;;\n'-g connection.dns-over-tls connection show uuid {excepted}') echo '0 (no)' ;;\n'-g connection.dns-over-tls '*) echo '-1 (default)' ;;\n'-g GENERAL.CONNECTION device show wlp2s0') echo Cafe ;;\n'-g GENERAL.CONNECTION device show enp1s0') echo Office ;;\n'-g GENERAL.CONNECTION device show wg9') echo Tunnel ;;\nesac\n", log = log.display());
+        std::fs::write(&tool, script).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (tool, log)
+    }
+
+    fn probe(applied: Vec<(&'static str, i32)>, device: Vec<(&'static str, (u32, u32))>) -> Arc<FakeProbe> {
+        Arc::new(FakeProbe { applied, device: Mutex::new(device) })
+    }
+
+    fn paused_enforcer(probe: Arc<FakeProbe>) -> DnsEnforcer {
+        DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(|_, _, _| {}), probe)
+    }
+
+    /// One check, `seconds` after the first: what is paused, then what was re-applied.
+    async fn one_check(e: &DnsEnforcer, nmcli: &str) -> BTreeMap<String, String> {
+        let paused = running_pauses(nmcli, e.probe.as_ref()).await;
+        e.lift_pause_when_online(nmcli, &paused).await;
+        paused
+    }
+
+    /// Moves the first of two full readings back in time, as a later check would see it.
+    fn age(e: &DnsEnforcer) {
+        for (_, at) in e.pauses.lock().unwrap().full.values_mut() {
+            *at -= FULL_CHECK_GAP;
+        }
+    }
+
+    fn reapplied(log: &Path) -> Vec<String> {
+        std::fs::read_to_string(log).unwrap().lines().filter(|l| l.starts_with("device ")).map(String::from).collect()
+    }
+
+    const PAUSED_WIFI: [(&str, i32); 3] = [("wlp2s0", 0), ("enp1s0", -1), ("wg9", 0)];
+    const ALL_FULL: [(&str, (u32, u32)); 3] = [("wlp2s0", (4, 1)), ("enp1s0", (4, 4)), ("wg9", (4, 4))];
+
+    #[tokio::test]
+    async fn only_the_paused_network_is_found_and_reapplied() {
+        let (nmcli, log) = pause_nmcli("one", "none");
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), ALL_FULL.to_vec()));
+        let found = one_check(&e, nmcli.to_str().unwrap()).await;
+        assert_eq!(found, BTreeMap::from([("Cafe".to_string(), "wlp2s0".to_string())]));
+        assert!(reapplied(&log).is_empty(), "one full reading is not enough");
+        age(&e);
+        one_check(&e, nmcli.to_str().unwrap()).await;
+        assert_eq!(reapplied(&log), ["device reapply wlp2s0"]);
+        // A saved "no" is the user's exception: found by nobody, changed by nobody.
+        let (nmcli, log) = pause_nmcli("kept", "u-wifi");
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), ALL_FULL.to_vec()));
+        assert!(one_check(&e, nmcli.to_str().unwrap()).await.is_empty());
+        assert!(reapplied(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_connection_with_internet_lifts_nothing() {
+        let (nmcli, log) = pause_nmcli("other", "none");
+        // The cable reaches the internet; the paused Wi-Fi only sees a sign-in page.
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1)), ("enp1s0", (4, 4))]));
+        for _ in 0..3 {
+            one_check(&e, nmcli.to_str().unwrap()).await;
+            age(&e);
+        }
+        assert!(reapplied(&log).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_disconnect_ends_the_pause_and_a_new_nizhod_finds_one() {
+        let (nmcli, log) = pause_nmcli("restart", "none");
+        let nmcli = nmcli.to_str().unwrap().to_string();
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), ALL_FULL.to_vec()));
+        one_check(&e, &nmcli).await;
+        // Disconnected (or asleep and reactivated): the running setting is the saved one again.
+        let gone = paused_enforcer(probe(vec![("wlp2s0", -1)], ALL_FULL.to_vec()));
+        assert!(one_check(&gone, &nmcli).await.is_empty());
+        // nizhod restarted in the middle, or the window that paused is gone: nothing is remembered
+        // and nothing needs to be.
+        let new = paused_enforcer(probe(PAUSED_WIFI.to_vec(), ALL_FULL.to_vec()));
+        one_check(&new, &nmcli).await;
+        assert!(reapplied(&log).is_empty(), "its own first reading counts as one");
+        age(&new);
+        one_check(&new, &nmcli).await;
+        assert_eq!(reapplied(&log), ["device reapply wlp2s0"]);
+    }
+
+    /// The clock used does not run while the computer sleeps, so two readings are never closer
+    /// than the gap in time spent awake.
+    #[tokio::test]
+    async fn two_readings_close_together_after_sleep_lift_nothing() {
+        let (nmcli, log) = pause_nmcli("sleep", "none");
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), ALL_FULL.to_vec()));
+        one_check(&e, nmcli.to_str().unwrap()).await;
+        one_check(&e, nmcli.to_str().unwrap()).await;
+        assert!(reapplied(&log).is_empty());
+    }
+
+    /// The check itself cannot be run here (it calls resolvectl), so its source is read: the
+    /// pauses are looked for and ended whatever status that check arrived at.
+    #[test]
+    fn every_check_ends_pauses_whatever_the_status() {
+        let code = include_str!("dns.rs");
+        assert!(code.contains("\n        paused_links.extend(running_pauses(\"nmcli\", self.probe.as_ref()).await);\n        self.lift_pause_when_online(\"nmcli\", &paused_links).await;\n"));
     }
 }

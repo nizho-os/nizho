@@ -83,13 +83,34 @@ whole desktop idle ≤ 2.5 GB.
 
 - `systemd-analyze` + `systemd-analyze blame` every pass; boot target ≤ 20 s
   in the VM, no unit > 5 s.
-- App cold-start: launcher, dashboard, capsule, settings each ≤ 1 s to first
+- App cold-start: launcher, dashboard, App Library, settings each ≤ 1 s to first
   frame (eyeball via screendump timestamps until we instrument).
+
+### Touchpad gestures
+
+`scripts/vm/touchpad-swipe.py` makes swipes as a virtual touchpad; run it as root in the VM. Not run on a Nizho image with
+the choices in Settings yet.
+
+- Sign-in screen: `touchpad-swipe.py up --fingers 4`, then `down`, `left` and `right`, and the same with `--fingers 3`. Nothing
+  may move, and signing in must work afterwards. `journalctl -b _UID=$(id -u sddm) | grep "choices read"` must find nothing:
+  the gestures do not start there.
+- Signed in: `journalctl -b _UID=$(id -u NAME) | grep "choices read"` finds a line, and four fingers up opens the overview.
+- Lock screen: in Settings give four fingers up "Volume up", lock with Meta + L and make the same eight swipes. The volume and
+  the picture stay as they are, also after unlocking.
+- The way out in [RECOVERY.md](RECOVERY.md) (Ctrl + Alt + F3): afterwards three fingers up must do nothing and four fingers up
+  must still open the overview. With `true` instead of `false` and a restart both work again.
+- Moving with the hand, in the VM: `touchpad-swipe.py up --distance 8 --rest 3` and a screendump while it rests: the windows
+  are on their way. `up --distance 25 --back 25` ends on the desktop, `up --then down` too, and no window is minimised.
+- On a real touchpad, three fingers up, slowly: the windows must start to move before you lift, and go back when you pull back.
+  It must feel the same as four fingers up. Three fingers down in the overview, and in the grid that four fingers down opens,
+  closes it the same way. Afterwards every window is where it was, and none is minimised.
+- On the desktop, three fingers down shows it before you lift, once for each swipe. Again brings the windows back.
+- Up and down again quickly, ten times: the overview ends closed and no window is minimised.
 
 ### Consistency audit
 
 Open every shipped surface side by side (screendumps): SDDM → desktop →
-launcher → dashboard → capsule → settings → perms → wifi → sound → update →
+launcher → dashboard → App Library → settings → perms → wifi → sound → update →
 Dolphin → System Settings. For each: spacing on the 8px grid, radii from the
 design-system table, colors are token values (pick pixels and compare), Inter
 everywhere, one icon language per row. Any deviation is a bug against

@@ -35,7 +35,6 @@ const MARKER_DIR: &str = "nizho";
 const BALOO_MARKER: &str = "meeting-baloo";
 const UNIT_MARKER_PREFIX: &str = "meeting-unit-";
 /// User units stopped while meeting mode is on, if they are running.
-/// TODO-VM: confirm the Discover notifier unit name on Fedora 44 (plan, step 0).
 const STOP_UNITS: &[&str] = &["app-org.kde.discover.notifier@autostart.service"];
 const REMINDER_SUMMARY: &str = "Meeting mode is still on";
 const REMINDER_BODY: &str =
@@ -311,6 +310,9 @@ fn restore_with(dir: Option<&Path>, path: Option<&OsStr>) {
         );
     for (file, unit) in units {
         if session_up && valid_unit(&unit) {
+            // systemd counts every start and refuses after a few quick ones (meeting mode turned on and
+            // off several times in a row). reset-failed clears that count, so the start is not refused.
+            run_cmd(path, "systemctl", &["--user", "reset-failed", &unit]);
             run_cmd(path, "systemctl", &["--user", "start", &unit]);
         }
         let _ = std::fs::remove_file(file);
@@ -766,7 +768,9 @@ mod tests {
         restore_with(Some(&d), Some(&p));
         let log = f.log();
         assert!(log.contains("balooctl6 resume"));
-        assert!(log.contains(&format!("systemctl --user start {NOTIFIER}")));
+        let reset = log.find(&format!("systemctl --user reset-failed {NOTIFIER}")).expect("start count not cleared");
+        let start = log.find(&format!("systemctl --user start {NOTIFIER}")).expect("notifier not started");
+        assert!(reset < start, "the count must be cleared before the start");
         assert!(!d.join(BALOO_MARKER).exists());
         assert!(!unit_marker(&d, NOTIFIER).exists());
         restore_with(Some(&d), Some(&p));

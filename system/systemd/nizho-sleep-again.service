@@ -1,0 +1,6 @@
+[Unit]
+Description=Go back to sleep if the lid is still closed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-sleep-again

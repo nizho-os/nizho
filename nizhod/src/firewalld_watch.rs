@@ -205,6 +205,43 @@ mod tests {
         t.task.abort();
     }
 
+    /// Never confirmed, and every repair changes firewalld, which then sends its change signal.
+    struct Hopeless { checks: Arc<AtomicUsize>, repairs: Arc<AtomicUsize>, firewalld: Connection }
+    #[async_trait::async_trait]
+    impl AsyncEnforcer for Hopeless {
+        fn name(&self) -> &'static str { "firewall" }
+        async fn enforce(&self) -> Result<(), NizhodError> {
+            self.repairs.fetch_add(1, Ordering::SeqCst);
+            self.firewalld.emit_signal(None::<&str>, "/org/fedoraproject/FirewallD1", "org.fedoraproject.FirewallD1.zone", "ServiceRemoved", &("nizho", "ssh")).await.unwrap();
+            Ok(())
+        }
+        async fn update_state(&self, s: &SharedState) { self.checks.fetch_add(1, Ordering::SeqCst); s.write().await.firewall = false; }
+        fn finding(&self) -> Option<String> { Some("a port is open".into()) }
+    }
+
+    #[tokio::test]
+    async fn the_signal_of_our_own_repair_does_not_start_the_next_one() {
+        let bus = bus_at(&sock("own"));
+        let fake = peer(&bus.addr).await;
+        fake.request_name(FAKE).await.unwrap();
+        let (checks, repairs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let es: Arc<Vec<Box<dyn AsyncEnforcer>>> = Arc::new(vec![Box::new(Hopeless {
+            checks: checks.clone(), repairs: repairs.clone(), firewalld: fake.clone() })]);
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
+        let watching = Arc::new(AtomicBool::new(false));
+        let task = tokio::spawn(run(connector(bus.addr.clone()), es, state, Arc::new(tokio::sync::Mutex::new(())),
+                                    Arc::new(AtomicBool::new(false)), watching.clone(), Duration::from_millis(50), FAKE,
+                                    (Duration::from_millis(100), Duration::from_millis(400))));
+        assert!(wait_flag(&watching, true).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        fake.emit_signal(None::<&str>, "/org/fedoraproject/FirewallD1", "org.fedoraproject.FirewallD1.zone", "PortAdded", &("nizho", "8080", "tcp", 0i32)).await.unwrap();
+        assert!(wait_for(&checks, 3).await, "the outside change, and one look at our own signal");
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(repairs.load(Ordering::SeqCst), 1);
+        assert_eq!(checks.load(Ordering::SeqCst), 3, "before and after the repair, and once for our own signal");
+        task.abort();
+    }
+
     #[tokio::test]
     async fn firewalld_restarting_triggers_a_check() {
         let bus = bus_at(&sock("restart"));

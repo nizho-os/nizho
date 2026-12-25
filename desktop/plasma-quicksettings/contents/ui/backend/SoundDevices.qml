@@ -33,7 +33,8 @@ QtObject {
 
     function object(model) { return model.PulseObject }
     // "auto_null" is the sound server's stand-in when there is no output at all.
-    function real(o) { return !!o && o.name !== "auto_null" }
+    // "nizho_speakers" is our own filter for a laptop's speakers, not a device; "nizho_speakers_out" is its other end.
+    function real(o) { return !!o && o.name !== "auto_null" && o.name !== "nizho_speakers" }
     function name(o) { return o.description }
     function chosen(o) { return o["default"] === true }
     function choose(o) { o["default"] = true }
@@ -50,7 +51,7 @@ QtObject {
     }
     function toggleMute(o) { o.muted = !o.muted }
     // An app's stream that has a volume of its own to set.
-    function appStream(o) { return !!o && !o.virtualStream && o.hasVolume && o.volumeWritable }
+    function appStream(o) { return !!o && !o.virtualStream && o.name !== "nizho_speakers_out" && o.hasVolume && o.volumeWritable }
     function appName(o) { return o.client ? o.client.name : o.name }
     function appIcon(o) { return M.themeIcon(o.iconName) }
     function setLouder(value) {

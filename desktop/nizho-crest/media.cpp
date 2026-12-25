@@ -52,6 +52,9 @@ constexpr int DOTS_RETRY_MS[] = {5000, 15000, 45000};
 // A player can send any number as a place or a length; adding to one near the largest would overflow.
 qint64 Media::time(qlonglong us) { return qBound<qint64>(0, us, MAX_TIME_US); }
 static qint64 timeOf(qlonglong us) { return Media::time(us); }
+// A player can have its name on the bus a moment before it answers (Firefox does). What it said then is
+// lost, and it only sends what changes later, so it is asked again this often and then no more.
+constexpr int PLAYER_RETRY_MS[] = {500, 2000, 5000};
 constexpr int GATHER_MS = 80;                  // a burst of changes becomes one update
 constexpr int LINGER_MS = 30000;               // the tab stays this long after a pause
 
@@ -95,9 +98,16 @@ void MediaPlayer::get(const QString &iface, const QString &name)
         }
         const QString v = r.isError() ? QString() : Media::clean(r.value().variant().toString());
         if (v.isEmpty()) return;
-        (name == QLatin1String("DesktopEntry") ? desktopEntry : identity) = v;
+        if (name == QLatin1String("DesktopEntry")) setEntry(v);
+        else identity = v;
         m->touched();
     });
+}
+
+void MediaPlayer::setEntry(const QString &entry)
+{
+    desktopEntry = entry;
+    appName = Media::appName(entry);
 }
 
 void MediaPlayer::askPosition()
@@ -118,7 +128,15 @@ void MediaPlayer::askAll()
         const QDBusPendingReply<QVariantMap> r = *c;
         c->deleteLater();
         askingAll = false;
-        if (r.isError()) return;
+        if (r.isError()) {
+            if (retries < int(std::size(PLAYER_RETRY_MS)))
+                QTimer::singleShot(PLAYER_RETRY_MS[retries++], this, [this] {
+                    get(ROOT, QStringLiteral("Identity"));
+                    get(ROOT, QStringLiteral("DesktopEntry"));
+                    askAll();
+                });
+            return;
+        }
         apply(r.value());
         askPosition();
     });
@@ -313,9 +331,13 @@ QString MediaArt::resolve(const QString &path, const QStringList &refused)
         }
         return at;
     };
-    const QString file = real(path);
-    if (file.isEmpty()) return {};
     const QString home = QDir::homePath(), realHome = real(home);
+    QString file = real(path);
+    // Nizho's Firefox gives the path it sees inside its sandbox, where ~/.mozilla is this folder of the home.
+    const QString inside = home + QStringLiteral("/.mozilla/firefox/firefox-mpris/");
+    if (file.isEmpty() && path.startsWith(inside))
+        file = real(home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/firefox-mpris/") + path.mid(inside.size()));
+    if (file.isEmpty()) return {};
     const QStringList roots{QStringLiteral("/tmp"), runtime,
                             QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation),
                             QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
@@ -331,25 +353,40 @@ QString MediaArt::resolve(const QString &path, const QStringList &refused)
     return {};
 }
 
-// The icon name of the installed application a player says it is: its desktop file is looked up by
-// a name with no path in it, and only an icon name (never a file) is taken from it.
-QString Media::iconName(const QString &entry)
+static bool plainName(const QString &s)
 {
     static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_][A-Za-z0-9._-]{0,199}$"));
-    if (!plain.match(entry).hasMatch()) return {};
-    QFile f(QStandardPaths::locate(QStandardPaths::ApplicationsLocation, entry + QStringLiteral(".desktop")));
+    return plain.match(s).hasMatch();
+}
+
+// One line of the desktop file of the installed application a player says it is: the file is looked
+// up by a name with no path in it.
+static QString fromDesktopFile(const QString &entry, const QByteArray &key)
+{
+    if (!plainName(entry)) return {};
+    QString path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, entry + QStringLiteral(".desktop"));
+    // Firefox calls itself "firefox", and its desktop file in the image has the longer name.
+    if (path.isEmpty() && entry == QLatin1String("firefox"))
+        path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, QStringLiteral("org.mozilla.firefox.desktop"));
+    QFile f(path);
     if (f.fileName().isEmpty() || !f.open(QIODevice::ReadOnly)) return {};
     bool inEntry = false;
     for (int lines = 0; lines < 2000 && !f.atEnd(); ++lines) {
         const QByteArray line = f.readLine(4096).trimmed();
         if (line.startsWith('[')) inEntry = line == "[Desktop Entry]";
-        else if (inEntry && line.startsWith("Icon=")) {
-            const QString name = QString::fromUtf8(line.mid(5));
-            return plain.match(name).hasMatch() ? name : QString();
-        }
+        else if (inEntry && line.startsWith(key + '=')) return QString::fromUtf8(line.mid(key.size() + 1));
     }
     return {};
 }
+
+// Only an icon name is taken, never a file.
+QString Media::iconName(const QString &entry)
+{
+    const QString name = fromDesktopFile(entry, "Icon");
+    return plainName(name) ? name : QString();
+}
+
+QString Media::appName(const QString &entry) { return clean(fromDesktopFile(entry, "Name")); }
 
 MediaArt::MediaArt() : QQuickImageProvider(QQuickImageProvider::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
 
@@ -462,6 +499,8 @@ Media::Media(QObject *parent) : QObject(parent), provider(new MediaArt)
     connect(&linger, &QTimer::timeout, this, &Media::publish);
     artWait.setSingleShot(true);
     connect(&artWait, &QTimer::timeout, this, &Media::publish);
+    calm.setSingleShot(true);
+    connect(&calm, &QTimer::timeout, this, [this] { sawShare = false; judge(); });
     dotsRetry.setSingleShot(true);
     connect(&dotsRetry, &QTimer::timeout, this, [this] { if (dotsThere && !dotsAnswered) askDots(); });
 }
@@ -516,7 +555,18 @@ QString Media::whyHidden(bool there, bool answered, const QString &state, bool c
 
 void Media::judge()
 {
-    const QString now = whyHidden(dotsThere, dotsAnswered, dotsState, dotsCapture);
+    QString now = whyHidden(dotsThere, dotsAnswered, dotsState, dotsCapture);
+    // Between the "share your screen" question, which records the screen for its previews, and the share
+    // itself the dots report nothing for a moment. So a share counts for a while after it was last seen.
+    if (now == QLatin1String("shared")) {
+        sawShare = true;
+        calm.stop();
+    } else if (now.isEmpty() && sawShare) {
+        if (!calm.isActive()) calm.start(calmMs);
+        now = QStringLiteral("shared");
+    } else {
+        calm.stop();   // dots that went away during the wait: it starts anew when they are back
+    }
     if (now == why) return;
     why = now;
     publish();
@@ -700,7 +750,7 @@ bool Media::playing() const { return cur() && cur()->status == QLatin1String("Pl
 QString Media::title() const
 {
     const MediaPlayer *p = cur();
-    return !p || hidden() ? QString() : p->title.isEmpty() ? p->identity : p->title;
+    return !p || hidden() ? QString() : p->title.isEmpty() ? p->name() : p->title;
 }
 QString Media::artist() const { return cur() && !hidden() ? cur()->artist : QString(); }
 double Media::length() const { return cur() ? double(cur()->length) : 0; }
@@ -714,8 +764,8 @@ QVariantList Media::players() const
     QVariantList out;
     for (const MediaPlayer *p : std::as_const(byName))
         if (p->status == QLatin1String("Playing") || p->status == QLatin1String("Paused"))
-            // a player's name is its own claim ("Elisa", or anything): not given out while titles are hidden
-            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->identity},
+            // a player's name is its own claim ("Elisa", or any app): not given out while titles are hidden
+            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->name()},
                                {QStringLiteral("current"), p->service == current}};
     return out;
 }

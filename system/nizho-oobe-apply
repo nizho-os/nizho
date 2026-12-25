@@ -362,7 +362,8 @@ sddm_kg=/var/lib/sddm/.config/kdeglobals
     chmod 0644 "$sddm_kg"; } ||
     echo "nizho-oobe-apply: warning: could not give the login screen the chosen accent" >&2
 if [ "$autologin" = "1" ]; then
-    printf '[Autologin]\nUser=%s\nSession=plasma.desktop\n' "$user" \
+    # The same file nizho-sign-in writes for Settings. Relogin=false: after Log out, SDDM shows the login screen.
+    printf '[Autologin]\nUser=%s\nSession=plasma.desktop\nRelogin=false\n' "$user" \
         > /etc/sddm.conf.d/20-autologin.conf
 else
     rm -f /etc/sddm.conf.d/20-autologin.conf

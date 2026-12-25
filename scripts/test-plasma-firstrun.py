@@ -16,7 +16,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parent.parent / "system" / "nizho-plasma-firstrun"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "system" / "nizho-plasma-firstrun"
 
 DBUS = """#!/bin/sh
 # Answer "is plasmashell running" with yes; record every script sent to it.
@@ -26,6 +27,12 @@ for a in "$@"; do
     string:*) printf '%s\\n----\\n' "${a#string:}" >> "$DBUS_RECORD" ;;
   esac
 done
+"""
+
+# nizho-panels.service is active for as many questions as $PANELS_FOR says; every call is noted.
+SYSTEMCTL = """#!/bin/sh
+echo "systemctl $*" >> "$CALLS"
+[ "$(grep -c '^systemctl' "$CALLS")" -le "$PANELS_FOR" ]
 """
 
 STOCK = ["org.kde.plasma.kickoff", "org.kde.plasma.pager", "org.kde.plasma.icontasks",
@@ -53,21 +60,44 @@ class FirstRun(unittest.TestCase):
         (self.home / ".config" / "autostart" / "nizho-plasma-firstrun.desktop").write_text("[Desktop Entry]\n")
         self.bin = root / "bin"
         self.bin.mkdir()
-        for name, body in (("dbus-send", DBUS), ("sleep", "#!/bin/sh\nexit 0\n")):
+        for name, body in (("dbus-send", DBUS), ("systemctl", SYSTEMCTL),
+                           ("sleep", '#!/bin/sh\necho "sleep $*" >> "$CALLS"\n')):
             f = self.bin / name
             f.write_text(body)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
         self.layout = root / "nizho-layout.js"
         self.layout.write_text("var nizhoLayout = 1;\n")
         self.record = root / "dbus.txt"
+        self.calls = root / "calls.txt"
 
-    def run_script(self, panels):
+    def run_script(self, panels, panels_for=0):
         (self.home / ".config" / "plasma-org.kde.plasma.desktop-appletsrc").write_text(appletsrc(panels))
         env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "DBUS_RECORD": str(self.record),
-               "NIZHO_LAYOUT": str(self.layout)}
+               "NIZHO_LAYOUT": str(self.layout),
+               "CALLS": str(self.calls), "PANELS_FOR": str(panels_for)}
         subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
         sent = self.record.read_text().split("----\n") if self.record.exists() else []
         return [s.strip() for s in sent if s.strip()]
+
+    def before_the_look(self):
+        """The calls up to the 3 seconds that come before the look is applied."""
+        calls = self.calls.read_text().splitlines()
+        return calls[:calls.index("sleep 3")]
+
+    def test_it_lets_nizho_panels_end_first(self):
+        ask = "systemctl --user --quiet is-active nizho-panels.service"
+        self.run_script([(4, STOCK)], panels_for=3)
+        self.assertEqual(self.before_the_look(), [ask, "sleep 0.5"] * 3 + [ask])
+
+    def test_it_does_not_wait_for_nizho_panels_for_ever(self):
+        self.assertEqual(self.run_script([(4, STOCK)], panels_for=1000), ["var nizhoLayout = 1;"])
+        self.assertEqual(self.before_the_look().count("sleep 0.5"), 60)
+
+    def test_the_session_does_not_wait_for_nizho_panels_to_end(self):
+        unit = (ROOT / "desktop/panels/nizho-panels.service").read_text()
+        self.assertIn("WantedBy=plasma-workspace.target", unit)
+        self.assertEqual(re.findall(r"^Type=(.*)$", unit, re.M), ["exec"])
+        self.assertNotIn("RemainAfterExit", unit)      # a new screen starts it again
 
     def test_a_desktop_without_the_nizho_bar_gets_the_whole_layout(self):
         sent = self.run_script([(4, STOCK)])

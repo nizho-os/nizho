@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Service
 MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;
+ExcludeServiceTypes=application/vnd.ms-word.document.macroEnabled.12,application/msword-template,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel.sheet.binary.macroEnabled.12,application/vnd.ms-excel.addin.macroEnabled.12,application/vnd.ms-powerpoint.presentation.macroEnabled.12
 Actions=pdf;
 X-KDE-Submenu=Convert to
 X-KDE-Priority=TopLevel

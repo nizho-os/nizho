@@ -1,0 +1,34 @@
+#!/bin/sh
+# nizho-sleep-again — runs when going to sleep stopped halfway (a device was busy, or something woke the computer).
+#
+# With the lid open, someone is there: stay awake. With the lid closed, try again, so that a laptop in a bag does not stay
+# on. At most three tries within five minutes; after that it stays awake and the journal says so.
+set -eu
+COUNT=${NIZHO_SLEEP_COUNT:-/run/nizho-sleep-again}
+LIMIT=3
+WINDOW=300
+
+sleep "${NIZHO_SLEEP_WAIT:-3}"
+
+closed=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed)
+if [ "$closed" != "b true" ]; then
+    echo "nizho-sleep-again: the lid is open, staying awake"
+    exit 0
+fi
+
+# Seconds since the start, not the time of day: that can jump when a computer wakes.
+now=$(cut -d. -f1 "${NIZHO_UPTIME:-/proc/uptime}")
+first=$now
+tries=0
+if [ -r "$COUNT" ]; then
+    read -r first tries < "$COUNT" || true
+    case "$first$tries" in ""|*[!0-9]*) first=$now; tries=0 ;; esac
+    [ $((now - first)) -le "$WINDOW" ] || { first=$now; tries=0; }
+fi
+if [ "$tries" -ge "$LIMIT" ]; then
+    echo "nizho-sleep-again: the lid is closed, but sleeping failed $LIMIT times; staying awake"
+    exit 0
+fi
+echo "$first $((tries + 1))" > "$COUNT"
+echo "nizho-sleep-again: the lid is closed, trying again"
+exec systemctl suspend

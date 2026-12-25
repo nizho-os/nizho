@@ -1,0 +1,272 @@
+#!/usr/bin/python3 -I
+"""Nizho: what a person types when the computer starts.
+
+    nizho-sign-in auto      sign the account that asked in by itself at start (root, through pkexec)
+    nizho-sign-in ask       ask for a password at start (root, through pkexec)
+    nizho-sign-in status    print the account that is signed in by itself, or nothing (anyone)
+    nizho-sign-in disk      write how the disk is opened to /run/nizho/disk-unlock (root, at every start)
+
+Signing in. `auto` takes no name: the account is the one that ran pkexec (PKEXEC_UID), so there is one account
+at most and nobody can be signed in by a typing error. Setup writes the same file (nizho-oobe-apply). SDDM reads
+/usr/lib/sddm/sddm.conf.d, /etc/sddm.conf.d and /etc/sddm.conf in that order and the last value wins, so a value
+Plasma's login screen page wrote (kde_settings.conf) would beat ours: those lines are taken out, and the result is
+read back. SDDM signs in by itself once per start; with Relogin=false it shows the login screen after Log out.
+
+The disk. /run/nizho/disk-unlock holds one word, for setup and Settings, which cannot read the disk's header:
+    pin         LUKS, opened by the TPM chip after a PIN
+    passphrase  LUKS 2, opened by a passphrase
+    chip        LUKS, opened by the TPM chip alone: nothing is typed at start
+    none        the system is not on an encrypted disk
+    unknown     anything else, or it could not be read
+Only the first two mean that somebody typed a secret. Everything unclear is "unknown", and then setup keeps asking
+for the password. That includes LUKS 1 (its header does not say whether a tool such as clevis opens it), key files,
+also those systemd-cryptsetup finds by itself, and a passphrase or PIN handed over as a system credential.
+"""
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = ""
+CRYPTSETUP = "/usr/sbin/cryptsetup"
+TESTING = os.environ.get("NIZHO_SIGN_IN_TEST") == "1" and os.geteuid() != 0
+if TESTING:
+    ROOT = os.environ.get("NIZHO_SIGN_IN_ROOT", "/nonexistent")
+    CRYPTSETUP = os.environ.get("NIZHO_SIGN_IN_CRYPTSETUP", "/bin/false")
+
+OURS = ROOT + "/etc/sddm.conf.d/20-autologin.conf"
+KEYS = ("User", "Session", "Relogin")
+
+
+class Refused(Exception):
+    pass
+
+
+def read(path):
+    with open(ROOT + path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def write_atomic(path, text, mode=0o644):
+    fd, new = tempfile.mkstemp(prefix=".nizho-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            os.fchmod(f.fileno(), mode)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+
+
+# ---- signing in ------------------------------------------------------------
+
+def sddm_files():
+    """SDDM's configuration files, in the order it reads them (hidden files are skipped, as SDDM does)."""
+    found = []
+    for folder in ("/usr/lib/sddm/sddm.conf.d", "/etc/sddm.conf.d"):
+        try:
+            names = sorted(os.listdir(ROOT + folder))
+        except FileNotFoundError:
+            continue
+        found += [f"{ROOT}{folder}/{n}" for n in names if not n.startswith(".")]
+    found.append(ROOT + "/etc/sddm.conf")
+    return [f for f in found if os.path.isfile(f)]
+
+
+def autologin_lines(text):
+    """(line, key, value) for every line; key is None unless SDDM reads it as an [Autologin] setting."""
+    section = None
+    for line in text.splitlines(keepends=True):
+        body = line.split("#", 1)[0].strip()
+        key = value = None
+        if "=" in body:
+            name, value = (part.strip() for part in body.split("=", 1))
+            if section == "Autologin" and name in KEYS:
+                key = name
+        elif body.startswith("[") and body.endswith("]"):
+            section = body[1:-1]
+        yield line, key, value
+
+
+def signed_in_by_itself():
+    user = ""
+    for path in sddm_files():
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for _, key, value in autologin_lines(f.read()):
+                if key == "User":
+                    user = value
+    return user
+
+
+def forget_others():
+    """Take the [Autologin] settings out of every other file in /etc."""
+    for path in sddm_files():
+        if path == OURS or not path.startswith(ROOT + "/etc/"):
+            continue
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            text = f.read()
+        kept = "".join(line for line, key, _ in autologin_lines(text) if key is None)
+        if kept != text:
+            write_atomic(path, kept, os.stat(path).st_mode & 0o777)
+
+
+def caller():
+    """The name of the account that ran pkexec, if it is a person's account."""
+    uid = os.environ.get("PKEXEC_UID", "")
+    if not re.fullmatch(r"[0-9]{1,9}", uid):
+        raise Refused("run this through pkexec, from the account that should be signed in")
+    try:
+        account = pwd.getpwuid(int(uid))
+    except KeyError:
+        raise Refused("this account does not exist") from None
+    if not 1000 <= account.pw_uid < 60000 or os.path.basename(account.pw_shell) in ("nologin", "false") \
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}", account.pw_name):
+        raise Refused("this account cannot be signed in by itself")
+    return account.pw_name
+
+
+def set_sign_in(user):
+    """Sign `user` in at start, or nobody when it is empty. A failure part way leaves nobody signed in."""
+    os.makedirs(os.path.dirname(OURS), mode=0o755, exist_ok=True)
+    if os.path.lexists(OURS):
+        os.unlink(OURS)
+    forget_others()
+    if user:
+        write_atomic(OURS, f"[Autologin]\nUser={user}\nSession=plasma.desktop\nRelogin=false\n")
+    if signed_in_by_itself() != user:
+        raise Refused("another SDDM setting decides who is signed in at start")
+
+
+# ---- the disk --------------------------------------------------------------
+
+def system_device():
+    """The kernel's name for the device the system is on (/sysroot on an installed Nizho), or None."""
+    found = {}
+    for line in read("/proc/self/mountinfo").splitlines():
+        fields = line.split()
+        found[fields[4]] = fields[2]
+    number = found.get("/sysroot", found.get("/", "0:0"))
+    if number.startswith("0:"):
+        return None
+    return os.path.basename(os.path.realpath(f"{ROOT}/sys/dev/block/{number}"))
+
+
+def encrypted_parts(name):
+    """The LUKS volumes `name` stands on, as (device below, LUKS 2 or not, volume name); None for a part with none."""
+    base = f"/sys/class/block/{name}"
+    try:
+        kind = read(base + "/dm/uuid").strip()
+    except FileNotFoundError:
+        kind = ""
+    try:
+        below = sorted(os.listdir(f"{ROOT}{base}/slaves"))
+    except FileNotFoundError:
+        below = []
+    if kind.startswith("CRYPT-"):
+        if not kind.startswith("CRYPT-LUKS") or len(below) != 1:
+            raise ValueError("not a LUKS volume")
+        return [(below[0], kind.startswith("CRYPT-LUKS2"), read(base + "/dm/name").strip())]
+    if not below:
+        return [None]
+    return [part for device in below for part in encrypted_parts(device)]
+
+
+def unlock_settings(volume):
+    """The names of the options systemd-cryptsetup gets for this volume, and whether a key file is set."""
+    options, key = [], False
+    for word in read("/proc/cmdline").split():
+        name, _, value = word.removeprefix("rd.").partition("=")
+        if name == "luks.options":
+            options += re.sub(r"^[0-9a-fA-F-]{36}=", "", value).split(",")
+        elif name == "luks.key":
+            key = True
+    try:
+        table = read("/etc/crypttab").splitlines()
+    except FileNotFoundError:
+        table = []
+    for line in table:
+        fields = line.split()
+        if fields and fields[0] == volume:
+            key = key or (len(fields) > 2 and fields[2] not in ("none", "-"))
+            options += fields[3].split(",") if len(fields) > 3 else []
+    return {option.partition("=")[0] for option in options}, key
+
+
+def handed_over(volume):
+    """Whether systemd-cryptsetup can get the secret without anyone typing: a key in the folders it searches by itself,
+    or a credential (cryptsetup.passphrase, cryptsetup.tpm2-pin and others)."""
+    if any(os.path.lexists(f"{ROOT}/{top}/cryptsetup-keys.d/{volume}.key") for top in ("etc", "run")):
+        return True
+    names = []
+    for folder in ("@system", "@encrypted"):
+        try:
+            names += os.listdir(f"{ROOT}/run/credentials/{folder}")
+        except FileNotFoundError:
+            pass
+    return any(name.startswith("cryptsetup.") for name in names) \
+        or re.search(r"systemd\.set_credential\w*=\"?cryptsetup\.", read("/proc/cmdline")) is not None
+
+
+def opened_by(device, luks2, volume):
+    options, key = unlock_settings(volume)
+    if key or not luks2 or options & {"try-empty-password", "fido2-device", "pkcs11-uri"} or handed_over(volume):
+        return "unknown"
+    dump = subprocess.run([CRYPTSETUP, "luksDump", "--dump-json-metadata", f"/dev/{device}"], capture_output=True,
+                          text=True, timeout=10, stdin=subprocess.DEVNULL, check=True)
+    tokens = list(json.loads(dump.stdout)["tokens"].values())
+    chip = [t for t in tokens if t["type"] == "systemd-tpm2"]
+    if any(t["type"] not in ("systemd-tpm2", "systemd-recovery") for t in tokens):
+        return "unknown"
+    if not chip:
+        return "passphrase"
+    if any(t.get("tpm2-pin") is not True for t in chip):
+        return "chip"
+    return "pin" if "tpm2-device" in options else "unknown"
+
+
+def disk():
+    try:
+        name = system_device()
+        if name is None:
+            return "unknown"
+        parts = encrypted_parts(name)
+        if None in parts:
+            return "none"
+        ways = {opened_by(*part) for part in parts}
+        return ways.pop() if len(ways) == 1 else "unknown"
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.SubprocessError) as error:
+        print(f"nizho-sign-in: could not tell how the disk is opened: {error}", file=sys.stderr)
+        return "unknown"
+
+
+def main(argv):
+    if len(argv) != 1 or argv[0] not in ("auto", "ask", "status", "disk"):
+        print("usage: nizho-sign-in auto | ask | status | disk", file=sys.stderr)
+        return 2
+    action = argv[0]
+    if action != "status" and os.geteuid() != 0 and not TESTING:
+        print("nizho-sign-in: must run as root (use pkexec)", file=sys.stderr)
+        return 77
+    os.umask(0o022)
+    try:
+        if action == "status":
+            print(signed_in_by_itself())
+        elif action == "disk":
+            os.makedirs(ROOT + "/run/nizho", exist_ok=True)
+            write_atomic(ROOT + "/run/nizho/disk-unlock", disk() + "\n")
+        else:
+            set_sign_in(caller() if action == "auto" else "")
+    except (Refused, OSError) as error:
+        print(f"nizho-sign-in: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

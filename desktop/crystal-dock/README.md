@@ -1,7 +1,10 @@
 # Nizho Dock (Crystal Dock settings)
 
-The dock is [Crystal Dock](https://github.com/dangvd/crystal-dock), started at
-login by `nizho-dock.desktop`. Plasma panels can't draw outside
+This is the Classic dock: [Crystal Dock](https://github.com/dangvd/crystal-dock),
+started at login as the user service `nizho-crystal-dock.service`. It is the
+default. Settings > Appearance > Dock can switch to the Ribbon Dock
+(`desktop/nizho-ribbon-dock/`) and back; `nizho-dock-switch` does the work, and
+each dock keeps its own position. Plasma panels can't draw outside
 their own strip, so a Plasma widget can't grow icons above the dock the way the
 macOS Dock does; Crystal Dock is its own Wayland layer-shell window and can.
 
@@ -61,6 +64,14 @@ turned off.
 `nizho-starting.patch` replaces the launch bounce: with `bouncingLauncherIcon=false`
 (set in `appearance.conf`), the icon of an app that is starting is dimmed to half and
 the running dot lights, until the app's window opens or 3 seconds pass.
+
+`nizho-screens.patch` keeps the dock when the scale, the size or the number of
+screens changes. The dock hides when a window lies over its place, and it also
+counted windows that are in neither the taskbar nor the switcher. Xwayland Video
+Bridge keeps an invisible one, and KWin moved it over the dock on such a change.
+The dock now leaves those windows out, and it takes over the new size of its
+screen. When its own screen goes away it moves to one that is left (before, the
+program ended), and it goes back when that screen returns.
 
 The dock shows the windows of the current desktop only (`currentDesktopTasksOnly`),
 so a click on desktop 2 opens the app there instead of jumping to its window on

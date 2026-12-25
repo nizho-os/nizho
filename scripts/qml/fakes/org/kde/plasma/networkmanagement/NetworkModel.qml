@@ -15,8 +15,8 @@ ListModel {
                           ConnectionDetailsModel: [{ detailLabel: "Band", detailValue: "5 GHz" },
                                                    { detailLabel: "IPv4 Address", detailValue: "192.168.1.24" }] })
         }
-        row("Kaveri-5G", 2, 14, 1, 7, 82, "/c/1")
-        row("Kaveri-Guest", 0, 14, 1, 7, 78, "/c/2")
+        row("Home-5G", 2, 14, 1, 7, 82, "/c/1")
+        row("Home-Guest", 0, 14, 1, 7, 78, "/c/2")
         row("Nila-Home", 0, 14, 2, 7, 55, "")
         row("Corner Bakery", 0, 14, 2, 1, 50, "")
         row("Vaigai Street 14", 0, 14, 2, 7, 20, "")

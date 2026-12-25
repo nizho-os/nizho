@@ -12,7 +12,8 @@
 
 mod backend;
 mod look;
-use nizho_shell_common::motion;
+mod power;
+use nizho_shell_common::{a11y, motion};
 #[path = "../../nizho-oobe/src/ridge.rs"]
 #[allow(dead_code)]
 mod ridge;
@@ -27,6 +28,7 @@ use backend::{Choice, Disk, Event, Outcome, Plan, Said};
 use gtk4::{gio, glib};
 use libadwaita as adw;
 use look::sp;
+use power::{PowerLine, Say};
 
 const APP_ID: &str = "org.nizho.install";
 const PLAN_FILE: &str = "/run/nizho-install/plan.json";
@@ -42,6 +44,30 @@ const STEPS: &[(&str, &str)] = &[
     ("verify", "Checking the result"),
     ("boot-menu", "Adding the start-up entries"),
 ];
+/// Shown while the computer runs on battery: before starting, on the review, during the install.
+const POWER_BEFORE: &str = "This computer is running on battery. Connect the charger before installing.";
+const POWER_REVIEW: &str = "This computer is running on battery. Connect the charger first. If the computer switches off during the install, Nizho is left half-installed.";
+const POWER_INSTALLING: &str = "This computer is running on battery. Connect the charger. If the computer switches off before the install finishes, Nizho is left half-installed.";
+/// On the review when the battery is also low, after a first sentence with the percentage.
+const POWER_LOW: &str = "Connect the charger first. If it is plugged in, check the cable and the socket. If the computer switches off during the install, Nizho is left half-installed.";
+
+fn low_battery(percent: u8) -> String {
+    format!("The battery is at {percent}% and no charger is detected.")
+}
+
+/// The review's battery line.
+fn review_says(p: &backend::Power) -> Say {
+    match p.low() {
+        Some(n) => Say::Low(low_battery(n), POWER_LOW),
+        None => Say::on_battery(p, POWER_REVIEW),
+    }
+}
+
+/// The text label a row or box from `dot_line` or `warnbox` holds; the battery line is the
+/// first one in a box.
+fn first_label(w: &gtk4::Box) -> gtk4::Label {
+    std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| c.downcast().ok()).expect("a label")
+}
 
 fn main() {
     let mut flags = gio::ApplicationFlags::empty();
@@ -72,6 +98,77 @@ fn label(text: &str, class: &str) -> gtk4::Label {
     l
 }
 
+/// The recovery key as it stands on the screen. A screen reader finds a button here and not the key:
+/// it would read the key to the whole room. Each press of Enter or Space reads one group.
+fn key_field(shown: &str) -> gtk4::Overlay {
+    let key = label(shown, "ai-key");
+    // The mouse can still select it; the focus goes to the button around it.
+    key.set_selectable(true);
+    key.set_can_focus(false);
+    a11y::keep_silent(&key);
+    // An overlay, because a box passes the focus on to what is in it and never has it.
+    let field = gtk4::Overlay::builder().accessible_role(gtk4::AccessibleRole::Button).focusable(true).child(&key).build();
+    field.add_css_class("ai-keyfield");
+    a11y::name(&field, "Read the recovery key aloud");
+    field.update_property(&[gtk4::accessible::Property::Description(
+        "Recovery key, hidden from the screen reader until you ask. People near you can hear it.",
+    )]);
+    // 0: nothing said yet. 1: the warning was said. 2 and up: that group, counted from 2.
+    let said = Rc::new(Cell::new(0));
+    let keys = gtk4::EventControllerKey::new();
+    let (at, from, text) = (said.clone(), field.clone(), shown.to_string());
+    keys.connect_key_pressed(move |_, k, _, _| {
+        use gtk4::gdk::Key;
+        match k {
+            Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::space => at.set(if at.get() > groups(&text).len() { 2 } else { at.get() + 1 }),
+            Key::Left if at.get() > 1 => {}
+            _ => return glib::Propagation::Proceed,
+        }
+        power::announce(&from, &key_speech(&text, at.get()));
+        glib::Propagation::Stop
+    });
+    field.add_controller(keys);
+    // The next person to come here is warned again.
+    let focus = gtk4::EventControllerFocus::new();
+    focus.connect_leave(move |_| said.set(0));
+    field.add_controller(focus);
+    field
+}
+
+fn groups(key: &str) -> Vec<&str> {
+    key.split(['-', '\n']).filter(|g| !g.is_empty()).collect()
+}
+
+/// What is said for a press on the recovery key: first a warning without the key, then one group at a time.
+fn key_speech(key: &str, press: usize) -> String {
+    let groups = groups(key);
+    let n = groups.len();
+    match press.checked_sub(2).and_then(|i| groups.get(i).map(|g| (i + 1, g))) {
+        None => format!("People near you will hear the recovery key. It has {n} groups, with a dash between them. Each press of Enter reads one group. Left arrow reads it again. Press Enter to start."),
+        Some((i, group)) => {
+            let letters: Vec<String> = group.chars().map(String::from).collect();
+            let end = if i == n { " That was the last group." } else { "" };
+            format!("Group {i} of {n}: {}.{end}", letters.join(", "))
+        }
+    }
+}
+
+/// Lets `part` take the focus once, when its page opens, so that a screen reader starts with it. After
+/// that Tab passes it by, as before.
+fn read_first(part: &gtk4::Overlay, then: &str) {
+    a11y::name(part, &format!("{} {then}", a11y::words(part)));
+    part.set_focusable(true);
+    part.add_css_class("ai-first");
+    let focus = gtk4::EventControllerFocus::new();
+    let p = part.downgrade();
+    focus.connect_leave(move |_| {
+        if let Some(p) = p.upgrade() {
+            glib::idle_add_local_once(move || p.set_focusable(false));
+        }
+    });
+    part.add_controller(focus);
+}
+
 fn clear(b: &gtk4::Box) {
     while let Some(c) = b.first_child() {
         b.remove(&c);
@@ -81,10 +178,12 @@ fn clear(b: &gtk4::Box) {
 /// A page: title, subtitle, body, in a centred column at most 680px wide that scrolls when
 /// the screen is short. Same shape as the setup's pages (motion.rs looks for `oobe-page`).
 fn page(title: &str, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    // A named group: a screen reader says the page's title, and the text in it, when the focus comes into it.
+    let col = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).accessible_role(gtk4::AccessibleRole::Group).build();
     col.add_css_class("oobe-page");
     sub.set_margin_top(sp(14));
     body.as_ref().set_margin_top(sp(36));
+    a11y::name(&col, title);
     col.append(&label(title, "oobe-title"));
     col.append(sub);
     col.append(body);
@@ -152,11 +251,11 @@ fn mmss(d: Duration) -> String {
 
 /// One line of the laptop check: a mark, what it is, what was read and, if any, what to do.
 /// It sits in a list, so Tab and the arrow keys walk (and so scroll) the lines.
-fn check_line(item: &backend::CheckItem, status: &str) -> gtk4::Box {
+fn check_line(item: &backend::CheckItem) -> gtk4::Box {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, sp(14));
     let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     dot.add_css_class("ai-dot");
-    dot.add_css_class(match status {
+    dot.add_css_class(match backend::group(item) {
         "action" => "warn",
         "fine" => "create",
         _ => "wait",
@@ -173,6 +272,85 @@ fn check_line(item: &backend::CheckItem, status: &str) -> gtk4::Box {
     }
     row.append(&text);
     row
+}
+
+/// The laptop check on screen: its count line, and a list under each heading.
+struct CheckView {
+    report: backend::Report,
+    counts: gtk4::Label,
+    /// In the order of `backend::GROUPS`; one with no lines is hidden.
+    groups: Vec<(&'static str, gtk4::Box, gtk4::ListBox)>,
+    /// The Power line's place in the report, and its row.
+    power: Option<(usize, gtk4::ListBoxRow)>,
+}
+
+impl CheckView {
+    fn new(report: backend::Report, body: &gtk4::Box) -> Self {
+        let counts = label(&backend::counts(&report), "ai-disk");
+        body.append(&counts);
+        let mut power = None;
+        let mut groups = vec![];
+        for (status, heading) in backend::GROUPS {
+            let g = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            g.set_margin_top(sp(14));
+            g.append(&label(heading, "ai-section"));
+            let list = gtk4::ListBox::new();
+            list.add_css_class("ai-list");
+            list.set_selection_mode(gtk4::SelectionMode::None);
+            list.set_show_separators(true);
+            for (i, item) in report.items.iter().enumerate().filter(|(_, i)| backend::group(i) == status) {
+                let row = gtk4::ListBoxRow::new();
+                row.set_child(Some(&check_line(item)));
+                list.append(&row);
+                if item.id == "power" {
+                    power = Some((i, row));
+                }
+            }
+            g.append(&list);
+            g.set_visible(list.first_child().is_some());
+            body.append(&g);
+            groups.push((status, g, list));
+        }
+        Self { report, counts, groups, power }
+    }
+
+    /// Keeps the Power line true: its words, the heading it is under and the count.
+    fn follow(&mut self, p: &backend::Power) {
+        let (Some((i, row)), Some(item)) = (&self.power, backend::power_item(p)) else { return };
+        let old = std::mem::replace(&mut self.report.items[*i], item);
+        let item = &self.report.items[*i];
+        if old == *item {
+            return;
+        }
+        let (was, now) = (backend::group(&old), backend::group(item));
+        let find = |k: &str| self.groups.iter().find(|g| g.0 == k).expect("a heading for every line");
+        let focused = row.is_focus();
+        let (_, g, list) = find(was);
+        let below = power::below(row).or_else(|| power::below(g));
+        if was == now {
+            power::keep_place(below, || row.set_child(Some(&check_line(item))));
+            return;
+        }
+        power::keep_place(below, || {
+            list.remove(row);
+            g.set_visible(list.first_child().is_some());
+        });
+        let (_, g, list) = find(now);
+        let at = self.report.items[..*i].iter().filter(|x| backend::group(x) == now).count() as i32;
+        let below = list.row_at_index(at).map(|r| r.upcast()).or_else(|| power::below(g));
+        power::keep_place(below, || {
+            row.set_child(Some(&check_line(item)));
+            list.insert(row, at);
+            g.set_visible(true);
+        });
+        if focused {
+            row.grab_focus();
+        }
+        self.counts.set_text(&backend::counts(&self.report));
+        if now == "action" {
+            power::announce(&self.counts, &format!("{} {}", item.detail, item.action));
+        }
+    }
 }
 
 #[derive(Default)]
@@ -216,6 +394,8 @@ struct App {
     preview: Option<String>,
     // check
     check_body: gtk4::Box,
+    /// The lines on it; None while it is being read.
+    check_view: RefCell<Option<CheckView>>,
     // where
     where_body: gtk4::Box,
     // encryption
@@ -228,6 +408,10 @@ struct App {
     enc_sub: gtk4::Label,
     // review
     review_body: gtk4::Box,
+    /// Its battery line; None while there is no plan on screen.
+    review_power: RefCell<Option<PowerLine>>,
+    /// The question about installing on a low battery, while it is open.
+    low_dialog: RefCell<Option<adw::AlertDialog>>,
     // installing
     step_rows: Vec<StepRow>,
     log_lbl: gtk4::Label,
@@ -238,7 +422,7 @@ struct App {
 }
 
 impl App {
-    fn build(app: &adw::Application) {
+    fn build(app: &adw::Application) -> Rc<Self> {
         let preview = std::env::var("NIZHO_INSTALL_PREVIEW").ok();
         let size = std::env::var("NIZHO_INSTALL_SIZE").ok().and_then(|v| {
             let (w, h) = v.split_once('x')?;
@@ -310,6 +494,7 @@ impl App {
         let us = keymaps.iter().position(|k| k == "us").unwrap_or(0);
         keymap.set_selected(us as u32);
         let wbody = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
+        a11y::name_drop_down(&keymap, "Keyboard layout");
         wbody.append(&label("Keyboard layout", "ai-section"));
         wbody.append(&keymap);
         wbody.append(&label("The layout you will type the disk PIN or passphrase with when the computer starts.", "oobe-note"));
@@ -322,12 +507,13 @@ impl App {
             "",
         ));
         before.append(&dot_line(
-            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines. No Nizho install on a real laptop is recorded yet.",
+            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines and on one laptop.",
             "",
         ));
-        if backend::on_battery() {
-            before.append(&dot_line("This computer is running on battery. Connect the charger before installing.", "erase"));
-        }
+        let row = dot_line(POWER_BEFORE, "erase");
+        before.append(&row);
+        let line = PowerLine::new(&row, first_label(&row), false);
+        power::follow(&wbody, move |p| line.show(Say::on_battery(p, POWER_BEFORE)));
         wbody.append(&before);
         let wsub = label("Nothing is written to any disk until you confirm on the review page.", "oobe-sub");
         pages.add_named(&page("Before you install", &wsub, &wbody), Some("welcome"));
@@ -353,6 +539,7 @@ impl App {
         again.set_show_peek_icon(true);
         again.set_property("placeholder-text", "Type it again");
         again.add_css_class("oobe-field");
+        a11y::name(&again, "Type it again");
         pass_box.append(&pass);
         pass_box.append(&again);
         let enc_note = label("", "oobe-note");
@@ -405,6 +592,12 @@ impl App {
             ibody.append(&row);
             step_rows.push(StepRow { mark, spinner, text, time });
         }
+        // Below the steps, so their order on screen does not change. The install never waits for it.
+        let warn = warnbox(&[POWER_INSTALLING.into()]);
+        warn.set_margin_top(sp(8));
+        ibody.append(&warn);
+        let line = PowerLine::new(&warn, first_label(&warn), false);
+        power::follow(&ibody, move |p| line.show(Say::on_battery(p, POWER_INSTALLING)));
         let details = gtk4::Expander::new(Some("Details"));
         details.add_css_class("ai-adv");
         details.set_margin_top(sp(20));
@@ -464,6 +657,7 @@ impl App {
             image,
             preview,
             check_body,
+            check_view: RefCell::new(None),
             where_body,
             pass: pass.clone(),
             again: again.clone(),
@@ -473,6 +667,8 @@ impl App {
             enc_note,
             enc_sub: esub,
             review_body,
+            review_power: RefCell::new(None),
+            low_dialog: RefCell::new(None),
             step_rows,
             log_lbl,
             done_body,
@@ -522,6 +718,23 @@ impl App {
         }
         {
             let a = a.clone();
+            power::follow(&a.review_body.clone(), move |p| {
+                if let Some(line) = &*a.review_power.borrow() {
+                    line.show(review_says(p));
+                }
+                a.low_dialog_follow(p);
+            });
+        }
+        {
+            let a = a.clone();
+            power::follow(&a.check_body.clone(), move |p| {
+                if let Some(v) = &mut *a.check_view.borrow_mut() {
+                    v.follow(p);
+                }
+            });
+        }
+        {
+            let a = a.clone();
             back.connect_clicked(move |_| a.backward());
         }
         {
@@ -545,6 +758,7 @@ impl App {
         if a.preview.is_some() {
             a.auto();
         }
+        a
     }
 
     fn name(&self) -> &'static str {
@@ -565,6 +779,7 @@ impl App {
             if let Some(parts) = parts {
                 motion::play(parts);
             }
+            a.arrive(name);
         };
         match (animate, self.pages.visible_child()) {
             (true, Some(old)) => motion::exit(&old, switch),
@@ -573,6 +788,59 @@ impl App {
         self.step_lbl.set_text(&if i < 5 { format!("{} of 5", i + 1) } else { String::new() });
         self.err.set_visible(false);
         self.refresh();
+    }
+
+    /// Puts the focus where the page starts, or says the page when its content comes later. Before,
+    /// the focus was lost with the old page and nothing told a screen reader that the page changed.
+    fn arrive(&self, name: &str) {
+        let Some(page) = self.pages.child_by_name(name) else { return };
+        match name {
+            "where" if self.where_body.child_focus(gtk4::DirectionType::TabForward) => {}
+            "check" | "where" | "review" => {
+                self.back.grab_focus();
+                self.tell_page(name);
+            }
+            "failed" | "done" => {
+                if self.next.is_sensitive() {
+                    self.next.grab_focus();
+                    self.tell_page(name);
+                } else {
+                    // A recovery key is on the page. The focus goes to the text above it, never to the key or
+                    // its tick box: nothing about the key happens by itself or by a key pressed out of habit.
+                    page.child_focus(gtk4::DirectionType::TabForward);
+                    if let Some(text) = gtk4::prelude::GtkWindowExt::focus(&self.window).and_downcast::<gtk4::Label>() {
+                        text.select_region(0, 0);
+                    }
+                }
+            }
+            "encrypt" => {
+                // Back on this page the first field gets the focus, and a screen reader reads what it shows.
+                for field in [&self.pass, &self.again] {
+                    if let Some(text) = field.first_child().and_downcast::<gtk4::Text>() {
+                        text.set_visibility(false);
+                    }
+                }
+                page.child_focus(gtk4::DirectionType::TabForward);
+            }
+            _ => {
+                page.child_focus(gtk4::DirectionType::TabForward);
+            }
+        }
+    }
+
+    /// Tells a screen reader all the text on a page.
+    fn tell_page(&self, name: &str) {
+        if let Some(page) = self.pages.child_by_name(name) {
+            power::announce(&page, &a11y::words(&page));
+        }
+    }
+
+    /// The same for what has just been filled in on page `name`. While the old page is still fading
+    /// there is nothing to say: `arrive` tells the whole page.
+    fn tell_filled(&self, name: &str, body: &gtk4::Box) {
+        if self.pages.visible_child_name().as_deref() == Some(name) {
+            power::announce(body, &a11y::words(body));
+        }
     }
 
     /// Buttons for the current page and state.
@@ -594,6 +862,7 @@ impl App {
                     (true, false) => backend::passphrase_problem(&self.pass.text(), &self.again.text()),
                 };
                 self.pass.set_property("placeholder-text", if pin { "PIN" } else { "Passphrase" });
+                a11y::name(&self.pass, if pin { "PIN" } else { "Passphrase" });
                 self.use_pass.set_sensitive(st.encrypt);
                 self.enc_sub.set_text(if pin {
                     "Nizho keeps your files and settings on an encrypted partition. When the computer starts, its TPM security chip unlocks it after you type this PIN, as long as Secure Boot is set up as it is now. At the end of the install you get a recovery key, for when the chip can't unlock it."
@@ -602,11 +871,15 @@ impl App {
                 });
                 let typed = !self.pass.text().is_empty() || !self.again.text().is_empty();
                 let show_problem = typed && problem.is_some();
-                self.enc_note.set_text(match (problem, typed) {
+                let note = match (problem, typed) {
                     (Some(p), true) => p,
                     _ if pin => "At least 6 characters. Digits are quickest to type; letters work too.",
                     _ => "At least 8 characters. A few unrelated words are easier to type and remember than a short password.",
-                });
+                };
+                if show_problem && self.enc_note.text() != note {
+                    power::announce(&self.enc_note, note);
+                }
+                self.enc_note.set_text(note);
                 self.enc_note.set_css_classes(&[if show_problem { "oobe-err" } else { "oobe-note" }]);
                 ("Continue", problem.is_none())
             }
@@ -653,7 +926,7 @@ impl App {
                 self.go("review");
                 self.load_plan();
             }
-            "review" => self.confirm_install(),
+            "review" => self.ask_low_battery(),
             "done" => self.restart(),
             "failed" => {
                 {
@@ -674,6 +947,7 @@ impl App {
         }
         self.st.borrow_mut().checking = true;
         clear(&self.check_body);
+        self.check_view.take();
         self.check_body.append(&busy("Checking this laptop…"));
         self.refresh();
         let a = self.clone();
@@ -688,29 +962,10 @@ impl App {
         self.st.borrow_mut().checking = false;
         match said {
             Said::Ok(r) => {
-                let groups = backend::grouped(&r);
-                let count = |k: &str| groups.iter().find(|g| g.0 == k).map_or(0, |g| g.2.len());
-                let need = match count("action") {
-                    1 => "1 needs action".to_string(),
-                    n => format!("{n} need action"),
-                };
-                self.check_body.append(&label(&format!("{need} · {} could not be checked · {} fine", count("unknown"), count("fine")), "ai-disk"));
-                for (status, heading, items) in &groups {
-                    let g = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-                    g.set_margin_top(sp(14));
-                    g.append(&label(heading, "ai-section"));
-                    let list = gtk4::ListBox::new();
-                    list.add_css_class("ai-list");
-                    list.set_selection_mode(gtk4::SelectionMode::None);
-                    list.set_show_separators(true);
-                    for item in items {
-                        list.append(&check_line(item, status));
-                    }
-                    g.append(&list);
-                    self.check_body.append(&g);
-                }
+                self.check_view.replace(Some(CheckView::new(r, &self.check_body)));
             }
             Said::Refused(m) | Said::Failed(m) => {
+                power::announce(&self.check_body, &m);
                 self.check_body.append(&label(&m, "oobe-err"));
                 self.check_body.append(&label("Nothing was changed. You can check again, or continue: the installer still checks each disk before it writes.", "oobe-note"));
             }
@@ -756,6 +1011,7 @@ impl App {
     fn restart(&self) {
         if let Err(e) = backend::restart() {
             self.err.set_text(&format!("Could not restart ({e}). Hold the power button to turn the computer off."));
+            power::announce(&self.next, &self.err.text());
             self.err.set_visible(true);
         }
     }
@@ -794,6 +1050,7 @@ impl App {
             Err(m) => {
                 self.where_body.append(&label(&m, "oobe-err"));
                 self.where_body.append(&label("Go back and continue to read the disks again.", "oobe-note"));
+                self.tell_filled("where", &self.where_body);
                 return;
             }
         };
@@ -842,6 +1099,8 @@ impl App {
                 card.add_css_class("ai-danger");
             }
             card.set_child(Some(&inner));
+            // Without this a screen reader says only "toggle button", for the choice of which disk to erase.
+            a11y::name(&card, &a11y::words(&inner));
             card.set_group(group.as_ref());
             if group.is_none() {
                 group = Some(card.clone());
@@ -867,6 +1126,9 @@ impl App {
             st.choices = choices;
         }
         self.refresh();
+        if self.name() == "where" && !self.where_body.child_focus(gtk4::DirectionType::TabForward) {
+            self.tell_filled("where", &self.where_body);
+        }
         if self.preview.is_some() {
             self.auto();
         }
@@ -904,6 +1166,7 @@ impl App {
     /// The final plan, with the choices from every page; what the review shows is what apply runs.
     fn load_plan(self: &Rc<Self>) {
         clear(&self.review_body);
+        self.review_power.take();
         self.review_body.append(&busy("Checking the plan…"));
         self.st.borrow_mut().plan = None;
         self.refresh();
@@ -927,6 +1190,7 @@ impl App {
             Said::Refused(m) | Said::Failed(m) => {
                 self.review_body.append(&label(&m, "oobe-err"));
                 self.review_body.append(&label("Go back to pick another option.", "oobe-note"));
+                self.tell_filled("review", &self.review_body);
                 return;
             }
         };
@@ -936,13 +1200,9 @@ impl App {
         head.append(&label(&p.disk.name(), "ai-disk"));
         head.append(&label(&format!("{} · {}", backend::gb(p.disk.size_bytes), p.disk.path), "ai-card-disk"));
         self.review_body.append(&head);
-        let mut warnings = p.warnings.clone();
-        if backend::on_battery() {
-            warnings.insert(0, "This computer is running on battery. Connect the charger first. If the computer switches off during the install, Nizho is left half-installed.".into());
-        }
-        if !warnings.is_empty() {
-            self.review_body.append(&warnbox(&warnings));
-        }
+        let warn = warnbox(&[vec![POWER_REVIEW.to_string()], p.warnings.clone()].concat());
+        self.review_body.append(&warn);
+        let line = PowerLine::new(&warn, first_label(&warn), !p.warnings.is_empty());
         let group = |title: &str| {
             let g = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
             g.set_margin_top(sp(14));
@@ -989,10 +1249,63 @@ impl App {
             security.append(&dot_line("Not encrypted.", "erase"));
         }
         self.review_body.append(&security);
+        // Not on screen yet: it is read when the page is.
+        if self.review_body.is_mapped() {
+            line.show(review_says(&backend::power()));
+        }
+        self.review_power.replace(Some(line));
         self.st.borrow_mut().plan = Some(p);
         self.refresh();
+        // The focus stays on Back: the next button is the one that changes the disk.
+        self.tell_filled("review", &self.review_body);
         if self.preview.is_some() {
             self.auto();
+        }
+    }
+
+    /// Asks once before installing on a low battery. It never refuses: the reading can be wrong.
+    fn ask_low_battery(self: &Rc<Self>) {
+        let p = backend::power();
+        if p.low().is_none() {
+            self.confirm_install();
+            return;
+        }
+        let d = adw::AlertDialog::new(None, None);
+        d.add_response("cancel", "Not yet");
+        d.add_response("install", "Install anyway");
+        d.set_default_response(Some("cancel"));
+        d.set_close_response("cancel");
+        let a = self.clone();
+        d.connect_response(None, move |_, r| {
+            a.low_dialog.take();
+            if r == "install" {
+                a.confirm_install();
+            }
+        });
+        self.low_dialog.replace(Some(d.clone()));
+        self.low_dialog_follow(&p);
+        d.present(Some(&self.window));
+    }
+
+    /// Keeps the open question true when the charger is connected or the battery goes down.
+    fn low_dialog_follow(&self, p: &backend::Power) {
+        let Some(d) = &*self.low_dialog.borrow() else { return };
+        let answer = |label: &str, look| {
+            d.set_response_label("install", label);
+            d.set_response_appearance("install", look);
+        };
+        if let Some(n) = p.low() {
+            answer("Install anyway", adw::ResponseAppearance::Destructive);
+            d.set_heading(Some("Install on a low battery?"));
+            d.set_body(&format!("{} If the computer switches off during the install, Nizho is left half-installed.", low_battery(n)));
+        } else if p.charger == Some(true) {
+            answer("Install Nizho", adw::ResponseAppearance::Default);
+            d.set_heading(Some("Install now?"));
+            d.set_body("The charger is connected.");
+        } else if let (true, Some(n)) = (p.on_battery(), p.percent) {
+            answer("Install Nizho", adw::ResponseAppearance::Default);
+            d.set_heading(Some("Install now?"));
+            d.set_body(&format!("The computer runs on its battery, at {n} %. Connect the charger if you can."));
         }
     }
 
@@ -1098,6 +1411,9 @@ impl App {
                 st.step_start = Some((k, std::time::Instant::now()));
             }
         }
+        if !self.step_rows[k].text.has_css_class("now") {
+            power::announce(&self.log_lbl, STEPS[k].1);
+        }
         for (i, r) in self.step_rows.iter().enumerate() {
             r.text.remove_css_class("now");
             r.text.remove_css_class("done");
@@ -1121,9 +1437,7 @@ impl App {
         // Two lines of four groups; the dashes are part of the key when it is typed.
         let groups: Vec<&str> = k.split('-').collect();
         let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.to_string() };
-        let key = label(&shown, "ai-key");
-        key.set_selectable(true);
-        kb.append(&key);
+        kb.append(&key_field(&shown));
         kb.append(&label(
             if tpm {
                 "Nizho asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
@@ -1182,6 +1496,7 @@ impl App {
                     let name = e.split_once(' ').map(|(_, n)| n).unwrap_or(e);
                     checked.append(&dot_line(&format!("The start-up entry “{name}” is in place."), "create"));
                 }
+                let checked = gtk4::Overlay::builder().accessible_role(gtk4::AccessibleRole::Group).child(&checked).build();
                 self.done_body.append(&checked);
                 {
                     let mut st = self.st.borrow_mut();
@@ -1189,6 +1504,7 @@ impl App {
                     st.key_saved = false;
                 }
                 if let Some(k) = &o.recovery_key {
+                    read_first(&checked, "Your recovery key is next. Press Tab to go to it.");
                     self.done_body.append(&self.key_box(k, tpm));
                 }
                 let view = self.st.borrow().plan.as_ref().map(|p| p.windows_view.clone()).unwrap_or_default();
@@ -1315,5 +1631,246 @@ impl App {
                 app.quit()
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn the_recovery_key_is_said_only_after_a_warning_and_in_groups() {
+        // Made up.
+        let key = "cbdefghi-jklnrtuv-cccccccc-bbbbbbbb-\ndddddddd-eeeeeeee-ffffffff-gggggggg";
+        for press in [0, 1] {
+            let text = key_speech(key, press);
+            assert!(text.contains("People near you"), "{text}");
+            assert!(groups(key).iter().all(|g| !text.contains(g)), "{text}");
+        }
+        assert_eq!(key_speech(key, 2), "Group 1 of 8: c, b, d, e, f, g, h, i.");
+        assert_eq!(key_speech(key, 9), "Group 8 of 8: g, g, g, g, g, g, g, g. That was the last group.");
+        assert_eq!(key_speech("abcd-efgh", 3), "Group 2 of 2: e, f, g, h. That was the last group.");
+    }
+
+    /// The label with exactly this text, if it is on screen.
+    fn shown(w: &impl IsA<gtk4::Widget>, text: &str) -> Option<gtk4::Label> {
+        let w = w.as_ref();
+        if let Some(l) = w.downcast_ref::<gtk4::Label>().filter(|l| l.text() == text && l.is_mapped()) {
+            return Some(l.clone());
+        }
+        let mut c = w.first_child();
+        while let Some(k) = c {
+            if let Some(l) = shown(&k, text) {
+                return Some(l);
+            }
+            c = k.next_sibling();
+        }
+        None
+    }
+
+    /// Runs the window until `done`, for at most `ms`.
+    fn run(ms: u64, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    #[test]
+    #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn the_battery_line_follows_the_charger_while_its_page_is_on_screen() {
+        const WITHIN: u64 = 3000;
+        const OTHER: &str = "Another warning.";
+        let dir = std::env::temp_dir().join(format!("nizho-power-ui-{}", std::process::id()));
+        for (supply, kind) in [("AC", "Mains"), ("BAT0", "Battery")] {
+            std::fs::create_dir_all(dir.join(supply)).unwrap();
+            std::fs::write(dir.join(supply).join("type"), kind).unwrap();
+        }
+        let charger = |on: bool| {
+            std::fs::write(dir.join("AC/online"), if on { "1" } else { "0" }).unwrap();
+            std::fs::write(dir.join("BAT0/status"), if on { "Charging" } else { "Discharging" }).unwrap();
+        };
+        std::fs::write(dir.join("BAT0/capacity"), "80").unwrap();
+        charger(true);
+        std::env::set_var("NIZHO_INSTALL_POWER", &dir);
+        std::env::set_var("NIZHO_INSTALL_PREVIEW", "welcome");
+        std::env::set_var("NIZHO_INSTALL_BACKEND", "/usr/bin/false");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        let a = App::build(&app);
+        let w = a.window.clone();
+
+        // Before you start.
+        assert!(run(WITHIN, || shown(&w, "Before you start").is_some()), "the first page never came up");
+        a.next.grab_focus();
+        let focus = gtk4::prelude::GtkWindowExt::focus(&w);
+        assert!(focus.is_some() && shown(&w, POWER_BEFORE).is_none());
+        charger(false);
+        assert!(run(WITHIN, || shown(&w, POWER_BEFORE).is_some()), "unplugged on the first page, no line");
+        charger(true);
+        assert!(run(WITHIN, || shown(&w, POWER_BEFORE).is_none()), "plugged in on the first page, the line stayed");
+
+        // Check this laptop: the Power line changes its words, its heading and the count.
+        let report = |power: &str| {
+            let item = |id: &str, status: &str| format!(r#"{{"id":"{id}","title":"{id}","status":"{status}","detail":"{id} read","action":""}}"#);
+            let power = format!(r#"{{"id":"power","title":"Power","status":"action","detail":"{power}","action":"Connect the charger before installing."}}"#);
+            serde_json::from_str(&format!(r#"{{"items":[{},{power},{}]}}"#, item("boot", "fine"), item("memory", "fine"))).unwrap()
+        };
+        charger(false);
+        a.show(1, false);
+        a.fill_check(Said::Ok(report("Running on battery. Battery at 80%.")));
+        assert!(run(WITHIN, || shown(&w, "Needs action").is_some()));
+        a.next.grab_focus();
+        assert!(shown(&w, "1 needs action · 0 could not be checked · 2 fine").is_some());
+        charger(true);
+        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 80%.").is_some()), "plugged in on the check, the line stayed");
+        assert!(shown(&w, "Needs action").is_none() && shown(&w, "0 need action · 0 could not be checked · 3 fine").is_some());
+        charger(false);
+        assert!(run(WITHIN, || shown(&w, "Running on battery. Battery at 80%.").is_some()), "unplugged on the check, no line");
+        assert!(shown(&w, "Needs action").is_some() && shown(&w, "Connect the charger before installing.").is_some());
+        assert_eq!(gtk4::prelude::GtkWindowExt::focus(&w), focus, "the keyboard focus moved");
+        // Someone reading that very line keeps it.
+        let row = shown(&w, "Running on battery. Battery at 80%.").unwrap().ancestor(gtk4::ListBoxRow::static_type()).unwrap();
+        row.grab_focus();
+        charger(true);
+        assert!(run(WITHIN, || shown(&w, "The charger is connected. Battery at 80%.").is_some()));
+        assert!(row.is_focus(), "the line being read lost the focus");
+        // Scrolled past the headings that change: what is being read stays where it is.
+        let scrolled = |body: &gtk4::Box, last: &str| {
+            assert!(run(WITHIN, || shown(&w, last).is_some_and(|l| l.height() > 0)));
+            run(200, || false);
+            let adj = body.ancestor(gtk4::ScrolledWindow::static_type()).and_downcast::<gtk4::ScrolledWindow>().unwrap().vadjustment();
+            adj.set_value(500.0);
+            run(200, || false);
+            adj
+        };
+        let y = |text: &str| shown(&w, text).unwrap().compute_point(&w, &gtk4::graphene::Point::zero()).unwrap().y();
+        let mut long: backend::Report = report("Running on battery. Battery at 80%.");
+        long.items.rotate_left(1);
+        long.items.extend((0..30).map(|i| backend::CheckItem { id: format!("x{i}"), title: format!("Line {i}"), status: "fine".into(), detail: "d".into(), action: "".into() }));
+        charger(false);
+        a.fill_check(Said::Ok(long));
+        scrolled(&a.check_body, "Line 29");
+        let before = y("Line 29");
+        for on in [true, false] {
+            charger(on);
+            assert!(run(WITHIN, || shown(&w, "Needs action").is_none() == on));
+            run(200, || false);
+            assert_eq!(y("Line 29"), before, "the line being read moved");
+        }
+
+        // Review, sharing the box with another warning.
+        let plan = |review: usize, warnings: &[&str]| Plan {
+            mode: "empty".into(),
+            disk: Disk::default(),
+            encrypt: false,
+            tpm: false,
+            rows: vec![],
+            entry_label: "Nizho".into(),
+            warnings: warnings.iter().map(|s| s.to_string()).collect(),
+            review: (0..review).map(|i| format!("Creates partition {i}.")).collect(),
+            windows_view: String::new(),
+        };
+        charger(false);
+        a.show(4, false);
+        a.fill_review(Said::Ok(plan(3, &[OTHER])));
+        a.next.grab_focus();
+        assert!(run(WITHIN, || shown(&w, POWER_REVIEW).is_some() && shown(&w, OTHER).is_some()));
+        charger(true);
+        assert!(run(WITHIN, || shown(&w, POWER_REVIEW).is_none()), "plugged in on the review, the line stayed");
+        assert!(shown(&w, OTHER).is_some(), "the other warning went with it");
+        charger(false);
+        assert!(run(WITHIN, || shown(&w, POWER_REVIEW).is_some()), "unplugged on the review, no line");
+        assert_eq!(gtk4::prelude::GtkWindowExt::focus(&w), focus, "the keyboard focus moved");
+
+        // Scrolled past the box: what is being read stays where it is, both ways.
+        a.fill_review(Said::Ok(plan(40, &[])));
+        let last = "Creates partition 39.";
+        let adj = scrolled(&a.review_body, last);
+        let (before, height) = (y(last), adj.upper());
+        for on in [true, false] {
+            charger(on);
+            assert!(run(WITHIN, || shown(&w, POWER_REVIEW).is_none() == on));
+            run(200, || false);
+            assert_eq!(y(last), before, "the text being read moved");
+        }
+        assert_eq!(adj.upper(), height);
+
+        // A low battery: said in the same box, and asked about before installing.
+        let capacity = |n: &str| std::fs::write(dir.join("BAT0/capacity"), n).unwrap();
+        let low = |n: u8| format!("{} {POWER_LOW}", low_battery(n));
+        a.fill_review(Said::Ok(plan(3, &[OTHER])));
+        capacity("24");
+        assert!(run(WITHIN, || shown(&w, &low(24)).is_some()), "24% on battery is not said to be low");
+        assert!(shown(&w, OTHER).is_some());
+        capacity("8");
+        assert!(run(WITHIN, || shown(&w, &low(8)).is_some()), "the percentage does not follow");
+        let press = |name: &str| {
+            fn button(w: &gtk4::Widget, name: &str) -> Option<gtk4::Button> {
+                if let Some(b) = w.downcast_ref::<gtk4::Button>().filter(|b| b.label().as_deref() == Some(name) && b.is_mapped()) {
+                    return Some(b.clone());
+                }
+                std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| button(&c, name))
+            }
+            assert!(run(WITHIN, || button(w.upcast_ref(), name).is_some()), "no button {name}");
+            button(w.upcast_ref(), name).unwrap().emit_clicked();
+        };
+        let question = || w.visible_dialog().and_downcast::<adw::AlertDialog>();
+        press("Install Nizho");
+        assert!(run(WITHIN, || question().is_some()), "8% on battery, not asked");
+        assert!(!a.st.borrow().installing);
+        let d = question().unwrap();
+        assert_eq!((d.default_response().as_deref(), d.close_response().as_str()), (Some("cancel"), "cancel"));
+        assert!(d.body().starts_with("The battery is at 8% and no charger is detected."));
+        charger(true);
+        assert!(run(WITHIN, || d.body() == "The charger is connected."), "the open question no longer says what is true");
+        press("Not yet");
+        assert!(run(WITHIN, || question().is_none()) && a.name() == "review" && !a.st.borrow().installing);
+        // With the charger, or with enough charge, nothing is asked.
+        let installs = |ask: bool| {
+            a.show(4, false);
+            a.fill_review(Said::Ok(plan(3, &[])));
+            press("Install Nizho");
+            assert_eq!(question().is_some(), ask);
+            if ask {
+                press("Install anyway");
+            }
+            assert!(run(WITHIN, || a.name() != "review"), "it did not install");
+            // The stand-in backend stops at once: nothing is installed.
+            assert!(run(WITHIN, || a.name() == "failed" && !a.st.borrow().installing));
+            run(600, || false);
+        };
+        installs(false);
+        charger(false);
+        installs(true);
+        capacity("25");
+        installs(false);
+
+        // Installing: unplugging adds the line and touches nothing else.
+        charger(true);
+        a.show(5, false);
+        assert!(run(WITHIN, || shown(&w, STEPS[0].1).is_some()) && shown(&w, POWER_INSTALLING).is_none());
+        charger(false);
+        assert!(run(WITHIN, || shown(&w, POWER_INSTALLING).is_some()), "unplugged while installing, no line");
+        let line = shown(&w, POWER_INSTALLING).unwrap();
+        charger(true);
+        assert!(run(WITHIN, || !line.is_mapped()), "plugged in while installing, the line stayed");
+
+        // Off screen nothing is read; back on screen it is right at once.
+        a.show(2, false);
+        charger(false);
+        run(WITHIN, || false);
+        assert!(!line.get_visible(), "still reading for a page that is not shown");
+        a.show(5, false);
+        assert!(line.is_mapped());
+        w.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -32,6 +32,10 @@ public:
     ~MediaPlayer() override;
     const QString service;
     QString identity, desktopEntry, status, title, artist, trackId;
+    QString appName;                   // of the installed app `desktopEntry` names, or nothing
+    void setEntry(const QString &entry);
+    // The installed app's own name goes before what the player calls itself.
+    QString name() const { return appName.isEmpty() ? identity : appName; }
     QString artUrl;                    // the picture's address as the player sent it; nothing is done with it here
     qint64 length = 0, position = 0;   // microseconds
     qint64 stamp = 0;                  // when `position` was true, ms on the media clock
@@ -41,6 +45,7 @@ public:
     bool positionSeen = false;          // it has told its place at least once
     quint64 lastPlayed = 0;            // order of the last time it started to play; 0 never
     bool askingAll = false, askingPosition = false;
+    int retries = 0;                   // questions repeated because the player gave no answer
     void askAll();
     void askPosition();
 private slots:
@@ -115,7 +120,7 @@ public:
 
     bool live() const { return isLive; }
     // Title, artist, picture, icon and player names are empty while this is set. Why:
-    //   "shared"  the dots report that something records or shares the screen
+    //   "shared"  the dots report that something records or shares the screen, or did a moment ago
     //   "off"     the dots are not there (switched off, not started yet, or gone): nobody can tell
     //   "unread"  the dots are there but have no reading (no answer, or their State is not "ok")
     // and "" when nothing is hidden. It starts as "off": nothing is named before the dots have spoken.
@@ -128,6 +133,7 @@ public:
 #ifdef CREST_TEST_HOOKS
     void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
     void testDots(bool there, bool answered, const QString &state, const QString &captures);   // dots without a bus
+    void testCalm(int ms) { calmMs = ms; }
     void testDotsSignal(const QVariantMap &changed) { privacyChanged(QStringLiteral(CREST_PRIVACY_BUS), changed, {}); }
 #endif
     bool available() const { return cur() != nullptr; }
@@ -161,6 +167,7 @@ public:
     static QString clean(const QString &s);
     static qint64 time(qlonglong microseconds);   // a place or length, kept between 0 and 100 days
     static QString iconName(const QString &desktopEntry);
+    static QString appName(const QString &desktopEntry);
 
 signals:
     void changed();
@@ -184,13 +191,15 @@ private:
     QString current, chosen, artUrl, artSource, iconUrl, iconEntry;
     MediaArt *provider;
     QElapsedTimer clock, artClock;
-    QTimer gather, linger, artWait, dotsRetry;
+    QTimer gather, linger, artWait, dotsRetry, calm;
     int dotsRetries = 0;
     quint64 order = 0;
     int rev = 0, artSerial = 0, iconSerial = 0;
     bool isLive = false, wasPlaying = false;
     // the privacy dots, as last heard
     bool dotsThere = false, dotsAnswered = false, dotsCapture = true, askingDots = false, askDotsAgain = false;
+    bool sawShare = false;   // a share was seen and has not been over for `calmMs` yet
+    int calmMs = 5000;
     QString dotsState;
     QString why = QStringLiteral("off");
 };

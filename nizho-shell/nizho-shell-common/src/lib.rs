@@ -1,13 +1,21 @@
 #[cfg(feature = "adw")]
 pub mod app;
 pub mod commit_identity;
+pub mod disk_unlock;
 pub mod dns;
+pub mod dns_pause;
+#[cfg(feature = "gtk")]
+pub mod gesture_art;
+pub mod gestures;
+#[cfg(feature = "gtk")]
+pub mod a11y;
 #[cfg(feature = "adw")]
 pub mod motion;
 pub mod sandbox;
 pub mod theme;
 pub mod window;
 
+pub use disk_unlock::DiskUnlock;
 pub use dns::DnsStatus;
 pub use sandbox::{BrowserSandbox, SandboxStatus};
 pub use window::{window_service, Window, WindowService};
@@ -16,7 +24,7 @@ pub use window::{window_service, Window, WindowService};
 /// control characters or the marks that reorder the text around them.
 pub fn plain_text(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
+        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{00ad}' | '\u{feff}'))
         .collect()
 }
 

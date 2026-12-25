@@ -3,15 +3,20 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Nizho</vendor>
-  <!-- The Updates app runs /usr/libexec/nizho-upgrade through pkexec. An administrator's password is
-       asked every time, as the terminal's sudo did before. -->
+  <!-- The Updates app runs /usr/libexec/nizho-upgrade through pkexec. Checking for a new version and downloading it
+       ask nothing of the person signed in at this computer: the helper takes no image, version or file from its
+       caller, so it does what the update timer does every day, and the signature policy is not touched. A download
+       is used only after a restart. Someone who is signed in only remotely, or in a session that is not in front,
+       needs an administrator's password for both. If the same person is signed in at the computer too, polkit can
+       count their remote programs as local, and then nothing is asked. Going back to the previous version, or
+       downloading one that did not start properly, needs the password every time. -->
   <action id="org.nizho.update.check">
     <description>Check for a new version of Nizho</description>
     <message>Administrator authentication is required to check for updates.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin</allow_active>
+      <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-upgrade</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">check</annotate>
@@ -22,10 +27,21 @@
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin</allow_active>
+      <allow_active>yes</allow_active>
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-upgrade</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">upgrade</annotate>
+  </action>
+  <action id="org.nizho.update.retry">
+    <description>Download a version of Nizho that did not start properly</description>
+    <message>Administrator authentication is required to download a version that did not start properly.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-upgrade</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">retry</annotate>
   </action>
   <action id="org.nizho.update.rollback">
     <description>Go back to the previous version of Nizho</description>

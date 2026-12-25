@@ -10,7 +10,7 @@ Window {
     id: win
     property string screenName: ""
     readonly property var look: Look
-    readonly property var geo: Look.geo
+    readonly property var geo: Look.geoFor(Screen.width)   // the look's sizes, for this window's screen
     readonly property var tm: Look.timing
     // what is playing (media.cpp); absent in the QML tests
     readonly property var media: typeof Media !== "undefined" ? Media : null
@@ -21,7 +21,7 @@ Window {
     // scale on Wayland (2 at 150 %), which put the outline on the wrong pixel grid.
     property real dpr: 1
     // window sizes: the look's bounds on whole device pixels at this scale
-    readonly property var bnd: Contour.fit(Look.bounds(), dpr)
+    readonly property var bnd: Contour.fit(Look.bounds(geo), dpr)
     readonly property bool reduced: Host.reduced
     readonly property real slow: Host.slow
 
@@ -53,7 +53,7 @@ Window {
 
     // the frame measure 0..1 (idle .. open) for looks that draw from it; spring overshoot is clamped
     readonly property real m: Math.max(0, Math.min(1, Math.max(geo.tideDepth > 0 ? td / geo.tideDepth : 0, pc)))
-    readonly property var outline: Look.outline("shape", pc, dEff, m, dpr, width / 2)
+    readonly property var outline: Look.outline("shape", pc, dEff, m, dpr, width / 2, geo)
     readonly property var facePts: toPoints(outline.points)
     // the 1 device px edge lies inside the face: its path is the outline moved in by half a device pixel
     readonly property var edgePts: toPoints(Contour.inset(outline.points, 1 / dpr))
@@ -79,13 +79,13 @@ Window {
     // ---- masks ----
     function tidePoly() {
         var cx = ((big || Host.fixedSizing) ? bnd.open.w : bnd.compact.w) / 2
-        var c = Look.outline("tab", 0, geo.tideDepth, 0, dpr, cx)
+        var c = Look.outline("tab", 0, geo.tideDepth, 0, dpr, cx, geo)
         var a = []
         for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
         return a
     }
     function openPoly() {
-        var c = Look.outline("shape", 1, geo.openDepth, 1, dpr, bnd.open.w / 2)
+        var c = Look.outline("shape", 1, geo.openDepth, 1, dpr, bnd.open.w / 2, geo)
         var a = []
         for (var i = 0; i < c.points.length; i++) a.push(Qt.point(c.points[i].x, c.points[i].y))
         return a

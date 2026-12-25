@@ -2,15 +2,26 @@
 //! reads or changes anything on the computer.
 
 use crate::bluetooth::{Backend as BluetoothBackend, Ops};
-use crate::home::Address;
+use crate::home::{Address, May};
 use crate::wifi::{Backend as WifiBackend, Read, Saved};
 use nizho_bluetooth::bluez::{Adapter, Ask, Device, Paired, Request, Snapshot};
-use nizho_wifi::nm::{Listing, Network, Outcome, Secret, Security};
+use nizho_dashboard::state::{DashboardState, StateUpdate};
+use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_wifi::nm::{Link, Listing, Network, Outcome, Secret, Security};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// What was asked of a stand-in, in order.
 pub type Calls = Arc<Mutex<Vec<String>>>;
+
+/// A privacy service that just found everything in place.
+pub fn state() -> DashboardState {
+    DashboardState {
+        available: true, dns_status: DnsStatus::Encrypted, mac_randomization: true, hostname_privacy: true,
+        ipv6_privacy: true, firewall: true, sandbox_status: SandboxStatus::Active, browser_sandbox: BrowserSandbox::Persistent,
+        last_check: nizho_dashboard::checks::now_secs().saturating_sub(12), phone_link_at_home: true, ..Default::default()
+    }
+}
 
 pub struct Wifi {
     view: String,
@@ -31,7 +42,7 @@ impl Wifi {
     pub fn read_now(&self) -> Read {
         let off = self.view == "off";
         let networks = if off { Vec::new() } else { vec![
-            Self::network("Kaveri-5G", 82, Security::Psk, true, Some("/p/1")),
+            Self::network("Home-5G", 82, Security::Psk, true, Some("/p/1")),
             Self::network("Banyan-5G", 74, Security::Psk, false, Some("/p/2")),
             Self::network("Filter Kaapi Guest", 68, Security::Open, false, None),
             Self::network("Hostel Block C", 52, Security::Psk, false, None),
@@ -39,17 +50,21 @@ impl Wifi {
             Self::network("Print room", 20, Security::Psk, false, None),
         ] };
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
-            uuid: uuid.into(), name: name.into(), wired, home, active, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
+            uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
             listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
             saved: (self.view != "nosaved").then(|| vec![
-                saved("1", "Kaveri-5G", false, true, !off),
+                saved("1", "Home-5G", false, true, !off),
                 saved("2", "Banyan-5G", false, false, false),
                 saved("3", "Wired connection 1", true, false, false),
                 saved("4", "Old Library", false, false, false),
             ]),
             ids: HashMap::from([("/p/1".into(), "1".into()), ("/p/2".into(), "2".into())]),
+            link: (!off).then(|| Link {
+                frequency: Some(5220), bitrate: Some(433300), used_address: Some("6E:41:0B:9C:52:D7".into()),
+                card_address: Some("00:00:5E:00:53:01".into()), interface: Some("wlan0".into()), ipv4: Some("192.0.2.24".into()), router: Some("192.0.2.1".into()),
+            }),
         }
     }
 
@@ -95,6 +110,9 @@ impl WifiBackend for Wifi {
     fn open_sign_in(&self) -> bool {
         self.note("sign in".into());
         false
+    }
+    fn watch(&self, to: std::sync::mpsc::Sender<StateUpdate>) {
+        let _ = to.send(StateUpdate::Full(Box::new(state())));
     }
 }
 
@@ -148,7 +166,7 @@ impl Ops for Bluetooth {
             return Err("Bluetooth isn't running on this computer.");
         }
         let device = |n: u8, name: &str, icon: &str, paired: bool, connected: bool| Device {
-            path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected,
+            path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected, battery: (connected && icon.starts_with("audio")).then_some(80), trusted: Some(paired), services: Vec::new(),
         };
         let devices = if self.view == "devices" { vec![
             device(1, "Mullai Buds", "audio-headphones", true, true),
@@ -156,7 +174,7 @@ impl Ops for Bluetooth {
             device(3, "Vaanam Speaker", "audio-card", false, false),
             device(4, "Study keyboard", "input-keyboard", false, false),
         ] } else { Vec::new() };
-        let adapter = (self.view != "no-adapter").then(|| Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "off", discovering: false });
+        let adapter = (self.view != "no-adapter").then(|| Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "off", name: "nizho".into(), discoverable: Some(false), ..Adapter::default() });
         Ok(Snapshot { adapter, devices })
     }
     fn set_powered(&self, _: &str, on: bool) -> Result<(), &'static str> {

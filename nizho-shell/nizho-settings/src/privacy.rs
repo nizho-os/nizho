@@ -4,6 +4,7 @@
 //! such and is never drawn as in place.
 
 use crate::activity;
+use crate::columns::Place;
 use crate::parts::{self, Item, Kind as Button};
 use crate::permissions::{self, Permissions};
 use crate::split::{Group, Split};
@@ -72,11 +73,15 @@ impl Backend for System {
             "dns" => {
                 let server = dns::dns_server_label();
                 let server = if server == "the DNS server" { "Not read".into() } else { server };
-                vec![
+                let mut out = vec![
                     pair("Server Nizho sets", server),
                     pair("Protocol Nizho sets", "DNS over TLS".into()),
                     pair("Connection in use", dns::active_connection().unwrap_or_else(|| "None".into())),
-                ]
+                ];
+                if let Some(names) = nizho_wifi::nm::Nm::system().unencrypted_dns() {
+                    out.push(pair("Networks allowed to use unencrypted DNS", if names.is_empty() { "None".into() } else { names.join(", ") }));
+                }
+                out
             }
             "mac" => match active_devices() {
                 Ok(devices) if devices.is_empty() => vec![pair("Address in use", "No Wi-Fi or cable connection".into())],
@@ -182,6 +187,50 @@ const NOT_COVERED: [&[&str]; 6] = [
       "A network this computer shares, such as a hotspot, has its own rules."],
 ];
 
+const NOT_FLATPAK: [&str; 2] = [
+    "Only Flatpak apps are listed. Programs that came with the system are not limited this way.",
+    "An app can get more than this when you allow it in a system window, such as the file dialog.",
+];
+
+/// What all six settings together do not do.
+const NOT_ALL: [&str; 2] = [
+    "Each setting's page says what that setting leaves out.",
+    "These settings do not hide what you do from the sites and services you use.",
+];
+
+/// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
+const HOW_CHECKED: [&str; 6] = [
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends.",
+    "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
+    "The privacy service compares the saved computer name with the one chosen in setup.",
+    "The privacy service reads the system's setting for every network card that uses IPv6.",
+    "The privacy service looks for the sandbox options in the file that starts Firefox, and checks that the sandbox program runs.",
+    "The privacy service asks the firewall which rules are in use and which are saved. It does not try to connect from outside.",
+];
+
+/// What happens when the setting is not as it should be. In the order of `SETTINGS`.
+const IF_NOT: [(&str, &str); 6] = [
+    ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up."),
+    ("If it changes", "The privacy service puts Nizho's setting back. A network that is already connected gets a made-up address when it connects again."),
+    ("If it changes", "The privacy service puts the chosen name back and records it here."),
+    ("If it changes", "The privacy service sets it again on every card that uses IPv6 and records it here."),
+    ("If it changes", "The sandbox comes with the system's files. The privacy service says here that something is wrong, but cannot repair it."),
+    ("If it changes", "The privacy service puts its own rules back and records it here."),
+];
+
+/// Pages that belong to a setting: (icon, what is there, the page's name, its address).
+type Related = &'static [(&'static str, &'static str, &'static str, &'static str)];
+const NETWORKS: (&str, &str, &str, &str) = ("wifi-high", "Networks and home networks", "Wi-Fi", "Wi-Fi");
+const APPS: (&str, &str, &str, &str) = ("app-window", "What each app can reach", "App permissions", "Privacy/permissions");
+const RELATED: [Related; 6] = [
+    &[NETWORKS, APPS],
+    &[("wifi-high", "Use the real address on a network", "Wi-Fi", "Wi-Fi")],
+    &[("gear-six", "This computer", "General", "General")],
+    &[NETWORKS],
+    &[APPS],
+    &[NETWORKS, ("device-mobile", "Phone linking", "Devices", "Devices/phone"), ("code", "Remote login", "Advanced", "Advanced")],
+];
+
 /// What is recorded in the log.
 const RECORDED: [&str; 5] = [
     "The privacy service starting",
@@ -190,6 +239,11 @@ const RECORDED: [&str; 5] = [
     "Unencrypted DNS allowed on a connection",
     "Encrypted DNS paused for a sign-in page",
 ];
+
+/// The lines of `RECORDED` that can be about one setting.
+fn recorded(category: &str) -> &'static [&'static str] {
+    if category == "dns" { &RECORDED[1..] } else { &RECORDED[1..3] }
+}
 
 // ── what is shown, worked out without any widget ────────────────────────────
 
@@ -215,8 +269,6 @@ pub enum Action {
     Reapply,
     ShowActivity,
     Dns,
-    /// The Wi-Fi page, where home networks and real addresses are chosen.
-    Internet,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,7 +279,10 @@ pub enum Block {
     /// (what it does, its words, the one main button).
     Buttons(Vec<(Action, String, bool)>),
     Section(String, Vec<Line>),
-    Heading(String),
+    /// A heading over lines that are sentences.
+    Sentences(String, Vec<String>),
+    /// Lines that open another page: (icon, what is there, what is at the end, its address).
+    Links(String, Vec<(&'static str, String, String, String)>),
     /// The list of apps and what each may use (its own widget).
     Apps,
 }
@@ -244,6 +299,8 @@ pub struct Model {
     pub list: [Vec<Item>; 3],
     pub head: Head,
     pub body: Vec<Block>,
+    /// What stands beside it, or after it in a narrower window.
+    pub side: Vec<(Block, Place)>,
 }
 
 /// What the page knows. `state` is None until the service's first answer.
@@ -310,18 +367,24 @@ fn checked(known: &Known, now: u64) -> (String, Option<String>) {
     }
 }
 
+/// The latest events: of one setting, or (`None`) of any, with the setting's name.
 fn recent(known: &Known, now: u64, category: Option<&str>, most: usize) -> Vec<Line> {
+    recent_where(known, now, category.is_none(), |c| category.is_none_or(|want| c == want), most)
+}
+
+fn recent_where(known: &Known, now: u64, named: bool, wanted: impl Fn(&str) -> bool, most: usize) -> Vec<Line> {
     let Some(Ok(events)) = &known.events else { return Vec::new() };
     let today = glib::DateTime::from_unix_local(now as i64).ok();
     events.iter().rev()
-        .filter(|e| category.is_none_or(|c| e.cat == c))
+        .filter(|e| wanted(&e.cat))
         .filter_map(|e| {
             let at = glib::DateTime::from_unix_local(e.ts as i64).ok()?;
             let when = format!("{}, {}", activity::day_name(&at, today.as_ref()?), activity::time_of(e.ts));
-            Some(match category {
+            Some(if named {
+                Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg)
+            } else {
                 // One setting's history: what happened, and when.
-                Some(_) => Line::new(&e.msg, &when),
-                None => Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg),
+                Line::new(&e.msg, &when)
             })
         })
         .take(most)
@@ -347,7 +410,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
     let rows = rows(known, now);
     let available = known.state.as_ref().is_some_and(|s| s.available);
     let (sub, unsure) = checked(known, now);
-    let mut body = Vec::new();
+    let (mut body, mut side) = (Vec::new(), Vec::new());
     if let Some(said) = &known.said {
         body.push(Block::Text(said.clone()));
     }
@@ -398,24 +461,25 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         if !now_lines.is_empty() {
             body.push(Block::Section("Now".into(), now_lines));
         }
-        body.push(Block::Heading("Not covered".into()));
-        body.extend(NOT_COVERED[i].iter().map(|t| Block::Text((*t).into())));
-        let lately = recent(known, now, Some(category), 5);
+        let lately = recent(known, now, Some(category), 4);
         match &known.events {
             Some(Ok(_)) if lately.is_empty() => body.push(Block::Section("Lately".into(), vec![Line::new("Changes in the activity log", "None")])),
             _ if !lately.is_empty() => body.push(Block::Section("Lately".into(), lately)),
             _ => {}
         }
-        let mut more = Vec::new();
-        if matches!(category, "mac" | "firewall") {
-            more.push((Action::Internet, "Open Wi-Fi settings".to_string(), false));
+        // What happened to the others. How they are now is in the list beside this.
+        let elsewhere = recent_where(known, now, true, |c| c != category && SETTINGS.iter().any(|s| s.3 == c), 3);
+        if !elsewhere.is_empty() {
+            body.push(Block::Section("Lately in the other settings".into(), elsewhere));
         }
         if row != Row::Attention {
-            more.push((Action::ShowActivity, "Show activity".to_string(), false));
+            body.push(Block::Buttons(vec![(Action::ShowActivity, "Show activity".to_string(), false)]));
         }
-        if !more.is_empty() {
-            body.push(Block::Buttons(more));
-        }
+        side.push((Block::Sentences("Not covered".into(), NOT_COVERED[i].iter().map(|t| t.to_string()).collect()), Place::Second));
+        side.push((Block::Sentences("How it is checked".into(), vec![HOW_CHECKED[i].into()]), Place::Second));
+        side.push((Block::Sentences(IF_NOT[i].0.into(), vec![IF_NOT[i].1.into()]), Place::Second));
+        side.push((Block::Sentences("Some of what gets recorded".into(), recorded(category).iter().map(|t| t.to_string()).collect()), Place::Any));
+        side.push((Block::Links("Related".into(), RELATED[i].iter().map(|r| (r.0, r.1.into(), r.2.into(), r.3.into())).collect()), Place::Any));
         // Never "Configured" for a state that was not confirmed.
         Head {
             icon: if bad { "warning-circle" } else { icon },
@@ -433,14 +497,16 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             Some(events) => body.extend(activity::blocks(events, now)),
             None => body.push(Block::Text("Reading the log.".into())),
         }
-        if matches!(&known.events, Some(Ok(events)) if events.is_empty()) {
-            body.push(Block::Section("Some of what gets recorded".into(), RECORDED.iter().map(|r| Line::new(r, "")).collect()));
-            body.push(Block::Section("Settings now".into(), SETTINGS.iter().zip(rows).map(|(s, row)| Line::new(s.1, row.words())).collect()));
+        if matches!(&known.events, Some(Ok(_))) {
+            side.push((Block::Sentences("Some of what gets recorded".into(), RECORDED.iter().map(|r| r.to_string()).collect()), Place::Second));
         }
-        body.push(Block::Small("The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()));
+        side.push((Block::Sentences("Where it is kept".into(), vec!["The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()]), Place::Second));
         Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: "What Nizho recorded on this computer.".into(), warn: false }
     } else if open == "permissions" {
         body.push(Block::Apps);
+        side.push((Block::Sentences("Not covered".into(), NOT_FLATPAK.iter().map(|t| t.to_string()).collect()), Place::Second));
+        side.push((Block::Sentences("When a change takes effect".into(), vec!["The next time the app starts. Changes are saved for your account only.".into()]), Place::Second));
+        side.push((Block::Links("Related".into(), vec![("browser", "Firefox and its sandbox".into(), "Sandboxed browser".into(), "Privacy/sandbox".into())]), Place::Second));
         Head { icon: "app-window", title: "App permissions".into(), sub: "Apps from App Library, and other Flatpak apps.".into(), warn: false }
     } else {
         body.extend(unsure.map(Block::Warning));
@@ -448,28 +514,34 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             body.push(Block::Section("In use now".into(), values.iter().map(|(n, v)| Line::new(n, v)).collect()));
         }
         match &known.events {
-            Some(Ok(events)) if events.is_empty() => body.push(Block::Section("Latest changes".into(), vec![Line::new("Changes in the activity log", "None")])),
-            Some(Ok(_)) => body.push(Block::Section("Latest changes".into(), recent(known, now, None, 3))),
+            Some(Ok(events)) if events.is_empty() => side.push((Block::Section("Latest changes".into(), vec![Line::new("Changes in the activity log", "None")]), Place::Second)),
+            Some(Ok(_)) => side.push((Block::Section("Latest changes".into(), recent(known, now, None, 8)), Place::Second)),
             _ => {}
         }
+        // Not the six settings again: the list beside this marks each one.
         if let Some(state) = known.state.as_ref().filter(|s| s.available) {
             let on = |b| if b { "On" } else { "Off" };
-            body.push(Block::Section("Home network access".into(), vec![
-                Line::new("Phone linking", on(state.phone_link_at_home)),
-                Line::new("Remote login", on(state.remote_login_at_home)),
-            ]));
-            body.push(Block::Buttons(vec![reapply(false)]));
-            body.push(Block::Small(PASSWORD.into()));
+            side.push((Block::Links("Home network access".into(), vec![
+                ("device-mobile", "Phone linking".into(), on(state.phone_link_at_home).into(), "Devices/phone".into()),
+                ("code", "Remote login".into(), on(state.remote_login_at_home).into(), "Advanced".into()),
+            ]), Place::Second));
+            side.push((Block::Buttons(vec![reapply(false)]), Place::First));
+            side.push((Block::Small(PASSWORD.into()), Place::First));
         }
+        side.push((Block::Sentences("Not covered".into(), NOT_ALL.iter().map(|t| t.to_string()).collect()), Place::First));
+        side.push((Block::Sentences("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again at every check, except for the sandboxed browser, which it can only report.".into()]), Place::First));
         let bad = rows.iter().any(|r| needs_attention(*r));
         // The tick is only for six settings that were just confirmed.
         let all = rows.iter().all(|r| *r == Row::Configured);
         Head { icon: if all { "shield-check" } else { "warning-circle" }, title: summary_title(&rows), sub, warn: bad }
     };
-    Model { list: list(rows), head, body }
+    Model { list: list(rows), head, body, side }
 }
 
 // ── the page ────────────────────────────────────────────────────────────────
+
+/// What stands on the page: its address, the two columns' parts, and whether it is busy.
+type Shown = (String, Vec<Block>, Vec<(Block, Place)>, bool);
 
 struct Inner {
     backend: Arc<dyn Backend>,
@@ -478,7 +550,7 @@ struct Inner {
     open: RefCell<String>,
     shown_list: RefCell<Option<[Vec<Item>; 3]>>,
     shown_head: RefCell<Option<Head>>,
-    shown_body: RefCell<Option<(String, Vec<Block>, bool)>>,
+    shown_body: RefCell<Option<Shown>>,
     sender: RefCell<Option<mpsc::Sender<StateUpdate>>>,
     network_asked: Cell<u64>,
     apps: Permissions,
@@ -660,9 +732,6 @@ impl Privacy {
     fn act(&self, action: Action) {
         match action {
             Action::ShowActivity => self.go("activity"),
-            Action::Internet => {
-                let _ = self.widget().activate_action("app.show-page", Some(&"Wi-Fi".to_variant()));
-            }
             Action::Reapply => {
                 let Some(to) = self.inner.sender.borrow().clone() else { return };
                 self.inner.known.borrow_mut().busy = true;
@@ -706,7 +775,7 @@ impl Privacy {
             inner.shown_list.replace(Some(model.list));
         }
         let head_changed = inner.shown_head.borrow().as_ref() != Some(&model.head);
-        let body = (open, model.body, busy);
+        let body = (open, model.body, model.side, busy);
         let body_changed = inner.shown_body.borrow().as_ref() != Some(&body);
         if !head_changed && !body_changed {
             return;
@@ -714,8 +783,9 @@ impl Privacy {
         let focus = parts::focused_name(inner.split.widget());
         let header = parts::name_header(model.head.icon, &model.head.title, &model.head.sub, if model.head.warn { "ic-warn" } else { "ic-hi" });
         if body_changed {
-            let widgets: Vec<gtk4::Widget> = body.1.iter().map(|b| self.widget_for(b, busy)).collect();
-            inner.split.set_details(&model.head.title, &header, &widgets);
+            let main = body.1.iter().map(|b| (self.widget_for(b, busy), Place::First));
+            let side = body.2.iter().map(|(b, place)| (self.widget_for(b, busy), *place));
+            inner.split.set_columns(&model.head.title, &header, main.chain(side));
             inner.shown_body.replace(Some(body));
         } else {
             // Only the age of the check moved: the controls stay where they are.
@@ -736,7 +806,7 @@ impl Privacy {
                 let buttons: Vec<gtk4::Button> = list.iter().map(|(action, words, main)| {
                     let button = parts::button(words, if *main { Button::Ink } else { Button::Quiet }, None);
                     button.set_widget_name(&format!("k:{action:?}"));
-                    button.set_sensitive(!busy || matches!(action, Action::ShowActivity | Action::Internet));
+                    button.set_sensitive(!busy || *action == Action::ShowActivity);
                     let (weak, action) = (Rc::downgrade(&self.inner), *action);
                     button.connect_clicked(move |_| {
                         if let Some(inner) = weak.upgrade() {
@@ -747,12 +817,9 @@ impl Privacy {
                 }).collect();
                 parts::buttons(&buttons.iter().collect::<Vec<_>>())
             }
-            Block::Heading(t) => {
-                let heading = gtk4::Label::builder().label(t).xalign(0.0).accessible_role(gtk4::AccessibleRole::Heading).build();
-                heading.add_css_class("t-head");
-                heading.set_margin_bottom(-14);
-                heading.upcast()
-            }
+            Block::Sentences(title, lines) => parts::section(title, lines.iter().map(|t| parts::sentence(t)).collect()).upcast(),
+            Block::Links(title, lines) => parts::section(title, lines.iter()
+                .map(|(icon, name, end, to)| parts::link(Some(icon), name, None, end, to)).collect()).upcast(),
             Block::Apps => self.inner.apps.widget().clone().upcast(),
             Block::Section(title, lines) => {
                 let facts = lines.iter().map(|line| match &line.sub {
@@ -796,7 +863,7 @@ mod tests {
     }
 
     fn texts(model: &Model) -> String {
-        format!("{:?} {:?}", model.head, model.body)
+        format!("{:?} {:?} {:?}", model.head, model.body, model.side)
     }
 
     #[test]
@@ -805,7 +872,9 @@ mod tests {
         assert_eq!(marks(&m), [Some("in place"); 6]);
         assert_eq!((m.head.title.as_str(), m.head.sub.as_str()), ("6 of 6 settings in place", "Checked 12 s ago."));
         assert_eq!(m.list[0][0].end, None);
-        assert!(m.body.contains(&Block::Buttons(vec![reapply(false)])));
+        assert!(m.side.contains(&(Block::Buttons(vec![reapply(false)]), Place::First)));
+        // The list says it; the page does not say it again.
+        assert!(!texts(&m).contains("Configured"));
     }
 
     #[test]
@@ -828,7 +897,7 @@ mod tests {
         // With no answer the home network switches are not reported as off.
         let m = model(&known(Some(DashboardState::default())), "overview", NOW);
         assert_eq!(m.head.title, "Can't check right now");
-        assert!(!texts(&m).contains("Phone linking") && !texts(&m).contains("Re-apply"));
+        assert!(!texts(&m).contains("Phone linking") && !texts(&m).contains("Configured") && !texts(&m).contains("Re-apply"));
     }
 
     #[test]
@@ -875,8 +944,9 @@ mod tests {
             let all = texts(&m);
             assert!(all.contains(&format!("value of {key}")) && all.contains("Not covered") && all.contains("Changes in the activity log"), "{key}: {all}");
             assert!(m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::ShowActivity))), "{key}");
-            let internet = m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Internet)));
-            assert_eq!(internet, matches!(key, "mac" | "firewall"), "{key}");
+            let wifi = m.side.iter().any(|b| matches!(&b.0, Block::Links(_, x) if x.iter().any(|x| x.3 == "Wi-Fi")));
+            assert_eq!(wifi, !matches!(key, "hostname" | "sandbox"), "{key}");
+            assert!(all.contains("How it is checked") && !all.contains("The other settings now"), "{key}: {all}");
         }
         // What was read for one setting is not shown on another.
         k.values = Some(("dns".into(), vec![("Read".into(), "only dns".into())]));
@@ -888,13 +958,37 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_log_shows_what_it_would_record_and_the_settings_now() {
+    fn a_setting_page_shows_the_other_settings_events_but_not_their_state() {
+        let event = |ago: u64, cat: &str| nizho_dashboard::activity::parse_log_line(&format!(r#"{{"ts":{},"cat":"{cat}","ev":"recovered","msg":"Setting confirmed again"}}"#, NOW - ago)).unwrap();
+        let mut k = known(Some(all_good()));
+        // The service starting is not about a setting.
+        k.events = Some(Ok(vec![event(900, "system"), event(600, "dns")]));
+        let m = model(&k, "dns", NOW);
+        assert!(!texts(&m).contains("Lately in the other settings"));
+        assert_eq!(texts(&m).matches("Configured").count(), 1, "only its own state");
+        k.events = Some(Ok([900, 800, 700].map(|ago| event(ago, "firewall")).into_iter().chain([event(600, "dns")]).collect()));
+        let m = model(&k, "dns", NOW);
+        assert!(m.body.iter().any(|b| matches!(b, Block::Section(t, x) if t == "Lately in the other settings" && x[0].title == "Firewall")));
+    }
+
+    #[test]
+    fn every_link_goes_to_a_page_there_is() {
+        for (_, _, _, to) in RELATED.iter().flat_map(|r| r.iter()) {
+            let (page, part) = crate::address::resolve(to);
+            assert!(["Wi-Fi", "Privacy", "General", "Devices", "Advanced"].contains(&page), "{to}");
+            assert_eq!(page == "Privacy", part != crate::address::Part::Top, "{to}");
+        }
+    }
+
+    #[test]
+    fn an_empty_log_shows_what_it_would_record() {
         let mut k = known(Some(all_good()));
         k.events = Some(Ok(Vec::new()));
         let all = texts(&model(&k, "activity", NOW));
-        for want in ["No events recorded yet.", "Some of what gets recorded", "Settings now", "Firewall", "Configured", "/var/log/nizho/privacy.jsonl"] {
+        for want in ["No events recorded yet.", "Some of what gets recorded", "/var/log/nizho/privacy.jsonl"] {
             assert!(all.contains(want), "{want}: {all}");
         }
+        assert!(!all.contains("Settings now") && !all.contains("Configured"));
         k.events = Some(Err("denied".into()));
         assert!(!texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
     }

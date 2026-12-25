@@ -5,6 +5,8 @@
 The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ### Added
+- The Updates app says when no automatic check for updates has worked for two weeks, or when the
+  checks work but the newest version they found is older than that. Tested with made-up times only.
 - Backup page in Settings and `nizho-backup`: encrypted backups of your files to a
   drive you choose. Tested on a development computer and, for the page, in a VM; not
   with a real drive.
@@ -30,6 +32,15 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   that their older results come from ArkaOS builds. `docs/TESTING.md` no longer
   names a removed crate or a built-in login.
 - Dependabot also watches `archon-service`.
+- Firefox's tracking protection is now set to Strict once, also in the Firefox profile you already have. If a
+  site doesn't work, switch the shield off for that site, or choose Standard or Custom in Firefox's privacy
+  settings; your choice then stays. If you had switched off a part of it before, please do that once more.
+  Tried with Firefox 162 on a development computer, not yet in a Nizho image.
+- If you go back to an older Nizho and then forward again, look at Firefox's privacy settings: they can show
+  Custom with tracking protection off in normal windows. Choose Strict again if you want it.
+- The dock is now started by a user service, not by `/etc/xdg/autostart/nizho-dock.desktop`. The update removes that
+  file, unless you had edited it: then it stays, and two docks start. In that case delete it with
+  `sudo rm /etc/xdg/autostart/nizho-dock.desktop` and sign in again. Not yet tried in a VM.
 - The Privacy dashboard no longer shows a privacy score. It lists each setting as
   Configured or not.
 
@@ -54,7 +65,7 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   Nizho icon pack (12 icons), NizhoCursor, Nizho sound theme, generated
   signature wallpaper, Inter/JetBrains Mono typography.
 - First-party apps: Dashboard (privacy score, timeline, weekly report),
-  Capsule (app store), Permissions, Settings, WiFi, Sound, Update, Welcome.
+  App Library (app store), Permissions, Settings, WiFi, Sound, Update, Welcome.
 - Everyday features: power profiles, rich file previews, Bluetooth (bluedevil),
   KRunner search, Klipper clipboard.
 - First-boot wizard (user creation, autologin choice) and first-login

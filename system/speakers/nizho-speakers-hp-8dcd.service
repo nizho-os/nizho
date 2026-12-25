@@ -1,0 +1,14 @@
+[Unit]
+Description=Louder, clearer sound from this laptop's speakers
+ConditionFirmware=smbios-field(board_name = "8DCD")
+After=pipewire.service wireplumber.service
+BindsTo=pipewire.service
+
+[Service]
+ExecStart=/usr/bin/pipewire -c /usr/share/nizho/speakers/hp-8dcd.conf
+Restart=on-failure
+RestartSec=2
+Slice=session.slice
+
+[Install]
+WantedBy=pipewire.service

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Welcome
-Comment=A few places to start: Wi-Fi, Firefox, apps and privacy settings
+Name=First apps
+Comment=Pick apps to install
 Exec=nizho-welcome
 Icon=nizho-start
-Keywords=welcome;getting started;start;first;tour;wifi;wi-fi;
+Keywords=welcome;getting started;start;first;apps;install;wifi;wi-fi;
 Categories=System;

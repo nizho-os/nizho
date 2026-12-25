@@ -658,6 +658,76 @@ class NizhoConvertTest(unittest.TestCase):
             mod.convert_one(src, "smaller-image")
         self.assertEqual(self.names(), ["flat.png"])
 
+    def fake_notifier(self):
+        """A notify-send that writes what it was asked to show, and the environment that finds it."""
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir()
+        log = self.dir / "shown.txt"
+        tool = bin_dir / "notify-send"
+        tool.write_text(f'#!/bin/sh\nfor a in "$@"; do title="$body"; body="$a"; done\nprintf \'%s | %s\\n\' "$title" "$body" >> {log}\n')
+        tool.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "NIZHO_CONVERT_QUIET"}
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        return env, log
+
+    def test_a_file_that_cannot_get_smaller_is_not_reported_as_a_failure(self):
+        from PIL import Image
+        src = self.dir / "flat.png"
+        Image.new("RGB", (8, 8), "white").save(src, optimize=True)
+        env, log = self.fake_notifier()
+        r = convert("smaller", str(src), env=env)
+        self.assertEqual(r.returncode, 1, r.stderr)    # no file was made, which a caller can see
+        shown = log.read_text()
+        self.assertIn("Already as small as this level makes it | flat.png: it is already as small as this makes it", shown)
+        self.assertNotIn("Couldn't", shown + r.stderr)
+        self.assertEqual(self.names(), ["bin", "flat.png", "shown.txt"])
+
+    def test_a_real_failure_still_says_it_could_not_convert(self):
+        env, log = self.fake_notifier()
+        notes = self.dir / "notes.txt"
+        notes.write_text("hello\n" * 20)
+        r = convert("smaller", str(notes), env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Couldn't convert everything", log.read_text())
+
+    def test_damaged_pictures_are_told_in_plain_words(self):
+        """Every way a picture is read, with a file that is not a picture and with one cut short."""
+        env, log = self.fake_notifier()
+        good = self.noisy("good.jpg", "JPEG")
+        whole = good.read_bytes()
+        said = set()
+        for ext, head in (("jpg", whole[:len(whole) // 2]), ("png", None), ("webp", None), ("avif", b"\0\0\0 ftypavif" + bytes(200))):
+            bad = self.dir / f"broken.{ext}"
+            bad.write_bytes(head or b"not a picture at all")
+            to = "webp" if ext == "png" else "png"
+            for args in ((to, bad), ("smaller", bad), ("resize", "50%", bad), ("rotate", bad, "right"), ("pdf-combine", good, bad)):
+                if ext == "avif" and args[0] in ("smaller", "resize", "rotate"):
+                    continue        # not offered for AVIF
+                r = convert(*map(str, args), env=env)
+                shown = log.read_text().splitlines()[-1]
+                self.assertEqual(r.returncode, 1, args)
+                if args[0] != "resize":        # which has never named the file
+                    self.assertIn(f"broken.{ext}: ", shown, args)
+                self.assertRegex(shown, r"it isn't a picture this can read$|the picture looks damaged or cut short$", args)
+                said.add(shown.rsplit(": ", 1)[-1])
+                for leak in ("PIL", "Error", "0x", "bytes not", str(self.dir) + "/"):
+                    self.assertNotIn(leak, shown + r.stderr, args)
+        self.assertEqual({s.split("| ")[-1] for s in said}, {"it isn't a picture this can read", "the picture looks damaged or cut short"})
+
+    def test_what_the_picture_library_says_is_put_in_plain_words(self):
+        from PIL import Image
+        mod = load_script()
+        damaged = "the picture looks damaged or cut short"
+        for text in ("Truncated File Read", "image file is truncated (3 bytes not processed)", "image file is truncated",
+                     "broken data stream when reading image file", "unrecognized data stream contents when reading image file"):
+            self.assertEqual(mod.picture_problem(OSError(text)), damaged, text)
+        self.assertEqual(mod.picture_problem(Image.DecompressionBombError("Image size (9 pixels) exceeds limit")),
+                         "the picture is larger than this can open")
+        # A full drive or a bug is not called a damaged picture.
+        self.assertEqual(mod.picture_problem(OSError(28, "No space left on device")), "there is no space left on a drive it needed")
+        self.assertEqual(mod.picture_problem(OSError("encoder error -2 when writing image file")), "the new picture could not be written")
+        self.assertEqual(mod.picture_problem(ValueError("bad mode")), "something in this picture can't be handled")
+
     def test_smaller_picks_the_right_action_for_each_kind(self):
         pic = self.noisy("photo.jpg", "JPEG")
         txt = self.dir / "notes.txt"
@@ -758,6 +828,57 @@ class NizhoConvertTest(unittest.TestCase):
         r = convert("pdf", str(self.dir / "data.xlsx"))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.dir / "data.pdf").read_bytes().startswith(b"%PDF"))
+
+    @unittest.skipUnless(shutil.which("soffice"), "needs LibreOffice (Nizho has it)")
+    def test_documents_convert_in_a_folder_with_a_space_in_its_name(self):
+        folder = self.dir / "My reports"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("Words kept from a folder with a space\n")
+        r = convert("odt", str(folder / "notes.txt"))        # plain text, read by LibreOffice
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (folder / "notes.txt").unlink()
+        r = convert("pdf", str(folder / "notes.odt"))        # an office file
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = convert("docx", str(folder / "notes.pdf"))       # PDF back to Word
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["notes.docx", "notes.odt", "notes.pdf"])
+
+    @unittest.skipUnless(shutil.which("soffice"), "needs LibreOffice (Nizho has it)")
+    def test_every_office_type_converts_whatever_its_folder_is_called(self):
+        made = self.dir / "made"
+        made.mkdir()
+        (made / "a.txt").write_text("Words kept\n")
+        (made / "b.csv").write_text("name,score\nana,9\n")
+        (made / "c.fodp").write_text(
+            '<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+            ' xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" office:version="1.3"'
+            ' office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation>'
+            '<draw:page draw:name="One"/></office:presentation></office:body></office:document>')
+        sources = {"a.txt": ["doc", "docx", "odt", "rtf"], "b.csv": ["ods", "xls", "xlsx"], "c.fodp": ["odp", "ppt", "pptx"]}
+        for src, exts in sources.items():
+            for ext in exts:
+                # one after another: LibreOffice runs once at a time for each profile
+                subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", str(made), str(made / src)],
+                               capture_output=True, check=True)
+        docs = [made / f"{Path(src).stem}.{ext}" for src, exts in sources.items() for ext in exts]
+        self.assertEqual(len(docs), 10)
+        # every type in the first folder, then one file in each of the others
+        folders = {"Q%20report": docs}
+        for name in ("Cost%24", "Cost$", "a;b", "C# project", "Why?", "x&y", "50% off", "-draft"):
+            folders[name] = [made / "a.odt"]
+        for name, files in folders.items():
+            folder = self.dir / name
+            folder.mkdir()
+            for doc in files:
+                with self.subTest(folder=name, type=doc.suffix):
+                    shutil.copyfile(doc, folder / f"-x{doc.suffix}")     # a name that starts like an option
+                    r = convert("pdf", str(folder / f"-x{doc.suffix}"))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertTrue((folder / "-x.pdf").read_bytes().startswith(b"%PDF"))
+                    (folder / "-x.pdf").unlink()
+                    (folder / f"-x{doc.suffix}").unlink()
+            with self.subTest(folder=name, left_behind=True):
+                self.assertEqual([p.name for p in folder.iterdir() if p.name.startswith(".")], [])
 
     @unittest.skipUnless("libmp3lame" in encoders(), "this ffmpeg has no MP3 encoder (Nizho's does)")
     def test_smaller_sound_is_an_mp3_and_a_small_mp3_is_refused(self):
@@ -1005,6 +1126,26 @@ class ZipAndLevelsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("light, medium, strong", r.stderr)
         self.assertEqual([n for n in self.names() if "smaller" in n], [])
+
+    @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
+    def test_a_pdf_of_phone_photos_gets_smaller_at_every_level(self):
+        # 3000x2000 JPEGs placed at 200 dpi: Ghostscript's plain "ebook" setting passes them through.
+        from PIL import Image
+        import random
+        rng = random.Random(3)
+        def photo():
+            base = Image.frombytes("RGB", (300, 200), rng.randbytes(180000)).resize((3000, 2000), Image.BICUBIC)
+            return Image.blend(base, Image.frombytes("RGB", (3000, 2000), rng.randbytes(18000000)), 0.12)
+        pdf = self.dir / "photos.pdf"
+        photo().save(pdf, "PDF", save_all=True, append_images=[photo()], resolution=200, quality=92)
+        sizes = [pdf.stat().st_size]
+        for level in ("light", "medium", "strong"):
+            r = convert(f"smaller:{level}", str(pdf))
+            self.assertEqual(r.returncode, 0, f"{level}: {r.stderr}")
+            made = max(self.dir.glob("photos (smaller)*.pdf"), key=lambda p: p.stat().st_mtime_ns)
+            sizes.append(made.stat().st_size)
+        for bigger, smaller in zip(sizes, sizes[1:]):
+            self.assertLess(smaller, bigger * 0.9, sizes)
 
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
     def test_smaller_pdf_levels_step_down(self):
@@ -1388,6 +1529,22 @@ class NewPictureFormatsTest(unittest.TestCase):
         self.assertEqual(convert("tiff", str(self.logo)).returncode, 0)
         im = self.open("logo.tiff")
         self.assertEqual((im.mode, im.getpixel((2, 2))[3], im.getpixel((60, 40))), ("RGBA", 0, (220, 40, 60, 255)))
+
+    def test_tiff_from_pictures_with_few_colours(self):
+        # A GIF, or a PNG with a short colour table, failed: "Tag value does not match libtiff field definition".
+        from PIL import Image
+        few = self.open("logo.png").convert("RGB").convert("P", palette=Image.Palette.ADAPTIVE, colors=40)
+        few.save(self.dir / "few.gif")
+        few.save(self.dir / "clear.png", transparency=few.getpixel((2, 2)))
+        for name, mode, corner in (("few.gif", "RGB", None), ("clear.png", "RGBA", 0)):
+            with self.subTest(name=name):
+                done = convert("tiff", str(self.dir / name))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                im = self.open(Path(name).stem + ".tiff")
+                self.assertEqual((im.mode, im.size), (mode, few.size))
+                self.assertTrue(all(abs(x - y) < 12 for x, y in zip(im.getpixel((60, 40)), (220, 40, 60))), im.getpixel((60, 40)))
+                if corner is not None:
+                    self.assertEqual(im.getpixel((2, 2))[3], corner)
 
     def test_bmp_puts_white_behind_see_through_parts(self):
         self.assertEqual(convert("bmp", str(self.logo)).returncode, 0)
@@ -1925,6 +2082,22 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
             self.assertIn(real, hidden(link), "a home that is a link is hidden through its target")
         for home in ("", "relative/home", "/", "//", "/usr", "/usr/", "/etc", "/proc", "/var", "/var/", "/run"):
             self.assertEqual(hidden(home), set(), home)
+
+    def test_a_full_drive_is_named_when_a_tiff_is_saved(self):
+        import errno
+        from types import SimpleNamespace
+        from unittest import mock
+        mod = load_script()
+
+        class Picture:
+            def save(self, f, kind, **extra):
+                raise OSError("encoder error -2 when writing image file")
+        dst = Path(self.dir) / "x.tiff"
+        for free, code in ((0, errno.ENOSPC), (1 << 30, None)):
+            with mock.patch.object(mod.os, "fstatvfs", return_value=SimpleNamespace(f_bavail=free, f_frsize=1)):
+                with self.assertRaises(OSError) as caught:
+                    mod.save_tiff(Picture(), dst)
+            self.assertEqual(caught.exception.errno, code)
 
     def test_each_error_gets_its_own_honest_wording(self):
         import errno

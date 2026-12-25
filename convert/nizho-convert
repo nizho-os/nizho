@@ -118,10 +118,30 @@ IMAGE_LEVELS = {"light": (2560, 78), "medium": (1920, 70), "strong": (1280, 60)}
 AUDIO_LEVELS = {"light": "5", "medium": "7", "strong": "9"}                        # lame VBR quality (higher = smaller)
 VIDEO_LEVELS = {"light": (1280, "1500k", "96k"), "medium": (960, "900k", "64k"),   # width, video rate, sound rate
                 "strong": (640, "500k", "48k")}
-PDF_LEVELS = {"light": ["-dPDFSETTINGS=/ebook"],
-              "medium": ["-dPDFSETTINGS=/ebook", "-dColorImageResolution=110", "-dGrayImageResolution=110",
-                         "-dMonoImageResolution=220"],
+# Pictures in a PDF: (dpi, JPEG QFactor). Ghostscript's "ebook" setting alone samples down only pictures above
+# 225 dpi and passes JPEGs through, so a PDF of phone photos at about 200 dpi came out as big as it was. Light and
+# medium therefore name the dpi, sample down from there and compress again (0.40 is about JPEG quality 85, 0.76
+# about 75). Text and drawings are not touched.
+PDF_PICTURES = {"light": (220, "0.40"), "medium": (150, "0.76")}
+PDF_LEVELS = {"light": ["-dPDFSETTINGS=/ebook"], "medium": ["-dPDFSETTINGS=/ebook", "-dMonoImageResolution=220"],
               "strong": ["-dPDFSETTINGS=/screen"]}
+
+
+def pdf_smaller_cmd(level, out, src):
+    """The Ghostscript command that writes a smaller copy of the PDF src to out."""
+    opts, settings = list(PDF_LEVELS[level]), []
+    if level in PDF_PICTURES:
+        dpi, q = PDF_PICTURES[level]
+        for kind in ("Color", "Gray"):
+            opts += [f"-dDownsample{kind}Images=true", f"-d{kind}ImageDownsampleType=/Bicubic",
+                     f"-d{kind}ImageResolution={dpi}", f"-d{kind}ImageDownsampleThreshold=1.0",
+                     f"-dAutoFilter{kind}Images=true"]
+        opts.append("-dPassThroughJPEGImages=false")
+        settings = ["-c", "<< /ColorACSImageDict << /QFactor %s /Blend 1 /HSamples [2 1 1 2] /VSamples [2 1 1 2] >> "
+                    "/GrayACSImageDict << /QFactor %s /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1] >> >> "
+                    "setdistillerparams" % (q, q), "-f"]
+    return ["gs", "-sDEVICE=pdfwrite", *opts, "-dNOPAUSE", "-dBATCH", "-dSAFER", "-dQUIET", f"-sOutputFile={out}",
+            *settings, str(src)]
 
 
 def smaller_audio_opts(level="light"):
@@ -362,6 +382,40 @@ def explain(e):
     return text or "it failed"
 
 
+DAMAGED = "the picture looks damaged or cut short"
+
+
+def picture_problem(e):
+    """One plain sentence for what stopped a picture. The picture library's own messages carry the file's path,
+    class names or counts of bytes, and none of that belongs in a notification."""
+    from PIL import Image, UnidentifiedImageError
+    text = str(e)
+    if isinstance(e, (Image.DecompressionBombError, MemoryError)):
+        return "the picture is larger than this can open"
+    if isinstance(e, UnidentifiedImageError):
+        return "it isn't a picture this can read"
+    if isinstance(e, OSError) and e.errno:
+        return explain(e)
+    if "when writing image file" in text:
+        return "the new picture could not be written"
+    if "when reading image file" in text or "truncated" in text.lower() or isinstance(e, EOFError):
+        return DAMAGED
+    return "something in this picture can't be handled"
+
+
+def picture_work(worker, *args):
+    """Run one picture worker inside the sandbox; what stops it is printed as one plain sentence."""
+    try:
+        worker(*args)
+    except (RuntimeError, ImportError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(picture_problem(e), file=sys.stderr)
+        return 1
+    return 0
+
+
 def is_plain_file(path):
     """A regular file, not a link: a converter's result is never followed through a link it may have planted."""
     try:
@@ -567,9 +621,20 @@ def readable_image(scratch, src):
     # Exactly two pictures is a colour picture and its alpha; anything else (a grid, an animation) is
     # read as its first picture only.
     alpha = ["-filter_complex", "[0:v:0][0:v:1]alphamerge,format=rgba"] if len(streams) == 2 else []
-    run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), *alpha, "-frames:v", "1", str(png)],
-        timeout=120)
+    avif_to_png(scratch, src, png, alpha)
     return str(png)
+
+
+def avif_to_png(scratch, src, png, extra=()):
+    """ffmpeg reads an AVIF's first picture. Its last line names streams and addresses, so a file it could not
+    read gets a plain sentence; what went wrong around it (the sandbox, a full drive) is passed on."""
+    try:
+        run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), *extra, "-frames:v", "1", str(png)],
+            timeout=120)
+    except RuntimeError as e:
+        if str(e).startswith(("bwrap: ", "ffmpeg ")) or "No space left on device" in str(e):
+            raise
+        raise RuntimeError(DAMAGED) from None
 
 
 def has_alpha(path):
@@ -590,6 +655,20 @@ def write_avif(scratch, png, out):
     run(scratch, cmd, timeout=300)
 
 
+def save_tiff(im, dst, **extra):
+    """Save as TIFF. On a full drive the TIFF library only says "encoder error", so look at the drive while
+    the unfinished file is still on it, and say it plainly when there is really no room left."""
+    import errno
+    with open(dst, "w+b") as f:
+        try:
+            im.save(f, "TIFF", **extra)
+        except OSError as e:
+            drive = os.fstatvfs(f.fileno())
+            if e.errno is None and drive.f_bavail * drive.f_frsize < 1 << 20:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from e
+            raise
+
+
 def image_worker(src, dst, fmt):
     """Runs inside the sandbox: convert one picture with Pillow."""
     from PIL import Image, ImageOps
@@ -608,9 +687,14 @@ def image_worker(src, dst, fmt):
             im = flat
         elif fmt in ("jpg", "pdf", "bmp") and im.mode != "RGB":
             im = im.convert("RGB")
-        names = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF", "tiff": "TIFF", "bmp": "BMP"}
-        extra = {"quality": 92} if fmt in ("jpg", "webp") else {"compression": "tiff_adobe_deflate"} if fmt == "tiff" else {}
-        im.save(dst, names[fmt], **extra)
+        elif fmt == "tiff" and im.mode in ("P", "PA"):
+            # A colour table shorter than 256 entries (most GIFs) cannot be written to a TIFF.
+            im = im.convert("RGBA" if im.mode == "PA" or "transparency" in im.info else "RGB")
+        names = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF", "bmp": "BMP"}
+        if fmt == "tiff":
+            save_tiff(im, dst, compression="tiff_adobe_deflate")
+            return
+        im.save(dst, names[fmt], **({"quality": 92} if fmt in ("jpg", "webp") else {}))
 
 
 def image_smaller_worker(src, dst, ext, level="light"):
@@ -639,10 +723,18 @@ def image_smaller_worker(src, dst, ext, level="light"):
             im.save(dst, "PNG", optimize=True)
 
 
+class AlreadySmall(RuntimeError):
+    """Making a file smaller gained nothing. That is a normal outcome, so it is told without the word
+    "couldn't" and not counted with the files that failed."""
+
+
+ALREADY_SMALL = "it is already as small as this makes it"
+
+
 def must_be_smaller(made, src):
-    """A "smaller" result that is not smaller is an error, not a copy that wastes space."""
+    """A "smaller" result that is not smaller is not saved: a copy that is as big wastes space."""
     if made.exists() and made.stat().st_size >= src.stat().st_size:
-        raise RuntimeError("it is already as small as this makes it")
+        raise AlreadySmall(ALREADY_SMALL)
 
 
 def convert_one(src, fmt, on_progress=None, level="light"):
@@ -668,7 +760,11 @@ def convert_one(src, fmt, on_progress=None, level="light"):
     # mat2 copies the file's mode onto its result, which a FAT or exFAT drive refuses (EPERM), so for
     # "clean" the work happens in a private folder in the cache (on disk, not memory) and only the result is
     # copied next to the original (put_file below).
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=work_folder() if fmt == "clean" else out_dir))
+    # LibreOffice reads "%20" or "%24" in a path as a space or a "$", and cannot use a folder with ";" in its
+    # name, so its work happens in the private folder too, away from the name of the user's folder.
+    libre = fmt == "docx" or (kind in ("office", "text") and fmt != "zip")
+    private = fmt == "clean" or libre
+    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=work_folder() if private else out_dir))
     try:
         inp = str(src)
         if fmt == "clean":
@@ -721,7 +817,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             # LibreOffice does the work, inside the same sandbox, on a copy with a plain name.
             work = scratch / f"in{src.suffix.lower()}"
             shutil.copyfile(src, work)
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", "--convert-to", "pdf", "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)
             made = [scratch / "in.pdf"]
@@ -736,7 +832,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             except UnicodeDecodeError:
                 charset = "MS_1252"
             out_filter = {"docx": "docx:MS Word 2007 XML", "pdf": "pdf:writer_pdf_Export", "odt": "odt:writer8"}[fmt]
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", f"--infilter=Text (encoded):{charset},LF,,,", "--convert-to", out_filter,
                           "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)
@@ -751,7 +847,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
                                    "use Text (read by OCR) to get its words")
             work = scratch / "in.pdf"
             shutil.copyfile(src, work)
-            run(scratch, ["soffice", f"-env:UserInstallation=file://{scratch}/lo-profile", "--headless",
+            run(scratch, ["soffice", f"-env:UserInstallation={(scratch / 'lo-profile').as_uri()}", "--headless",
                           "--norestore", "--infilter=writer_pdf_import", "--convert-to",
                           "docx:MS Word 2007 XML", "--outdir", str(scratch), str(work)],
                 timeout=240, private_tmp=True)
@@ -765,12 +861,11 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             must_be_smaller(tmp, src)
             made = [tmp]
         elif fmt == "smaller-pdf":
-            # Ghostscript's "ebook" setting: pictures at 150 dpi, text untouched.
+            # Ghostscript: pictures sampled down and compressed again, text and drawings untouched.
             tmp = scratch / "out.pdf"
-            run(scratch, ["gs", "-sDEVICE=pdfwrite", *PDF_LEVELS[level], "-dNOPAUSE",
-                          "-dBATCH", "-dSAFER", "-dQUIET", "-sOutputFile=" + str(tmp), inp])
+            run(scratch, pdf_smaller_cmd(level, tmp, inp))
             if tmp.exists() and tmp.stat().st_size >= src.stat().st_size:
-                raise RuntimeError("it is already as small as this makes it")
+                raise AlreadySmall(ALREADY_SMALL)
             made = [tmp]
         elif kind == "pdf":
             run(scratch, ["pdftoppm", "-png", "-r", "150", inp, str(scratch / "page")])
@@ -890,8 +985,7 @@ def fit_to_size(path, level, on_progress=None):
         elif kind == "pdf":
             tmp = scratch / "out.pdf"
             for lvl in ("light", "medium", "strong"):
-                run(scratch, ["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=pdfwrite",
-                              "-dCompatibilityLevel=1.6", *PDF_LEVELS[lvl], f"-sOutputFile={tmp}", inp], timeout=600)
+                run(scratch, pdf_smaller_cmd(lvl, tmp, inp), timeout=600)
                 if tmp.exists() and tmp.stat().st_size <= limit:
                     break
             else:
@@ -995,12 +1089,15 @@ def combine_worker(out, title, srcs):
     from PIL import Image, ImageOps
     pages = []
     for s in srcs:
-        im = ImageOps.exif_transpose(Image.open(s))
-        if im.mode in ("RGBA", "LA", "P"):
-            flat = Image.new("RGB", im.size, "white")
-            flat.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
-            im = flat
-        pages.append(im.convert("RGB"))
+        try:
+            im = ImageOps.exif_transpose(Image.open(s))
+            if im.mode in ("RGBA", "LA", "P"):
+                flat = Image.new("RGB", im.size, "white")
+                flat.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
+                im = flat
+            pages.append(im.convert("RGB"))
+        except Exception as e:
+            raise RuntimeError(f"{Path(s).name}: {picture_problem(e)}") from None
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=150.0, title=title)
 
 
@@ -1019,7 +1116,10 @@ def pictures_to_pdf(paths):
         for i, s in enumerate(srcs):
             if s.suffix.lower().lstrip(".") in FFMPEG_IMAGE:
                 flat = scratch / f"page{i}.png"   # AVIF: ffmpeg reads it, as for every AVIF
-                run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(s), "-frames:v", "1", str(flat)])
+                try:
+                    avif_to_png(scratch, s, flat)
+                except RuntimeError as e:
+                    raise RuntimeError(f"{s.name}: {explain(e)}") from None
                 inputs.append(str(flat))
             else:
                 inputs.append(str(s))
@@ -1083,7 +1183,10 @@ def resize_worker(src, dst, size):
     ext = Path(dst).suffix.lower().lstrip(".")
     if ext in ("jpg", "jpeg") and out.mode not in ("RGB", "L"):
         out = out.convert("RGB")
-    out.save(dst, quality=92) if ext in ("jpg", "jpeg", "webp") else out.save(dst)
+    if ext in ("tif", "tiff"):
+        save_tiff(out, dst)
+    else:
+        out.save(dst, **({"quality": 92} if ext in ("jpg", "jpeg", "webp") else {}))
 
 
 def resize_images(size, paths):
@@ -2123,6 +2226,11 @@ def done_title(fmt):
     return {"clean": "Removed hidden details", "zip": "Zipped"}.get(fmt, "Converted")
 
 
+def already_small_title(count):
+    """The title when every file was already as small as it gets."""
+    return "Already as small as this level makes it" if count == 1 else "None made smaller at this level"
+
+
 def notify(text, body="", replace=None, urgency="normal"):
     """Show a desktop notification. Returns its id, or None."""
     if os.environ.get("NIZHO_CONVERT_QUIET") == "1":
@@ -2272,12 +2380,7 @@ VERB_OF = {"clean": "clean", "smaller": "make smaller", "zip": "zip"}
 
 def main(argv):
     if len(argv) >= 6 and argv[1] == "--edit-worker":
-        try:
-            edit_image_worker(argv[2], argv[3], argv[4], argv[5:])
-        except RuntimeError as e:   # one plain sentence for the notification, not a traceback
-            print(e, file=sys.stderr)
-            return 1
-        return 0
+        return picture_work(edit_image_worker, argv[2], argv[3], argv[4], argv[5:])
     if len(argv) == 4 and argv[1] == "--extract-worker":
         try:
             extract_worker(argv[2], argv[3])
@@ -2286,28 +2389,15 @@ def main(argv):
             return 1
         return 0
     if len(argv) >= 6 and argv[1] == "--combine-worker":
-        combine_worker(argv[2], argv[3], argv[4:])
-        return 0
+        return picture_work(combine_worker, argv[2], argv[3], argv[4:])
     if len(argv) == 5 and argv[1] == "--resize-worker":
-        try:
-            resize_worker(argv[2], argv[3], argv[4])
-        except RuntimeError as e:
-            print(e, file=sys.stderr)
-            return 1
-        return 0
+        return picture_work(resize_worker, argv[2], argv[3], argv[4])
     if len(argv) >= 5 and argv[1] == "--image-worker":
-        image_worker(argv[2], argv[3], argv[4])
-        return 0
+        return picture_work(image_worker, argv[2], argv[3], argv[4])
     if len(argv) == 6 and argv[1] == "--image-fit-worker":
-        try:
-            image_fit_worker(argv[2], argv[3], argv[4], argv[5])
-        except RuntimeError as e:
-            print(e, file=sys.stderr)
-            return 1
-        return 0
+        return picture_work(image_fit_worker, argv[2], argv[3], argv[4], argv[5])
     if len(argv) >= 5 and argv[1] == "--image-smaller-worker":
-        image_smaller_worker(argv[2], argv[3], argv[4], argv[5] if len(argv) > 5 else "light")
-        return 0
+        return picture_work(image_smaller_worker, argv[2], argv[3], argv[4], argv[5] if len(argv) > 5 else "light")
     if len(argv) >= 4 and argv[1] == "--notify-wait":
         notify_wait(argv[2], argv[3], argv[4] if len(argv) > 4 else None)
         return 0
@@ -2376,7 +2466,7 @@ def main(argv):
     heavy = any(kind_of(f) in ("audio", "video", "office", "text") for f in files) or fmt == "docx"
     nid = notify("Making smaller" if fmt == "smaller" else f"Converting to {NAMES.get(fmt, fmt)}",
                  files[0] if len(files) == 1 else f"{len(files)} files", urgency="low") if heavy else None
-    made, failed = [], []
+    made, failed, kept = [], [], []
     last = [0.0]
 
     def progress_for(index, name):
@@ -2399,6 +2489,9 @@ def main(argv):
                     made += fit_to_size(f, level, progress_for(i, Path(f).name))
                 else:
                     made += convert_one(f, one, progress_for(i, Path(f).name), level)
+            except AlreadySmall:  # nothing to gain: nothing is saved and nothing failed
+                kept.append(Path(f).name)
+                say_failure(f"{Path(f).name}: {ALREADY_SMALL}")
             except Exception as e:  # one bad file does not stop the rest
                 failed.append(f"{Path(f).name}: {explain(e)}")
                 say_failure(f"Couldn't {VERB_OF.get(fmt, 'convert')} {Path(f).name}: {explain(e)}")
@@ -2406,13 +2499,19 @@ def main(argv):
         notify("Conversion stopped", "Files that were not finished were not saved.", nid)
         raise
     refresh_folder(made)
+    small = [f"{name}: {ALREADY_SMALL}" for name in kept]
     if failed:
-        notify("Couldn't convert everything", "\n".join(failed[:4]), nid)
+        notify("Couldn't convert everything", "\n".join((failed + small)[:4]), nid)
+    elif kept and not made:
+        notify(already_small_title(len(kept)), "\n".join(small[:4]), nid)
+    elif kept:
+        notify(done_title(fmt), "\n".join([f"{len(made)} saved."] + small[:3]), nid)
     elif len(made) == 1:
         notify_done(done_title(fmt), made[0], nid)
     else:
         notify(done_title(fmt), f"{len(made)} files saved" + (" in Downloads" if SAVED_ELSEWHERE else " next to the originals"), nid)
-    return 1 if failed else 0
+    # Nothing saved still ends with 1, so a caller knows that no file was made.
+    return 1 if failed or (kept and not made) else 0
 
 
 if __name__ == "__main__":

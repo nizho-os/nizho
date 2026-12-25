@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QJSEngine>
 #include <QStandardPaths>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -84,6 +85,33 @@ private slots:
         QCOMPARE(MediaArt::resolve(dir.filePath(QStringLiteral("loop/loop/to-a.png")), {}), QFileInfo(ok).canonicalFilePath());
         QVERIFY(QFile::link(QStringLiteral("self.png"), dir.filePath(QStringLiteral("self.png"))));
         QVERIFY(MediaArt::resolve(dir.filePath(QStringLiteral("self.png")), {}).isEmpty());   // and it ends
+    }
+    // Nizho's Firefox names its cover by the path inside its sandbox; the file is in the saved profile.
+    void coversOfTheSandboxedFirefox()
+    {
+        const QByteArray before = qgetenv("HOME");
+        const QString home = dir.filePath(QStringLiteral("home"));
+        qputenv("HOME", home.toUtf8());
+        const QString kept = home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/firefox-mpris");
+        const QString named = home + QStringLiteral("/.mozilla/firefox/firefox-mpris/");
+        QVERIFY(QDir().mkpath(kept));
+        QImage img(4, 4, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        QVERIFY(img.save(kept + QStringLiteral("/2_0.png")));
+        QVERIFY(img.save(home + QStringLiteral("/.local/share/nizho/firefox-profile/firefox/other.png")));
+        QVERIFY(QFile::link(QStringLiteral("/etc/hostname"), kept + QStringLiteral("/link.png")));
+        const QString found = MediaArt::resolve(named + QStringLiteral("2_0.png"), {});
+        const QString want = QFileInfo(kept + QStringLiteral("/2_0.png")).canonicalFilePath();
+        const QString gone = MediaArt::resolve(named + QStringLiteral("2_1.png"), {});
+        const QString link = MediaArt::resolve(named + QStringLiteral("link.png"), {});
+        const QString elsewhere = MediaArt::resolve(home + QStringLiteral("/.mozilla/firefox/other.png"), {});
+        const QString refused = MediaArt::resolve(named + QStringLiteral("2_0.png"), {QFileInfo(home).canonicalFilePath() + QStringLiteral("/.local")});
+        qputenv("HOME", before);
+        QCOMPARE(found, want);
+        QCOMPARE(gone, QString());
+        QCOMPARE(link, QString());
+        QCOMPARE(elsewhere, QString());   // only the folder Firefox keeps covers in
+        QCOMPARE(refused, QString());
     }
     // Network and FUSE mounts are never read, and nothing below one is even asked about: a server that
     // no longer answers would hold the thread for minutes.
@@ -208,6 +236,18 @@ private slots:
         QCOMPARE(Media::whyHidden(true, true, QStringLiteral("unknown"), false), QStringLiteral("unread"));   // PipeWire could not be read
         QCOMPARE(Media::whyHidden(true, true, QString(), false), QStringLiteral("unread"));
 
+        // The cases the quick settings are tested with, so the two can't come apart.
+        QFile table(QFINDTESTDATA("../../../scripts/qml/titles-hidden-cases.js"));
+        QVERIFY(table.open(QIODevice::ReadOnly));
+        const QVariantList cases = QJSEngine().evaluate(QString::fromUtf8(table.readAll()).remove(QStringLiteral(".pragma library")) + QStringLiteral(";CASES")).toVariant().toList();
+        QVERIFY(cases.size() > 10);
+        for (const QVariant &v : cases) {
+            const QVariantMap c = v.toMap();
+            const QString state = c.value(QStringLiteral("state")).toString(), list = c.value(QStringLiteral("captures")).toString();
+            QCOMPARE(Media::whyHidden(c.value(QStringLiteral("there")).toBool(), !state.isEmpty(), state, Media::sharedFrom(list)),
+                     c.value(QStringLiteral("why")).toString());
+        }
+
         const QString file = picture(QStringLiteral("secret.png"), 100, 100);
         Media media;
         auto nothingNamed = [&](const char *why) {
@@ -252,9 +292,38 @@ private slots:
         media.testDots(false, false, QString(), QStringLiteral("[]"));
         nothingNamed("off");
 
+        media.testCalm(50);
         dotsFine(media);
-        QCOMPARE(media.title(), QStringLiteral("Another secret"));
+        QTRY_COMPARE(media.title(), QStringLiteral("Another secret"));
         QTRY_VERIFY_WITH_TIMEOUT(!media.art().isEmpty(), 1500);
+    }
+    // The question "share your screen" records the screen for its previews and ends before the share
+    // itself is seen. In between nothing is named; seen in a VM on 25 December 2026, for 1.9 seconds.
+    void nothingIsNamedBetweenTheQuestionAndTheShare()
+    {
+        const QString screen = QStringLiteral("[{\"kind\":\"screen\"}]");
+        Media media;
+        media.testCalm(300);
+        media.testShow(QStringLiteral("Secret title"), QStringLiteral("Secret artist"), QString());
+        dotsFine(media);
+        QVERIFY(!media.hidden());   // no share seen: nothing to wait for
+        int named = 0;
+        media.testDots(true, true, QStringLiteral("ok"), screen);   // the question is open
+        connect(&media, &Media::changed, this, [&] { if (!media.hidden() || !media.title().isEmpty()) ++named; });
+        dotsFine(media);                                            // it was answered
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        QTest::qWait(150);
+        media.testDots(true, true, QStringLiteral("ok"), screen);   // the share is seen
+        QTest::qWait(400);                                          // the wait from before must not end it
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        dotsFine(media);
+        media.testDots(false, false, QString(), QStringLiteral("[]"));   // the dots go, for longer than the wait
+        QTest::qWait(400);
+        dotsFine(media);
+        QCOMPARE(media.hiddenWhy(), QStringLiteral("shared"));
+        QCOMPARE(named, 0);
+        QTRY_VERIFY(!media.hidden());
+        QCOMPARE(media.title(), QStringLiteral("Secret title"));
     }
     // The dots send State first and the list after it. Dots that come back to "ok" during a share
     // must not name the track between the two messages: a changed State alone is not an answer.
@@ -273,7 +342,9 @@ private slots:
         QVERIFY(media.hidden());
         QCOMPARE(named, 0);
         // the same State again is no change: an answer that was given still counts
+        media.testCalm(20);
         dotsFine(media);
+        QTRY_VERIFY(!media.hidden());
         media.testDotsSignal({{QStringLiteral("State"), QStringLiteral("ok")}});
         QVERIFY(!media.hidden());
         media.testDotsSignal({{QStringLiteral("Captures"), QStringLiteral("[{\"kind\":\"screen\"}]")}});
@@ -290,6 +361,7 @@ private slots:
     void icons()
     {
         qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+        qputenv("XDG_DATA_DIRS", dir.path().toUtf8());   // not the build computer's own firefox.desktop
         QDir(dir.path()).mkpath(QStringLiteral("applications"));
         write(QStringLiteral("applications/a.desktop"), "[Desktop Entry]\nIcon=my-icon\n[Other]\nIcon=no\n");
         write(QStringLiteral("applications/b.desktop"), "[Desktop Entry]\nIcon=/etc/hostname\n");
@@ -298,6 +370,44 @@ private slots:
         QCOMPARE(Media::iconName(QStringLiteral("../a")), QString());
         QCOMPARE(Media::iconName(QStringLiteral("/etc/passwd")), QString());
         QCOMPARE(Media::iconName(QString()), QString());
+        // Firefox says "firefox"; the image's desktop file is org.mozilla.firefox.desktop
+        write(QStringLiteral("applications/org.mozilla.firefox.desktop"), "[Desktop Entry]\nIcon=firefox-long\n");
+        QCOMPARE(Media::iconName(QStringLiteral("firefox")), QStringLiteral("firefox-long"));
+        write(QStringLiteral("applications/firefox.desktop"), "[Desktop Entry]\nIcon=firefox-short\n");
+        QCOMPARE(Media::iconName(QStringLiteral("firefox")), QStringLiteral("firefox-short"));
+    }
+    void appNames()
+    {
+        qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+        qputenv("XDG_DATA_DIRS", dir.path().toUtf8());
+        QDir(dir.path()).mkpath(QStringLiteral("applications"));
+        write(QStringLiteral("applications/n.desktop"), "[Other]\nName=no\n[Desktop Entry]\nGenericName=no\nName[ta]=no\nName= My\tApp \n[More]\nName=no\n");
+        write(QStringLiteral("applications/none.desktop"), "[Desktop Entry]\nIcon=a\n");
+        QCOMPARE(Media::appName(QStringLiteral("n")), QStringLiteral("My App"));
+        QCOMPARE(Media::appName(QStringLiteral("none")), QString());
+        QCOMPARE(Media::appName(QStringLiteral("missing")), QString());
+        QCOMPARE(Media::appName(QStringLiteral("../applications/n")), QString());
+        QCOMPARE(Media::appName(dir.path() + QStringLiteral("/applications/n")), QString());
+        QCOMPARE(Media::appName(QString()), QString());
+        // the image's own file, and the name Firefox gives there
+        QFile ours(QFINDTESTDATA("../../../system/org.mozilla.firefox.desktop"));
+        QVERIFY(ours.open(QIODevice::ReadOnly));
+        write(QStringLiteral("applications/org.mozilla.firefox.desktop"), ours.readAll());
+        QCOMPARE(Media::appName(QStringLiteral("org.mozilla.firefox")), QStringLiteral("Firefox"));
+        // the installed app's name goes first; a player without an installed app keeps its own
+        Media media;
+        media.testShow(QString(), QString(), QString());
+        dotsFine(media);
+        MediaPlayer *p = media.findChild<MediaPlayer *>();
+        auto shown = [&] { return media.players()[0].toMap().value(QStringLiteral("name")).toString() + QLatin1Char('|') + media.title(); };
+        p->identity = QStringLiteral("Mozilla org.mozilla.firefox");
+        p->setEntry(QStringLiteral("missing"));
+        QCOMPARE(shown(), QStringLiteral("Mozilla org.mozilla.firefox|Mozilla org.mozilla.firefox"));
+        p->setEntry(QStringLiteral("org.mozilla.firefox"));
+        QCOMPARE(shown(), QStringLiteral("Firefox|Firefox"));
+        QCOMPARE(p->desktopEntry, QStringLiteral("org.mozilla.firefox"));   // the icon still goes by it
+        media.testDots(false, false, QString(), QString());
+        QCOMPARE(shown(), QStringLiteral("|"));
     }
     void pictures()
     {

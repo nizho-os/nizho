@@ -2,8 +2,11 @@
 Description=Refresh Nizho update status
 
 [Timer]
-OnBootSec=20s
-OnUnitActiveSec=1h
+# Not at start: nizho-image-ref-check.service and nizho-update-trust.service start the status service then.
+# On the clock, so a computer that slept past the hour reads the status again when it wakes. A timer that
+# counts from the last run (OnUnitActiveSec=) stands still during sleep, and the apps refuse a status
+# older than 65 minutes (MAX_AGE in nizho-shell/nizho-update/src/status.rs).
+OnCalendar=hourly
 
 [Install]
 WantedBy=timers.target

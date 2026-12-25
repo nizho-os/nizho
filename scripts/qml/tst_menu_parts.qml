@@ -15,7 +15,7 @@ TestCase {
     P.Theme { id: light; dark: false }
     P.Theme { id: dark; dark: true }
 
-    Component { id: tileC; P.Tile { t: dark; width: 200; icon: "wifi-high"; title: "Wi-Fi"; detail: "Kaveri-5G"; on: true; arrowLabel: "Wi-Fi settings" } }
+    Component { id: tileC; P.Tile { t: dark; width: 200; icon: "wifi-high"; title: "Wi-Fi"; detail: "Home-5G"; on: true; arrowLabel: "Wi-Fi settings" } }
     Component { id: sliderC; P.SliderRow { t: dark; width: 408; icon: "speaker-high"; title: "Speakers"; percent: 64; muteButton: true; muteLabel: "Mute"; arrowLabel: "Sound settings" } }
     Component { id: rowC; P.MenuRow { t: dark; width: 408; iconName: "bell"; title: "Notifications" } }
     Component { id: halfC; P.HalfButton { t: light; width: 200; iconName: "clipboard-text"; title: "Clipboard" } }

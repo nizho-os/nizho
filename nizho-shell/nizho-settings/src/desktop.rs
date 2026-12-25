@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(CREST_SUBTITLE, "The tab at the top of the screen that shows what is playing.");
         let features = std::fs::read_to_string(root.join("docs/FEATURES.md")).unwrap();
         assert!(features.contains("- **Crest.**") && features.contains("Settings › Desktop"), "FEATURES says where Crest is turned off");
-        assert!(features.contains("the title can stay visible for about\n  a second"), "FEATURES says a title can stay for a moment when a share begins");
+        assert!(features.contains("the title can stay visible for a\n  moment"), "FEATURES says a title can stay for a moment when a share begins");
     }
 
     #[test]

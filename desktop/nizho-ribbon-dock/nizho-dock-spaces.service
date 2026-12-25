@@ -1,0 +1,10 @@
+[Unit]
+Description=Take the spaces switcher out of the top bar while the Ribbon Dock shows the desktops
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-dock-spaces sync
+
+[Install]
+WantedBy=graphical-session.target

@@ -102,7 +102,7 @@ This page becomes one of the most valuable things in the project.
 
 ## Ecosystem
 
-- Not an Nizho store. Capsule = curated Flathub: verified apps, update status,
+- Not an Nizho store. App Library = curated Flathub: verified apps, update status,
   trust indicators — layered on Flathub's AppStream metadata, not a new registry.
 
 ## UX / product

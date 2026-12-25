@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Nizho Wallpaper Location
-Comment=Fills in the dynamic wallpaper's place from the time zone, offline, unless you set your own
-Exec=/usr/libexec/nizho-wallpaper location
-OnlyShowIn=KDE;
-X-KDE-autostart-phase=2
-NoDisplay=true

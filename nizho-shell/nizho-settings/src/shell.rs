@@ -1,8 +1,8 @@
 //! The right side of the window: the ordinary pages in one scroller, and the pages that lay
-//! themselves out (Sound, Privacy) or stand inside another (Health, Share).
+//! themselves out (Sound, Privacy) or stand inside another (Health, Share, Touchpad).
 
 use crate::address::Part;
-use crate::{bluetooth, health, parts, privacy, share, sound, split, wifi};
+use crate::{bluetooth, health, parts, privacy, share, sound, split, touchpad, wifi};
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
 use libadwaita as adw;
@@ -21,6 +21,7 @@ pub struct Backends {
     pub current: Current,
     pub wifi: Arc<dyn wifi::Backend>,
     pub bluetooth: Arc<dyn bluetooth::Backend>,
+    pub touchpad: Arc<dyn touchpad::Backend>,
 }
 
 impl Backends {
@@ -33,6 +34,7 @@ impl Backends {
             current: Arc::new(share::current),
             wifi: Arc::new(wifi::System),
             bluetooth: Arc::new(bluetooth::System),
+            touchpad: Arc::new(touchpad::System),
         }
     }
 }
@@ -73,10 +75,15 @@ impl Shell {
         let privacy = privacy::Privacy::new(backends.privacy);
         root.add_named(privacy.widget(), Some("Privacy"));
 
-        let health = health::Health::new(backends.health);
+        let health = health::Health::new(backends.health, crate::more::health());
         let to_general = back.clone();
         health.on_back(move || to_general("General"));
         root.add_named(health.widget(), Some("Health"));
+
+        let touchpad = touchpad::Page::new(backends.touchpad);
+        let to_devices = back.clone();
+        touchpad.on_back(move || to_devices("Devices"));
+        root.add_named(touchpad.widget(), Some("Touchpad"));
 
         let share = share::Share::new(backends.share);
         let share_head = adw::Bin::new();
@@ -85,12 +92,12 @@ impl Shell {
         let column = gtk4::Box::new(Orientation::Vertical, 22);
         column.append(&share_head);
         column.append(share.widget());
-        let view = split::sub_page("Share Wi-Fi", &button, &[column.upcast()]);
+        let view = split::sub_page("Share Wi-Fi", &button, &[(column.upcast(), crate::columns::Place::Any)]);
         view.set_vexpand(true);
         root.add_named(&view, Some("Share"));
 
         // The widgets hold only weak links to their page: the shell keeps them all.
-        let keep = health.clone();
+        let keep = (health.clone(), touchpad.clone());
         root.connect_destroy(move |_| { let _ = &keep; });
 
         Shell { root, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
@@ -114,6 +121,7 @@ impl Shell {
                 self.privacy.widget().set_show_content(true);
             }
             Part::Health => self.root.set_visible_child_name("Health"),
+            Part::Touchpad => self.root.set_visible_child_name("Touchpad"),
             Part::Share => self.share_wifi(),
         }
     }
@@ -179,6 +187,7 @@ mod tests {
             current: Arc::new(|| Ok(Some(fake::Share::network("wpa")))),
             wifi: Arc::new(fake_net::Wifi::new("wifi")),
             bluetooth: Arc::new(fake_net::Bluetooth::new("devices")),
+            touchpad: Arc::new(fake::Touchpad::new(5)),
         }
     }
 
@@ -201,7 +210,8 @@ mod tests {
     #[test]
     fn every_wired_address_has_a_sidebar_row_and_a_search_word() {
         for (want, word) in [("Sound", "speaker"), ("Privacy", "privacy"), ("Privacy/dns", "dns"), ("Privacy/activity", "activity"),
-                             ("Privacy/apps", "permissions"), ("General/health", "health"), ("Wi-Fi/share", "wifi"), ("Bluetooth", "bluetooth")] {
+                             ("Privacy/apps", "permissions"), ("General/health", "health"), ("Wi-Fi/share", "wifi"), ("Bluetooth", "bluetooth"),
+                             ("Devices/touchpad", "gestures"), ("Devices/touchpad", "touchpad"), ("Devices/touchpad", "tapping")] {
             let (page, _) = address::resolve(want);
             assert!(PAGES.iter().any(|p| p.name == page), "{want}");
             assert!(found(word).contains(&page), "{want}: '{word}' finds {:?}", found(word));
@@ -239,12 +249,15 @@ mod tests {
         opens(&shell, "General/health", "Health");
         assert_eq!(found("health"), ["General"]);
         assert_eq!(found("temperature"), ["General"]);
+        // Touchpad, inside Devices.
+        opens(&shell, "Devices/touchpad", "Touchpad");
+        assert_eq!(found("touchpad gestures"), ["Devices"]);
         // Share, inside Internet.
         opens(&shell, "Wi-Fi/share", "Share Wi-Fi");
         let mut words = Vec::new();
         shown(shell.widget().upcast_ref(), &mut words);
         assert_eq!(words.iter().filter(|w| w.starts_with("Share")).count(), 1, "one title: {words:?}");
-        assert_eq!(words.iter().filter(|w| *w == "Kaveri-5G").count(), 1, "{words:?}");
+        assert_eq!(words.iter().filter(|w| *w == "Home-5G").count(), 1, "{words:?}");
         assert_eq!(found("wifi"), ["Wi-Fi"]);
         opens(&shell, "Wi-Fi", "Wi-Fi");
         opens(&shell, "Bluetooth", "Bluetooth");
@@ -355,7 +368,7 @@ mod tests {
         choose("Banyan-5G");
         button(&root, "Connect").emit_clicked();
         settle();
-        choose("Kaveri-5G");
+        choose("Home-5G");
         button(&root, "Disconnect").emit_clicked();
         settle();
         assert_eq!(calls(&backend.calls, "read"), ["connect /p/2", "disconnect"]);

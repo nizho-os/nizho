@@ -43,9 +43,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared: SharedState = Arc::new(tokio::sync::RwLock::new(NizhodState::default()));
 
     let enforcement_lock = Arc::new(tokio::sync::Mutex::new(()));
-    let failed = reconcile::reconcile(&enforcers, &shared, true).await;
+    let failed = reconcile::reconcile_at_start(&enforcers, &shared).await;
     // Plain counts only: Nizho never presents privacy as a score.
     log::log_event("system", "ready", &match failed.len() {
+        0 if shared.read().await.real_mac_chosen =>
+            "Startup check finished: every setting confirmed, except that a network set to use the real address sees it".to_string(),
         0 => "Startup check finished: every setting confirmed".to_string(),
         1 => "Startup check finished: 1 setting not confirmed".to_string(),
         n => format!("Startup check finished: {n} settings not confirmed"),
@@ -63,6 +65,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .await?;
 
+    // Nobody listened to firewalld until now, so what the first pass could not confirm is looked at once more.
+    if failed.iter().any(|name| name == "firewall") {
+        firewall_changed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     // Check the firewall when firewalld reports a change (the full check also runs every 10 minutes).
     firewalld_watch::spawn(enforcers.clone(), shared.clone(), enforcement_lock.clone(), firewall_changed, firewall_watching);
 

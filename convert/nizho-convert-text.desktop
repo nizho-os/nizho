@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Service
 MimeType=text/plain;
+ExcludeServiceTypes=application/rtf,text/rtf
 Actions=docx;pdf;odt;
 X-KDE-Submenu=Convert to
 X-KDE-Priority=TopLevel

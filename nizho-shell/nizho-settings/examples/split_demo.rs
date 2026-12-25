@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/columns.rs"]
+mod columns;
 #[path = "../src/parts.rs"]
 mod parts;
 #[path = "../src/split.rs"]
@@ -75,10 +77,10 @@ fn groups(connected: &str) -> Vec<Group> {
     let mut here = network("here", "wifi-high", "strong signal", connected, None, true);
     here.sub = Some("Connected".into());
     here.strong = true;
-    let long = connected != "Kaveri-5G";
+    let long = connected != "Home-5G";
     let nearby = vec![
         network("banyan", "wifi-high", "strong signal", if long { "Sri Lakshmi Vilas Residency Guest 1st" } else { "Banyan-5G" }, Some("Saved"), true),
-        network("kaapi", "wifi-high", "strong signal", if long { "காவேரி விருந்தினர் இல்லம்" } else { "Filter Kaapi Guest" }, Some("Open"), false),
+        network("kaapi", "wifi-high", "strong signal", if long { "பூங்கா விருந்தினர் இல்லம்" } else { "Filter Kaapi Guest" }, Some("Open"), false),
         network("hostel", "wifi-medium", "medium signal", "Hostel Block C", None, true),
         network("nila", "wifi-medium", "medium signal", "Nila-2G", None, true),
         network("print", "wifi-low", "weak signal", "Print room", None, true),
@@ -114,19 +116,19 @@ fn wifi(name: &str) -> Split {
         ]).upcast(),
         forget.upcast(),
     ];
-    split.set_details(name, &parts::name_header("wifi-high", name, "Connected. Strong signal.", "ic-hi"), &body);
+    split.set_columns(name, &parts::name_header("wifi-high", name, "Connected. Strong signal.", "ic-hi"), body.into_iter().map(|part| (part, columns::Place::Any)));
     split
 }
 
 fn off() -> adw::ToolbarView {
     let on = parts::button("Turn on Wi-Fi", Kind::Ink, None);
     on.set_halign(gtk4::Align::Start);
-    let more = parts::icon_button("dots-three", "Choices for Kaveri-5G");
+    let more = parts::icon_button("dots-three", "Choices for Home-5G");
     let body: Vec<gtk4::Widget> = vec![
         parts::empty("wifi-slash", "Wi-Fi is off", "This computer doesn't look for networks, and the hotspot can't be used.").upcast(),
         on.upcast(),
         parts::section("Online now by", vec![parts::entry("computer-tower", "Cable", Some("Wired connection 1"), Some(parts::label("Connected", "t-small").upcast_ref()))]).upcast(),
-        parts::section("Saved networks", vec![parts::entry("wifi-high", "Kaveri-5G", None, Some(more.upcast_ref()))]).upcast(),
+        parts::section("Saved networks", vec![parts::entry("wifi-high", "Home-5G", None, Some(more.upcast_ref()))]).upcast(),
     ];
     split::whole_page("Wi-Fi", Some(&parts::switch("Wi-Fi", false)), &body)
 }
@@ -146,7 +148,7 @@ fn build(app: &adw::Application) {
         .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
         .unwrap_or((1096, 620));
 
-    let split = (view != "off").then(|| wifi(if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Kaveri-5G" }));
+    let split = (view != "off").then(|| wifi(if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Home-5G" }));
     let page: gtk4::Widget = match &split {
         Some(split) => split.widget().clone().upcast(),
         None => off().upcast(),

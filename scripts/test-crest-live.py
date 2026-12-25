@@ -23,7 +23,7 @@ the processes it started are stopped. It refuses to run if its bus address is un
 OpenGL is forced to Mesa's llvmpipe, the driver of a virtual machine, so the limits are the ones of
 the VM checkpoint: after the first opening at most 70 MiB, no growth per opening, first frame within
 25 ms, a second press of the shortcut turns the motion round within 30 ms, the panel opens on
-KWin's active output, and the outline is one device pixel wide at 100, 125 and 150 %.
+KWin's active output, and the outline is one device pixel wide at 100, 125, 150 and 250 %.
 Numbers from this script are host numbers, not numbers of the image.
 """
 import json
@@ -355,9 +355,13 @@ def media_checks(binary, extra):
         check(bool(after) and not [e for e in after if e["ev"] == "art" or e["titleChars"] or e["art"]],
               "a new track while it is shared: still nothing, and no picture is read")
         n = len(s.events())
+        t0 = time.monotonic()
         send(dots, captures=screen.replace("screen", "camera"), brand=BRAND)
-        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
-        check(bool(got) and got["titleChars"] == len("Another secret"), "the recording ends (camera and microphone go on): the title is back")
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 9, n)
+        took = time.monotonic() - t0
+        # five seconds first: between the share question and the share the dots report nothing for a moment
+        check(bool(got) and got["titleChars"] == len("Another secret") and 4.5 <= took <= 7,
+              "the recording ends (camera and microphone go on): the title is back after %.1f s (4.5 to 7)" % took)
         n = len(s.events())
         send(dots, captures="not json", brand=BRAND)
         got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden"), 5, n)
@@ -388,7 +392,7 @@ def media_checks(binary, extra):
         dots = player(s, "dots", status="Stopped")
         n = len(s.events())
         send(dots, captures="[]", brand=BRAND)
-        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 5, n)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 12, n)
         check(bool(got) and got["titleChars"] == len("Another secret"), "new dots with a reading and no capture: the title is back")
         # dots that own their name before they can answer (a slow sign-in), and then send nothing:
         # Crest asks again by itself after some seconds
@@ -400,7 +404,7 @@ def media_checks(binary, extra):
         got = s.wait(lambda e: e["ev"] == "media" and e.get("why") == "unread", 5, n)
         check(bool(got), "dots that are there but do not answer: hidden, no reading")
         send(dots, captures="[]", announce=False, brand=BRAND)
-        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 9, n)
+        got = s.wait(lambda e: e["ev"] == "media" and e.get("hidden") is False, 16, n)
         check(bool(got) and got["titleChars"] == len("Another secret"), "they can answer a moment later and say nothing: Crest asks again, the title is back")
         send(p, set={"art": ""})
 
@@ -448,6 +452,15 @@ def media_checks(binary, extra):
         p.wait()
         time.sleep(1.5)
         check(not tab_shown(s), "the player is killed: the tab goes at once")
+
+        # a player that has its name before it answers (Firefox): asked again, so nothing is missed
+        n = len(s.events())
+        slow = player(s, "slow", late=0.3, title="Slow start")
+        got = s.wait(lambda e: e["ev"] == "media" and e["live"] and e["titleChars"] == len("Slow start"), 4, n)
+        check(bool(got) and tab_shown(s), "a player that answers a moment after it took its name: the tab is there")
+        slow.kill()
+        slow.wait()
+        time.sleep(1)
 
         # a recording that is already running when Crest starts
         send(dots, captures='[{"kind":"screen","name":"Recorder","source":"program","path":null,"app_id":null,"since":0}]', brand=BRAND)
@@ -684,13 +697,13 @@ def main():
     finally:
         s.close()
 
-    # ---- one screen: the outline is one device pixel wide at 100, 125 and 150 % ----
+    # ---- one screen: the outline is one device pixel wide at 100, 125, 150 and 250 % ----
     if not (shutil.which("kscreen-doctor") and shutil.which("spectacle")):
         print("SKIP  edges: needs kscreen-doctor and spectacle")
     else:
         s = Session(1)
         try:
-            for scale in ("1", "1.25", "1.5"):
+            for scale in ("1", "1.25", "1.5", "2.5"):   # at 250 % the screen is narrower than the full panel
                 subprocess.run(["kscreen-doctor", "output.Virtual-0.scale." + scale], env=s.env, capture_output=True, timeout=15)
                 time.sleep(1)
                 s.start_crest(binary, *extra)
@@ -709,6 +722,7 @@ def main():
                     continue
                 x0, x1 = min(p[0] for p in solid), max(p[0] for p in solid)
                 y1 = max(p[1] for p in solid)
+                check(x0 > 0 and x1 < len(rows[0]) - 1, "%d %%: the panel is inside the screen (%d to %d of %d)" % (k * 100, x0, x1, len(rows[0])))
                 face = rows[int(50 * k)][(x0 + x1) // 2]
                 col = x1 - int(300 * k)   # through the straight part of the lower edge
                 mid = int(180 * k)        # through both walls

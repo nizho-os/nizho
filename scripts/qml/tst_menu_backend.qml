@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../desktop/plasma-quicksettings/contents/ui/backend" as B
+import "titles-hidden-cases.js" as Hidden
 
 // The menu's adapters against stand-ins for Plasma's modules (scripts/qml/fakes, made-up values): what each one
 // reads and what it asks the system to do. That the real modules have these names is
@@ -21,6 +22,123 @@ TestCase {
     Component { id: notesC; B.Notes {} }
 
     Component { id: commandsC; B.Commands {} }
+    Component { id: capturesC; B.CaptureList {} }
+    Component { id: mediaC; B.Media {} }
+
+    // The privacy dots as they would be on the bus: there or not, and what they report ("" = no answer).
+    function dots(list, there, state, captures) {
+        list.watcher.registered = there
+        if (!there) return
+        var p = {}
+        if (state !== "") p.State = state
+        if (captures !== "") p.Captures = captures
+        list.state.properties = p
+    }
+
+    // The same cases as Crest's.
+    function test_titles_are_hidden_as_in_crest() {
+        verify(Hidden.CASES.length > 10)
+        for (var i = 0; i < Hidden.CASES.length; i++) {
+            var c = Hidden.CASES[i], list = createTemporaryObject(capturesC, this)
+            compare(list.titlesHidden, "off")
+            dots(list, c.there, c.state, c.captures)
+            tryCompare(list, "titlesHidden", c.why, 1000, JSON.stringify(c))
+        }
+    }
+
+    function test_titles_stay_hidden_until_the_dots_are_read() {
+        var list = createTemporaryObject(capturesC, this)
+        dots(list, true, "ok", "[]")
+        compare(list.titlesHidden, "unread")
+        tryCompare(list, "titlesHidden", "")
+        // The dots stop and come back: what they said before no longer counts.
+        list.watcher.registered = false
+        compare(list.titlesHidden, "off")
+        list.watcher.registered = true
+        compare(list.titlesHidden, "unread")
+        wait(400)
+        compare(list.titlesHidden, "unread")
+        // A new reading comes as State first, then the list. Nothing is shown in between.
+        dots(list, true, "unknown", "[]")
+        wait(400)
+        dots(list, true, "ok", "[]")
+        compare(list.titlesHidden, "unread")
+        dots(list, true, "ok", '[{"kind":"screen","name":"OBS"}]')
+        tryCompare(list, "titlesHidden", "shared")
+        compare(list.captures.length, 1)
+        // Sharing starts while a title is shown: gone at once.
+        list.calm.interval = 50
+        dots(list, true, "ok", "[]")
+        tryCompare(list, "titlesHidden", "")
+        dots(list, true, "ok", '[{"kind":"screen","name":"OBS"}]')
+        compare(list.titlesHidden, "shared")
+    }
+
+    // The question "share your screen" records the screen and ends before the share itself is seen.
+    function test_titles_stay_hidden_between_the_question_and_the_share() {
+        var screen = '[{"kind":"screen"}]', list = createTemporaryObject(capturesC, this), named = 0
+        list.calm.interval = 300
+        dots(list, true, "ok", "[]")
+        tryCompare(list, "titlesHidden", "", 450)    // no share seen: nothing to wait for
+        dots(list, true, "ok", screen)
+        compare(list.titlesHidden, "shared")
+        list.titlesHiddenChanged.connect(function () { if (list.titlesHidden === "") named++ })
+        dots(list, true, "ok", "[]")                 // the question was answered
+        compare(list.titlesHidden, "shared")
+        wait(150)
+        dots(list, true, "ok", screen)               // the share is seen
+        wait(400)
+        dots(list, true, "ok", "[]")                 // the service goes, for longer than the wait, and comes back
+        list.watcher.registered = false
+        wait(400)
+        dots(list, true, "ok", "[]")
+        wait(400)
+        compare(list.titlesHidden, "shared")
+        compare(named, 0)
+        tryCompare(list, "titlesHidden", "")
+    }
+
+    function test_media_names_nothing_while_hidden() {
+        var m = createTemporaryObject(mediaC, this)
+        compare(m.title + m.detail, "")    // until it is told that it may
+        for (var why of ["shared", "off", "unread"]) {
+            m.hiddenWhy = ""
+            compare(m.title, "Nila Vellai")
+            compare(m.detail, "Elisa, Thendral")
+            m.hiddenWhy = why
+            compare(m.title + m.detail, "")
+            compare(m.present && m.playing && m.canBack && m.canForward && m.canToggle, true)
+        }
+        m.toggle()
+        compare(m.playing, false)
+    }
+
+    // An installed app is called by its own name, any other player by the name it gives.
+    function test_a_player_is_named_after_its_app() {
+        var m = createTemporaryObject(mediaC, this)
+        m.hiddenWhy = ""
+        function playing(entry, track) {
+            var p = m.model.make(2)
+            p.identity = "Mozilla org.mozilla.firefox"
+            p.desktopEntry = entry
+            p.track = track
+            m.model.currentPlayer = p
+            return m.title + "|" + m.detail
+        }
+        compare(playing("org.mozilla.firefox", "Nila Vellai"), "Nila Vellai|Firefox, Thendral")
+        compare(playing("org.example.long", "Nila Vellai"), "Nila Vellai|Long Player, Thendral")
+        compare(playing("org.mozilla.firefox", ""), "Firefox|Thendral")
+        compare(playing("not.there", "Nila Vellai"), "Nila Vellai|Mozilla org.mozilla.firefox, Thendral")
+        // a path, or nothing: not even looked up
+        for (var none of ["", "/usr/share/applications/org.mozilla.firefox", "../org.mozilla.firefox", undefined]) {
+            compare(playing(none, "Nila Vellai"), "Nila Vellai|Mozilla org.mozilla.firefox, Thendral")
+            compare(m.installed.favorites.length, 0)
+        }
+        playing("org.mozilla.firefox", "Nila Vellai")
+        m.hiddenWhy = "shared"
+        compare(m.app + m.title + m.detail, "")
+        compare(m.installed.favorites.length, 0)
+    }
 
     // Phone linking is on the Devices page of Settings.
     function test_the_phone_tile_opens_devices() {
@@ -35,7 +153,7 @@ TestCase {
         var n = createTemporaryObject(networkC, this)
         compare(n.hasWifi, true)
         compare(n.wifiOn, true)
-        tryCompare(n, "wifiName", "Kaveri-5G")
+        tryCompare(n, "wifiName", "Home-5G")
         compare(n.strength, 82)
         compare(n.wired, false)
         n.setWifi(false)

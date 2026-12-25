@@ -286,7 +286,7 @@ impl Notifier {
         let critical = if is_down && lasted && !self.fired_this_episode && self.rate_ok(now) {
             Some(Notification {
                 summary: "A privacy setting needs attention".to_string(),
-                body: format!("Needs attention: {}. The Privacy Dashboard shows it.", down.join(", ")),
+                body: format!("Needs attention: {}. Privacy in Settings shows it.", down.join(", ")),
                 critical: true,
             })
         } else {
@@ -400,6 +400,11 @@ pub struct PortalOffer {
 pub const ACTION_PAUSE: &str = "pause";
 pub const ACTION_DECLINE: &str = "no";
 
+/// While the first-apps window is on its Wi-Fi page it asks the same question itself.
+pub fn offer_now(action: PortalAction, window_is_asking: bool) -> bool {
+    action == PortalAction::Offer && !window_is_asking
+}
+
 pub fn portal_offer(connection: &str) -> PortalOffer {
     PortalOffer {
         summary: "This network needs a sign-in page".to_string(),
@@ -419,33 +424,8 @@ fn shown_name(name: &str) -> String {
     out
 }
 
-/// Arguments for `nmcli` that switch encrypted DNS off on the running
-/// connection only. The saved profile is not touched, and the setting ends when
-/// the link goes down. (resolvectl is not used: NetworkManager overwrites it.)
-/// nizhod sends every name to the encrypted server alone (the "~." routing
-/// domain), so the paused connection gets "~." too, or the sign-in page's name
-/// would still go only to a server the network blocks. NetworkManager refuses the
-/// whole change for a family whose method takes no search domain (IPv6 disabled),
-/// so `methods` is what `methods_args` printed: the IPv4 method, then the IPv6 one.
-/// When it could not be read, only IPv4 gets the domain.
-pub fn pause_args(iface: &str, methods: Option<&str>) -> Vec<String> {
-    let mut lines = methods.unwrap_or("auto").lines().map(str::trim);
-    let (ipv4, ipv6) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
-    let mut args = vec!["device", "modify", iface, "connection.dns-over-tls", "no"];
-    if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
-    if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
-    args.into_iter().map(String::from).collect()
-}
-
-/// Arguments for `nmcli` that print the UUID of the connection on an interface.
-pub fn uuid_args(iface: &str) -> Vec<String> {
-    ["-g", "GENERAL.CON-UUID", "device", "show", iface].map(String::from).to_vec()
-}
-
-/// Arguments for `nmcli` that print a connection's IPv4 and IPv6 methods, one per line.
-pub fn methods_args(uuid: &str) -> Vec<String> {
-    ["-g", "ipv4.method,ipv6.method", "connection", "show", "uuid", uuid].map(String::from).to_vec()
-}
+#[cfg(test)]
+use nizho_shell_common::dns_pause::pause_args;
 
 /// Arguments for `nmcli` that re-apply the saved profile to the running connection.
 pub fn reapply_args(iface: &str) -> Vec<String> {
@@ -845,5 +825,12 @@ mod tests {
         for bad in ["", "   ", "file:///etc/passwd", "ftp://x", "--help", "javascript:alert(1)"] {
             assert_eq!(sign_in_uri(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_tray_stays_quiet_while_the_window_asks() {
+        assert!(offer_now(PortalAction::Offer, false));
+        assert!(!offer_now(PortalAction::Offer, true));
+        assert!(!offer_now(PortalAction::Nothing, false));
     }
 }

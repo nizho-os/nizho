@@ -2,42 +2,42 @@
   <title id="title">Nizho App Library</title>
   <defs>
     <linearGradient id="inside" x1="64" y1="19" x2="64" y2="35" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#003e2d"/>
-      <stop offset="1" stop-color="#007253"/>
+      <stop stop-color="#894837"/>
+      <stop offset="1" stop-color="#c06249"/>
     </linearGradient>
     <linearGradient id="loop" x1="40" y1="35" x2="84" y2="4" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#008360"/>
-      <stop offset=".24" stop-color="#00bb83"/>
-      <stop offset=".46" stop-color="#4be5ad"/>
-      <stop offset=".69" stop-color="#00ae79"/>
-      <stop offset="1" stop-color="#006349"/>
+      <stop stop-color="#d16b4f"/>
+      <stop offset=".24" stop-color="#fa9073"/>
+      <stop offset=".46" stop-color="#febfa7"/>
+      <stop offset=".69" stop-color="#f0886b"/>
+      <stop offset="1" stop-color="#b05b44"/>
     </linearGradient>
     <linearGradient id="body" x1="24" y1="32" x2="98" y2="117" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#00c681"/>
-      <stop offset=".28" stop-color="#008660"/>
-      <stop offset=".64" stop-color="#005954"/>
-      <stop offset="1" stop-color="#039577"/>
+      <stop stop-color="#ff997d"/>
+      <stop offset=".28" stop-color="#d36d51"/>
+      <stop offset=".64" stop-color="#a25b47"/>
+      <stop offset="1" stop-color="#df785c"/>
     </linearGradient>
     <radialGradient id="depth" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(69 75) rotate(-26) scale(62 42)">
-      <stop stop-color="#003931" stop-opacity=".88"/>
-      <stop offset=".48" stop-color="#003731" stop-opacity=".53"/>
-      <stop offset="1" stop-color="#003731" stop-opacity="0"/>
+      <stop stop-color="#824838" stop-opacity=".88"/>
+      <stop offset=".48" stop-color="#7f4738" stop-opacity=".53"/>
+      <stop offset="1" stop-color="#7f4738" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="78" y1="99" x2="83" y2="124">
-      <stop stop-color="#098476"/>
-      <stop offset="1" stop-color="#004c52"/>
+      <stop stop-color="#ce7158"/>
+      <stop offset="1" stop-color="#965543"/>
     </linearGradient>
     <linearGradient id="ribbon" gradientUnits="userSpaceOnUse" x1="16" y1="113" x2="115" y2="90">
-      <stop stop-color="#008866"/>
-      <stop offset=".4" stop-color="#00b689"/>
-      <stop offset=".68" stop-color="#adffda"/>
-      <stop offset=".85" stop-color="#77eeba"/>
-      <stop offset="1" stop-color="#38c89c"/>
+      <stop stop-color="#d56f53"/>
+      <stop offset=".4" stop-color="#f78e71"/>
+      <stop offset=".68" stop-color="#ffe4d7"/>
+      <stop offset=".85" stop-color="#ffccb7"/>
+      <stop offset="1" stop-color="#fea086"/>
     </linearGradient>
     <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="47" y1="116" x2="43" y2="106">
-      <stop stop-color="#4df2be"/>
-      <stop offset=".24" stop-color="#00a583"/>
-      <stop offset="1" stop-color="#44e4a8"/>
+      <stop stop-color="#fecbb7"/>
+      <stop offset=".24" stop-color="#eb8366"/>
+      <stop offset="1" stop-color="#febda5"/>
     </linearGradient>
     <path id="bag" d="M30 34H98C104.6 34 108 38 108.8 44.8L116.8 108C117.75 115.8 113.6 121 106 121H22C14.4 121 10.25 115.8 11.2 108L19.2 44.8C20 38 23.4 34 30 34Z"/>
   </defs>

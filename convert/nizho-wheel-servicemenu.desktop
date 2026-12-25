@@ -1,15 +1,11 @@
 [Desktop Entry]
 Type=Service
-MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/avif;application/pdf;audio/mpeg;audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/ogg;text/plain;
-Actions=wheel;wheel_edit;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/bmp;image/tiff;image/avif;application/pdf;audio/mpeg;audio/x-wav;audio/wav;audio/flac;audio/x-flac;audio/ogg;audio/opus;audio/mp4;audio/x-m4a;audio/aac;video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/ogg;text/plain;application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;application/vnd.oasis.opendocument.presentation;
+ExcludeServiceTypes=application/vnd.ms-word.document.macroEnabled.12,application/msword-template,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel.sheet.binary.macroEnabled.12,application/vnd.ms-excel.addin.macroEnabled.12,application/vnd.ms-powerpoint.presentation.macroEnabled.12
+Actions=wheel;
 X-KDE-Priority=TopLevel
 
 [Desktop Action wheel]
 Name=Convert with the format wheel
 Exec=nizho-wheel --files %F
 Icon=document-export
-
-[Desktop Action wheel_edit]
-Name=Edit with the edit wheel
-Exec=nizho-wheel --edit --files %F
-Icon=document-edit

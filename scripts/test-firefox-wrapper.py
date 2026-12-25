@@ -5,10 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
+import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -18,6 +22,34 @@ CACHE = '.cache/nizho-firefox'
 
 APP_ID = 'org.nizho.SandboxedFirefox'
 HOST_BUS = f'/run/user/{os.getuid()}/bus'
+# Everything the browser may ask of the desktop. A longer list opens the sandbox further.
+_DESK = 'org.freedesktop.portal.Desktop'
+_PATH = '@/org/freedesktop/portal/desktop'
+PROXY_RULES = [
+    '--filter',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.OpenFile{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.SaveFile{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.SaveFiles{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Camera.AccessCamera{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Camera.OpenPipeWireRemote{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.CreateSession{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.SelectSources{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.Start{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.OpenPipeWireRemote{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.OpenURI.SchemeSupported{_PATH}',
+    f'--call={_DESK}=org.freedesktop.DBus.Properties.Get{_PATH}',
+    f'--call={_DESK}=org.freedesktop.DBus.Properties.GetAll{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Request.Close{_PATH}/request/*',
+    f'--call={_DESK}=org.freedesktop.portal.Session.Close{_PATH}/session/*',
+    f'--broadcast={_DESK}=org.freedesktop.portal.Request.*{_PATH}/request/*',
+    f'--broadcast={_DESK}=org.freedesktop.portal.Session.*{_PATH}/session/*',
+]
+
+# Added only when the desktop was told to ask about terminal and LibreOffice links.
+OPEN_LINKS = f'--call={_DESK}=org.freedesktop.portal.OpenURI.OpenURI{_PATH}'
+
+# Names the browser may take on the desktop's bus. Never for a private session.
+OWN_NAMES = ['--own=org.mozilla.firefox.*', '--own=org.mpris.MediaPlayer2.firefox.*']
 
 
 def host_has_portal_inputs():
@@ -62,16 +94,18 @@ if '/.flatpak-info' in args:
         info.write(os.read(fd, 4096))
 if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
     sys.exit(1)
+if '--info-fd' in args:
+    # The proxy's sandbox reports its process number first: bubblewrap writes it before the program inside starts.
+    os.write(int(args[args.index('--info-fd') + 1]), json.dumps({'child-pid': os.getpid()}).encode())
 print(json.dumps(args), flush=True)
 if '--info-fd' in args:
-    # The proxy's sandbox: reports its process number and runs until the wrapper stops it.
-    os.write(int(args[args.index('--info-fd') + 1]), json.dumps({'child-pid': os.getpid()}).encode())
-    time.sleep(10)
+    time.sleep(10)  # It runs until the wrapper stops it.
 """)
         fake.chmod(0o755)
         # Stands in for the desktop's answer about light or dark.
         busctl = self.bin / 'busctl'
-        busctl.write_text('#!/bin/sh\n[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
+        busctl.write_text('#!/bin/sh\ncase "$*" in *" SetPermission "*) exit "${FAKE_NO_STORE:-0}";; esac\n'
+                          '[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
         busctl.chmod(0o755)
         # Stands in for the user's service manager: notes the unit and runs the command.
         scope = self.bin / 'systemd-run'
@@ -97,6 +131,13 @@ os.execvp(args[0], args)
         scope.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
+        # Its folder for the filtered sockets and the start lock is the one thing changed, so that a real
+        # Firefox or a second copy of these tests is not in the way.
+        self.folder = self.root / 'sockets'
+        line, text = 'PROXY_DIR="/run/user/${UID}/nizho-firefox"\n', self.wrapper.read_text()
+        self.assertEqual(text.count(line), 1)
+        self.wrapper = self.root / 'nizho-firefox'
+        self.wrapper.write_text(text.replace(line, f'PROXY_DIR="{self.folder}"\n'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
                         FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'))
@@ -134,7 +175,7 @@ os.execvp(args[0], args)
         expected = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR',
                     'WAYLAND_DISPLAY', 'MOZ_ENABLE_WAYLAND', 'MOZ_LEGACY_HOME', 'PULSE_SERVER'}
         if PORTAL:
-            expected.add('DBUS_SESSION_BUS_ADDRESS')
+            expected |= {'DBUS_SESSION_BUS_ADDRESS', 'GIO_USE_PORTALS'}
         self.assertEqual(names, expected)
         self.assertNotIn('synthetic-secret', args)
         self.assertIn('--new-session', args)
@@ -144,8 +185,9 @@ os.execvp(args[0], args)
         args = json.loads(self.run_wrapper().stdout)
         runtime = f'/run/user/{os.getuid()}'
         binds = [(args[i + 1], args[i + 2]) for i, arg in enumerate(args) if arg == '--bind-try']
-        for socket in [f'{runtime}/pulse/native', f'{runtime}/pipewire-0']:
-            self.assertIn((socket, socket), binds)
+        self.assertIn((f'{runtime}/pulse/native',) * 2, binds)
+        # With PipeWire's own socket a program can open every camera without anyone being asked.
+        self.assertNotIn('pipewire', '\n'.join(args))
         self.assertNotIn((runtime, runtime), binds)
         self.assertNotIn((f'{runtime}/pulse', f'{runtime}/pulse'), binds)
         pos = args.index('PULSE_SERVER')
@@ -292,6 +334,20 @@ os.execvp(args[0], args)
                                                           'subsystem_device', 'revision', 'class'])
             self.assertNotIn('/sys', [src for flag in ['--bind', '--ro-bind'] for src, _ in self.pairs(args, flag)])
 
+    def test_the_graphics_card_has_the_name_of_its_driver(self):
+        # Intel's video driver crashes in Firefox when this link is missing. Needs a card, so CI skips it.
+        args = json.loads(self.run_wrapper().stdout)
+        devices = self.pairs(args, '--dev-bind')
+        if not devices:
+            self.skipTest('no graphics card to pass in')
+        dev = os.path.realpath('/sys/class/drm/%s/device' % os.path.basename(devices[0][0]))
+        self.assertIn((os.readlink(dev + '/driver'), dev + '/driver'), self.pairs(args, '--symlink'))
+
+    def test_the_card_part_of_the_wrapper_adds_the_driver_link(self):
+        # The same without a card: the line itself has to be there, after the bus link.
+        text = (REPO / 'system/nizho-firefox').read_text()
+        self.assertLess(text.index('"$dev/subsystem")'), text.index('--symlink "$f" "$dev/driver"'))
+
     def test_symlinked_profile_folder_is_refused(self):
         outside = self.root / 'outside'
         outside.mkdir()
@@ -348,7 +404,7 @@ os.execvp(args[0], args)
             self.assertNotIn('/.flatpak-info', joined)
             for flag in ['--bind', '--bind-try', '--ro-bind', '--ro-bind-try']:
                 self.assertNotIn(HOST_BUS, [src for src, _ in self.pairs(args, flag)])
-            expected = [f'{runtime}/wayland-0', f'{runtime}/pipewire-0', f'{runtime}/pulse/native']
+            expected = [f'{runtime}/wayland-0', f'{runtime}/pulse/native']
             self.assertEqual(sorted(dst for _, dst in self.pairs(args, '--bind-try')), sorted(expected))
             # The network namespace was shared before and still is; the other namespaces stay.
             unshare = sorted(a for a in args if a.startswith('--unshare') or a == '--share-net')
@@ -364,7 +420,7 @@ os.execvp(args[0], args)
 
     @needs_portal
     def test_a_second_start_waits_for_the_first_to_be_reachable(self):
-        lock = Path(f'/run/user/{os.getuid()}/nizho-firefox/start.lock')
+        lock = self.folder / 'start.lock'
         self.run_wrapper()  # makes the folder and the lock file
         self.assertTrue(lock.is_file())
         with open(lock, 'w') as held:
@@ -385,12 +441,15 @@ os.execvp(args[0], args)
         runtime = f'/run/user/{os.getuid()}'
         socks = [src for src, dst in self.pairs(args, '--bind') if dst == HOST_BUS]
         self.assertEqual(len(socks), 1)
-        self.assertRegex(socks[0], rf'^{runtime}/nizho-firefox/proxy-\d+$')
+        self.assertRegex(socks[0], rf'^{self.folder}/proxy-\d+$')
         self.assertEqual(args[args.index('DBUS_SESSION_BUS_ADDRESS') + 1], f'unix:path={HOST_BUS}')
         self.assertIn((f'{runtime}/doc/by-app/{APP_ID}', f'{runtime}/doc'), self.pairs(args, '--bind'))
         # The identity file belongs to the proxy alone.
         self.assertNotIn('/.flatpak-info', args)
-        self.assertNotIn('--ro-bind-data', args)
+        # Links go to the desktop: the lists of apps lose their link types, and nothing else is handed over.
+        lists = [dst for _, dst in self.pairs(args, '--ro-bind-data')]
+        self.assertLessEqual(set(lists), {'/usr/share/applications/mimeinfo.cache', '/usr/share/applications/mimeapps.list'})
+        self.assertEqual(args[args.index('GIO_USE_PORTALS') + 1], '1')
 
     @needs_portal
     def test_the_proxy_runs_in_its_own_bubblewrap_as_the_named_app_with_a_narrow_filter(self):
@@ -409,16 +468,58 @@ os.execvp(args[0], args)
         rest = proxy[proxy.index('/usr/bin/xdg-dbus-proxy'):]
         self.assertEqual(rest[1], '--fd=1')
         self.assertEqual(rest[2], f'unix:path={HOST_BUS}')
-        self.assertRegex(rest[3], r'/nizho-firefox/proxy-\d+$')
+        self.assertRegex(rest[3], rf'^{self.folder}/proxy-\d+$')
         rules = rest[4:]
-        portal = 'org.freedesktop.portal.Desktop'
-        path = '@/org/freedesktop/portal/desktop'
-        self.assertEqual(sorted(rules), sorted([
-            '--filter',
-            f'--call={portal}=org.freedesktop.portal.FileChooser.*{path}',
-            f'--call={portal}=org.freedesktop.DBus.Properties.Get{path}',
-            f'--broadcast={portal}=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*',
-            '--own=org.mozilla.firefox.*']))
+        self.assertEqual(sorted(rules), sorted(PROXY_RULES + [OPEN_LINKS] + OWN_NAMES))
+
+    @needs_portal
+    def test_remembered_answers_are_forgotten_at_start_and_close_unless_another_firefox_runs(self):
+        self.plain_home()
+        log = self.root / 'busctl.log'
+        (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" List s screencast") '
+                                         'echo \'as 3 "share-1" "share_2" "../x y"\';; *) exit 1;; esac\n')
+        for extra in ((), ('--private-session',)):
+            log.write_text('')
+            self.run_wrapper(*extra)
+            told = log.read_text()
+            for app in (APP_ID, APP_ID + '.Private'):
+                self.assertEqual(told.count(f'DeletePermission sss devices camera {app}\n'), 2)
+                self.assertEqual(told.count(f'DeletePermission sss screencast share-1 {app}\n'), 2)
+                self.assertEqual(told.count(f'DeletePermission sss screencast share_2 {app}\n'), 2)
+            self.assertNotIn('../x', told)
+        log.write_text('')
+        other = self.folder / f'proxy-{os.getpid()}'  # this test's own process stands in for a running Firefox
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(other))
+            self.addCleanup(other.unlink, missing_ok=True)
+            self.run_wrapper()
+            self.assertNotIn('DeletePermission', log.read_text())
+            # A "no" cannot cut off a call: this browser's own is forgotten, and nothing else.
+            (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" GetPermission "*) '
+                                             'echo \'as 1 "no"\';; *) exit 1;; esac\n')
+            log.write_text('')
+            self.run_wrapper()
+        told = [line.split('PermissionStore ')[-1] for line in log.read_text().splitlines() if 'DeletePermission' in line]
+        self.assertEqual(told, [f'DeletePermission sss devices camera {APP_ID}'] * 2)
+
+    @needs_portal
+    def test_the_desktop_is_told_to_ask_about_terminal_links_or_no_link_leaves(self):
+        self.plain_home()
+        log = self.root / 'busctl.log'
+        (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" SetPermission "*) exit "$FAKE_NO_STORE";; esac\nexit 1\n')
+        types = runpy.run_path(str(REPO / 'system' / 'nizho-link-types'))['TYPES']
+        for extra, app in (((), APP_ID), (('--private-session',), APP_ID + '.Private')):
+            log.write_text('')
+            self.env['FAKE_NO_STORE'] = '0'
+            self.run_wrapper(*extra)
+            told = [line.split('PermissionStore ')[-1] for line in log.read_text().splitlines() if 'SetPermission' in line]
+            self.assertEqual(told, [f'SetPermission sbssas desktop-used-apps true x-scheme-handler/{name} {app} 3  0 2147483647' for name in types])
+            self.assertIn(OPEN_LINKS, self.calls()[-2])
+            self.env['FAKE_NO_STORE'] = '1'
+            result = self.run_wrapper(*extra)
+            self.assertIn('links to other apps are off', result.stderr)
+            self.assertNotIn(OPEN_LINKS, self.calls()[-2])
+            self.assertIn('--filter', self.calls()[-2])
 
     @needs_portal
     def test_a_private_session_does_not_own_firefox_names(self):
@@ -438,17 +539,16 @@ os.execvp(args[0], args)
         text = self.wrapper.read_text()
         block = text[text.index('local rules=(') + len('local rules=('):]
         block = block[:block.index('\n    )\n')]
-        lines = [line.strip().strip("'") for line in block.splitlines() if line.strip()]
-        portal = 'org.freedesktop.portal.Desktop'
-        path = '@/org/freedesktop/portal/desktop'
-        self.assertEqual(lines, [
-            '--filter',
-            f'--call={portal}=org.freedesktop.portal.FileChooser.*{path}',
-            f'--call={portal}=org.freedesktop.DBus.Properties.Get{path}',
-            f'--broadcast={portal}=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*'])
+        lines = [line.strip().strip("'") for line in block.splitlines() if line.strip() and not line.strip().startswith('#')]
+        self.assertEqual(lines, PROXY_RULES)
+        self.assertEqual(re.findall(r"rules\+=\('(--call=\S+)'\)", text), [OPEN_LINKS])
         self.assertNotIn('--see', text)
         self.assertNotIn('--talk', text)
-        self.assertEqual(re.findall(r"--own=\S+", text), ["--own=org.mozilla.firefox.*')"])
+        self.assertEqual(re.findall(r"'(--own=[^']+)'", text), OWN_NAMES)
+        self.assertEqual(text.count('--own='), len(OWN_NAMES))
+        # As a media player its titles would be on the lock screen, before the password, so that stays off by default.
+        self.assertRegex((REPO / 'Containerfile').read_text(),
+                         r"(?m)^RUN printf '\\n\[Greeter\]\[LnF\]\[General\]\\nshowMediaControls=false\\n' >> /etc/xdg/kscreenlockerrc$")
 
     @needs_portal
     def test_without_a_working_proxy_the_browser_starts_with_no_bus(self):
@@ -462,8 +562,8 @@ os.execvp(args[0], args)
         self.assertNotIn(HOST_BUS, args)
         self.assertEqual(args[-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
         self.assertEqual([dst for _, dst in self.pairs(args, '--bind-try')],
-                         [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pipewire-0', 'pulse/native']])
-        self.assertEqual(list((Path(HOST_BUS).parent / 'nizho-firefox').glob('proxy-*')), [])
+                         [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pulse/native']])
+        self.assertEqual(list(self.folder.glob('proxy-*')), [])
 
     def test_the_browser_runs_in_a_scope_that_kwin_takes_for_a_sandbox(self):
         # KWin looks for a unit named app-flatpak-* directly in app.slice.
@@ -505,13 +605,19 @@ os.execvp(args[0], args)
             self.skipTest('bubblewrap cannot build a sandbox on this machine')
         self.plain_home()
         (self.home / 'secret.txt').write_text('secret')
-        self.env['PATH'] = '/usr/bin:/bin'
+        (self.bin / 'bwrap').unlink()  # the real one; the desktop's tools stay stand-ins
         probe = 'cd "$HOME" && ls -A && echo kept > .mozilla/kept && test ! -e /.flatpak-info && test ! -e /etc/passwd'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((self.home / PROFILE / 'kept').read_text(), 'kept\n')
+        if PORTAL and os.path.isfile('/usr/share/applications/mimeinfo.cache'):
+            lists = ('cd /usr/share/applications; cat mimeinfo.cache | grep -c "^x-scheme-handler/"; '
+                     'grep -c "^text/plain=" mimeinfo.cache; true')
+            result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', lists], env=self.env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.stdout.split(), ['0', '1'], result.stderr)
         display = 'for n in /dev/dri/card*; do [ -e "$n" ] || continue; (exec 3<"$n") 2>/dev/null && echo "opened $n"; done; true'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', display], env=self.env,
                                 capture_output=True, text=True, timeout=30)
@@ -525,13 +631,243 @@ os.execvp(args[0], args)
         self.assertFalse((self.home / '.mozilla').exists())
 
 
+FAKE_PORTAL = """
+import sys
+from gi.repository import Gio, GLib
+X = '<node><interface name="%s">%s</interface></node>'
+CALLS = {'org.freedesktop.portal.FileChooser': ['OpenFile'], 'org.freedesktop.portal.Camera': ['AccessCamera', 'OpenPipeWireRemote'],
+         'org.freedesktop.portal.ScreenCast': ['CreateSession', 'SelectSources', 'Start'], 'org.freedesktop.portal.Settings': ['ReadOne'],
+         'org.freedesktop.portal.OpenURI': ['OpenURI', 'SchemeSupported', 'OpenFile', 'OpenDirectory'], 'org.freedesktop.portal.RemoteDesktop': ['CreateSession'],
+         'org.freedesktop.portal.Screenshot': ['Screenshot'], 'org.freedesktop.portal.Notification': ['AddNotification']}
+def answer(conn, sender, path, iface, method, args, call): call.return_value(GLib.Variant('(s)', ('reached',)))
+def value(conn, sender, path, iface, name): return GLib.Variant('u', 5)
+def add(conn, path, iface, methods):
+    body = ''.join('<method name="%s"><arg type="s" direction="out"/></method>' % m for m in methods) + '<property name="version" type="u" access="read"/>'
+    conn.register_object(path, Gio.DBusNodeInfo.new_for_xml(X % (iface, body)).interfaces[0], answer, value, None)
+def got(conn, name):
+    desk = '/org/freedesktop/portal/desktop'
+    for iface, methods in CALLS.items(): add(conn, desk, iface, methods)
+    add(conn, desk + '/session/a/b', 'org.freedesktop.portal.Session', ['Close']); add(conn, desk + '/request/a/b', 'org.freedesktop.portal.Request', ['Close'])
+Gio.bus_own_name(Gio.BusType.SESSION, sys.argv[1], 0, got, lambda c, n: print('ready', flush=True), None)
+GLib.MainLoop().run()
+"""
+
+
+FAKE_PLAYER = """
+import sys
+from gi.repository import Gio, GLib
+X = '<node><interface name="org.mpris.MediaPlayer2.Player"><method name="Next"/></interface></node>'
+def answer(conn, sender, path, iface, method, args, call): call.return_value(None)
+def got(conn, name): conn.register_object('/org/mpris/MediaPlayer2', Gio.DBusNodeInfo.new_for_xml(X).interfaces[0], answer, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, sys.argv[1], 0, got, lambda c, n: print('ready', flush=True), None)
+GLib.MainLoop().run()
+"""
+
+
+@unittest.skipUnless(shutil.which('xdg-dbus-proxy') and shutil.which('dbus-run-session') and shutil.which('gdbus')
+                     and subprocess.run([sys.executable, '-c', 'import gi'], capture_output=True).returncode == 0,
+                     'the D-Bus proxy or the GLib bindings are not installed')
+class RealFilterTests(unittest.TestCase):
+    """The real proxy, with the wrapper's own rules, in front of a stand-in desktop or another media player on a private bus."""
+
+    def on_a_private_bus(self, root):
+        """Run the folder's run.sh. This bus can start no program by itself: a real document portal started from here
+        would take the place of the one of the person's desktop."""
+        (root / 'bus.conf').write_text('<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context="default">'
+                                       '<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
+        return subprocess.run(['dbus-run-session', f'--config-file={root}/bus.conf', '--', 'bash', str(root / 'run.sh'), str(root)],
+                              capture_output=True, text=True, timeout=40)
+
+    # What Firefox asks: (object path below the desktop's, interface.method), and whether it may.
+    ASKS = {
+        ('', 'org.freedesktop.portal.FileChooser.OpenFile'): True,
+        ('', 'org.freedesktop.portal.Camera.AccessCamera'): True,
+        ('', 'org.freedesktop.portal.Camera.OpenPipeWireRemote'): True,
+        ('', 'org.freedesktop.portal.ScreenCast.CreateSession'): True,
+        ('', 'org.freedesktop.portal.ScreenCast.Start'): True,
+        ('', 'org.freedesktop.DBus.Properties.GetAll org.freedesktop.portal.ScreenCast'): True,
+        ('/session/a/b', 'org.freedesktop.portal.Session.Close'): True,
+        ('/request/a/b', 'org.freedesktop.portal.Request.Close'): True,
+        ('', 'org.freedesktop.portal.Settings.ReadOne'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenURI'): True,
+        ('', 'org.freedesktop.portal.OpenURI.SchemeSupported'): True,
+        ('', 'org.freedesktop.portal.OpenURI.OpenFile'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenDirectory'): False,
+        ('', 'org.freedesktop.portal.RemoteDesktop.CreateSession'): False,
+        ('', 'org.freedesktop.portal.Screenshot.Screenshot'): False,
+        ('', 'org.freedesktop.portal.Notification.AddNotification'): False,
+    }
+
+    def test_camera_and_screen_requests_pass_and_the_rest_is_refused(self):
+        for own in (OWN_NAMES, []):  # the saved profile, then a private session
+            with self.subTest(own=own):
+                self.assertEqual(self.portal_answers(own), self.ASKS)
+
+    def portal_answers(self, own):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'portal.py').write_text(FAKE_PORTAL)
+            asks = '\n'.join(
+                f'gdbus call --address "unix:path=$1/proxy" -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop{path} -m {call} >/dev/null 2>&1 && echo yes || echo no'
+                for path, call in self.ASKS)
+            (root / 'run.sh').write_text(f"""
+{sys.executable} "$1/portal.py" org.freedesktop.portal.Desktop > "$1/ready" & P=$!
+mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, OPEN_LINKS, *own])} 3>"$1/up" & X=$!
+read -r -N1 -t 5 -u 4 _
+for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
+{asks}
+kill $P $X
+""")
+            result = self.on_a_private_bus(root)
+        answers = [line == 'yes' for line in result.stdout.split()]
+        self.assertEqual(len(answers), len(self.ASKS), result.stderr)
+        return dict(zip(self.ASKS, answers))
+
+    # Names a program behind the filter tries to take, and whether it may.
+    NAMES = {
+        'org.mpris.MediaPlayer2.firefox.instance_1_23': True,
+        'org.mpris.MediaPlayer2.firefoxy': False,
+        'org.mpris.MediaPlayer2.spotify': False,
+        'org.mpris.MediaPlayer2': False,
+        'org.nizho.PrivacyIndicator': False,
+        'org.kde.plasmashell': False,
+    }
+
+    def media_names(self, own):
+        """With the wrapper's rules and `own`: which names can be taken, then whether another player can be called."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'player.py').write_text(FAKE_PLAYER)
+            proxy = 'gdbus call --address "unix:path=$1/proxy"'
+            asks = '\n'.join(
+                f'{proxy} -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.RequestName {name} 4 2>/dev/null '
+                f'| grep -q "uint32 1" && echo yes || echo no' for name in self.NAMES)
+            other = '-d org.mpris.MediaPlayer2.other -o /org/mpris/MediaPlayer2 -m org.mpris.MediaPlayer2.Player.Next'
+            (root / 'run.sh').write_text(f"""
+{sys.executable} "$1/player.py" org.mpris.MediaPlayer2.other > "$1/ready" & P=$!
+mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, OPEN_LINKS, *own])} 3>"$1/up" & X=$!
+read -r -N1 -t 5 -u 4 _
+for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
+{asks}
+gdbus call --address "$DBUS_SESSION_BUS_ADDRESS" {other} >/dev/null 2>&1 && echo yes || echo no
+{proxy} {other} >/dev/null 2>&1 && echo yes || echo no
+kill $P $X
+""")
+            result = self.on_a_private_bus(root)
+        lines = [line == 'yes' for line in result.stdout.split()]
+        self.assertEqual(len(lines), len(self.NAMES) + 2, result.stderr)
+        self.assertTrue(lines[-2], 'the other player answers on the bus itself')
+        return dict(zip(self.NAMES, lines)), lines[-1]
+
+    def test_firefox_can_be_a_media_player_but_not_another_one(self):
+        self.assertEqual(self.media_names(OWN_NAMES), (self.NAMES, False))
+
+    def test_a_private_session_can_not_be_a_media_player(self):
+        self.assertEqual(self.media_names([]), (dict.fromkeys(self.NAMES, False), False))
+
+
+class SoundNameTests(unittest.TestCase):
+    """Other programs can read the names of sounds; Firefox's must not be the title of the page."""
+    RULE = REPO / 'system' / 'pipewire-firefox-names.conf'
+
+    def test_the_rule_is_installed_where_the_sound_server_reads_it(self):
+        self.assertIn('\nCOPY system/pipewire-firefox-names.conf /usr/share/pipewire/pipewire-pulse.conf.d/50-nizho-firefox-names.conf\n',
+                      (REPO / 'Containerfile').read_text())
+
+    @unittest.skipUnless(all(map(shutil.which, ('pipewire', 'pipewire-pulse', 'pacat', 'parecord', 'pw-dump'))), 'needs PipeWire and the PulseAudio tools')
+    def test_a_private_sound_server_gives_firefox_one_name_and_leaves_others(self):
+        with tempfile.TemporaryDirectory() as run:
+            conf = Path(run, 'config/pipewire/pipewire-pulse.conf.d')
+            conf.mkdir(parents=True)
+            shutil.copy(self.RULE, conf)
+            env = {'PATH': '/usr/bin', 'HOME': run, 'XDG_RUNTIME_DIR': run, 'XDG_CONFIG_HOME': f'{run}/config', 'LANG': 'C.UTF-8',
+                   'PULSE_SERVER': f'unix:{run}/pulse/native', 'DBUS_SESSION_BUS_ADDRESS': f'unix:path={run}/none'}
+            started = []
+            def start(*command, **more):
+                started.append(subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **more))
+            def names():
+                dump = json.loads(subprocess.run(['pw-dump'], env=env, capture_output=True, text=True, timeout=10).stdout or '[]')
+                props = [(o.get('info') or {}).get('props') or {} for o in dump]
+                return sorted((p['media.class'], p.get('media.name')) for p in props if p.get('media.class', '').startswith('Stream/')), dump
+            try:
+                start('pipewire')
+                self.wait_for(Path(run, 'pipewire-0'))
+                start('pipewire-pulse')
+                self.wait_for(Path(run, 'pulse/native'))
+                for client, title in (('Firefox', 'page title'), ('Player', 'song title')):
+                    start('pacat', '--playback', f'--client-name={client}', f'--stream-name={title}', '/dev/zero')
+                    start('parecord', '--raw', f'--client-name={client}', f'--stream-name={title}', '/dev/null')
+                until = time.monotonic() + 10
+                while len(names()[0]) < 4 and time.monotonic() < until:
+                    time.sleep(.2)
+                got, dump = names()
+            finally:
+                for process in reversed(started):
+                    process.kill()
+                    process.wait()
+        self.assertEqual(got, [('Stream/Input/Audio', 'Firefox'), ('Stream/Input/Audio', 'song title'),
+                               ('Stream/Output/Audio', 'Firefox'), ('Stream/Output/Audio', 'song title')])
+        # Also not in the ports. pacat puts the name on its connection too; Firefox does not.
+        self.assertNotIn('page title', json.dumps([o for o in dump if not o['type'].endswith(':Client')]))
+
+    def wait_for(self, path):
+        until = time.monotonic() + 10
+        while not path.exists():
+            self.assertLess(time.monotonic(), until, f'{path.name} did not start')
+            time.sleep(.1)
+
+
 class PolicyTests(unittest.TestCase):
     def test_policies_turn_off_telemetry_studies_and_browser_doh(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertIs(policies['DisableTelemetry'], True)
         self.assertIs(policies['DisableFirefoxStudies'], True)
         self.assertEqual(policies['DNSOverHTTPS'], {'Enabled': False, 'Locked': True})
-        self.assertIs(policies['EnableTrackingProtection']['Value'], True)
+
+    def test_firefox_starts_with_its_own_strict_tracking_protection(self):
+        # With an EnableTrackingProtection or Cookies policy Firefox calls the result Custom and leaves
+        # the rest of its Strict list out, and with a Category in the policy nobody can change it. A
+        # default for the category does nothing: Firefox reads only a value set in the profile.
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertNotIn('EnableTrackingProtection', policies)
+        self.assertNotIn('Cookies', policies)
+        for name in policies['Preferences']:
+            self.assertFalse(name.startswith(('browser.contentblocking.', 'privacy.', 'network.cookie.', 'network.http.referer.')), name)
+        build = (REPO / 'Containerfile').read_text()
+        self.assertIn('\nCOPY system/firefox-autoconfig.js /usr/lib64/firefox/defaults/pref/nizho-autoconfig.js\n', build)
+        self.assertIn('\nCOPY system/firefox-nizho.cfg /usr/lib64/firefox/nizho.cfg\n', build)
+        autoconfig = (REPO / 'system' / 'firefox-autoconfig.js').read_text()
+        self.assertIn('\npref("general.config.filename", "nizho.cfg");\n', autoconfig)
+        self.assertIn('\npref("general.config.sandbox_enabled", true);\n', autoconfig, 'else nizho.cfg may run any code in some builds')
+
+    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    def test_strict_is_set_once_and_the_choice_after_that_stays(self):
+        # The file as Firefox runs it: without the first line, with its getPref and pref.
+        first, script = (REPO / 'system' / 'firefox-nizho.cfg').read_text().split('\n', 1)
+        self.assertTrue(first.startswith('//'))
+        run = '''const all = JSON.parse(process.argv[1]), getPref = n => n in all ? all[n] : null;
+let left = Number(process.argv[3]);
+const pref = (n, v) => { if (left-- == 0) throw 'stop'; all[n] = v };
+try { new Function('getPref', 'pref', process.argv[2])(getPref, pref) } catch (e) { if (e != 'stop') throw e }
+console.log(JSON.stringify(all));'''
+        def start(profile, stop_after=-1):
+            return json.loads(subprocess.run(['node', '-e', run, json.dumps(profile), script, str(stop_after)], capture_output=True, text=True, check=True).stdout)
+        category = 'browser.contentblocking.category'
+        for profile in ({}, {category: 'custom'}):
+            after = start(profile)
+            self.assertEqual(after[category], 'strict')
+            self.assertIs(after['privacy.trackingprotection.allow_list.baseline.enabled'], True, 'else more sites break than with a click on Strict')
+            self.assertIs(after['privacy.trackingprotection.allow_list.convenience.enabled'], False)
+            for choice in ('standard', 'custom', 'strict'):
+                chosen = {**after, category: choice, 'privacy.trackingprotection.allow_list.convenience.enabled': True}
+                self.assertEqual(start(chosen), chosen)
+            # A start that stops after some of the settings does not count: the next one does it all.
+            for done in range(len(set(after) - set(profile)) + (category in profile)):
+                stopped = start(profile, done)
+                self.assertNotEqual(stopped, after)
+                self.assertEqual(start(stopped), after, f'stopped after {done} settings')
 
     def test_fedora_start_page_tile_and_bookmarks_are_off_and_can_be_changed(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
@@ -560,10 +896,34 @@ class PolicyTests(unittest.TestCase):
         for name, setting in policies['Preferences'].items():
             self.assertEqual(setting['Status'], 'default', name)
 
+    def test_the_camera_is_asked_for_through_the_desktop(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertEqual(policies['Preferences']['media.webrtc.camera.allow-pipewire'], {'Value': True, 'Status': 'default'})
+
+    def test_links_go_to_the_desktop_which_also_knows_the_default_browser(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.mime-handler'], {'Value': 1, 'Status': 'default'})
+        self.assertIs(policies['DontCheckDefaultBrowser'], True)
+
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],
                          {'Value': 1, 'Status': 'default'})
+
+
+class LinkTypeTests(unittest.TestCase):
+    def test_terminal_and_command_links_lose_their_app_and_others_keep_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache, apps = Path(folder) / 'mimeinfo.cache', Path(folder) / 'mimeapps.list'
+            cache.write_text('[MIME Cache]\nx-scheme-handler/ssh=a.desktop;b.desktop;\nx-scheme-handler/vscode=c.desktop;\n'
+                             'x-scheme-handler/vnd.libreoffice.command=d.desktop;\ntext/plain=e.desktop;\n')
+            apps.write_text('[Default Applications]\ntext/plain=e.desktop\n')
+            tool = Path(__file__).resolve().parents[1] / 'system' / 'nizho-link-types'
+            command = [sys.executable, '-I', str(tool), str(cache), str(apps)]
+            subprocess.run(command, check=True)
+            self.assertEqual(apps.read_text(), '[Default Applications]\ntext/plain=e.desktop\n\n[Removed Associations]\n'
+                             'x-scheme-handler/ssh=a.desktop;b.desktop;\nx-scheme-handler/vnd.libreoffice.command=d.desktop;\n')
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
 
 class DesktopFileTests(unittest.TestCase):
@@ -607,6 +967,16 @@ class DesktopFileTests(unittest.TestCase):
         self.assertTrue(files < text.index(line) < text.index('FROM scratch AS bins'))
         self.assertLess(text.index('dnf install --setopt=keepcache=True -y firefox bubblewrap'),
                         text.index('COPY --from=files / /'))
+
+    def test_the_desktop_can_name_the_sandboxed_browser_when_it_asks(self):
+        # xdg-desktop-portal takes the name from <app id>.desktop and shows the id when there is none.
+        text = (REPO / 'Containerfile').read_text()
+        for app, name in ((APP_ID, 'Firefox'), (APP_ID + '.Private', 'Firefox (private session)')):
+            lines = (REPO / 'system' / f'{app}.desktop').read_text().splitlines()
+            self.assertIn(f'Name={name}', lines)
+            self.assertIn('NoDisplay=true', lines, 'not a second launcher')
+            self.assertFalse([line for line in lines if line.startswith('MimeType')])
+            self.assertIn(f'COPY system/{app}.desktop /usr/share/applications/{app}.desktop', text)
 
     @unittest.skipUnless(shutil.which('desktop-file-validate'), 'desktop-file-validate is not installed')
     def test_it_is_a_valid_desktop_file(self):

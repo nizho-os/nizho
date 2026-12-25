@@ -1,0 +1,7 @@
+#!/bin/sh
+# NetworkManager dispatcher: when a connection comes up, take the home mark off Wi-Fi that has no password
+# (system/nizho-home-network check). At each start that is soon after NetworkManager starts, as "lo" comes up too.
+# The helper looks at every saved network itself; nothing from here is passed on. Installed in
+# dispatcher.d/no-wait.d with a link from dispatcher.d, like 50-nizho-hotspot. What it says goes to the journal.
+[ "${2:-}" = up ] || exit 0
+exec /usr/libexec/nizho-home-network check >/dev/null

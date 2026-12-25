@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
 """Nizho: system updates for the Updates app and the update timer.
 
-    nizho-upgrade upgrade [--quiet] [--retry]    download the newest version (root)
+    nizho-upgrade upgrade [--quiet]              download the newest version (root)
+    nizho-upgrade retry                          the same, also when that version did not start properly (root)
     nizho-upgrade check                          is there a newer one? (root)
     nizho-upgrade rollback                       use the previous version after a restart (root)
     nizho-upgrade record [--published]           note what is staged, and whether an update failed (root)
@@ -18,8 +19,17 @@ A failed update. greenboot goes back to the previous version by itself. A small 
 (/var/lib/nizho-update/record.json) notes the staged version before the restart, and `record-good` clears it
 once a start passes the checks. If a later start runs another version while the noted one has become the
 rollback, it did not start properly: it is marked failed, `upgrade` does not download that same image again,
-and `notice` says so. A newer image downloads as usual, and `--retry` downloads the failed one on request. This
+and `notice` says so. A newer image downloads as usual, and `retry` downloads the failed one on request. When it
+cannot be told which image is offered, nothing is downloaded, and the timer tries again at its next run. This
 needs image digests from `bootc status`, so it does not cover a system with added packages.
+
+Who may run it. `check` and `upgrade` ask no password of the person signed in at the computer
+(system/polkit/org.nizho.update.policy), so nothing here may depend on what the caller can choose: the arguments are
+fixed words, pkexec clears the environment and moves to root's home, and the umask is set below because pkexec passes
+the caller's on. `retry` keeps the password: it sets aside the hold on a version that did not start.
+bootc holds the system's lock while it works. So that a caller cannot hold it by stopping this process or by not
+reading its output, what pkexec starts only watches: the work runs in a system service of its own and goes on to the
+end without the caller. There is no time limit on the download, because bootc must not be stopped while it writes.
 
 Not touched here: /etc/containers/policy.json and every signature setting. The image is still only taken from the
 registry through the policy that is on the computer. These points must be confirmed in a VM before release:
@@ -30,22 +40,25 @@ what bootc and greenboot really do.
 Called by the update timer (bootc-fetch-apply-updates.service drop-in), by the Updates app through pkexec
 (system/polkit/org.nizho.update.policy), by nizho-bootc-status.service and by greenboot. Test hook: with
 NIZHO_UPGRADE_TEST=1 and a user id other than root, NIZHO_UPGRADE_RPMOSTREE, NIZHO_UPGRADE_BOOTC,
-NIZHO_UPGRADE_SYSTEMCTL and NIZHO_UPGRADE_GDBUS name the programs to run, NIZHO_UPGRADE_STATE the record's
+NIZHO_UPGRADE_SYSTEMCTL, NIZHO_UPGRADE_SYSTEMD_RUN and NIZHO_UPGRADE_GDBUS name the programs to run, NIZHO_UPGRADE_STATE the record's
 folder, NIZHO_UPGRADE_BOOT_ID the file holding the boot id and NIZHO_UPGRADE_PUBLISHED the published status.
 As root they are ignored.
 Exit codes: the exit status of the program that ran; 2 for wrong arguments.
 """
+import codecs
 import datetime
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 RPM_OSTREE = "/usr/bin/rpm-ostree"
 BOOTC = "/usr/bin/bootc"
 SYSTEMCTL = "/usr/bin/systemctl"
+SYSTEMD_RUN = "/usr/bin/systemd-run"
 GDBUS = "/usr/bin/gdbus"
 STATE_DIR = "/var/lib/nizho-update"
 # `bootc status`, as nizho-bootc-status.service has just published it.
@@ -56,6 +69,7 @@ if TESTING:
     RPM_OSTREE = os.environ.get("NIZHO_UPGRADE_RPMOSTREE", RPM_OSTREE)
     BOOTC = os.environ.get("NIZHO_UPGRADE_BOOTC", BOOTC)
     SYSTEMCTL = os.environ.get("NIZHO_UPGRADE_SYSTEMCTL", "/bin/true")
+    SYSTEMD_RUN = os.environ.get("NIZHO_UPGRADE_SYSTEMD_RUN", "/bin/false")
     GDBUS = os.environ.get("NIZHO_UPGRADE_GDBUS", "/bin/false")
     STATE_DIR = os.environ.get("NIZHO_UPGRADE_STATE", "/nonexistent")
     BOOT_ID = os.environ.get("NIZHO_UPGRADE_BOOT_ID", BOOT_ID)
@@ -63,6 +77,10 @@ if TESTING:
 
 # The Updates app reads this line: the only newer version is the one that failed.
 HELD = "nizho-upgrade: held the version that did not start properly"
+NOT_KNOWN = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
+             "because an earlier version did not start properly. Try again later.")
+# The Updates app reads this line too.
+BUSY = "nizho-upgrade: this is already running"
 
 NOTICE_TITLE = "An update did not start properly"
 NOTICE_BODY = ("This computer went back to the version before it. {which} will not be downloaded again "
@@ -261,9 +279,36 @@ def stream(argv):
     return process.returncode, "".join(seen)
 
 
-def say(line):
+def in_a_service(argv):
+    """Run these words in a system service and pass on what it prints. The service writes to a file with no name,
+    so nothing that happens to this process or to its reader holds it up. A second one is refused, not queued."""
+    decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+    seen = ""
+    with tempfile.TemporaryFile(dir=None if TESTING else "/run") as log:
+        watcher = subprocess.Popen([SYSTEMD_RUN, "--quiet", "--pipe", "--wait", "--collect", "--service-type=exec",
+                                    f"--unit=nizho-update-{argv[0]}", os.path.realpath(__file__), *argv],
+                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        at = 0
+        while True:
+            ended = watcher.poll() is not None
+            data = os.pread(log.fileno(), 65536, at)
+            if data:
+                at += len(data)
+                text = decode(data)
+                seen = (seen + text)[-2000:]
+                say(text, end="")
+            elif ended:
+                break
+            else:
+                time.sleep(0.2)
+    if watcher.returncode and "was already loaded" in seen:
+        say(BUSY)
+    return watcher.returncode
+
+
+def say(line, end="\n"):
     try:
-        print(line, flush=True)
+        print(line, end=end, flush=True)
     except OSError:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
 
@@ -274,20 +319,32 @@ def publish_status():
 
 
 def upgrade(quiet, retry):
-    record = note_staged()
-    if retry and record.pop("failed", None):
-        save_record(record)
-    failed = record.get("failed")
-    if failed and command("upgrade", quiet)[0] == BOOTC:
+    failed = None if retry else note_staged().get("failed")
+    argv = command("upgrade", quiet)
+    if failed and argv[0] == BOOTC:
         look = capture([BOOTC, "upgrade", "--check"], 600)
-        if look is not None and look.returncode == 0 and offered_digest(look.stdout, bootc_status()) == failed.get("digest"):
+        if look is None or look.returncode != 0:
+            if look is not None:
+                say((look.stdout + look.stderr).rstrip("\n"))
+            say(NOT_KNOWN)
+            return 1
+        offered = offered_digest(look.stdout, bootc_status())
+        if offered == failed.get("digest"):
             say(HELD)
             return 0
-    argv = command("upgrade", quiet)
+        if offered is None:
+            # "No changes in": what is offered is on this computer already, and that can be the failed one.
+            say(look.stdout.rstrip("\n"))
+            if "No changes in" in look.stdout:
+                return 0
+            say(NOT_KNOWN)
+            return 1
     # The timer's quiet run keeps the plain form; with someone watching, the output is passed on.
     code = subprocess.run(argv).returncode if quiet else stream(argv)[0]
     if code == 0:
-        note_staged()
+        record = note_staged()
+        if retry and record.pop("failed", None):
+            save_record(record)
     return code
 
 
@@ -351,7 +408,7 @@ def notice():
 
 
 def wait_and_notice(tries, pause):
-    """At sign-in the record may not be written yet (it follows the status refresh, 20 s after start)."""
+    """At sign-in the record may not be written yet (it follows the status refresh at start)."""
     for attempt in range(tries):
         if attempt:
             time.sleep(pause)
@@ -361,18 +418,22 @@ def wait_and_notice(tries, pause):
 
 def main(argv):
     quiet = "--quiet" in argv
-    retry = "--retry" in argv
     published = "--published" in argv
-    rest = [a for a in argv if a not in ("--quiet", "--retry", "--published")]
-    actions = ("check", "upgrade", "rollback", "record", "record-good", "notice")
-    if len(rest) != 1 or rest[0] not in actions or ((quiet or retry) and rest[0] != "upgrade") \
+    rest = [a for a in argv if a not in ("--quiet", "--published")]
+    actions = ("check", "upgrade", "retry", "rollback", "record", "record-good", "notice")
+    if len(rest) != 1 or rest[0] not in actions or (quiet and rest[0] != "upgrade") \
             or (published and rest[0] != "record"):
-        print("Usage: nizho-upgrade upgrade [--quiet] [--retry] | check | rollback | record [--published] | "
+        print("Usage: nizho-upgrade upgrade [--quiet] | retry | check | rollback | record [--published] | "
               "record-good | notice",
               file=sys.stderr)
         return 2
     action = rest[0]
+    # pkexec keeps the caller's umask; with 000 the update could leave files that anyone can write to.
+    os.umask(0o022)
     try:
+        # pkexec always sets this. The service does not have it, nor does the timer.
+        if "PKEXEC_UID" in os.environ:
+            return in_a_service(argv)
         if action == "record":
             # The status unit has no time for a second `bootc status`: it passes on what it published.
             note_staged(published_status if published else None)
@@ -383,7 +444,7 @@ def main(argv):
         if action == "notice":
             wait_and_notice(1 if TESTING else 30, 6)
             return 0
-        code = upgrade(quiet, retry) if action == "upgrade" else check() if action == "check" else rollback()
+        code = upgrade(quiet, action == "retry") if action in ("upgrade", "retry") else check() if action == "check" else rollback()
         if action != "check":
             publish_status()
         return code

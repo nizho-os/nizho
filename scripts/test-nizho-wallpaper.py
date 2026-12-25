@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for nizho-wallpaper: coordinates from the time zone, and the Plasma
-scripts it would send (dry-run only, nothing touches D-Bus)."""
+"""Tests for nizho-wallpaper: coordinates from the time zone, the Plasma scripts it would send
+(dry-run only, nothing touches D-Bus), and what it writes before Plasma starts."""
 import os
 import subprocess
 import sys
@@ -13,11 +13,12 @@ FAILS = []
 
 
 # A stand-in for KDE's kreadconfig6, so the test does not depend on KDE being installed (CI runners lack it).
-# It reads one key from an INI file: kreadconfig6 --file F --group G --key K.
+# It reads one key from an INI file: kreadconfig6 --file F --group G [--group H] --key K.
 FAKEBIN = tempfile.mkdtemp()
 with open(os.path.join(FAKEBIN, "kreadconfig6"), "w") as _f:
     _f.write("""#!/bin/sh
-while [ $# -gt 0 ]; do case "$1" in --file) f=$2; shift 2;; --group) g=$2; shift 2;; --key) k=$2; shift 2;; *) shift;; esac; done
+g=
+while [ $# -gt 0 ]; do case "$1" in --file) f=$2; shift 2;; --group) g="${g:+$g][}$2"; shift 2;; --key) k=$2; shift 2;; *) shift;; esac; done
 [ -f "$f" ] || exit 0
 awk -v g="[$g]" -v k="$k" '$0==g{s=1;next} /^\\[/{s=0} s && index($0,k"=")==1{print substr($0,length(k)+2); exit}' "$f"
 """)
@@ -31,7 +32,8 @@ a = sys.argv[1:]
 opts = a[:a.index("--")] if "--" in a else a
 if any(x.startswith("-") and x not in ("--file", "--group", "--key", "--delete") for x in opts):
     sys.exit(1)
-f, g, k = a[a.index("--file") + 1], a[a.index("--group") + 1], a[a.index("--key") + 1]
+f, k = a[a.index("--file") + 1], a[a.index("--key") + 1]
+g = "][".join(a[i + 1] for i, x in enumerate(a) if x == "--group")   # nested groups
 c = configparser.ConfigParser(interpolation=None)
 c.optionxform = str
 c.read(f)
@@ -61,7 +63,7 @@ def run(args, env_extra=None, home=None):
     env["NIZHO_ZONEINFO"] = ZONEINFO
     env["HOME"] = home or tempfile.mkdtemp()
     env.update(env_extra or {})
-    p = subprocess.run(["bash", SCRIPT] + args, env=env, capture_output=True, text=True, timeout=60)
+    p = subprocess.run(["bash", SCRIPT] + args, env=env, cwd=env["HOME"], capture_output=True, text=True, timeout=60)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -236,6 +238,209 @@ with tempfile.TemporaryDirectory() as home:
     check("the sign-in run does not force", "var force=0;" in open(rec).read(), open(rec).read())
     rc, out, _ = run(["--print-js", "place", "set", "13.09", "80.28", "Chennai"], pe, home)
     check("dry run of place set changes nothing", rc == 0 and out.strip() == "place set 13.09 80.28 Chennai" and run(["coords"], pe, home)[1].strip() == "22.53 88.37", out)
+
+# prepare: the saved settings get today's place before Plasma reads them, so the first picture is right.
+GROUP = "[Containments][%s][Wallpaper][com.github.zzag.dynamic][General]"
+DESKTOPS = """[Containments][1]
+plugin=org.kde.plasma.folder
+wallpaperplugin=com.github.zzag.dynamic
+
+""" + GROUP % 1 + """
+AutoDetectLocation=false
+FillMode=2
+Image=file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
+ManualLatitude=22.53
+ManualLongitude=88.37
+
+[Containments][2][Wallpaper][org.kde.image][General]
+Image=file:///home/u/mine.png
+
+""" + GROUP % 3 + """
+Image=file:///x.avif
+ManualLatitude=59.33
+ManualLongitude=18.07
+
+""" + GROUP % 4 + """
+AutoDetectLocation=true
+ManualLatitude=22.53
+ManualLongitude=88.37
+
+""" + GROUP % 5 + """
+Image=file:///x.avif
+"""
+
+
+def prepared(zone, text=DESKTOPS, stamp="[Location]\nLatitude=22.53\nLongitude=88.37\n", link=False, **env):
+    """Run prepare on a home with these saved settings; returns (settings, stamp, folder listing, D-Bus traffic)."""
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as plug:
+        conf = os.path.join(home, ".config")
+        os.makedirs(conf)
+        src = os.path.join(conf, "plasma-org.kde.plasma.desktop-appletsrc")
+        if text is not None:
+            real = os.path.join(home, "elsewhere") if link else src
+            with open(real, "w") as f:
+                f.write(text)
+            os.chmod(real, 0o600)
+            if link:
+                os.symlink(real, src)
+        if stamp is not None:
+            with open(os.path.join(conf, "nizhowallpaperrc"), "w") as f:
+                f.write(stamp)
+        rec = os.path.join(home, "sent")
+        before = os.stat(src).st_ino if text is not None else None
+        rc, out, err = run(["prepare"], dict({"NIZHO_TZ": zone, "NIZHO_WALLPAPER_PLUGIN_DIR": plug, "DBUS_RECORD": rec}, **env), home)
+        check("prepare exits 0, quietly", rc == 0 and out == "" and err == "", f"rc={rc} {out!r} {err!r}")
+        check("prepare asks Plasma nothing", not os.path.exists(rec))
+        read = lambda n: open(os.path.join(conf, n)).read() if os.path.exists(os.path.join(conf, n)) else None
+        return dict(settings=read("plasma-org.kde.plasma.desktop-appletsrc"), stamp=read("nizhowallpaperrc"),
+                    files=sorted(os.listdir(conf)), link=os.path.islink(src), mode=os.stat(src).st_mode & 0o777 if text is not None else None,
+                    rewritten=text is not None and os.stat(src).st_ino != before)
+
+
+def group(text, n):
+    return text.split(GROUP % n + "\n")[1].split("\n[")[0].strip().split("\n")
+
+
+# A dry run writes nothing, and a run stopped halfway leaves no copy behind.
+with tempfile.TemporaryDirectory() as home:
+    conf = os.path.join(home, ".config"); slow = os.path.join(home, "bin"); plug = os.path.join(home, "plug")
+    for d in (conf, slow, plug): os.mkdir(d)
+    saved = os.path.join(conf, "plasma-org.kde.plasma.desktop-appletsrc")
+    with open(saved, "w") as f: f.write(DESKTOPS)
+    with open(os.path.join(slow, "sync"), "w") as f: f.write("#!/bin/sh\nsleep 20\n")
+    os.chmod(os.path.join(slow, "sync"), 0o755)
+    env = dict(os.environ, HOME=home, PATH=FAKEBIN + ":" + os.environ["PATH"], NIZHO_TZ="Europe/Berlin", NIZHO_ZONEINFO=ZONEINFO, NIZHO_WALLPAPER_PLUGIN_DIR=plug)
+    dry = subprocess.run(["bash", SCRIPT, "prepare"], env=dict(env, NIZHO_WALLPAPER_DRY_RUN="1"), cwd=home, capture_output=True, text=True)
+    check("prepare: a dry run says the place", dry.stdout == "prepare 52.50 13.37\n", repr(dry.stdout))
+    check("prepare: a dry run writes nothing", os.listdir(conf) == [os.path.basename(saved)] and open(saved).read() == DESKTOPS, str(os.listdir(conf)))
+    subprocess.run(["timeout", "1", "bash", SCRIPT, "prepare"], env=dict(env, PATH=slow + ":" + env["PATH"]), cwd=home, capture_output=True)
+    check("prepare: stopped halfway leaves no copy", set(os.listdir(conf)) <= {os.path.basename(saved), "nizhowallpaperrc"} and open(saved).read() == DESKTOPS, str(os.listdir(conf)))
+r = prepared("Europe/Berlin")
+check("prepare: our coordinates follow the time zone", sorted(group(r["settings"], 1))[-2:] == ["ManualLatitude=52.50", "ManualLongitude=13.37"], r["settings"])
+check("prepare: the rest of that desktop's settings stay", group(r["settings"], 1)[:3] == group(DESKTOPS, 1)[:3], r["settings"])
+check("prepare: a desktop without coordinates gets them", "ManualLatitude=52.50" in group(r["settings"], 5), r["settings"])
+check("prepare: coordinates typed by hand stay", group(r["settings"], 3) == group(DESKTOPS, 3), r["settings"])
+check("prepare: automatic location stays", group(r["settings"], 4) == group(DESKTOPS, 4), r["settings"])
+check("prepare: the person's own picture stays", "Image=file:///home/u/mine.png" in r["settings"] and r["settings"].count("ManualLatitude=52.50") == 2, r["settings"])
+check("prepare: the stamp follows", "Latitude=52.50" in r["stamp"], r["stamp"])
+check("prepare: no other file left, same mode", r["files"] == ["nizhowallpaperrc", "plasma-org.kde.plasma.desktop-appletsrc"] and r["mode"] == 0o600, str(r["files"]))
+again = prepared("Europe/Berlin", r["settings"], r["stamp"])
+check("prepare: nothing to change, nothing written", again["settings"] == r["settings"] and not again["rewritten"])
+r = prepared("Europe/Berlin", stamp="[Place]\nLatitude=13.09\nLongitude=80.28\nName=x\n[Location]\nLatitude=22.53\nLongitude=88.37\n")
+check("prepare: the city chosen in Settings wins", "ManualLatitude=13.09" in group(r["settings"], 1), r["settings"])
+r = prepared("America/Lima")
+check("prepare: south and west keep their signs", {"ManualLatitude=-12.05", "ManualLongitude=-77.05"} <= set(group(r["settings"], 1)), r["settings"])
+r = prepared("Europe/Berlin", text=None, stamp=None)
+check("prepare: a new account gets the stamp the layout reads, and no settings file",
+      r["files"] == ["nizhowallpaperrc"] and "Latitude=52.50" in r["stamp"], str(r))
+r = prepared("UTC")
+check("prepare: a zone without a place changes nothing", r["settings"] == DESKTOPS and "22.53" in r["stamp"])
+r = prepared("Europe/Berlin", NIZHO_WALLPAPER_PLUGIN_DIR="/nonexistent")
+check("prepare: without the plugin nothing changes", r["settings"] == DESKTOPS)
+r = prepared("Europe/Berlin", link=True)
+check("prepare: a linked settings file stays a link", r["link"] and "ManualLatitude=52.50" in r["settings"])
+
+# The zone is read from the /etc/localtime link; timedatectl, which starts a service, is only asked without one.
+with tempfile.TemporaryDirectory() as d:
+    link = os.path.join(d, "localtime")
+    os.symlink("../usr/share/zoneinfo/Europe/Berlin", link)
+    rc, out, _ = run(["coords"], {"NIZHO_LOCALTIME": link})
+    check("the zone comes from the localtime link", rc == 0 and out.strip() == "52.50 13.37", out)
+
+# The lock screen gets the Ribbon unless the user chose its picture; the animation can be switched off.
+AVIF = "file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif"
+with tempfile.TemporaryDirectory() as plug:
+    pe = dict(NIZHO_TZ="Asia/Kolkata", NIZHO_WALLPAPER_PLUGIN_DIR=plug)
+
+    def lock_rc(before, env=pe):
+        home = tempfile.mkdtemp()
+        rc_path = os.path.join(home, "kscreenlockerrc")
+        # The stand-ins take --file as given, so run in the home to stand in for ~/.config.
+        with open(rc_path, "w") as f:
+            f.write(before)
+        e = dict(os.environ, PATH=FAKEBIN + os.pathsep + os.environ.get("PATH", ""), HOME=home,
+                 NIZHO_ZONEINFO=ZONEINFO, **env)
+        p = subprocess.run(["bash", SCRIPT, "lock"], env=e, cwd=home, capture_output=True, text=True, timeout=60)
+        return p.returncode, open(rc_path).read()
+
+    for name, before in (("nothing set", ""),
+                         ("the old Nizho still", "[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/nizho/wallpapers/default.png\n")):
+        rc, after = lock_rc(before)
+        check("lock, %s: the Ribbon" % name, rc == 0 and "WallpaperPlugin=com.github.zzag.dynamic" in after and AVIF in after
+              and "ManualLatitude=22.53" in after and "AutoDetectLocation=false" in after and "NizhoReveal" not in after, after)
+    for name, before in (("a picture of the user's", "[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///home/u/mine.png\n"),
+                         ("another plugin", "[Greeter]\nWallpaperPlugin=org.kde.slideshow\n"),
+                         ("the user's own dynamic file", "[Greeter]\nWallpaperPlugin=com.github.zzag.dynamic\n[Greeter][Wallpaper][com.github.zzag.dynamic][General]\nImage=file:///home/u/x.avif\n")):
+        rc, after = lock_rc(before)
+        check("lock leaves %s" % name, rc == 0 and after == before, after)
+    rc, after = lock_rc("", dict(pe, NIZHO_WALLPAPER_PLUGIN_DIR="/nonexistent/plugin"))
+    check("lock without the plugin changes nothing", rc == 0 and after == "", after)
+
+    # The lock screen follows the desktop's picture until the user gives it its own.
+    home = tempfile.mkdtemp()
+    os.mkdir(os.path.join(home, ".config"))
+    applets = os.path.join(home, ".config", "plasma-org.kde.plasma.desktop-appletsrc")
+
+    def desktop(kind, image):
+        open(applets, "w").write("[Containments][3]\nlastScreen=0\nplugin=org.kde.panel\nwallpaperplugin=org.kde.image\n\n"
+                                 "[Containments][7]\nlastScreen=0\nplugin=org.kde.plasma.folder\nwallpaperplugin=%s\n\n"
+                                 "[Containments][7][Wallpaper][%s][General]\nImage=%s\n" % (kind, kind, image))
+
+    def lock(*args):
+        rc, out, err = run(["lock", *args], pe, home)
+        return out.split("\n")[:-1] if rc == 0 else (rc, err)
+
+    mine, other = "file:///home/u/my%20picture.png", "file:///home/u/other.png"
+    check("lock status without settings: the desktop's, the Ribbon", lock("status") == ["desktop", "ribbon"], lock("status"))
+    desktop("org.kde.image", mine)
+    lock()
+    check("lock takes the desktop's picture", lock("status") == ["desktop", mine] and mine in open(os.path.join(home, "kscreenlockerrc")).read(), lock("status"))
+    lock("follow", other)
+    check("lock follows a new desktop picture", other in open(os.path.join(home, "kscreenlockerrc")).read())
+    lock("own", mine)
+    check("lock own is kept", lock("status")[0] == mine, lock("status"))
+    lock("follow", other); lock()
+    check("the desktop changes, the own one stays", lock("status")[0] == mine, lock("status"))
+    lock("desktop")
+    check("lock desktop goes back", lock("status") == ["desktop", mine], lock("status"))
+    desktop("com.github.zzag.dynamic", AVIF)
+    lock()
+    check("the desktop's Ribbon: the lock screen's too", "WallpaperPlugin=com.github.zzag.dynamic" in open(os.path.join(home, "kscreenlockerrc")).read())
+    before = open(os.path.join(home, "kscreenlockerrc")).read()
+    desktop("org.kde.slideshow", "x")
+    lock()
+    check("a slideshow leaves the lock screen alone", open(os.path.join(home, "kscreenlockerrc")).read() == before)
+    for bad in (["own", "/etc/x"], ["own"], ["follow"], ["bogus"], ["status", "x"]):
+        check("lock refuses %s" % bad, run(["lock", *bad], pe, home)[0] == 2)
+
+    home = tempfile.mkdtemp()
+    rec = os.path.join(home, "sent")
+    e = dict(pe, DBUS_RECORD=rec)
+    check("reveal is on by default", run(["reveal"], e, home)[1].strip() == "on")
+    rc, _, _ = run(["reveal", "off"], e, home)
+    check("reveal off is sent and kept", rc == 0 and "'NizhoReveal',false" in open(rec).read() and run(["reveal"], e, home)[1].strip() == "off")
+    rc, js, _ = run(["--print-js", "apply", "--force", "dark"], e, home)
+    check("apply keeps the animation off", "'NizhoReveal',false" in js, js)
+    rc, _, _ = run(["reveal", "on"], dict(e, NO_PLASMA="1"), home)
+    check("desktop not reachable: stored, exit 3", rc == 3 and run(["reveal"], e, home)[1].strip() == "on", f"rc={rc}")
+    check("reveal refuses other words", run(["reveal", "maybe"], e, home)[0] == 2)
+
+    # Only the first desktop after a start opens the Ribbon.
+    home, run_dir = tempfile.mkdtemp(), tempfile.mkdtemp()
+    boot, note = os.path.join(home, "boot"), os.path.join(run_dir, "nizho-start.ini")
+
+    def started(boot_id, **more):
+        open(boot, "w").write(boot_id + "\n")
+        rc, _, _ = run(["prepare"], dict(pe, NIZHO_BOOT_ID=boot, XDG_RUNTIME_DIR=run_dir, **more), home)
+        return rc == 0 and open(note).read()
+
+    check("first sign-in after a start: opens", started("a") == "[General]\nplay=true\n")
+    check("signing in again: does not", started("a") == "[General]\nplay=false\n")
+    check("after the next start: opens again", started("b") == "[General]\nplay=true\n")
+    run(["reveal", "off"], dict(pe, DBUS_RECORD=os.path.join(home, "sent")), home)
+    check("switched off: does not", started("c") == "[General]\nplay=false\n")
+    rc, _, _ = run(["prepare"], dict(pe, NIZHO_BOOT_ID=boot, XDG_RUNTIME_DIR="/nonexistent"), home)
+    check("no runtime folder: prepare still works", rc == 0)
 
 for args in (["place", "set", "1.00"], ["place", "bogus"], ["place", "clear", "x"]):
     rc, _, err = run(args)

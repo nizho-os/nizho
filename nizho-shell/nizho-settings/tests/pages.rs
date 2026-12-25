@@ -5,6 +5,11 @@
 
 #[path = "../src/activity.rs"]
 mod activity;
+#[path = "../src/address.rs"]
+#[allow(dead_code)]
+mod address;
+#[path = "../src/columns.rs"]
+mod columns;
 #[path = "../src/health.rs"]
 mod health;
 #[path = "../src/parts.rs"]
@@ -19,6 +24,10 @@ mod share;
 mod sound;
 #[path = "../src/split.rs"]
 mod split;
+#[path = "../src/devices.rs"]
+mod devices;
+#[path = "../src/touchpad.rs"]
+mod touchpad;
 #[path = "../examples/fake/mod.rs"]
 mod fake;
 
@@ -171,6 +180,10 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     parts::install_css();
     let open = |page: &gtk4::Widget| {
         let window = gtk4::Window::builder().default_width(876).default_height(620).child(page).build();
+        // The lines that open another page work only where the application answers.
+        let app = gtk4::gio::SimpleActionGroup::new();
+        app.add_action(&gtk4::gio::SimpleAction::new("show-page", Some(gtk4::glib::VariantTy::STRING)));
+        window.insert_action_group("app", Some(&app));
         window.present();
         settle();
         window
@@ -180,8 +193,9 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     let window = open(sound.widget().upcast_ref());
     let stops = walk(&window);
     let order = [position(&stops, "GtkListBoxRow", "Mullai Buds"), position(&stops, "GtkScale", "Volume"),
-                 position(&stops, "GtkSwitch", "Mute"), position(&stops, "GtkScale", "Firefox"),
-                 position(&stops, "GtkButton", "Play a sound")];
+                 position(&stops, "GtkSwitch", "Mute"), position(&stops, "GtkButton", "Play a sound"),
+                 position(&stops, "GtkScale", "Firefox"), position(&stops, "GtkButton", "Play sound here"),
+                 position(&stops, "GtkListBoxRow", "Before a call"), position(&stops, "GtkButton", "Use this microphone")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} {stops:#?}");
     assert!(stops.iter().all(|s| !s.1.is_empty()), "{stops:#?}");
     // Walking past a row by keyboard does not mark it as the open one.
@@ -198,8 +212,9 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     let window = open(page.widget().upcast_ref());
     let stops = walk(&window);
     assert_eq!(only_highlight(page.widget()), ["overview"]);
-    assert!(position(&stops, "GtkListBoxRow", "Overview") < position(&stops, "GtkListBoxRow", "Firewall"));
-    assert!(position(&stops, "GtkListBoxRow", "App permissions") < position(&stops, "GtkButton", "Re-apply settings"));
+    // A list is one stop for Tab, on its first row; the arrow keys go through the rest.
+    assert!(position(&stops, "GtkListBoxRow", "Overview") < position(&stops, "GtkListBoxRow", "Encrypted DNS"));
+    assert!(position(&stops, "GtkListBoxRow", "Activity") < position(&stops, "GtkButton", "Re-apply settings"));
     page.go("dns");
     settle();
     let stops = walk(&window);

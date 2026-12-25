@@ -26,21 +26,32 @@
 #     desktop portal treats the browser as a sandboxed app: the file dialog runs
 #     outside the sandbox and only the files you pick are handed back (through
 #     the document portal folder bound at /run/user/UID/doc). The proxy allows
-#     only the file chooser, one property read, the portal's reply signals
-#     and Firefox's own org.mozilla.firefox.* names (how a second launch reaches
-#     the running window). Everything else on the bus, notifications and screen
-#     sharing included, is refused. A private session runs as its own app,
-#     org.nizho.SandboxedFirefox.Private, so it never sees files picked in the
-#     saved session. Without the proxy, the bus or the document portal folder the
-#     browser starts with no D-Bus at all and uses its own file dialog.
+#     only the file chooser, the camera and screen sharing requests, handing a link
+#     to the app that opens it (signing in to an app often ends that way; Firefox
+#     asks, the desktop only when several apps can open it), reading the
+#     portal's properties, its reply signals, Firefox's own org.mozilla.firefox.*
+#     names (how a second launch reaches the running window) and its media player name
+#     org.mpris.MediaPlayer2.firefox.* (Crest, quick settings and the media keys
+#     show and control what plays; not from a private session). Everything else on
+#     the bus, notifications and opening files in other apps included, is refused.
+#     A private session runs as its own app, org.nizho.SandboxedFirefox.Private,
+#     so it never sees files picked in the saved session. Without the proxy, the bus
+#     or the document portal folder the browser starts with no D-Bus at all and uses
+#     its own file dialog.
 #     Firefox itself never sees /.flatpak-info.
+#   - Camera and screen: only through the portal. Firefox gets no camera device and
+#     not the PipeWire socket, because a program that has that socket can open every
+#     camera without anyone being asked. The desktop's answer about the camera, and a
+#     screen share it was told to remember, hold until the last sandboxed Firefox is
+#     closed (forget_answers). Firefox also asks for each website, unless told to remember.
 #   - The browser runs in a systemd scope named like a Flatpak app (SCOPE), because that
 #     is how KWin tells that a program is sandboxed. KWin then does not offer it the
 #     ways to fake key presses and clicks, read the clipboard in the background or list
 #     other windows. Without a user service manager it starts without this.
 #   - Not restricted: the network (host namespace, so loopback services are
-#     reachable), the rest of the Wayland socket, and the audio sockets (microphone
-#     included). There is no seccomp filter.
+#     reachable), the rest of the Wayland socket, and the PulseAudio socket, which can
+#     record the microphone and what other apps play, and change the sound setup.
+#     There is no seccomp filter.
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
 #     NM profiles, no nizhod config, no machine-id
 #   - /run: tmpfs (the host session and system D-Bus sockets are not bound; the
@@ -137,6 +148,9 @@ find_gpu() {
     # Only the link's name is read ("this is a PCI device"). /sys/bus/pci must not exist: Firefox's
     # graphics test would look for a list of every device there, fail, and turn the card off.
     GPU_ARGS+=(--symlink /sys/bus/pci "$dev/subsystem")
+    # Also only a name. Without this link Firefox answers "not allowed" instead of "not there", and Intel's video
+    # driver (26.3) crashes on that answer: the video process then dies again and again.
+    f="$(readlink -- "$dev/driver")" && GPU_ARGS+=(--symlink "$f" "$dev/driver")
     # The compositor names the card by its display node (cardN). The driver looks that up to find
     # the render node, so the display node is there to be seen; "nodev" on the mount (--ro-bind,
     # not --dev-bind) means it can't be opened.
@@ -166,10 +180,11 @@ esac
 # Desktop portal access through a filtering D-Bus proxy (see the header).
 # Sets PORTAL_ARGS (extra sandbox arguments) and PROXY_PID. Any failure leaves
 # both empty, and the browser then starts without D-Bus, as it did before.
-APP_ID=org.nizho.SandboxedFirefox
+APP_BASE=org.nizho.SandboxedFirefox
+APP_ID="$APP_BASE"
 # Grants made in the file dialog last, so a private session has its own app id
 # and never sees what the saved session was given.
-if (( PRIVATE )); then APP_ID=org.nizho.SandboxedFirefox.Private; fi
+if (( PRIVATE )); then APP_ID="$APP_BASE.Private"; fi
 HOST_BUS="/run/user/${UID}/bus"
 PROXY_DIR="/run/user/${UID}/nizho-firefox"
 PORTAL_ARGS=()
@@ -192,6 +207,50 @@ cleanup() {
         rm -f -- "$INFO_DIR/bwrapinfo.json" "$INFO_DIR/bwrapinfo.new"
         rmdir -- "$INFO_DIR" 2>/dev/null || true
     fi
+    [[ -z "$PROXY_SOCK" ]] || forget_answers
+}
+permission_store() {
+    timeout 2 busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore \
+        org.freedesktop.impl.portal.PermissionStore "$@" 2>/dev/null
+}
+# The desktop keeps the answer about the camera for good, a "no" included, and its screen sharing
+# dialog offers to remember a share. Forget both when Firefox starts and when it closes, for this
+# browser only. Not while another Firefox runs: that would cut off its call. And not during a call:
+# WirePlumber takes the camera away at once, and Firefox asks the desktop only once per run.
+forget_answers() {
+    local other pid app share
+    # A "no" goes even then: there is no call to cut off, and this Firefox can ask when it starts again.
+    case "$(permission_store GetPermission sss devices camera "$APP_ID")" in
+        *'"no"'*) permission_store DeletePermission sss devices camera "$APP_ID" >/dev/null || true ;;
+    esac
+    for other in "$PROXY_DIR"/proxy-*; do
+        pid="${other##*/proxy-}"
+        [[ ! "$pid" =~ ^[0-9]+$ ]] || return 0
+    done
+    # The calls fail when there is nothing to forget, which is the usual case.
+    local shares=()
+    read -r -a shares < <(permission_store List s screencast || true) || true
+    for app in "$APP_BASE" "$APP_BASE.Private"; do
+        permission_store DeletePermission sss devices camera "$app" >/dev/null || true
+        # busctl prints the type, the count and then each name in quotes.
+        for share in "${shares[@]:2}"; do
+            share="${share//\"/}"
+            [[ "$share" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+            permission_store DeletePermission sss screencast "$share" "$app" >/dev/null || true
+        done
+    done
+}
+# Links that start a terminal connection or run or open something in LibreOffice (the list of
+# system/nizho-link-types). The image takes them from its own apps; an app installed later can take them.
+# The desktop would then open them without a question. This makes it ask each time, for this browser only:
+# after a choice it asks until the same app was picked that many times, and this number means always.
+ASK_LINKS=(ssh telnet rlogin vnd.libreoffice.command vnd.libreoffice.cmis vnd.sun.star.webdav vnd.sun.star.webdavs)
+ask_for_links() {
+    local link
+    for link in "${ASK_LINKS[@]}"; do
+        permission_store SetPermission sbssas desktop-used-apps true "x-scheme-handler/$link" "$APP_ID" \
+            3 "" 0 2147483647 >/dev/null || return 1
+    done
 }
 start_portal_proxy() {
     [[ -x /usr/bin/xdg-dbus-proxy && -S "$HOST_BUS" ]] || return 0
@@ -231,6 +290,7 @@ start_portal_proxy() {
         echo 'nizho-firefox: the document portal folder is missing; using the browser file dialog' >&2
         return 0
     fi
+    forget_answers
     local sock="$PROXY_DIR/proxy-$$"
     rm -f -- "$sock"
     # The instance id is in /.flatpak-info and names the folder the portal reads.
@@ -241,14 +301,37 @@ start_portal_proxy() {
     }
     INFO_DIR="$info_dir"
     # --own is only for the saved profile: a private session must not answer to
-    # the saved window's name or hand its links to it.
+    # the saved window's name or hand its links to it, and it tells the desktop's media
+    # controls nothing.
     local rules=(
         --filter
-        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.OpenFile@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFile@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFiles@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.AccessCamera@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.OpenPipeWireRemote@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.CreateSession@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.SelectSources@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.Start@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.OpenPipeWireRemote@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop'
+        # The portals' properties are version numbers, kinds of source, whether there is a camera,
+        # and power saver and game mode state.
+        # The desktop's settings are read with Settings.Read, which stays refused.
         '--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Close@/org/freedesktop/portal/desktop/request/*'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.Close@/org/freedesktop/portal/desktop/session/*'
         '--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*'
+        '--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*'
     )
-    (( PRIVATE )) || rules+=('--own=org.mozilla.firefox.*')
+    (( PRIVATE )) || rules+=('--own=org.mozilla.firefox.*' '--own=org.mpris.MediaPlayer2.firefox.*')
+    # Links only. OpenFile and OpenDirectory stay refused, and OpenURI itself refuses file: links.
+    if ask_for_links; then
+        rules+=('--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop')
+    else
+        echo 'nizho-firefox: links to other apps are off, because the desktop could not be told to ask about them' >&2
+    fi
     # The portal decides what an app is by reading /.flatpak-info in the
     # process that holds the bus connection. Only the proxy has this file.
     exec 6<<<"[Application]
@@ -314,7 +397,17 @@ instance-id=$instance
         --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$HOST_BUS"
         # Files picked in the dialog show up here and nowhere else.
         --bind "/run/user/${UID}/doc/by-app/$APP_ID" "/run/user/${UID}/doc"
+        # GLib hands a link to the desktop when it knows no app for it itself.
+        --setenv GIO_USE_PORTALS 1
     )
+    # It would know the apps in /usr, and start them inside this sandbox, where they cannot
+    # reach the rest of the system. Take the link types out of the lists it reads; file types stay.
+    local list fd
+    for list in mimeinfo.cache mimeapps.list; do
+        [[ -f "/usr/share/applications/$list" ]] || continue
+        exec {fd}< <(grep -v '^x-scheme-handler/' "/usr/share/applications/$list" 2>/dev/null)
+        PORTAL_ARGS+=(--ro-bind-data "$fd" "/usr/share/applications/$list")
+    done
 }
 trap cleanup EXIT
 start_portal_proxy
@@ -396,13 +489,10 @@ BWRAP_ARGS=(
     --dir /run/user/"${UID}"
     --bind-try /run/user/"${UID}"/"${WAYLAND_DISPLAY:-wayland-0}" \
                /run/user/"${UID}"/"${WAYLAND_DISPLAY:-wayland-0}"
-    # Audio: thread the PipeWire and PulseAudio-compat sockets
-    # through so the browser can actually play sound. libpulse/libpipewire find
-    # these automatically under XDG_RUNTIME_DIR. This is a deliberate capability
-    # grant. Direct audio-server access can include microphone recording;
+    # Audio: the PulseAudio socket, so the browser can play sound. This is a
+    # deliberate capability grant. It can include microphone recording;
     # this is not a playback-only permission or a portal-mediated grant.
-    --bind-try /run/user/"${UID}"/pipewire-0 \
-               /run/user/"${UID}"/pipewire-0
+    # PipeWire's own socket is left out: it would also give every camera (see the header).
     --bind-try /run/user/"${UID}"/pulse/native \
                /run/user/"${UID}"/pulse/native
     # Select the mounted socket explicitly; do not inherit a launcher server

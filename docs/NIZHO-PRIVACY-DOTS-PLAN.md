@@ -133,8 +133,8 @@ loading does not cause a flash.
 **Quick settings.** One chip per kind in use. Clicking a chip or pressing Enter
 shows or hides the list. Each row has the name, a line "Kind · /path", "Kind ·
 app.id" or "Kind · name given by the app", and "since <time in the user's
-locale>". Below the rows is "App permissions — For apps installed with Capsule",
-which opens `nizho-perms`. `nizho-perms` controls only Capsule (Flatpak) apps; it
+locale>". Below the rows is "App permissions — For apps installed with App Library",
+which opens `nizho-perms`. `nizho-perms` controls only App Library (Flatpak) apps; it
 has no camera switch of its own (its "All devices" switch covers cameras along
 with other hardware) and cannot control native apps.
 
@@ -181,7 +181,8 @@ Anything not listed here was not seen live.
 
 ## 7. Known gaps
 
-- A full-screen window covers the bar, and then no indicator shows.
+- Over a full-screen window the corner dots should show; not yet seen on a real
+  screen.
 - There is no hardware layer, so an app that opens a device directly is not shown.
 - The kinds differ by colour only; the tooltip and quick settings name them.
 - The light-bar colours (10 Dec) are calculated, not yet re-measured on a light bar in the VM.

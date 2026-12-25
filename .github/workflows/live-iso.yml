@@ -10,7 +10,8 @@ name: Live ISO
 
 on:
   push:
-    branches: ["test/**"]
+    # test/start-broken-* are images broken on purpose, for the start test in image.yml.
+    branches: ["test/**", "!test/start-broken-*"]
     paths-ignore:
       - "docs/**"
       - "assets/**"
@@ -255,7 +256,7 @@ jobs:
         run: |
           mkdir -p "$HOME/ovmf" "$HOME/fw"
           sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
-            'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
+            'for try in 1 2 3; do dnf install -y -q edk2-ovmf >/dev/null && break; [ $try = 3 ] && exit 1; sleep $((try * 20)); done; tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
             | tar -x -C "$HOME/ovmf"
           sudo bash scripts/esp/fake-windows.sh "$HOME/fw"
           sudo OVMF_VARS="$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" bash scripts/esp/sign-fake-windows.sh "$HOME/fw"

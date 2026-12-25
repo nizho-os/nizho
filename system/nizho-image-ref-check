@@ -4,7 +4,8 @@
 The installer ISO ends with `bootc switch ... ghcr.io/nizho-os/nizho:latest`. If that step
 fails, the installed computer keeps following the ISO's embedded copy (localhost/nizho:dev),
 which nobody publishes updates to, and nothing says so. This runs once per boot
-(nizho-image-ref-check.service), reads `bootc status --json` and, when the image being
+(nizho-image-ref-check.service), reads the status nizho-bootc-status.service has just published
+(or runs `bootc status --json` when that is missing or old) and, when the image being
 followed is another one, writes a plain warning to /run/nizho/image-ref-warning and to the
 journal. The Updates app shows the file when it exists. /run is emptied at every restart,
 so the check runs at every boot, and the warning goes away on the boot after it is fixed.
@@ -14,12 +15,16 @@ Any doubt (bootc missing, unreadable status, not a bootc system) writes no warni
 """
 import json
 import os
+import stat
 import subprocess
 import sys
+import time
 
 EXPECTED = "ghcr.io/nizho-os/nizho"
 SWITCH_COMMAND = "sudo bootc switch " + EXPECTED + ":latest"
 WARNING_FILE = os.environ.get("NIZHO_IMAGE_REF_WARNING", "/run/nizho/image-ref-warning")
+STATUS_FILE = os.environ.get("NIZHO_BOOTC_STATUS", "/run/nizho/bootc-status.json")
+MAX_AGE = 3900  # seconds; the file is refreshed every hour
 
 
 def repository(reference):
@@ -72,17 +77,39 @@ def log(text, priority=6):
     print(f"<{priority}>nizho-image-ref-check: {text}", file=sys.stderr)
 
 
-def main():
+def published_status(path):
+    """The status nizho-bootc-status.service wrote, or None when bootc has to be asked instead: the file
+    is missing, from before the last start, older than the hourly refresh, or in a place or with rights
+    that let anyone but root (or whoever runs this) write it."""
     try:
-        result = subprocess.run(["bootc", "status", "--json", "--format-version=1"],
-                                capture_output=True, text=True, timeout=25)
-    except (OSError, subprocess.SubprocessError) as error:
-        log(f"could not run bootc status ({error}); nothing checked")
-        return 0
-    if result.returncode != 0 or followed_image(result.stdout) is None:
+        folder = os.lstat(os.path.dirname(path))
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding="utf-8") as handle:
+            file = os.fstat(handle.fileno())
+            now = time.time()
+            started = now - time.clock_gettime(time.CLOCK_BOOTTIME)
+            if stat.S_ISDIR(folder.st_mode) and stat.S_ISREG(file.st_mode) \
+                    and all(s.st_uid in (0, os.geteuid()) and not s.st_mode & 0o022 for s in (folder, file)) \
+                    and max(started, now - MAX_AGE) <= file.st_mtime <= now:
+                return handle.read()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def main():
+    status = published_status(STATUS_FILE)
+    if status is None:
+        try:
+            result = subprocess.run(["bootc", "status", "--json", "--format-version=1"],
+                                    capture_output=True, text=True, timeout=25)
+        except (OSError, subprocess.SubprocessError) as error:
+            log(f"could not run bootc status ({error}); nothing checked")
+            return 0
+        status = result.stdout if result.returncode == 0 else ""
+    if followed_image(status) is None:
         log("bootc status did not name an image; nothing checked")
         return 0
-    warning = warning_for(result.stdout)
+    warning = warning_for(status)
     try:
         if warning is None:
             if os.path.exists(WARNING_FILE):

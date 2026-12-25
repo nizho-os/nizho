@@ -18,7 +18,7 @@
 // NIZHO_OOBE_SHOT=<file.png> (preview only) renders the window to a PNG and
 // quits.
 
-use nizho_shell_common::{motion, BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_shell_common::{a11y, motion, BrowserSandbox, DiskUnlock, DnsStatus, SandboxStatus};
 use gtk4::cairo;
 use gtk4::gio;
 use gtk4::glib;
@@ -387,6 +387,7 @@ button.oobe-back {{
   border: none; box-shadow: none; min-height: 50px; padding: 0 16px; font-size: 16px; border-radius: 999px;
 }}
 button.oobe-back:hover {{ background-color: {hover}; }}
+button.oobe-primary:focus-visible, button.oobe-back:focus-visible, checkbutton.oobe-tool:focus-visible {{ outline: 2px solid {faint}; outline-offset: 2px; }}
 
 button.oobe-tile {{
   background: none; background-color: transparent; border-radius: 16px; padding: 10px;
@@ -448,10 +449,12 @@ fn label(text: &str, class: &str) -> gtk4::Label {
 /// 640px wide. It scrolls when the screen is short or text is enlarged, so
 /// nothing ever ends up out of reach.
 fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    // A named group: a screen reader says the page's title, and the text in it, when the focus comes into it.
+    let col = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).accessible_role(gtk4::AccessibleRole::Group).build();
     col.add_css_class("oobe-page");
     sub.set_margin_top(14);
     body.as_ref().set_margin_top(40);
+    a11y::name(&col, &title.text());
     col.append(title);
     col.append(sub);
     col.append(body);
@@ -471,6 +474,13 @@ fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&clamp)
         .build()
+}
+
+/// Tells a screen reader, without moving the focus.
+fn announce(from: &impl IsA<gtk4::Widget>, text: &str) {
+    if let Some(root) = from.root() {
+        root.announce(text, gtk4::AccessibleAnnouncementPriority::Medium);
+    }
 }
 
 /// Reveals `text` in `l` as if decrypting it: every letter starts as
@@ -729,6 +739,7 @@ fn build_ui(app: &adw::Application) {
         col.append(&n);
         let b = gtk4::ToggleButton::new();
         b.add_css_class("oobe-tile");
+        a11y::name(&b, name);
         b.set_child(Some(&col));
         b
     };
@@ -778,6 +789,7 @@ fn build_ui(app: &adw::Application) {
     // name
     let name_entry = gtk4::Entry::new();
     name_entry.add_css_class("oobe-field");
+    a11y::name(&name_entry, "Username");
     name_entry.set_placeholder_text(Some("username"));
     let name_body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     name_body.append(&name_entry);
@@ -791,10 +803,12 @@ fn build_ui(app: &adw::Application) {
     // password
     let pass_entry = gtk4::PasswordEntry::new();
     pass_entry.add_css_class("oobe-field");
+    a11y::name(&pass_entry, "Password");
     pass_entry.set_placeholder_text(Some("Password"));
     pass_entry.set_show_peek_icon(true);
     let conf_entry = gtk4::PasswordEntry::new();
     conf_entry.add_css_class("oobe-field");
+    a11y::name(&conf_entry, "Confirm password");
     conf_entry.set_placeholder_text(Some("Confirm password"));
     conf_entry.set_show_peek_icon(true);
     let pass_body = gtk4::Box::new(gtk4::Orientation::Vertical, 18);
@@ -831,6 +845,7 @@ fn build_ui(app: &adw::Application) {
     host_keep.set_active(true);
     let host_entry = gtk4::Entry::new();
     host_entry.add_css_class("oobe-field");
+    a11y::name(&host_entry, "Computer name");
     host_entry.set_placeholder_text(Some("computer name"));
     host_entry.set_sensitive(false);
     let host_prompt = label("", "oobe-note");
@@ -945,6 +960,7 @@ fn build_ui(app: &adw::Application) {
     zone_drop.set_expression(Some(gtk4::PropertyExpression::new(
         gtk4::StringObject::static_type(), None::<gtk4::Expression>, "string")));
     zone_drop.add_css_class("oobe-field");
+    a11y::name_drop_down(&zone_drop, "Time zone");
     if let Some(i) = zones.iter().position(|z| z == "UTC") { zone_drop.set_selected(i as u32); }
     let zone_name: Rc<dyn Fn() -> String> = {
         let (drop, zones) = (zone_drop.clone(), zones.clone());
@@ -994,6 +1010,7 @@ fn build_ui(app: &adw::Application) {
     let lang_labels: Vec<&str> = LANGUAGES.iter().map(|l| l.0).collect();
     let lang_drop = gtk4::DropDown::from_strings(&lang_labels);
     lang_drop.add_css_class("oobe-field");
+    a11y::name_drop_down(&lang_drop, "Language");
     let layouts = Rc::new(load_layouts());
     let layout_labels: Vec<String> = layouts.iter().map(|(c, n)| format!("{n} ({c})")).collect();
     let layout_refs: Vec<&str> = layout_labels.iter().map(|s| s.as_str()).collect();
@@ -1003,6 +1020,7 @@ fn build_ui(app: &adw::Application) {
     kb_drop.set_expression(Some(gtk4::PropertyExpression::new(
         gtk4::StringObject::static_type(), None::<gtk4::Expression>, "string")));
     kb_drop.add_css_class("oobe-field");
+    a11y::name_drop_down(&kb_drop, "Keyboard layout");
     let pick_layout: Rc<dyn Fn(&str)> = {
         let (kb_drop, layouts) = (kb_drop.clone(), layouts.clone());
         Rc::new(move |code: &str| if let Some(i) = layouts.iter().position(|(c, _)| c == code) { kb_drop.set_selected(i as u32); })
@@ -1011,6 +1029,7 @@ fn build_ui(app: &adw::Application) {
     let typing_labels: Vec<&str> = TYPING.iter().map(|t| t.0).collect();
     let typing_drop = gtk4::DropDown::from_strings(&typing_labels);
     typing_drop.add_css_class("oobe-field");
+    a11y::name_drop_down(&typing_drop, "Also type in");
     {
         let pick = pick_layout.clone();
         let typing_drop = typing_drop.clone();
@@ -1071,18 +1090,24 @@ fn build_ui(app: &adw::Application) {
         b.set_child(Some(&col));
         b
     };
-    let ask = choice("Ask for my password",
-                     "Anyone who turns on this computer needs your password to reach your desktop.");
-    let auto = choice("Sign in automatically",
-                      "Faster start-up. Anyone who turns on this computer goes straight to your desktop.");
+    let disk = DiskUnlock::read();
+    let ask = choice(disk.password().0, disk.password().1);
+    let auto = choice(disk.automatic().0, disk.automatic().1);
     auto.set_group(Some(&ask));
-    ask.set_active(true);
+    // Whoever opened an encrypted disk already typed a secret; otherwise the password is the only question.
+    let (first, second) = if disk.typed() { (&auto, &ask) } else { (&ask, &auto) };
+    first.set_active(true);
     for c in [&ask, &auto] {
         c.connect_has_focus_notify(|b| if b.has_focus() { b.set_active(true) });
     }
     let sign_body = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    sign_body.append(&ask);
-    sign_body.append(&auto);
+    sign_body.append(first);
+    sign_body.append(second);
+    if disk.typed() {
+        let note = label(nizho_shell_common::disk_unlock::STILL_ASKS, "oobe-note");
+        note.set_margin_top(10);
+        sign_body.append(&note);
+    }
 
     // Advanced options: version control, for people who write code. Folded
     // away by default; nothing is set up unless a tool is ticked.
@@ -1100,10 +1125,12 @@ fn build_ui(app: &adw::Application) {
     let git_cb = tool("Git", "The most widely used version control system.");
     let commit_name = gtk4::Entry::new();
     commit_name.add_css_class("oobe-field");
+    a11y::name(&commit_name, "Name for your commits");
     commit_name.add_css_class("small");
     commit_name.set_placeholder_text(Some("Name for your commits"));
     let commit_email = gtk4::Entry::new();
     commit_email.add_css_class("oobe-field");
+    a11y::name(&commit_email, "Email for your commits");
     commit_email.add_css_class("small");
     commit_email.set_placeholder_text(Some("Email for your commits"));
     for e in [&commit_name, &commit_email] {
@@ -1213,6 +1240,9 @@ fn build_ui(app: &adw::Application) {
                 if n > labels.len() || i + 1 < n { l.add_css_class("done") } else if i + 1 == n { l.add_css_class("now") }
             }
             retry.set_visible(n > labels.len());
+            if n > 1 && labels[0].is_mapped() {
+                announce(&labels[0], &labels.get(n - 1).map_or("Done. You can try it again or finish setup.".into(), |l| l.text()));
+            }
         })
     };
     let (tut_area, tut_reset) = tutorial::build(dark.clone(), on_stage.clone());
@@ -1350,15 +1380,16 @@ fn build_ui(app: &adw::Application) {
     // Unavailable data gets a short initialization grace period.
     let gen = Rc::new(Cell::new(0u32));
     let check_privacy: Rc<dyn Fn()> = {
-        let (render, gen, cur) = (render_privacy.clone(), gen.clone(), cur.clone());
+        let (render, gen, cur, body) = (render_privacy.clone(), gen.clone(), cur.clone(), priv_body.clone());
         Rc::new(move || {
             let my = gen.get().wrapping_add(1);
             gen.set(my);
             render([Row::Checking; 6], false);
-            let (render, gen, cur) = (render.clone(), gen.clone(), cur.clone());
+            let (render, gen, cur, body) = (render.clone(), gen.clone(), cur.clone(), body.clone());
             glib::spawn_future_local(async move {
                 const TRIES: u32 = 5;
                 let mut attempt = 0u32;
+                let mut told = false;
                 loop {
                     attempt = attempt.saturating_add(1);
                     let last = attempt >= TRIES;
@@ -1377,6 +1408,11 @@ fn build_ui(app: &adw::Application) {
                         None => [to_row(None); 6],
                     };
                     render(states, p.is_some());
+                    // Say the result once: when nothing is being checked any more.
+                    if !told && !states.contains(&Row::Checking) {
+                        told = true;
+                        announce(&body, &a11y::words(&body));
+                    }
                     glib::timeout_future(Duration::from_secs(2)).await;
                 }
             });
@@ -1398,6 +1434,7 @@ fn build_ui(app: &adw::Application) {
         let (check_privacy, step_lbl, gen) = (check_privacy.clone(), step_lbl.clone(), gen.clone());
         let (shown_once, show_gen, tut_reset) = (shown_once.clone(), show_gen.clone(), tut_reset.clone());
         let host_refresh = host_refresh.clone();
+        let (phone_no, host_keep, host_own, ask, auto) = (phone_no.clone(), host_keep.clone(), host_own.clone(), ask.clone(), auto.clone());
         let (zone_drop, zone_refresh) = (zone_drop.clone(), zone_refresh.clone());
         let (accent_green, accent_blue) = (accent_green.clone(), accent_blue.clone());
         Rc::new(move |i: usize| {
@@ -1437,7 +1474,7 @@ fn build_ui(app: &adw::Application) {
                 let (zone_drop, zone_refresh) = (zone_drop.clone(), zone_refresh.clone());
                 let lang_drop = lang_drop.clone();
                 let (accent_green, accent_blue) = (accent_green.clone(), accent_blue.clone());
-                let phone_no = phone_no.clone();
+                let (phone_no, host_keep, host_own, ask, auto) = (phone_no.clone(), host_keep.clone(), host_own.clone(), ask.clone(), auto.clone());
                 move || {
                     let parts = if animate { pages.child_by_name(name).map(|p| motion::prepare(p.upcast_ref(), "oobe-page")) } else { None };
                     pages.set_visible_child_name(name);
@@ -1446,16 +1483,21 @@ fn build_ui(app: &adw::Application) {
                         "look" => { if dark.get() { dark_tile.grab_focus() } else { light_tile.grab_focus() }; }
                         "name" => { name_entry.grab_focus(); }
                         "password" => { pass_entry.grab_focus(); }
-                        "computer" => { host_refresh(); }
+                        "computer" => { host_refresh(); if host_own.is_active() { host_own.grab_focus() } else { host_keep.grab_focus() }; }
                         "zone" => { zone_refresh(); zone_drop.grab_focus(); }
                         "language" => { lang_drop.grab_focus(); }
                         "phone" => { phone_no.grab_focus(); }
+                        "signin" => { if ask.is_active() { ask.grab_focus() } else { auto.grab_focus() }; }
                         "accent" => { if accent_blue.is_active() { accent_blue.grab_focus() } else { accent_green.grab_focus() }; }
                         "privacy" => {
                             check_privacy();
                             next.grab_focus();
                         }
                         _ => { next.grab_focus(); }
+                    }
+                    // The focus is outside the page on these, so its text is not read by itself.
+                    if matches!(name, "privacy" | "wheel" | "working") {
+                        if let Some(p) = pages.child_by_name(name) { announce(&p, &a11y::words(&p)); }
                     }
                 }
             };
@@ -1471,7 +1513,7 @@ fn build_ui(app: &adw::Application) {
 
     let fail = {
         let err = err.clone();
-        move |msg: &str| { err.set_text(msg); err.set_visible(true); }
+        move |msg: &str| { err.set_text(msg); err.set_visible(true); announce(&err, msg); }
     };
 
     let finish: Rc<dyn Fn(String)> = {
@@ -1622,7 +1664,7 @@ fn build_ui(app: &adw::Application) {
             match key {
                 Key::Return | Key::KP_Enter => {
                     let own_enter = focus.as_ref().is_some_and(|f| {
-                        f.is::<gtk4::Text>() || (f.is::<gtk4::Button>() && !f.is::<gtk4::ToggleButton>())
+                        f.is::<gtk4::Text>() || f.is::<gtk4::DrawingArea>() || (f.is::<gtk4::Button>() && !f.is::<gtk4::ToggleButton>())
                     });
                     if own_enter || !next.is_sensitive() {
                         return glib::Propagation::Proceed;

@@ -4,7 +4,9 @@ PartOf=graphical-session.target
 After=plasma-plasmashell.service
 
 [Service]
-Type=oneshot
+# Not oneshot: plasma-workspace.target waits for this unit, and the dock and the apps that start
+# at sign-in wait for that target. With oneshot they waited until the script had ended.
+Type=exec
 ExecStart=/usr/libexec/nizho-panels
 
 [Install]

@@ -43,6 +43,8 @@ TestCase {
     QtObject {
         id: host
         readonly property var look: lk
+        property real room: 1920        // how wide the screen is
+        readonly property var geo: lk.geoFor(room)
         readonly property var media: fake
         property real dpr: 1
         property bool wantOpen: true
@@ -58,7 +60,7 @@ TestCase {
         fake.available = true; fake.hidden = false; fake.hiddenWhy = ""; fake.playing = true; fake.art = ""; fake.icon = ""; fake.title = "La mer"; fake.artist = "Claude Debussy"
         fake.length = 538000000; fake.hasPosition = true
         fake.canPrevious = true; fake.canNext = true; fake.canToggle = true; fake.players = []; fake.calls = []
-        host.dpr = 1; host.keyboardUsed = false; host.wantOpen = true
+        host.dpr = 1; host.room = 1920; host.keyboardUsed = false; host.wantOpen = true
     }
 
     // every item below `item` that passes `test`
@@ -76,6 +78,32 @@ TestCase {
     function texts(item) { return find(item, function (c) { return c.textFormat !== undefined && c.text !== "" }) }
 
     function shell_focus() { host.keyboardUsed = true; host.focusFirst() }
+
+    // A screen narrower than the full panel, such as 1440 x 900 at 200 % or 1366 x 768 at 150 %.
+    function test_the_panel_fits_a_narrow_screen_data() {
+        return [{ tag: "1920", room: 1920, half: 460 }, { tag: "960", room: 960, half: 460 }, { tag: "948", room: 948, half: 460 },
+                { tag: "911", room: 911, half: 429 }, { tag: "720", room: 720, half: 334 }, { tag: "640", room: 640, half: 294 }]
+    }
+    function test_the_panel_fits_a_narrow_screen(data) {
+        host.room = data.room
+        compare(host.geo.openHalfW, data.half)
+        verify(2 * (host.geo.openHalfW + host.geo.openShoulder) <= data.room, "wider than the screen")
+        var states = [["", false], ["shared", true], ["off", true], ["unread", true]]
+        for (var k = 0; k < states.length; k++) {
+            fake.hiddenWhy = states[k][0]; fake.hidden = states[k][1]
+            var page = createTemporaryObject(pageC, tc)
+            compare(page.width, 2 * data.half)
+            var seen = find(page, function (c) { return c.visible && c.width > 0 })
+            verify(seen.length > 5)
+            for (var i = 0; i < seen.length; i++) {
+                var left = seen[i].mapToItem(page, 0, 0).x
+                verify(left >= 0 && left + seen[i].width <= page.width + 0.01, seen[i] + " sticks out: " + left + " + " + seen[i].width)
+            }
+            var words = find(page, function (c) { return c.truncated !== undefined && c.visible })
+            for (var j = 0; j < words.length; j++) verify(!words[j].truncated, data.tag + ": cut off: " + words[j].text)
+            page.destroy()
+        }
+    }
 
     function test_every_player_text_is_plain() {
         fake.title = "<b>x</b><img src=\"http://example.invalid/a.png\">"
@@ -182,15 +210,15 @@ TestCase {
         compare(buttons(page).length, 0)
     }
 
-    // Nizho's Firefox never reports to Crest (its sandbox has no session bus), so with music in the
-    // default browser "No music playing" would be false. The page says what it can know.
+    // A private Firefox session never reports to Crest (it gets no media player name), so with music
+    // in it "No music playing" would be false. The page says what it can know.
     function test_no_player_says_only_what_is_true() {
         fake.available = false; fake.title = ""; fake.artist = ""
         fake.canToggle = false; fake.canPrevious = false; fake.canNext = false
         var page = createTemporaryObject(pageC, tc)
         var shown = texts(page).filter(function (t) { return t.visible })
         compare(shown.map(function (t) { return t.text }).join("|"),
-                "No player to show|Music apps that report to the desktop show up here. Nizho's Firefox does not.")
+                "No player to show|Music apps that report to the desktop show up here. A private Firefox session does not.")
         for (var i = 0; i < shown.length; i++) {
             verify(!shown[i].truncated, "all of it is readable: " + shown[i].text)
             verify(!/No music|not playing|nothing is playing/i.test(shown[i].text))
@@ -202,7 +230,7 @@ TestCase {
     // nothing, even if a title, an artist, pictures and player names were still handed to them.
     function test_nothing_is_named_while_hidden_data() {
         return [
-            { tag: "shared", title: "Hidden while the screen is shared or recorded", line: "Title and cover come back when that ends." },
+            { tag: "shared", title: "Hidden while the screen is shared or recorded", line: "Title and cover come back shortly after." },
             { tag: "off", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: Camera and microphone dots aren't running." },
             { tag: "unread", title: "Titles are hidden", line: "Crest can't tell if the screen is shared: the camera and microphone dots have no reading." }
         ]

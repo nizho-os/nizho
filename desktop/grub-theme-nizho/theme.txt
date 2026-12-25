@@ -1,12 +1,17 @@
 # Nizho boot menu. Rendered by make-theme.sh; installed to /boot/grub2/themes/nizho by
-# nizho-grub-theme.service. The colours match the boot splash and the dark login screen.
+# nizho-grub-theme.service. The colours follow the boot splash and the dark login screen.
 title-text: ""
-desktop-color: "#07080e"
+# The countdown ends with GRUB clearing its terminal window and nothing else, and then it reads the
+# kernel and the initramfs, which took 15 s on a Nokia PureBook X14. What lies outside the window stays on
+# screen all that time: "Starting the selected system in 0 s" did. So the window holds everything
+# below the logo, and only the logo stays. Keep every label inside it (scripts/test-grub-theme.py).
+# The ground is the window's own black, or its edge would show.
+desktop-color: "#000000"
 terminal-font: "NizhoSans Regular 14"
-terminal-left: "10%"
-terminal-top: "10%"
-terminal-width: "80%"
-terminal-height: "80%"
+terminal-left: "0"
+terminal-top: "20%+112"
+terminal-width: "100%"
+terminal-height: "80%-112"
 
 + image {
     left = 50%-56

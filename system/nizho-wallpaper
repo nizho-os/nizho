@@ -5,10 +5,17 @@
 #
 #   nizho-wallpaper coords                    print "LAT LON": the chosen place, else the time zone
 #   nizho-wallpaper location                  fill the dynamic wallpaper's coordinates
+#   nizho-wallpaper prepare                   the same, in the saved settings, before Plasma starts
 #   nizho-wallpaper place                     print the chosen place's name, then "LAT LON" (exit 1: none)
 #   nizho-wallpaper place set LAT LON NAME    use this place for sunrise and sunset, then location
 #   nizho-wallpaper place clear               go back to the time zone, then location
 #   nizho-wallpaper apply [--force] light|dark
+#   nizho-wallpaper lock                      give the lock screen the desktop's picture, unless the user chose its own
+#   nizho-wallpaper lock status               print "desktop" or the lock screen's own picture, then the desktop's picture
+#   nizho-wallpaper lock desktop [PICTURE]    show the desktop's picture (ribbon, a file) from now on
+#   nizho-wallpaper lock follow PICTURE       the desktop's picture changed: the same, if it follows the desktop
+#   nizho-wallpaper lock own file:///PATH     show this picture from now on
+#   nizho-wallpaper reveal [on|off]           the Ribbon opening after a start (no argument: print it)
 #   nizho-wallpaper --print-js ...            print the Plasma script, send nothing
 #
 # Privacy: the dynamic wallpaper needs a place on Earth to work out sunrise and
@@ -29,6 +36,9 @@ set -u
 AVIF=/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
 PLUGIN_DIR=${NIZHO_WALLPAPER_PLUGIN_DIR:-/usr/share/plasma/wallpapers/com.github.zzag.dynamic}
 STAMP=${HOME:-}/.config/nizhowallpaperrc
+APPLETSRC=${HOME:-}/.config/plasma-org.kde.plasma.desktop-appletsrc
+LOCALTIME=${NIZHO_LOCALTIME:-/etc/localtime}
+BOOT_ID=${NIZHO_BOOT_ID:-/proc/sys/kernel/random/boot_id}
 ZONEINFO=${NIZHO_ZONEINFO:-/usr/share/zoneinfo}
 
 DRY=${NIZHO_WALLPAPER_DRY_RUN:-0}
@@ -36,7 +46,7 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: nizho-wallpaper coords | location | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
+    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
     exit 2
 }
 
@@ -66,11 +76,12 @@ zone_coords() {
     export LC_ALL=C
     local zone iso target
     zone=${NIZHO_TZ:-}
-    [ -n "$zone" ] || zone=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+    # The link names the zone, as timedatectl would, without starting its service at every sign-in.
     if [ -z "$zone" ]; then
-        zone=$(readlink /etc/localtime 2>/dev/null || true)
-        zone=${zone#*zoneinfo/}
+        zone=$(readlink "$LOCALTIME" 2>/dev/null || true)
+        case "$zone" in *zoneinfo/*) zone=${zone#*zoneinfo/} ;; *) zone= ;; esac
     fi
+    [ -n "$zone" ] || zone=$(timedatectl show -p Timezone --value 2>/dev/null || true)
     case "$zone" in
         ""|UTC|Etc|Etc/*) return 1 ;;
         *[!A-Za-z0-9_+/-]*) return 1 ;;
@@ -177,6 +188,169 @@ location_js() {
     printf '\n'
 }
 
+# The rule of location_js, for the settings file Plasma reads when it starts: print the file $1
+# with $2 $3 as coordinates wherever the dynamic wallpaper holds ours ($4 $5) or none. Desktops
+# with automatic location, coordinates typed by hand or another wallpaper come out unchanged.
+saved_settings() {
+    LC_ALL=C awk -v lat="$2" -v lon="$3" -v olat="$4" -v olon="$5" '
+        function near(a, b) { return a - b < 0.005 && b - a < 0.005 }
+        function flush(   i, a, b, auto, locked, last, ours) {
+            if (!n) return
+            for (i = 1; i <= n; i++) {
+                if (line[i] ~ /^ManualLatitude=/) a = substr(line[i], 16) + 0
+                else if (line[i] ~ /^ManualLongitude=/) b = substr(line[i], 17) + 0
+                else if (line[i] == "AutoDetectLocation=true") auto = 1
+                else if (line[i] ~ /^(Manual|AutoDetect)[A-Za-z]*\[/) locked = 1
+                if (line[i] != "") last = i
+            }
+            ours = !auto && !locked && !(near(a, lat) && near(b, lon)) && ((near(a, 0) && near(b, 0)) || (near(a, olat) && near(b, olon)))
+            for (i = 1; i <= n; i++) {
+                if (!ours || line[i] !~ /^Manual(Latitude|Longitude)=/) print line[i]
+                if (ours && i == last) printf "ManualLatitude=%s\nManualLongitude=%s\n", lat, lon
+            }
+            n = 0
+        }
+        /^\[/ { flush(); inside = ($0 ~ /^\[Containments\]\[[0-9]+\]\[Wallpaper\]\[com\.github\.zzag\.dynamic\]\[General\]$/) }
+        inside { line[++n] = $0; next }
+        { print }
+        END { flush() }
+    ' "$1"
+}
+
+# "true" unless the user switched the opening after a start off.
+reveal_value() {
+    if [ -n "${HOME:-}" ] && [ "$(kreadconfig6 --file "$STAMP" --group Reveal --key Enabled 2>/dev/null)" = false ]; then
+        echo false
+    else
+        echo true
+    fi
+}
+
+# The desktop's picture, from Plasma's saved settings: "ribbon", a file, or nothing for a kind of
+# wallpaper the lock screen is not given (a slideshow, a colour).
+desktop_picture() {
+    [ -s "$APPLETSRC" ] || { echo ribbon; return 0; }
+    awk -v ribbon="file://$AVIF" '
+        /^\[/ { split($0, p, /\]\[|\[|\]/); id = p[2] == "Containments" ? p[3] : ""; part = $0; sub(/^\[Containments\]\[[0-9]+\]/, "", part); next }
+        id == "" { next }
+        part == "" && /^wallpaperplugin=/ { kind[id] = substr($0, 17) }
+        part == "" && /^plugin=org\.kde\.(desktopcontainment|plasma\.folder)$/ { order[++n] = id }
+        part == "" && $0 == "lastScreen=0" { first[id] = 1 }
+        /^Image=/ {
+            if (part == "[Wallpaper][org.kde.image][General]") still[id] = substr($0, 7)
+            if (part == "[Wallpaper][com.github.zzag.dynamic][General]") moving[id] = substr($0, 7)
+        }
+        END {
+            for (i = 1; i <= n; i++) if (first[order[i]]) { id = order[i]; break }
+            if (i > n) { if (!n) { print "ribbon"; exit } id = order[1] }
+            if (kind[id] == "com.github.zzag.dynamic") { if (moving[id] == ribbon) print "ribbon" }
+            else if (kind[id] == "org.kde.image" && still[id] != "") print still[id]
+        }' "$APPLETSRC"
+}
+
+# The lock screen shows the desktop's picture, unless the user chose another one for it, here or in
+# System Settings. Only kscreenlockerrc's wallpaper keys are written: nothing about when or how the
+# screen locks or unlocks. Without the plugin it keeps the still one.
+RC=kscreenlockerrc
+lock_picture() {
+    case "$(kreadconfig6 --file "$RC" --group Greeter --key WallpaperPlugin 2>/dev/null)" in
+        ""|org.kde.image) kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image 2>/dev/null ;;
+        com.github.zzag.dynamic) kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group com.github.zzag.dynamic --group General --key Image 2>/dev/null ;;
+        *) echo other ;;
+    esac
+}
+
+# Ours: nothing set, a picture of Nizho's, or the desktop's picture as written below.
+lock_follows() {
+    local now
+    now=$(lock_picture)
+    case "$now" in
+        ""|"file://$AVIF"|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
+    esac
+    [ "$now" = "$(kreadconfig6 --file "$STAMP" --group Lock --key Image 2>/dev/null)" ]
+}
+
+lock_set() {
+    local c
+    [ -d "$PLUGIN_DIR" ] && [ -n "${HOME:-}" ] && [ -n "$1" ] || return 0
+    [ "$DRY" = 1 ] && return 0
+    mkdir -p "$HOME/.config"
+    if [ "$1" != ribbon ]; then
+        lock_still "$1" && put Lock Image "$1"
+        return
+    fi
+    lock_put Image "file://$AVIF" && lock_put FillMode 2 && lock_put AutoDetectLocation false || return 1
+    if c=$(coords); then
+        lock_put ManualLatitude "${c% *}" && lock_put ManualLongitude "${c#* }" || return 1
+    fi
+    kwriteconfig6 --file "$RC" --group Greeter --key WallpaperPlugin com.github.zzag.dynamic
+}
+
+lock_still() {
+    kwriteconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image -- "$1" &&
+        kwriteconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key FillMode 2 &&
+        kwriteconfig6 --file "$RC" --group Greeter --key WallpaperPlugin org.kde.image
+}
+
+lock_apply() {
+    lock_follows || return 0
+    lock_set "${1:-$(desktop_picture)}"
+}
+
+cmd_lock() {
+    local now
+    case "${1:-}" in
+        "") lock_apply ;;
+        status)
+            [ $# -eq 1 ] || usage
+            if lock_follows; then echo desktop; else lock_picture; fi
+            now=$(desktop_picture); echo "${now:-other}" ;;
+        desktop) [ $# -le 2 ] || usage; now=${2:-$(desktop_picture)}; lock_set "${now:-ribbon}" ;;
+        follow) [ $# -eq 2 ] || usage; lock_apply "$2" ;;
+        own)
+            [ $# -eq 2 ] || usage
+            case "$2" in file:///*) ;; *) usage ;; esac
+            mkdir -p "$HOME/.config"
+            put Lock Image "" && lock_still "$2" ;;
+        *) usage ;;
+    esac
+}
+
+# One key of the lock screen's dynamic wallpaper. The -- lets a value start with a minus sign.
+lock_put() {
+    kwriteconfig6 --file "$RC" --group Greeter --group Wallpaper --group com.github.zzag.dynamic --group General --key "$1" -- "$2"
+}
+
+# Tell the desktop whether it is this account's first since the computer started: only that one opens
+# the Ribbon (NizhoRevealOverlay.qml). Signing out and in again, locking and sleep do not count.
+start_note() {
+    local boot play=false
+    [ -d "${XDG_RUNTIME_DIR:-}" ] && read -r boot < "$BOOT_ID" || return 0
+    if [ "$(kreadconfig6 --file "$STAMP" --group Reveal --key Start 2>/dev/null)" != "$boot" ]; then
+        mkdir -p "$HOME/.config"
+        put Reveal Start "$boot" && play=$(reveal_value)
+    fi
+    printf '[General]\nplay=%s\n' "$play" > "$XDG_RUNTIME_DIR/nizho-start.ini"
+}
+
+cmd_reveal() {
+    local want
+    case "${1:-}" in
+        "") [ "$(reveal_value)" = true ] && echo on || echo off; exit 0 ;;
+        on) want=true ;;
+        off) want=false ;;
+        *) usage ;;
+    esac
+    [ $# -eq 1 ] || usage
+    local js="var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];if(d.wallpaperPlugin!=='com.github.zzag.dynamic')continue;d.currentConfigGroup=['Wallpaper','com.github.zzag.dynamic','General'];d.writeConfig('NizhoReveal',$want);d.reloadConfig();}"
+    if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
+    mkdir -p "$HOME/.config"
+    put Reveal Enabled "$want" || { echo "nizho-wallpaper: could not store the choice" >&2; exit 1; }
+    BUS_TRIES=6
+    { wait_bus && send_js_retry "$js"; } || exit 3
+    exit 0
+}
+
 # Plasma script for apply. $1 force (0|1), $2 plugin (dynamic|image),
 # $3 image URL (image plugin only), $4 and $5 coordinates or empty.
 apply_js() {
@@ -190,6 +364,7 @@ apply_js() {
     [ "$kind" = dynamic ] && dynmine=false
     if [ "$kind" = dynamic ]; then
         set="d.wallpaperPlugin='com.github.zzag.dynamic';d.currentConfigGroup=$gd;d.writeConfig('Image','file://$AVIF');d.writeConfig('FillMode',2);d.writeConfig('AutoDetectLocation',false);"
+        set="${set}d.writeConfig('NizhoReveal',$(reveal_value));"
         [ -n "$lat" ] && set="${set}d.writeConfig('ManualLatitude',$lat);d.writeConfig('ManualLongitude',$lon);"
         set="${set}d.reloadConfig();"
     else
@@ -228,7 +403,48 @@ locate() {
 }
 
 cmd_location() {
+    lock_apply
     locate 0
+    exit 0
+}
+
+# Before Plasma starts (sourced from its env folder): put today's place in the saved settings, so
+# the first picture is already the right one. Doing this in the running session showed the old
+# place's picture first and changed it seconds later. A new account has no settings yet;
+# nizho-layout.js takes the coordinates from the stamp written here.
+cmd_prepare() {
+    local c lat lon slat slon file pic tmp=""
+    [ -n "${HOME:-}" ] && [ -d "$PLUGIN_DIR" ] || exit 0
+    [ "$DRY" = 1 ] || start_note
+    c=$(coords) || exit 0
+    lat=${c% *}
+    lon=${c#* }
+    slat=$(kreadconfig6 --file "$STAMP" --group Location --key Latitude 2>/dev/null)
+    slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
+    valid_coords "$slat" "$slon" || { slat=1000; slon=1000; }
+    if [ "$DRY" = 1 ]; then printf 'prepare %s %s\n' "$lat" "$lon"; exit 0; fi
+    # The lock screen too: after a journey, or a wallpaper set in System Settings.
+    pic=$(desktop_picture)
+    if [ "$pic" = ribbon ]; then
+        grep -qsF "ManualLatitude=$lat" "$HOME/.config/$RC" && grep -qsx "WallpaperPlugin=com.github.zzag.dynamic" "$HOME/.config/$RC"
+    else
+        grep -qsxF "Image=$pic" "$HOME/.config/$RC"
+    fi || lock_apply "$pic"
+    if [ -s "$APPLETSRC" ]; then
+        # The caller stops this after a few seconds: take the unfinished copy along.
+        trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 0' TERM INT HUP
+        # A copy in the same folder, renamed into place: a power cut leaves the old file or the new.
+        # On any failure the stamp stays as it is too, so the next sign-in still knows what is ours.
+        file=$(readlink -f "$APPLETSRC") && tmp=$(mktemp "$file.nizho-XXXXXX") || exit 0
+        if ! saved_settings "$file" "$lat" "$lon" "$slat" "$slon" > "$tmp"; then rm -f "$tmp"; exit 0; fi
+        if cmp -s "$file" "$tmp"; then
+            rm -f "$tmp"
+        elif ! { chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; }; then
+            rm -f "$tmp"
+            exit 0
+        fi
+    fi
+    [ "$slat $slon" = "$lat $lon" ] || write_stamp "$lat" "$lon"
     exit 0
 }
 
@@ -316,7 +532,8 @@ cmd_place() {
         *) usage ;;
     esac
     # The place is stored. 3 tells Settings that the desktop has not picked it up yet; the
-    # sign-in run of "location" does that later.
+    # "prepare" at the next sign-in does that.
+    lock_apply
     BUS_TRIES=6
     locate 1
     exit $?
@@ -326,6 +543,9 @@ case "${1:-}" in
     coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
     place) shift; cmd_place "$@" ;;
     location) [ $# -eq 1 ] || usage; cmd_location ;;
+    prepare) [ $# -eq 1 ] || usage; cmd_prepare ;;
     apply) shift; cmd_apply "$@" ;;
+    lock) shift; cmd_lock "$@" || exit 1 ;;
+    reveal) shift; cmd_reveal "$@" ;;
     *) usage ;;
 esac

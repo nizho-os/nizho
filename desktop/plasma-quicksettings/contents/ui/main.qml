@@ -55,6 +55,11 @@ PlasmoidItem {
     // Who is capturing (backend/CaptureList.qml).
     Loader { id: captureLoader; source: "backend/CaptureList.qml" }
     readonly property var captures: captureLoader.item ? captureLoader.item.captures : []
+    // Without this the row names nothing (backend/Media.qml).
+    Binding {
+        target: mediaLoader.item; when: !!mediaLoader.item
+        property: "hiddenWhy"; value: captureLoader.item ? captureLoader.item.titlesHidden : "off"
+    }
     // The user's own time format, not a fixed 24 hours.
     function clock(d) { return d.toLocaleTimeString(Qt.locale(), Locale.ShortFormat) }
 

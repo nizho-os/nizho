@@ -4,12 +4,14 @@
 // as it travels, and comes down onto the stones to form the mark (3.05 s). Then a line of
 // light draws out under the mark like a horizon, the letters of NIZHO rise from it one by one, the
 // line opens in the middle and OPERATING SYSTEM settles into the gap, and a glint runs once across
-// the name (6.3 s). Then it rests, and now and then a glint runs along the ribbon, so a slow
+// the name (6.3 s). Then it rests, and about every 4 s a glint runs along the ribbon, so a slow
 // start still shows that something is happening.
-// Shutting down or restarting: the beats play backwards (the tagline goes, the line closes, the
-// letters sink, the line draws back in), the ribbon lifts off and flies back out the way it came,
-// and the two stones breathe there until the power goes.
-// While a password prompt shows, the line and the tagline are hidden so the prompt stays clear.
+// Shutting down or restarting: the whole mark fades in and stays, slowly dimming and brightening
+// until the power goes. Nothing moves.
+// When the same disk question comes back after an answer, one line under the box says so.
+// While a password prompt shows, the line and the tagline are hidden so the prompt stays clear, and
+// everything else goes on: the opening finishes and the glint keeps coming. When the prompt goes,
+// the line and the tagline fade back in.
 //
 // Normal boot shows no spinner and no progress bar: Plymouth's boot "progress" is an estimate from
 // the previous boot and can stall or jump, so we don't present it as a measurement. System updates
@@ -27,11 +29,11 @@ Window.SetBackgroundBottomColor(0.020, 0.024, 0.035);
 // @FRAMES@
 global.PROMPT_DY = 270;
 global.BOX_DY = 326;
+global.AGAIN_DY = 380;
 global.STATUS_DY = 270;
 global.MSG_DY = 420;
 global.STORY = 6.3;                           // the last beat (the glint across the name) ends here
 global.LAST = (global.NA - 1) / global.FPS;   // story time of the last opening frame
-global.HOLD = 0.55;                           // shutdown ends on this moment: the stones alone
 
 // Screen geometry. The display often changes size during boot (firmware framebuffer -> real GPU
 // driver at native resolution), so layout() runs again whenever the size changes.
@@ -106,6 +108,25 @@ fun prompt_words(text) {
     local.what = text.SubString(13, local.e);
     if (local.what == "LUKS2 token PIN") local.what = "PIN";
     return "Enter the " + local.what + " to unlock the disk";
+}
+
+// The line under the box when a question comes back after an answer, or "" when nothing can be said
+// truthfully. All the script is told is the question's text, so that has to carry it:
+// - "Please enter ... for disk NAME:" names the disk. systemd-cryptsetup asks it again only after
+//   it has tried the answer on that disk and failed, so the answer did not unlock it.
+// - The PIN questions name no disk. The same words can come back for a second disk whose PIN
+//   differs, and whether the first PIN was tried there depends on the kernel keyring. So this one
+//   says only what the question itself shows: a disk is still locked.
+// Any other question gets no line.
+fun again_words(text) {
+    if (text.SubString(0, 13) != "Please enter ") return "";
+    if (str_find(text, " for disk ", 13) >= 0) return "That didn't unlock the disk. Try again.";
+    local.e = str_find(text, ":", 13);
+    if (local.e < 0) return "";
+    local.what = text.SubString(13, local.e);
+    if (local.what == "LUKS2 token PIN" || local.what == "TPM2 PIN" || local.what == "security token PIN")
+        return "The disk is still locked. Enter its PIN.";
+    return "";
 }
 
 // CSS cubic-bezier(X1, Y1, X2, Y2) at X (0..1), by bisection.
@@ -215,11 +236,20 @@ fun show_wglint(p) {
     }
 }
 
+// How much of the line and the tagline shows: none while a prompt sits over them, then back over
+// 0.4 s. A wrong answer brings the next prompt within a moment, and without the fade the two would
+// flash in between.
+global.prompting = 0;
+global.cleared_at = -10;
+fun clear_of_prompt() {
+    if (global.prompting == 1) return 0;
+    return ease(seg(global.tlast, global.cleared_at, global.cleared_at + 0.4));
+}
+
 // The horizon line. GROW (0..1) is how far it has drawn out from the middle, OPEN (0..1) how far it
 // has opened in the middle. Each half is one picture scaled by width.
 fun show_line(grow, open) {
-    local.vis = 1;
-    if (global.prompting == 1) local.vis = 0;
+    local.vis = clear_of_prompt();
     local.gap = 190 * open;
     local.seg = Math.Max(0, global.LINE_HALF * grow - local.gap) * (1 - 0.55 * open);
     local.op = (0.85 - 0.35 * open) * local.vis;
@@ -250,8 +280,7 @@ fun show_line(grow, open) {
 // OPERATING SYSTEM, P of the way settled (0..1): it fades in, rises 6 units, and its letters draw
 // together from 0.62 em to 0.42 em apart. The block stays centred on the screen.
 fun show_tag(p) {
-    local.vis = 1;
-    if (global.prompting == 1) local.vis = 0;
+    local.vis = clear_of_prompt();
     local.op = 0.78 * clamp01(p) * local.vis;
     local.ls = (global.TAG_TRACK0 + (global.TAG_TRACK1 - global.TAG_TRACK0) * clamp01(p)) * global.TAG_SIZE;
     local.x = -global.TAG_SUM / 2 - (global.TAG_N - 1) * local.ls / 2;
@@ -305,10 +334,17 @@ global.dotmax = 32;
 dot.src = Image("dot.png");
 for (i = 0; i < global.dotmax; i++) dot[i] = sprite_at(21);
 global.dotcount = 0;
+again.sprite = sprite_at(20);                 // "That didn't unlock the disk. Try again."
+global.again_text = "";                       // what it says now ("": nothing)
+global.ask_text = "";                         // the question that is open, as Plymouth gave it
+global.ask_typed = 0;                         // 1 while there is something in its box
+global.prev_text = "";                        // the question before it, and whether that one
+global.prev_typed = 0;                        // had something in its box when it closed
 
 // --- layout: (re)scale and position everything for the current screen ------------------------------
 fun layout() {
     geometry();
+    global.settled = 0;
     global.acur = -1;     // reload the current frames at the new size
     global.gcur = -1;
     global.wcur = -1;
@@ -347,6 +383,7 @@ fun layout() {
     if (global.prompt.image) put(prompt.sprite, global.prompt.image, 0, global.PROMPT_DY);
     if (global.msg.image) put(msg.sprite, global.msg.image, 0, global.MSG_DY);
     draw_dots(global.dotcount);
+    show_again(global.again_text);
 }
 
 fun draw_bar() {
@@ -357,6 +394,7 @@ fun draw_bar() {
 
 // --- starting: the opening, the Horizon beats, then the rest ----------------------------------------
 fun story(t) {
+    global.settled = 0;
     show_frame(t, 1);
     show_glint(-1, 0);
     show_line(eout(seg(t, global.T_LINE, global.T_LINE + 0.7)), eio(seg(t, global.T_OPEN, global.T_OPEN + 0.8)));
@@ -367,57 +405,72 @@ fun story(t) {
     show_wglint(seg(t, global.T_GLINT, global.T_GLINT + 1.1));
 }
 
+// The mark, the name, the line and the tagline stand still here, so they are set once and then left
+// alone; only the glint is worked out every frame. global.settled is cleared by anything that moves
+// them: a new screen size, a prompt coming or going, the opening and the leaving.
+global.settled = 0;
 fun rest(r) {
-    show_frame(global.LAST, 1);
+    if (global.settled == 0) {
+        show_frame(global.LAST, 1);
+        show_line(1, 1);
+        for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 1);
+        show_tag(1);
+        show_wglint(-1);
+        if (global.prompting == 1 || global.tlast >= global.cleared_at + 0.4) global.settled = 1;
+    }
     g = -1;
     if (r > 1.6) {
         rr = r - 1.6;
-        g = (rr - 7.0 * Math.Int(rr / 7.0)) / 1.4;
+        g = (rr - 4.0 * Math.Int(rr / 4.0)) / 1.4;
     }
     show_glint(g, 0.8 * Math.Sin(Math.Pi * clamp01(g)));
-    show_line(1, 1);
-    for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 1);
-    show_tag(1);
-    show_wglint(-1);
 }
 
 // --- shutting down or restarting ------------------------------------------------------------------
-// The beats play backwards in the first 0.95 s (the tagline goes, the line closes, the letters sink,
-// the line draws back in); the ribbon flies back out from 0.8 s on.
+// The whole mark, without the name: it fades in over 0.5 s, then breathes, one breath every 3 s.
 fun leave(t) {
-    show_tag(1 - ease(seg(t, 0, 0.3)));
-    show_line(1 - eio(seg(t, 0.5, 0.95)), 1 - eio(seg(t, 0, 0.55)));
-    for (local.k = 0; local.k < 5; local.k++) {
-        show_letter(local.k, 1 - ease(seg(t, 0.1 + 0.04 * local.k, 0.45 + 0.04 * local.k)));
-    }
+    global.settled = 0;
+    show_tag(0);
+    show_line(0, 0);
+    for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 0);
     show_wglint(-1);
     show_glint(-1, 0);
-    T = global.LAST - (global.LAST - global.HOLD) * inout(seg(t, 0.8, 2.75));
-    op = 1;
-    if (t > 2.75) op = 0.65 + 0.35 * Math.Cos(2 * Math.Pi * (t - 2.75) / 3.0);
-    show_frame(T, op);
-    status.sprite.SetOpacity(seg(t, 1.75, 2.15));
+    local.b = Math.Max(0, t - 0.5);
+    show_frame(global.LAST, ease(seg(t, 0, 0.5)) * (0.65 + 0.35 * Math.Cos(2 * Math.Pi * local.b / 3.0)));
+    status.sprite.SetOpacity(seg(t, 0.2, 0.6));
 }
 
 // --- the refresh loop (50 times a second) --------------------------------------------------------------
-// Time comes from Plymouth's boot clock (the progress callback, about 30 times a second) when it
-// runs, so the opening keeps its pace when a slow machine draws fewer than 50 frames a second;
-// counting frames is the fallback.
+// Time is kept here, in global.tbase, and moved on by one of two clocks. Plymouth's boot clock
+// (the progress callback, about 30 times a second) is the first choice: it is real time, so the
+// opening keeps its pace when a slow machine draws fewer than 50 frames a second. But that clock
+// stands still while Plymouth's progress is paused, which "plymouth ask-for-password" and "plymouth
+// pause-progress" do for as long as a prompt is up: the callback then keeps coming with the same
+// time. So whenever the boot clock has not moved, and before its first call, time goes on by
+// counting frames (the refresh function is called with no time of its own). Nothing here is ever
+// set from the boot clock's value, only moved on by its steps, so a prompt coming or going cannot
+// make the story jump or start again.
 global.counter = 0;
-global.clock0 = -1;
+global.tbase = 0;      // story time at the last progress callback
+global.mark = 0;       // the frame count at that moment
+global.dur = -1;       // the boot clock at that moment
+global.stood = 1;      // the boot clock stood still then (or had not been heard from yet)
 global.tlast = 0;
 fun boot_progress_callback(duration, progress) {
-    if (global.clock0 < 0) global.clock0 = duration - global.counter / 50.0;
-    global.clock = duration - global.clock0;
-    global.clock_at = global.counter;
+    local.moved = (global.dur >= 0 && duration > global.dur);
+    if (local.moved && global.stood == 0) global.tbase = global.tbase + duration - global.dur;
+    else global.tbase = global.tbase + (global.counter - global.mark) / 50.0;
+    global.stood = 1;
+    if (local.moved) global.stood = 0;
+    global.mark = global.counter;
+    global.dur = duration;
 }
 Plymouth.SetBootProgressFunction(boot_progress_callback);
 
 fun refresh_callback() {
     if (Window.GetWidth() != global.sw || Window.GetHeight() != global.sh) layout();
     global.counter++;
-    t = global.counter / 50.0;
-    if (global.clock0 >= 0) t = global.clock + (global.counter - global.clock_at) / 50.0;
+    t = global.tbase + (global.counter - global.mark) / 50.0;
     if (t < global.tlast) t = global.tlast;
     global.tlast = t;
     // A prompt wins over shutting down. systemd's boot battery check switches the splash to
@@ -447,6 +500,7 @@ Plymouth.SetSystemUpdateFunction(system_update_callback);
 // --- passphrase / question prompts -------------------------------------------------------------------
 fun show_prompt(text) {
     global.prompting = 1;
+    global.settled = 0;
     global.prompt.image = label(text, 20, 0.96, 0.97, 0.98);
     prompt.sprite.SetImage(global.prompt.image);
     put(prompt.sprite, global.prompt.image, 0, global.PROMPT_DY);
@@ -477,7 +531,45 @@ fun draw_dots(n) {
     global.dotcount = n;
 }
 
+// The line under the box, in the look of the boot messages. "" takes it away.
+fun show_again(text) {
+    global.again_text = text;
+    if (text == "") {
+        again.sprite.SetOpacity(0);
+    } else {
+        global.again.image = label(text, 17, 0.70, 0.73, 0.78);
+        again.sprite.SetImage(global.again.image);
+        put(again.sprite, global.again.image, 0, global.AGAIN_DY);
+        again.sprite.SetOpacity(1);
+    }
+}
+
+// The open question is over: remember it for the next one.
+fun close_question() {
+    global.prev_text = global.ask_text;
+    global.prev_typed = global.ask_typed;
+    global.ask_text = "";
+    global.ask_typed = 0;
+    if (global.again_text != "") show_again("");
+}
+
+// Plymouth calls this for a new question and again at every key. A question is new when none was
+// open or its text differs. It gets the line when the one before it had the very same text and
+// closed with something in the box; the line goes at the first key. An empty box does not count:
+// systemd's agent throws an empty answer away and shows the question again with nothing tried.
 fun display_password_callback(prompt_text, bullets) {
+    if (global.prompting != 1 || prompt_text != global.ask_text) {
+        if (global.prompting == 1) close_question();
+        global.ask_text = prompt_text;
+        local.words = "";
+        if (prompt_text == global.prev_text && global.prev_typed == 1) local.words = again_words(prompt_text);
+        show_again(local.words);
+    }
+    global.ask_typed = 0;
+    if (bullets > 0) {
+        global.ask_typed = 1;
+        if (global.again_text != "") show_again("");
+    }
     text = prompt_words(prompt_text);
     if (text == "") text = "Enter the passphrase to unlock this disk";
     show_prompt(text);
@@ -487,6 +579,9 @@ fun display_password_callback(prompt_text, bullets) {
 Plymouth.SetDisplayPasswordFunction(display_password_callback);
 
 fun display_question_callback(prompt_text, entry) {
+    close_question();
+    global.prev_text = "";
+    global.prev_typed = 0;
     show_prompt(prompt_words(prompt_text));
     draw_dots(0);
     global.dots.image = label(entry, 26, 0.09, 0.78, 0.52);
@@ -498,7 +593,10 @@ Plymouth.SetDisplayQuestionFunction(display_question_callback);
 
 // After the answer is accepted: clear the prompt so it doesn't linger.
 fun display_normal_callback() {
+    if (global.prompting == 1) global.cleared_at = global.tlast;
+    if (global.prompting == 1) close_question();
     global.prompting = 0;
+    global.settled = 0;
     prompt.sprite.SetOpacity(0);
     box.sprite.SetOpacity(0);
     dots.sprite.SetOpacity(0);

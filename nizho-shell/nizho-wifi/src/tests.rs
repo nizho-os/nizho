@@ -107,15 +107,41 @@ fn personal_hidden_and_open_profiles() {
 #[test]
 fn device_states_become_one_plain_outcome() {
     let run = |sent: bool, states: &[(u32, u32)]| {
-        let mut w = Watch::new(sent);
-        states.iter().find_map(|&(s, r)| w.feed(s, r))
+        let (mut w, mut old) = (Watch::new(sent), 30);
+        states.iter().find_map(|&(s, r)| w.feed(s, std::mem::replace(&mut old, s), r))
     };
     // Leaving the old network first must not count against the new one.
     assert_eq!(run(true, &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)]), Some(Outcome::Connected));
-    assert_eq!(run(true, &[(40, 0), (50, 0), (60, 8)]), Some(Outcome::NotAccepted));
+    // Every join with a password is asked for it once, with reason 0. That ends nothing, and
+    // neither does our own limit while NetworkManager still looks for a link and an address.
+    assert!(NEW_WAIT > Duration::from_secs(25 + 45));
+    assert_eq!(run(true, ASKED), None);
+    assert_eq!(run(true, &[ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[ASKED, REFUSED].concat()), Some(Outcome::NotAccepted));
+    // 25 s without a link says nothing about the password, for a shared one or a user name.
+    assert_eq!(run(true, &[ASKED, TIMED_OUT].concat()), Some(Outcome::Failed));
+    assert_eq!(run(true, &[ASKED, NOT_FOUND].concat()), Some(Outcome::Failed));
+    assert_eq!(run(false, &[ASKED, NOT_FOUND].concat()), Some(Outcome::NoAnswer));
+    // The end of our own last attempt can arrive after the next one was asked for.
+    assert_eq!(run(true, &[DELETED, ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[&[(60, 8), (40, 0), (50, 0)], DELETED, ASKED, UP].concat()), Some(Outcome::Connected));
+    assert_eq!(run(true, &[&[(60, 8)], GIVEN_UP, ASKED, UP].concat()), Some(Outcome::Connected));
+    // A certificate without a password is first asked about when the time is up.
+    assert_eq!(run(true, &[(40, 0), (50, 0), (60, 0), (120, 7)]), Some(Outcome::Failed));
+
     // A saved profile may be asked for its password; only giving up is a failure.
-    assert_eq!(run(false, &[(40, 0), (50, 0), (60, 0)]), None);
-    assert_eq!(run(false, &[(40, 0), (60, 0), (120, 7)]), Some(Outcome::NotAccepted));
+    assert_eq!(run(false, ASKED), None);
+    assert_eq!(run(false, &[ASKED, REFUSED].concat()), None);
+    assert_eq!(run(false, &[ASKED, REFUSED, GIVEN_UP].concat()), Some(Outcome::NotAccepted));
+    // Refused, another one typed, connected.
+    assert_eq!(run(false, &[ASKED, &[(60, 8), (40, 0), (50, 0), (70, 0), (100, 0)]].concat()), Some(Outcome::Connected));
+    // Refused, another one typed, then no link: the last try says nothing about the password.
+    assert_eq!(run(false, &[ASKED, &[(60, 8), (40, 0), (50, 0), (60, 0), (120, 7)]].concat()), Some(Outcome::Failed));
+    // The desktop's box was closed, or the network has no password (Enhanced Open) and timed out.
+    assert_eq!(run(false, &[(40, 0), (50, 0), (60, 0), (120, 7)]), Some(Outcome::Failed));
+    // A weak signal: three tries of 25 s with the stored password, then NetworkManager gives up.
+    assert_eq!(run(false, &[ASKED, &[(60, 0), (40, 0), (50, 0), (60, 0), (40, 0), (50, 0), (120, 7)]].concat()), Some(Outcome::Failed));
+
     assert_eq!(run(true, &[(40, 0), (50, 0), (120, 11)]), Some(Outcome::NoAnswer));
     assert_eq!(run(true, &[(40, 0), (70, 0), (120, 5)]), Some(Outcome::NoAddress));
     assert_eq!(run(true, &[(40, 0), (70, 0), (30, 17)]), Some(Outcome::NoAddress));
@@ -188,10 +214,32 @@ struct World {
     profiles: Vec<(String, Saved)>,
     next: u32,
     connectivity: u32,
+    /// The NMDeviceState it was left in (0: nothing was played yet).
+    device: u32,
+    state: u32,
+    /// NetworkManager's own connectivity check is switched off.
+    unchecked: bool,
+    /// The primary connection's object; empty stands for "/".
+    primary: String,
+    /// How long each of these answers takes.
+    slow: Duration,
+    /// Wi-Fi switched off, by the setting or by the computer's own switch.
+    radio_off: bool,
+    switch_off: bool,
+    no_card: bool,
+    /// How often CheckConnectivity was asked, and at which time a sign-in counts as done (0: never).
+    checks: u32,
+    signed_at: u32,
+    /// An active connection that is not the primary one: its NMActiveConnectionState (0: none).
+    joined: u32,
+    /// The check at which the network turns out to want a sign-in (0: never).
+    portal_at: u32,
 }
 type Shared = Arc<Mutex<World>>;
 
 const DEV: &str = "/org/freedesktop/NetworkManager/Devices/1";
+const CABLE: &str = "/org/freedesktop/NetworkManager/Devices/2";
+const ACTIVE_1: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
 const APS: [(&str, u32, u32, u8); 6] = [
     ("Test Home", 1, 0x188, 90),
     ("Test College", 1, 0x288, 70),
@@ -214,35 +262,142 @@ fn ssid_of(s: &Saved) -> String {
     String::from_utf8(bytes.unwrap_or_default()).unwrap()
 }
 
+// What a real device sends (state, reason), from nm-device-wifi.c of NetworkManager 1.56.1. ASKED,
+// UP and DELETED are also what a laptop logged on 25 Dec 2026 (WPA2, right password).
+/// act_stage2_config -> handle_auth_or_fail, then wifi_secrets_cb starts again with the stored one.
+const ASKED: &[(u32, u32)] = &[(40, 0), (50, 0), (60, 0), (40, 0), (50, 0)];
+/// handle_8021x_or_psk_auth_fail or supplicant_iface_notify_wpa_psk_mismatch_cb. The desktop's box
+/// is asked for another password, and nothing more comes until somebody answers it.
+const REFUSED: &[(u32, u32)] = &[(60, 8)];
+/// supplicant_connection_timeout_cb -> handle_auth_or_fail: the network was reached, no link in 25 s.
+const TIMED_OUT: &[(u32, u32)] = &[(60, 0)];
+/// The same function when the network was never reached, or turned a WPA3 password down: that happens
+/// before the state from which NetworkManager counts it as found (supplicant_iface_state).
+const NOT_FOUND: &[(u32, u32)] = &[(120, 53), (30, 0)];
+/// wifi_secrets_cb: the box was closed, or there is none.
+const GIVEN_UP: &[(u32, u32)] = &[(120, 7), (30, 0)];
+/// The profile was deleted while the device was still using it.
+const DELETED: &[(u32, u32)] = &[(110, 38), (30, 38)];
+const LEAVING: &[(u32, u32)] = &[(110, 60), (30, 60)];
+const UP: &[(u32, u32)] = &[(70, 0), (80, 0), (90, 0), (100, 0)];
+
 /// The states a real device goes through. The right password is "right-pass".
 async fn play(conn: &zbus::Connection, world: &Shared, profile: &Saved) {
+    // NIZHO_FAKE_JOIN_SECS: a join that takes a while, for serve_fake.
+    if let Some(secs) = std::env::var("NIZHO_FAKE_JOIN_SECS").ok().and_then(|v| v.parse().ok()) {
+        std::thread::sleep(Duration::from_secs(secs));
+    }
     let ssid = ssid_of(profile);
     let sent = if profile.contains_key("802-1x") { text(profile, "802-1x", "password") } else { text(profile, "802-11-wireless-security", "psk") };
     let secured = profile.contains_key("802-11-wireless-security");
-    let states: &[(u32, u32)] = match ssid.as_str() {
-        "Test Silent" => &[(30, 60), (40, 0), (50, 0), (120, 11)],
-        _ if secured && sent != "right-pass" => &[(40, 0), (50, 0), (60, 8)],
-        "Test NoAddress" => &[(40, 0), (50, 0), (70, 0), (120, 5)],
-        _ => &[(110, 60), (30, 60), (40, 0), (50, 0), (70, 0), (100, 0)],
+    // A refused user name looks like a time-out: need_new_8021x_secrets speaks up only for a
+    // password that is never stored.
+    let then = match ssid.as_str() {
+        "Test Silent" => NOT_FOUND,
+        _ if profile.contains_key("802-1x") && sent != "right-pass" => TIMED_OUT,
+        _ if secured && sent != "right-pass" => REFUSED,
+        "Test NoAddress" => &[(70, 0), (120, 5), (30, 0)],
+        "Test Weak" => TIMED_OUT,
+        _ => UP,
     };
-    world.lock().unwrap().connectivity = if ssid == "Test Portal" { 2 } else { 4 };
+    let mut old = world.lock().unwrap().device;
+    // An attempt whose profile was deleted ends while the next one is asked for.
+    let left = match old { 30 => &[], 60 => DELETED, _ => LEAVING };
+    let states = &[left, if secured { ASKED } else { &[(40, 0), (50, 0)] }, then].concat();
+    // NIZHO_FAKE_JOINED: what a join ends up with, for serve_fake: 3 limited, 1 none.
+    let joined = std::env::var("NIZHO_FAKE_JOINED").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    world.lock().unwrap().connectivity = if ssid == "Test Portal" { 2 } else { joined };
     for &(state, reason) in states {
-        conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, 0u32, reason)).await.unwrap();
+        conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, old, reason)).await.unwrap();
+        old = state;
+    }
+    world.lock().unwrap().device = old;
+    // serve_fake also says what a real NetworkManager would now report: online after a join, offline after a failed one.
+    if SERVING.load(std::sync::atomic::Ordering::Relaxed) {
+        // Served as offline, there is no active connection yet.
+        conn.object_server().at(ACTIVE_1, FakeActive { kind: "802-11-wireless", vpn: false, device: DEV, world: world.clone() }).await.unwrap();
+        {
+            let mut w = world.lock().unwrap();
+            if states.last().is_some_and(|s| s.0 == 100) {
+                w.primary = ACTIVE_1.into();
+                OFFLINE.store(false, std::sync::atomic::Ordering::Relaxed);
+                if let Some(at) = listed().and_then(|aps| aps.iter().position(|ap| ap.0 == ssid)) {
+                    ON_AP.store(at, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else {
+                w.connectivity = 1;
+            }
+        }
+        let none: (HashMap<&str, Value>, Vec<&str>) = Default::default();
+        conn.emit_signal(None::<&str>, NM_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(NM, none.0, none.1)).await.unwrap();
     }
 }
+/// The access point in use.
+static ON_AP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(2);
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NONE_IN_RANGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct FakeManager(Shared);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl FakeManager {
-    fn get_devices(&self) -> Vec<OwnedObjectPath> { vec![ObjectPath::try_from(DEV).unwrap().into()] }
+    fn get_devices(&self) -> Vec<OwnedObjectPath> {
+        let device = if self.0.lock().unwrap().no_card { CABLE } else { DEV };
+        vec![ObjectPath::try_from(device).unwrap().into()]
+    }
     #[zbus(property)]
-    fn wireless_enabled(&self) -> bool { true }
+    fn wireless_enabled(&self) -> bool { !self.0.lock().unwrap().radio_off }
     #[zbus(property)]
-    fn connectivity(&self) -> u32 { self.0.lock().unwrap().connectivity }
+    fn set_wireless_enabled(&mut self, on: bool) {
+        let mut w = self.0.lock().unwrap();
+        w.log.push(format!("radio {on}"));
+        w.radio_off = !on;
+    }
+    #[zbus(property)]
+    fn wireless_hardware_enabled(&self) -> bool { !self.0.lock().unwrap().switch_off }
+    #[zbus(property)]
+    fn connectivity(&self) -> u32 {
+        let (slow, is) = { let w = self.0.lock().unwrap(); (w.slow, w.connectivity) };
+        std::thread::sleep(slow);
+        is
+    }
+    #[zbus(property)]
+    fn state(&self) -> u32 { self.0.lock().unwrap().state }
+    #[zbus(property)]
+    fn connectivity_check_available(&self) -> bool { true }
+    #[zbus(property)]
+    fn connectivity_check_enabled(&self) -> bool { !self.0.lock().unwrap().unchecked }
+    #[zbus(property)]
+    fn primary_connection(&self) -> OwnedObjectPath {
+        let (slow, path) = { let w = self.0.lock().unwrap(); (w.slow, w.primary.clone()) };
+        std::thread::sleep(slow);
+        ObjectPath::try_from(if path.is_empty() { "/".to_string() } else { path }).unwrap().into()
+    }
+    #[zbus(property)]
+    fn active_connections(&self) -> Vec<OwnedObjectPath> {
+        let w = self.0.lock().unwrap();
+        let there = w.joined != 0 || !w.primary.is_empty();
+        if there { vec![ObjectPath::try_from(ACTIVE_1).unwrap().into()] } else { Vec::new() }
+    }
     #[zbus(property)]
     fn connectivity_check_uri(&self) -> String { "http://check.example/hotspot.txt".into() }
-    fn check_connectivity(&self) -> u32 { self.0.lock().unwrap().connectivity }
+    async fn check_connectivity(&self, #[zbus(connection)] conn: &zbus::Connection) -> u32 {
+        let (signed, is) = {
+            let mut w = self.0.lock().unwrap();
+            w.checks += 1;
+            let signed = w.checks == w.signed_at;
+            if signed { w.connectivity = 4; }
+            let portal = w.checks == w.portal_at;
+            if portal { w.connectivity = 2; }
+            (signed || portal, w.connectivity)
+        };
+        if signed {
+            let none: (HashMap<&str, Value>, Vec<&str>) = Default::default();
+            conn.emit_signal(None::<&str>, NM_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(NM, none.0, none.1)).await.unwrap();
+        }
+        is
+    }
 
     #[zbus(name = "AddAndActivateConnection2")]
     async fn add_and_activate(
@@ -311,7 +466,10 @@ impl FakeProfile {
         s.iter().map(|(k, v)| (k.clone(), v.iter().filter(|(a, _)| *a != "psk" && *a != "password")
             .map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect()
     }
-    fn save(&self) { self.0.lock().unwrap().log.push(format!("save {}", self.1)); }
+    fn save(&self) {
+        self.0.lock().unwrap().log.push(format!("save {}", self.1));
+        if SERVING.load(std::sync::atomic::Ordering::Relaxed) { println!("SAVED {}", self.1); }
+    }
     fn delete(&self) {
         let mut w = self.0.lock().unwrap();
         w.log.push(format!("delete {}", self.1));
@@ -319,14 +477,74 @@ impl FakeProfile {
     }
 }
 
-struct FakeDevice;
+struct FakeDevice(u32);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
 impl FakeDevice {
     #[zbus(property)]
-    fn device_type(&self) -> u32 { 2 }
+    fn device_type(&self) -> u32 { self.0 }
     #[zbus(property)]
     fn active_connection(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/ActiveConnection/1")).unwrap().into() }
+    #[zbus(property)]
+    fn interface(&self) -> String { "wlan0".into() }
+    #[zbus(property, name = "Ip4Config")]
+    fn ip4(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/IP4Config/1")).unwrap().into() }
+}
+
+struct FakeActive { kind: &'static str, vpn: bool, device: &'static str, world: Shared }
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Connection.Active")]
+impl FakeActive {
+    #[zbus(property, name = "Type")]
+    fn kind(&self) -> String { self.kind.into() }
+    #[zbus(property)]
+    fn vpn(&self) -> bool { self.vpn }
+    #[zbus(property)]
+    fn state(&self) -> u32 { match self.world.lock().unwrap().joined { 0 => 2, state => state } }
+    #[zbus(property)]
+    fn devices(&self) -> Vec<OwnedObjectPath> { vec![ObjectPath::try_from(self.device).unwrap().into()] }
+}
+
+/// Makes this the connection in use.
+fn use_connection(fake: &zbus::blocking::Connection, world: &Shared, connectivity: u32, kind: &'static str, vpn: bool, device: &'static str) {
+    fake.object_server().remove::<FakeActive, _>(ACTIVE_1).ok();
+    fake.object_server().at(ACTIVE_1, FakeActive { kind, vpn, device, world: world.clone() }).unwrap();
+    let mut w = world.lock().unwrap();
+    (w.connectivity, w.primary) = (connectivity, ACTIVE_1.into());
+}
+
+/// The situations serve_fake can show: wifi, cable, vpn, signin, limited, offline.
+fn use_net(fake: &zbus::blocking::Connection, world: &Shared, net: &str) {
+    match net {
+        "wifi" => use_connection(fake, world, 4, "802-11-wireless", false, DEV),
+        "cable" => use_connection(fake, world, 4, "802-3-ethernet", false, CABLE),
+        "vpn" => use_connection(fake, world, 4, "vpn", true, CABLE),
+        "signin" => use_connection(fake, world, 2, "802-11-wireless", false, DEV),
+        "limited" => use_connection(fake, world, 3, "802-11-wireless", false, DEV),
+        "offline" => {
+            let mut w = world.lock().unwrap();
+            (w.connectivity, w.primary) = (1, String::new());
+        }
+        _ => panic!("NIZHO_FAKE_NET: {net}"),
+    }
+}
+
+fn words_of(bus: &PrivateBus) -> (InUse, String) {
+    let now = Nm::on(&bus.address).in_use().unwrap();
+    let words = status_words(&now);
+    (now, words)
+}
+
+struct FakeIp;
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.IP4Config")]
+impl FakeIp {
+    #[zbus(property)]
+    fn address_data(&self) -> Vec<HashMap<String, OwnedValue>> {
+        vec![HashMap::from([("address".to_string(), Value::from("192.0.2.24").try_to_owned().unwrap()), ("prefix".to_string(), Value::from(24u32).try_to_owned().unwrap())])]
+    }
+    #[zbus(property)]
+    fn gateway(&self) -> String { String::new() }
 }
 
 struct FakeWireless(i64);
@@ -336,12 +554,52 @@ impl FakeWireless {
     #[zbus(property)]
     fn last_scan(&self) -> i64 { self.0 }
     #[zbus(property)]
-    fn active_access_point(&self) -> OwnedObjectPath { ap_path(2) }
+    fn active_access_point(&self) -> OwnedObjectPath {
+        // serve_fake offline: no access point is in use.
+        if OFFLINE.load(std::sync::atomic::Ordering::Relaxed) { return ObjectPath::try_from("/").unwrap().into(); }
+        ap_path(ON_AP.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    #[zbus(property)]
+    fn bitrate(&self) -> u32 { 433300 }
+    #[zbus(property)]
+    fn hw_address(&self) -> String { "02:00:00:00:00:01".into() }
     fn request_scan(&mut self, _options: HashMap<String, OwnedValue>) { self.0 += 1; }
-    fn get_all_access_points(&self) -> Vec<OwnedObjectPath> { (0..APS.len()).map(ap_path).collect() }
+    fn get_all_access_points(&self) -> Vec<OwnedObjectPath> {
+        if NONE_IN_RANGE.load(std::sync::atomic::Ordering::Relaxed) { return Vec::new(); }
+        (0..listed().map_or(APS.len(), |l| l.len())).map(ap_path).collect()
+    }
 }
 
 struct FakeAp(usize);
+
+/// NIZHO_FAKE_APS: the networks serve_fake lists instead of APS, as "name:psk|open|eap:strength,...".
+fn listed() -> Option<Vec<(String, u32, u32, u8)>> {
+    let names = std::env::var("NIZHO_FAKE_APS").ok()?;
+    Some(names.split(',').filter(|one| !one.is_empty()).map(|one| {
+        let mut part = one.rsplitn(3, ':');
+        let (strength, kind, name) = (part.next().unwrap(), part.next().unwrap(), part.next().unwrap());
+        let (flags, rsn) = match kind { "open" => (0, 0), "eap" => (1, 0x288), _ => (1, 0x188) };
+        (name.to_string(), flags, rsn, strength.parse().unwrap())
+    }).collect())
+}
+
+struct FakeListAp(String, u32, u32, u8);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl FakeListAp {
+    #[zbus(property)]
+    fn ssid(&self) -> Vec<u8> { self.0.as_bytes().to_vec() }
+    #[zbus(property)]
+    fn flags(&self) -> u32 { self.1 }
+    #[zbus(property)]
+    fn wpa_flags(&self) -> u32 { 0 }
+    #[zbus(property)]
+    fn rsn_flags(&self) -> u32 { self.2 }
+    #[zbus(property)]
+    fn strength(&self) -> u8 { self.3 }
+    #[zbus(property)]
+    fn frequency(&self) -> u32 { 5220 }
+}
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
 impl FakeAp {
@@ -355,16 +613,87 @@ impl FakeAp {
     fn rsn_flags(&self) -> u32 { APS[self.0].2 }
     #[zbus(property)]
     fn strength(&self) -> u8 { APS[self.0].3 }
+    #[zbus(property)]
+    fn frequency(&self) -> u32 { 5220 }
 }
 
 fn fake_nm(bus: &PrivateBus, world: &Shared) -> zbus::blocking::Connection {
     let mut b = Builder::address(bus.address.as_str()).unwrap()
         .serve_at(NM_PATH, FakeManager(world.clone())).unwrap()
         .serve_at(SETTINGS_PATH, FakeSettings(world.clone())).unwrap()
-        .serve_at(DEV, FakeDevice).unwrap()
-        .serve_at(DEV, FakeWireless(1)).unwrap();
+        .serve_at(DEV, FakeDevice(2)).unwrap()
+        .serve_at(CABLE, FakeDevice(1)).unwrap()
+        .serve_at(DEV, FakeWireless(1)).unwrap()
+        .serve_at(format!("{NM_PATH}/IP4Config/1"), FakeIp).unwrap();
     for i in 0..APS.len() { b = b.serve_at(ap_path(i), FakeAp(i)).unwrap(); }
     b.name(NM).unwrap().build().unwrap()
+}
+
+#[test]
+fn a_radio_that_is_off_is_not_an_empty_list() {
+    let bus = PrivateBus::new("radio");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let nm = Nm::on(&bus.address);
+    let off = || nm.list().unwrap().map(|l| l.wifi_off);
+    assert_eq!(off(), Some(false));
+    world.lock().unwrap().radio_off = true;
+    assert_eq!(off(), Some(true));
+    nm.set_wireless(true).unwrap();
+    assert_eq!((off(), world.lock().unwrap().log.clone()), (Some(false), vec!["radio true".to_string()]));
+    // Held off by a key or a switch: the setting is on and the radio is not.
+    world.lock().unwrap().switch_off = true;
+    assert_eq!(off(), Some(true));
+    // Turning on is accepted all the same, and changes nothing: the window then says it could not.
+    nm.set_wireless(true).unwrap();
+    assert_eq!(off(), Some(true));
+    world.lock().unwrap().no_card = true;
+    assert_eq!(off(), None);
+}
+
+#[test]
+fn asking_for_a_new_check_reaches_networkmanager() {
+    let bus = PrivateBus::new("check");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    Nm::on(&bus.address).check_connectivity();
+    assert_eq!(world.lock().unwrap().checks, 1);
+}
+
+#[test]
+fn a_frequency_becomes_its_band_and_channel() {
+    assert_eq!([2412, 2437, 2484, 5180, 5220, 5745, 5955].map(channel), [
+        Some(("2.4 GHz", 1)), Some(("2.4 GHz", 6)), Some(("2.4 GHz", 14)), Some(("5 GHz", 36)), Some(("5 GHz", 44)), Some(("5 GHz", 149)), Some(("6 GHz", 1)),
+    ]);
+    assert_eq!(channel(0), None);
+}
+
+#[test]
+fn the_link_holds_what_is_reported_and_nothing_else() {
+    let bus = PrivateBus::new("link");
+    let _fake = fake_nm(&bus, &Default::default());
+    let link = Nm::on(&bus.address).link().unwrap();
+    assert_eq!((link.frequency, link.bitrate, link.ipv4.as_deref()), (Some(5220), Some(433300), Some("192.0.2.24")));
+    assert_eq!(link.used_address.as_deref(), Some("02:00:00:00:00:01"));
+    assert_eq!(link.interface.as_deref(), Some("wlan0"));
+    // The fake reports no router and no built-in address.
+    assert_eq!((link.router, link.card_address), (None, None));
+}
+
+#[test]
+fn only_connections_set_to_no_are_allowed_to_skip_encryption() {
+    let bus = PrivateBus::new("dns");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let value = |v: Value| v.try_to_owned().unwrap();
+    for (i, (name, tls)) in [("Default", None), ("Cafe", Some(0)), ("Strict", Some(2))].into_iter().enumerate() {
+        let mut connection = HashMap::from([("id".to_string(), value(Value::from(name)))]);
+        if let Some(tls) = tls { connection.insert("dns-over-tls".into(), value(Value::from(tls))); }
+        let path = format!("{SETTINGS_PATH}/{i}");
+        world.lock().unwrap().profiles.push((path.clone(), HashMap::from([("connection".to_string(), connection)])));
+        _fake.object_server().at(path.as_str(), FakeProfile(world.clone(), path.clone())).unwrap();
+    }
+    assert_eq!(Nm::on(&bus.address).unencrypted_dns(), Some(vec!["Cafe".to_string()]));
 }
 
 #[test]
@@ -400,12 +729,16 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert!(log().contains(&format!("delete {saved}")));
 
     assert_eq!(nm.join(b"Test NoAddress", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAddress);
-    assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAnswer);
+    assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
+    assert_eq!(nm.join(b"Test Silent", Security::Open, &Secret::None, false, None), Outcome::NoAnswer);
     assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::SignIn);
     assert!(nm.list().unwrap().unwrap().portal);
     assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
-    let college = Secret::Enterprise(peap("example.edu", None));
-    assert_eq!(nm.join(b"Test College", Security::Enterprise, &college, false, None), Outcome::NotAccepted);
+    assert_eq!(nm.join(b"Test Weak", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
+    let mut college = peap("example.edu", None);
+    assert_eq!(nm.join(b"Test College", Security::Enterprise, &Secret::Enterprise(college.clone()), false, None), Outcome::Failed);
+    college.password = "right-pass".into();
+    assert_eq!(nm.join(b"Test College", Security::Enterprise, &Secret::Enterprise(college), false, None), Outcome::Connected);
 
     let saved = nm.list().unwrap().unwrap().networks.into_iter().find(|n| n.name == "Test Portal").unwrap().saved.unwrap();
     log();
@@ -425,6 +758,181 @@ fn no_network_service_is_an_error_not_a_crash() {
     assert!(nm.forget("/org/x").is_err());
 }
 
+#[test]
+fn the_connection_in_use_and_whether_it_reaches_the_internet() {
+    let bus = PrivateBus::new("inuse");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    let is = |online, via, words: &str| (InUse { online, via }, words.to_string());
+    let cafe = || Some(Via::Wifi("Test Cafe".into()));
+
+    use_net(&fake, &world, "wifi");
+    assert_eq!(words_of(&bus), is(Online::Full, cafe(), "Connected to Test Cafe"));
+    use_net(&fake, &world, "signin");
+    assert_eq!(words_of(&bus), is(Online::SignIn, cafe(), "Sign-in needed"));
+    use_net(&fake, &world, "limited");
+    assert_eq!(words_of(&bus), is(Online::Limited, cafe(), "No internet found"));
+    use_net(&fake, &world, "cable");
+    assert_eq!(words_of(&bus), is(Online::Full, Some(Via::Cable), "Connected by cable"));
+    // A VPN that lists the cable's device as its own is not a cable.
+    use_net(&fake, &world, "vpn");
+    assert_eq!(words_of(&bus), is(Online::Full, Some(Via::Other), "Connected"));
+    use_connection(&fake, &world, 4, "wireguard", false, CABLE);
+    assert_eq!(words_of(&bus), is(Online::Full, Some(Via::Other), "Connected"));
+    // Called ethernet, on a device that is not one.
+    use_connection(&fake, &world, 4, "802-3-ethernet", false, DEV);
+    assert_eq!(words_of(&bus), is(Online::Full, Some(Via::Other), "Connected"));
+    use_net(&fake, &world, "offline");
+    assert_eq!(words_of(&bus), is(Online::Offline, None, "Not connected"));
+
+    // Connectivity not known: the state decides.
+    use_net(&fake, &world, "cable");
+    for (state, online) in [(70, Online::Full), (60, Online::Limited), (50, Online::Limited), (20, Online::Offline)] {
+        let mut w = world.lock().unwrap();
+        (w.connectivity, w.state) = (0, state);
+        drop(w);
+        assert_eq!(words_of(&bus).0.online, online, "state {state}");
+    }
+
+    // With NetworkManager's own check off, its "full" is not passed on. What it did see still is.
+    world.lock().unwrap().unchecked = true;
+    use_net(&fake, &world, "wifi");
+    assert_eq!(words_of(&bus), is(Online::Unchecked, cafe(), ""));
+    use_net(&fake, &world, "signin");
+    assert_eq!(words_of(&bus), is(Online::SignIn, cafe(), "Sign-in needed"));
+    use_net(&fake, &world, "offline");
+    assert_eq!(words_of(&bus), is(Online::Offline, None, "Not connected"));
+    use_net(&fake, &world, "cable");
+    (world.lock().unwrap().connectivity, world.lock().unwrap().state) = (0, 70);
+    assert_eq!(words_of(&bus).0.online, Online::Unchecked);
+    world.lock().unwrap().unchecked = false;
+
+    // The primary connection went away before it could be read.
+    use_net(&fake, &world, "wifi");
+    world.lock().unwrap().primary = format!("{NM_PATH}/ActiveConnection/9");
+    assert_eq!(words_of(&bus), is(Online::Full, Some(Via::Other), "Connected"));
+}
+
+struct FakeNamedAp(Vec<u8>);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl FakeNamedAp {
+    #[zbus(property)]
+    fn ssid(&self) -> Vec<u8> { self.0.clone() }
+}
+
+#[test]
+fn a_secret_cannot_be_printed() {
+    let mut e = peap("example.edu", None);
+    (e.identity, e.password, e.key_password) = ("someone".into(), "word-one".into(), "word-two".into());
+    for secret in [Secret::Password("word-one".into()), Secret::Enterprise(e.clone())] {
+        let said = format!("{secret:?} {e:?}");
+        assert!(!said.contains("word-") && !said.contains("someone"), "{said}");
+    }
+}
+
+#[test]
+fn a_network_name_is_plain_text_on_one_line() {
+    let bus = PrivateBus::new("name");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    use_net(&fake, &world, "wifi");
+    let said = |name: &str| {
+        fake.object_server().remove::<FakeAp, _>(ap_path(2)).ok();
+        fake.object_server().remove::<FakeNamedAp, _>(ap_path(2)).ok();
+        fake.object_server().at(ap_path(2), FakeNamedAp(name.as_bytes().to_vec())).unwrap();
+        words_of(&bus).1
+    };
+    assert_eq!(said("Free\nWi-Fi\t!"), "Connected to FreeWi-Fi!");
+    // Characters that are not seen, or that turn the line around.
+    let hidden = "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}\u{200e}\u{200f}\u{2060}\u{ad}";
+    assert_eq!(said(&format!("Ca{hidden}fe")), "Connected to Cafe");
+    assert_eq!(said(hidden), "Connected");
+    assert_eq!(said(" \n "), "Connected");
+    // The joiner a Tamil name needs stays.
+    assert_eq!(said("மலர் இல்லம்\u{200d}"), "Connected to மலர் இல்லம்\u{200d}");
+}
+
+#[test]
+fn asking_what_is_in_use_starts_no_scan() {
+    let bus = PrivateBus::new("noscan");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    use_net(&fake, &world, "wifi");
+    let conn = Nm::on(&bus.address).connection().unwrap();
+    let wireless = Nm::proxy(&conn, DEV, WIRELESS).unwrap();
+    let before: i64 = wireless.get_property("LastScan").unwrap();
+    Nm::on(&bus.address).in_use().unwrap();
+    assert_eq!(wireless.get_property::<i64>("LastScan").unwrap(), before);
+}
+
+#[test]
+fn an_unknown_connection_is_an_error_and_comes_in_time() {
+    // No NetworkManager at all.
+    let bus = PrivateBus::new("absent");
+    assert!(Nm::on(&bus.address).in_use().is_err());
+
+    let limit = Duration::from_millis(500);
+    let asked = |bus: &PrivateBus| {
+        let from = Instant::now();
+        let answer = Nm::on(&bus.address).in_use_within(limit);
+        (answer, from.elapsed())
+    };
+    // One that owns the name and never answers.
+    let bus = PrivateBus::new("silent");
+    let _silent = Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap().build().unwrap();
+    let (answer, took) = asked(&bus);
+    assert!(answer.is_err() && took >= limit && took < limit * 3, "{answer:?} after {took:?}");
+
+    // Each answer is inside the limit, the two together are not.
+    let bus = PrivateBus::new("slow");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    use_net(&fake, &world, "cable");
+    world.lock().unwrap().slow = Duration::from_millis(900);
+    let from = Instant::now();
+    let answer = Nm::on(&bus.address).in_use_within(Duration::from_secs(1));
+    let took = from.elapsed();
+    assert!(answer.is_err() && took < Duration::from_millis(1700), "{answer:?} after {took:?}");
+}
+
+/// "none" on a network that is joined is not "not connected".
+#[test]
+fn a_joined_network_that_leads_nowhere_is_not_called_not_connected() {
+    let bus = PrivateBus::new("nowhere");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    use_net(&fake, &world, "wifi");
+    // NetworkManager: connectivity "none", and no primary connection.
+    use_net(&fake, &world, "offline");
+    let now = |joined: u32| {
+        world.lock().unwrap().joined = joined;
+        words_of(&bus)
+    };
+    let (there, words) = now(2);
+    assert!(matches!(there.via, Some(Via::Wifi(_))), "{there:?}");
+    assert_eq!((there.online, words.as_str()), (Online::Offline, "No internet found"));
+    // "limited" without a default route is the same: joined, and named.
+    use_net(&fake, &world, "limited");
+    world.lock().unwrap().primary.clear();
+    let (there, words) = now(2);
+    assert_eq!((there.online, words.as_str()), (Online::Limited, "No internet found"));
+    assert!(matches!(there.via, Some(Via::Wifi(_))));
+    use_net(&fake, &world, "offline");
+    // Still being joined, or nothing joined at all.
+    for joined in [1, 0] {
+        assert_eq!(now(joined).1, "Not connected");
+    }
+}
+
+struct FakeNizhod(String);
+
+#[zbus::interface(name = "org.nizho.nizhod")]
+impl FakeNizhod {
+    #[zbus(property)]
+    fn dns_status(&self) -> String { self.0.clone() }
+}
+
 /// Not a test: a fake NetworkManager for looking at the window. Prints the bus address and waits.
 #[test]
 #[ignore]
@@ -439,7 +947,57 @@ fn serve_fake() {
     world.lock().unwrap().profiles.push((path.clone(), saved));
     let fake = fake_nm(&bus, &world);
     fake.object_server().at(path.as_str(), FakeProfile(world.clone(), path.clone())).unwrap();
+    // wifi, cable, vpn, signin, limited or offline: what the window is told is in use.
+    use_net(&fake, &world, &std::env::var("NIZHO_FAKE_NET").unwrap_or_else(|_| "wifi".into()));
+    // Another name for the Wi-Fi network in use.
+    if let Ok(name) = std::env::var("NIZHO_FAKE_SSID") {
+        fake.object_server().remove::<FakeAp, _>(ap_path(2)).unwrap();
+        fake.object_server().at(ap_path(2), FakeNamedAp(name.into_bytes())).unwrap();
+    }
+    if let Some(aps) = listed() {
+        for i in 0..APS.len() {
+            fake.object_server().remove::<FakeAp, _>(ap_path(i)).ok();
+            fake.object_server().remove::<FakeNamedAp, _>(ap_path(i)).ok();
+        }
+        for (i, (name, flags, rsn, strength)) in aps.into_iter().enumerate() {
+            fake.object_server().at(ap_path(i), FakeListAp(name, flags, rsn, strength)).unwrap();
+        }
+    }
+    SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    // NIZHO_FAKE_UNCHECKED: NetworkManager's own connectivity check is off.
+    world.lock().unwrap().unchecked = std::env::var_os("NIZHO_FAKE_UNCHECKED").is_some();
+    // NIZHO_FAKE_SLOW_MS: how long it takes to say what the connection is.
+    if let Some(ms) = std::env::var("NIZHO_FAKE_SLOW_MS").ok().and_then(|v| v.parse().ok()) {
+        world.lock().unwrap().slow = Duration::from_millis(ms);
+    }
+    OFFLINE.store(std::env::var("NIZHO_FAKE_NET").is_ok_and(|net| net == "offline"), std::sync::atomic::Ordering::Relaxed);
+    // NIZHO_FAKE_RADIO: off (the setting), switch (the computer's own switch), none (nothing in range), nocard.
+    match std::env::var("NIZHO_FAKE_RADIO").as_deref() {
+        Ok("off") => world.lock().unwrap().radio_off = true,
+        Ok("switch") => world.lock().unwrap().switch_off = true,
+        Ok("none") => NONE_IN_RANGE.store(true, std::sync::atomic::Ordering::Relaxed),
+        Ok("nocard") => world.lock().unwrap().no_card = true,
+        _ => {}
+    }
+    // NIZHO_FAKE_PORTAL_AT: the check at which a sign-in page shows.
+    world.lock().unwrap().portal_at = std::env::var("NIZHO_FAKE_PORTAL_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    // NIZHO_FAKE_DNS: nizhod's DnsStatus beside the fake NetworkManager.
+    let dns = std::env::var("NIZHO_FAKE_DNS").unwrap_or_else(|_| "Encrypted".into());
+    fake.object_server().at("/org/nizho/nizhod", FakeNizhod(dns)).unwrap();
+    fake.request_name("org.nizho.nizhod").unwrap();
+    // NIZHO_FAKE_SIGNED_AT: the check at which a sign-in page counts as passed.
+    world.lock().unwrap().signed_at = std::env::var("NIZHO_FAKE_SIGNED_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     println!("FAKE_BUS={}", bus.address);
-    let secs = std::env::var("NIZHO_FAKE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let mut secs: u64 = std::env::var("NIZHO_FAKE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    // NIZHO_FAKE_LATER="after:net": the connection changes, and NetworkManager says so.
+    if let Ok(later) = std::env::var("NIZHO_FAKE_LATER") {
+        let (after, net) = later.split_once(':').unwrap();
+        let after: u64 = after.parse().unwrap();
+        std::thread::sleep(Duration::from_secs(after));
+        use_net(&fake, &world, net);
+        let none: (HashMap<&str, Value>, Vec<&str>) = Default::default();
+        fake.emit_signal(None::<&str>, NM_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(NM, none.0, none.1)).unwrap();
+        secs = secs.saturating_sub(after);
+    }
     std::thread::sleep(Duration::from_secs(secs));
 }
