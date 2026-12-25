@@ -265,6 +265,7 @@ COPY system/wireplumber/50-nizho-first-volume.conf /usr/share/wireplumber/wirepl
 COPY --chmod=755 system/nizho-sleep-again /usr/libexec/nizho-sleep-again
 COPY system/systemd/nizho-sleep-again.service /usr/lib/systemd/system/nizho-sleep-again.service
 COPY system/systemd/systemd-suspend.service.d/50-nizho-sleep-again.conf /usr/lib/systemd/system/systemd-suspend.service.d/50-nizho-sleep-again.conf
+COPY system/systemd/systemd-suspend.service.d/60-nizho-clock.conf /usr/lib/systemd/system/systemd-suspend.service.d/60-nizho-clock.conf
 COPY system/systemd/sleep.conf.d/10-nizho-one-try.conf /usr/lib/systemd/sleep.conf.d/10-nizho-one-try.conf
 COPY system/systemd/user@.service.d/50-nizho-stop.conf /usr/lib/systemd/system/user@.service.d/50-nizho-stop.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf

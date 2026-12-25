@@ -285,8 +285,9 @@ Nizho does not set it again.
   216.239.35.0 and 216.239.35.4 (Google), set in the `Containerfile`. NTP is not
   encrypted or authenticated, so a hostile network can read these requests,
   answer them with a wrong time, or block them. A wrong clock can make
-  certificate checks fail or pass when they should not. These servers also see
-  your IP address. NTS (authenticated NTP) exists and Nizho does not use it.
+  certificate checks fail or pass when they should not. After a start and after
+  each wake, chrony may set the clock in one step, so a wrong answer can take
+  effect then. These servers also see your IP address. NTS (authenticated NTP) exists and Nizho does not use it.
   This setting is not one of the six that the dashboard checks.
 
 Failed observations must not be shown as protection. Offline operation, captive
