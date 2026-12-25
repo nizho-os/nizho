@@ -113,6 +113,33 @@ TestCase {
         compare(m.playing, false)
     }
 
+    // An installed app is called by its own name, any other player by the name it gives.
+    function test_a_player_is_named_after_its_app() {
+        var m = createTemporaryObject(mediaC, this)
+        m.hiddenWhy = ""
+        function playing(entry, track) {
+            var p = m.model.make(2)
+            p.identity = "Mozilla org.mozilla.firefox"
+            p.desktopEntry = entry
+            p.track = track
+            m.model.currentPlayer = p
+            return m.title + "|" + m.detail
+        }
+        compare(playing("org.mozilla.firefox", "Nila Vellai"), "Nila Vellai|Firefox, Thendral")
+        compare(playing("org.example.long", "Nila Vellai"), "Nila Vellai|Long Player, Thendral")
+        compare(playing("org.mozilla.firefox", ""), "Firefox|Thendral")
+        compare(playing("not.there", "Nila Vellai"), "Nila Vellai|Mozilla org.mozilla.firefox, Thendral")
+        // a path, or nothing: not even looked up
+        for (var none of ["", "/usr/share/applications/org.mozilla.firefox", "../org.mozilla.firefox", undefined]) {
+            compare(playing(none, "Nila Vellai"), "Nila Vellai|Mozilla org.mozilla.firefox, Thendral")
+            compare(m.installed.favorites.length, 0)
+        }
+        playing("org.mozilla.firefox", "Nila Vellai")
+        m.hiddenWhy = "shared"
+        compare(m.app + m.title + m.detail, "")
+        compare(m.installed.favorites.length, 0)
+    }
+
     // Phone linking is on the Devices page of Settings.
     function test_the_phone_tile_opens_devices() {
         var c = createTemporaryObject(commandsC, this)
