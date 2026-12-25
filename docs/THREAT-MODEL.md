@@ -93,22 +93,22 @@ length and position, the address of the page, and where it keeps the cover. A pa
 track gives its page title. Every program running as your user outside a sandbox can read this, and
 so can a Flatpak app that may talk to media players. A program outside a sandbox can also read the
 history in the profile folder. Crest and the quick settings show the title and artist. Plasma's lock
-screen shows them only if you turn on its media controls, and then before the password. Crest hides
-them while the screen is shared; the quick settings and the lock screen do not. While the phone link
-is on, KDE Connect sends the title, artist, album, length and page address to the paired phone, and
-the phone can pause and skip. We found no Firefox setting that leaves out only the page address
-(read in the source of Firefox 162). In a private window the title is "Firefox is playing media",
-with the length and position and no artist, address or cover. A private session
-(`--private-session`) gets no media player name and tells nothing this way. The sound server is
-separate: it gets the page title as the name of the sound, also from a private session. From a
-private window it gets no title for videos and music, but it does for calls and other sound a page
-makes itself. A program that uses the sound server can read that name. To turn the media controls
-off, untick "Control media via keyboard, headset, or virtual interface" in Firefox's settings.
-Firefox deletes the cover when the sound is stopped or Firefox closes; after a crash the file stays
-in the profile folder until Firefox next clears it. Measured with Firefox 153, the real wrapper and
-a private bus on a development computer; the lock screen setting was tried with Plasma 6.7's lock
-screen in its test mode, and KDE Connect was read in its source. Not yet tried in a booted image or
-with a phone, apart from the song showing in Crest on one laptop with a test copy.
+screen shows them only if you turn on its media controls, and then before the password. Crest and
+the quick settings hide them while the screen is shared or when they cannot tell; the lock screen
+does not. While the phone link is on, KDE Connect sends the title, artist, album, length and page
+address to the paired phone, and the phone can pause and skip. We found no Firefox setting that
+leaves out only the page address (read in the source of Firefox 162). In a private window the title
+is "Firefox is playing media", with the length and position and no artist, address or cover. A
+private session (`--private-session`) gets no media player name and tells nothing this way. The
+sound server is separate: it gets the page title as the name of the sound, also from a private
+session. From a private window it gets no title for videos and music, but it does for calls and
+other sound a page makes itself. A program that uses the sound server can read that name. To turn
+the media controls off, untick "Control media via keyboard, headset, or virtual interface" in
+Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after a
+crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox 153,
+the real wrapper and a private bus on a development computer; the lock screen setting was tried with
+Plasma 6.7's lock screen in its test mode, and KDE Connect was read in its source. Not yet tried in
+a booted image or with a phone, apart from the song showing in Crest on one laptop with a test copy.
 
 The sandbox only applies to launches through `/usr/bin/firefox`.
 `/usr/bin/firefox-unwrapped` stays executable by every user, so a program

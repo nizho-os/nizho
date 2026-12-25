@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QJSEngine>
 #include <QStandardPaths>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -234,6 +235,18 @@ private slots:
         QCOMPARE(Media::whyHidden(true, false, ok, false), QStringLiteral("unread"));   // no answer
         QCOMPARE(Media::whyHidden(true, true, QStringLiteral("unknown"), false), QStringLiteral("unread"));   // PipeWire could not be read
         QCOMPARE(Media::whyHidden(true, true, QString(), false), QStringLiteral("unread"));
+
+        // The cases the quick settings are tested with, so the two can't come apart.
+        QFile table(QFINDTESTDATA("../../../scripts/qml/titles-hidden-cases.js"));
+        QVERIFY(table.open(QIODevice::ReadOnly));
+        const QVariantList cases = QJSEngine().evaluate(QString::fromUtf8(table.readAll()).remove(QStringLiteral(".pragma library")) + QStringLiteral(";CASES")).toVariant().toList();
+        QVERIFY(cases.size() > 10);
+        for (const QVariant &v : cases) {
+            const QVariantMap c = v.toMap();
+            const QString state = c.value(QStringLiteral("state")).toString(), list = c.value(QStringLiteral("captures")).toString();
+            QCOMPARE(Media::whyHidden(c.value(QStringLiteral("there")).toBool(), !state.isEmpty(), state, Media::sharedFrom(list)),
+                     c.value(QStringLiteral("why")).toString());
+        }
 
         const QString file = picture(QStringLiteral("secret.png"), 100, 100);
         Media media;

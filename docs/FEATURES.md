@@ -206,7 +206,9 @@ exactly that: we haven't tried it.
 - **One menu in the top bar.** A button beside the clock shows network, sound
   and battery, and opens one menu for Wi-Fi, Bluetooth, sound, brightness,
   battery, notifications and clipboard history, with rows for drives, printing
-  and media when there is something to show. KDE's own tray icons for these go;
+  and media when there is something to show. The media row says "Title hidden" and
+  keeps its buttons while the screen is shared or recorded, or when it can't tell
+  (the same rule as Crest, below). KDE's own tray icons for these go;
   other apps' icons stay. A tray icon you set to always show, or add back, stays.
   The clipboard icon is switched off, not removed: to have it back, open the
   tray's settings and set Clipboard to *Always shown*. On an account that already

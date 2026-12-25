@@ -314,8 +314,9 @@ Item {
             t: home.t
             visible: !!home.media && home.media.present
             iconName: "music-note"
-            title: home.media ? home.media.title : ""
-            detail: home.media ? home.media.detail : ""
+            title: !home.media ? "" : home.media.named ? home.media.title : i18n("Title hidden")
+            detail: !home.media ? "" : home.media.named ? home.media.detail
+                  : home.media.hiddenWhy === "shared" ? i18n("The screen is shared or recorded") : i18n("Can't tell if the screen is shared")
             IconButton { objectName: "previous"; t: home.t; iconName: "skip-back"; label: i18n("Previous"); enabled: !!home.media && home.media.canBack; opacity: enabled ? 1 : 0.4; onClicked: home.media.previous() }
             IconButton { objectName: "playPause"; t: home.t; iconName: home.media && home.media.playing ? "pause" : "play"; label: home.media && home.media.playing ? i18n("Pause") : i18n("Play"); enabled: !!home.media && home.media.canToggle; opacity: enabled ? 1 : 0.4; onClicked: home.media.toggle() }
             IconButton { objectName: "next"; t: home.t; iconName: "skip-forward"; label: i18n("Next"); enabled: !!home.media && home.media.canForward; opacity: enabled ? 1 : 0.4; onClicked: home.media.next() }

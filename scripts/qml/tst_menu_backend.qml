@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../desktop/plasma-quicksettings/contents/ui/backend" as B
+import "titles-hidden-cases.js" as Hidden
 
 // The menu's adapters against stand-ins for Plasma's modules (scripts/qml/fakes, made-up values): what each one
 // reads and what it asks the system to do. That the real modules have these names is
@@ -21,6 +22,71 @@ TestCase {
     Component { id: notesC; B.Notes {} }
 
     Component { id: commandsC; B.Commands {} }
+    Component { id: capturesC; B.CaptureList {} }
+    Component { id: mediaC; B.Media {} }
+
+    // The privacy dots as they would be on the bus: there or not, and what they report ("" = no answer).
+    function dots(list, there, state, captures) {
+        list.watcher.registered = there
+        if (!there) return
+        var p = {}
+        if (state !== "") p.State = state
+        if (captures !== "") p.Captures = captures
+        list.state.properties = p
+    }
+
+    // The same cases as Crest's.
+    function test_titles_are_hidden_as_in_crest() {
+        verify(Hidden.CASES.length > 10)
+        for (var i = 0; i < Hidden.CASES.length; i++) {
+            var c = Hidden.CASES[i], list = createTemporaryObject(capturesC, this)
+            compare(list.titlesHidden, "off")
+            dots(list, c.there, c.state, c.captures)
+            tryCompare(list, "titlesHidden", c.why, 1000, JSON.stringify(c))
+        }
+    }
+
+    function test_titles_stay_hidden_until_the_dots_are_read() {
+        var list = createTemporaryObject(capturesC, this)
+        dots(list, true, "ok", "[]")
+        compare(list.titlesHidden, "unread")
+        tryCompare(list, "titlesHidden", "")
+        // The dots stop and come back: what they said before no longer counts.
+        list.watcher.registered = false
+        compare(list.titlesHidden, "off")
+        list.watcher.registered = true
+        compare(list.titlesHidden, "unread")
+        wait(400)
+        compare(list.titlesHidden, "unread")
+        // A new reading comes as State first, then the list. Nothing is shown in between.
+        dots(list, true, "unknown", "[]")
+        wait(400)
+        dots(list, true, "ok", "[]")
+        compare(list.titlesHidden, "unread")
+        dots(list, true, "ok", '[{"kind":"screen","name":"OBS"}]')
+        tryCompare(list, "titlesHidden", "shared")
+        compare(list.captures.length, 1)
+        // Sharing starts while a title is shown: gone at once.
+        dots(list, true, "ok", "[]")
+        compare(list.titlesHidden, "")
+        dots(list, true, "ok", '[{"kind":"screen","name":"OBS"}]')
+        compare(list.titlesHidden, "shared")
+    }
+
+    function test_media_names_nothing_while_hidden() {
+        var m = createTemporaryObject(mediaC, this)
+        compare(m.title + m.detail, "")    // until it is told that it may
+        for (var why of ["shared", "off", "unread"]) {
+            m.hiddenWhy = ""
+            compare(m.title, "Nila Vellai")
+            compare(m.detail, "Elisa, Thendral")
+            m.hiddenWhy = why
+            compare(m.title + m.detail, "")
+            compare(m.present && m.playing && m.canBack && m.canForward && m.canToggle, true)
+        }
+        m.toggle()
+        compare(m.playing, false)
+    }
 
     // Phone linking is on the Devices page of Settings.
     function test_the_phone_tile_opens_devices() {

@@ -55,6 +55,13 @@ TestCase {
         return menu
     }
 
+    function everythingReadable(row) {
+        wait(30)
+        var texts = 0
+        walk(row, function (c) { if (c.text !== undefined && c.truncated !== undefined && c.text !== "") { texts++; verify(!c.truncated, c.text) } })
+        compare(texts, 2)
+    }
+
     function test_nothing_in_use_takes_no_room() {
         var menu = createTemporaryObject(menuC, test)
         wait(30)
@@ -102,6 +109,15 @@ TestCase {
         compare(spy.signalArguments[0][0], "printers")
 
         var media = one(menu, "media")
+        compare(media.title, "Title hidden")
+        compare(media.detail, "Can't tell if the screen is shared")
+        everythingReadable(media)
+        menu.media.hiddenWhy = "shared"
+        compare(media.title, "Title hidden")
+        compare(media.detail, "The screen is shared or recorded")
+        everythingReadable(media)
+        verify(one(media, "previous").enabled && one(media, "playPause").enabled && one(media, "next").enabled)
+        menu.media.hiddenWhy = ""
         compare(media.title, "Nila Vellai")
         compare(media.detail, "Elisa, Thendral")
         mouseClick(one(media, "previous"))
