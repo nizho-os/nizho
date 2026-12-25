@@ -259,6 +259,8 @@ COPY system/nizho-dns-after-clock /usr/libexec/nizho-dns-after-clock
 COPY system/systemd/nizho-dns-after-clock.service /usr/lib/systemd/system/nizho-dns-after-clock.service
 COPY system/systemd/nizho-remote-login-resume.service /usr/lib/systemd/system/nizho-remote-login-resume.service
 COPY system/tmpfiles/nizho-nizhosetup.conf /usr/lib/tmpfiles.d/nizho-nizhosetup.conf
+COPY system/speakers/hp-8dcd.conf /usr/share/nizho/speakers/hp-8dcd.conf
+COPY system/speakers/nizho-speakers-hp-8dcd.service /usr/lib/systemd/user/nizho-speakers-hp-8dcd.service
 COPY system/wireplumber/50-nizho-first-volume.conf /usr/share/wireplumber/wireplumber.conf.d/50-nizho-first-volume.conf
 COPY system/systemd/user@.service.d/50-nizho-stop.conf /usr/lib/systemd/system/user@.service.d/50-nizho-stop.conf
 COPY system/systemd/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf /usr/lib/systemd/system/greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf
@@ -1163,7 +1165,7 @@ RUN python3 /tmp/nizho-lockscreen-patch.py && rm /tmp/nizho-lockscreen-patch.py
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
-    systemctl --global enable nizho-backup.timer nizho-priority.service nizho-app-update.timer nizho-crest.service
+    systemctl --global enable nizho-speakers-hp-8dcd.service nizho-backup.timer nizho-priority.service nizho-app-update.timer nizho-crest.service
 # avahi finds printers and other devices but does not announce this computer: no name, no
 # address, no services, on any network. Browsing does not need publishing. The firewall zones
 # already turn away mDNS questions from outside, so no other device could look this computer

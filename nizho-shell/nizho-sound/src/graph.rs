@@ -102,6 +102,20 @@ fn level(object: &Value) -> (Option<f64>, Option<bool>) {
     (volume, find("mute").and_then(Value::as_bool))
 }
 
+/// Nizho's own sound filter for a laptop's speakers (system/speakers): neither a device nor an app.
+fn speaker_filter(o: &Value) -> bool {
+    text(&o["info"]["props"], "node.name").is_some_and(|n| n == "nizho_speakers" || n == "nizho_speakers_out")
+}
+
+/// The nodes that take the sound of node `id`.
+fn linked(objects: &[Value], id: u32) -> Vec<u32> {
+    objects
+        .iter()
+        .filter(|l| l["type"] == "PipeWire:Interface:Link" && number(&l["info"]["output-node-id"]) == Some(id))
+        .filter_map(|l| number(&l["info"]["input-node-id"]))
+        .collect()
+}
+
 /// The programs playing now, with the outputs each one is linked to.
 fn streams(objects: &[Value], outputs: &[Device]) -> Vec<Stream> {
     let mut list: Vec<Stream> = objects
@@ -110,16 +124,19 @@ fn streams(objects: &[Value], outputs: &[Device]) -> Vec<Stream> {
         .filter_map(|o| {
             let props = &o["info"]["props"];
             // Our own test sound is not an app.
-            if props["media.class"] != "Stream/Output/Audio" || props["media.role"] == TEST_ROLE {
+            if props["media.class"] != "Stream/Output/Audio" || props["media.role"] == TEST_ROLE || speaker_filter(o) {
                 return None;
             }
             let id = number(&o["id"])?;
             let serial = props["object.serial"].as_u64()?;
             let app = text(props, "application.name").or_else(|| text(props, "node.description"))?.to_owned();
-            let mut to: Vec<String> = objects
-                .iter()
-                .filter(|l| l["type"] == "PipeWire:Interface:Link" && number(&l["info"]["output-node-id"]) == Some(id))
-                .filter_map(|l| number(&l["info"]["input-node-id"]))
+            let mut sinks = linked(objects, id);
+            // Through the speaker filter to the speakers behind it.
+            if objects.iter().any(|n| speaker_filter(n) && number(&n["id"]).is_some_and(|f| sinks.contains(&f))) {
+                sinks.extend(objects.iter().filter(|n| speaker_filter(n)).filter_map(|n| number(&n["id"])).flat_map(|f| linked(objects, f)));
+            }
+            let mut to: Vec<String> = sinks
+                .into_iter()
                 .filter_map(|sink| outputs.iter().find(|d| d.id == sink))
                 .map(|d| d.node.clone())
                 .collect();
@@ -173,7 +190,7 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
         );
         let (Some(id), Some(node)) = (number(&o["id"]), text(props, "node.name")) else { continue };
         // The stand-in PipeWire makes when there is nothing to play on is not a device.
-        if (!out && !input) || node == "auto_null" {
+        if (!out && !input) || node == "auto_null" || speaker_filter(o) {
             continue;
         }
         let card = number(&props["device.id"]).and_then(|want| cards.iter().find(|c| c.0 == want)).map(|c| c.1);
@@ -485,6 +502,20 @@ mod tests {
         let mut test = playing("running", 500, 0.8);
         test[1]["info"]["props"]["media.role"] = json!("Test");
         assert!(parse(&dump("speakers", test)).unwrap().streams.is_empty());
+    }
+
+    #[test]
+    fn the_speaker_filter_is_not_shown_and_apps_still_play_on_the_speakers() {
+        let mut out = node(71, "nizho_speakers_out", "Stream/Output/Audio", json!({ "object.serial": 7 }));
+        out["info"]["state"] = json!("running");
+        let link = |id: u32, from: u32, to: u32| json!({ "id": id, "type": "PipeWire:Interface:Link", "info": { "output-node-id": from, "input-node-id": to } });
+        let mut nodes = playing("running", 500, 0.8);
+        nodes.truncate(2);
+        nodes.extend([node(70, "nizho_speakers", "Audio/Sink", json!({})), out, link(91, 90, 70), link(92, 71, 41)]);
+        let graph = parse(&dump("speakers", nodes)).unwrap();
+        assert_eq!(graph.outputs.iter().map(|d| d.node.as_str()).collect::<Vec<_>>(), ["speakers"]);
+        assert_eq!(graph.streams.len(), 1);
+        assert_eq!(graph.streams[0].outputs, ["speakers"]);
     }
 
     #[test]
