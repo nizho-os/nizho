@@ -127,11 +127,14 @@ RUN git clone --quiet --depth 1 --branch "$VARA_TAG" https://github.com/thulasir
 # about a minute and a half (the layer diff walks the whole image), so the
 # final stage takes each tree in ONE step instead of ~35. COPY into an empty
 # stage is near-instant.
-# Stage 2f: the boot menu theme (fonts need grub2-mkfont, images need ImageMagick; neither ships).
+# Stage 2f: the start menu's pictures, drawn once for each of three screen sizes (make-theme.py). It
+# needs the variable Inter font; none of these tools ship.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS grub-theme-builder
-RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra rsms-inter-fonts ImageMagick fontconfig
+RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra python3-pillow python3-numpy librsvg2-tools rsms-inter-vf-fonts fontconfig
 COPY desktop/grub-theme-nizho/ /src/
-RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/select_c.png
+COPY desktop/wallpapers/ribbon-dark.png /ribbon-dark.png
+RUN python3 /src/make-theme.py /src /ribbon-dark.png /out && \
+    for s in 720 1080 1440; do ls /out/$s/theme-2.txt /out/$s/theme-5.txt /out/$s/sans.pf2 /out/$s/background.png /out/$s/on_c.png /out/$s/off_c.png /out/$s/icons/nizho.png || exit 1; done
 
 # The boot splash ("Ribbon lands"): make-assets.py cuts logo-src.png into its three parts and draws
 # the opening (the ribbon flying onto the stones) as frames, plus the name, line and prompt
@@ -784,9 +787,10 @@ RUN plymouth-set-default-theme nizho && \
     mkdir -p /usr/lib/bootc/kargs.d && \
     printf 'kargs = ["rhgb", "quiet", "plymouth.ignore-serial-consoles"]\n' > /usr/lib/bootc/kargs.d/10-nizho-splash.toml
 
-# The boot menu: shown for 5 s, centred, in the Nizho theme (desktop/grub-theme-nizho). New installs
-# get the drop-in in grub.cfg; nizho-grub-theme.service copies the theme to /boot and updates the
-# block on machines installed earlier (bootupd never rewrites grub.cfg on updates).
+# The start menu: shown for 5 s, in the Nizho theme (desktop/grub-theme-nizho). New installs get the
+# drop-ins in grub.cfg; nizho-grub-theme.service copies the theme to /boot, names the lines and updates
+# the blocks on machines installed earlier (bootupd never rewrites grub.cfg on updates).
+# nizho-start-menu-names.service names the lines again at shutdown, after ostree wrote them for an update.
 COPY desktop/grub-theme-nizho/12_nizho_menu.cfg /usr/lib/bootupd/grub2-static/configs.d/12_nizho_menu.cfg
 # Windows (custom.cfg) directly after the Nizho entries: 12_nizho_menu.cfg lists custom.cfg, and
 # our copy of bootupd's 41_custom.cfg then skips it. The check stops the build if bootupd ever
@@ -797,8 +801,9 @@ COPY desktop/grub-theme-nizho/41_custom.cfg /usr/lib/bootupd/grub2-static/config
 COPY --from=grub-theme-builder /out/ /usr/lib/nizho/grub-theme/
 COPY desktop/grub-theme-nizho/nizho-grub-theme /usr/libexec/nizho-grub-theme
 COPY desktop/grub-theme-nizho/nizho-grub-theme.service /usr/lib/systemd/system/nizho-grub-theme.service
+COPY desktop/grub-theme-nizho/nizho-start-menu-names.service /usr/lib/systemd/system/nizho-start-menu-names.service
 # Keep kernel and udev chatter off the boot screen.
-RUN systemctl enable nizho-grub-theme.service && \
+RUN systemctl enable nizho-grub-theme.service nizho-start-menu-names.service && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-nizho-quiet.toml
 
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of

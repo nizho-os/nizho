@@ -241,7 +241,7 @@ fn tip_screen(done: bool) -> Picture {
 #[allow(deprecated)] // GTK gives no other way to read a named colour
 fn colour(area: &gtk4::DrawingArea, role: Role) -> gtk4::gdk::RGBA {
     let style = area.style_context();
-    let named = |name: &str| style.lookup_color(name).unwrap_or_else(|| area.color());
+    let named = |name: &str| style.lookup_color(name).unwrap_or_else(|| style.color());
     let ink = named("text_hi");
     let dark = ink.red() + ink.green() + ink.blue() > 1.5;
     match role {

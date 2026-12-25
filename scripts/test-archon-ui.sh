@@ -16,6 +16,9 @@ unset WAYLAND_DISPLAY
 export GTK_A11Y=none GIO_USE_VFS=local GTK_USE_PORTAL=0 GSK_RENDERER=cairo
 export DISPLAY=":$(cat "$state/display")" GDK_BACKEND=x11 NIZHO_ARCHON_TEST_SESSION=1
 export ARCHON_UI_ROOT="$root" ARCHON_UI_STATE="$state"
+# The buses get their own runtime folder, so nothing they start can reach the desktop's own services.
+mkdir -m 0700 "$state/run"
+export XDG_RUNTIME_DIR="$state/run"
 # Service-available and service-unavailable launches use separate private buses.
 for mode in available unavailable; do
 export ARCHON_UI_MODE="$mode"

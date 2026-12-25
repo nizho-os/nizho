@@ -118,14 +118,30 @@ disk PIN" (or passphrase) the desktop opens without the login screen, so a missi
 alone is no fault.
 
 1. Hold the power button until the computer turns off. Turn it on again.
-2. When the boot menu appears, pick the second entry with the arrow keys and press Enter. That is
-   the previous version. If no menu appears, turn the computer on again and press Esc several
-   times as soon as it starts.
+2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. If the
+   menu is plain text, that is the second line. If no menu appears, turn the computer on again and
+   press Esc several times as soon as it starts.
 3. If the previous version starts, sign in if it asks you to, open Updates and choose "Use the previous version after
    restart". Without this step the next start uses the broken version again.
 
-Step 2 depends on the boot menu showing both versions. This path has not been written up as tested
+Step 2 depends on the start menu showing both versions. This path has not been written up as tested
 on a Nizho install.
+
+What the lines of the start menu mean:
+
+| Line | What it starts |
+|---|---|
+| Nizho | The version this computer uses. It starts by itself after 5 seconds. |
+| Previous version | An older version that is still on the disk. |
+| Newer version | After going back: the version you came from. |
+| Another version | A second version, when Nizho can't tell which of the two is older. |
+| Windows | Windows Boot Manager, if Windows is on this computer. |
+| Firmware settings | The computer's own settings (BIOS). |
+
+The exact name of the chosen line is on its right. A plain text menu works the same way. You see it at the
+first start after installing, when the power went off while an update was put in place, and when the
+pictures are missing. The start menu was tried in a virtual machine, not on
+real computers yet.
 
 **The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
 gestures can do this, because they run inside the desktop. To turn them off:

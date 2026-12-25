@@ -28,6 +28,8 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   a VM only).
 
 ### Changed
+- New start menu: the night Ribbon under short names for Nizho, the previous version, Windows and the
+  firmware settings. Tried in a virtual machine, not on real computers yet.
 - `docs/RELEASE-VALIDATION.md`, `docs/FIELD-NOTES.md` and `docs/DP2.md` now say
   that their older results come from ArkaOS builds. `docs/TESTING.md` no longer
   names a removed crate or a built-in login.

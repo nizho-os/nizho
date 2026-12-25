@@ -14,6 +14,7 @@ import importlib.util
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -22,6 +23,7 @@ THEME = ROOT / "desktop" / "grub-theme-nizho"
 loader = importlib.machinery.SourceFileLoader("nizho_grub_theme", str(THEME / "nizho-grub-theme"))
 spec = importlib.util.spec_from_loader("nizho_grub_theme", loader)
 tool = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
 loader.exec_module(tool)
 
 MENU = (THEME / "12_nizho_menu.cfg").read_text()
@@ -70,8 +72,9 @@ class MenuOrder(unittest.TestCase):
     def test_windows_comes_directly_after_nizho_once(self):
         new = tool.updated_config(installed(), MENU, CUSTOM)
         self.assertEqual(listing(new), ["Nizho", "Windows", "UEFI Firmware Settings"])
-        # A fresh install has the same text: bootupd joins the same drop-ins.
-        self.assertEqual(new, installed(MENU, CUSTOM))
+        # A fresh install has the same text, but for the picture of the firmware line: bootupd joins the same drop-ins.
+        self.assertEqual(new.replace(" --class efi", ""), installed(MENU, CUSTOM))
+        self.assertEqual(tool.updated_config(installed(MENU, CUSTOM), MENU, CUSTOM), new)
         self.assertEqual(tool.updated_config(new, MENU, CUSTOM), new, "a second run changes nothing")
 
     def test_without_a_custom_block_to_replace_windows_is_never_listed_twice(self):
@@ -87,9 +90,8 @@ class MenuOrder(unittest.TestCase):
         back = new.replace(tool.find_block(new, "12_nizho_menu.cfg"), tool.block("12_nizho_menu.cfg", OLD_MENU))
         self.assertEqual(listing(back), ["Nizho", "UEFI Firmware Settings", "Windows"])
 
-    def test_the_windows_entry_and_custom_cfg_are_not_touched(self):
-        # Neither file names the entry or writes custom.cfg; the installer's text is unchanged.
-        for text in (MENU, CUSTOM, (THEME / "nizho-grub-theme").read_text()):
+    def test_the_drop_ins_leave_the_entries_of_other_systems_to_custom_cfg(self):
+        for text in (MENU, CUSTOM):
             self.assertNotIn("bootmgfw", text)
             self.assertNotIn("menuentry", text)
         apply = (ROOT / "nizho-install" / "src" / "apply.rs").read_text()

@@ -1,64 +1,330 @@
 #!/usr/bin/python3
-"""Keep the Nizho boot menu theme in /boot, where GRUB can read it, and turn the menu on.
+"""Keep the Nizho start menu in /boot, where GRUB can read it: theme, names and pictures of the lines.
 
 bootupd writes /boot/grub2/grub.cfg only when the system is installed, from the drop-ins in
-/usr/lib/bootupd/grub2-static/configs.d. Updates never touch /boot, so this runs at every boot:
-  1. copies the theme from /usr/lib/nizho/grub-theme to /boot/grub2/themes/nizho if it differs;
-  2. replaces the Nizho block in grub.cfg (the old hidden-menu block, or an older copy of this one)
-     with the image's current 12_nizho_menu.cfg, only if it differs;
-  3. replaces the 41_custom.cfg block with the image's copy, so entries from custom.cfg (Windows)
-     are listed once, directly after the Nizho entries. If grub.cfg has no such block, step 2
-     leaves out the lines that list them early, so they are never listed twice.
-grub.cfg is changed only between our own BEGIN/END markers, checked with grub2-script-check
-first, written to a temporary file and renamed into place, so a failure leaves the old file.
-If the theme files are missing GRUB keeps its text menu (12_nizho_menu.cfg checks for them).
+/usr/lib/bootupd/grub2-static/configs.d. Updates never touch it, and ostree writes the Nizho entries again on
+an update, without our names. So this runs at every start and again at the end of every shutdown, after
+ostree (nizho-grub-theme.service, nizho-start-menu-names.service). It
+  1. copies the theme for this screen to /boot/grub2/themes/nizho-start;
+  2. gives each Nizho entry a short name and a class, which picks its picture;
+  3. names Windows in custom.cfg and gives every other entry there a class;
+  4. replaces the Nizho blocks in grub.cfg with the image's drop-ins;
+  5. removes the theme of older Nizho versions once nothing uses it.
+A second run changes nothing.
+
+The menu never depends on this having run. After ostree has written the entries again, and with an incomplete
+theme, GRUB keeps its text menu (12_nizho_menu.cfg). Any other entry without a class stays readable (make-theme.py). Every write is a complete new file, on disk
+and read back before it takes the old one's place. Of an entry only the title and the class change; kernel,
+initrd and options are compared before and after. grub.cfg changes only between BEGIN and END markers. If a
+step fails, its old files stay and the next step still runs.
+
+An older Nizho keeps its own theme in themes/nizho and puts its own block back, so going back works too.
 """
+import fcntl
+import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
 SRC_THEME = "/usr/lib/nizho/grub-theme"
-DROPIN = "/usr/lib/bootupd/grub2-static/configs.d/12_nizho_menu.cfg"
-CUSTOM_DROPIN = "/usr/lib/bootupd/grub2-static/configs.d/41_custom.cfg"
+DROPINS = "/usr/lib/bootupd/grub2-static/configs.d"
+DRM = "/sys/class/drm"
+LINK, OLD_LINK = "nizho-start", "nizho"
 OLD_NAMES = ("12_nizho_menu_hidden.cfg", "12_nizho_menu.cfg")
 CUSTOM_FIRST = re.compile(r"# BEGIN custom-first\n.*?# END custom-first\n", re.S)
+TMP = ".nizho-tmp"
+NAMED = "nizho-named"   # beside the entries: "these names are ours". ostree empties the folder, and the mark with it.
+SPARE = 16 << 20        # stays free in /boot: the next update needs the room more than the menu does
+# (set, lowest height, lowest width, highest width, common sizes it fits). SETS in make-theme.py says why there
+# is a widest screen.
+SCREENS = (("1440", 1400, 2150, 3860, ("2560x1440", "2560x1600", "3840x2160")),
+           ("1080", 1000, 1580, 2700, ("1920x1080", "1920x1200", "1680x1050")),
+           ("720", 0, 0, 1720, ("1366x768", "1360x768", "1280x800", "1280x720", "1024x768")))
+FIFREEZE, FITHAW = 0xC0045877, 0xC0045878
 
 
 def log(msg):
     print(f"nizho-grub-theme: {msg}", flush=True)
 
 
-def write_atomic(path, data, mode):
-    tmp = path + ".nizho-tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
 
 
-def sync_theme(grubdir):
-    dest = os.path.join(grubdir, "themes", "nizho")
-    os.makedirs(dest, exist_ok=True)
-    changed = 0
-    for name in sorted(os.listdir(SRC_THEME)):
-        src = os.path.join(SRC_THEME, name)
-        dst = os.path.join(dest, name)
-        new = open(src, "rb").read()
-        if os.path.exists(dst) and open(dst, "rb").read() == new:
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class Batch:
+    """Complete new files beside the old ones, on disk and read back; commit() then puts them all in place."""
+
+    def __init__(self):
+        self.ready = []
+
+    def add(self, path, data, mode=None):
+        if mode is None:
+            mode = os.stat(path).st_mode & 0o7777
+        try:
+            with open(path + TMP, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fchmod(f.fileno(), mode)
+                os.fsync(f.fileno())
+            if read(path + TMP) != data:
+                raise OSError(f"{path}: the new file did not read back as written")
+        except OSError:
+            if os.path.exists(path + TMP):
+                os.remove(path + TMP)
+            raise
+        self.ready.append(path)
+
+    def commit(self):
+        n = len(self.ready)
+        for path in self.ready:
+            os.replace(path + TMP, path)
+        for folder in {os.path.dirname(p) for p in self.ready}:
+            sync_dir(folder)
+        self.ready = []
+        return n
+
+
+def settle(boot):
+    """Bring the changes to where GRUB looks. /boot is XFS, whose newest changes are first only in its journal,
+    and GRUB does not read that: after a power cut it would see the state before. Freezing the file system for
+    a moment writes them out; ostree does the same after writing its entries."""
+    os.sync()
+    fd = os.open(boot, os.O_RDONLY | os.O_DIRECTORY)
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, set(signal.Signals) - {signal.SIGKILL, signal.SIGSTOP})
+    try:
+        try:
+            fcntl.ioctl(fd, FIFREEZE, 0)
+        except OSError:
+            return      # not supported, or already frozen by someone who will thaw it
+        fcntl.ioctl(fd, FITHAW, 0)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        os.close(fd)
+
+
+# ---- 1. the theme ----
+def screen(drm=DRM):
+    """(width, height) of the screen the menu is seen on: the built-in one, or else the first connected one."""
+    best = None
+    for name in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
+        try:
+            if read(f"{drm}/{name}/status").strip() != b"connected":
+                continue
+            m = re.match(rb"(\d+)x(\d+)", read(f"{drm}/{name}/modes"))
+        except OSError:
             continue
-        write_atomic(dst, new, 0o644)
-        changed += 1
-    for name in os.listdir(dest):   # files a newer theme no longer has
-        if not os.path.exists(os.path.join(SRC_THEME, name)):
-            os.remove(os.path.join(dest, name))
-            changed += 1
-    return changed
+        if m:
+            size = (int(m[1]), int(m[2]))
+            if re.search(r"-(eDP|LVDS|DSI)-", name):
+                return size
+            best = best or size
+    return best
 
 
+def pick_set(size):
+    """The set for a screen, and the sizes GRUB may use with it, the screen's own first. On a screen no set fits
+    (very wide, or above 4K) only the common sizes are left."""
+    w, h = size
+    name, _, _, wide, common = next(s for s in SCREENS if h >= s[1] and w >= s[2])
+    own = f"{w}x{h}"
+    return name, ",".join(([own] if w <= wide else []) + [m for m in common if m != own])
+
+
+def tree(top):
+    """Every file under top: name -> contents."""
+    out = {}
+    for folder, _, files in os.walk(top):
+        for f in files:
+            path = os.path.join(folder, f)
+            out[os.path.relpath(path, top)] = read(path)
+    return out
+
+
+def same(path, data):
+    try:
+        return read(path) == data
+    except OSError:
+        return False
+
+
+def install_theme(grubdir, src, name):
+    """Put a set in themes/nizho-start. True when a complete theme is there afterwards.
+
+    A set goes into its own folder, named after its contents. themes/nizho-start is a link to that folder and
+    is switched over last, in one step, so GRUB never sees half of one set and half of another."""
+    themes = os.path.join(grubdir, "themes")
+    link = os.path.join(themes, LINK)
+    now = os.readlink(link) if os.path.islink(link) else None
+    files = tree(os.path.join(src, name))
+    want = LINK + "." + hashlib.sha256(b"".join(n.encode() + b"\0" + files[n] + b"\0" for n in sorted(files))).hexdigest()[:12]
+    dest = os.path.join(themes, want)
+    lacking = [n for n in sorted(files) if not same(os.path.join(dest, n), files[n])]
+    if now != want or lacking:
+        need = sum((len(files[n]) | 4095) + 1 for n in lacking)
+        room = os.statvfs(grubdir)
+        if lacking and room.f_bavail * room.f_frsize < need + SPARE:
+            log("too little space in /boot for the start menu's theme; the menu stays as it is")
+            return False
+        batch = Batch()
+        for n in lacking:
+            path = os.path.join(dest, n)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            batch.add(path, files[n], 0o644)
+        batch.commit()
+        for folder in (os.path.join(dest, "icons"), dest, themes):
+            sync_dir(folder)
+        if not all(same(os.path.join(dest, n), files[n]) for n in files):
+            raise OSError("the theme did not read back as written")
+        if now != want:
+            if os.path.lexists(link + TMP):
+                os.remove(link + TMP)
+            os.symlink(want, link + TMP)
+            os.replace(link + TMP, link)
+            sync_dir(themes)
+        settle(os.path.dirname(grubdir))
+        log(f"installed the {name} theme ({len(lacking)} files written)")
+    for other in os.listdir(themes):        # sets no longer used, also half copied ones
+        if other.startswith(LINK + ".") and other != want:
+            shutil.rmtree(os.path.join(themes, other), ignore_errors=True)
+    return True
+
+
+def classes(src):
+    """The classes that have a picture."""
+    return {f[:-4] for f in os.listdir(os.path.join(src, "1080", "icons"))}
+
+
+# ---- 2. the Nizho entries ----
+def words(path):
+    """KEY=value lines of an os-release file."""
+    pairs = (line.split("=", 1) for line in read(path).decode(errors="replace").splitlines() if "=" in line)
+    return {k.strip(): v.strip().strip("\"'") for k, v in pairs}
+
+
+def system_name(root):
+    """("Nizho", "Nizho 1.0") of an installed version, from its own files."""
+    try:
+        name, version = "Nizho", read(os.path.join(root, "usr/lib/nizho-release")).decode().strip()
+    except OSError:
+        info = words(os.path.join(root, "usr/lib/os-release"))
+        name, version = info["NAME"], info.get("VERSION_ID", "")
+    if not re.fullmatch(r"[\w .+~:-]{1,40}", f"{name} {version}".strip()):
+        raise ValueError(f"unusual system name or version: {name!r} {version!r}")
+    return name, f"{name} {version}".strip()
+
+
+def built(repo, checksum):
+    """When a version was built, in seconds, or None. ostree keeps the time the image was made with its commit."""
+    try:
+        r = subprocess.run(["ostree", f"--repo={repo}", "show", checksum], capture_output=True, text=True, timeout=20,
+                           env={**os.environ, "LC_ALL": "C", "TZ": "UTC"})
+        m = re.search(r"^Date: +(\d+)-(\d+)-(\d+) (\d+):(\d+):(\d+) \+0000$", r.stdout, re.M)
+        return tuple(int(x) for x in m.groups()) if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def entry_text(text, title, cls):
+    """An entry with this title and class. Everything else must come out as it went in."""
+    def rest(t):
+        return [line for line in t.splitlines() if line.split(None, 1)[:1] not in (["title"], ["grub_class"])]
+    lines = text.splitlines()
+    at = [i for i, line in enumerate(lines) if line.split(None, 1)[:1] == ["title"]]
+    if len(at) != 1 or not all(any(line.startswith(k + " ") for line in lines) for k in ("linux", "options")):
+        raise ValueError("not an entry this program understands")
+    new = [line for line in lines if line.split(None, 1)[:1] != ["grub_class"]]
+    i = next(i for i, line in enumerate(new) if line.split(None, 1)[:1] == ["title"])
+    new[i:i + 1] = [f"title {title}", f"grub_class {cls}"]
+    out = "\n".join(new) + "\n"
+    if rest(out) != rest(text):
+        raise ValueError("the kernel, initrd or options would change")
+    return out
+
+
+def name_entries(boot, sysroot, batch, pictures):
+    """Short names and classes. The first entry is the one the computer starts: "Nizho". The others are called
+    older or newer by when they were built, not by their place: after going back, the newer one is second.
+
+    The mark is written last. Without it 12_nizho_menu.cfg does not use the theme, whose pictures might then
+    say "current" on the wrong line: the text menu shows the names as ostree wrote them, which are true."""
+    folder = os.path.realpath(os.path.join(boot, "loader/entries"))
+    for f in os.listdir(folder):
+        if f.endswith(TMP):
+            os.remove(os.path.join(folder, f))
+    found = []
+    for f in os.listdir(folder):
+        path = os.path.join(folder, f)
+        text = read(path).decode() if f.endswith(".conf") else ""
+        m = re.fullmatch(r"ostree-(\d+)\D.*", f)
+        root = re.search(r"^options .*?\bostree=(/ostree/\S+)", text, re.M)
+        if m and root:
+            found.append((int(m[1]), path, text, os.path.realpath(sysroot + root[1])))
+        elif text and not pictures & set(re.findall(r"^grub_class\s+(\S+)", text, re.M)):
+            batch.add(path, (text.rstrip("\n") + "\ngrub_class os\n").encode())      # someone else's entry: a class, nothing more
+    first, mark = None, os.path.join(folder, NAMED)
+    missed = 0
+    for _, path, text, root in sorted(found, reverse=True):
+        try:
+            name, title = system_name(root)
+            date = built(os.path.join(sysroot, "ostree/repo"), os.path.basename(root).split(".")[0])
+            if first is None:
+                first, cls = (date,), "nizho" if name == "Nizho" else "nizho-other"
+            else:
+                cls, say = ("nizho-other", "another version")
+                if date and first[0] and date != first[0]:
+                    cls, say = ("nizho-previous", "previous version") if date < first[0] else ("nizho-newer", "newer version")
+                title = f"{title}, {say}"
+            new = entry_text(text, title, cls)
+            if new != text:
+                batch.add(path, new.encode())
+        except (OSError, ValueError, KeyError) as e:
+            first, missed = first or (None,), missed + 1
+            log(f"{os.path.basename(path)} keeps its name: {e}")
+    if missed and os.path.exists(mark):
+        os.remove(mark)
+    elif not missed and not os.path.exists(mark):
+        batch.add(mark, b"The names in this folder are from nizho-grub-theme.\n", 0o644)
+
+
+# ---- 3. custom.cfg ----
+MENU_LINE = re.compile(r"""^(\s*(?:menuentry|submenu)\s+)('[^']*'|"[^"]*")(\s.*)?(\{\s*)$""")
+
+
+def custom_text(text, pictures):
+    """custom.cfg with Windows named and a class on every line that has none with a picture. Returns the text and
+    how many lines it adds to the menu besides the installer's Windows entry."""
+    out, other, depth = [], 0, 0
+    for line in text.split("\n"):
+        m = MENU_LINE.match(line)
+        if m:
+            start, title, rest, brace = m[1], m[2], m[3] or " ", m[4]
+            have = re.findall(r"--class[ =]['\"]?([\w.+-]+)", rest)
+            if "windows" in have and title[1:-1] == "Windows":
+                title = "'Windows Boot Manager'"
+            if not pictures & set(have):
+                rest = rest.rstrip() + " --class os "
+            line = start + title + rest + brace
+            other += depth == 0 and not ("windows" in have and "--set=windows" in text)
+            depth += 1
+        elif depth and line.strip() == "}":
+            depth -= 1
+        out.append(line)
+    return "\n".join(out), other
+
+
+# ---- 4. grub.cfg ----
 def block(name, body):
     if not body.endswith("\n"):
         body += "\n"
@@ -72,15 +338,24 @@ def find_block(text, name):
     return found[0] if len(found) == 1 else None
 
 
-def updated_config(text, menu, custom):
+GFXMODE = re.compile(r"^  set gfxmode=((\d+)x(\d+)\S*)$", re.M)      # in our block; older ones say "auto"
+
+
+def updated_config(text, menu, custom, other=0, modes="1920x1080"):
     """grub.cfg with the Nizho block replaced, or None when there is no Nizho block to replace.
 
-    `menu` and `custom` are the contents of the image's 12_nizho_menu.cfg and 41_custom.cfg.
-    custom.cfg is listed early only together with the 41_custom.cfg block that then skips it.
+    `menu` and `custom` are the contents of the image's 12_nizho_menu.cfg and 41_custom.cfg, `other` the number
+    of lines from custom.cfg besides Windows, `modes` the screen sizes the theme may use. custom.cfg is listed
+    early only together with the 41_custom.cfg block that then skips it.
     """
     old_menu = next((b for b in (find_block(text, n) for n in OLD_NAMES) if b), None)
     if old_menu is None:
         return None
+    menu = menu.replace('set nizho_lines="${nizho_lines}"\n', 'set nizho_lines="${nizho_lines}%s"\n' % ("i" * min(other, 9)))
+    menu = GFXMODE.sub("  set gfxmode=" + modes, menu)
+    firmware = find_block(text, "30_uefi-firmware.cfg")
+    if firmware:
+        text = text.replace(firmware, re.sub(r"(menuentry 'UEFI Firmware Settings')(?! --class)", r"\1 --class efi", firmware))
     old_custom = find_block(text, "41_custom.cfg")
     if old_custom is None or text.index(old_custom) < text.index(old_menu):
         return text.replace(old_menu, block("12_nizho_menu.cfg", CUSTOM_FIRST.sub("", menu)))
@@ -88,37 +363,65 @@ def updated_config(text, menu, custom):
     return text.replace(old_menu, block("12_nizho_menu.cfg", menu))
 
 
-def update_config(grubdir):
+def valid_script(text):
+    check = shutil.which("grub2-script-check") or shutil.which("grub-script-check")
+    if not check:
+        return True
+    r = subprocess.run([check], input=text.encode(), capture_output=True)
+    if r.returncode != 0:
+        log("GRUB would not accept the new file: " + r.stderr.decode(errors="replace").strip())
+    return r.returncode == 0
+
+
+def update_scripts(grubdir, dropins, batch, pictures, whole, modes):
+    """custom.cfg and grub.cfg. grub.cfg gets our block only with a complete theme in /boot, so a computer
+    without room for it keeps the menu it has."""
+    custom, other = os.path.join(grubdir, "custom.cfg"), 0
+    if os.path.isfile(custom):
+        text = read(custom).decode()
+        new, other = custom_text(text, pictures)
+        if new != text and valid_script(new):
+            batch.add(custom, new.encode())
     cfg = os.path.join(grubdir, "grub.cfg")
-    if not os.path.isfile(cfg):
-        log("no grub.cfg; nothing to do")
-        return False
-    text = open(cfg, encoding="utf-8").read()
-    new = updated_config(text, open(DROPIN, encoding="utf-8").read(), open(CUSTOM_DROPIN, encoding="utf-8").read())
+    text = read(cfg).decode()
+    if not whole and f"themes/{LINK}" not in text:
+        return
+    new = updated_config(text, read(f"{dropins}/12_nizho_menu.cfg").decode(), read(f"{dropins}/41_custom.cfg").decode(), other, modes)
     if new is None:
         log("grub.cfg has no Nizho block; left as it is")
-        return False
-    if new == text:
-        return False
-    check = shutil.which("grub2-script-check")
-    if check:
-        r = subprocess.run([check], input=new.encode(), capture_output=True)
-        if r.returncode != 0:
-            log("new grub.cfg failed grub2-script-check; left as it is: " + r.stderr.decode(errors="replace").strip())
-            return False
-    write_atomic(cfg, new.encode(), os.stat(cfg).st_mode & 0o777)
-    return True
+    elif new != text and valid_script(new):
+        batch.add(cfg, new.encode())
 
 
-def main(grubdir="/boot/grub2"):
-    if not os.path.isdir(grubdir) or not os.path.isdir(SRC_THEME) or not os.path.isfile(DROPIN) or not os.path.isfile(CUSTOM_DROPIN):
-        log("missing /boot/grub2, the theme or the drop-in; nothing to do")
+def main(boot="/boot", sysroot="/sysroot", src=SRC_THEME, dropins=DROPINS, drm=DRM):
+    grubdir, failed = os.path.join(boot, "grub2"), []
+
+    def step(what, f, *args):
+        try:
+            return f(*args)
+        except Exception as e:      # whatever it is: the old files are still there, and the other steps can go on
+            failed.append(what)
+            log(f"{what}: {type(e).__name__}: {e}")
+            return None
+
+    if not all(map(os.path.exists, (f"{grubdir}/grub.cfg", f"{src}/1080/icons", f"{dropins}/12_nizho_menu.cfg"))):
+        log("no grub.cfg, theme or drop-in; nothing to do")
         return 0
-    n = sync_theme(grubdir)
-    c = update_config(grubdir)
-    os.sync()
-    log(f"theme files updated: {n}; boot menu config {'updated' if c else 'unchanged'}")
-    return 0
+    pictures, batch = classes(src), Batch()
+    # When no screen can be read (none is on at shutdown, or no driver), the one of the last time counts.
+    last = GFXMODE.search(read(f"{grubdir}/grub.cfg").decode(errors="replace"))
+    name, modes = pick_set(screen(drm) or (last and (int(last[2]), int(last[3]))) or (1920, 1080))
+    whole = step("theme", install_theme, grubdir, src, name)
+    step("names", name_entries, boot, sysroot, batch, pictures)
+    step("menu files", update_scripts, grubdir, dropins, batch, pictures, whole, modes)
+    n = step("replacing files", batch.commit)
+    if n:
+        step("settling /boot", settle, boot)
+    old = f"{grubdir}/themes/{OLD_LINK}"
+    if whole and os.path.isdir(old) and f"themes/{OLD_LINK}/".encode() not in read(f"{grubdir}/grub.cfg"):
+        shutil.rmtree(old, ignore_errors=True)
+    log(f"files changed: {n or 0}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

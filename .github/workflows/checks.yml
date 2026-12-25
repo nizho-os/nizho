@@ -134,6 +134,7 @@ on:
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
+      - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -331,6 +332,7 @@ on:
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
+      - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -444,6 +446,8 @@ jobs:
         run: python3 -I scripts/test-grub-menu-order.py
       - name: Test that the boot menu leaves no text behind while the system loads
         run: python3 -I scripts/test-grub-theme.py
+      - name: Test what the start menu's program writes to /boot, also with power cuts and a full drive
+        run: python3 -I scripts/test-start-menu.py
       - name: Test the nizho install, remove and update command
         run: cd apps && python3 -m unittest test_nizho_install
       - name: Test nizho-backup against the real restic

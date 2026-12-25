@@ -1,5 +1,5 @@
 [Unit]
-Description=Keep the Nizho boot menu theme in /boot
+Description=Keep the Nizho start menu in /boot
 ConditionPathIsDirectory=/boot/grub2
 RequiresMountsFor=/boot
 After=local-fs.target

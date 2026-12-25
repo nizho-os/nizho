@@ -278,12 +278,14 @@ async fn a_refusal_is_logged_once_for_each_name() {
     assert_eq!((50..70).filter(|pid| front.refusal(Some(*pid)).is_some()).count(), REFUSED_LOGGED - 3);
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+thread_local! { static LOG: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+/// Keeps what this thread logs; every test has its own thread.
+struct Log;
 
 impl std::io::Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        LOG.with_borrow_mut(|log| log.extend_from_slice(bytes));
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
@@ -292,13 +294,13 @@ impl std::io::Write for Log {
 #[tokio::test]
 async fn the_log_shows_who_was_refused_and_who_was_accepted() {
     let root = fake_proc(&[(60, None, Some("kwin_wayland_wr")), (61, None, Some("kwin_wayland"))]);
-    let log = Log::default();
-    let to = log.clone();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false).with_writer(move || to.clone()).finish());
+    // For the whole run, not for this thread: with a logger of its own a line could get lost
+    // while another test, which has none, reached the same place in the program.
+    tracing::subscriber::set_global_default(tracing_subscriber::fmt().with_ansi(false).with_writer(|| Log).finish()).unwrap();
     let front = FrontSender::new(Arc::new(|sender| Box::pin(async move { Some(if sender == ":1.6" { 60 } else { 61 }) })), &root);
     for _ in 0..3 { front.accepts(":1.6").await; }
     for _ in 0..3 { front.accepts(":1.7").await; }
-    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let text = String::from_utf8(LOG.take()).unwrap();
     assert_eq!(text.matches("refused \"kwin_wayland_wr\"").count(), 1, "{text}");
     assert_eq!(text.matches("the window manager (process 61)").count(), 1, "{text}");
 }

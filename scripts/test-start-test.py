@@ -403,6 +403,10 @@ class NextVersion(unittest.TestCase):
         (self.tmp / "d").mkdir()
         (self.tmp / "start-test.yaml").rename(self.tmp / "d/start-test.yaml")
         (self.tmp / "next.pub").write_text(self.next.key)
+        # An older skopeo does not know CONTAINERS_REGISTRIES_CONF; every version reads the file in the home folder.
+        home = self.tmp / ".config/containers"
+        home.mkdir(parents=True)
+        (self.tmp / "start-test.conf").rename(home / "registries.conf")
 
         def take(rules):
             (self.tmp / "policy.json").write_text(json.dumps({"default": [{"type": "reject"}],
@@ -410,8 +414,7 @@ class NextVersion(unittest.TestCase):
             shutil.rmtree(self.tmp / "got", ignore_errors=True)
             done = subprocess.run(["skopeo", "--policy", self.tmp / "policy.json", "--registries.d", self.tmp / "d", "copy",
                                    f"docker://{IMAGE}:{TAG}", f"dir:{self.tmp}/got"], capture_output=True, text=True,
-                                  env={**os.environ, "CONTAINERS_REGISTRIES_CONF": str(self.tmp / "start-test.conf"),
-                                       "HOME": str(self.tmp)}, timeout=120)
+                                  env={"PATH": os.environ["PATH"], "HOME": str(self.tmp)}, timeout=120)
             return done.returncode, done.stderr
 
         def rule(key):

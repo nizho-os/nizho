@@ -22,7 +22,7 @@ COPY 49-nizho-install-live.rules /etc/polkit-1/rules.d/49-nizho-install-live.rul
 # Units that belong to an installed system. On a live stick they would act on this
 # computer's real disks (the bootloader updater writes the EFI partition) or fail.
 RUN systemctl mask bootloader-update.service bootc-fetch-apply-updates.timer \
-      nizho-grub-theme.service nizho-bootc-status.timer nizho-bootc-status.path \
+      nizho-grub-theme.service nizho-start-menu-names.service nizho-bootc-status.timer nizho-bootc-status.path \
       nizho-firstboot.service \
       $(rpm -ql greenboot | grep -E '^/usr/lib/systemd/system/[^/]+\.(service|timer)$' | xargs -n1 basename)
 
