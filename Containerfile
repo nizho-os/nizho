@@ -620,7 +620,10 @@ RUN sed -i \
       -e 's/^VERSION=.*/VERSION="0.1.0-dp1"/' \
       -e 's|^HOME_URL=.*|HOME_URL="https://github.com/nizho-os/nizho"|' \
       -e 's|^BUG_REPORT_URL=.*|BUG_REPORT_URL="https://github.com/nizho-os/nizho/issues"|' \
+      -e 's/^LOGO=.*/LOGO=nizho-start-dark/' \
       /usr/lib/os-release && \
+    grep -qx 'LOGO=nizho-start-dark' /usr/lib/os-release && \
+    printf '[General]\nLogoPath=/usr/share/icons/Nizho/scalable/apps/nizho-start-dark.svg\n' > /etc/xdg/kcm-about-distrorc && \
     echo "0.1.0-dp1" > /usr/lib/nizho-release
 
 # bootupd names the firmware boot entry after /etc/system-release and, before adding it,
