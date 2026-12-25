@@ -1977,6 +1977,22 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         for home in ("", "relative/home", "/", "//", "/usr", "/usr/", "/etc", "/proc", "/var", "/var/", "/run"):
             self.assertEqual(hidden(home), set(), home)
 
+    def test_a_full_drive_is_named_when_a_tiff_is_saved(self):
+        import errno
+        from types import SimpleNamespace
+        from unittest import mock
+        mod = load_script()
+
+        class Picture:
+            def save(self, f, kind, **extra):
+                raise OSError("encoder error -2 when writing image file")
+        dst = Path(self.dir) / "x.tiff"
+        for free, code in ((0, errno.ENOSPC), (1 << 30, None)):
+            with mock.patch.object(mod.os, "fstatvfs", return_value=SimpleNamespace(f_bavail=free, f_frsize=1)):
+                with self.assertRaises(OSError) as caught:
+                    mod.save_tiff(Picture(), dst)
+            self.assertEqual(caught.exception.errno, code)
+
     def test_each_error_gets_its_own_honest_wording(self):
         import errno
         from unittest import mock

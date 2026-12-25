@@ -590,6 +590,20 @@ def write_avif(scratch, png, out):
     run(scratch, cmd, timeout=300)
 
 
+def save_tiff(im, dst, **extra):
+    """Save as TIFF. On a full drive the TIFF library only says "encoder error", so look at the drive while
+    the unfinished file is still on it, and say it plainly when there is really no room left."""
+    import errno
+    with open(dst, "w+b") as f:
+        try:
+            im.save(f, "TIFF", **extra)
+        except OSError as e:
+            drive = os.fstatvfs(f.fileno())
+            if e.errno is None and drive.f_bavail * drive.f_frsize < 1 << 20:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)) from e
+            raise
+
+
 def image_worker(src, dst, fmt):
     """Runs inside the sandbox: convert one picture with Pillow."""
     from PIL import Image, ImageOps
@@ -608,9 +622,11 @@ def image_worker(src, dst, fmt):
             im = flat
         elif fmt in ("jpg", "pdf", "bmp") and im.mode != "RGB":
             im = im.convert("RGB")
-        names = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF", "tiff": "TIFF", "bmp": "BMP"}
-        extra = {"quality": 92} if fmt in ("jpg", "webp") else {"compression": "tiff_adobe_deflate"} if fmt == "tiff" else {}
-        im.save(dst, names[fmt], **extra)
+        names = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF", "bmp": "BMP"}
+        if fmt == "tiff":
+            save_tiff(im, dst, compression="tiff_adobe_deflate")
+            return
+        im.save(dst, names[fmt], **({"quality": 92} if fmt in ("jpg", "webp") else {}))
 
 
 def image_smaller_worker(src, dst, ext, level="light"):
@@ -1087,7 +1103,10 @@ def resize_worker(src, dst, size):
     ext = Path(dst).suffix.lower().lstrip(".")
     if ext in ("jpg", "jpeg") and out.mode not in ("RGB", "L"):
         out = out.convert("RGB")
-    out.save(dst, quality=92) if ext in ("jpg", "jpeg", "webp") else out.save(dst)
+    if ext in ("tif", "tiff"):
+        save_tiff(out, dst)
+    else:
+        out.save(dst, **({"quality": 92} if ext in ("jpg", "jpeg", "webp") else {}))
 
 
 def resize_images(size, paths):
