@@ -10,7 +10,11 @@
 #   nizho-wallpaper place set LAT LON NAME    use this place for sunrise and sunset, then location
 #   nizho-wallpaper place clear               go back to the time zone, then location
 #   nizho-wallpaper apply [--force] light|dark
-#   nizho-wallpaper lock                      give the lock screen the Ribbon, unless the user chose its picture
+#   nizho-wallpaper lock                      give the lock screen the desktop's picture, unless the user chose its own
+#   nizho-wallpaper lock status               print "desktop" or the lock screen's own picture, then the desktop's picture
+#   nizho-wallpaper lock desktop [PICTURE]    show the desktop's picture (ribbon, a file) from now on
+#   nizho-wallpaper lock follow PICTURE       the desktop's picture changed: the same, if it follows the desktop
+#   nizho-wallpaper lock own file:///PATH     show this picture from now on
 #   nizho-wallpaper reveal [on|off]           the Ribbon opening after a start (no argument: print it)
 #   nizho-wallpaper --print-js ...            print the Plasma script, send nothing
 #
@@ -42,7 +46,7 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: nizho-wallpaper coords | location | prepare | lock | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
+    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
     exit 2
 }
 
@@ -222,30 +226,94 @@ reveal_value() {
     fi
 }
 
-# Give the lock screen the same Ribbon as the desktop, at the same place, unless the user chose
-# another picture for it in System Settings. Only kscreenlockerrc's wallpaper keys are written:
-# nothing about when or how the screen locks or unlocks. Without the plugin it keeps the still one.
+# The desktop's picture, from Plasma's saved settings: "ribbon", a file, or nothing for a kind of
+# wallpaper the lock screen is not given (a slideshow, a colour).
+desktop_picture() {
+    [ -s "$APPLETSRC" ] || { echo ribbon; return 0; }
+    awk -v ribbon="file://$AVIF" '
+        /^\[/ { split($0, p, /\]\[|\[|\]/); id = p[2] == "Containments" ? p[3] : ""; part = $0; sub(/^\[Containments\]\[[0-9]+\]/, "", part); next }
+        id == "" { next }
+        part == "" && /^wallpaperplugin=/ { kind[id] = substr($0, 17) }
+        part == "" && /^plugin=org\.kde\.(desktopcontainment|plasma\.folder)$/ { order[++n] = id }
+        part == "" && $0 == "lastScreen=0" { first[id] = 1 }
+        /^Image=/ {
+            if (part == "[Wallpaper][org.kde.image][General]") still[id] = substr($0, 7)
+            if (part == "[Wallpaper][com.github.zzag.dynamic][General]") moving[id] = substr($0, 7)
+        }
+        END {
+            for (i = 1; i <= n; i++) if (first[order[i]]) { id = order[i]; break }
+            if (i > n) { if (!n) { print "ribbon"; exit } id = order[1] }
+            if (kind[id] == "com.github.zzag.dynamic") { if (moving[id] == ribbon) print "ribbon" }
+            else if (kind[id] == "org.kde.image" && still[id] != "") print still[id]
+        }' "$APPLETSRC"
+}
+
+# The lock screen shows the desktop's picture, unless the user chose another one for it, here or in
+# System Settings. Only kscreenlockerrc's wallpaper keys are written: nothing about when or how the
+# screen locks or unlocks. Without the plugin it keeps the still one.
 RC=kscreenlockerrc
-lock_apply() {
-    local plugin image c
-    [ -d "$PLUGIN_DIR" ] && [ -n "${HOME:-}" ] || return 0
-    [ "$DRY" = 1 ] && return 0
-    plugin=$(kreadconfig6 --file "$RC" --group Greeter --key WallpaperPlugin 2>/dev/null)
-    case "$plugin" in
-        ""|org.kde.image)
-            image=$(kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image 2>/dev/null)
-            case "$image" in ""|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) ;; *) return 0 ;; esac ;;
-        com.github.zzag.dynamic)
-            image=$(kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group com.github.zzag.dynamic --group General --key Image 2>/dev/null)
-            [ "$image" = "file://$AVIF" ] || return 0 ;;
-        *) return 0 ;;
+lock_picture() {
+    case "$(kreadconfig6 --file "$RC" --group Greeter --key WallpaperPlugin 2>/dev/null)" in
+        ""|org.kde.image) kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image 2>/dev/null ;;
+        com.github.zzag.dynamic) kreadconfig6 --file "$RC" --group Greeter --group Wallpaper --group com.github.zzag.dynamic --group General --key Image 2>/dev/null ;;
+        *) echo other ;;
     esac
+}
+
+# Ours: nothing set, a picture of Nizho's, or the desktop's picture as written below.
+lock_follows() {
+    local now
+    now=$(lock_picture)
+    case "$now" in
+        ""|"file://$AVIF"|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
+    esac
+    [ "$now" = "$(kreadconfig6 --file "$STAMP" --group Lock --key Image 2>/dev/null)" ]
+}
+
+lock_set() {
+    local c
+    [ -d "$PLUGIN_DIR" ] && [ -n "${HOME:-}" ] && [ -n "$1" ] || return 0
+    [ "$DRY" = 1 ] && return 0
     mkdir -p "$HOME/.config"
+    if [ "$1" != ribbon ]; then
+        lock_still "$1" && put Lock Image "$1"
+        return
+    fi
     lock_put Image "file://$AVIF" && lock_put FillMode 2 && lock_put AutoDetectLocation false || return 1
     if c=$(coords); then
         lock_put ManualLatitude "${c% *}" && lock_put ManualLongitude "${c#* }" || return 1
     fi
     kwriteconfig6 --file "$RC" --group Greeter --key WallpaperPlugin com.github.zzag.dynamic
+}
+
+lock_still() {
+    kwriteconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key Image -- "$1" &&
+        kwriteconfig6 --file "$RC" --group Greeter --group Wallpaper --group org.kde.image --group General --key FillMode 2 &&
+        kwriteconfig6 --file "$RC" --group Greeter --key WallpaperPlugin org.kde.image
+}
+
+lock_apply() {
+    lock_follows || return 0
+    lock_set "${1:-$(desktop_picture)}"
+}
+
+cmd_lock() {
+    local now
+    case "${1:-}" in
+        "") lock_apply ;;
+        status)
+            [ $# -eq 1 ] || usage
+            if lock_follows; then echo desktop; else lock_picture; fi
+            now=$(desktop_picture); echo "${now:-other}" ;;
+        desktop) [ $# -le 2 ] || usage; now=${2:-$(desktop_picture)}; lock_set "${now:-ribbon}" ;;
+        follow) [ $# -eq 2 ] || usage; lock_apply "$2" ;;
+        own)
+            [ $# -eq 2 ] || usage
+            case "$2" in file:///*) ;; *) usage ;; esac
+            mkdir -p "$HOME/.config"
+            put Lock Image "" && lock_still "$2" ;;
+        *) usage ;;
+    esac
 }
 
 # One key of the lock screen's dynamic wallpaper. The -- lets a value start with a minus sign.
@@ -345,7 +413,7 @@ cmd_location() {
 # place's picture first and changed it seconds later. A new account has no settings yet;
 # nizho-layout.js takes the coordinates from the stamp written here.
 cmd_prepare() {
-    local c lat lon slat slon file tmp=""
+    local c lat lon slat slon file pic tmp=""
     [ -n "${HOME:-}" ] && [ -d "$PLUGIN_DIR" ] || exit 0
     [ "$DRY" = 1 ] || start_note
     c=$(coords) || exit 0
@@ -355,8 +423,13 @@ cmd_prepare() {
     slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
     valid_coords "$slat" "$slon" || { slat=1000; slon=1000; }
     if [ "$DRY" = 1 ]; then printf 'prepare %s %s\n' "$lat" "$lon"; exit 0; fi
-    # The lock screen too, for accounts from before it had the Ribbon and after a journey.
-    grep -qsF "ManualLatitude=$lat" "$HOME/.config/$RC" || lock_apply
+    # The lock screen too: after a journey, or a wallpaper set in System Settings.
+    pic=$(desktop_picture)
+    if [ "$pic" = ribbon ]; then
+        grep -qsF "ManualLatitude=$lat" "$HOME/.config/$RC" && grep -qsx "WallpaperPlugin=com.github.zzag.dynamic" "$HOME/.config/$RC"
+    else
+        grep -qsxF "Image=$pic" "$HOME/.config/$RC"
+    fi || lock_apply "$pic"
     if [ -s "$APPLETSRC" ]; then
         # The caller stops this after a few seconds: take the unfinished copy along.
         trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 0' TERM INT HUP
@@ -472,7 +545,7 @@ case "${1:-}" in
     location) [ $# -eq 1 ] || usage; cmd_location ;;
     prepare) [ $# -eq 1 ] || usage; cmd_prepare ;;
     apply) shift; cmd_apply "$@" ;;
-    lock) [ $# -eq 1 ] || usage; lock_apply || exit 1 ;;
+    lock) shift; cmd_lock "$@" || exit 1 ;;
     reveal) shift; cmd_reveal "$@" ;;
     *) usage ;;
 esac

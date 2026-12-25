@@ -376,6 +376,43 @@ with tempfile.TemporaryDirectory() as plug:
     rc, after = lock_rc("", dict(pe, NIZHO_WALLPAPER_PLUGIN_DIR="/nonexistent/plugin"))
     check("lock without the plugin changes nothing", rc == 0 and after == "", after)
 
+    # The lock screen follows the desktop's picture until the user gives it its own.
+    home = tempfile.mkdtemp()
+    os.mkdir(os.path.join(home, ".config"))
+    applets = os.path.join(home, ".config", "plasma-org.kde.plasma.desktop-appletsrc")
+
+    def desktop(kind, image):
+        open(applets, "w").write("[Containments][3]\nlastScreen=0\nplugin=org.kde.panel\nwallpaperplugin=org.kde.image\n\n"
+                                 "[Containments][7]\nlastScreen=0\nplugin=org.kde.plasma.folder\nwallpaperplugin=%s\n\n"
+                                 "[Containments][7][Wallpaper][%s][General]\nImage=%s\n" % (kind, kind, image))
+
+    def lock(*args):
+        rc, out, err = run(["lock", *args], pe, home)
+        return out.split("\n")[:-1] if rc == 0 else (rc, err)
+
+    mine, other = "file:///home/u/my%20picture.png", "file:///home/u/other.png"
+    check("lock status without settings: the desktop's, the Ribbon", lock("status") == ["desktop", "ribbon"], lock("status"))
+    desktop("org.kde.image", mine)
+    lock()
+    check("lock takes the desktop's picture", lock("status") == ["desktop", mine] and mine in open(os.path.join(home, "kscreenlockerrc")).read(), lock("status"))
+    lock("follow", other)
+    check("lock follows a new desktop picture", other in open(os.path.join(home, "kscreenlockerrc")).read())
+    lock("own", mine)
+    check("lock own is kept", lock("status")[0] == mine, lock("status"))
+    lock("follow", other); lock()
+    check("the desktop changes, the own one stays", lock("status")[0] == mine, lock("status"))
+    lock("desktop")
+    check("lock desktop goes back", lock("status") == ["desktop", mine], lock("status"))
+    desktop("com.github.zzag.dynamic", AVIF)
+    lock()
+    check("the desktop's Ribbon: the lock screen's too", "WallpaperPlugin=com.github.zzag.dynamic" in open(os.path.join(home, "kscreenlockerrc")).read())
+    before = open(os.path.join(home, "kscreenlockerrc")).read()
+    desktop("org.kde.slideshow", "x")
+    lock()
+    check("a slideshow leaves the lock screen alone", open(os.path.join(home, "kscreenlockerrc")).read() == before)
+    for bad in (["own", "/etc/x"], ["own"], ["follow"], ["bogus"], ["status", "x"]):
+        check("lock refuses %s" % bad, run(["lock", *bad], pe, home)[0] == 2)
+
     home = tempfile.mkdtemp()
     rec = os.path.join(home, "sent")
     e = dict(pe, DBUS_RECORD=rec)

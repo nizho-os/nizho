@@ -19,6 +19,7 @@ mod general;
 mod health;
 mod help;
 mod home;
+mod lock_row;
 mod meeting;
 mod parts;
 mod permissions;
@@ -916,8 +917,12 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         let (win, row) = (window.clone(), sun_row.clone());
         change.connect_clicked(move |_| sun_place_dialog(&win, row.clone()));
     }
-    // The opening after a start belongs to the changing Ribbon, so only with its plugin.
+    // Both work with the plugin of the changing Ribbon, so only with it.
     if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+        group.add(&lock_row::row(window, &wp_row, || match recorded_wallpaper().as_str() {
+            "" | RIBBON => RIBBON.to_string(),
+            file => gtk4::gio::File::for_path(file).uri().to_string(),
+        }));
         group.add(&reveal_row());
     }
     let gallery = wallpaper_gallery(&wp_row);
