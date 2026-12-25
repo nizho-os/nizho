@@ -260,12 +260,13 @@ lock_picture() {
     esac
 }
 
-# Ours: nothing set, a picture of Nizho's, or the desktop's picture as written below.
+# Ours: nothing set (Fedora's default picture is then read, from kde-settings), a picture of Nizho's,
+# or the desktop's picture as written below.
 lock_follows() {
     local now
     now=$(lock_picture)
     case "$now" in
-        ""|"file://$AVIF"|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
+        ""|"file://$AVIF"|file:///usr/share/wallpapers/Fedora/|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
     esac
     [ "$now" = "$(kreadconfig6 --file "$STAMP" --group Lock --key Image 2>/dev/null)" ]
 }

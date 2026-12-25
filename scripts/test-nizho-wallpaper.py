@@ -364,7 +364,9 @@ with tempfile.TemporaryDirectory() as plug:
         return p.returncode, open(rc_path).read()
 
     for name, before in (("nothing set", ""),
-                         ("the old Nizho still", "[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/nizho/wallpapers/default.png\n")):
+                         ("the old Nizho still", "[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/nizho/wallpapers/default.png\n"),
+                         # kde-settings sets this one for every account that has no choice of its own.
+                         ("Fedora's own default", "[Greeter]\nWallpaperPlugin=org.kde.image\n[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Fedora/\n")):
         rc, after = lock_rc(before)
         check("lock, %s: the Ribbon" % name, rc == 0 and "WallpaperPlugin=com.github.zzag.dynamic" in after and AVIF in after
               and "ManualLatitude=22.53" in after and "AutoDetectLocation=false" in after and "NizhoReveal" not in after, after)
