@@ -449,6 +449,15 @@ def media_checks(binary, extra):
         time.sleep(1.5)
         check(not tab_shown(s), "the player is killed: the tab goes at once")
 
+        # a player that has its name before it answers (Firefox): asked again, so nothing is missed
+        n = len(s.events())
+        slow = player(s, "slow", late=0.3, title="Slow start")
+        got = s.wait(lambda e: e["ev"] == "media" and e["live"] and e["titleChars"] == len("Slow start"), 4, n)
+        check(bool(got) and tab_shown(s), "a player that answers a moment after it took its name: the tab is there")
+        slow.kill()
+        slow.wait()
+        time.sleep(1)
+
         # a recording that is already running when Crest starts
         send(dots, captures='[{"kind":"screen","name":"Recorder","source":"program","path":null,"app_id":null,"since":0}]', brand=BRAND)
         time.sleep(0.5)

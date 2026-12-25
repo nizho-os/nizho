@@ -52,6 +52,9 @@ constexpr int DOTS_RETRY_MS[] = {5000, 15000, 45000};
 // A player can send any number as a place or a length; adding to one near the largest would overflow.
 qint64 Media::time(qlonglong us) { return qBound<qint64>(0, us, MAX_TIME_US); }
 static qint64 timeOf(qlonglong us) { return Media::time(us); }
+// A player can have its name on the bus a moment before it answers (Firefox does). What it said then is
+// lost, and it only sends what changes later, so it is asked again this often and then no more.
+constexpr int PLAYER_RETRY_MS[] = {500, 2000, 5000};
 constexpr int GATHER_MS = 80;                  // a burst of changes becomes one update
 constexpr int LINGER_MS = 30000;               // the tab stays this long after a pause
 
@@ -118,7 +121,15 @@ void MediaPlayer::askAll()
         const QDBusPendingReply<QVariantMap> r = *c;
         c->deleteLater();
         askingAll = false;
-        if (r.isError()) return;
+        if (r.isError()) {
+            if (retries < int(std::size(PLAYER_RETRY_MS)))
+                QTimer::singleShot(PLAYER_RETRY_MS[retries++], this, [this] {
+                    get(ROOT, QStringLiteral("Identity"));
+                    get(ROOT, QStringLiteral("DesktopEntry"));
+                    askAll();
+                });
+            return;
+        }
         apply(r.value());
         askPosition();
     });

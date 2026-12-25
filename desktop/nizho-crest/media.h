@@ -41,6 +41,7 @@ public:
     bool positionSeen = false;          // it has told its place at least once
     quint64 lastPlayed = 0;            // order of the last time it started to play; 0 never
     bool askingAll = false, askingPosition = false;
+    int retries = 0;                   // questions repeated because the player gave no answer
     void askAll();
     void askPosition();
 private slots:
