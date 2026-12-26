@@ -47,6 +47,8 @@ pub struct DashboardState {
     pub remote_login_at_home: bool,
     pub sandbox_status: SandboxStatus,
     pub browser_sandbox: BrowserSandbox,
+    /// What nizhod says about each setting's value and place (nizhod/src/record.rs), one text map each.
+    pub settings: Vec<std::collections::HashMap<String, String>>,
     /// Unix seconds of nizhod's last completed check (0 = never/unknown).
     pub last_check: u64,
     pub reliability: ReliabilityState,
@@ -65,6 +67,7 @@ impl Default for DashboardState {
             remote_login_at_home: false,
             sandbox_status: SandboxStatus::Unknown("…".into()),
             browser_sandbox: BrowserSandbox::Unknown("…".into()),
+            settings: Vec::new(),
             last_check: 0,
             reliability: ReliabilityState::default(),
         }

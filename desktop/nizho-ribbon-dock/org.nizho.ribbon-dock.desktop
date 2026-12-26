@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Dock
+Exec=/usr/bin/nizho-ribbon-dock
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,org_kde_plasma_activation_feedback

@@ -39,7 +39,7 @@ what kept the project healthy. (The Hyprland shell was removed from the tree in 
 (tokens, typography, motion, components, a privacy color mapping), a full brand
 identity — Plymouth boot animation, SDDM login theme, icon pack, cursor, sounds,
 a generated signature wallpaper — and the first-party apps: the Privacy
-Dashboard (privacy score, event timeline, weekly report), Capsule (a Flathub
+Dashboard (privacy score, event timeline, weekly report), App Library (a Flathub
 app front-end), Settings, and the rest.
 
 **The discipline.** Somewhere in here the work changed character — from feature
@@ -71,7 +71,7 @@ issues. The difference between a project and a product.
 | 2026 | `nizhod` privacy daemon; browser sandbox; TPM measured boot |
 | 2026 | Hyprland prototype shell (`v0.1-alpha`, 2026-06-22) |
 | 2026-06-27 | **Pivot to KDE Plasma** — custom shell retired |
-| 2026 | Nizho Design System v1.0; Privacy Dashboard; Capsule |
+| 2026 | Nizho Design System v1.0; Privacy Dashboard; App Library |
 | **2026-07-11** | **Developer Preview 1 released — `v0.1.0-dp1`** |
 
 ---

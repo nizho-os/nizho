@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart the dock that is on, after its settings changed
+# Asked again within a moment, it starts over, so quick changes end in one restart. That must never be refused.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-dock-switch restart-now
+SuccessExitStatus=SIGTERM

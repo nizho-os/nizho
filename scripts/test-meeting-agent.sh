@@ -9,12 +9,14 @@ T="$B/debug"
 [ -x "$T/nizho-meeting" ] && [ -x "$T/examples/fake_server" ] || {
   echo "build first: cargo build -p nizho-meeting --examples (bin and example)" >&2; exit 2; }
 if [ -z "${NIZHO_MEETING_INNER:-}" ]; then
-  # Re-run inside a private bus. dbus-run-session starts its own daemon.
-  NIZHO_MEETING_INNER=1 exec dbus-run-session -- "$0" "$B"
+  # Re-run inside a private bus. The daemon gets its own runtime folder: with the real one, a
+  # portal it starts would take over the folder of the desktop's own portal and stop it.
+  R=$(mktemp -d)
+  exec env NIZHO_MEETING_INNER="$R" XDG_RUNTIME_DIR="$R" dbus-run-session -- "$0" "$B"
 fi
 
 W=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$W"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$W" "$NIZHO_MEETING_INNER"' EXIT
 mkdir -p "$W/bin" "$W/run"
 unset INVOCATION_ID
 export XDG_RUNTIME_DIR="$W/run"

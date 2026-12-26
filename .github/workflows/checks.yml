@@ -9,12 +9,28 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
       - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -38,11 +54,22 @@ on:
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
       - "scripts/test-sleep-again.py"
+      - "scripts/test-braille-key.py"
+      - "system/installer/live/Containerfile"
+      - "system/nizho-braille-key"
+      - "system/systemd/nizho-braille-key.service"
+      - "scripts/test-braille-start.py"
+      - "system/udev/72-nizho-braille.rules"
+      - "system/systemd/nizho-braille@.service"
+      - "system/nizho-braille-session"
+      - "system/tmpfiles/nizho-braille.conf"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
+      - "system/nizho-link-types"
       - "scripts/test-firefox-wrapper.py"
       - "system/org.mozilla.firefox.desktop"
+      - "system/org.nizho.SandboxedFirefox*.desktop"
       - "system/firefox-policies.json"
       - "system/firefox-autoconfig.js"
       - "system/firefox-nizho.cfg"
@@ -60,6 +87,7 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/kwin-crest-edge/**"
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
@@ -74,9 +102,11 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
+      - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
@@ -100,6 +130,7 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -114,6 +145,8 @@ on:
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
+      - "scripts/test-boot-entry-name.py"
+      - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -137,6 +170,10 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-sign-in"
+      - "system/polkit/org.nizho.sign-in.policy"
+      - "system/systemd/nizho-disk-unlock.service"
+      - "scripts/test-sign-in.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
@@ -166,11 +203,15 @@ on:
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
       - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
@@ -181,12 +222,28 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
       - "scripts/test-focus.py"
       - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -210,11 +267,22 @@ on:
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
       - "scripts/test-sleep-again.py"
+      - "scripts/test-braille-key.py"
+      - "system/installer/live/Containerfile"
+      - "system/nizho-braille-key"
+      - "system/systemd/nizho-braille-key.service"
+      - "scripts/test-braille-start.py"
+      - "system/udev/72-nizho-braille.rules"
+      - "system/systemd/nizho-braille@.service"
+      - "system/nizho-braille-session"
+      - "system/tmpfiles/nizho-braille.conf"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
+      - "system/nizho-link-types"
       - "scripts/test-firefox-wrapper.py"
       - "system/org.mozilla.firefox.desktop"
+      - "system/org.nizho.SandboxedFirefox*.desktop"
       - "system/firefox-policies.json"
       - "system/firefox-autoconfig.js"
       - "system/firefox-nizho.cfg"
@@ -232,6 +300,7 @@ on:
       - "scripts/test-battery-settings.py"
       - ".github/workflows/checks.yml"
       - "convert/**"
+      - "desktop/kwin-crest-edge/**"
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
@@ -246,9 +315,11 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
+      - "system/systemd/greenboot-set-rollback-trigger.service.d/**"
       - "scripts/test-greenboot-checks.py"
       - "system/nizho-image-ref-check"
       - "scripts/test-image-ref-check.py"
@@ -272,6 +343,7 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -286,6 +358,8 @@ on:
       - "system/systemd/plasma-polkit-agent/**"
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
+      - "scripts/test-boot-entry-name.py"
+      - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
       - "scripts/test-typing-next.py"
@@ -309,6 +383,10 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-sign-in"
+      - "system/polkit/org.nizho.sign-in.policy"
+      - "system/systemd/nizho-disk-unlock.service"
+      - "scripts/test-sign-in.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
@@ -338,11 +416,15 @@ on:
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
       - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
@@ -361,6 +443,10 @@ jobs:
           cosign-release: v2.4.1
       - name: Test image signing and verification
         run: python3 -I scripts/test-signing.py
+      - name: Test when an update is published, put back or paused, against a made-up registry
+        run: python3 -I scripts/test-release.py
+      - name: Test that the start test stops a broken image, with a made-up machine
+        run: shellcheck scripts/start-test/guest-facts.sh scripts/start-test/install-disk.sh && python3 -I scripts/test-start-test.py
       - name: Test the Meta+D Show Desktop that keeps the dock
         run: python3 -I scripts/test-showdesktop.py
       - name: Test that a stuck browser is freed and nothing else is touched
@@ -372,6 +458,10 @@ jobs:
         run: python3 -I scripts/test-crest-cover.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
+      - name: Test the dock switch (Ribbon or Classic, positions, fallback once per sign-in)
+        run: shellcheck system/nizho-dock-switch && sh -n system/nizho-dock-switch && python3 -I scripts/test-dock-switch.py
+      - name: Test that the Ribbon Dock takes the spaces switcher out of the top bar and Classic puts it back
+        run: shellcheck system/nizho-dock-spaces && sh -n system/nizho-dock-spaces && python3 -I scripts/test-dock-spaces.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
@@ -386,6 +476,10 @@ jobs:
         run: python3 -I scripts/test-grub-menu-order.py
       - name: Test that the boot menu leaves no text behind while the system loads
         run: python3 -I scripts/test-grub-theme.py
+      - name: Test what the start menu's program writes to /boot, also with power cuts and a full drive
+        run: python3 -I scripts/test-start-menu.py
+      - name: Test the name Nizho gets in the computer's own start list
+        run: python3 -I scripts/test-boot-entry-name.py
       - name: Test the nizho install, remove and update command
         run: cd apps && python3 -m unittest test_nizho_install
       - name: Test nizho-backup against the real restic
@@ -405,14 +499,18 @@ jobs:
 
       - name: Sleep again only with the lid closed
         run: python3 scripts/test-sleep-again.py
+      - name: Test the braille key in pretend roots, and that the image has none
+        run: shellcheck system/nizho-braille-key && sh -n system/nizho-braille-key && python3 -I scripts/test-braille-key.py
+      - name: Test that a braille display starts brltty and a developer's board does not
+        run: python3 -I scripts/test-braille-start.py
       - name: Lock screen patch
         run: python3 scripts/test-lockscreen-patch.py
       - name: Test USB source preflight without devices
         run: python3 scripts/test-flash-preflight.py
-      - name: Test browser sandbox launch boundary
-        run: bash -n system/nizho-firefox && python3 -I scripts/test-firefox-wrapper.py
       - name: Test that the format wheel offers only what nizho-convert accepts
         run: python3 scripts/test-wheel-formats.py
+      - name: Test that the wheel shortcuts are described as they work
+        run: python3 -I scripts/test-wheel-shortcut-text.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n system/nizho-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
       - name: Test Nizho's greenboot checks with fake systemctl and a fake /sys
@@ -439,6 +537,8 @@ jobs:
         run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
       - name: Test the update helper against a fake rpm-ostree and bootc
         run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Test the sign-in helper, how it reads the disk, and the text setup's choices
+        run: python3 -m py_compile system/nizho-sign-in && python3 -I scripts/test-sign-in.py
       - name: Check and test the dnf hook for interactive bash
         run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Check and test the python hook for interactive bash
@@ -447,8 +547,12 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test that Discover's update notifier stays off
+        run: python3 -I scripts/test-discover-notifier.py
       - name: Test the hotspot devices helper against fakes
         run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
+      - name: Test the script that asks nizhod for a DNS check when a network comes up
+        run: shellcheck system/NetworkManager/70-nizho-recheck && python3 -I scripts/test-dns-recheck.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the crash-dump limits and that the image installs them
@@ -541,6 +645,36 @@ jobs:
           rustc --edition=2021 --test nizho-shell/nizho-update/src/operation.rs -o /tmp/update-tests
           /tmp/update-tests
 
+  browser:
+    runs-on: ubuntu-24.04
+    # The bubblewrap, D-Bus proxy and sound tools of the image. Privileged: the tests build real sandboxes, which
+    # needs user namespaces inside the job's container. In CI a missing tool is a failure, not a skipped test.
+    container:
+      image: public.ecr.aws/docker/library/fedora:44
+      options: --privileged
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Install the tools the tests use
+        run: |
+          dnf install -y -q bubblewrap xdg-dbus-proxy dbus-daemon glib2 python3-gobject-base util-linux \
+            procps-ng shadow-utils nodejs24 nodejs24-bin desktop-file-utils pipewire pipewire-utils pipewire-pulseaudio \
+            wireplumber pulseaudio-utils
+      - name: Allow user namespaces on the runner
+        # Ubuntu 24.04 runners set this to 1. This changes only the runner's kernel setting.
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$f" ]; then echo 0 > "$f"; fi
+      - name: Test browser sandbox launch boundary
+        # Not as root: root can open every folder, so a refusal could not be seen. The wrapper asks for the session
+        # bus and the document portal's folder in the user's runtime folder; here they are empty stand-ins.
+        run: |
+          useradd -u 1000 tester
+          install -d -o tester -g tester -m 0700 /run/user/1000
+          runuser -u tester -- mkdir -p /run/user/1000/doc/by-app/org.nizho.SandboxedFirefox /run/user/1000/doc/by-app/org.nizho.SandboxedFirefox.Private
+          runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 dbus-daemon --session --address=unix:path=/run/user/1000/bus --nopidfile --fork
+          bash -n system/nizho-firefox
+          runuser -u tester -- env CI=true HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 python3 -I scripts/test-firefox-wrapper.py
+
   convert:
     runs-on: ubuntu-24.04
     # The tools the image ships (ffmpeg, Pillow, mat2, tesseract, bubblewrap, Qt), so the converter, the
@@ -594,13 +728,22 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+      - name: Test the Ribbon Dock's shapes, overflow, motion and launcher mark
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_ribbon.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_motion.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_launcher.qml
       - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
         run: |
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_frame.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_media.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_line.qml
           python3 -I scripts/test-crest-shared.py
+      - name: Test when a push at the top edge is a push
+        run: |
+          cmake -S desktop/kwin-crest-edge -B /tmp/crest-edge -DNIZHO_CREST_EDGE_PLUGIN=OFF && cmake --build /tmp/crest-edge && /tmp/crest-edge/test_push
       - name: Build Crest and check the shipped binary has no test hooks
         run: |
           cmake -S desktop/nizho-crest -B /tmp/crest-build -DCMAKE_BUILD_TYPE=Release -DCREST_BRAND=nizho && cmake --build /tmp/crest-build -j"$(nproc)"

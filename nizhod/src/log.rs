@@ -60,11 +60,20 @@ fn newly_failed(seen: &mut HashSet<Failure>, failed: &[Failure]) -> Vec<Failure>
 /// Records one event. Never panics and never stops the daemon: a failure is
 /// written to the journal instead (see `newly_failed`).
 pub fn log_event(cat: &str, ev: &str, msg: &str) {
+    log_line(cat, ev, msg, None);
+}
+
+/// An event the person is told about in a notice, with the sentences for it.
+pub fn log_notice(cat: &str, ev: &str, msg: &str, say: &str) {
+    log_line(cat, ev, msg, Some(say));
+}
+
+fn log_line(cat: &str, ev: &str, msg: &str, say: Option<&str>) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let line = format_line(ts, cat, ev, msg);
+    let line = format_line(ts, cat, ev, msg, say);
     let mut failures: Vec<(Failure, std::io::Error)> = Vec::new();
     append(Path::new(LOG_DIR), MAX_LOG_BYTES, &line, &mut |f, e| failures.push((f, e)));
 
@@ -78,9 +87,10 @@ pub fn log_event(cat: &str, ev: &str, msg: &str) {
 }
 
 /// One JSON object per line, as the tray and the dashboard parse it.
-fn format_line(ts: u64, cat: &str, ev: &str, msg: &str) -> String {
+fn format_line(ts: u64, cat: &str, ev: &str, msg: &str, say: Option<&str>) -> String {
+    let say = say.map(|s| format!(",\"say\":\"{}\"", json_escape(s))).unwrap_or_default();
     format!(
-        "{{\"ts\":{ts},\"cat\":\"{}\",\"ev\":\"{}\",\"msg\":\"{}\"}}\n",
+        "{{\"ts\":{ts},\"cat\":\"{}\",\"ev\":\"{}\",\"msg\":\"{}\"{say}}}\n",
         json_escape(cat),
         json_escape(ev),
         json_escape(msg)
@@ -296,14 +306,15 @@ mod tests {
     #[test]
     fn lines_stay_one_json_object_whatever_the_text_holds() {
         assert_eq!(
-            format_line(7, "dns", "exception", "plain"),
+            format_line(7, "dns", "exception", "plain", None),
             "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"exception\",\"msg\":\"plain\"}\n"
         );
-        let line = format_line(7, "dns", "exception", "Cafe \"Free\" \\ WiFi\nx\u{1}\ty");
+        let line = format_line(7, "dns", "exception", "Cafe \"Free\" \\ WiFi\nx\u{1}\ty", None);
         assert_eq!(
             line,
             "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"exception\",\"msg\":\"Cafe \\\"Free\\\" \\\\ WiFi\\nx\\u0001\\ty\"}\n"
         );
         assert_eq!(line.matches('\n').count(), 1);
+        assert_eq!(format_line(7, "dns", "choice", "a", Some("b \"c\"")), "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"choice\",\"msg\":\"a\",\"say\":\"b \\\"c\\\"\"}\n");
     }
 }

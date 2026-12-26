@@ -5,6 +5,7 @@
 //! A hold the agent could not take (no notification server, say) is shown as not available,
 //! never as on. Nothing here changes system settings.
 
+use crate::columns::Place;
 use adw::prelude::*;
 use gtk4::gio;
 use gtk4::glib;
@@ -185,8 +186,32 @@ fn how_it_works_video() -> Option<gtk4::Video> {
 
 pub fn page() -> gtk4::Widget {
     let b = crate::page_box(SUBTITLE);
+    let control = adw::PreferencesGroup::new();
+    // Named, so that its row stands level with those of the list beside it.
+    control.set_title("Now");
+    let switch = adw::SwitchRow::new();
+    switch.set_title("Meeting mode");
+    switch.set_subtitle("Off");
+    control.add(&switch);
+
+    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    let save = gtk4::Button::with_label("Save changes");
+    save.add_css_class("suggested-action");
+    save.set_sensitive(false);
+    save.set_halign(gtk4::Align::Start);
+    let result = gtk4::Label::new(None);
+    result.set_wrap(true);
+    result.set_xalign(0.0);
+    result.set_hexpand(true);
+    actions.append(&save);
+    actions.append(&result);
+    // The switch and its button stay together, first on the page.
+    let first = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    first.append(&control);
+    first.append(&actions);
+    b.add(&first, Place::First);
     if let Some(video) = how_it_works_video() {
-        b.append(&video);
+        b.add(&video, Place::Second);
     }
 
     // The list of what it does. Rows for Crest and indexing appear only where they apply.
@@ -205,33 +230,13 @@ pub fn page() -> gtk4::Widget {
     if baloo_indexing_on() {
         list.add(&row(INDEX_TITLE, INDEX_TEXT));
     }
-    b.append(&list);
-
-    let not_changed = gtk4::Label::new(Some(NOT_CHANGED));
-    not_changed.set_wrap(true);
-    not_changed.set_xalign(0.0);
-    not_changed.add_css_class("section-title");
-    b.append(&not_changed);
-
-    let control = adw::PreferencesGroup::new();
-    let switch = adw::SwitchRow::new();
-    switch.set_title("Meeting mode");
-    switch.set_subtitle("Off");
-    control.add(&switch);
-    b.append(&control);
-
-    let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    let save = gtk4::Button::with_label("Save changes");
-    save.add_css_class("suggested-action");
-    save.set_sensitive(false);
-    save.set_halign(gtk4::Align::Start);
-    let result = gtk4::Label::new(None);
-    result.set_wrap(true);
-    result.set_xalign(0.0);
-    result.set_hexpand(true);
-    actions.append(&save);
-    actions.append(&result);
-    b.append(&actions);
+    let as_usual = row(NOT_CHANGED, "");
+    as_usual.set_title_lines(0);
+    list.add(&as_usual);
+    b.add(&list, Place::Second);
+    for section in crate::more::meeting() {
+        b.add(&section, Place::First);
+    }
 
     let ui = Rc::new(Ui {
         switch,

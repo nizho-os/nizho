@@ -8,6 +8,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, Align, Orientation};
 use nizho_perms::flatpak;
 use nizho_perms::permissions::{is_granted, PERMS};
+use nizho_perms::reach;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,100 +55,18 @@ pub fn has_entries(keyfile: &str) -> bool {
     keyfile.lines().map(str::trim).any(|l| !l.starts_with('#') && !l.starts_with('[') && l.contains('='))
 }
 
-/// The values of one `[Context]` key that are granted (a leading ! takes away).
-fn granted<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
-    let mut context = false;
-    let mut out = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            context = line == "[Context]";
-            continue;
-        }
-        let Some((name, values)) = line.split_once('=') else { continue };
-        if !context || name.trim() != key {
-            continue;
-        }
-        out.extend(values.split(';').map(str::trim).filter(|v| !v.is_empty() && !v.starts_with('!')));
-    }
-    out
-}
-
-/// Whether what was read lets the app start programs outside its sandbox: the whole session bus,
-/// or permission to talk to Flatpak or systemd, which run programs on the host.
-fn can_leave_sandbox(text: &str) -> bool {
-    if granted(text, "sockets").contains(&"session-bus") {
-        return true;
-    }
-    let mut session = false;
-    text.lines().map(str::trim).any(|line| {
-        if line.starts_with('[') {
-            session = line == "[Session Bus Policy]";
-            return false;
-        }
-        session && line.split_once('=').is_some_and(|(name, policy)| {
-            matches!(name.trim(), "org.freedesktop.Flatpak" | "org.freedesktop.systemd1" | "org.freedesktop.*") && matches!(policy.trim(), "talk" | "own")
-        })
-    })
-}
-
 /// The grants worth naming, from what was read.
 pub fn summary(permissions: Option<&str>) -> String {
-    let Some(text) = permissions else { return "Permissions not read".into() };
-    let mut names: Vec<&str> = Vec::new();
-    if can_leave_sandbox(text) {
-        names.push("can run programs outside its sandbox");
-    }
-    for path in granted(text, "filesystems") {
-        let path = path.split(':').next().unwrap_or("");
-        names.push(match path.trim_end_matches('/') {
-            "" if path.starts_with('/') => "all files",
-            "host" => "all files",
-            "/home" | "/var/home" => "all home folders",
-            "host-os" | "host-etc" => "system files",
-            "home" | "~" => "home folder",
-            "xdg-documents" => "Documents folder",
-            "xdg-download" => "Downloads folder",
-            "xdg-pictures" => "Pictures folder",
-            "xdg-music" => "Music folder",
-            "xdg-videos" => "Videos folder",
-            "xdg-desktop" => "Desktop folder",
-            _ => "other files",
-        });
-    }
-    let sockets = granted(text, "sockets");
-    if granted(text, "shared").contains(&"network") {
-        names.push("internet");
-    }
-    if sockets.contains(&"pulseaudio") {
-        // The audio server's socket carries recording too.
-        names.push("sound and microphone");
-    }
-    for device in granted(text, "devices") {
-        names.push(match device {
-            "all" => "all devices",
-            "dri" => "graphics",
-            "input" => "input devices",
-            "kvm" => "virtual machines (KVM)",
-            "shm" => "shared memory",
-            _ => "other devices",
-        });
-    }
-    if sockets.contains(&"system-bus") {
-        names.push("system services");
-    }
-    let mut seen = Vec::new();
-    names.retain(|n| !seen.contains(n) && {
-        seen.push(n);
-        true
-    });
-    if names.is_empty() {
-        return "Nothing this page has a name for".into();
-    }
-    let joined = names.join(", ");
+    let Some(text) = permissions else { return reach::UNREAD.into() };
+    let sometimes = reach::sometimes(text);
+    let words: Vec<String> = reach::names(text).into_iter()
+        .map(|word| if sometimes.contains(&word) { format!("{word} {}", reach::SOMETIMES) } else { word.to_string() })
+        .collect();
+    let joined = words.join(", ");
     let mut chars = joined.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => joined,
+        None => reach::NOTHING.into(),
     }
 }
 

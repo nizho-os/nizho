@@ -1,7 +1,10 @@
 # Nizho Dock (Crystal Dock settings)
 
-The dock is [Crystal Dock](https://github.com/dangvd/crystal-dock), started at
-login by `nizho-dock.desktop`. Plasma panels can't draw outside
+This is the Classic dock: [Crystal Dock](https://github.com/dangvd/crystal-dock),
+started at login as the user service `nizho-crystal-dock.service`. It is the
+default. Settings > Appearance > Dock can switch to the Ribbon Dock
+(`desktop/nizho-ribbon-dock/`) and back; `nizho-dock-switch` does the work, and
+each dock keeps its own position. Plasma panels can't draw outside
 their own strip, so a Plasma widget can't grow icons above the dock the way the
 macOS Dock does; Crystal Dock is its own Wayland layer-shell window and can.
 

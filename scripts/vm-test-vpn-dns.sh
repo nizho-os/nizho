@@ -20,7 +20,8 @@
 #   default   a VPN without dns-priority: the cable keeps its server; packet capture    1.5 min
 #   several   a second VPN, a name with ":", a device that is deleted                   1.5 min
 #   unused    the device stays but is down; a permanent TUN device nobody serves        2 min
-#   allowed   a cable connection allowed unencrypted DNS, then the VPN                  1.5 min
+#   allowed   a cable connection allowed unencrypted DNS, then the VPN: only its
+#             server is asked, and the network's again afterwards                       2.5 min
 #   nizhod    nizhod restarted with the VPN on                                          1 min
 #   oldfile   the VPN file of the version before (no Domains= line), with and without   1.5 min
 #   ownfile   a person's own file with a global search domain                           1 min
@@ -98,6 +99,8 @@ dev_ev()      { has_ev "$1" "\"$2\\\\\""; }        # the event names this device
 reloads()     { journalctl -u systemd-resolved --since "$START" --no-pager -q 2>/dev/null | grep -c 'Config file reloaded'; }
 # Waits up to 100 seconds (one check of nizhod and some room) for a command to succeed.
 wait_for()    { local _; for _ in $(seq 50); do "$@" && return 0; sleep 2; done; return 1; }
+cable_all()   { resolvectl domain "$CABLE" 2>/dev/null | grep -qF '~.'; }
+cable_not_all() { ! cable_all; }
 is_status()   { [ "$(status)" = "$1" ]; }
 vpn_held()    { is_status VpnDns && no_global_all; }
 vpn_held_one_reload() { vpn_held && [ "$(reloads)" = 1 ]; }
@@ -307,25 +310,20 @@ part_allowed() {
     settle is_status ForcedPlaintext; check "allowed 0c the cable is back and allowed unencrypted DNS ($(status))" is_status ForcedPlaintext
     mk "$D_NAME" $D_IF nzh-vpn-d 2; up "$D_NAME"
     settle dev_ev vpn-dns $D_IF; check "allowed 1a the VPN is recorded" dev_ev vpn-dns $D_IF
-    # What nizhod says has to match what the resolver does. Whether the cable keeps its server
-    # beside a VPN is NetworkManager's choice; without it the "asked as well" case cannot be made.
-    local shared=
-    [ -n "$(link_dns "$CABLE")" ] && shared=1
-    if [ -n "$shared" ]; then
-        check "allowed 1b the text says that another DNS server is asked as well" has_ev vpn-dns 'usually that of the network you are on, is asked as well'
-        check "allowed 1c the state is the allowed network's, not VpnDns ($(status))" is_status ForcedPlaintext
-    else
-        skip "allowed 1b/1c another server asked beside the VPN's: the cable has no server here (on 24 December NetworkManager had removed it), so this case was not tested"
-        check "allowed 1b' with no server left on the cable the state is VpnDns ($(status))" is_status VpnDns
-        if has_ev vpn-dns 'is asked as well'; then fail "allowed 1c' the text does not say that another server is asked"
-        else pass "allowed 1c' the text does not say that another server is asked"; fi
-    fi
+    # The network's own server is not to be asked beside the VPN's: nizhod takes "~." off the running
+    # connection. The saved one stays, and the choice comes back when the VPN ends.
+    settle is_status VpnDns; check "allowed 1b the state is the VPN's DNS ($(status))" is_status VpnDns
+    check "allowed 1c the cable is no longer asked for every name ($(link_lines "$CABLE"))" cable_not_all
+    check "allowed 1c' the saved choice is still there" [ "$(nmcli -g connection.dns-over-tls,ipv4.dns-search connection show uuid "$CABLE_UUID" | tr '\n' ' ')" = "0 (no) ~. " ]
     check "allowed 1d the running resolver's Global scope has no ~. ($(global_dom))" no_global_all
     capture_lookups
-    if [ -n "$shared" ]; then packet_check "allowed 1e the capture shows questions to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" -gt 0 ]
-    else packet_check "allowed 1e nothing to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" = 0 ]; fi
+    packet_check "allowed 1e nothing to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" = 0 ]
     packet_check "allowed 1f nothing to 9.9.9.9 port 853 ($TO_USUAL packets)" [ "$TO_USUAL" = 0 ]
     down "$D_NAME"; settle dev_ev vpn-dns-ended $D_IF; check "allowed 2 the end is recorded" dev_ev vpn-dns-ended $D_IF
+    settle is_status ForcedPlaintext; check "allowed 2b the network's own server is back ($(status))" is_status ForcedPlaintext
+    check "allowed 2c the cable is asked for every name again ($(link_lines "$CABLE"))" cable_all
+    capture_lookups
+    packet_check "allowed 2d questions to $NET_DNS ($TO_NET packets), none to 9.9.9.9 port 853 ($TO_USUAL)" [ "$TO_NET" -gt 0 -a "$TO_USUAL" = 0 ]
     restore_cable
     end_part allowed
 }

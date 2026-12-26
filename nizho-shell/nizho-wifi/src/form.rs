@@ -142,7 +142,8 @@ impl Form {
                key_password, hint, warning, warning_text, anyway }
     }
 
-    fn security(&self) -> Security {
+    /// The kind of network it was made for, or the kind chosen in it.
+    pub fn security(&self) -> Security {
         match &self.network {
             Some(n) => n.security,
             None => KINDS.get(self.kind.selected() as usize).map(|k| k.1).unwrap_or(Security::Psk),

@@ -1,0 +1,769 @@
+#!/usr/bin/env python3
+"""Crest at the top edge with a real Plasma panel, in a hidden KWin session of its own.
+
+  cmake -S desktop/kwin-crest-edge -B EDGE -DNIZHO_TEST_HAND=ON && cmake --build EDGE
+  cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON && cmake --build CREST
+  scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR]
+
+With only EDGE it checks the plugin, with stand-ins for Crest and the dots. With the two programs it
+also checks the line at rest, the push and the dots at the top middle. What is captured comes from a
+stand-in for pw-dump: no microphone, camera or screen is opened.
+
+Needs kwin_wayland, plasmashell, kactivitymanagerd, qml6, dbus-daemon, gdbus and PyGObject; without
+them it prints SKIP and leaves with 0 (the CI container has no KWin). The session is the one of
+test-crest-live.py: its own home, runtime directory and bus, nothing on a real screen, and only what
+it started is stopped. The pointer and the finger are a test-only KWin plugin (tests/hand.cpp).
+Numbers and results are of this computer and its KWin, not of the image.
+"""
+import ast
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+_spec = importlib.util.spec_from_file_location("crest_live", HERE / "test-crest-live.py")
+live = importlib.util.module_from_spec(_spec)
+sys.dont_write_bytecode = True
+_spec.loader.exec_module(live)
+check = live.check
+
+CREST = ("org.nizho.Crest", "/Crest")
+DOTS = ("org.nizho.PrivacyIndicator", "/org/nizho/PrivacyIndicator")
+
+# a window that can cover the bar: "max" fills the screen, "low" leaves the top 200 px free, "full" is full screen
+WINDOW = """import QtQuick
+import QtQuick.Window
+Window {
+    title: "cover"; visible: true; color: "#e4e6ea"; width: 800; height: 500
+    flags: Qt.FramelessWindowHint   // a title bar would take the clicks at the top
+    visibility: %s
+    MouseArea { anchors.fill: parent; onClicked: (e) => console.warn("CLICK", e.x, e.y); onWheel: (e) => console.warn("WHEEL") }
+}
+"""
+SHOW = {"max": "Window.Maximized", "low": "Window.Windowed", "full": "Window.FullScreen"}
+
+
+def stand_in(name, path, props):
+    """Owns a bus name with read-only properties, prints every call. Lines on stdin: {"prop": value} or {"quit": 1}."""
+    from gi.repository import Gio, GLib
+    if "/tmp/" not in os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""):
+        sys.exit("refusing: not a test bus")
+    types = {bool: "b", list: "as", str: "s"}
+    props = {k: v for k, v in props.items()}
+    xml = "<node><interface name='%s'><method name='Push'><arg type='s'/></method><method name='SetCovered'><arg type='s'/><arg type='b'/></method>" \
+          "<method name='BarChanged'><arg type='s'/><arg type='i'/></method>%s</interface></node>" % (
+              name, "".join("<property name='%s' type='%s' access='read'/>" % (k, types[type(v)]) for k, v in props.items()))
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def call(_c, _s, _p, _i, method, params, inv):
+        print(json.dumps([method] + list(params.unpack())), flush=True)
+        inv.return_value(None)
+    var = lambda k: GLib.Variant(types[type(props[k])], props[k])
+    bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], call, lambda *a: var(a[4]), None)
+    Gio.bus_own_name_on_connection(bus, name, 0, lambda *a: print("ready", flush=True), lambda *a: None)
+
+    def line(ch, _c):
+        text = ch.readline()
+        if not text:
+            loop.quit()
+            return False
+        for k, v in json.loads(text).items():
+            if k == "quit":
+                loop.quit()
+                return False
+            props[k] = v
+            bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                            GLib.Variant("(sa{sv}as)", (name, {k: var(k)}, [])))
+        return True
+    loop = GLib.MainLoop()
+    GLib.io_add_watch(GLib.IOChannel.unix_new(0), GLib.IO_IN | GLib.IO_HUP, line)
+    loop.run()
+
+
+class Desk(live.Session):
+    """KWin with our plugin, our script and the test hand, and a real plasmashell with one Nizho bar."""
+
+    def __init__(self, edge, outputs=1, plugin=True):
+        def prepare(s):
+            plugins = os.path.join(s.home, "plugins/kwin/plugins")
+            os.makedirs(plugins)
+            for so in ["nizho-test-hand.so"] + (["nizho-crest-edge.so"] if plugin else []):
+                shutil.copy(os.path.join(edge, so), plugins)
+            s.env["QT_PLUGIN_PATH"] = os.path.join(s.home, "plugins")
+            s.env["QT_LOGGING_RULES"] = "nizho.crestedge.info=true"
+            s.env["QT_FORCE_STDERR_LOGGING"] = "1"   # else Qt writes to the journal, and out() stays empty
+            share = s.env["XDG_DATA_HOME"]
+            shutil.copytree(ROOT / "desktop/nizho-crest/kwin-script", share + "/kwin/scripts/nizho-crest-cover")
+            shutil.copytree(ROOT / "desktop/plasma-statuspill", share + "/plasma/plasmoids/org.nizho.statuspill")
+            motion = os.path.join(s.home, "qml/org/nizho/motion")
+            shutil.copytree(ROOT / "desktop/nizho-motion", motion)
+            s.env["QML_IMPORT_PATH"] = os.path.join(s.home, "qml")
+        super().__init__(outputs, prepare)
+        self.outs = {}
+        self.spawn("kactivitymanagerd", "/usr/lib/kactivitymanagerd" if os.path.exists("/usr/lib/kactivitymanagerd") else "/usr/libexec/kactivitymanagerd")
+        time.sleep(1)
+
+    def spawn(self, name, *cmd, **kw):
+        log = open(os.path.join(self.home, name + ".out"), "w")
+        p = subprocess.Popen(list(cmd), env=self.env, stdout=log, stderr=log, **kw)
+        self.procs.append(p)
+        self.outs[name] = log.name
+        return p
+
+    def out(self, name):
+        return Path(self.outs[name]).read_text(errors="replace")
+
+    def stand(self, who, **props):
+        p = self.spawn(who[0], sys.executable, __file__, "--stand-in", who[0], who[1], json.dumps(props), stdin=subprocess.PIPE, text=True)
+        self.until(lambda: "ready" in self.out(who[0]), 5)
+        return p
+
+    def calls(self, who, method=None):
+        got = [json.loads(x) for x in self.out(who[0]).splitlines() if x.startswith("[")]
+        return [c for c in got if method is None or c[0] == method]
+
+    def until(self, what, seconds=5):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            got = what()
+            if got:
+                return got
+            time.sleep(0.05)
+        return what()
+
+    def hand(self, method, *args):
+        # "--": a number below zero is no option
+        cmd = ["gdbus", "call", "--session", "--dest", "org.nizho.TestHand", "--object-path", "/Hand", "--method", "org.nizho.TestHand." + method, "--"]
+        r = subprocess.run(cmd + [str(a) for a in args], env=self.env, capture_output=True, text=True, timeout=10)
+        if r.returncode:
+            raise RuntimeError("test hand: " + r.stderr.strip())
+        return r.stdout.strip()
+
+    def lines(self, method):
+        text = self.hand(method)
+        return ast.literal_eval(re.sub(r"@as ", "", text))[0] if text.startswith("(") else []
+
+    def bars(self):
+        """{output: (top, height, hidden?, has a reveal edge?)}"""
+        out = {}
+        for line in self.lines("Bars"):
+            name, top, height, hidden, edge = line.split()
+            out[name] = (float(top), float(height), hidden == "hidden", edge == "edge")
+        return out
+
+    def hidden(self, name="Virtual-0"):
+        return self.bars().get(name, (0, 0, None, None))[2:]
+
+    def plasma(self, hiding, screens=1, pill=True):
+        self.spawn("plasmashell", "plasmashell", "--no-respawn")
+        self.until(lambda: "PlasmaShell" in self.gdbus("org.kde.plasmashell", "/PlasmaShell", "org.freedesktop.DBus.Introspectable.Introspect"), 40)
+        time.sleep(3)
+        return self.script("panels().forEach(function(p){p.remove()});"
+                           + "".join("var b=new Panel;b.screen=%d;b.location='top';b.height=36;b.floating=false;b.hiding='%s';%s"
+                                     % (n, hiding, "b.addWidget('org.nizho.statuspill');" if pill else "b.addWidget('org.kde.plasma.panelspacer');")
+                                     for n in range(screens)) + "print(panels().length)")
+
+    def script(self, js):
+        return self.gdbus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", js)
+
+    def window(self, how):
+        path = os.path.join(self.home, "w-%s.qml" % how)
+        Path(path).write_text(WINDOW % SHOW[how])
+        return self.spawn("w-" + how, shutil.which("qml6") or shutil.which("qml"), path)
+
+    def stop(self, p):
+        p.terminate()
+        p.wait(timeout=5)
+
+    def push(self, x=960, y=0, hold=0.45):
+        self.hand("Move", x, y + 300)
+        self.hand("Move", x, y)
+        end = time.monotonic() + hold
+        while time.monotonic() < end - 0.03:   # a mouse that is pushed goes on moving; KWin's own edge waits for that
+            self.hand("Move", x + 1, y)
+            self.hand("Move", x, y)
+        time.sleep(max(0, end - time.monotonic()))
+        self.hand("Move", x, y + 300)
+        time.sleep(0.15)
+
+
+def edge_checks(edge):
+    """The proof of the plugin: a hidden Plasma panel, with stand-ins for Crest and the dots."""
+    s = Desk(edge)
+    try:
+        s.plasma("dodgewindows")
+        time.sleep(1)
+        check(s.hidden() == (False, False), "nothing covers the bar's place: the bar is shown (%s)" % s.bars())
+        w = s.window("max")
+        check(bool(s.until(lambda: s.hidden() == (True, True))), "a window covers its place, no Crest on the bus: hidden, with Plasma's reveal edge (%s)" % s.bars())
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "the push brings the bar back, as Plasma has it")
+        check(bool(s.until(lambda: s.hidden() == (True, True), 6)), "and it hides again")
+
+        crest = s.stand(CREST, TakesPush=False)
+        dots = s.stand(DOTS, Bars=["Virtual-0"])
+        time.sleep(0.5)
+        check(s.hidden() == (True, True), "Crest does not take pushes (the default): the reveal edge stays")
+        s.push()
+        check(s.until(lambda: not s.hidden()[0], 1) and not s.calls(CREST, "Push"), "the push brings the bar and Crest hears nothing")
+        s.until(lambda: s.hidden() == (True, True), 6)
+
+        live.send(crest, TakesPush=True)
+        check(bool(s.until(lambda: s.hidden() == (True, False), 2)), "Crest takes pushes: the reveal edge is gone and the bar stays hidden (%s)" % s.bars())
+        time.sleep(1)
+        check(s.hidden() == (True, False), "still so a second later")
+        s.push()
+        time.sleep(0.5)
+        check(s.calls(CREST, "Push") == [["Push", "Virtual-0"]] and s.hidden()[0], "the push goes to Crest once and the bar stays hidden (%s, %s)" % (s.calls(CREST), s.bars()))
+        s.hand("Move", 300, 300)
+        s.hand("Move", 300, 0)
+        time.sleep(0.5)
+        check(len(s.calls(CREST, "Push")) == 1 and s.hidden()[0], "a push away from the middle does nothing")
+
+        # Plasma asks for the edge again by itself (a status change of the panel, a new size)
+        s.script("panels()[0].height=52")
+        time.sleep(0.8)
+        s.push()
+        check(len(s.calls(CREST, "Push")) == 2 and s.hidden()[0], "the bar's height changes while it is hidden: the push is still Crest's (%s)" % s.bars())
+        s.script("panels()[0].height=36")
+
+        # it hides again and again
+        for _ in range(3):
+            s.stop(w)
+            s.until(lambda: not s.hidden()[0])
+            back = s.bars()
+            w = s.window("max")
+            s.until(lambda: s.hidden()[0])
+        check(not back["Virtual-0"][2] and bool(s.until(lambda: s.hidden() == (True, False), 2)),
+              "the window goes and the bar is back by itself; a new window hides it, and the edge is taken again")
+
+        # what is not a push
+        n = len(s.calls(CREST, "Push"))
+        s.push(hold=0.06)
+        s.hand("Move", 960, 300)
+        s.hand("Button", "true")
+        s.hand("Move", 960, 0)
+        time.sleep(0.5)
+        s.hand("Button", "false")
+        time.sleep(0.4)
+        s.hand("Move", 960, 300)
+        s.hand("Move", 960, 0)
+        s.hand("Wheel")
+        time.sleep(0.4)
+        s.hand("Move", 960, 300)
+        check(len(s.calls(CREST, "Push")) == n and s.hidden()[0], "a touch of 60 ms, a held button and the wheel at the edge: no push")
+
+        # a finger: Plasma's own swipe still brings the bar
+        s.hand("Swipe", 960, 0, 300)
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "a finger's swipe from the edge brings the bar back")
+        s.push(300)   # the pointer went: Plasma hides it when it leaves
+        s.hand("Move", 960, 20)
+        s.hand("Move", 960, 400)
+        check(bool(s.until(lambda: s.hidden() == (True, False), 6)), "and it hides again, without the edge (%s)" % s.bars())
+
+        # full screen
+        f = s.window("full")
+        time.sleep(1.5)
+        s.push()
+        check(len(s.calls(CREST, "Push")) == n, "no push while a window fills the screen")
+        s.stop(f)
+        time.sleep(1)
+
+        # everything the plugin needs may go away: each time Plasma's edge is back at once
+        live.send(dots, Bars=[])
+        check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "the dots do not know that bar: the reveal edge is back")
+        live.send(dots, Bars=["Virtual-0"])
+        s.until(lambda: s.hidden() == (True, False), 2)
+        s.stop(dots)
+        check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "the dots are gone: the reveal edge is back")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)) and len(s.calls(CREST, "Push")) == n, "and the push brings the bar, not Crest (%s, %d)" % (s.bars(), len(s.calls(CREST, "Push")) - n))
+        dots = s.stand(DOTS, Bars=["Virtual-0"])
+        check(bool(s.until(lambda: s.hidden() == (True, False), 6)), "the dots are back: Crest's again")
+        crest.kill()
+        check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "Crest is killed: the reveal edge is back")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "and the push brings the bar")
+        crest = s.stand(CREST, TakesPush=True)
+        check(bool(s.until(lambda: s.hidden() == (True, False), 6)), "Crest is back: taken again")
+        s.gdbus("org.kde.KWin", "/Plugins", "org.kde.KWin.Plugins.UnloadPlugin", "nizho-crest-edge")
+        check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "the plugin is unloaded: the reveal edge is back")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "and the push brings the bar")
+        check(s.procs[1].poll() is None, "KWin is still the one that was started")
+
+        # a panel of the user's beside it, and a panel without the pill, are left alone
+        s.gdbus("org.kde.KWin", "/Plugins", "org.kde.KWin.Plugins.LoadPlugin", "nizho-crest-edge")
+        check(bool(s.until(lambda: s.hidden() == (True, False), 6)), "loaded again: taken again")
+        s.script("var b=new Panel;b.screen=0;b.location='top';b.height=30;b.hiding='autohide';b.addWidget('org.kde.plasma.panelspacer')")
+        s.until(lambda: len(s.lines("Bars")) == 2)
+        check(bool(s.until(lambda: all(x.endswith("hidden edge") for x in s.lines("Bars")), 6)), "a second panel at the top edge: both keep their reveal edge (%s)" % s.lines("Bars"))
+    finally:
+        keep(s)
+        s.close()
+
+    # ---- the plugin is missing (a new KWin): plain Plasma ----
+    s = Desk(edge, plugin=False)
+    try:
+        s.plasma("dodgewindows")
+        s.stand(CREST, TakesPush=True)
+        s.stand(DOTS, Bars=["Virtual-0"])
+        s.window("max")
+        check(bool(s.until(lambda: s.hidden() == (True, True))), "no plugin, Crest would take pushes: the bar hides with its reveal edge")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "and the push brings the bar back")
+    finally:
+        s.close()
+
+
+# ---- the real Crest and the real dots ----
+PW_DUMP = """#!/bin/sh
+g="$HOME/graph.json"
+[ "$1" = --monitor ] || exec cat "$g"
+last=
+while kill -0 $PPID 2>/dev/null; do
+    now=$(stat -c %i "$g")
+    [ "$now" = "$last" ] || printf '  {\\n    "type": "PipeWire:Interface:Link"\\n  }\\n'
+    last=$now
+    sleep 0.1
+done
+"""
+
+
+def capture(s, *kinds):
+    """The programs that capture from now on, as `pw-dump` would tell: any of "microphone", "camera", "screen"."""
+    graph = []
+    for i, kind in enumerate(kinds):
+        source = {"microphone": {"media.class": "Audio/Source"}, "camera": {"media.class": "Video/Source", "media.role": "Camera"},
+                  "screen": {"media.class": "Stream/Output/Video"}}[kind]
+        stream = {"media.class": "Stream/Input/" + ("Audio" if kind == "microphone" else "Video"), "application.name": "test"}
+        n = 10 * (i + 1)
+        graph += [{"id": n, "type": "PipeWire:Interface:Node", "info": {"props": source}},
+                  {"id": n + 1, "type": "PipeWire:Interface:Node", "info": {"props": stream}},
+                  {"id": n + 2, "type": "PipeWire:Interface:Link", "info": {"state": "active", "output-node-id": n, "input-node-id": n + 1}}]
+    new = os.path.join(s.home, "graph.new")
+    Path(new).write_text(json.dumps(graph))
+    os.rename(new, os.path.join(s.home, "graph.json"))
+
+
+def start_dots(s, binary):
+    tools = os.path.join(s.home, "bin")
+    os.makedirs(tools, exist_ok=True)
+    Path(tools, "pw-dump").write_text(PW_DUMP)
+    os.chmod(os.path.join(tools, "pw-dump"), 0o755)
+    s.env["PATH"] = tools + ":" + s.env["PATH"].removeprefix(tools + ":")
+    capture(s)
+    return s.spawn("dots", binary)
+
+
+def rest(s, value):
+    """What the person chose; None takes the file away."""
+    path = os.path.join(s.env.get("XDG_CONFIG_HOME", s.home + "/.config"), "nizhocrestrc")
+    if value is None:
+        os.unlink(path)
+    else:
+        Path(path + ".new").write_text("[General]\nRest=%s\n" % value)
+        os.rename(path + ".new", path)
+
+
+def windows(s, which, shown=True):
+    """{(x, y, w, h)} of the windows of LINE, TAB or PLATE"""
+    program, heights = which
+    out = set()
+    for line in s.lines("Windows"):
+        f = line.split("|")
+        if f[1] == program and float(f[5]) in heights and (f[7] != "0" or not shown):
+            out.add(tuple(float(v) for v in f[2:6]))
+    return out
+
+
+def prop(s, who, name):
+    text = s.gdbus(who[0], who[1], "org.freedesktop.DBus.Properties.Get", who[0], name)
+    m = re.search(r"<(.*)>", text)
+    return ast.literal_eval({"true": "True", "false": "False"}.get(m[1], m[1].replace("@as ", ""))) if m else None
+
+
+def shot(s, to):
+    subprocess.run(["spectacle", "-b", "-n", "-f", "-o", to], env=s.env, capture_output=True, timeout=20)
+
+
+def refused(s, who, method, *args):
+    r = subprocess.run(["gdbus", "call", "--session", "--dest", who[0], "--object-path", who[1], "--method", who[0] + "." + method, *args],
+                       env=s.env, capture_output=True, text=True, timeout=10)
+    if "AccessDenied" not in r.stderr:
+        print("      %s %s: %s%s" % (method, args, r.stdout.strip(), r.stderr.strip()))
+        return False
+    return True
+
+
+# the three layer surfaces: their program (KWin gives no title for them) and height
+LINE, TAB, PLATE = ("nizho-crest", range(1, 5)), ("nizho-crest", range(5, 500)), ("nizho-privacy-d", range(16, 17))
+
+
+def last(s, ev):
+    got = [e for e in s.events() if e["ev"] == ev]
+    return got[-1] if got else None
+
+
+def crest_checks(edge, crest, dots):
+    s = Desk(edge)
+    try:
+        start_dots(s, dots)
+        s.plasma("dodgewindows")
+        s.start_crest(crest)
+        check(bool(s.until(lambda: prop(s, DOTS, "Bars") == ["Virtual-0"], 8)), "the dots know the bar of this screen (%s)" % prop(s, DOTS, "Bars"))
+
+        # ---- nobody chose anything ----
+        w = s.window("max")
+        check(bool(s.until(lambda: s.hidden() == (True, True))), "no choice made: the bar hides with Plasma's reveal edge")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)), "the push brings the bar")
+        s.until(lambda: s.hidden() == (True, True), 6)
+        p = live.player(s, "one", length=200000000, status="Playing")
+        check(bool(s.until(lambda: live.tab_shown(s), 5)), "something plays: the tab is there by itself")
+        time.sleep(0.6)
+        check(not windows(s, LINE, shown=False) and not last(s, "line") and s.hidden() == (True, True) and prop(s, CREST, "TakesPush") is False,
+              "no line window was ever made, and the reveal edge is still Plasma's")
+        s.push()
+        check(bool(s.until(lambda: not s.hidden()[0], 1)) and not last(s, "push"), "the push still brings the bar, Crest hears nothing")
+        s.stop(w)
+        s.until(lambda: not s.hidden()[0])
+
+        # ---- always, the bar shown ----
+        s.hand("Move", 200, 800)
+        rest(s, "always")
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 32.0, 204.0, 4.0)}, 3)), "always: the line lies on the bar's lower edge (%s)" % windows(s, LINE))
+        # both show the same line for a tenth of a second, then the tab's window goes
+        check(bool(s.until(lambda: not live.tab_shown(s), 1)) and prop(s, CREST, "TakesPush") is True, "the tab went up, and a push would open it")
+        s.push()
+        check(bool(s.until(lambda: {g[1] for g in windows(s, TAB)} == {36.0}, 2)) and not s.hidden()[0], "a push with the bar shown: the tab comes down below the bar (%s)" % windows(s, TAB))
+        s.hand("Move", 200, 800)
+        s.until(lambda: windows(s, LINE), 7)
+        w = s.window("max")
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 6)),
+              "a window covers the bar: the line is at the very top and the reveal edge is gone (%s, %s)" % (windows(s, LINE), s.bars()))
+
+        # ---- the push ----
+        s.push()
+        check(bool(s.until(lambda: live.tab_shown(s), 1)) and s.hidden()[0], "the push brings the tab, the bar stays hidden")
+        n = s.until(lambda: windows(s, TAB), 2)
+        check(bool(n) and {g[1] for g in n} == {0.0} and not windows(s, LINE), "the tab hangs from the top edge and the line is gone (%s)" % n)
+        check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 1.5)), "the pointer has left it: it goes back to the line")
+        # pushed and away at once, before the tab has met the pointer
+        s.test("Push", "Virtual-0")
+        time.sleep(2)
+        check(live.tab_shown(s) and not windows(s, LINE), "nobody touches it: two seconds later it is still there")
+        check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 4)), "and then it goes back by itself")
+        s.push()
+        s.hand("Move", 960, 12)
+        time.sleep(5)
+        check(live.tab_shown(s) and not s.panel_open(), "with the pointer on it, it stays and does not open")
+        s.hand("Move", 200, 800)
+        check(bool(s.until(lambda: not live.tab_shown(s), 2)), "the pointer leaves: it goes back")
+        s.push()
+        s.hand("Move", 960, 12)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(s.panel_open, 2)), "a click on it opens the panel")
+        s.hand("Move", 200, 800)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        s.until(lambda: not s.panel_open(), 3)
+        s.test("Toggle") if s.panel_open() else None
+        check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)), "the panel closes: nothing but the line is left")
+
+        # ---- fifty throws at the edge, as a mouse sends them ----
+        n = len([e for e in s.events() if e["ev"] == "push"])
+        for i in range(50):
+            s.hand("Move", 860 + 4 * i, 260)
+            s.hand("Throw", 0, -45, 8)
+            time.sleep(0.36)
+            s.hand("Move", 200, 600)
+        got = len([e for e in s.events() if e["ev"] == "push"]) - n
+        check(got == 50 and s.hidden()[0], "50 throws against the edge: %d came to Crest, the bar did not come" % got)
+        s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 7)
+
+        # ---- it takes no input ----
+        n = s.out("w-max").count("CLICK")
+        for y in (0, 1, 2, 3):
+            s.hand("Move", 960, y)
+            s.hand("Button", "true")
+            s.hand("Button", "false")
+        time.sleep(0.3)
+        check(s.out("w-max").count("CLICK") - n == 4, "clicks at the top four rows reach the window below the line (%d of 4)" % (s.out("w-max").count("CLICK") - n))
+        s.hand("Move", 200, 600)
+        time.sleep(4.5)
+
+        # ---- what it costs ----
+        def cost(seconds):
+            n, c = len([e for e in s.events() if e["ev"] == "lineFrame"]), live.cpu_ms(s.crest.pid)
+            time.sleep(seconds)
+            return len([e for e in s.events() if e["ev"] == "lineFrame"]) - n, live.cpu_ms(s.crest.pid) - c
+        frames, ms = cost(10)
+        check(5 <= frames <= 11, "music plays: %d frames in 10 s, %.0f ms of processor time" % (frames, ms))
+        live.send(p, set={"status": "Paused"})
+        time.sleep(1)
+        frames, ms = cost(10)
+        check(frames == 0 and ms <= 20, "paused: %d frames in 10 s, %.0f ms" % (frames, ms))
+        live.send(p, set={"status": "Playing"})
+
+        # ---- dots ----
+        capture(s, "microphone")
+        check(bool(s.until(lambda: prop(s, DOTS, "Middle") == ["Virtual-0"] and windows(s, PLATE) == {(934.0, 0.0, 52.0, 16.0)}, 4)),
+              "the microphone is in use and the bar is hidden: the dot is at the top middle (%s)" % windows(s, PLATE))
+        check(bool(s.until(lambda: not windows(s, LINE), 2)), "and the line makes way for it")
+        s.push()
+        check(bool(s.until(lambda: prop(s, CREST, "Out") == ["Virtual-0"], 2)) and windows(s, PLATE), "the tab is out and the dot lies on it")
+        s.until(lambda: not live.tab_shown(s), 6)
+        s.stop(w)
+        check(bool(s.until(lambda: not windows(s, PLATE) and prop(s, DOTS, "Middle") == [] and windows(s, LINE), 4)),
+              "the bar is back: the dot is in the bar again, the line on its edge")
+        w = s.window("max")
+        check(bool(s.until(lambda: windows(s, PLATE), 5)), "hidden again: at the top middle again")
+        capture(s, "microphone", "camera", "screen")
+        check(bool(s.until(lambda: windows(s, PLATE) == {(920.0, 0.0, 80.0, 16.0)}, 4)), "three kinds: three dots (%s)" % windows(s, PLATE))
+        capture(s)
+        check(bool(s.until(lambda: not windows(s, PLATE) and windows(s, LINE), 4)), "nothing is captured: the line is back")
+
+        # ---- full screen ----
+        f = s.window("full")
+        check(bool(s.until(lambda: not windows(s, LINE), 3)), "a window fills the screen: no line")
+        capture(s, "camera")
+        check(bool(s.until(lambda: windows(s, PLATE), 4)), "but the dot is there")
+        n = len([e for e in s.events() if e["ev"] == "push"])
+        s.push()
+        check(len([e for e in s.events() if e["ev"] == "push"]) == n, "and a push does nothing")
+        capture(s)
+        s.stop(f)
+        check(bool(s.until(lambda: windows(s, LINE), 4)), "it closes: the line is back")
+
+        # ---- meeting mode ----
+        live.send(p, own="org.nizho.Meeting1")
+        check(bool(s.until(lambda: not windows(s, LINE) and s.hidden() == (True, True), 3)), "meeting mode: no line, and the push is Plasma's")
+        live.send(p, release="org.nizho.Meeting1")
+        check(bool(s.until(lambda: windows(s, LINE) and s.hidden() == (True, False), 3)), "it ends: as before")
+
+        # ---- nothing plays ----
+        p.kill()
+        check(bool(s.until(lambda: prop(s, CREST, "TakesPush") is False and s.hidden() == (True, True) and windows(s, LINE), 8)),
+              "nothing plays: the line stays, and the push brings the bar")
+        time.sleep(1)
+        frames, ms = cost(10)
+        check(frames == 0 and ms <= 20, "at rest: %d frames in 10 s, %.0f ms" % (frames, ms))
+
+        # nothing is drawn at rest, so a new place must be sent by itself
+        s.stop(w)
+        s.until(lambda: s.hidden() == (False, False), 5)
+        for h in (52, 36, 44, 36):
+            s.script("panels().forEach(function(p){p.height=%d})" % h)
+            check(bool(s.until(lambda: windows(s, LINE) == {(858.0, h - 4.0, 204.0, 4.0)} and s.bars()["Virtual-0"][1] == h, 3)), "the bar is %d high now: the line is on its edge (%s, %s)" % (h, windows(s, LINE), s.bars()))
+        w = s.window("max")
+        s.until(lambda: s.hidden()[0], 6)
+
+        # ---- back to the default, and what an odd file does ----
+        p = live.player(s, "two", length=200000000, status="Playing")
+        s.until(lambda: prop(s, CREST, "TakesPush") is True, 5)
+        rest(s, "something")
+        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, True), 3)),
+              "an unknown word: as if nothing was chosen, with music the tab, no line window")
+        rest(s, "always")
+        check(bool(s.until(lambda: windows(s, LINE) and s.hidden() == (True, False), 3)), "always again")
+        rest(s, None)
+        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, True), 3)), "the file is gone: the default")
+        rest(s, "always")
+        check(bool(s.until(lambda: windows(s, LINE), 3)), "a new file is seen too")
+
+        # ---- a crash of either program ----
+        s.until(lambda: s.hidden() == (True, False), 3)
+        s.crest.kill()
+        check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "Crest is killed: the push is Plasma's")
+        s.start_crest(crest)
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 8)), "started again: it knows the bar is hidden (%s)" % windows(s, LINE))
+        warn = [e for e in s.events() if e["ev"] in ("qt-warning", "qt-error", "qml-error")]
+        check(not warn, "no Qt or QML warnings (%s)" % (warn[0] if warn else "none"))
+
+        # ---- only KWin may say it: Crest as the desktop starts it, without --test-hooks ----
+        s.stop_crest()
+        s.until(lambda: not windows(s, LINE), 3)
+        s.crest = s.spawn("crest-plain", crest, "--idle", "hidden")
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 8)), "KWin's own word is taken: the line is at the top")
+        check(all([refused(s, who, m, *a) for who, m, a in (
+            (CREST, "Push", ["Virtual-0"]), (CREST, "BarChanged", ["Virtual-0", "36"]), (CREST, "SetCovered", ["Virtual-0", "true"]),
+            (DOTS, "BarChanged", ["Virtual-0", "36"]), (DOTS, "SetCovered", ["Virtual-0", "true"]))]), "another program may not push, move the bar or cover")
+        time.sleep(0.5)
+        check(windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and not windows(s, TAB) and s.out("crest-plain").count("caller-refused") == 3, "and nothing moved")
+    finally:
+        keep(s)
+        s.close()
+
+    line_pixels(edge, crest, dots)
+
+    # ---- the KWin script says nothing (not loaded): the dots must not vanish ----
+    s = Desk(edge)
+    try:
+        s.gdbus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", "nizho-crest-cover")
+        start_dots(s, dots)
+        s.plasma("dodgewindows")
+        s.until(lambda: prop(s, DOTS, "Bars") == ["Virtual-0"], 8)
+        s.window("max")
+        s.until(lambda: s.hidden()[0])
+        capture(s, "camera")
+        check(bool(s.until(lambda: windows(s, PLATE), 5)), "nobody says where the bar is: the dot is at the top middle rather than nowhere")
+    finally:
+        keep(s)
+        s.close()
+
+    # ---- two screens, both with a bar ----
+    s = Desk(edge, outputs=2)
+    try:
+        rest(s, "always")
+        start_dots(s, dots)
+        s.plasma("dodgewindows", screens=2)
+        s.start_crest(crest)
+        live.player(s, "one", length=200000000, status="Playing")
+        s.until(lambda: len(windows(s, LINE)) == 2, 5)
+        s.window("max")
+        s.until(lambda: any(b[2] for b in s.bars().values()), 6)
+        time.sleep(0.8)
+        bars = s.bars()
+        one = [n for n, b in bars.items() if b[2]]
+        check(len(one) == 1 and len(bars) == 2, "a window covers one bar of two (%s)" % bars)
+        x0 = 1920 * int(one[0][-1])
+        check(bool(s.until(lambda: windows(s, LINE) == {(x0 + 858.0, 0.0, 204.0, 4.0), (1920 - x0 + 858.0, 32.0, 204.0, 4.0)}, 0.5)), "one line at the very top, one on the other bar (%s)" % windows(s, LINE))
+        s.push(x0 + 960)
+        s.until(lambda: windows(s, TAB), 2)
+        check(last(s, "push") and last(s, "push")["output"] == one[0], "the push names the screen it was on")
+        capture(s, "camera")
+        check(bool(s.until(lambda: prop(s, DOTS, "Middle") == one and len(windows(s, PLATE)) == 1, 4)), "the dot is at the top middle of that screen only")
+    finally:
+        keep(s)
+        s.close()
+
+
+def line_pixels(edge, crest, dots):
+    """The line over a window at every scale, read back from the screen: 3 px of line, then the rim."""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("SKIP: the line's pixels (needs Pillow)")
+        return
+    s = Desk(edge)
+    try:
+        rest(s, "always")
+        start_dots(s, dots)
+        s.plasma("dodgewindows")
+        s.start_crest(crest)
+        s.window("max")
+        s.until(lambda: s.hidden() == (True, True) and windows(s, LINE), 8)
+        for scale in (1, 1.25, 1.5, 1.75, 2):
+            subprocess.run(["kscreen-doctor", "output.Virtual-0.scale.%s" % scale], env=s.env, capture_output=True, timeout=15)
+            time.sleep(2)
+            path = os.path.join(s.home, "line.png")
+            shot(s, path)
+            im = Image.open(path).convert("RGB")
+            mid = im.width // 2
+            rows = [im.getpixel((mid, y)) for y in range(round(4 * scale) + 1)]
+            h = int(3 * scale + 0.5)
+            check(len(set(rows[:h])) == 1 and rows[h] != rows[0] and len(set(rows[h:-1])) == 1 and rows[-1] == (0xe4, 0xe6, 0xea),
+                  "%s: %d rows of line, %d of rim, then the window (%s)" % (scale, h, round(4 * scale) - h, " ".join("%02x%02x%02x" % r for r in rows)))
+    finally:
+        keep(s)
+        s.close()
+
+
+def pictures(edge, crest, dots, to):
+    """The line, the plate and the tab under the dots, for the eye: whole screens in the colours of Nizho, light and dark."""
+    os.makedirs(to, exist_ok=True)
+    for look in ("light", "dark"):
+        s = Desk(edge)
+        try:
+            shutil.copy(ROOT / "desktop" / {"light": "NizhoLight.colors", "dark": "Nizho.colors"}[look], s.env["XDG_CONFIG_HOME"] + "/kdeglobals")
+            s.env["XDG_CURRENT_DESKTOP"] = "KDE"   # programs take their colours from kdeglobals
+            rest(s, "always")
+            start_dots(s, dots)
+            s.plasma("dodgewindows")
+            s.start_crest(crest)
+            p = live.player(s, "one", title="A title long enough to meet the dots", length=200000000, status="Playing")
+            for scale in ("1", "1.25", "1.5", "2"):
+                subprocess.run(["kscreen-doctor", "output.Virtual-0.scale." + scale], env=s.env, capture_output=True, timeout=15)
+                time.sleep(1.5)
+                name = lambda what: os.path.join(to, "%s-%s-%s.png" % (what, look, scale))
+                shot(s, name("bar-music"))
+                w = s.window("max")
+                s.until(lambda: s.hidden()[0], 6)
+                time.sleep(0.8)
+                shot(s, name("line-music"))
+                capture(s, "camera", "microphone", "screen")
+                s.until(lambda: windows(s, PLATE), 5)
+                time.sleep(0.5)
+                shot(s, name("plate"))
+                s.push(int(960 / float(scale)))
+                s.hand("Move", int(960 / float(scale)), 12)
+                time.sleep(0.8)
+                shot(s, name("tab-plate"))
+                capture(s, "camera")
+                time.sleep(6)   # the titles come back 5 s after the last share
+                shot(s, name("tab-camera"))
+                s.hand("Move", 200, 400)
+                capture(s)
+                live.send(p, set={"status": "Stopped"})
+                time.sleep(6)
+                shot(s, name("line"))
+                s.stop(w)
+                time.sleep(1.5)
+                shot(s, name("bar"))
+                live.send(p, set={"status": "Playing"})
+                time.sleep(1)
+        finally:
+            s.close()
+
+
+def keep(s):
+    """The logs of a failed run stay in $CREST_TEST_KEEP."""
+    to = os.environ.get("CREST_TEST_KEEP")
+    if to and live.fails:
+        try:
+            shutil.copytree(s.home, to, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".cache", "plugins", ".local", ".config", "qml"), symlinks=True)
+        except (OSError, shutil.Error) as e:   # the session must still be closed
+            print("      logs not kept: %s" % str(e)[:200])
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--stand-in":
+        stand_in(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+        return 0
+    args = sys.argv[1:]
+    to = args[args.index("--pictures") + 1] if "--pictures" in args else None
+    if to:
+        i = args.index("--pictures")
+        del args[i:i + 2]
+    if len(args) not in (1, 3) or not os.path.exists(os.path.join(args[0], "nizho-test-hand.so")):
+        print(__doc__)
+        return 2
+    missing = [t for t in ("kwin_wayland", "dbus-daemon", "gdbus", "plasmashell", "qml6") if not shutil.which(t)]
+    if missing:
+        print("SKIP: needs " + ", ".join(missing))
+        return 0
+    real_bus = "/run/user/%d/bus" % os.getuid()
+    had_bus = os.stat(real_bus).st_ino if os.path.exists(real_bus) else None
+    programs = [os.path.abspath(a) for a in args]
+    if to:
+        pictures(*programs, to)
+    else:
+        edge_checks(programs[0])
+        if len(programs) == 3:
+            crest_checks(*programs)
+    check((os.stat(real_bus).st_ino if os.path.exists(real_bus) else None) == had_bus, "the real session's bus is untouched")
+    print("%d failure(s)" % len(live.fails))
+    return 1 if live.fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

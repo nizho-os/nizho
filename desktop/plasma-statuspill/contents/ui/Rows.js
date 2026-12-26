@@ -24,6 +24,9 @@ var STALE_SECS = 90   // nizhod checks about every 60 s; the tray expires a chec
 var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Needs attention", UNAVAILABLE = "Unavailable"
 // A VPN is on and its own DNS server answers the lookups: not counted as in place, and not a fault.
 var VPN_DNS = "Using the VPN's DNS"
+// A choice of the person's own is in use. Not counted as in place, and not a fault.
+var CHANGED = "Changed from default", CHANGED_PLAIN = "Changed, not encrypted"
+function isChanged(state) { return state === CHANGED || state === CHANGED_PLAIN }
 
 // Turn one reported value into a state. Anything unclear is Unavailable, never Configured.
 function stateOf(kind, value) {
@@ -31,7 +34,9 @@ function stateOf(kind, value) {
     if (kind === "bool") return value === true ? CONFIGURED : NOT_SET
     if (kind === "dns") {
         if (value === "Encrypted") return CONFIGURED
-        if (value === "Plaintext" || value === "Degraded" || value === "ForcedPlaintext" || value === "PausedForSignIn") return ATTENTION
+        if (value === "Plaintext" || value === "Degraded" || value === "PausedForSignIn") return ATTENTION
+        // The person allowed it on a network in use.
+        if (value === "ForcedPlaintext") return CHANGED_PLAIN
         if (value === "VpnDns") return VPN_DNS
         // Set up, but lookups to its server fail on this network: needs attention.
         if (value === "ServerUnreachable") return ATTENTION
@@ -47,12 +52,61 @@ function stateOf(kind, value) {
     return UNAVAILABLE
 }
 
+// nizhod's Settings property as a list of plain maps; empty when it is missing or something else.
+function entries(settings) {
+    function plain(v) { return v !== null && typeof v === "object" && v.value !== undefined ? v.value : v }
+    var list = plain(settings)
+    if (list === undefined || list === null || typeof list !== "object" || list.length === undefined) return []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        var from = plain(list[i]), to = {}
+        for (var k in from) to[k] = String(plain(from[k]))
+        out.push(to)
+    }
+    return out
+}
+
+// The state of one of ROWS, with what the person chose. The same rules as in Settings
+// (nizho-dashboard/src/checks.rs and dns.rs).
+function stateWith(row, value, entries) {
+    var state = stateOf(row.kind, value)
+    if (row.id === "hostname" && state === CONFIGURED)
+        return entries.some(function (e) { return e.id === "hostname" && e.chosen === "yes" }) ? CHANGED : state
+    if (row.id === "dns" && (value === "Encrypted" || value === "ForcedPlaintext")) {
+        var here = entries.filter(function (e) { return e.id === "dns" && (e.here === "typed" || e.here === "allowed") })
+        if (here.some(function (e) { return e.test === "failed" || e.beside_vpn === "yes" })) return ATTENTION
+        var own = here.filter(function (e) { return e.here_own })
+        if (!own.length) return state
+        return own.some(function (e) { return e.encrypted !== "yes" }) ? CHANGED_PLAIN : CHANGED
+    }
+    return state
+}
+
+function count(states, wanted) { return states.filter(wanted).length }
+
+// "ok" all in place, "changed" all in place or as the person set them, else "partial".
+function level(states) {
+    if (states.every(function (s) { return s === CONFIGURED })) return "ok"
+    return states.every(function (s) { return s === CONFIGURED || isChanged(s) }) ? "changed" : "partial"
+}
+
+// "6 of 6 settings in place", "5 of 6 in place", "4 of 6 in place, 1 changed, 1 needs attention".
+function words(states) {
+    var n = count(states, function (s) { return s === CONFIGURED })
+    var changed = count(states, isChanged), out = count(states, function (s) { return s === ATTENTION })
+    if (n === states.length) return n + " of " + n + " settings in place"
+    var text = n + " of " + states.length + " in place"
+    if (!changed) return text
+    return text + ", " + changed + " changed" + (out === 0 ? "" : out === 1 ? ", 1 needs attention" : ", " + out + " need attention")
+}
+
 // When exactly one setting is out and needs attention (a gap or a failed check), its title; otherwise "".
+// What the person changed is not out.
 // Unclear or stale states never get a name: they are not known to be out.
 function singleOut(states) {
     var out = -1
     for (var i = 0; i < states.length; i++) {
-        if (states[i] === CONFIGURED) continue
+        if (states[i] === CONFIGURED || isChanged(states[i])) continue
         if (out >= 0) return ""
         out = i
     }

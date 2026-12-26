@@ -67,11 +67,27 @@ exactly that: we haven't tried it.
   unlock prompt shows the disk's internal name, every restart of an encrypted
   computer (rollback retries included) needs the passphrase, and the 6.7 GB ISO
   is not published. Not tested on real hardware.
+- **How Nizho starts.** On a disk opened with a PIN (TPM chip and PIN) or a passphrase, setup
+  suggests "Only my disk PIN" (or passphrase): you type it when the computer starts and your
+  desktop opens. Anyone who knows it reaches the desktop, and so does anyone with the disk's
+  recovery key. The other choice asks for your password as well. On a disk that is not
+  encrypted, that the chip opens without a PIN, or that Nizho cannot read, setup suggests
+  asking for the password. Settings › General › How Nizho starts shows the present choice and
+  changes it with an administrator's password. One account at most is signed in this way, and
+  after Log out the login screen appears. Locking the screen and waking from sleep ask for
+  the password unless you change that in Plasma's screen locking settings.
+  With this choice KDE Wallet is not opened for you: the first app that saves a password in it
+  asks you to make a wallet password, and later asks for it once after each start. A wallet
+  password left empty is not asked for, but then any copy of the wallet file can be read
+  without one. Tested with stand-in files and unit tests only, not yet in a VM or on hardware.
 - **Signed updates from ghcr.io.** GitHub Actions builds the image on pushes to
   `main` that touch more than docs, the website, assets or Markdown files, and
-  once a week. It splits the image into
-  small layers, signs it with cosign and publishes it as
-  `ghcr.io/nizho-os/nizho`. Nizho accepts an image from there only if it
+  on Mondays and Thursdays. It splits the image into
+  small layers, signs it with cosign and uploads it to
+  `ghcr.io/nizho-os/nizho` under a version of its own. Computers get it as an
+  update only from a Monday or Thursday run, or one started by hand with
+  "publish now", and only after a virtual machine has updated to it and started
+  (new, not yet run on GitHub; see [RELEASE-GATE.md](RELEASE-GATE.md)). Nizho accepts an image from there only if it
   is signed with the Nizho key (`cosign.pub`). In a VM on 2026-10-17 an unsigned
   image and an image checked against another key were both refused before
   anything was downloaded, and the signed image installed and booted. A later
@@ -80,7 +96,12 @@ exactly that: we haven't tried it.
 - **Updates never restart the computer on their own.** They download in the
   background. The Updates app shows the installed version, any downloaded
   update, whether a restart is needed and whether a previous version is
-  available. You choose when to restart.
+  available. You choose when to restart. Checking and downloading ask no password of the
+  person signed in at the computer; going back to the previous version, and downloading a
+  version that did not finish starting, ask for an administrator's password. While such a
+  version is held back and Nizho cannot find out which version is offered, nothing is
+  downloaded; the next daily run tries again. With packages added to the system image a
+  version is not held back. The policy is checked in CI, not yet in a VM.
 - **Automatic rollback after a bad update (greenboot, with two fixes).** After
   you restart into a new version, start-up checks run. If the version fails
   them, or fails before the desktop starts, the computer restarts and, after
@@ -138,12 +159,16 @@ exactly that: we haven't tried it.
 - **Firewall on by default.** An Nizho firewall zone rejects connections other
   computers try to open to this one. `nizhod` checks the zone's actual rules and
   policies, not just its name. Setup, the dashboard and the tray show the result.
-- **Encrypted DNS, with one exception.** On a network that blocks encrypted DNS
+- **Encrypted DNS, with two exceptions.** On a network that blocks encrypted DNS
   (some hotels and sign-in pages), the dashboard notices that names aren't
   resolving and offers to allow unencrypted DNS **on that network only**. It then
   shows *Off on this network*, and other networks stay strict.
   The exception is the NetworkManager setting `connection.dns-over-tls=no` on
   that connection, together with the routing domain `~.` in its DNS search list.
+  With both, that network's own server is the only one asked: Quad9 is not asked
+  beside it, unless another network that was not allowed, or a VPN, is in use too. Settings
+  names the server that is asked, and says so when a DNS server typed into the
+  network's settings is not used.
   Because of that entry, NetworkManager may no longer use the domain name the
   network announces, so on such a network a short name like `nas` may need its
   full form (`nas.home.lan`). Any program running as the desktop user can set it without a
@@ -151,6 +176,14 @@ exactly that: we haven't tried it.
   sees a connection using the exception and another when that ends. The events
   are informational. `nizhod` forgets what it has seen when it restarts, so a
   connection that is still excepted is logged once more.
+  The second exception is a DNS server you set for a network yourself, with that
+  network's automatic DNS turned off. `nizhod` then asks only that server there, also
+  when it isn't encrypted: lookups are encrypted if the network's connection asks for it,
+  or if the server was typed with its certificate's name. If it does not answer, no other
+  server is asked. Other networks keep Quad9, and when one of them is in use at the same
+  time, both are asked. While a VPN brings its own DNS for all names, only the VPN's server
+  is asked. Settings shows the server and whether it is encrypted, and has a
+  button that goes back to Quad9. Tested with stand-in tools, not yet in a VM or on a laptop.
 - **Kernel hardening.** Stricter kernel boot options (memory wiping, lockdown in
   integrity mode, and others) and some runtime settings. User namespaces stay
   on, because Firefox's sandbox and Flatpak need them.
@@ -225,10 +258,20 @@ exactly that: we haven't tried it.
   screen. Dragging it to a screen edge shows a preview. This is KDE's own tiling,
   unchanged. Tested in a VM (2026-10-25) with the keyboard and by dragging. Not
   yet on a touchpad.
-- **Move the dock.** Settings › Appearance has Bottom, Left and Right. Crystal
-  Dock has no menu entry for this, so Settings changes its setting and restarts
-  it. Tested in a VM (2026-10-25): each choice moved the dock and one dock kept
-  running.
+- **Two docks.** Classic (Crystal Dock) is the default. Settings › Appearance ›
+  Dock can switch to the Ribbon Dock, Nizho's own: pinned and running apps, the
+  desktops, the app grid and the Trash in one strip. Pinned apps move over with
+  the switch. If the Ribbon Dock keeps failing, Classic comes back and Settings
+  says so; choosing Classic there keeps it. The Ribbon Dock, the switch and the
+  way back were tested in a private KWin session (2026-12-23), not yet in a full
+  session, a VM or on a laptop.
+- **Move the dock.** With Classic, Settings › Appearance › Dock has Bottom, Left
+  and Right; with the Ribbon Dock it has Centre and Left. Each dock keeps its own
+  choice, and Settings restarts the dock that is on. Changes that follow each
+  other within a moment share one restart. Ten changes in ten seconds left one
+  dock running, with the last choice (2026-12-23, stand-in docks under a private
+  systemd). Moving Classic was tested in a VM (2026-10-25), before the dock
+  became a user service.
 - **Popups with cut corners.** Notifications, the volume and brightness popups,
   the calendar, the tray and the launcher have corners cut at 45 degrees, like
   the peaks in the Nizho mark and wallpaper, with a thin border and a soft
@@ -264,8 +307,8 @@ exactly that: we haven't tried it.
   and Settings shows the real value when reopened. We did not time the
   animations.
 - **Natural touchpad scrolling by default** (content follows the fingers). It
-  can be turned off in System Settings. Tested in a VM with a virtual touchpad.
-  Not yet on a real one.
+  can be turned off in Settings › Devices › Touchpad. The default was tested in a VM
+  with a virtual touchpad. Not yet on a real one.
 - **Installing apps shows what they can reach first.** `nizho install NAME`, and
   the App Library's Install button, print what a Flathub app asks for in plain words
   (all your files, every device, the internet and so on) and ask before
@@ -274,19 +317,25 @@ exactly that: we haven't tried it.
   the prompt and permission text against Flathub from the build machine and did
   not run a full install. `apps/test_nizho_install.py` runs in CI. Not tested in a VM or on hardware.
 - **Keyboard shortcuts page.** Meta+/ opens a list of the Nizho shortcuts and
-  KDE's window, split-screen and space shortcuts. Each key on it was checked
+  KDE's window, split-screen and desktop shortcuts. Each key on it was checked
   against KDE's shortcut settings or is set by an Nizho component. In a VM
   (2026-11-01) we pressed most of them for real and the result matched the page;
   Alt+`, Ctrl+F3 and Meta+Ctrl+Shift+arrows were not pressed, and two more were
   pressed without checking the result. The list is in
   [docs/SHORTCUTS.md](SHORTCUTS.md). Not yet on hardware.
-- **Touchpad gestures: three fingers up for the overview, down for the desktop.**
-  A small KWin plugin (`desktop/kwin-gestures`) handles those two swipes. Left and
-  right, and four-finger gestures, stay Plasma's own. Settings > Devices has a switch
-  that appears only when a touchpad is found; on a touchpad that reports two fingers it
-  says so instead. Unit tests cover the decision and the Settings logic. It has not been
-  run in a VM or on a touchpad yet; `scripts/vm/touchpad-swipe.py` is the VM test.
-  Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
+- **Touchpad gestures you can choose.** Settings › Devices › Touchpad shows every
+  gesture with a drawing and lets you give each swipe with three or four fingers one
+  of 16 actions, or pick a ready-made set. Until you change one, three fingers up
+  opens the overview, and three down closes it again or shows the desktop (our KWin
+  plugin, `desktop/kwin-gestures`). The others are KWin's own. Opening and closing the
+  overview moves with your hand, as KWin's own swipes do. Showing the desktop and most
+  other actions happen once, as soon as the direction is clear. The page also sets natural
+  scrolling, scroll speed and tap to click through KWin, and shows only what the
+  touchpad can do. New accounts with a touchpad that reports four fingers see one
+  short tip after the First apps window. Tested with made-up swipes in a KWin 6.7.4
+  without a screen, and with unit tests; not in a VM. On a real touchpad only an older
+  version was tried, without the choices and without moving with the hand. Listed in
+  [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not
@@ -334,7 +383,7 @@ exactly that: we haven't tried it.
 
 - **Convert files from the right-click menu.** In Dolphin, *Convert to* turns
   pictures into PNG, JPEG, WebP or PDF, a PDF into one PNG per page or a smaller
-  PDF (pictures reduced to 150 dpi; nothing is kept if it would not be smaller),
+  PDF (pictures reduced to 220, 150 or 72 dpi by level; nothing is kept if it would not be smaller),
   sound into MP3, FLAC, WAV, Ogg, Opus or AAC, and video into MP4 (H.264), MKV or
   WebM, or just its sound as MP3. The copy is saved next to the original, or in
   Downloads if that folder is read-only, and never replaces a file. Each converter (ffmpeg, Pillow, poppler, Ghostscript)

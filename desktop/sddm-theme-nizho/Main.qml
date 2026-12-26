@@ -135,6 +135,11 @@ Rectangle {
         sddm.login(userField.text, pwd.text, sessionIndex)
     }
 
+    // Moving with Tab counts as input: without this the screen went back to the clock under someone who was
+    // still finding their way with the keyboard.
+    readonly property Item focusNow: Window.activeFocusItem
+    onFocusNowChanged: wake()
+
     // Untouched sign-in stage (nothing typed) returns to the lock stage after
     // 30 s; after that, dim (privacy, panel wear). Any input wakes it.
     Timer {
@@ -636,6 +641,7 @@ Rectangle {
                 font.pixelSize: root.px(15)
                 text: root.knownUser
                 enabled: !root.busy
+                activeFocusOnTab: true
                 KeyNavigation.tab: pwd
                 Accessible.role: Accessible.EditableText
                 Accessible.name: "Username"
@@ -688,9 +694,11 @@ Rectangle {
                 passwordCharacter: "•"
                 enabled: !root.busy
                 clip: true
+                activeFocusOnTab: true      // else Tab goes round the buttons and never comes back here
                 Accessible.role: Accessible.EditableText
                 Accessible.name: "Password"
                 Accessible.passwordEdit: !reveal
+                Accessible.description: root.askName ? "" : root.displayName    // whose password it is
                 onAccepted: root.doLogin()
                 onTextChanged: { root.wake(); if (text.length > 0) root.errorText = "" }
                 Keys.onEscapePressed: { if (text.length > 0) text = ""; else root.toLock() }
@@ -801,6 +809,7 @@ Rectangle {
                  : c.warn
             Accessible.role: Accessible.AlertMessage
             Accessible.name: text
+            onTextChanged: if (root.signin && text.trim().length > 0) Accessible.announce(text, Accessible.Assertive)
         }
 
         // Other accounts (when there is more than one), plus "Other user".

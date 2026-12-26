@@ -6,9 +6,10 @@ use crate::permissions::{App, Backend as AppsBackend};
 use crate::share::{Backend as ShareBackend, Network, Secret, Security};
 use crate::privacy::Backend as PrivacyBackend;
 use crate::sound::Backend as SoundBackend;
+use crate::touchpad::{Backend as TouchpadBackend, Pad as TouchpadPad, Setting};
 use nizho_dashboard::activity::{parse_log_line, LogEvent};
 use nizho_dashboard::checks::now_secs;
-use nizho_dashboard::dns::DnsMode;
+use nizho_dashboard::dns::{DnsMode, Net, Nets};
 use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 use nizho_sound::graph::{self, Change, Direction, Graph};
@@ -43,10 +44,10 @@ impl Sound {
         let objects = [
             core,
             r#"{"id":1,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"key":"default.audio.sink","value":{"name":"buds"}},{"key":"default.audio.source","value":{"name":"budsmic"}}]}"#.into(),
-            node(10, "buds", buds, "Audio/Sink", "headphone", 0.64, ""),
-            node(11, "laptop", "Laptop speakers", "Audio/Sink", "speaker", 0.5, ""),
+            node(10, "buds", buds, "Audio/Sink", "headphone", 0.64, r#","device.bus":"bluetooth","audio.channels":2,"audio.position":"FL,FR""#),
+            node(11, "laptop", "Laptop speakers", "Audio/Sink", "internal", 0.5, r#","device.bus":"pci","audio.channels":2,"audio.position":"FL,FR""#),
             node(12, "hdmi-stereo", "Screen speakers", "Audio/Sink", "", 1.0, ""),
-            node(13, "budsmic", "Buds microphone", "Audio/Source", "microphone", 0.8, ""),
+            node(13, "budsmic", "Buds microphone", "Audio/Source", "headset", 0.8, r#","device.bus":"bluetooth","audio.channels":1,"audio.position":"MONO""#),
             node(14, "lapmic", "Laptop microphone", "Audio/Source", "microphone", 0.7, ""),
             node(20, "ff", "ff", "Stream/Output/Audio", "", 0.8, r#","application.name":"Firefox""#),
             node(21, "music", "music", "Stream/Output/Audio", "", 0.45, &format!(r#","application.name":"{app}""#)),
@@ -72,14 +73,76 @@ impl SoundBackend for Sound {
     }
 }
 
+/// One touchpad that counts this many fingers, and what was asked of it.
+pub struct Touchpad {
+    fingers: u8,
+    pub kwinrc: std::sync::Mutex<String>,
+    pub pad: std::sync::Mutex<Option<TouchpadPad>>,
+    pub calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl Touchpad {
+    pub fn new(fingers: u8) -> Touchpad {
+        let pad = TouchpadPad {
+            id: "event5".into(), name: "ELAN2204:00 04F3:3109 Touchpad".into(), natural: Some(true), tap: Some(true), speed: 1.0,
+            natural_default: true, tap_default: true,
+        };
+        Touchpad { fingers, kwinrc: Default::default(), pad: std::sync::Mutex::new(Some(pad)), calls: Default::default() }
+    }
+}
+
+impl TouchpadBackend for Touchpad {
+    fn hardware(&self) -> String {
+        let keys = ["0", "420", "2420", "6420", "e420", "e520"][usize::from(self.fingers)];
+        if self.fingers == 0 {
+            return String::new();
+        }
+        format!("N: Name=\"ELAN2204:00 04F3:3109 Touchpad\"\nB: PROP=5\nB: KEY={keys} 10000 0 0 0 0\nB: ABS=260800000000003\n")
+    }
+    fn kwinrc(&self) -> String {
+        self.kwinrc.lock().unwrap().clone()
+    }
+    /// Does what kwriteconfig6 does to one key of the group.
+    fn write(&self, args: &[String]) -> bool {
+        self.calls.lock().unwrap().push(args[5..].join(" "));
+        let mut text = self.kwinrc.lock().unwrap();
+        let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with(&format!("{}=", args[6])) && *l != "[NizhoGestures]").map(String::from).collect();
+        if args[7] != "--delete" {
+            lines.push(format!("{}={}", args[6], args[7]));
+        }
+        *text = format!("[NizhoGestures]\n{}\n", lines.join("\n"));
+        true
+    }
+    fn pads(&self) -> Result<Vec<TouchpadPad>, String> {
+        self.pad.lock().unwrap().clone().map(|p| vec![p]).ok_or("no answer".into())
+    }
+    fn set(&self, _: &TouchpadPad, what: Setting) -> Result<(), String> {
+        self.calls.lock().unwrap().push(format!("{what:?}"));
+        let mut pad = self.pad.lock().unwrap();
+        let pad = pad.as_mut().ok_or("no answer")?;
+        match what {
+            Setting::Natural(on) => pad.natural = Some(on),
+            Setting::Tap(on) => pad.tap = Some(on),
+            Setting::Speed(by) => pad.speed = by,
+            Setting::Default => (pad.natural, pad.tap, pad.speed) = (Some(true), Some(true), 1.0),
+        }
+        Ok(())
+    }
+    fn plasma(&self, _: &str) -> bool {
+        true
+    }
+}
+
 pub struct Privacy {
     view: String,
+    /// The events keep their times, as in a real log.
+    started: u64,
 }
 
 impl Privacy {
     /// `good`, `quiet` (an empty log), `attention`, `paused`, `stale` or `unavailable`.
     pub fn new(view: &str) -> Privacy {
-        Privacy { view: view.into() }
+        Privacy { view: view.into(), started: now_secs() }
     }
 
     fn state(&self) -> DashboardState {
@@ -114,18 +177,21 @@ impl PrivacyBackend for Privacy {
     fn reapply(&self, to: Sender<StateUpdate>) {
         let _ = to.send(StateUpdate::EnforceResult(Err("this is a preview".into())));
     }
-    fn network(&self) -> (Option<String>, String) {
-        (Some("Kaveri-5G".into()), "dns.quad9.net".into())
+    fn networks(&self) -> Nets {
+        Nets { list: vec![Net { dev: "wlan0".into(), name: "Home-5G".into(), uuid: "u1".into(), main: true, open: Some(false) }], server: "dns.quad9.net".into(), ..Default::default() }
     }
-    fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> {
+    fn use_default_name(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn choose_dns(&self, _: DnsMode, _: &Net) -> Result<(), String> {
         Err("This is a preview.".into())
     }
     fn values(&self, key: &str) -> Vec<(String, String)> {
         let lines: &[(&str, &str)] = match key {
-            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Kaveri-5G")],
+            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Home-5G"), ("Networks allowed to use unencrypted DNS", "None")],
             "mac" => &[("Wi-Fi, address in use", "02:00:5E:10:20:30"), ("Wi-Fi, the card's own", "00:00:5E:00:53:01")],
             "hostname" => &[("Saved name", "nizho"), ("Name in use", "nizho")],
-            "ipv6" => &[("New connections", "Temporary address preferred"), ("Wi-Fi (wlan0)", "Temporary address preferred")],
+            "ipv6" => &[("Default for new connections", "Temporary address preferred"), ("Wi-Fi (wlan0)", "Temporary address present")],
             _ => &[],
         };
         lines.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()
@@ -134,7 +200,7 @@ impl PrivacyBackend for Privacy {
         if self.view == "quiet" {
             return Ok(Vec::new());
         }
-        let now = now_secs();
+        let now = self.started;
         Ok([
             (86_400 + 300, "system", "started", "Nizho privacy daemon started"),
             (86_400 + 240, "mac", "recovered", "Setting confirmed after applying it again"),
@@ -232,7 +298,7 @@ pub struct Share;
 
 impl Share {
     pub fn network(view: &str) -> Network {
-        let name = if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Kaveri-5G" };
+        let name = if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Home-5G" };
         let security = if view == "open" { Security::Open } else { Security::Wpa };
         Network { uuid: view.into(), name: name.into(), security, hidden: false }
     }

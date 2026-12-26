@@ -5,17 +5,35 @@
 pub enum Operation {
     Check,
     Upgrade,
-    /// Download the version that did not start properly, because the user asked for it.
+    /// Download the version that did not finish starting, because the user asked for it.
     Retry,
     Rollback,
 }
 
-/// The helper pkexec runs as root. polkit asks for an administrator's password for each of its actions
-/// (system/polkit/org.nizho.update.policy).
+/// The helper pkexec runs as root. polkit asks for an administrator's password to go back and to download a version
+/// that did not finish starting; for checking and downloading only of someone who is not signed in at the computer (system/polkit/org.nizho.update.policy).
 pub const HELPER: &str = "/usr/libexec/nizho-upgrade";
 
-/// The line the helper prints when the only newer version is the one that did not start properly.
-pub const HELD: &str = "nizho-upgrade: held the version that did not start properly";
+/// The line the helper prints when the only newer version is the one that did not finish starting.
+pub const HELD: &str = "nizho-upgrade: held the version that did not finish starting";
+
+/// The line the helper prints when the same work was started before and has not ended.
+pub const BUSY: &str = "nizho-upgrade: this is already running";
+
+/// The line the helper prints when everything is downloaded and bootc puts the new version together from it.
+pub const READY: &str = "nizho-upgrade: downloaded, now getting it ready";
+
+/// What the window says from that line on.
+pub const GETTING_READY: &str = "Downloaded. Now getting it ready. This can take several minutes.";
+
+/// How long it has been working, under the line above; nothing in the first minute.
+pub fn so_far(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => String::new(),
+        1 => "Still working, 1 minute so far".into(),
+        minutes => format!("Still working, {minutes} minutes so far"),
+    }
+}
 
 /// The filesystem that holds every system version: the ostree repository is /sysroot/ostree/repo and
 /// bootc's image store is under /sysroot/ostree/bootc. Nizho installs with no separate /var or /home
@@ -53,7 +71,7 @@ impl Operation {
         let args: &[&str] = match self {
             Self::Check => &["check"],
             Self::Upgrade => &["upgrade"],
-            Self::Retry => &["upgrade", "--retry"],
+            Self::Retry => &["retry"],
             Self::Rollback => &["rollback"],
         };
         ["pkexec", HELPER].iter().chain(args).copied().collect()
@@ -63,7 +81,8 @@ impl Operation {
     pub fn working(self) -> &'static str {
         match self {
             Self::Check => "Checking for a newer version…",
-            Self::Upgrade | Self::Retry => "Downloading. This can take a while.",
+            // True for the whole time: with packages the user added, nothing tells when the download is finished.
+            Self::Upgrade | Self::Retry => "Downloading and getting it ready. This can take several minutes.",
             Self::Rollback => "Selecting the previous version…",
         }
     }
@@ -123,7 +142,15 @@ pub fn confirm_step(published_again: bool, shown: bool, waited_seconds: u32) -> 
 pub const CONFIRMING: &str = "Finishing…";
 pub const UNCONFIRMED: &str = "The work ended without an error, but the new status has not arrived. Open Updates again in a few minutes.";
 
-const NEWER: &str = "A newer version is available. Choose Download update.";
+const NEWER: &str = "An update is available. Choose Download update.";
+const NOT_FOUND: &str = "No newer version was found.";
+const NOT_DOWNLOADED: &str = "There is no newer version to download.";
+const ALREADY_HERE: &str = "There is nothing newer than the version already downloaded. It takes over when you restart.";
+
+/// "Nothing newer" would sound wrong next to a downloaded version that waits for a restart.
+pub fn with_waiting(result: &'static str, waiting: bool) -> &'static str {
+    if waiting && [NOT_FOUND, NOT_DOWNLOADED].contains(&result) { ALREADY_HERE } else { result }
+}
 
 /// Whether this ending said that there is something newer to download.
 pub fn offers_update(result: &str) -> bool {
@@ -140,18 +167,20 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
         return match operation {
             Operation::Rollback => WENT_BACK,
             _ if output.contains(HELD) && operation == Operation::Check =>
-                "The newest version is the one that did not start properly. A later one downloads as usual.",
-            _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not start properly.",
+                "The newest version is the one that did not finish starting. A later one downloads as usual.",
+            _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not finish starting.",
             Operation::Check if has(&["update available for", "availableupdate"]) => NEWER,
-            Operation::Check if nothing => "No newer version was found.",
+            Operation::Check if nothing => NOT_FOUND,
             Operation::Check => "The check finished. The details below show what it found.",
-            _ if nothing => "There is no newer version to download.",
+            _ if nothing => NOT_DOWNLOADED,
             _ => DOWNLOADED,
         };
     }
     // pkexec: 126 is a closed password window, 127 a refused or wrong password.
     if matches!(code, Some(126 | 127)) {
         "Nothing was changed. This needs an administrator's password."
+    } else if output.contains(BUSY) {
+        "This is already running. Try again when it has finished."
     } else if has(&["no space left"]) {
         "There is not enough free disk space. Free some space, then try again."
     } else if has(&["no such host", "dial tcp", "connection refused", "connection reset", "network is unreachable",
@@ -186,7 +215,7 @@ mod tests {
         }
         assert_eq!(Operation::Check.argv()[2..], ["check"]);
         assert_eq!(Operation::Upgrade.argv()[2..], ["upgrade"]);
-        assert_eq!(Operation::Retry.argv()[2..], ["upgrade", "--retry"]);
+        assert_eq!(Operation::Retry.argv()[2..], ["retry"]);
         assert_eq!(Operation::Rollback.argv()[2..], ["rollback"]);
     }
 
@@ -217,10 +246,22 @@ mod tests {
     #[test]
     fn a_check_says_whether_there_is_something_newer() {
         let say = |out: &str| outcome(Operation::Check, Some(0), out);
-        assert!(say("Update available for: docker://x\n  Version: 2\n").starts_with("A newer version"));
+        assert!(say("Update available for: docker://x\n  Version: 2\n").starts_with("An update is available"));
         assert_eq!(say("No changes in: docker://x\n"), "No newer version was found.");
         assert_eq!(outcome(Operation::Check, Some(77), ""), "No newer version was found.");
         assert!(say("something else").contains("details below"));
+    }
+
+    #[test]
+    fn nothing_newer_is_said_differently_when_a_version_is_waiting() {
+        for op in [Operation::Check, Operation::Upgrade] {
+            let nothing = outcome(op, Some(0), "No changes in: docker://x\n");
+            assert_eq!(with_waiting(nothing, false), nothing);
+            assert!(with_waiting(nothing, true).contains("already downloaded"));
+        }
+        for other in [DOWNLOADED, WENT_BACK, NEWER, UNCONFIRMED] {
+            assert_eq!(with_waiting(other, true), other);
+        }
     }
 
     #[test]
@@ -232,6 +273,43 @@ mod tests {
         assert!(outcome(Operation::Check, Some(0), HELD).starts_with("The newest version"));
     }
 
+    /// What bootc 1.17.6 printed on a test computer on 26 December 2026, with the helper's own line in it.
+    const REAL: &str = "layers already present: 123; layers needed: 6 (510.7\u{a0}MB)
+nizho-upgrade: downloaded, now getting it ready
+Deploying...done (29 seconds)
+Pruned images: 2 (layers: 6, objsize: 136.5\u{a0}MB)
+Queued for next boot: ghcr.io/nizho-os/nizho:candidate
+  Version: 44.20261225.0
+";
+
+    #[test]
+    fn only_the_helpers_line_says_that_the_download_is_finished() {
+        let said: Vec<_> = REAL.lines().filter(|l| *l == READY).collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(GETTING_READY, "Downloaded. Now getting it ready. This can take several minutes.");
+        assert!(outcome(Operation::Upgrade, Some(0), REAL).starts_with("Downloaded. It takes over"));
+        assert!(outcome(Operation::Upgrade, Some(1), REAL).starts_with("It didn't work"));
+    }
+
+    /// Packages added by the user are downloaded and installed by another tool, which does not say where it is.
+    #[test]
+    fn the_first_line_is_true_for_the_whole_time() {
+        for op in [Operation::Upgrade, Operation::Retry] {
+            assert_eq!(op.working(), "Downloading and getting it ready. This can take several minutes.");
+        }
+        for text in ALL.map(Operation::working).into_iter().chain([GETTING_READY]) {
+            assert!(!text.to_lowercase().contains("up to date"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_time_so_far_is_said_in_whole_minutes() {
+        assert_eq!(so_far(0), "");
+        assert_eq!(so_far(59), "");
+        assert_eq!(so_far(60), "Still working, 1 minute so far");
+        assert_eq!(so_far(179), "Still working, 2 minutes so far");
+    }
+
     #[test]
     fn failures_are_put_in_plain_words_and_never_read_as_success() {
         let say = |code: Option<i32>, out: &str| outcome(Operation::Upgrade, code, out);
@@ -240,6 +318,7 @@ mod tests {
         assert!(say(Some(1), "error: dial tcp: lookup ghcr.io: no such host").contains("internet"));
         assert!(say(Some(1), "write: No space left on device").contains("disk space"));
         assert!(say(Some(1), "error: A signature was required").contains("signature"));
+        assert!(say(Some(1), BUSY).starts_with("This is already running"));
         for code in [Some(1), None] {
             assert!(say(code, "boom").starts_with("It didn't work"));
             assert!(!say(code, "No changes in").contains("no newer"));

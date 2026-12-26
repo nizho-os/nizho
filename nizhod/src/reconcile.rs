@@ -116,6 +116,7 @@ async fn pass(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: 
     }
     let mut s = state.write().await;
     s.privacy_score = score::compute(&s);
+    crate::record::store().tell(&s.settings);
     s.last_check = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     failed
 }

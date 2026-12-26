@@ -4,6 +4,7 @@
 //! such and is never drawn as in place.
 
 use crate::activity;
+use crate::columns::Place;
 use crate::parts::{self, Item, Kind as Button};
 use crate::permissions::{self, Permissions};
 use crate::split::{Group, Split};
@@ -11,23 +12,23 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 use nizho_dashboard::activity::LogEvent;
-use nizho_dashboard::checks::{checked_text, now_secs, setting_rows, summary_title, Row};
-use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, DnsMode};
+use nizho_dashboard::checks::{checked_text, home_words, now_secs, own_name, setting_rows, summary_title, Row};
+use nizho_dashboard::dns::{self, dns_box_button, dns_box_note, dns_changed_on, dns_changed_words, dns_choice, dns_does, dns_own_lines, dns_server_words, dns_silent_words, dns_vpn_lines, dns_vpn_words, DnsMode, Net, Nets};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
-use nizho_shell_common::BrowserSandbox;
+use nizho_shell_common::{BrowserSandbox, DnsStatus};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-/// (key, name, what it does, the log's category, icon). The order of `setting_rows`.
-const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
-    ("dns", "Encrypted DNS", "Requires system DNS lookups to be encrypted.", "dns", "globe-hemisphere-west"),
+/// (key, name, what it does (DNS: `dns_does`), the log's category, icon). The order of `setting_rows`.
+pub(crate) const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
+    ("dns", "Encrypted DNS", "", "dns", "globe-hemisphere-west"),
     ("mac", "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS, "mac", "wifi-high"),
-    ("hostname", "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.", "hostname", "laptop"),
+    ("hostname", "Computer name", nizho_shell_common::COMPUTER_NAME_WORDS, "hostname", "laptop"),
     ("ipv6", "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.", "ipv6", "clock-counter-clockwise"),
     ("sandbox", "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "sandbox", "browser"),
-    ("firewall", "Firewall", "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on.", "firewall", "wall"),
+    ("firewall", "Firewall", nizho_shell_common::FIREWALL_WORDS, "firewall", "wall"),
 ];
 
 /// Everything the page asks of the computer. A preview gives its own.
@@ -35,9 +36,11 @@ pub trait Backend: Send + Sync {
     /// Sends the service's answers until the receiver is dropped.
     fn watch(&self, to: mpsc::Sender<StateUpdate>);
     fn reapply(&self, to: mpsc::Sender<StateUpdate>);
-    /// The connection in use and the DNS server's name.
-    fn network(&self) -> (Option<String>, String);
-    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String>;
+    /// The networks in use and the DNS server's name.
+    fn networks(&self) -> Nets;
+    fn choose_dns(&self, mode: DnsMode, net: &Net) -> Result<(), String>;
+    /// Gives the computer its default name again. Blocks while the password is asked for.
+    fn use_default_name(&self) -> Result<(), String>;
     fn events(&self) -> Result<Vec<LogEvent>, String>;
     /// (name, value) read from the computer for one setting's page. Blocks.
     fn values(&self, key: &str) -> Vec<(String, String)>;
@@ -54,15 +57,18 @@ impl Backend for System {
     fn reapply(&self, to: mpsc::Sender<StateUpdate>) {
         nizho_dashboard::dbus::call_enforce_all(to);
     }
-    fn network(&self) -> (Option<String>, String) {
-        (dns::active_connection(), dns::dns_server_label())
+    fn networks(&self) -> Nets {
+        Nets::read()
     }
-    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String> {
+    fn choose_dns(&self, mode: DnsMode, net: &Net) -> Result<(), String> {
         match mode {
-            DnsMode::Allow => dns::set_dns_exception(connection, true),
-            DnsMode::Restore => dns::set_dns_exception(connection, false),
-            DnsMode::Resume => dns::resume_encrypted_dns(connection),
+            DnsMode::Allow => dns::set_dns_exception(net, true),
+            DnsMode::Restore => dns::set_dns_exception(net, false),
+            DnsMode::Resume => dns::resume_encrypted_dns(net),
         }
+    }
+    fn use_default_name(&self) -> Result<(), String> {
+        nizho_dashboard::dbus::use_default_name()
     }
     fn events(&self) -> Result<Vec<LogEvent>, String> {
         activity::read_log()
@@ -72,11 +78,15 @@ impl Backend for System {
             "dns" => {
                 let server = dns::dns_server_label();
                 let server = if server == "the DNS server" { "Not read".into() } else { server };
-                vec![
+                let mut out = vec![
                     pair("Server Nizho sets", server),
                     pair("Protocol Nizho sets", "DNS over TLS".into()),
                     pair("Connection in use", dns::active_connection().unwrap_or_else(|| "None".into())),
-                ]
+                ];
+                if let Some(names) = nizho_wifi::nm::Nm::system().unencrypted_dns() {
+                    out.push(pair("Networks allowed to use unencrypted DNS", if names.is_empty() { "None".into() } else { names.join(", ") }));
+                }
+                out
             }
             "mac" => match active_devices() {
                 Ok(devices) if devices.is_empty() => vec![pair("Address in use", "No Wi-Fi or cable connection".into())],
@@ -103,9 +113,10 @@ impl Backend for System {
                     }
                     .to_string()
                 };
-                let mut out = vec![pair("New connections", read("default"))];
+                let mut out = vec![pair("Default for new connections", read("default"))];
+                let addresses = std::fs::read_to_string("/proc/net/if_inet6").ok();
                 for device in active_devices().unwrap_or_default() {
-                    out.push(pair(&format!("{} ({})", device.kind, device.interface), read(&device.interface)));
+                    out.push(pair(&format!("{} ({})", device.kind, device.interface), address_words(addresses.as_deref(), &device.interface).into()));
                 }
                 out
             }
@@ -114,6 +125,24 @@ impl Backend for System {
     }
     fn apps(&self) -> Arc<dyn permissions::Backend> {
         Arc::new(permissions::Flatpak)
+    }
+}
+
+/// What /proc/net/if_inet6 says of a card. A value set in the kernel is not an address: a network's
+/// own setting can leave the card without a temporary one. The link address (scope 20), which a card
+/// makes for itself on any network, does not count.
+fn address_words(table: Option<&str>, card: &str) -> &'static str {
+    let Some(table) = table else { return "Not read" };
+    // address, card number, prefix, scope, flags (hexadecimal; 1 is IFA_F_TEMPORARY), card
+    let flags: Vec<u32> = table.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f.len() == 6 && f[5] == card && f[3] != "20")
+        .filter_map(|f| u32::from_str_radix(f[4], 16).ok())
+        .collect();
+    match flags.iter().any(|f| f & 1 != 0) {
+        true => "Temporary address present",
+        false if flags.is_empty() => "No IPv6 address from this network",
+        false => "No temporary address",
     }
 }
 
@@ -166,12 +195,13 @@ fn pair(name: &str, value: String) -> (String, String) {
 const NOT_COVERED: [&[&str]; 6] = [
     &["An app that looks names up by itself is not covered by this setting.",
       "A VPN that brings its own DNS server answers the lookups itself.",
-      "The server that answers still sees the names it is asked for."],
+      "The server that answers still sees the names it is asked for.",
+      "A DNS server set for one network is used only there, and only while that network's automatic DNS is off."],
     &["A network you set to use the real address, on the Wi-Fi page, sees the card's own.",
       "A network can tell devices apart in other ways than the address.",
       "A connection that is already open keeps its address until it connects again."],
     &["Phone linking, while it is on, announces this computer's name on the network.",
-      "Nizho sets networks not to get this name in address requests. This check does not watch that, and a network can be set to get it.",
+      "A network can be set to get this name in address requests. This check does not watch that.",
       "The check reads the saved name. It does not watch what each app sends."],
     &["This is about IPv6 only. The network chooses this computer's IPv4 address.",
       "The first part of an IPv6 address comes from the network and shows which network this is."],
@@ -182,6 +212,60 @@ const NOT_COVERED: [&[&str]; 6] = [
       "A network this computer shares, such as a hotspot, has its own rules."],
 ];
 
+/// The same for DNS while a server of the person's own, or a VPN's, is the one that is asked.
+const NOT_COVERED_OWN: [&str; 2] = [
+    "While you use your own DNS server, a network's sign-in page may not open.",
+    "An app that looks names up by itself is not covered by this setting.",
+];
+const NOT_COVERED_VPN: [&str; 2] = [
+    "An app that looks names up by itself is not covered by this setting.",
+    "The server that answers still sees the names it is asked for.",
+];
+
+const NOT_FLATPAK: [&str; 2] = [
+    "Only Flatpak apps are listed. Programs that came with the system are not limited this way.",
+    "An app can get more than this when you allow it in a system window, such as the file dialog.",
+];
+
+/// What all six settings together do not do.
+const NOT_ALL: [&str; 2] = [
+    "Each setting's page says what that setting leaves out.",
+    "These settings do not hide what you do from the sites and services you use.",
+];
+
+/// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
+const HOW_CHECKED: [&str; 6] = [
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check. The network can see that.",
+    "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
+    "The privacy service compares the saved computer name with Nizho's default, or with the one chosen in setup.",
+    "The privacy service reads the system's setting for every network card that uses IPv6. It does not read a network's own setting, which can turn temporary addresses off.",
+    "The privacy service looks for the sandbox options in the file that starts Firefox, and checks that the sandbox program runs.",
+    "The privacy service asks the firewall which rules are in use and which are saved. It does not try to connect from outside.",
+];
+
+/// What happens when the setting is not as it should be. In the order of `SETTINGS`.
+const IF_NOT: [(&str, &str); 6] = [
+    ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up and can change the answers."),
+    ("If it changes", "The privacy service puts Nizho's setting back. A network that is already connected gets a made-up address when it connects again."),
+    ("If it changes", "Nizho keeps the new name and records it here. It sets a name only when none is saved, or the saved one cannot be used."),
+    ("If it changes", "The privacy service sets the system's value again and records it here. A network whose own settings turn temporary addresses off stays without them."),
+    ("If it changes", "The sandbox comes with the system's files. The privacy service says here that something is wrong, but cannot repair it."),
+    ("If it changes", "The privacy service puts its own rules back and records it here. A port opened with another program can stay open."),
+];
+
+/// Pages that belong to a setting: (icon, what is there, the page's name, its address).
+type Related = &'static [(&'static str, &'static str, &'static str, &'static str)];
+const NETWORKS: (&str, &str, &str, &str) = ("wifi-high", "Networks and home networks", "Wi-Fi", "Wi-Fi");
+const APPS: (&str, &str, &str, &str) = ("app-window", "What each app can reach", "App permissions", "Privacy/permissions");
+const RELATED: [Related; 6] = [
+    &[NETWORKS, APPS],
+    &[("wifi-high", "Use the real address on a network", "Wi-Fi", "Wi-Fi")],
+    &[("gear-six", "This computer", "General", "General")],
+    &[NETWORKS],
+    &[APPS],
+    &[NETWORKS, ("device-mobile", "Phone linking", "Devices", "Devices/phone"), ("code", "Remote login", "Advanced", "Advanced")],
+];
+
 /// What is recorded in the log.
 const RECORDED: [&str; 5] = [
     "The privacy service starting",
@@ -190,6 +274,11 @@ const RECORDED: [&str; 5] = [
     "Unencrypted DNS allowed on a connection",
     "Encrypted DNS paused for a sign-in page",
 ];
+
+/// The lines of `RECORDED` that can be about one setting.
+fn recorded(category: &str) -> &'static [&'static str] {
+    if category == "dns" { &RECORDED[1..] } else { &RECORDED[1..3] }
+}
 
 // ── what is shown, worked out without any widget ────────────────────────────
 
@@ -215,8 +304,8 @@ pub enum Action {
     Reapply,
     ShowActivity,
     Dns,
-    /// The Wi-Fi page, where home networks and real addresses are chosen.
-    Internet,
+    /// The computer's default name again.
+    Name,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -227,7 +316,10 @@ pub enum Block {
     /// (what it does, its words, the one main button).
     Buttons(Vec<(Action, String, bool)>),
     Section(String, Vec<Line>),
-    Heading(String),
+    /// A heading over lines that are sentences.
+    Sentences(String, Vec<String>),
+    /// Lines that open another page: (icon, what is there, what is at the end, its address).
+    Links(String, Vec<(&'static str, String, String, String)>),
     /// The list of apps and what each may use (its own widget).
     Apps,
 }
@@ -244,6 +336,8 @@ pub struct Model {
     pub list: [Vec<Item>; 3],
     pub head: Head,
     pub body: Vec<Block>,
+    /// What stands beside it, or after it in a narrower window.
+    pub side: Vec<(Block, Place)>,
 }
 
 /// What the page knows. `state` is None until the service's first answer.
@@ -253,15 +347,22 @@ pub struct Known {
     pub events: Option<Result<Vec<LogEvent>, String>>,
     /// The open setting's key and what was read for it.
     pub values: Option<(String, Vec<(String, String)>)>,
-    /// The DNS choice on offer, with the connection it is for and the server's name.
-    pub network: Option<(DnsMode, String, String)>,
+    /// The networks in use, read when the DNS page has something to say about one.
+    pub networks: Option<Nets>,
     pub busy: bool,
     /// How the last button went.
     pub said: Option<String>,
 }
 
+/// The DNS choice on offer and the network it would change.
+fn dns_offer(known: &Known) -> Option<(DnsMode, &Net)> {
+    let state = known.state.as_ref().filter(|s| s.available)?;
+    let mode = dns_choice(state)?;
+    Some((mode, known.networks.as_ref()?.for_choice(state, mode)?))
+}
+
 fn needs_attention(row: Row) -> bool {
-    matches!(row, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)
+    matches!(row, Row::Attention | Row::Paused | Row::Blocked)
 }
 
 fn rows(known: &Known, now: u64) -> [Row; 6] {
@@ -271,13 +372,14 @@ fn rows(known: &Known, now: u64) -> [Row; 6] {
     }
 }
 
-/// Whether the sidebar should mark Privacy.
+/// Whether a setting needs attention.
+#[cfg(test)]
 pub fn attention(known: &Known, now: u64) -> bool {
     rows(known, now).iter().any(|r| needs_attention(*r))
 }
 
-fn list(rows: [Row; 6]) -> [Vec<Item>; 3] {
-    let mut overview = Item::new("overview", "shield-check", "Overview");
+fn list(known: &Known, rows: [Row; 6]) -> [Vec<Item>; 3] {
+    let mut overview = Item::new("overview", "shield-check", "All settings");
     if rows.iter().any(|r| needs_attention(*r)) {
         let in_place = rows.iter().filter(|r| **r == Row::Configured).count();
         overview.end = Some(format!("{in_place} of 6"));
@@ -286,6 +388,11 @@ fn list(rows: [Row; 6]) -> [Vec<Item>; 3] {
         let mut item = Item::new(key, icon, name);
         match row {
             Row::Configured => item.mark = Some(("check", "in place")),
+            // The words are said by the line under the name.
+            Row::Changed => {
+                item.mark = Some(("ring", ""));
+                item.sub = Some(changed_words(known, key).into());
+            }
             r if needs_attention(r) => item.mark = Some(("warning-circle", "needs attention")),
             // Under the name, so that neither is cut short.
             r => item.sub = Some(r.words().into()),
@@ -299,6 +406,11 @@ fn list(rows: [Row; 6]) -> [Vec<Item>; 3] {
     [vec![overview], settings, more]
 }
 
+/// The line under the name of a setting the person changed.
+pub(crate) fn changed_words(known: &Known, key: &str) -> &'static str {
+    known.state.as_ref().filter(|_| key == "dns").map_or(Row::Changed.words(), dns_changed_words)
+}
+
 /// The short line under a name, and the longer sentence when the check cannot be relied on.
 fn checked(known: &Known, now: u64) -> (String, Option<String>) {
     let Some(state) = &known.state else { return ("Asking the privacy service.".into(), None) };
@@ -310,18 +422,24 @@ fn checked(known: &Known, now: u64) -> (String, Option<String>) {
     }
 }
 
+/// The latest events: of one setting, or (`None`) of any, with the setting's name.
 fn recent(known: &Known, now: u64, category: Option<&str>, most: usize) -> Vec<Line> {
+    recent_where(known, now, category.is_none(), |c| category.is_none_or(|want| c == want), most)
+}
+
+fn recent_where(known: &Known, now: u64, named: bool, wanted: impl Fn(&str) -> bool, most: usize) -> Vec<Line> {
     let Some(Ok(events)) = &known.events else { return Vec::new() };
     let today = glib::DateTime::from_unix_local(now as i64).ok();
     events.iter().rev()
-        .filter(|e| category.is_none_or(|c| e.cat == c))
+        .filter(|e| wanted(&e.cat))
         .filter_map(|e| {
             let at = glib::DateTime::from_unix_local(e.ts as i64).ok()?;
             let when = format!("{}, {}", activity::day_name(&at, today.as_ref()?), activity::time_of(e.ts));
-            Some(match category {
+            Some(if named {
+                Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg)
+            } else {
                 // One setting's history: what happened, and when.
-                Some(_) => Line::new(&e.msg, &when),
-                None => Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg),
+                Line::new(&e.msg, &when)
             })
         })
         .take(most)
@@ -341,13 +459,15 @@ fn reapply(main: bool) -> (Action, String, bool) {
     (Action::Reapply, "Re-apply settings".into(), main)
 }
 
+/// Shown for the firewall instead of the words the other settings share: Re-apply cannot be relied on here.
+const FIREWALL_NOTE: &str = "Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it.";
+
 const PASSWORD: &str = "Asks for an administrator password.";
 
 pub fn model(known: &Known, open: &str, now: u64) -> Model {
     let rows = rows(known, now);
-    let available = known.state.as_ref().is_some_and(|s| s.available);
     let (sub, unsure) = checked(known, now);
-    let mut body = Vec::new();
+    let (mut body, mut side) = (Vec::new(), Vec::new());
     if let Some(said) = &known.said {
         body.push(Block::Text(said.clone()));
     }
@@ -357,24 +477,48 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         let row = rows[i];
         let bad = needs_attention(row);
         body.extend(unsure.map(Block::Warning));
-        body.push(Block::Text(does.into()));
-        body.extend(row.note().map(|n| Block::Text(n.into())));
-        // The DNS choice belongs to the DNS setting, and only when it was just read.
-        let dns = (category == "dns" && available).then_some(known.network.as_ref()).flatten()
-            .filter(|n| known.state.as_ref().and_then(|s| dns_box_mode(&s.dns_status)) == Some(n.0));
-        if let Some((mode, connection, server)) = dns {
+        // Which server is asked: only from a reading that can be relied on.
+        let fresh = known.state.as_ref().filter(|s| category == "dns" && s.check_is_fresh_at(now));
+        let nets = known.networks.clone().unwrap_or_default();
+        // A server of the person's own, or a VPN's, is asked: the page is about that one.
+        let own = fresh.map(|s| dns_own_lines(s, &nets)).filter(|l| !l.is_empty());
+        let vpn = fresh.zip(known.networks.as_ref()).and_then(|(s, nets)| Some((dns_vpn_words(s, nets)?, dns_vpn_lines(nets))));
+        let elsewhere_asked = own.is_some() || vpn.is_some();
+        // These three have a sentence of their own below.
+        let told = category == "dns" && matches!(row, Row::Vpn | Row::OffHere | Row::Paused);
+        let does = if category == "dns" { dns_does(known.state.as_ref().unwrap_or(&DashboardState::default()), now) } else { does };
+        if !elsewhere_asked && !told { body.push(Block::Text(does.into())); }
+        let note = if elsewhere_asked { None } else if category == "firewall" && row == Row::Attention { Some(FIREWALL_NOTE) } else { row.note() };
+        body.extend(note.map(|n| Block::Text(n.into())));
+        body.extend(fresh.and_then(|s| dns_silent_words(s, &nets)).map(Block::Warning));
+        body.extend(fresh.and_then(|s| dns_server_words(s, &nets)).map(Block::Text));
+        if let Some((words, _)) = &vpn { body.extend(words.iter().cloned().map(Block::Text)); }
+        // The DNS choice belongs to the DNS setting, and only when the network it is for is known.
+        let mut way_back = Vec::new();
+        if let Some((mode, net)) = dns_offer(known).filter(|_| category == "dns") {
             let status = &known.state.as_ref().expect("available").dns_status;
-            body.push(Block::Text(dns_box_note(status, *mode, connection, server)));
-            body.push(Block::Buttons(vec![(Action::Dns, dns_box_button(*mode).into(), *mode != DnsMode::Allow)]));
+            if own.is_none() { body.push(Block::Text(dns_box_note(status, mode, net, &nets.server))); }
+            let button = Block::Buttons(vec![(Action::Dns, dns_box_button(mode, net, &nets.server), mode == DnsMode::Resume)]);
+            // Under the lines that say what is in use now.
+            if own.is_some() { way_back.push(button) } else { body.push(button) }
         }
         if row == Row::Attention {
             body.push(Block::Buttons(vec![reapply(true), (Action::ShowActivity, "Show activity".into(), false)]));
             body.push(Block::Small(PASSWORD.into()));
         }
-        let mut now_lines: Vec<Line> = known.values.as_ref().filter(|v| v.0 == category).map(|v| v.1.iter().map(|(n, v)| Line::new(n, v)).collect()).unwrap_or_default();
+        let asked = own.or(vpn.map(|v| v.1)).map(|l| l.iter().map(|(n, v)| Line::new(n, v)).collect());
+        let mut now_lines: Vec<Line> = asked.or_else(|| Some(known.values.as_ref().filter(|v| v.0 == category).map(|v| v.1.iter().map(|(n, v)| Line::new(n, v)).collect()).unwrap_or_default())).unwrap_or_default();
+        if let Some((name, default, setup)) = known.state.as_ref().filter(|_| category == "hostname" && row == Row::Changed).and_then(own_name) {
+            // The name in use differs from the saved one only until the computer starts again.
+            let live = known.values.as_ref().filter(|v| v.0 == category).and_then(|v| v.1.iter().find(|v| v.0 == "Name in use")).map_or(name, |v| v.1.as_str());
+            now_lines = vec![Line::new("In use", live)];
+            if live != name { now_lines.push(Line::new("Saved name, in use after a restart", name)); }
+            now_lines.push(Line::new(if setup { "Chosen in setup" } else { "Nizho's default" }, default));
+            now_lines.push(Line::new("Where it was set", "Outside Nizho Settings"));
+            way_back = vec![Block::Buttons(vec![(Action::Name, format!("Use \u{201c}{default}\u{201d} again"), false)]), Block::Small(PASSWORD.into())];
+        }
         // What the service itself reports, shown only from a reading that can be relied on.
         if let Some(state) = known.state.as_ref().filter(|s| s.available && s.check_is_fresh_at(now)) {
-            let on = |b| if b { "On" } else { "Off" };
             match category {
                 "sandbox" => {
                     let mode = match state.browser_sandbox {
@@ -389,8 +533,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
                         let open = state.phone_link_at_home || state.remote_login_at_home;
                         now_lines.push(Line::new("Incoming connections", if open { "Rejected, except what is on below" } else { "Rejected" }));
                     }
-                    now_lines.push(Line::new("Phone linking on home networks", on(state.phone_link_at_home)));
-                    now_lines.push(Line::new("Remote login on home networks", on(state.remote_login_at_home)));
+                    now_lines.push(Line::new("Phone linking on home networks", home_words(state.phone_link_at_home, row)));
+                    now_lines.push(Line::new("Remote login on home networks", home_words(state.remote_login_at_home, row)));
                 }
                 _ => {}
             }
@@ -398,24 +542,27 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         if !now_lines.is_empty() {
             body.push(Block::Section("Now".into(), now_lines));
         }
-        body.push(Block::Heading("Not covered".into()));
-        body.extend(NOT_COVERED[i].iter().map(|t| Block::Text((*t).into())));
-        let lately = recent(known, now, Some(category), 5);
+        body.extend(way_back);
+        let lately = recent(known, now, Some(category), 4);
         match &known.events {
             Some(Ok(_)) if lately.is_empty() => body.push(Block::Section("Lately".into(), vec![Line::new("Changes in the activity log", "None")])),
             _ if !lately.is_empty() => body.push(Block::Section("Lately".into(), lately)),
             _ => {}
         }
-        let mut more = Vec::new();
-        if matches!(category, "mac" | "firewall") {
-            more.push((Action::Internet, "Open Wi-Fi settings".to_string(), false));
+        // What happened to the others. How they are now is in the list beside this.
+        let elsewhere = recent_where(known, now, true, |c| c != category && SETTINGS.iter().any(|s| s.3 == c), 3);
+        if !elsewhere.is_empty() && !elsewhere_asked {
+            body.push(Block::Section("Lately in the other settings".into(), elsewhere));
         }
         if row != Row::Attention {
-            more.push((Action::ShowActivity, "Show activity".to_string(), false));
+            body.push(Block::Buttons(vec![(Action::ShowActivity, "Show activity".to_string(), false)]));
         }
-        if !more.is_empty() {
-            body.push(Block::Buttons(more));
-        }
+        let not_covered = if row == Row::Vpn { &NOT_COVERED_VPN } else if elsewhere_asked { &NOT_COVERED_OWN } else { NOT_COVERED[i] };
+        side.push((Block::Sentences("Not covered".into(), not_covered.iter().map(|t| t.to_string()).collect()), Place::Second));
+        side.push((Block::Sentences("How it is checked".into(), vec![HOW_CHECKED[i].into()]), Place::Second));
+        if !elsewhere_asked { side.push((Block::Sentences(IF_NOT[i].0.into(), vec![IF_NOT[i].1.into()]), Place::Second)); }
+        side.push((Block::Sentences("Some of what gets recorded".into(), recorded(category).iter().map(|t| t.to_string()).collect()), Place::Any));
+        side.push((Block::Links("Related".into(), RELATED[i].iter().map(|r| (r.0, r.1.into(), r.2.into(), r.3.into())).collect()), Place::Any));
         // Never "Configured" for a state that was not confirmed.
         Head {
             icon: if bad { "warning-circle" } else { icon },
@@ -423,7 +570,12 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             sub: match row {
                 Row::Checking => "Checking…".into(),
                 Row::Stale | Row::Unavailable => sub,
-                Row::Attention | Row::Blocked => sub,
+                Row::Changed | Row::Blocked => match fresh.and_then(|s| dns_changed_on(s, &nets)) {
+                    Some(on) => format!("{on} {sub}"),
+                    None if row == Row::Changed => format!("{}. {sub}", row.words()),
+                    None => sub,
+                },
+                Row::Attention => sub,
                 r => format!("{}. {sub}", r.words()),
             },
             warn: bad,
@@ -433,14 +585,16 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             Some(events) => body.extend(activity::blocks(events, now)),
             None => body.push(Block::Text("Reading the log.".into())),
         }
-        if matches!(&known.events, Some(Ok(events)) if events.is_empty()) {
-            body.push(Block::Section("Some of what gets recorded".into(), RECORDED.iter().map(|r| Line::new(r, "")).collect()));
-            body.push(Block::Section("Settings now".into(), SETTINGS.iter().zip(rows).map(|(s, row)| Line::new(s.1, row.words())).collect()));
+        if matches!(&known.events, Some(Ok(_))) {
+            side.push((Block::Sentences("Some of what gets recorded".into(), RECORDED.iter().map(|r| r.to_string()).collect()), Place::Second));
         }
-        body.push(Block::Small("The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()));
+        side.push((Block::Sentences("Where it is kept".into(), vec!["The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()]), Place::Second));
         Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: "What Nizho recorded on this computer.".into(), warn: false }
     } else if open == "permissions" {
         body.push(Block::Apps);
+        side.push((Block::Sentences("Not covered".into(), NOT_FLATPAK.iter().map(|t| t.to_string()).collect()), Place::Second));
+        side.push((Block::Sentences("When a change takes effect".into(), vec!["The next time the app starts. Changes are saved for your account only.".into()]), Place::Second));
+        side.push((Block::Links("Related".into(), vec![("browser", "Firefox and its sandbox".into(), "Sandboxed browser".into(), "Privacy/sandbox".into())]), Place::Second));
         Head { icon: "app-window", title: "App permissions".into(), sub: "Apps from App Library, and other Flatpak apps.".into(), warn: false }
     } else {
         body.extend(unsure.map(Block::Warning));
@@ -448,28 +602,35 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             body.push(Block::Section("In use now".into(), values.iter().map(|(n, v)| Line::new(n, v)).collect()));
         }
         match &known.events {
-            Some(Ok(events)) if events.is_empty() => body.push(Block::Section("Latest changes".into(), vec![Line::new("Changes in the activity log", "None")])),
-            Some(Ok(_)) => body.push(Block::Section("Latest changes".into(), recent(known, now, None, 3))),
+            Some(Ok(events)) if events.is_empty() => side.push((Block::Section("Latest changes".into(), vec![Line::new("Changes in the activity log", "None")]), Place::Second)),
+            Some(Ok(_)) => side.push((Block::Section("Latest changes".into(), recent(known, now, None, 8)), Place::Second)),
             _ => {}
         }
+        // Not the six settings again: the list beside this marks each one.
         if let Some(state) = known.state.as_ref().filter(|s| s.available) {
-            let on = |b| if b { "On" } else { "Off" };
-            body.push(Block::Section("Home network access".into(), vec![
-                Line::new("Phone linking", on(state.phone_link_at_home)),
-                Line::new("Remote login", on(state.remote_login_at_home)),
-            ]));
-            body.push(Block::Buttons(vec![reapply(false)]));
-            body.push(Block::Small(PASSWORD.into()));
+            let on = |b| home_words(b, rows[5]);
+            side.push((Block::Links("Home network access".into(), vec![
+                ("device-mobile", "Phone linking".into(), on(state.phone_link_at_home).into(), "Devices/phone".into()),
+                ("code", "Remote login".into(), on(state.remote_login_at_home).into(), "Advanced".into()),
+            ]), Place::Second));
+            side.push((Block::Buttons(vec![reapply(false)]), Place::First));
+            side.push((Block::Small(PASSWORD.into()), Place::First));
         }
+        side.push((Block::Sentences("Not covered".into(), NOT_ALL.iter().map(|t| t.to_string()).collect()), Place::First));
+        side.push((Block::Sentences("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again, except for the sandboxed browser, which it can only report.".into(),
+            "A computer name you gave stays. So does a DNS server you set for a network, if automatic DNS is off there.".into()]), Place::First));
         let bad = rows.iter().any(|r| needs_attention(*r));
-        // The tick is only for six settings that were just confirmed.
-        let all = rows.iter().all(|r| *r == Row::Configured);
+        // The tick is only for six settings that were just confirmed, in place or as the person set them.
+        let all = rows.iter().all(|r| matches!(r, Row::Configured | Row::Changed | Row::OffHere));
         Head { icon: if all { "shield-check" } else { "warning-circle" }, title: summary_title(&rows), sub, warn: bad }
     };
-    Model { list: list(rows), head, body }
+    Model { list: list(known, rows), head, body, side }
 }
 
 // ── the page ────────────────────────────────────────────────────────────────
+
+/// What stands on the page: its address, the two columns' parts, and whether it is busy.
+type Shown = (String, Vec<Block>, Vec<(Block, Place)>, bool);
 
 struct Inner {
     backend: Arc<dyn Backend>,
@@ -478,9 +639,10 @@ struct Inner {
     open: RefCell<String>,
     shown_list: RefCell<Option<[Vec<Item>; 3]>>,
     shown_head: RefCell<Option<Head>>,
-    shown_body: RefCell<Option<(String, Vec<Block>, bool)>>,
+    shown_body: RefCell<Option<Shown>>,
     sender: RefCell<Option<mpsc::Sender<StateUpdate>>>,
-    network_asked: Cell<u64>,
+    /// The check and status the networks in use were last read for.
+    networks_asked: RefCell<Option<(u64, DnsStatus)>>,
     apps: Permissions,
     /// Counts the times the page came on screen; an older timer stops itself.
     shown: Cell<u32>,
@@ -504,7 +666,7 @@ impl Privacy {
                 shown_head: RefCell::new(None),
                 shown_body: RefCell::new(None),
                 sender: RefCell::new(None),
-                network_asked: Cell::new(0),
+                networks_asked: RefCell::new(None),
                 shown: Cell::new(0),
             }),
         };
@@ -604,14 +766,18 @@ impl Privacy {
         let mut known = self.inner.known.borrow_mut();
         match update {
             StateUpdate::Full(state) => {
-                let mode = state.available.then(|| dns_box_mode(&state.dns_status)).flatten();
-                if mode.is_none() {
-                    known.network = None;
+                // Something to say about one network: which networks are in use is read again after
+                // each check, because the one with that name can be gone by then.
+                let chosen = state.settings.iter().any(|e| e.get("id").is_some_and(|v| v == "dns") && e.get("chosen").is_some_and(|v| v == "yes"));
+                let asked = (state.available && (chosen || state.dns_status == DnsStatus::VpnDns || dns_choice(&state).is_some())).then_some((state.last_check, state.dns_status.clone()));
+                if asked.is_none() {
+                    known.networks = None;
                 }
                 known.state = Some(*state);
                 drop(known);
-                if let Some(mode) = mode {
-                    self.look_up_network(mode);
+                let new = self.inner.networks_asked.replace(asked.clone()) != asked;
+                if asked.is_some() && new {
+                    self.look_up_networks();
                 }
             }
             StateUpdate::EnforceResult(result) => {
@@ -625,18 +791,11 @@ impl Privacy {
         }
     }
 
-    /// The connection's name, asked at most every 30 s while the offer stays the same.
-    fn look_up_network(&self, mode: DnsMode) {
-        let now = now_secs();
-        let same = self.inner.known.borrow().network.as_ref().is_some_and(|n| n.0 == mode);
-        if same && now.saturating_sub(self.inner.network_asked.get()) < 30 {
-            return;
-        }
-        self.inner.network_asked.set(now);
+    fn look_up_networks(&self) {
         let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
         glib::spawn_future_local(async move {
-            if let Ok((connection, server)) = gtk4::gio::spawn_blocking(move || backend.network()).await {
-                inner.known.borrow_mut().network = connection.map(|c| (mode, c, server));
+            if let Ok(networks) = gtk4::gio::spawn_blocking(move || backend.networks()).await {
+                inner.known.borrow_mut().networks = Some(networks);
                 Privacy { inner }.render();
             }
         });
@@ -660,9 +819,6 @@ impl Privacy {
     fn act(&self, action: Action) {
         match action {
             Action::ShowActivity => self.go("activity"),
-            Action::Internet => {
-                let _ = self.widget().activate_action("app.show-page", Some(&"Wi-Fi".to_variant()));
-            }
             Action::Reapply => {
                 let Some(to) = self.inner.sender.borrow().clone() else { return };
                 self.inner.known.borrow_mut().busy = true;
@@ -670,22 +826,35 @@ impl Privacy {
                 self.render();
             }
             Action::Dns => {
-                let Some((mode, connection, _)) = self.inner.known.borrow().network.clone() else { return };
+                let Some((mode, net)) = dns_offer(&self.inner.known.borrow()).map(|(m, n)| (m, n.clone())) else { return };
                 self.inner.known.borrow_mut().busy = true;
                 self.render();
-                let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
-                glib::spawn_future_local(async move {
-                    let result = gtk4::gio::spawn_blocking(move || backend.choose_dns(mode, &connection)).await
-                        .unwrap_or_else(|_| Err("The change did not finish.".into()));
-                    let mut known = inner.known.borrow_mut();
-                    known.busy = false;
-                    known.said = result.err();
-                    drop(known);
-                    inner.network_asked.set(0);
-                    Privacy { inner }.render();
-                });
+                self.change(move |backend| backend.choose_dns(mode, &net));
+            }
+            Action::Name => {
+                self.inner.known.borrow_mut().busy = true;
+                self.render();
+                self.change(|backend| backend.use_default_name());
             }
         }
+    }
+
+    /// Runs a change that blocks and says why if it did not work.
+    fn change(&self, how: impl FnOnce(&dyn Backend) -> Result<(), String> + Send + 'static) {
+        let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
+        glib::spawn_future_local(async move {
+            let result = gtk4::gio::spawn_blocking(move || how(backend.as_ref())).await
+                .unwrap_or_else(|_| Err("The change did not finish.".into()));
+            let mut known = inner.known.borrow_mut();
+            known.busy = false;
+            known.said = result.err();
+            drop(known);
+            inner.networks_asked.replace(None);
+            let page = Privacy { inner };
+            page.load_values();
+            page.load_events();
+            page.render();
+        });
     }
 
     pub fn render(&self) {
@@ -706,7 +875,7 @@ impl Privacy {
             inner.shown_list.replace(Some(model.list));
         }
         let head_changed = inner.shown_head.borrow().as_ref() != Some(&model.head);
-        let body = (open, model.body, busy);
+        let body = (open, model.body, model.side, busy);
         let body_changed = inner.shown_body.borrow().as_ref() != Some(&body);
         if !head_changed && !body_changed {
             return;
@@ -714,8 +883,9 @@ impl Privacy {
         let focus = parts::focused_name(inner.split.widget());
         let header = parts::name_header(model.head.icon, &model.head.title, &model.head.sub, if model.head.warn { "ic-warn" } else { "ic-hi" });
         if body_changed {
-            let widgets: Vec<gtk4::Widget> = body.1.iter().map(|b| self.widget_for(b, busy)).collect();
-            inner.split.set_details(&model.head.title, &header, &widgets);
+            let main = body.1.iter().map(|b| (self.widget_for(b, busy), Place::First));
+            let side = body.2.iter().map(|(b, place)| (self.widget_for(b, busy), *place));
+            inner.split.set_columns(&model.head.title, &header, main.chain(side));
             inner.shown_body.replace(Some(body));
         } else {
             // Only the age of the check moved: the controls stay where they are.
@@ -736,7 +906,7 @@ impl Privacy {
                 let buttons: Vec<gtk4::Button> = list.iter().map(|(action, words, main)| {
                     let button = parts::button(words, if *main { Button::Ink } else { Button::Quiet }, None);
                     button.set_widget_name(&format!("k:{action:?}"));
-                    button.set_sensitive(!busy || matches!(action, Action::ShowActivity | Action::Internet));
+                    button.set_sensitive(!busy || *action == Action::ShowActivity);
                     let (weak, action) = (Rc::downgrade(&self.inner), *action);
                     button.connect_clicked(move |_| {
                         if let Some(inner) = weak.upgrade() {
@@ -747,12 +917,9 @@ impl Privacy {
                 }).collect();
                 parts::buttons(&buttons.iter().collect::<Vec<_>>())
             }
-            Block::Heading(t) => {
-                let heading = gtk4::Label::builder().label(t).xalign(0.0).accessible_role(gtk4::AccessibleRole::Heading).build();
-                heading.add_css_class("t-head");
-                heading.set_margin_bottom(-14);
-                heading.upcast()
-            }
+            Block::Sentences(title, lines) => parts::section(title, lines.iter().map(|t| parts::sentence(t)).collect()).upcast(),
+            Block::Links(title, lines) => parts::section(title, lines.iter()
+                .map(|(icon, name, end, to)| parts::link(Some(icon), name, None, end, to)).collect()).upcast(),
             Block::Apps => self.inner.apps.widget().clone().upcast(),
             Block::Section(title, lines) => {
                 let facts = lines.iter().map(|line| match &line.sub {
@@ -761,7 +928,7 @@ impl Privacy {
                         end.set_ellipsize(gtk4::pango::EllipsizeMode::None);
                         parts::control(&line.title, Some(sub), &end)
                     }
-                    None => parts::fact(&line.title, &line.end),
+                    None => parts::roomy_fact(&line.title, &line.end),
                 }).collect();
                 let section = parts::section(title, facts);
                 section.set_orientation(Orientation::Vertical);
@@ -775,7 +942,7 @@ impl Privacy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+    use nizho_shell_common::SandboxStatus;
 
     const NOW: u64 = 1_766_480_000;
 
@@ -796,7 +963,7 @@ mod tests {
     }
 
     fn texts(model: &Model) -> String {
-        format!("{:?} {:?}", model.head, model.body)
+        format!("{:?} {:?} {:?}", model.head, model.body, model.side)
     }
 
     #[test]
@@ -805,7 +972,9 @@ mod tests {
         assert_eq!(marks(&m), [Some("in place"); 6]);
         assert_eq!((m.head.title.as_str(), m.head.sub.as_str()), ("6 of 6 settings in place", "Checked 12 s ago."));
         assert_eq!(m.list[0][0].end, None);
-        assert!(m.body.contains(&Block::Buttons(vec![reapply(false)])));
+        assert!(m.side.contains(&(Block::Buttons(vec![reapply(false)]), Place::First)));
+        // The list says it; the page does not say it again.
+        assert!(!texts(&m).contains("Configured"));
     }
 
     #[test]
@@ -828,7 +997,7 @@ mod tests {
         // With no answer the home network switches are not reported as off.
         let m = model(&known(Some(DashboardState::default())), "overview", NOW);
         assert_eq!(m.head.title, "Can't check right now");
-        assert!(!texts(&m).contains("Phone linking") && !texts(&m).contains("Re-apply"));
+        assert!(!texts(&m).contains("Phone linking") && !texts(&m).contains("Configured") && !texts(&m).contains("Re-apply"));
     }
 
     #[test]
@@ -845,24 +1014,133 @@ mod tests {
 
     #[test]
     fn the_dns_choice_and_the_resume_button_follow_the_service() {
-        for (status, mode, words) in [
-            (DnsStatus::ServerUnreachable, DnsMode::Allow, "Allow on this network only"),
-            (DnsStatus::PausedForSignIn, DnsMode::Resume, "Turn encrypted DNS back on"),
-            (DnsStatus::ForcedPlaintext, DnsMode::Restore, "Require encryption here again"),
+        for (status, words) in [
+            (DnsStatus::ServerUnreachable, "Allow on this network only"),
+            (DnsStatus::PausedForSignIn, "Turn encrypted DNS back on"),
+            (DnsStatus::ForcedPlaintext, "Use dns.quad9.net on \u{201c}Cafe\u{201d}"),
         ] {
             let mut k = known(Some(DashboardState { dns_status: status, ..all_good() }));
             let button = |m: &Model| m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Dns)));
             // No button until the connection it would change is known.
             assert!(!button(&model(&k, "dns", NOW)));
-            k.network = Some((mode, "Cafe".into(), "dns.quad9.net".into()));
+            k.networks = Some(in_use("Cafe"));
             let m = model(&k, "dns", NOW);
             assert!(button(&m) && texts(&m).contains(words), "{words}");
             assert!(!button(&model(&k, "firewall", NOW)));
         }
         // An offer read for another state is not acted on.
         let mut k = known(Some(all_good()));
-        k.network = Some((DnsMode::Allow, "Cafe".into(), "x".into()));
+        k.networks = Some(in_use("Cafe"));
         assert!(!texts(&model(&k, "dns", NOW)).contains("Allow on this"));
+    }
+
+    fn in_use(name: &str) -> Nets {
+        Nets { list: vec![Net { dev: "wlan0".into(), name: name.into(), uuid: "u1".into(), main: true, open: Some(false) }], server: "dns.quad9.net".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn with_two_networks_the_button_changes_the_one_that_was_allowed() {
+        // The network that was not allowed carries the connections and stands first.
+        let entry = |dev: &str, here: &str| [("id", "dns"), ("dev", dev), ("here", here), ("here_own", if here.is_empty() { "" } else { "10.0.2.53" }), ("own", "10.0.2.53"), ("usual", "yes"), ("other", "no"), ("default", "dns.quad9.net")]
+            .map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let mut k = known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: vec![entry("wlan0", ""), entry("enp1s0", "allowed")], ..all_good() }));
+        let mut nets = in_use("Cafe");
+        nets.list.push(Net { dev: "enp1s0".into(), name: "Home".into(), uuid: "u2".into(), main: false, open: Some(false) });
+        k.networks = Some(nets);
+        let text = texts(&model(&k, "dns", NOW));
+        assert!(text.contains("Use dns.quad9.net on \u{201c}Home\u{201d}") && !text.contains("\u{201c}Cafe\u{201d}"), "{text}");
+        assert!(text.contains("Names are looked up at 10.0.2.53, the server of \u{201c}Home\u{201d}, and at dns.quad9.net, and the first answer is used. The lookups at the server of \u{201c}Home\u{201d} are not encrypted"), "{text}");
+        assert!(text.contains("Also in use") && !text.contains("No other server") && !text.contains("Other networks use"), "{text}");
+        assert_eq!(dns_offer(&k).unwrap().1.uuid, "u2");
+    }
+
+    #[test]
+    fn what_allowing_it_means_is_said_before_the_button() {
+        let mut k = known(Some(DashboardState { dns_status: DnsStatus::ServerUnreachable, ..all_good() }));
+        let mut nets = in_use("Cafe");
+        nets.list[0].open = Some(true);
+        k.networks = Some(nets);
+        let text = texts(&model(&k, "dns", NOW));
+        let button = text.find("Allow on this network only").expect("the button");
+        for words in ["only at that network's own server", "can change the answers", "Nizho looks up example.org there", "has no password"] {
+            assert!(text.find(words).is_some_and(|at| at < button), "{words}: {text}");
+        }
+        // And where the check is explained.
+        assert!(text.contains("The network can see that."), "{text}");
+    }
+
+    /// What nizhod says about DNS on one network (nizhod/src/record.rs).
+    fn dns_entry(typed_used: &str, own: &str, usual: &str) -> Vec<std::collections::HashMap<String, String>> {
+        vec![[("id", "dns"), ("default", "dns.quad9.net"), ("typed", "10.0.2.53"), ("typed_used", typed_used), ("own", own), ("usual", usual), ("other", "no"), ("alone", if own.is_empty() || usual == "yes" { "no" } else { "yes" })]
+            .map(|(k, v)| (k.to_string(), v.to_string())).into()]
+    }
+
+    fn own_dns(here: &str, server: &str, encrypted: &str) -> Vec<std::collections::HashMap<String, String>> {
+        let mut e = dns_entry("yes", server, "no");
+        e[0].extend([("dev", "wlan0"), ("here", here), ("here_own", server), ("encrypted", encrypted), ("chosen", "yes"), ("test", "answered")].map(|(k, v)| (k.to_string(), v.to_string())));
+        if here == "allowed" { e[0].insert("typed".into(), String::new()); }
+        e
+    }
+
+    #[test]
+    fn the_dns_page_names_a_typed_server_that_is_not_used() {
+        let state = DashboardState { settings: dns_entry("no", "", "yes"), ..all_good() };
+        let page = |state: &DashboardState, key: &str| texts(&model(&known(Some(state.clone())), key, NOW));
+        let words = "A DNS server is set for this network (10.0.2.53), but it is not used. Names are looked up at dns.quad9.net.";
+        assert!(page(&state, "dns").contains(words), "{}", page(&state, "dns"));
+        assert!(!page(&state, "firewall").contains(words) && !page(&state, "overview").contains(words));
+        // Nizho's own server is still the one that is asked: in place.
+        assert_eq!(marks(&model(&known(Some(state.clone())), "dns", NOW))[0], Some("in place"));
+        // An old check says nothing about where names go now.
+        for settings in [state.settings, own_dns("typed", "10.0.2.53", "no")] {
+            let old = DashboardState { last_check: NOW - 600, settings, ..all_good() };
+            assert!(!page(&old, "dns").contains("Names are looked up") && !page(&old, "dns").contains("In use on"));
+        }
+    }
+
+    /// The words of the approved pictures b1 and b2.
+    #[test]
+    fn a_dns_server_of_your_own_is_a_change_and_no_fault() {
+        for (status, server, encrypted, list, head, how, value) in [
+            (DnsStatus::ForcedPlaintext, "192.168.1.5", "no", "Changed, not encrypted", "Changed from default on \u{201c}Home\u{201d}. Not encrypted. Checked 12 s ago.",
+                "These lookups are not encrypted, so that network can see which sites you look up.", "192.168.1.5, not encrypted"),
+            (DnsStatus::Encrypted, "dns.example.net", "yes", "Changed from default", "Changed from default on \u{201c}Home\u{201d}. Checked 12 s ago.",
+                "Lookups are encrypted on the way to it.", "dns.example.net, encrypted"),
+        ] {
+            let k = Known { networks: Some(in_use("Home")), ..known(Some(DashboardState { dns_status: status, settings: own_dns("typed", server, encrypted), ..all_good() })) };
+            assert!(!attention(&k, NOW));
+            let m = model(&k, "dns", NOW);
+            assert_eq!((m.head.title.as_str(), m.head.sub.as_str(), m.head.icon, m.head.warn), ("Encrypted DNS", head, "globe-hemisphere-west", false));
+            assert_eq!(m.body[0], Block::Text(format!("Names are looked up at {server}, the server set for \u{201c}Home\u{201d}. {how} Other networks use dns.quad9.net, encrypted.")));
+            assert_eq!(m.body[1], Block::Section("Now".into(), vec![
+                Line::new("In use on \u{201c}Home\u{201d}", value),
+                Line::new("If it does not answer", "Names are not found. No other server is asked"),
+                Line::new("Nizho's default", "dns.quad9.net, encrypted"),
+                Line::new("Where it was set", "In the settings of \u{201c}Home\u{201d}")]));
+            assert_eq!(m.body[2], Block::Buttons(vec![(Action::Dns, "Use dns.quad9.net on \u{201c}Home\u{201d}".into(), false)]));
+            let row = &m.list[1][0];
+            assert_eq!((row.sub.as_deref(), row.mark, row.spoken()), (Some(list), Some(("ring", "")), format!("Encrypted DNS, {list}")));
+            assert!(!texts(&m).contains("Requires system DNS") && !texts(&m).contains("needs attention"));
+            assert_eq!(dns_does(k.state.as_ref().unwrap(), NOW), if encrypted == "yes" { "Requires system DNS lookups to be encrypted." } else { "System DNS lookups are not encrypted on this network." });
+            // The overview counts it as neither.
+            let o = model(&k, "overview", NOW);
+            assert_eq!((o.head.title.as_str(), o.head.icon, o.head.warn, o.list[0][0].end.as_deref()), ("5 of 6 in place, 1 changed", "shield-check", false, None));
+        }
+        // Allowed with the button: the network's own server, and the same way back.
+        let k = Known { networks: Some(in_use("Cafe")), ..known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: own_dns("allowed", "10.0.2.3", "no"), ..all_good() })) };
+        let all = texts(&model(&k, "dns", NOW));
+        assert!(all.contains("Names are looked up at 10.0.2.3, the server of \u{201c}Cafe\u{201d}. These lookups are not") && all.contains("Use dns.quad9.net on"), "{all}");
+    }
+
+    #[test]
+    fn your_server_that_does_not_answer_is_said_with_the_way_back() {
+        let mut settings = own_dns("typed", "192.168.1.5", "no");
+        settings[0].insert("test".into(), "failed".into());
+        let k = Known { networks: Some(in_use("Home")), ..known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings, ..all_good() })) };
+        let m = model(&k, "dns", NOW);
+        assert_eq!(m.body[0], Block::Warning("Nizho's last test lookup at 192.168.1.5 failed, so website names may not load. Nizho keeps your choice until you change it.".into()));
+        assert!(m.body.contains(&Block::Buttons(vec![(Action::Dns, "Use dns.quad9.net on \u{201c}Home\u{201d}".into(), false)])));
+        assert!(attention(&k, NOW) && m.head.title == "Encrypted DNS needs attention" && marks(&m)[0] == Some("needs attention"));
     }
 
     #[test]
@@ -875,8 +1153,9 @@ mod tests {
             let all = texts(&m);
             assert!(all.contains(&format!("value of {key}")) && all.contains("Not covered") && all.contains("Changes in the activity log"), "{key}: {all}");
             assert!(m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::ShowActivity))), "{key}");
-            let internet = m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Internet)));
-            assert_eq!(internet, matches!(key, "mac" | "firewall"), "{key}");
+            let wifi = m.side.iter().any(|b| matches!(&b.0, Block::Links(_, x) if x.iter().any(|x| x.3 == "Wi-Fi")));
+            assert_eq!(wifi, !matches!(key, "hostname" | "sandbox"), "{key}");
+            assert!(all.contains("How it is checked") && !all.contains("The other settings now"), "{key}: {all}");
         }
         // What was read for one setting is not shown on another.
         k.values = Some(("dns".into(), vec![("Read".into(), "only dns".into())]));
@@ -888,13 +1167,37 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_log_shows_what_it_would_record_and_the_settings_now() {
+    fn a_setting_page_shows_the_other_settings_events_but_not_their_state() {
+        let event = |ago: u64, cat: &str| nizho_dashboard::activity::parse_log_line(&format!(r#"{{"ts":{},"cat":"{cat}","ev":"recovered","msg":"Setting confirmed again"}}"#, NOW - ago)).unwrap();
+        let mut k = known(Some(all_good()));
+        // The service starting is not about a setting.
+        k.events = Some(Ok(vec![event(900, "system"), event(600, "dns")]));
+        let m = model(&k, "dns", NOW);
+        assert!(!texts(&m).contains("Lately in the other settings"));
+        assert_eq!(texts(&m).matches("Configured").count(), 1, "only its own state");
+        k.events = Some(Ok([900, 800, 700].map(|ago| event(ago, "firewall")).into_iter().chain([event(600, "dns")]).collect()));
+        let m = model(&k, "dns", NOW);
+        assert!(m.body.iter().any(|b| matches!(b, Block::Section(t, x) if t == "Lately in the other settings" && x[0].title == "Firewall")));
+    }
+
+    #[test]
+    fn every_link_goes_to_a_page_there_is() {
+        for (_, _, _, to) in RELATED.iter().flat_map(|r| r.iter()) {
+            let (page, part) = crate::address::resolve(to);
+            assert!(["Wi-Fi", "Privacy", "General", "Devices", "Advanced"].contains(&page), "{to}");
+            assert_eq!(page == "Privacy", part != crate::address::Part::Top, "{to}");
+        }
+    }
+
+    #[test]
+    fn an_empty_log_shows_what_it_would_record() {
         let mut k = known(Some(all_good()));
         k.events = Some(Ok(Vec::new()));
         let all = texts(&model(&k, "activity", NOW));
-        for want in ["No events recorded yet.", "Some of what gets recorded", "Settings now", "Firewall", "Configured", "/var/log/nizho/privacy.jsonl"] {
+        for want in ["No events recorded yet.", "Some of what gets recorded", "/var/log/nizho/privacy.jsonl"] {
             assert!(all.contains(want), "{want}: {all}");
         }
+        assert!(!all.contains("Settings now") && !all.contains("Configured"));
         k.events = Some(Err("denied".into()));
         assert!(!texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
     }
@@ -922,8 +1225,9 @@ mod tests {
         impl Backend for Fake {
             fn watch(&self, _: mpsc::Sender<StateUpdate>) {}
             fn reapply(&self, _: mpsc::Sender<StateUpdate>) {}
-            fn network(&self) -> (Option<String>, String) { (None, String::new()) }
-            fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> { Ok(()) }
+            fn networks(&self) -> Nets { Nets::default() }
+            fn choose_dns(&self, _: DnsMode, _: &Net) -> Result<(), String> { Ok(()) }
+            fn use_default_name(&self) -> Result<(), String> { Ok(()) }
             fn events(&self) -> Result<Vec<LogEvent>, String> { Ok(Vec::new()) }
             fn apps(&self) -> Arc<dyn permissions::Backend> { unreachable!() }
             fn values(&self, key: &str) -> Vec<(String, String)> {
@@ -943,9 +1247,114 @@ mod tests {
         let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
         assert!(words("mac").contains("kept for each saved cable connection"), "{}", words("mac"));
         assert!(!words("mac").contains("new made-up address each time you connect"));
-        assert!(words("hostname").contains("not to get this name in address requests"), "{}", words("hostname"));
+        assert!(words("hostname").contains("A network can be set to get this name in address requests"), "{}", words("hostname"));
         assert!(!words("ipv6").contains("IPv4 addresses do not change") && words("ipv6").contains("IPv6 only"));
         assert!(words("firewall").contains("except phone linking and remote login at home"));
+    }
+
+    /// Sentences a test in a virtual machine proved untrue (26 Dec), and what is said now.
+    #[test]
+    fn what_was_proved_untrue_is_not_said_any_more() {
+        let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
+        let said = |key: &str, new: &str, old: &str| {
+            let all = words(key);
+            assert!(all.contains(new) && (old.is_empty() || !all.contains(old)), "{key}: {new}: {all}");
+        };
+        said("ipv6", "It does not read a network's own setting, which can turn temporary addresses off.", "");
+        said("ipv6", "The privacy service sets the system's value again and records it here. A network whose own settings turn temporary addresses off stays without them.", "sets it again on every card");
+        said("firewall", "The privacy service puts its own rules back and records it here. A port opened with another program can stay open.", "");
+        said("firewall", "while they are on. A port opened with another program can stay open.", "may not be rejected");
+    }
+
+    /// The words of the approved picture a2.
+    #[test]
+    fn a_computer_name_of_your_own_is_a_change_and_no_fault() {
+        let entry = |name: &str, default: &str, chosen: &str, setup: &str| vec![[("id", "hostname"), ("scope", ""), ("in_use", name), ("default", default), ("chosen", chosen), ("setup", setup)]
+            .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()];
+        let state = |settings| DashboardState { settings, ..all_good() };
+        let mut k = known(Some(state(entry("asha-laptop", "nizho", "yes", "no"))));
+        k.values = Some(("hostname".into(), vec![("Saved name".into(), "asha-laptop".into()), ("Name in use".into(), "asha-laptop".into())]));
+        assert!(!attention(&k, NOW));
+        let m = model(&k, "hostname", NOW);
+        assert_eq!((m.head.title.as_str(), m.head.sub.as_str(), m.head.icon, m.head.warn), ("Computer name", "Changed from default. Checked 12 s ago.", "laptop", false));
+        assert_eq!(m.body[..4], [
+            Block::Text("Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.".into()),
+            Block::Section("Now".into(), vec![Line::new("In use", "asha-laptop"), Line::new("Nizho's default", "nizho"), Line::new("Where it was set", "Outside Nizho Settings")]),
+            Block::Buttons(vec![(Action::Name, "Use \u{201c}nizho\u{201d} again".into(), false)]),
+            Block::Small("Asks for an administrator password.".into())]);
+        let row = &m.list[1][2];
+        assert_eq!((row.sub.as_deref(), row.mark), (Some("Changed from default"), Some(("ring", ""))));
+        assert_eq!(model(&k, "overview", NOW).head.title, "5 of 6 in place, 1 changed");
+        // Only the file was changed: the old name is still in use, and that is said.
+        k.values.as_mut().unwrap().1[1].1 = "nizho".into();
+        assert!(texts(&model(&k, "hostname", NOW)).contains("Saved name, in use after a restart"));
+        // A name chosen in setup is not called Nizho's.
+        let k = known(Some(state(entry("study", "kitchen", "yes", "yes"))));
+        let all = texts(&model(&k, "hostname", NOW));
+        assert!(all.contains("Chosen in setup") && !all.contains("Nizho's default\"") && all.contains("Use \u{201c}kitchen\u{201d} again"), "{all}");
+        // The default, an old check, and a computer without a usable name offer no such button.
+        for s in [state(entry("nizho", "nizho", "no", "no")), DashboardState { last_check: NOW - 600, ..state(entry("study", "nizho", "yes", "no")) }, DashboardState { hostname_privacy: false, ..all_good() }] {
+            let all = texts(&model(&known(Some(s)), "hostname", NOW));
+            assert!(!all.contains("Use \u{201c}"), "{all}");
+        }
+    }
+
+    #[test]
+    fn what_nizho_keeps_is_said_as_it_is() {
+        let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
+        assert!(words("hostname").contains("Nizho keeps the name you give this computer"));
+        assert!(words("dns").contains("A DNS server set for one network is used only there, and only while that network's automatic DNS is off."));
+    }
+
+    #[test]
+    fn a_card_has_a_temporary_address_only_when_the_kernel_lists_one() {
+        // address, card number, prefix, scope, flags (01 is temporary), card
+        let table = "fe800000000000000000000000000001 02 40 20 80   wlan0\n\
+                     20010db8000000000000000000000001 02 40 00 00   wlan0\n\
+                     20010db800000000000000000000beef 02 40 00 01   wlan0\n\
+                     fe800000000000000000000000000002 03 40 20 80    eth0\n\
+                     20010db8000000000000000000000002 03 40 00 00    eth0\n\
+                     fe800000000000000000000000000003 04 40 20 80    usb0\n\
+                     00000000000000000000000000000001 01 80 10 80      lo\n";
+        assert_eq!(address_words(Some(table), "wlan0"), "Temporary address present");
+        assert_eq!(address_words(Some(table), "eth0"), "No temporary address");
+        // Every card makes a link address (fe80) for itself: the network gave this one none.
+        assert_eq!(address_words(Some(table), "usb0"), "No IPv6 address from this network");
+        assert_eq!(address_words(Some(table), "eth1"), "No IPv6 address from this network");
+        assert_eq!(address_words(None, "wlan0"), "Not read");
+    }
+
+    #[test]
+    fn off_is_said_only_while_the_firewall_is_confirmed() {
+        let ends = |state: DashboardState, open: &str| {
+            let m = model(&known(Some(state)), open, NOW);
+            let mut out = Vec::new();
+            for b in m.body.iter().chain(m.side.iter().map(|s| &s.0)) {
+                match b {
+                    Block::Section(_, lines) => out.extend(lines.iter().filter(|l| l.title.ends_with("on home networks")).map(|l| l.end.clone())),
+                    Block::Links(title, links) if title == "Home network access" => out.extend(links.iter().map(|l| l.2.clone())),
+                    _ => {}
+                }
+            }
+            out
+        };
+        for open in ["firewall", "overview"] {
+            assert_eq!(ends(all_good(), open), ["Off", "Off"], "{open}");
+            assert_eq!(ends(DashboardState { remote_login_at_home: true, ..all_good() }, open), ["Off", "On"], "{open}");
+            assert_eq!(ends(DashboardState { firewall: false, ..all_good() }, open), ["Not confirmed", "Not confirmed"], "{open}");
+        }
+        // On is not known either once the check is old.
+        assert_eq!(ends(DashboardState { last_check: NOW - 600, remote_login_at_home: true, ..all_good() }, "overview"), ["Not confirmed", "Not confirmed"]);
+    }
+
+    #[test]
+    fn a_firewall_that_needs_attention_does_not_promise_that_reapply_helps() {
+        let unconfirmed = known(Some(DashboardState { firewall: false, hostname_privacy: false, ..all_good() }));
+        let all = texts(&model(&unconfirmed, "firewall", NOW));
+        assert!(all.contains("Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it."), "{all}");
+        assert!(!all.contains("Try Re-apply settings below"), "{all}");
+        // The other settings keep theirs.
+        assert!(texts(&model(&unconfirmed, "hostname", NOW)).contains("Try Re-apply settings below"));
     }
 
     #[test]

@@ -344,11 +344,16 @@ impl Rig {
     }
 
     async fn exited(&mut self) -> bool {
-        let Some(task) = self.service.take() else { return true };
-        match tokio::time::timeout(Duration::from_secs(5), task).await {
-            Ok(result) => { result.unwrap().unwrap(); !self.owner().await }
-            Err(_) => false,
+        let Some(mut task) = self.service.take() else { return true };
+        // The clock goes on, as a real one does. Standing still it could have been moved just before the service
+        // looked at it, and then its last seconds would never pass.
+        for _ in 0..200 {
+            match tokio::time::timeout(Duration::from_millis(25), &mut task).await {
+                Ok(result) => { result.unwrap().unwrap(); return !self.owner().await }
+                Err(_) => self.clock.advance(1),
+            }
         }
+        false
     }
 
     fn calls(&self) -> Vec<String> { self.world.lock().unwrap().calls.clone() }

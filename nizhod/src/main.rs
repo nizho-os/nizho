@@ -1,6 +1,8 @@
 mod command;
 mod config;
+mod recheck;
 mod reconcile;
+mod record;
 mod enforcers;
 mod error;
 mod firewalld_watch;
@@ -53,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         n => format!("Startup check finished: {n} settings not confirmed"),
     });
 
+    let recheck = Arc::new(tokio::sync::Notify::new());
     // Register D-Bus service
     let _conn = zbus::connection::Builder::system()?
         .name("org.nizho.nizhod")?
@@ -61,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             state:     shared.clone(),
             enforcers: enforcers.clone(),
             enforcement_lock: enforcement_lock.clone(),
+            recheck: recheck.clone(),
         })?
         .build()
         .await?;
@@ -71,6 +75,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Check the firewall when firewalld reports a change (the full check also runs every 10 minutes).
     firewalld_watch::spawn(enforcers.clone(), shared.clone(), enforcement_lock.clone(), firewall_changed, firewall_watching);
+
+    // Check DNS when a network comes up. Until now nobody could say so, so look once.
+    recheck.notify_one();
+    tokio::spawn(recheck::run(recheck, enforcers.clone(), shared.clone(), enforcement_lock.clone()));
 
     // Notify systemd we're ready. unset_env must stay false — unsetting
     // NOTIFY_SOCKET here would silence every later watchdog keepalive and

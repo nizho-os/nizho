@@ -14,10 +14,10 @@ mod privacy;
 
 use nizho_shell_common::DnsStatus;
 use privacy::{
-    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
-    drifts_since, level, methods_args, parse_log, pause_args, uuid_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
-    device_is_full, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
-    PortalAction, ACTION_PAUSE,
+    browser_active, check_is_fresh, choice_notice, told_until, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
+    drifts_since, level, parse_log, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
+    device_is_full, offer_now, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
+    ACTION_PAUSE,
 };
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -56,7 +56,7 @@ impl Status {
             };
         }
         if self.level == Level::Warn && self.enf.dns_user_off {
-            return "DNS isn't encrypted on this network — you allowed it".to_string();
+            return "DNS isn't encrypted on this network (set for this network)".to_string();
         }
         if self.level == Level::Warn && self.enf.dns_paused {
             return "Encrypted DNS is paused for this network's sign-in page".to_string();
@@ -190,7 +190,7 @@ async fn send_notification(p: &NotificationsProxy<'_>, n: &Notification) {
     hints.insert("urgency", zbus::zvariant::Value::U8(urgency));
     let icon = if n.critical { "security-low" } else { "security-medium" };
     let _ = p
-        .notify("Nizho Privacy", 0, icon, &n.summary, &n.body, &[], hints, expire_ms_for(n))
+        .notify("Nizho Privacy", 0, icon, &n.summary, &privacy::as_text(&n.body), &[], hints, expire_ms_for(n))
         .await;
 }
 
@@ -302,20 +302,10 @@ async fn run_nmcli(args: Vec<String>) -> bool {
     }
 }
 
-/// What an nmcli command printed, None when it failed.
-async fn read_nmcli(args: Vec<String>) -> Option<String> {
-    let child = tokio::process::Command::new("nmcli").args(&args).env("LC_ALL", "C").kill_on_drop(true).output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(5), child).await.ok()?.ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-/// Switch encrypted DNS off on the running connection of this interface, for its sign-in page.
+/// The same change the first-apps window makes, on a thread of its own.
 async fn pause_encrypted_dns(iface: &str) -> bool {
-    let methods = match read_nmcli(uuid_args(iface)).await {
-        Some(uuid) if !uuid.is_empty() => read_nmcli(methods_args(&uuid)).await,
-        _ => None,
-    };
-    run_nmcli(pause_args(iface, methods.as_deref())).await
+    let iface = iface.to_string();
+    tokio::task::spawn_blocking(move || nizho_shell_common::dns_pause::pause(&iface)).await.unwrap_or(false)
 }
 
 async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32> {
@@ -323,14 +313,20 @@ async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32>
     let actions: Vec<&str> = offer.actions.iter().flat_map(|(k, l)| [*k, *l]).collect();
     let mut hints = std::collections::HashMap::new();
     hints.insert("urgency", zbus::zvariant::Value::U8(1));
-    p.notify("Nizho Privacy", 0, "network-wireless", &offer.summary, &offer.body, &actions, hints, 0).await.ok()
+    p.notify("Nizho Privacy", 0, "network-wireless", &offer.summary, &privacy::as_text(&offer.body), &actions, hints, 0).await.ok()
 }
+
+use nizho_shell_common::dns_pause::ASKING_NAME;
 
 async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
     use futures_util::StreamExt;
     let (Ok(mgr), Ok(np)) = (NmManagerProxy::new(&sys).await, NotificationsProxy::new(&ses).await) else { return };
     let Ok(mut actions) = np.receive_action_invoked().await else { return };
     let mut changes = mgr.receive_connectivity_changed().await;
+    // The first-apps window asks the same question on its Wi-Fi page.
+    let Ok(bus) = zbus::fdo::DBusProxy::new(&ses).await else { return };
+    let Ok(mut window) = bus.receive_name_owner_changed_with_args(&[(0, ASKING_NAME)]).await else { return };
+    let Ok(asking) = zbus::names::BusName::try_from(ASKING_NAME) else { return };
     // The offer on screen: (notification id, interface to pause).
     let mut offer: Option<(u32, String)> = None;
     // The activation the last offer was made for: one offer per activation.
@@ -364,6 +360,20 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                     }
                     continue
                 },
+                Some(owner) = window.next() => {
+                    let Ok(args) = owner.args() else { continue };
+                    if args.new_owner.is_some() {
+                        // The window asks now: no offer stays on screen beside it.
+                        if let Some((id, _)) = offer.take() {
+                            let _ = np.close_notification(id).await;
+                            offered_for = None;
+                        }
+                        continue
+                    }
+                    // Closed, or gone: ask as before.
+                    pending = mgr.connectivity().await.ok();
+                    continue
+                },
                 _ = tick.tick(), if paused_iface.is_some() => {}
                 else => return,
             }
@@ -374,7 +384,8 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             let primary = read_primary(&sys).await;
             if let Some(p) = primary.as_ref() {
                 let action = portal_action(new, &dns, p.is_vpn, &p.activation, offered_for.as_deref());
-                if action == PortalAction::Offer {
+                let window_asks = bus.name_has_owner(asking.clone()).await.unwrap_or(false);
+                if offer_now(action, window_asks) {
                     if let Some(id) = send_offer(&np, &p.name).await {
                         if let Some((old, _)) = offer.replace((id, p.iface.clone())) { let _ = np.close_notification(old).await; }
                         offered_for = Some(p.activation.clone());
@@ -404,6 +415,13 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             }
         }
     }
+}
+
+/// Remembers up to when the choices are told, for this account.
+fn told_file() -> Option<std::path::PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
+    Some(state.join("nizho/told-until"))
 }
 
 // ── main loop ────────────────────────────────────────────────────────────────
@@ -471,9 +489,22 @@ async fn main() {
     // start_ts = now so pre-existing log lines from earlier boots never fire.
     let mut notifier = Notifier::new(NOTIFY_MIN_GAP_SECS, now());
 
+    let told_file = told_file();
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let mut told = told_until(told_file.as_deref().and_then(|f| std::fs::read_to_string(f).ok()).as_deref(), &read("/proc/uptime"), now());
+
     loop {
         let t = now();
         let (next, events) = snapshot(t).await;
+
+        if let (Some(np), Some((n, last))) = (&notifier_proxy, choice_notice(&events, told, t)) {
+            send_notification(np, &n).await;
+            told = last;
+            if let Some(file) = &told_file {
+                let _ = file.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(file, format!("{last}\n"));
+            }
+        }
 
         // Notify (only when nizhod is reachable — otherwise state is unknown, not "down").
         if next.nizhod_up {

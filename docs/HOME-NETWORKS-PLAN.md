@@ -16,7 +16,10 @@ that needs an open port opens it only on networks the user marks as *home*, neve
 1. **A second zone, `nizho-home`** (`/usr/lib/firewalld/zones/nizho-home.xml`): the same as `nizho`
    (REJECT, `dhcpv6-client`). Phone link and remote login add their service to this zone only.
 2. **Marking a network as home.** Each saved connection on Settings › Wi-Fi has a
-   "Home network" switch. A root helper `nizho-home-network set <uuid> on|off` runs
+   "Home network" switch. Wi-Fi without a password (or with WEP) can't be marked: anyone nearby
+   could copy it. One that is marked already, or loses its password later, is unmarked when a connection
+   comes up (`nizho-home-network check`), and Settings says why. Office and college Wi-Fi can be marked, with
+   a warning when no certificate is set for it. A root helper `nizho-home-network set <uuid> on|off` runs
    `nmcli connection modify <uuid> connection.zone nizho-home` (or `""` to go back to the default
    zone). pkexec with a new action, `auth_admin_keep`. Only NetworkManager connection UUIDs are accepted.
 3. **Phone link.** Turning it on with no home network asks: "Phones can only connect to this computer on a

@@ -37,8 +37,14 @@ impl NizhodState {
                 self.mac_randomization = false;
                 self.real_mac_chosen = false;
             }
-            "dns" => self.dns_status = DnsStatus::Error,
-            "hostname" => self.hostname_privacy = false,
+            "dns" => {
+                self.dns_status = DnsStatus::Error;
+                self.settings.retain(|e| e.id != "dns");
+            }
+            "hostname" => {
+                self.hostname_privacy = false;
+                self.settings.retain(|e| e.id != "hostname");
+            }
             "ipv6" => self.ipv6_privacy = false,
             "firewall" => {
                 self.firewall = false;
@@ -82,6 +88,8 @@ pub struct NizhodState {
     pub remote_login_at_home: bool,
     pub sandbox_status: SandboxStatus,
     pub browser_sandbox: BrowserSandbox,
+    /// What each setting's value is and whether somebody chose it (record.rs).
+    pub settings: Vec<crate::record::Entry>,
 }
 
 impl Default for NizhodState {
@@ -100,6 +108,7 @@ impl Default for NizhodState {
             remote_login_at_home: false,
             sandbox_status: SandboxStatus::Unknown("Initializing".into()),
             browser_sandbox: BrowserSandbox::Unknown("Initializing".into()),
+            settings: Vec::new(),
         }
     }
 }

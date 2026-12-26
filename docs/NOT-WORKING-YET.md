@@ -5,10 +5,8 @@ not. This list is not complete.
 
 ## Does not work, or is missing
 
-- **Screen sharing from Firefox.** Nizho's Firefox sandbox refuses it.
-- **Camera and passkeys or security keys in Firefox.** The sandbox does not pass these devices through, so
+- **Passkeys or security keys in Firefox.** The sandbox does not pass these devices through, so
   we expect them not to work. Not tried on hardware.
-- **Opening other apps from Firefox**, for example returning to an app after signing in in the browser.
 - **Hiding your user name on college or office Wi-Fi.** With PEAP or TTLS your user name is normally sent
   before the encrypted part, so people nearby can read it. Your password is not sent that way.
 - **`.deb` and AppImage files.** Nizho does not install them.
@@ -23,11 +21,15 @@ not. This list is not complete.
 
 - Printing and scanning, including printing from Firefox.
 - A webcam, several monitors, Bluetooth pairing.
-- Video calls.
+- Video calls, and the camera and screen sharing in Firefox. The browser can ask the desktop for both;
+  that has been checked with a stand-in desktop only.
+- Opening other apps from Firefox, for example returning to an app after signing in in the browser. Tried on
+  a development computer with a stand-in desktop, not with a real app.
 - Password managers talking to the browser, and Microsoft 365 in the browser.
 - Hotel or college sign-in pages on Wi-Fi.
 - College or office Wi-Fi that asks for a user name. The Wi-Fi page in Settings has the fields for it.
 - The developer container (`nizho-dev`) on a running Nizho.
+- The start menu with pictures on real computers. It was tried in a virtual machine.
 - Going back after a bad update, and the message that follows, on a Nizho image.
 - [Resetting a forgotten password](PASSWORD-RESET.md).
 - Sleep, battery life and most hardware. See [HARDWARE.md](HARDWARE.md).

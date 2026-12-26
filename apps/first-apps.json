@@ -1,0 +1,14 @@
+[
+  {"id": "org.videolan.VLC", "purpose": "Video and music", "icon": "org.videolan.VLC.png"},
+  {"id": "org.gimp.GIMP", "purpose": "Edit photos", "icon": "org.gimp.GIMP.svg"},
+  {"id": "org.kde.krita", "purpose": "Paint", "icon": "org.kde.krita.svg"},
+  {"id": "org.inkscape.Inkscape", "purpose": "Draw logos", "icon": "org.inkscape.Inkscape.svg"},
+  {"id": "com.obsproject.Studio", "purpose": "Record screen", "icon": "com.obsproject.Studio.svg"},
+  {"id": "com.usebottles.bottles", "purpose": "Windows apps", "icon": "com.usebottles.bottles.svg"},
+  {"id": "com.vscodium.codium", "purpose": "Write code", "icon": "com.vscodium.codium.svg"},
+  {"id": "com.github.jeromerobert.pdfarranger", "purpose": "Sort PDF pages", "icon": "com.github.jeromerobert.pdfarranger.svg"},
+  {"id": "org.keepassxc.KeePassXC", "purpose": "Passwords", "icon": "org.keepassxc.KeePassXC.svg"},
+  {"id": "org.audacityteam.Audacity", "purpose": "Edit sound", "icon": "org.audacityteam.Audacity.png"},
+  {"id": "com.github.johnfactotum.Foliate", "purpose": "Read e-books", "icon": "com.github.johnfactotum.Foliate.svg"},
+  {"id": "de.haeckerfelix.Shortwave", "purpose": "Internet radio", "icon": "de.haeckerfelix.Shortwave.svg"}
+]

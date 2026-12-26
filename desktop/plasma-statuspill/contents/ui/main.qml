@@ -39,6 +39,8 @@ PlasmoidItem {
     readonly property var props: ["LastCheck"].concat(R.ROWS.map(function (r) { return r.prop })).concat(R.EXCEPTIONS)
     // Null when nizhod is not on the bus or any setting is missing from its answer.
     property var values: null
+    // What the person chose; an older nizhod does not say, and then the values alone count.
+    property var choices: []
     property double nowSecs: Date.now() / 1000
     readonly property double checkedAt: values ? Number(values.LastCheck) : 0
     readonly property bool stale: !values || checkedAt <= 0 || (nowSecs - checkedAt) > R.STALE_SECS
@@ -46,24 +48,21 @@ PlasmoidItem {
     readonly property var states: R.ROWS.map(function (r) {
         if (!values) return R.UNAVAILABLE
         if (stale) return "Not recently checked"
-        return R.stateOf(r.kind, values[r.prop])
+        return R.stateWith(r, values[r.prop], choices)
     })
-    readonly property int configured: states.filter(function (s) { return s === R.CONFIGURED }).length
-    readonly property int total: R.ROWS.length
     readonly property string singleOut: R.singleOut(states)
-    // "ok", "partial" or "none"
-    readonly property string level: stale ? "none" : configured === total ? "ok" : "partial"
+    // "ok", "changed", "partial" or "none"
+    readonly property string level: stale ? "none" : R.level(states)
     readonly property string exceptions: stale ? "" : R.exceptionsNote(values)
     readonly property string withExceptions: exceptions ? " · " + i18n(exceptions) : ""
     readonly property string label: !values ? i18n("Privacy status unavailable")
                                  : stale ? i18n("Privacy check is out of date")
-                                 : configured === total ? i18n("Privacy: %1 of %2 settings in place", configured, total) + withExceptions
+                                 : level !== "partial" ? i18n("Privacy: %1", R.words(states)) + withExceptions
                                  : singleOut ? i18n("Privacy: %1 needs attention", singleOut) + withExceptions
-                                 : i18n("Privacy: %1 of %2 settings in place, open to see which", configured, total) + withExceptions
+                                 : i18n("Privacy: %1 of %2 settings in place, open to see which", R.count(states, s => s === R.CONFIGURED), states.length) + withExceptions
     readonly property string heading: !values ? i18n("Can't check right now")
                                    : stale ? i18n("Not recently checked")
-                                   : configured === total ? i18n("%1 of %2 settings in place", configured, total) + withExceptions
-                                   : i18n("%1 of %2 in place", configured, total) + withExceptions
+                                   : i18n(R.words(states)) + withExceptions
     readonly property string note: !values ? i18n("The privacy service isn't answering. Nothing is shown as in place until it does.")
                                 : i18n("Checked %1. Covers only what is listed here.", R.ago(nowSecs - checkedAt))
     function colorFor(state) {
@@ -71,6 +70,9 @@ PlasmoidItem {
              : state === R.ATTENTION || state === R.NOT_SET ? Kirigami.Theme.neutralTextColor
              : Kirigami.Theme.disabledTextColor
     }
+    // The mark of a changed setting: a hollow ring in a softer text colour.
+    readonly property color ring: Qt.alpha(Kirigami.Theme.textColor, 0.65)
+    readonly property real ringWidth: Math.round(1.5 * Screen.devicePixelRatio) / Screen.devicePixelRatio
     readonly property color dot: level === "ok" ? Kirigami.Theme.positiveTextColor : level === "partial" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
 
     // nizhod's settings, read over D-Bus (no process is started). nizhod sends no change signals, so a timer asks again.
@@ -80,7 +82,10 @@ PlasmoidItem {
         busType: root.busType
         service: "org.nizho.nizhod"; path: "/org/nizho/nizhod"; iface: "org.nizho.nizhod"
         // Set here, not in a binding: a binding that reads the map through a function never updates (tested).
-        onRefreshed: root.values = nizhodWatch.registered ? R.fromProps(properties, root.props) : null
+        onRefreshed: {
+            root.choices = R.entries(properties.Settings)
+            root.values = nizhodWatch.registered ? R.fromProps(properties, root.props) : null
+        }
     }
     DBus.DBusServiceWatcher {
         id: nizhodWatch
@@ -151,7 +156,8 @@ PlasmoidItem {
                 border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
                 Row {
                     anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
-                    Rectangle { width: Kirigami.Units.smallSpacing * 2.2; height: width; radius: width / 2; color: root.dot; anchors.verticalCenter: parent.verticalCenter }
+                    Rectangle { width: Math.round(Kirigami.Units.smallSpacing * 2.2); height: width; radius: width / 2; color: root.level === "changed" ? "transparent" : root.dot; anchors.verticalCenter: parent.verticalCenter
+                        border { width: root.level === "changed" ? root.ringWidth : 0; color: root.ring; pixelAligned: false } }
                     Text { id: txt; text: root.label; color: Kirigami.Theme.textColor; font: Kirigami.Theme.defaultFont; anchors.verticalCenter: parent.verticalCenter }
                 }
             }
@@ -242,6 +248,23 @@ PlasmoidItem {
     }
 
     fullRepresentation: ColumnLayout {
+        // The rows can't take the focus, so what the popup shows is said once when it opens. The button holds the focus.
+        Connections {
+            target: root
+            function onExpandedChanged() { if (root.expanded) tell.ask() }
+        }
+        Component.onCompleted: if (root.expanded) tell.ask()
+        Timer {
+            id: tell
+            interval: 300
+            // Asks nizhod and reads the clock first: just after sleep both are from before it.
+            function ask() { root.readNizhod(); restart() }
+            onTriggered: {
+                dashboard.forceActiveFocus(Qt.PopupFocusReason)
+                const rows = R.ROWS.map((row, i) => row.name + ": " + root.states[i])
+                dashboard.Accessible.announce([root.heading, root.note].concat(rows).map(t => String(t).replace(/\.$/, "")).join(". "), Accessible.Polite)
+            }
+        }
         Layout.preferredWidth: Kirigami.Units.gridUnit * 22
         Layout.minimumWidth: Kirigami.Units.gridUnit * 18
         spacing: Kirigami.Units.largeSpacing
@@ -265,7 +288,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     implicitHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
                     radius: height / 2
-                    color: modelData === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
+                    border { width: R.isChanged(modelData) ? root.ringWidth : 0; color: root.ring; pixelAligned: false }
+                    color: R.isChanged(modelData) ? "transparent" : modelData === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
                          : modelData === R.ATTENTION || modelData === R.NOT_SET ? Kirigami.Theme.neutralTextColor
                          : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
                 }
@@ -307,9 +331,15 @@ PlasmoidItem {
                             color: Kirigami.Theme.positiveTextColor
                             implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth
                         }
+                        Rectangle {
+                            visible: R.isChanged(root.states[index])
+                            implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.6); implicitHeight: implicitWidth; radius: width / 2
+                            color: "transparent"
+                            border { width: root.ringWidth; color: root.ring; pixelAligned: false }
+                        }
                         Text {
                             text: root.states[index]
-                            color: root.states[index] === R.CONFIGURED ? Kirigami.Theme.textColor : root.colorFor(root.states[index])
+                            color: root.states[index] === R.CONFIGURED || R.isChanged(root.states[index]) ? Kirigami.Theme.textColor : root.colorFor(root.states[index])
                             font: Kirigami.Theme.smallFont
                         }
                     }
@@ -318,6 +348,7 @@ PlasmoidItem {
             Kirigami.Separator { Layout.fillWidth: true }
         }
         PlasmaComponents.Button {
+            id: dashboard
             Layout.fillWidth: true
             Keys.onReturnPressed: clicked()
             Keys.onEnterPressed: clicked()

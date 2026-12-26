@@ -6,9 +6,13 @@
     nizho remove APP [--data] [--yes]   ask, then remove APP (--data also deletes its saved data)
     nizho update [APP]                  update your apps, or just APP, to the newest version from Flathub
     nizho search [WORDS]                list the apps Nizho suggests
-    nizho info APP                      show what APP can reach, change nothing
-    nizho size APP [--any]              print "NIZHO-SIZE <total> <app>": bytes installing APP downloads now
+    nizho info APP [--raw]              show what APP can reach, change nothing
+                                        (--raw: Flatpak's own permission text)
+    nizho size APP... [--any]           print "NIZHO-SIZE <total> <apps>": bytes installing them downloads now,
+                                        and "NIZHO-DISK <needed> <free>": bytes they take on disk, bytes free
     nizho list                          list the apps you installed
+    nizho queue APP...                  install these apps one after another, in the background
+    nizho queue --stop APP              stop that app; the others go on
 
 Apps come from Flathub and install for your account only, so no password is needed
 and nothing in the system image changes. The suggested list (/usr/share/nizho/apps.json)
@@ -20,10 +24,17 @@ they don't make an app safe.
 """
 
 import configparser
+import contextlib
+import fcntl
+import html
 import json
 import os
+import selectors
+import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 CATALOG = os.environ.get("NIZHO_APPS_CATALOG", "/usr/share/nizho/apps.json")
 REMOTE = "flathub"
@@ -98,8 +109,13 @@ def _opts(value):
 
 
 def _granted(value):
-    """The items of a permission list that are granted: (name, only under a condition)."""
-    for item in _opts(value):
+    """The items of a permission list that are granted: (name, only under a condition).
+
+    Flatpak writes `all;if:all:condition`: the plain item in front is there for its older versions,
+    and the condition after it is the one that counts.
+    """
+    items = list(_opts(value))
+    for at, item in enumerate(items):
         if item.startswith("!"):
             continue
         if item.startswith("if:"):
@@ -108,7 +124,7 @@ def _granted(value):
                 continue
             yield (parts[1] if len(parts) == 3 else item), True
         else:
-            yield item, False
+            yield item, any(later.startswith(f"if:{item}:") for later in items[at + 1:])
 
 
 def _unknown(what):
@@ -278,7 +294,15 @@ def flatpak(*args, capture=False):
     except FileNotFoundError:
         die("Flatpak isn't installed on this system.")
     except subprocess.TimeoutExpired:
-        die("Flathub didn't answer in time. Check your internet connection and try again.")
+        die("Flathub didn't answer in time. Check your internet connection and try again.", NO_ANSWER)
+
+
+# The exit status of "info" and "size" when Flathub could not be reached, for the First apps window.
+NO_ANSWER = 3
+
+
+def _flathub_code(message):
+    return NO_ANSWER if _reason(message) == "network" else 1
 
 
 def die(msg, code=1):
@@ -314,27 +338,34 @@ def permissions_text(app_id):
     ensure_remote()
     code, out, err = flatpak("remote-info", "--user", "--show-metadata", REMOTE, app_id, capture=True)
     if code != 0:
-        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1],
+            _flathub_code(err))
     return out
 
 
 def cmd_info(args):
     app = resolve(args[0], "--any" in args)
-    print(describe(app["name"], app["about"], permissions_text(app["id"])))
+    text = permissions_text(app["id"])
+    if "--raw" in args:
+        sys.stdout.write(text)
+    else:
+        print(describe(app["name"], app["about"], text))
 
 
 PROGRESS_TAG = "NIZHO-PROGRESS"
 SIZE_TAG = "NIZHO-SIZE"
+DISK_TAG = "NIZHO-DISK"
 
 
-def _expected(op):
-    """Bytes an operation is expected to download. A translations extension fetched for a few
-    languages only (it has subpaths) downloads a small part of what libflatpak states for the
-    whole of it, so it is left out rather than shown as hundreds of MB."""
+def _expected(op, stated="get_download_size"):
+    """Bytes an operation is expected to download (or, with stated="get_installed_size", to take
+    on disk). A translations extension fetched for a few languages only (it has subpaths) is a
+    small part of what libflatpak states for the whole of it, so it is left out rather than shown
+    as hundreds of MB."""
     ref = op.get_ref()
     if ref.split("/")[1:2] and ref.split("/")[1].endswith(".Locale") and op.get_subpaths():
         return 0
-    return op.get_download_size()
+    return getattr(op, stated)()
 
 
 def download_languages():
@@ -365,57 +396,83 @@ def download_languages():
     env["LANGUAGE"] = system or "en"
 
 
-def _transaction(app_id):
-    """(transaction, GLib, ref) for installing app_id for the user, or None without libflatpak.
-    The caller adds the ref, since that raises if the app is already installed."""
+def _transaction(*app_ids):
+    """(transaction, GLib, refs) for installing app_ids for the user, or None without libflatpak.
+    The caller adds the refs, since that raises if an app is already installed."""
     try:
         import gi
         gi.require_version("Flatpak", "1.0")
         from gi.repository import Flatpak, GLib
     except (ImportError, ValueError):
         return None
-    code, out, err = flatpak("remote-info", "--user", REMOTE, app_id, capture=True)
-    ref = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Ref:")), "")
-    if code != 0 or not ref:
-        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+    refs = []
+    for app_id in app_ids:
+        code, out, err = flatpak("remote-info", "--user", REMOTE, app_id, capture=True)
+        ref = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Ref:")), "")
+        if code != 0 or not ref:
+            die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1],
+                _flathub_code(err))
+        refs.append(ref)
     tr = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user())
     tr.set_no_interaction(True)
-    return tr, GLib, ref
+    return tr, GLib, refs
+
+
+def _free_bytes(path):
+    """Bytes free for this user where path is, or will be once it is made."""
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
 
 
 def cmd_size(args):
-    """Print "NIZHO-SIZE <total bytes> <app bytes>": what installing APP would download on this
-    computer now, in all and for the app itself.
+    """Print "NIZHO-SIZE <total bytes> <apps' bytes>": what installing the APPs together would
+    download on this computer now, in all and for the apps themselves, and "NIZHO-DISK <needed>
+    <free>": what that takes on disk, and what is free where your apps are kept.
 
-    That is the app plus every runtime and extension it needs that isn't installed yet, and
-    files the app fetches from its maker (extra data), as Flathub states them. Nothing is
-    downloaded: the transaction is stopped once it knows what it would fetch.
+    That is the apps plus every runtime and extension they need that isn't installed yet, each
+    once however many apps need it, and files an app fetches from its maker (extra data), as
+    Flathub states them. An app that is already installed adds nothing. Nothing is downloaded:
+    the transaction is stopped once it knows what it would fetch.
     """
     if not args or args[0].startswith("-"):
-        die("usage: nizho size APP [--any]")
-    app = resolve(args[0], "--any" in args)
+        die("usage: nizho size APP... [--any]")
+    apps = [resolve(a, "--any" in args) for a in args if not a.startswith("-")]
+    ids = list(dict.fromkeys(app["id"] for app in apps))
     ensure_remote()
-    made = _transaction(app["id"])
+    made = _transaction(*ids)
     if made is None:
         die("libflatpak isn't available, so the size can't be worked out.")
-    tr, GLib, ref = made
-    sizes = []
+    tr, GLib, refs = made
+    parts, answered = [], []
 
     def ready(t):
+        answered.append(True)
         for op in t.get_operations():
-            sizes.append((op.get_ref() == ref, _expected(op)))
-        return False   # stop here: only the size was wanted
+            parts.append((op.get_ref() in refs, _expected(op), _expected(op, "get_installed_size")))
+        return False   # stop here: only the sizes were wanted
+
+    def installed_already(e):   # FLATPAK_ERROR_ALREADY_INSTALLED
+        return e.matches(GLib.quark_from_string("flatpak-error-quark"), 0)
 
     tr.connect("ready", ready)
     try:
-        tr.add_install(REMOTE, ref, None)
-        tr.run(None)
+        added = 0
+        for ref in refs:
+            try:
+                tr.add_install(REMOTE, ref, None)
+                added += 1
+            except GLib.Error as e:
+                if not installed_already(e):
+                    raise
+        if added:
+            tr.run(None)
     except GLib.Error as e:
-        if e.matches(GLib.quark_from_string("flatpak-error-quark"), 0):   # FLATPAK_ERROR_ALREADY_INSTALLED
-            sizes = []
-        elif not sizes:
-            die(f"couldn't work out the size of {app['id']}: {e.message}")
-    print(f"{SIZE_TAG} {sum(s for _, s in sizes)} {sum(s for own, s in sizes if own)}")
+        if not installed_already(e) and not answered:
+            die(f"couldn't work out the size of {', '.join(ids)}: {e.message}", _flathub_code(e.message))
+    print(f"{SIZE_TAG} {sum(d for _, d, _ in parts)} {sum(d for own, d, _ in parts if own)}")
+    print(f"{DISK_TAG} {sum(n for _, _, n in parts)} {_free_bytes(tr.get_installation().get_path().get_path())}")
 
 
 def install_with_progress(app_id):
@@ -431,7 +488,7 @@ def install_with_progress(app_id):
     made = _transaction(app_id)
     if made is None:
         return None
-    tr, GLib, ref = made
+    tr, GLib, (ref,) = made
     state = {"done": 0, "total": 0, "steps": 0, "step": 0, "error": "", "current": None, "moved": 0}
 
     def report(current, name):
@@ -533,6 +590,375 @@ def cmd_search(args):
     print("\nA selection by Nizho, not an audit. Install with: nizho install NAME")
 
 
+# The queue behind "nizho queue". It runs in its own user service, so it goes on when the window
+# that asked for it closes. Its files are in ~/.local/state/nizho:
+#   first-apps.json      how far it is, for the window
+#   first-apps.requests  "add ID" and "stop ID" lines for it
+#   first-apps.lock      held while it runs: a free lock means nothing is being installed
+#   first-apps.window    held by the window while it shows the rows; then there is no notification
+QUEUE_UNIT = "nizho-first-apps"
+STATES = ("waiting", "downloading", "ready", "failed", "stopped")
+SPACE_WORDS = ("no space left", "min-free-space", "not enough disk space", "out of space")
+NETWORK_WORDS = ("could not resolve", "couldn't resolve", "could not connect", "couldn't connect",
+                 "connection reset", "connection refused",
+                 "connection closed", "timed out", "didn't answer in time", "unreachable")
+
+
+def _queue_file(name):
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    folder = os.path.join(base, "nizho")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return os.path.join(folder, "first-apps." + name)
+
+
+def _try_lock(name):
+    """The open file holding the lock, or None when someone else holds it."""
+    f = os.fdopen(os.open(_queue_file(name), os.O_RDWR | os.O_CREAT, 0o600), "r+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
+@contextlib.contextmanager
+def _requests():
+    with os.fdopen(os.open(_queue_file("requests"), os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield f
+
+
+def _runner_is_up():
+    lock = _try_lock("lock")
+    if lock:
+        lock.close()
+    return lock is None
+
+
+def _start_runner():
+    """Start the service and wait for it to take the queue lock. The caller holds the requests
+    lock meanwhile, so that a second asker can't empty what was just written."""
+    command = ["systemd-run", "--user", "--collect", "--quiet", f"--unit={QUEUE_UNIT}", "--description=Install apps",
+               "--setenv=LC_ALL=C.UTF-8", os.path.abspath(__file__), "queue", "--run"]
+    end = time.monotonic() + 5
+    while True:
+        try:
+            started = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            started = subprocess.CompletedProcess(command, 1, "", str(e))
+        # An old service that is just ending still has the name, so a failure is tried again.
+        if started.returncode == 0 or _runner_is_up() or time.monotonic() > end:
+            break
+        time.sleep(0.2)
+    end = time.monotonic() + 10
+    while started.returncode == 0 and not _runner_is_up() and time.monotonic() < end:
+        time.sleep(0.05)
+    if _runner_is_up():
+        return ""
+    return (started.stderr.strip().splitlines() or ["it did not start in time"])[-1]
+
+
+def _ask(lines):
+    with _requests() as requests:
+        lock = _try_lock("lock")
+        if lock is None:
+            requests.write(lines)
+            return
+        lock.close()
+        requests.truncate(0)   # left over from a run that ended badly
+        requests.write(lines)
+        requests.flush()
+        error = _start_runner()
+        if error:
+            requests.truncate(0)
+            die(f"couldn't start installing: {error}")
+
+
+def _reason(message):
+    text = message.lower()
+    if any(w in text for w in SPACE_WORDS):
+        return "space"
+    return "network" if any(w in text for w in NETWORK_WORDS) else "other"
+
+
+def _installed(app_id):
+    try:
+        return flatpak("info", app_id, capture=True)[0] == 0
+    except SystemExit:   # no answer in time
+        return False
+
+
+def _and(names):
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _notification(ready, failed):
+    """(title, text) for the names that got installed and those that did not, or None. The desktop reads the
+    text as markup, so the names in it are escaped; it shows the title as it is."""
+    if not ready and not failed:
+        return None
+    if not ready:
+        return "No app was installed", "Open App Library to try again."
+    title = f"{ready[0]} is ready" if len(ready) == 1 else f"{len(ready)} apps are ready"
+    if len(failed) > 2:
+        return title, f"{len(failed)} apps were not installed. Open App Library to try again."
+    ready, failed = ([html.escape(n, quote=False) for n in names] for names in (ready, failed))
+    if failed:
+        return title, f"{_and(failed)} {'was' if len(failed) == 1 else 'were'} not installed. Open App Library to try again."
+    if len(ready) == 1:
+        return title, "You can open it now."
+    return title, f"You can open {_and(ready) if len(ready) < 4 else 'them'} now."
+
+
+def _notify(title, text):
+    try:
+        from gi.repository import Gio, GLib
+        Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+            GLib.Variant("(susssasa{sv}i)", ("First apps", 0, "nizho-capsule", title, text, [], {}, -1)),
+            None, Gio.DBusCallFlags.NONE, 5000, None)
+    except Exception:   # no notification is no reason to fail
+        pass
+
+
+class Queue:
+    """The service: installs the waiting apps one at a time, each with "nizho install"."""
+
+    def __init__(self, lock):
+        self.lock = lock
+        self.names = {a["id"]: a["name"] for a in load_catalog()}
+        self.nizho = os.path.abspath(__file__)
+        self.rows = []
+        self.ran = {}        # id: how it ended, for the notification
+        self.rest = None     # bytes of the apps not started yet; None: not known
+        self.now = None      # the app being installed
+        self.sizer = None
+        self.resize = True
+        self.saved = 0
+        self.unsaved = False   # progress that came too soon after the last write
+        try:
+            with open(_queue_file("json"), encoding="utf-8") as f:
+                old = [{"id": r["id"], "state": r["state"], "done": int(r["done"]), "total": int(r["total"]),
+                        "reason": str(r["reason"]), "message": str(r["message"])}
+                       for r in json.load(f)["apps"] if r["id"] in self.names and r["state"] in STATES]
+        except (OSError, ValueError, KeyError, TypeError):
+            old = []
+        if any(r["state"] != "ready" for r in old):
+            self.rows = old
+        for row in self.rows:
+            if row["state"] in ("waiting", "downloading"):
+                self.end(row, "stopped")   # unless it is asked for again
+        self.finished = sum(r["done"] for r in self.rows if r["state"] == "ready")
+
+    def end(self, row, state, fetched=0, message=""):
+        row.update(state=state, done=fetched, total=fetched, message=message,
+                   reason=_reason(message) if state == "failed" else "")
+
+    def save(self, always=True):
+        self.unsaved = not always and time.monotonic() - self.saved < 0.4
+        if self.unsaved:
+            return
+        self.saved = time.monotonic()
+        done, total = self.finished, self.rest
+        if self.now:
+            done += self.now["done"]
+        if total is not None:
+            total = max(done, self.finished + total + (self.now["expected"] if self.now else 0))
+        path = _queue_file("json")
+        try:
+            with os.fdopen(os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump({"version": 1, "done": done, "total": total, "apps": self.rows}, f)
+            os.replace(path + ".new", path)
+        except OSError:   # a full disk: the apps go on, and the next write tries again
+            self.unsaved = True
+
+    def take(self, requests):
+        """Carry out the request lines and empty the file."""
+        requests.seek(0)
+        lines = requests.read().split("\n")
+        requests.truncate(0)
+        for line in lines:
+            word, _, app_id = line.partition(" ")
+            if app_id not in self.names or word not in ("add", "stop"):
+                continue
+            row = next((r for r in self.rows if r["id"] == app_id), None)
+            if word == "add":
+                if row is None:
+                    row = {"id": app_id}
+                    self.rows.append(row)
+                elif row["state"] not in ("failed", "stopped"):
+                    continue
+                self.end(row, "waiting")
+                self.resize = True
+            elif row and row["state"] == "waiting":
+                self.end(row, "stopped")
+                self.resize = True
+            elif row and self.now and self.now["row"] is row:
+                self.now["stop"] = True
+        if any(lines):
+            self.save()
+
+    def waiting(self):
+        return [r for r in self.rows if r["state"] == "waiting"]
+
+    def tick(self):
+        """New requests, and the answer to the size question when it is there."""
+        with _requests() as requests:
+            self.take(requests)
+        if self.resize:
+            self.drop_size()
+            ids = [r["id"] for r in ([self.now["row"]] if self.now else []) + self.waiting()]
+            self.resize = False
+            if not self.waiting():
+                self.rest = 0
+            else:
+                self.sizer = (subprocess.Popen([self.nizho, "size", *ids], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                               text=True, start_new_session=True), time.monotonic() + 60)
+        if self.sizer and (self.sizer[0].poll() is not None or time.monotonic() > self.sizer[1]):
+            code = self.sizer[0].poll()   # None: it took too long
+            words = self.drop_size().split()
+            answered = code == 0 and words[:1] == [SIZE_TAG]
+            self.rest = int(words[1]) if answered else None
+            if answered and self.now:   # the answer includes what this app still has to fetch
+                self.rest = max(0, self.rest - (self.now["expected"] - self.now["parts"]))
+            self.save()
+
+    def drop_size(self):
+        """End the size question, if one is open, and return what it said."""
+        if not self.sizer:
+            return ""
+        proc = self.sizer[0]
+        self.sizer = None
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        return proc.communicate()[0]
+
+    def progress(self, line):
+        words = line.split()
+        if len(words) < 5 or words[0] != PROGRESS_TAG:
+            return
+        done, total, step = int(words[1]), int(words[2]), int(words[3])
+        now = self.now
+        if now["step"] is None and self.rest is not None:
+            self.rest = max(0, self.rest - total)   # this app is no longer among those not started
+        if step != now["step"]:
+            now["step"], now["parts"] = step, done   # what the finished parts fetched
+        now["done"], now["expected"] = done, total
+        now["row"].update(done=done, total=total)
+        self.save(always=False)
+
+    def install(self, row):
+        self.now = now = {"row": row, "done": 0, "expected": 0, "parts": 0, "step": None, "stop": False}
+        row["state"] = "downloading"
+        self.save()
+        with tempfile.TemporaryFile("w+") as errors, selectors.DefaultSelector() as ready:
+            child = subprocess.Popen([self.nizho, "install", row["id"], "--yes", "--progress"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=errors, start_new_session=True,
+                                     env={**os.environ, "LC_ALL": "C.UTF-8"})
+            ready.register(child.stdout, selectors.EVENT_READ)
+            text, kill_at, ended = b"", None, False
+            while not ended:
+                if ready.select(0.3):
+                    piece = os.read(child.stdout.fileno(), 65536)
+                    ended = not piece
+                    *lines, text = (text + piece).split(b"\n")
+                    for line in lines:
+                        self.progress(line.decode(errors="replace"))
+                if child.poll() is not None and not ready.select(0):
+                    ended = True
+                self.tick()
+                if self.unsaved:
+                    self.save(always=False)
+                if now["stop"] and child.poll() is None:
+                    if kill_at is None:
+                        os.killpg(child.pid, signal.SIGTERM)
+                        kill_at = time.monotonic() + 3
+                    elif time.monotonic() > kill_at:
+                        os.killpg(child.pid, signal.SIGKILL)
+            child.stdout.close()
+            child.wait()
+            errors.seek(0)
+            message = (errors.read().strip().splitlines() or [""])[-1]
+        installed = _installed(row["id"])   # whatever the child said, also after Stop
+        if self.sizer:                       # asked while this app was still to fetch
+            self.drop_size()
+            self.resize = True
+        self.now = None
+        state = "ready" if installed else "stopped" if now["stop"] else "failed"
+        fetched = now["done"] if installed else now["parts"]
+        self.finished += fetched
+        self.end(row, state, fetched if installed else 0, message if state == "failed" else "")
+        self.ran[row["id"]] = state
+        if not installed:
+            self.resize = True
+        self.save()
+
+    def work(self):
+        # Only the first size is waited for. A later one comes in beside the install, so that
+        # no app has to wait for it.
+        self.tick()
+        while self.sizer:
+            time.sleep(0.1)
+            self.tick()
+        while True:
+            self.tick()
+            if self.waiting():
+                row = self.waiting()[0]
+                if _installed(row["id"]):
+                    self.end(row, "ready")
+                    self.ran[row["id"]] = "ready"
+                    self.save()
+                else:
+                    self.install(row)
+                continue
+            self.drop_size()
+            self.rest = 0
+            self.save()
+            self.tell()
+            with _requests() as requests:
+                self.take(requests)
+                if not self.waiting():
+                    self.lock.close()   # still holding the requests, so none can slip in between
+                    return
+
+    def tell(self):
+        ready, failed = ([self.names[i] for i, how in self.ran.items() if how == state] for state in ("ready", "failed"))
+        self.ran = {}
+        said = _notification(ready, failed)
+        window = _try_lock("window")
+        if window:
+            window.close()
+            if said:
+                _notify(*said)
+
+
+def cmd_queue(args):
+    if args == ["--run"]:
+        # Whoever asks "is it running?" holds the lock for an instant, so one try is not enough.
+        for _ in range(20):
+            lock = _try_lock("lock")
+            if lock:
+                Queue(lock).work()
+                break
+            time.sleep(0.05)
+        return
+    stop = args[:1] == ["--stop"]
+    names = args[1:] if stop else args
+    if not names or any(n.startswith("-") for n in names) or (stop and len(names) != 1):
+        die("usage: nizho queue APP... | nizho queue --stop APP")
+    catalog = load_catalog()
+    apps = [find(n, catalog) or die(f"no app called {n}. Try: nizho search") for n in names]
+    ids = dict.fromkeys(app["id"] for app in apps)
+    if not stop:
+        _ask("".join(f"add {i}\n" for i in ids))
+        return
+    with _requests() as requests:
+        if not _runner_is_up():
+            die("nothing is being installed.")
+        requests.write("".join(f"stop {i}\n" for i in ids))
+
+
 def cmd_list(_args):
     code, out, err = flatpak("list", "--user", "--app", "--columns=name,application", capture=True)
     if code != 0:
@@ -540,7 +966,7 @@ def cmd_list(_args):
     print(out.strip() or "No apps installed with nizho yet.")
 
 
-COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list}
+COMMANDS = {"install": cmd_install, "size": cmd_size, "remove": cmd_remove, "update": cmd_update, "search": cmd_search, "info": cmd_info, "list": cmd_list, "queue": cmd_queue}
 
 
 def main(argv):

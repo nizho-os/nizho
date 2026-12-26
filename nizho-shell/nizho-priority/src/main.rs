@@ -234,7 +234,79 @@ pub async fn debounce<T>(rx: &mut mpsc::UnboundedReceiver<T>, window: Duration) 
     }
 }
 
+/// Finds the process behind a D-Bus sender name. The service asks the bus itself
+/// (`GetConnectionUnixProcessID`); tests hand in a fixed answer.
+type PidLookup = Arc<dyn Fn(String) -> Pin<Box<dyn std::future::Future<Output = Option<u32>> + Send>> + Send + Sync>;
+
+/// The window managers that may say which window is in front. A path is accepted only under /usr/bin.
+const WINDOW_MANAGERS: [&str; 2] = ["kwin_wayland", "nizhowm"];
+
+/// Is the process `pid` one of them? `proc_root` is /proc (a temporary tree in tests).
+/// kwin_wayland carries a file capability, so its own user cannot read its exe link; then the short
+/// name in comm decides, and a program can set that name for itself. This keeps other programs from
+/// naming a front window by mistake or with one plain call. It is no wall against code that runs as
+/// the same user.
+fn is_window_manager(proc_root: &Path, pid: u32) -> bool {
+    let base = proc_root.join(pid.to_string());
+    if let Ok(exe) = std::fs::read_link(base.join("exe")) {
+        let exe = exe.to_string_lossy();
+        let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
+        return WINDOW_MANAGERS.iter().any(|name| exe == format!("/usr/bin/{name}"));
+    }
+    std::fs::read_to_string(base.join("comm")).is_ok_and(|comm| WINDOW_MANAGERS.contains(&comm.trim()))
+}
+
+/// Who may name the front window. A sender that passed is remembered: the bus never gives a unique name
+/// to a second program, and without a lookup in between, window changes stay in the order they came.
+struct FrontSender {
+    lookup: PidLookup,
+    proc_root: PathBuf,
+    known: Mutex<Option<String>>,
+    /// The short names of the programs that were refused, so that each is logged once.
+    refused: Mutex<Vec<String>>,
+}
+
+/// More refused names than this are not logged: anyone can call, under any name.
+const REFUSED_LOGGED: usize = 8;
+
+impl FrontSender {
+    fn new(lookup: PidLookup, proc_root: impl Into<PathBuf>) -> Self {
+        Self { lookup, proc_root: proc_root.into(), known: Default::default(), refused: Default::default() }
+    }
+
+    async fn accepts(&self, sender: &str) -> bool {
+        if self.known.lock().unwrap().as_deref() == Some(sender) {
+            return true;
+        }
+        let pid = (self.lookup)(sender.to_string()).await.filter(|pid| *pid > 0);
+        let ok = pid.is_some_and(|pid| is_window_manager(&self.proc_root, pid));
+        if ok {
+            *self.known.lock().unwrap() = Some(sender.to_string());
+            tracing::info!("the window manager (process {}) says which window is in front", pid.unwrap_or_default());
+        } else if let Some(line) = self.refusal(pid) {
+            tracing::warn!("{line}");
+        }
+        ok
+    }
+
+    /// The line for the log when a program is refused, once for each name. If the real window manager were
+    /// refused, no app would be put in front, so that must be seen.
+    fn refusal(&self, pid: Option<u32>) -> Option<String> {
+        let comm = pid.and_then(|pid| std::fs::read_to_string(self.proc_root.join(pid.to_string()).join("comm")).ok());
+        let name = comm.map_or_else(|| "unknown".to_string(), |c| c.trim().to_string());
+        let mut refused = self.refused.lock().unwrap();
+        if refused.len() >= REFUSED_LOGGED || refused.contains(&name) {
+            return None;
+        }
+        let line = format!("refused {name:?} (process {}): only the window manager may say which window is in front. \
+            If this is the window manager, the app in front gets no priority", pid.unwrap_or_default());
+        refused.push(name);
+        Some(line)
+    }
+}
+
 struct Priority {
+    front: FrontSender,
     screen_tx: mpsc::UnboundedSender<watch::Request>,
     pid_tx: mpsc::UnboundedSender<i32>,
     manual_tx: mpsc::UnboundedSender<bool>,
@@ -246,8 +318,15 @@ struct Priority {
 #[interface(name = "org.nizho.Priority")]
 impl Priority {
     /// The process id of the window now in front. KWin sends a plain integer, so the argument is `i`.
-    async fn focused(&self, pid: i32) {
+    /// Only the window manager may call it: any other program on the session bus could name itself the
+    /// front app and step out of the battery saver's limits.
+    async fn focused(&self, pid: i32, #[zbus(header)] hdr: zbus::message::Header<'_>) -> zbus::fdo::Result<()> {
+        let sender = hdr.sender().map(|s| s.to_string()).unwrap_or_default();
+        if !self.front.accepts(&sender).await {
+            return Err(zbus::fdo::Error::AccessDenied("only the window manager may say which window is in front".into()));
+        }
         let _ = self.pid_tx.send(pid);
+        Ok(())
     }
 
     /// The battery saver switch (the manual flag). It can only be turned on while the laptop runs on battery,
@@ -286,6 +365,17 @@ impl Priority {
     async fn active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
     }
+}
+
+fn bus_pid_lookup(conn: Connection) -> PidLookup {
+    Arc::new(move |sender: String| {
+        let conn = conn.clone();
+        Box::pin(async move {
+            let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
+            let name = zbus::names::BusName::try_from(sender).ok()?;
+            dbus.get_connection_unix_process_id(name).await.ok()
+        })
+    })
 }
 
 const PROFILES: [(&str, &str); 2] = [
@@ -472,6 +562,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .at(
             OBJ_PATH,
             Priority {
+                front: FrontSender::new(bus_pid_lookup(conn.clone()), "/proc"),
                 screen_tx,
                 pid_tx,
                 manual_tx,

@@ -100,7 +100,7 @@ impl Enforcement {
             Row {
                 name: "Encrypted DNS",
                 detail: if self.dns_user_off {
-                    "Unencrypted on this network (your choice)".into()
+                    "Unencrypted on this network (set for this network)".into()
                 } else if self.dns_paused {
                     "Paused for this network's sign-in page".into()
                 } else if self.dns_vpn {
@@ -117,7 +117,7 @@ impl Enforcement {
                 },
                 active: self.dns_ok,
             },
-            Row { name: "Computer name", detail: if self.hostname { "Kept as chosen in setup".into() } else { "Not as chosen in setup".into() }, active: self.hostname },
+            Row { name: "Computer name", detail: if self.hostname { "Nizho keeps the saved name".into() } else { "No usable name is saved".into() }, active: self.hostname },
             Row { name: "Temporary IPv6 addresses", detail: if self.ipv6 { "On".into() } else { "Off".into() }, active: self.ipv6 },
             Row { name: "Sandboxed browser", detail: self.browser_detail.clone(), active: self.browser_ok },
             Row { name: "Firewall", detail: if self.firewall { "Rejects incoming connections".into() } else { "Needs attention".into() }, active: self.firewall },
@@ -193,6 +193,9 @@ pub struct Event {
     pub cat: String,
     pub ev: String,
     pub msg: String,
+    /// The sentences for a notice, on an event the person is told about.
+    #[serde(default)]
+    pub say: Option<String>,
 }
 
 impl Event {
@@ -339,6 +342,25 @@ impl Notifier {
     }
 }
 
+/// The notice for choices nizhod saw for the first time, and the time up to which they are told.
+/// nizhod writes each of them once (nizhod/src/record.rs), so none is repeated here, and none waits
+/// for `NOTIFY_MIN_GAP_SECS`. Events of the running second stay for the next look: another one can
+/// still be written in it.
+pub fn choice_notice(events: &[Event], told_until: u64, now: u64) -> Option<(Notification, u64)> {
+    let new: Vec<&Event> = events.iter().filter(|e| e.ev == "choice" && e.ts > told_until && e.ts < now && e.say.is_some()).collect();
+    let last = new.iter().map(|e| e.ts).max()?;
+    let body = new.iter().filter_map(|e| e.say.clone()).collect::<Vec<_>>().join("\n");
+    let summary = if let [one] = new[..] { one.msg.clone() } else { format!("{} settings changed from default", new.len()) };
+    Some((Notification { summary, body, critical: false }, last))
+}
+
+/// What the file with that time holds. Without it, as after an update or for a new account, the
+/// choices since this computer started are told: nizhod can see one before anybody signs in.
+pub fn told_until(file: Option<&str>, uptime: &str, now: u64) -> u64 {
+    let up = || uptime.split('.').next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    file.and_then(|t| t.trim().parse().ok()).unwrap_or_else(|| now.saturating_sub(up()))
+}
+
 // ── sign-in pages (captive portals) ──────────────────────────────────────────
 
 /// NetworkManager's NMConnectivityState values the tray cares about.
@@ -400,6 +422,11 @@ pub struct PortalOffer {
 pub const ACTION_PAUSE: &str = "pause";
 pub const ACTION_DECLINE: &str = "no";
 
+/// While the first-apps window is on its Wi-Fi page it asks the same question itself.
+pub fn offer_now(action: PortalAction, window_is_asking: bool) -> bool {
+    action == PortalAction::Offer && !window_is_asking
+}
+
 pub fn portal_offer(connection: &str) -> PortalOffer {
     PortalOffer {
         summary: "This network needs a sign-in page".to_string(),
@@ -411,6 +438,12 @@ pub fn portal_offer(connection: &str) -> PortalOffer {
     }
 }
 
+/// The body of a notification for the desktop, which reads `<b>`, `<img>` and `&amp;` in it as markup.
+/// Every body goes through here: it can hold a name that a network or another person chose.
+pub fn as_text(body: &str) -> String {
+    body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// A connection name as shown in a notification. The name is chosen by the
 /// network, so control characters are replaced and the length is bounded.
 fn shown_name(name: &str) -> String {
@@ -419,33 +452,8 @@ fn shown_name(name: &str) -> String {
     out
 }
 
-/// Arguments for `nmcli` that switch encrypted DNS off on the running
-/// connection only. The saved profile is not touched, and the setting ends when
-/// the link goes down. (resolvectl is not used: NetworkManager overwrites it.)
-/// nizhod sends every name to the encrypted server alone (the "~." routing
-/// domain), so the paused connection gets "~." too, or the sign-in page's name
-/// would still go only to a server the network blocks. NetworkManager refuses the
-/// whole change for a family whose method takes no search domain (IPv6 disabled),
-/// so `methods` is what `methods_args` printed: the IPv4 method, then the IPv6 one.
-/// When it could not be read, only IPv4 gets the domain.
-pub fn pause_args(iface: &str, methods: Option<&str>) -> Vec<String> {
-    let mut lines = methods.unwrap_or("auto").lines().map(str::trim);
-    let (ipv4, ipv6) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
-    let mut args = vec!["device", "modify", iface, "connection.dns-over-tls", "no"];
-    if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
-    if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
-    args.into_iter().map(String::from).collect()
-}
-
-/// Arguments for `nmcli` that print the UUID of the connection on an interface.
-pub fn uuid_args(iface: &str) -> Vec<String> {
-    ["-g", "GENERAL.CON-UUID", "device", "show", iface].map(String::from).to_vec()
-}
-
-/// Arguments for `nmcli` that print a connection's IPv4 and IPv6 methods, one per line.
-pub fn methods_args(uuid: &str) -> Vec<String> {
-    ["-g", "ipv4.method,ipv6.method", "connection", "show", "uuid", uuid].map(String::from).to_vec()
-}
+#[cfg(test)]
+use nizho_shell_common::dns_pause::pause_args;
 
 /// Arguments for `nmcli` that re-apply the saved profile to the running connection.
 pub fn reapply_args(iface: &str) -> Vec<String> {
@@ -461,6 +469,24 @@ pub fn sign_in_uri(connectivity_check_uri: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_choice_is_told_once_and_one_made_before_signing_in_too() {
+        let line = |ts: u64, n: &str| format!(r#"{{"ts":{ts},"cat":"dns","ev":"choice","msg":"DNS server set for \u201c{n}\u201d","say":"Names on {n}."}}"#);
+        let log = format!("{}\n{}\n{}\n", line(100, "Home"), r#"{"ts":150,"cat":"dns","ev":"recovered","msg":"Setting confirmed again"}"#, line(200, "Office"));
+        let events = parse_log(&log, 60);
+        let (n, last) = choice_notice(&events, 150, 300).unwrap();
+        assert_eq!((n.summary.as_str(), n.body.as_str(), n.critical, last), ("DNS server set for \u{201c}Office\u{201d}", "Names on Office.", false, 200));
+        assert_eq!(choice_notice(&events, last, 330), None);
+        // Several since the last look: one notice.
+        let (n, last) = choice_notice(&events, 0, 300).unwrap();
+        assert_eq!((n.summary.as_str(), n.body.as_str(), last), ("2 settings changed from default", "Names on Home.\nNames on Office.", 200));
+        // Written in this second: told at the next look, with any other one of that second.
+        assert_eq!(choice_notice(&events, 100, 200), None);
+        // No file yet: from the start of the computer. A file that is no number is no file.
+        assert_eq!((told_until(None, "950.20 3000.1", 1000), told_until(Some("x"), "950.20 1", 1000), told_until(Some("170\n"), "950.20 1", 1000)), (50, 50, 170));
+        assert_eq!(told_until(None, "", 1000), 1000);
+    }
 
     #[test]
     fn freshness_requires_a_completed_recent_check() {
@@ -501,7 +527,7 @@ mod tests {
         assert_eq!(level(&e, false), Level::Warn);
         let mut n = Notifier::new(60, 0);
         assert!(n.evaluate(&[], &e, 1000).is_none(), "no alarm for the user's own choice");
-        assert!(e.rows().iter().any(|r| r.name == "Encrypted DNS" && r.detail.contains("your choice")));
+        assert!(e.rows().iter().any(|r| r.name == "Encrypted DNS" && r.detail == "Unencrypted on this network (set for this network)"));
     }
 
     #[test]
@@ -623,8 +649,8 @@ mod tests {
         let e = enf_all_on();
         // ready/recovered events, no drift → no notification ever
         let evs = vec![
-            Event { ts: 10, cat: "system".into(), ev: "ready".into(), msg: "up".into() },
-            Event { ts: 20, cat: "system".into(), ev: "recovered".into(), msg: "ok".into() },
+            Event { ts: 10, cat: "system".into(), ev: "ready".into(), msg: "up".into(), say: None },
+            Event { ts: 20, cat: "system".into(), ev: "recovered".into(), msg: "ok".into(), say: None },
         ];
         assert_eq!(n.evaluate(&evs, &e, 30), None);
     }
@@ -633,7 +659,7 @@ mod tests {
     fn notifier_fires_once_on_new_drift_then_rate_limits() {
         let mut n = Notifier::new(60, 0);
         let e = enf_all_on();
-        let evs = vec![Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into() }];
+        let evs = vec![Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None }];
         assert_eq!(n.evaluate(&evs, &e, 100), None, "too fresh to judge");
         let first = n.evaluate(&evs, &e, 130);
         assert!(first.is_some());
@@ -642,8 +668,8 @@ mod tests {
         assert_eq!(n.evaluate(&evs, &e, 131), None);
         // a second drift arrives but within the rate-limit window → suppressed
         let evs2 = vec![
-            Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into() },
-            Event { ts: 140, cat: "system".into(), ev: "drift".into(), msg: "again".into() },
+            Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None },
+            Event { ts: 140, cat: "system".into(), ev: "drift".into(), msg: "again".into(), say: None },
         ];
         assert_eq!(n.evaluate(&evs2, &e, 170), None); // 170-130 < 60
     }
@@ -654,15 +680,15 @@ mod tests {
         let mut n = Notifier::new(60, 0);
         let e = enf_all_on();
         let evs = vec![
-            Event { ts: 100, cat: "ipv6".into(), ev: "drift".into(), msg: "could not be confirmed".into() },
-            Event { ts: 100, cat: "ipv6".into(), ev: "recovered".into(), msg: "confirmed again".into() },
+            Event { ts: 100, cat: "ipv6".into(), ev: "drift".into(), msg: "could not be confirmed".into(), say: None },
+            Event { ts: 100, cat: "ipv6".into(), ev: "recovered".into(), msg: "confirmed again".into(), say: None },
         ];
         for t in [100, 130, 160, 400] {
             assert_eq!(n.evaluate(&evs, &e, t), None, "t={t}");
         }
         // A drift in another setting that stays unfixed still warns.
         let mut evs2 = evs.clone();
-        evs2.push(Event { ts: 500, cat: "dns".into(), ev: "drift".into(), msg: "dns drifted".into() });
+        evs2.push(Event { ts: 500, cat: "dns".into(), ev: "drift".into(), msg: "dns drifted".into(), say: None });
         assert_eq!(n.evaluate(&evs2, &e, 510), None);
         assert_eq!(n.evaluate(&evs2, &e, 530).unwrap().body, "dns drifted");
     }
@@ -826,6 +852,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_cannot_give_a_notice_a_form_of_its_own() {
+        let name = "<b>Free</b> <img src=\"file:///a.png\"/> R&D";
+        let plain = "&lt;b&gt;Free&lt;/b&gt; &lt;img src=\"file:///a.png\"/&gt; R&amp;D";
+        let event = Event { ts: 100, cat: "dns".into(), ev: "choice".into(), msg: "DNS server set".into(), say: Some(format!("The server set for \u{201c}{name}\u{201d}.")) };
+        let (notice, _) = choice_notice(&[event], 0, 200).unwrap();
+        for body in [notice.body, portal_offer(name).body] {
+            let shown = as_text(&body);
+            assert!(shown.contains(plain) && !shown.contains('<'), "{shown}");
+        }
+    }
+
+    #[test]
     fn pausing_changes_the_running_connection_only_and_restoring_reapplies() {
         let both = pause_args("wlp2s0", Some("auto\nauto\n"));
         assert_eq!(both, ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no",
@@ -845,5 +883,12 @@ mod tests {
         for bad in ["", "   ", "file:///etc/passwd", "ftp://x", "--help", "javascript:alert(1)"] {
             assert_eq!(sign_in_uri(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_tray_stays_quiet_while_the_window_asks() {
+        assert!(offer_now(PortalAction::Offer, false));
+        assert!(!offer_now(PortalAction::Offer, true));
+        assert!(!offer_now(PortalAction::Nothing, false));
     }
 }

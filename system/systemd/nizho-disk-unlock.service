@@ -1,0 +1,13 @@
+[Unit]
+Description=Note how the disk is opened, for Nizho setup and Settings
+# Reading the disk's header needs root. This writes one word to /run/nizho/disk-unlock (system/nizho-sign-in).
+# Setup starts on tty1 and reads it.
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15s
+ExecStart=/usr/libexec/nizho-sign-in disk
+
+[Install]
+WantedBy=multi-user.target

@@ -47,7 +47,7 @@ pub fn ago(secs: u64) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
+pub enum Row { Checking, Configured, Changed, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
 
 impl Row {
     /// The words for the state.
@@ -55,6 +55,8 @@ impl Row {
         match self {
             Row::Checking => "Checking…",
             Row::Configured => "Configured",
+            // A choice of the person's own is in use. Neither in place nor a fault.
+            Row::Changed => "Changed from default",
             Row::Attention => "Needs attention",
             Row::Unavailable => "Unavailable",
             Row::Stale => "Not recently checked",
@@ -72,7 +74,7 @@ impl Row {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Row::Vpn => Some(VPN_DNS_NOTE),
-            Row::OffHere => Some("You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."),
+            Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. Other networks still require encryption."),
             Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."),
             Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
             _ => None,
@@ -94,7 +96,17 @@ pub fn exceptions_note(phone: bool, remote: bool) -> Option<&'static str> {
     }
 }
 
-/// "6 of 6 settings in place", "5 of 6 in place, 1 needs attention", or that nothing can be checked.
+/// Phone linking or remote login in one word. The service says "not on" also while the firewall is
+/// not confirmed, and an old answer may have changed: on or off is said only while it is confirmed.
+pub fn home_words(on: bool, firewall: Row) -> &'static str {
+    match (firewall, on) {
+        (Row::Configured, true) => "On",
+        (Row::Configured, false) => "Off",
+        _ => "Not confirmed",
+    }
+}
+
+/// "6 of 6 settings in place", "4 of 6 in place, 1 changed, 1 needs attention", or that nothing can be checked.
 pub fn summary_title(states: &[Row]) -> String {
     if states.iter().all(|s| matches!(s, Row::Unavailable)) {
         return "Can't check right now".to_string();
@@ -104,13 +116,17 @@ pub fn summary_title(states: &[Row]) -> String {
     }
     let n = states.len();
     let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
+    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::Paused | Row::Blocked)).count();
+    let changed = states.iter().filter(|s| matches!(s, Row::Changed | Row::OffHere)).count();
+    if attention + changed == 0 { return format!("{in_place} of {n} settings in place"); }
+    let mut words = format!("{in_place} of {n} in place");
+    if changed > 0 { words += &format!(", {changed} changed"); }
     match attention {
-        0 if in_place == n => format!("{n} of {n} settings in place"),
-        0 => format!("{in_place} of {n} settings in place"),
-        1 => format!("{in_place} of {n} in place, 1 needs attention"),
-        a => format!("{in_place} of {n} in place, {a} need attention"),
+        0 => {}
+        1 => words += ", 1 needs attention",
+        a => words += &format!(", {a} need attention"),
     }
+    words
 }
 
 /// How nizhod's DNS status is shown in the list. A server that can't be reached
@@ -128,6 +144,20 @@ pub fn dns_row(status: &DnsStatus) -> Row {
     }
 }
 
+/// The same with what nizhod says about the network's own server: one the person chose is a change
+/// and no fault, and one that does not answer, or is asked beside a VPN's, needs them. Without that record the status decides.
+fn dns_state(s: &DashboardState) -> Row {
+    if crate::dns::dns_own_silent(s) || crate::dns::dns_own_beside_vpn(s) { Row::Blocked } else if crate::dns::dns_changed(s) { Row::Changed } else { dns_row(&s.dns_status) }
+}
+
+/// The computer's name when the person gave it one, and the one it had: (name, default, the default
+/// was chosen in setup). None when it has the default, or nizhod does not say.
+pub fn own_name(s: &DashboardState) -> Option<(&str, &str, bool)> {
+    let entry = s.settings.iter().find(|e| e.get("id").is_some_and(|v| v == "hostname") && e.get("chosen").is_some_and(|v| v == "yes"))?;
+    let text = |key: &str| entry.get(key).map(String::as_str).filter(|v| !v.is_empty());
+    Some((text("in_use")?, text("default")?, text("setup") == Some("yes")))
+}
+
 /// The six settings in the order they are listed: DNS, network address, computer
 /// name, IPv6, sandboxed browser, firewall. An old check confirms nothing.
 pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
@@ -139,8 +169,10 @@ pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
         (SandboxStatus::Unknown(_), _) | (_, BrowserSandbox::Unknown(_)) => Row::Checking,
         (st, br) => b(st.is_active() && br.is_isolated()),
     };
+    // A name of the person's own is a change and no fault.
+    let name_state = if s.hostname_privacy && own_name(s).is_some() { Row::Changed } else { b(s.hostname_privacy) };
     let stale = !s.check_is_fresh_at(now);
-    [dns_row(&s.dns_status), b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)]
+    [dns_state(s), b(s.mac_randomization), name_state, b(s.ipv6_privacy), sandbox, b(s.firewall)]
         .map(|st| if stale && st != Row::Checking { Row::Stale } else { st })
 }
 
@@ -170,10 +202,16 @@ mod tests {
         assert_eq!(summary_title(&[Attention, Configured, Configured, Configured, Configured, Configured]),
                    "5 of 6 in place, 1 needs attention");
         assert_eq!(summary_title(&[OffHere, Attention, Configured, Configured, Configured, Configured]),
-                   "4 of 6 in place, 2 need attention");
+                   "4 of 6 in place, 1 changed, 1 needs attention");
+        // Allowed by the person: neither in place nor a fault.
+        assert_eq!(summary_title(&[OffHere, Configured, Configured, Configured, Configured, Configured]),
+                   "5 of 6 in place, 1 changed");
         // Stale rows are not counted as in place.
         assert_eq!(summary_title(&[Stale, Configured, Configured, Configured, Configured, Configured]),
                    "5 of 6 settings in place");
+        // A choice of the person's own is counted as one, and hides nothing that needs them.
+        assert_eq!(summary_title(&[Configured, Configured, Changed, Configured, Configured, Configured]), "5 of 6 in place, 1 changed");
+        assert_eq!(summary_title(&[Changed, Changed, Attention, Configured, Configured, Configured]), "3 of 6 in place, 2 changed, 1 needs attention");
         assert_eq!(summary_title(&[Unavailable; 6]), "Can't check right now");
         assert_eq!(exceptions_note(false, false), None);
         assert_eq!(exceptions_note(true, false), Some("phone link on at home"));
@@ -207,6 +245,29 @@ mod tests {
     }
 
     #[test]
+    fn allowed_unencrypted_dns_needs_attention_only_when_its_server_does_not_answer() {
+        let mut s = DashboardState { available: true, last_check: 1_000, mac_randomization: true, dns_status: DnsStatus::ForcedPlaintext, ..Default::default() };
+        let mut own: std::collections::HashMap<String, String> = [("id", "dns"), ("here", "allowed"), ("here_own", "10.0.2.53"), ("test", "answered")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        s.settings = vec![own.clone()];
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Changed);
+        // A service that does not say which network: still the person's choice.
+        s.settings = Vec::new();
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::OffHere);
+        own.insert("test".into(), "failed".into());
+        s.settings = vec![own];
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Blocked);
+        // Asked beside a VPN that brings its own DNS server: that is not what was chosen.
+        s.settings[0].insert("test".into(), "answered".into());
+        s.settings[0].insert("beside_vpn".into(), "yes".into());
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Blocked);
+        s.settings[0].remove("beside_vpn");
+        // Encrypted, and no server of the network's own is asked: in place.
+        s.settings[0].insert("here_own".into(), String::new());
+        s.dns_status = DnsStatus::Encrypted;
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Configured);
+    }
+
+    #[test]
     fn each_dns_status_has_its_row_and_only_encrypted_is_configured() {
         assert_eq!(dns_row(&DnsStatus::Encrypted), Row::Configured);
         assert_eq!(dns_row(&DnsStatus::ServerUnreachable), Row::Blocked);
@@ -229,7 +290,7 @@ mod tests {
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
         // A VPN's own DNS is not counted as in place and is not a fault either.
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
-        assert_eq!(crate::dns::dns_box_mode(&DnsStatus::VpnDns), None, "nothing to allow or restore");
+        assert_eq!(crate::dns::dns_choice(&DashboardState { available: true, dns_status: DnsStatus::VpnDns, ..Default::default() }), None, "nothing to allow or restore");
         assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
     }
 

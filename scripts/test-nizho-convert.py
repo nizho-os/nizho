@@ -658,6 +658,90 @@ class NizhoConvertTest(unittest.TestCase):
             mod.convert_one(src, "smaller-image")
         self.assertEqual(self.names(), ["flat.png"])
 
+    def fake_notifier(self):
+        """A notify-send that writes what it was asked to show, and the environment that finds it."""
+        bin_dir = self.dir / "bin"
+        bin_dir.mkdir()
+        log = self.dir / "shown.txt"
+        tool = bin_dir / "notify-send"
+        tool.write_text(f'#!/bin/sh\nfor a in "$@"; do title="$body"; body="$a"; done\nprintf \'%s | %s\\n\' "$title" "$body" >> {log}\n')
+        tool.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "NIZHO_CONVERT_QUIET"}
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        return env, log
+
+    def test_a_file_that_cannot_get_smaller_is_not_reported_as_a_failure(self):
+        from PIL import Image
+        src = self.dir / "flat.png"
+        Image.new("RGB", (8, 8), "white").save(src, optimize=True)
+        env, log = self.fake_notifier()
+        r = convert("smaller", str(src), env=env)
+        self.assertEqual(r.returncode, 1, r.stderr)    # no file was made, which a caller can see
+        shown = log.read_text()
+        self.assertIn("Already as small as this level makes it | flat.png: it is already as small as this makes it", shown)
+        self.assertNotIn("Couldn't", shown + r.stderr)
+        self.assertEqual(self.names(), ["bin", "flat.png", "shown.txt"])
+
+    def test_a_file_name_gives_a_notice_no_form_of_its_own(self):
+        """The desktop reads <b> and <img> in a notice. A file's name can come from anywhere."""
+        env, log = self.fake_notifier()
+        name = '<b>big<b> <img src="x.png"> R&D.txt'
+        shown = '&lt;b&gt;big&lt;b&gt; &lt;img src="x.png"&gt; R&amp;D.txt'
+        notes = self.dir / name
+        notes.write_text("hello\n" * 20)
+        self.assertEqual(convert("smaller", str(notes), env=env).returncode, 1)
+        self.assertIn(shown, log.read_text())
+        self.assertNotIn("<", log.read_text())
+        log.write_text("")
+        subprocess.run([sys.executable, str(SCRIPT), "--notify-wait", str(notes), "Converted"], env=env, timeout=20, check=False)
+        self.assertEqual(log.read_text().strip(), f"Converted | Saved as {shown}")
+
+    def test_a_real_failure_still_says_it_could_not_convert(self):
+        env, log = self.fake_notifier()
+        notes = self.dir / "notes.txt"
+        notes.write_text("hello\n" * 20)
+        r = convert("smaller", str(notes), env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Couldn't convert everything", log.read_text())
+
+    def test_damaged_pictures_are_told_in_plain_words(self):
+        """Every way a picture is read, with a file that is not a picture and with one cut short."""
+        env, log = self.fake_notifier()
+        good = self.noisy("good.jpg", "JPEG")
+        whole = good.read_bytes()
+        said = set()
+        for ext, head in (("jpg", whole[:len(whole) // 2]), ("png", None), ("webp", None), ("avif", b"\0\0\0 ftypavif" + bytes(200))):
+            bad = self.dir / f"broken.{ext}"
+            bad.write_bytes(head or b"not a picture at all")
+            to = "webp" if ext == "png" else "png"
+            for args in ((to, bad), ("smaller", bad), ("resize", "50%", bad), ("rotate", bad, "right"), ("pdf-combine", good, bad)):
+                if ext == "avif" and args[0] in ("smaller", "resize", "rotate"):
+                    continue        # not offered for AVIF
+                r = convert(*map(str, args), env=env)
+                shown = log.read_text().splitlines()[-1]
+                self.assertEqual(r.returncode, 1, args)
+                if args[0] != "resize":        # which has never named the file
+                    self.assertIn(f"broken.{ext}: ", shown, args)
+                self.assertRegex(shown, r"it isn't a picture this can read$|the picture looks damaged or cut short$", args)
+                said.add(shown.rsplit(": ", 1)[-1])
+                for leak in ("PIL", "Error", "0x", "bytes not", str(self.dir) + "/"):
+                    self.assertNotIn(leak, shown + r.stderr, args)
+        self.assertEqual({s.split("| ")[-1] for s in said}, {"it isn't a picture this can read", "the picture looks damaged or cut short"})
+
+    def test_what_the_picture_library_says_is_put_in_plain_words(self):
+        from PIL import Image
+        mod = load_script()
+        damaged = "the picture looks damaged or cut short"
+        for text in ("Truncated File Read", "image file is truncated (3 bytes not processed)", "image file is truncated",
+                     "broken data stream when reading image file", "unrecognized data stream contents when reading image file"):
+            self.assertEqual(mod.picture_problem(OSError(text)), damaged, text)
+        self.assertEqual(mod.picture_problem(Image.DecompressionBombError("Image size (9 pixels) exceeds limit")),
+                         "the picture is larger than this can open")
+        # A full drive or a bug is not called a damaged picture.
+        self.assertEqual(mod.picture_problem(OSError(28, "No space left on device")), "there is no space left on a drive it needed")
+        self.assertEqual(mod.picture_problem(OSError("encoder error -2 when writing image file")), "the new picture could not be written")
+        self.assertEqual(mod.picture_problem(ValueError("bad mode")), "something in this picture can't be handled")
+
     def test_smaller_picks_the_right_action_for_each_kind(self):
         pic = self.noisy("photo.jpg", "JPEG")
         txt = self.dir / "notes.txt"
@@ -1056,6 +1140,26 @@ class ZipAndLevelsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("light, medium, strong", r.stderr)
         self.assertEqual([n for n in self.names() if "smaller" in n], [])
+
+    @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
+    def test_a_pdf_of_phone_photos_gets_smaller_at_every_level(self):
+        # 3000x2000 JPEGs placed at 200 dpi: Ghostscript's plain "ebook" setting passes them through.
+        from PIL import Image
+        import random
+        rng = random.Random(3)
+        def photo():
+            base = Image.frombytes("RGB", (300, 200), rng.randbytes(180000)).resize((3000, 2000), Image.BICUBIC)
+            return Image.blend(base, Image.frombytes("RGB", (3000, 2000), rng.randbytes(18000000)), 0.12)
+        pdf = self.dir / "photos.pdf"
+        photo().save(pdf, "PDF", save_all=True, append_images=[photo()], resolution=200, quality=92)
+        sizes = [pdf.stat().st_size]
+        for level in ("light", "medium", "strong"):
+            r = convert(f"smaller:{level}", str(pdf))
+            self.assertEqual(r.returncode, 0, f"{level}: {r.stderr}")
+            made = max(self.dir.glob("photos (smaller)*.pdf"), key=lambda p: p.stat().st_mtime_ns)
+            sizes.append(made.stat().st_size)
+        for bigger, smaller in zip(sizes, sizes[1:]):
+            self.assertLess(smaller, bigger * 0.9, sizes)
 
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
     def test_smaller_pdf_levels_step_down(self):

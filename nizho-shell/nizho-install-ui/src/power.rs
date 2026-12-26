@@ -75,12 +75,7 @@ impl PowerLine {
     }
 }
 
-/// Tells a screen reader, without moving the focus.
-pub fn announce(from: &impl IsA<gtk4::Widget>, text: &str) {
-    if let Some(root) = from.root() {
-        root.announce(text, gtk4::AccessibleAnnouncementPriority::Medium);
-    }
-}
+pub use nizho_shell_common::announce;
 
 /// Calls `show` with the battery and charger when `page` comes on screen and every few seconds after
 /// that, until it leaves the screen.

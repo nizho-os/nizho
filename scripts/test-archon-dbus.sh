@@ -4,7 +4,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cargo build --locked --manifest-path "$root/archon-service/Cargo.toml"
 export ARCHON_TEST_BIN="$root/archon-service/target/debug/nizho-archon-service"
-exec dbus-run-session -- bash -eu -o pipefail <<'BUS'
+# The bus gets its own runtime folder, so nothing it starts can reach the desktop's own services.
+run=$(mktemp -d)
+trap 'rm -rf "$run"' EXIT
+XDG_RUNTIME_DIR="$run" dbus-run-session -- bash -eu -o pipefail <<'BUS'
 "$ARCHON_TEST_BIN" --session &
 service=$!
 trap 'kill "$service" 2>/dev/null || true; wait "$service" 2>/dev/null || true' EXIT

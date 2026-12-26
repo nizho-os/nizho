@@ -60,8 +60,8 @@ TestCase {
     function test_lists_and_no_hotspot() {
         var menu = open(), page = menu.pageItem
         compare(menu.width, 440)
-        compare(all(page, "current").map(function (r) { return r.title }), ["Kaveri-5G"])
-        compare(all(page, "other").map(function (r) { return r.title }), ["Kaveri-Guest", "Nila-Home", "Corner Bakery", "Vaigai Street 14"])
+        compare(all(page, "current").map(function (r) { return r.title }), ["Home-5G"])
+        compare(all(page, "other").map(function (r) { return r.title }), ["Home-Guest", "Nila-Home", "Corner Bakery", "Vaigai Street 14"])
         var t = texts(menu)
         verify(t.indexOf("Office VPN") >= 0, t)
         verify(t.indexOf("Airplane mode") >= 0, t)
@@ -123,7 +123,7 @@ TestCase {
         mouseClick(one(page, "share"))
         waitForRendering(menu)
         compare(page.title, "Share this Wi-Fi")
-        compare(page.src.code, "WIFI:S:Kaveri-5G;;")
+        compare(page.src.code, "WIFI:S:Home-5G;;")
         compare(all(page, "other").length, 0)
         menu.back()
         compare(menu.page, "")

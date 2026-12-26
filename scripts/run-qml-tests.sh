@@ -25,6 +25,14 @@ for scale in 1 1.25 1.5 2; do
     printf '%s\n' "$totals" | grep -q ' 0 failed, 0 skipped' || status=1
     printf '%s\n' "$out" | grep '^FAIL' || true
 done
+# The Ribbon Dock's shapes, sizes, overflow, springs and launcher mark (plain JavaScript, so one scale is enough).
+for file in tst_ribbon tst_motion tst_launcher; do
+    out=$(QT_QPA_PLATFORM=offscreen "$runner" -input desktop/nizho-ribbon-dock/tests/$file.qml 2>&1) || status=1
+    totals=$(printf '%s\n' "$out" | grep '^Totals:' | tail -1)
+    printf 'ribbon dock, %s: %s\n' "$file" "$totals"
+    printf '%s\n' "$totals" | grep -q ' 0 failed, 0 skipped' || status=1
+    printf '%s\n' "$out" | grep '^FAIL' || true
+done
 # The sign-in theme must load with no extra module on any import path.
 out=$(env -u QML_IMPORT_PATH -u QML2_IMPORT_PATH QT_QPA_PLATFORM=offscreen "$runner" -input scripts/qml-isolated 2>&1) || status=1
 totals=$(printf '%s\n' "$out" | grep '^Totals:' | tail -1)

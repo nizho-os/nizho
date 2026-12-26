@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Name": "Nizho Crest at the top edge",
+        "Description": "While Crest is there all the time, a push against the top edge opens Crest instead of the hidden top bar.",
+        "EnabledByDefault": true,
+        "License": "GPL-2.0-or-later",
+        "Category": "Accessibility"
+    }
+}

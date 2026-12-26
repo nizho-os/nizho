@@ -79,7 +79,7 @@ See the [GPT fdisk recovery documentation](https://www.rodsbooks.com/gdisk/repai
   and another login. Audio-device removal warnings coincide with the session
   transition; they do not establish Firefox sandbox audio failure.
 - nizhod starts and reports score 100 in this old image. That aggregate does not
-  validate current controls. There are no Firefox/Capsule failures in these
+  validate current controls. There are no Firefox/App Library failures in these
   exported logs, so their hardware regression tests remain open.
 - ABRT and DrKonqi crash-report components start, including a pending-report
   watcher. These lines do not prove anything was uploaded. Release validation

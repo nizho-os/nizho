@@ -1,0 +1,13 @@
+# When you go back a version, two versions with the same kernel change places in the start menu, and ostree does not
+# write their names again. This names the lines at once, so a power cut before the shutdown does not leave the old
+# words on them. ostree sets the time of this folder as the last step of every change, and also when an update has been
+# downloaded; then there is normally nothing to name.
+[Unit]
+Description=Name the versions in the start menu when they change
+
+[Path]
+PathChanged=/ostree/deploy
+Unit=nizho-grub-theme.service
+
+[Install]
+WantedBy=paths.target

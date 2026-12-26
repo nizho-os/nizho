@@ -14,7 +14,10 @@
 #
 # Isolation model:
 #   - /home entirely hidden (tmpfs); ~/Downloads is re-exposed via bind, and
-#     files you have picked in the file dialog appear through the document portal
+#     files you have picked in the file dialog appear through the document portal.
+#     If ~/Downloads is a link, the folder it leads to is shown there instead, and only
+#     that folder (follow_downloads). When it can't be used, a window says why; the
+#     first start with a new folder names it once in a notification.
 #   - Saved profile: ~/.local/share/nizho/firefox-profile is bound read-write
 #     at ~/.mozilla, and its cache ~/.cache/nizho-firefox at ~/.cache/mozilla.
 #     With --private-session neither is bound: both live on the tmpfs, so they
@@ -26,23 +29,32 @@
 #     desktop portal treats the browser as a sandboxed app: the file dialog runs
 #     outside the sandbox and only the files you pick are handed back (through
 #     the document portal folder bound at /run/user/UID/doc). The proxy allows
-#     only the file chooser, one property read, the portal's reply signals,
-#     Firefox's own org.mozilla.firefox.* names (how a second launch reaches
-#     the running window) and its media player name org.mpris.MediaPlayer2.firefox.*
-#     (Crest, quick settings and the media keys show and control what plays; not from
-#     a private session). Everything else on the bus, notifications and screen
-#     sharing included, is refused. A private session runs as its own app,
-#     org.nizho.SandboxedFirefox.Private, so it never sees files picked in the
-#     saved session. Without the proxy, the bus or the document portal folder the
-#     browser starts with no D-Bus at all and uses its own file dialog.
+#     only the file chooser, the camera and screen sharing requests, handing a link
+#     to the app that opens it (signing in to an app often ends that way; Firefox
+#     asks, the desktop only when several apps can open it), reading the
+#     portal's properties, its reply signals, Firefox's own org.mozilla.firefox.*
+#     names (how a second launch reaches the running window) and its media player name
+#     org.mpris.MediaPlayer2.firefox.* (Crest, quick settings and the media keys
+#     show and control what plays; not from a private session). Everything else on
+#     the bus, notifications and opening files in other apps included, is refused.
+#     A private session runs as its own app, org.nizho.SandboxedFirefox.Private,
+#     so it never sees files picked in the saved session. Without the proxy, the bus
+#     or the document portal folder the browser starts with no D-Bus at all and uses
+#     its own file dialog.
 #     Firefox itself never sees /.flatpak-info.
+#   - Camera and screen: only through the portal. Firefox gets no camera device and
+#     not the PipeWire socket, because a program that has that socket can open every
+#     camera without anyone being asked. The desktop's answer about the camera, and a
+#     screen share it was told to remember, hold until the last sandboxed Firefox is
+#     closed (forget_answers). Firefox also asks for each website, unless told to remember.
 #   - The browser runs in a systemd scope named like a Flatpak app (SCOPE), because that
 #     is how KWin tells that a program is sandboxed. KWin then does not offer it the
 #     ways to fake key presses and clicks, read the clipboard in the background or list
 #     other windows. Without a user service manager it starts without this.
 #   - Not restricted: the network (host namespace, so loopback services are
-#     reachable), the rest of the Wayland socket, and the audio sockets (microphone
-#     included). There is no seccomp filter.
+#     reachable), the rest of the Wayland socket, and the PulseAudio socket, which can
+#     record the microphone and what other apps play, and change the sound setup.
+#     There is no seccomp filter.
 #   - /etc allowlisted: resolv.conf, ssl, pki, fonts, localtime, nsswitch — no
 #     NM profiles, no nizhod config, no machine-id
 #   - /run: tmpfs (the host session and system D-Bus sockets are not bound; the
@@ -56,18 +68,258 @@
 #     of the desktop's settings. After switching looks, reopen Firefox.
 #   - New PID, IPC, UTS namespaces; die-with-parent
 
+# The messages use the curly quotes of the desktop's own texts.
+# shellcheck disable=SC1111,SC1112
 set -euo pipefail
 
 BROWSER=/usr/bin/firefox-unwrapped
 HOME="${HOME:?A home directory is required}"
 [[ "$HOME" = /* && "$HOME" != / ]] || { echo 'Invalid home directory' >&2; exit 1; }
 DOWNLOADS="$HOME/Downloads"
-# A symlink such as Downloads -> .. would expose the entire real home.
-[[ ! -L "$DOWNLOADS" ]] || { echo 'Downloads must be a real directory, not a symlink' >&2; exit 1; }
-mkdir -p -- "$DOWNLOADS"
-[[ "$(realpath -e -- "$DOWNLOADS")" = "$(realpath -e -- "$HOME")/Downloads" ]] || {
-    echo 'Downloads resolves outside its expected directory' >&2; exit 1;
+
+# How this start can tell the person something. A terminal gets the text. A start from the desktop gets a window or a
+# notification, and its log only a line without the names of folders. A script must never wait for a click.
+TELL=window
+[[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || TELL=log
+for arg in "$@"; do
+    case "$arg" in
+        --shell|--portal-check) TELL=text; break ;;
+        -headless|--headless|-screenshot|--screenshot|-version|--version|-v|-help|--help|-h) TELL=log ;;
+    esac
+done
+[[ ! -t 2 ]] || TELL=text
+
+# Firefox can't start with this Downloads folder. cant_open CODE REASON TEXT...: the texts are the paragraphs below
+# the first sentence.
+cant_open() {
+    local code="$1" line="Firefox can’t open because $2" window
+    shift 2
+    [[ ! -L "$DOWNLOADS" ]] || echo "nizho-firefox: the Downloads symlink was not used ($code)" >&2
+    window="<b>$(as_text "$line")</b>"
+    echo "$line" >&2
+    for line in "$@"; do
+        line="${line//[[:cntrl:]]/?}"
+        window+="<br><br>$(as_text "$line")"
+        [[ "$TELL" != text ]] || echo "$line" >&2
+    done
+    [[ "$TELL" != window ]] || kdialog --title Firefox --sorry "$window" >/dev/null 2>&1 || true
+    exit 1
 }
+# The window reads its text as HTML, and a link can have any name.
+as_text() {
+    sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' <<<"$1"
+}
+
+# A Downloads link the user made (to a second drive, or to another folder in the home) is followed once,
+# checked, and held open: bubblewrap gets the open folder (--bind-fd), not its name, so nothing that
+# happens to the name afterwards changes what the browser sees.
+# The browser can write in that folder and in its profile, also in earlier runs, and a link it left there could lead
+# anywhere. It runs as the same user, so it can also take away the write permission or fill a drive that later belongs
+# to the system. So a second link is followed only in a few known places it never reaches (link_place).
+DOWNLOADS_ARGS=(--bind "$DOWNLOADS" "$DOWNLOADS")
+DOWNLOADS_FD=
+DOWNLOADS_REAL=
+# link_place FOLDER HOME MNT: may a link in this folder be followed? The home folder itself, or /, /var and /mnt
+# (/home and /mnt are links in the image) while they belong to root and nobody else can write there.
+link_place() {
+    [[ "$1" != "$2" ]] || return 0
+    [[ -z "$1" || "$1" = /var || "$1" = "$3" ]] || return 1
+    [[ "$(stat -c '%u %a' -- "${1:-/}")" =~ ^0\ [0-7]*[0145][0145]$ ]]
+}
+follow_downloads() {
+    local home user mnt goal shown rest part link at='' hops=0 drive='' up root here item real rel='' line
+    local -a deep=() reals=()
+    local again="To use a normal Downloads folder again: in your home folder, delete the link “Downloads” and make a new folder with that name. The files the link leads to stay there."
+    local other="To use another folder: make the link lead to a folder in your home folder or on a drive."
+    local changed='your Downloads folder changed while Firefox was starting.'
+    local mine='If you didn’t put it there, delete it and open Firefox again.'
+    home="$(realpath -e -- "$HOME")"
+    mnt="$(realpath -m /mnt)"
+    goal="$(readlink -- "$DOWNLOADS")" || cant_open 'changed' "$changed" 'Open Firefox again.'
+    shown="Downloads is a link to $goal."
+    [[ "$goal" = /* ]] || goal="$home/$goal"
+    [[ "$goal/" != "$HOME"/* ]] || goal="$home/${goal#"$HOME"}"
+    # "at" is always a real path without links; empty is /.
+    rest="$goal/"
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        rest="${rest#*/}"
+        case "$part" in ''|.) continue ;; ..) at="${at%/*}"; continue ;; esac
+        if [[ ! -L "$at/$part" ]]; then at+="/$part"; continue; fi
+        link_place "$at" "$home" "$mnt" ||
+            cant_open 'second link' 'your Downloads link goes through a second link.' "$shown" \
+                "The second link is $at/$part. Firefox follows a second link only when it lies directly in your home folder or in /mnt." \
+                'To use that folder: make the Downloads link lead straight to it.' "$again"
+        (( ++hops <= 20 )) || cant_open 'too many links' 'your Downloads link goes through too many links.' "$shown" "$other" "$again"
+        link="$(readlink -- "$at/$part")" || cant_open 'changed' "$changed" "$shown" 'Open Firefox again.'
+        [[ "$link" != /* ]] || at=
+        rest="$link/$rest"
+    done
+
+    [[ "$home/" != "$at"/* ]] ||
+        cant_open 'home folder' 'your Downloads link would show it your whole home folder.' "$shown" "$other" "$again"
+    [[ "$at/" != */.* ]] ||
+        cant_open 'hidden folder' 'your Downloads link leads to a hidden folder.' "$shown" \
+            'Programs keep settings and keys in hidden folders, so Firefox doesn’t get one.' "$other" "$again"
+    user="$(id -un 2>/dev/null)" || user="$UID"
+    case "$at" in
+        "$home"/*) ;;
+        "/run/media/$user"/?*) drive="${at#"/run/media/$user/"}"; drive="/run/media/$user/${drive%%/*}" ;;
+        "$mnt"/?*) drive="${at#"$mnt/"}"; drive="$mnt/${drive%%/*}" ;;
+        *) cant_open 'other place' 'your Downloads link leads outside your home folder and your drives.' "$shown" \
+               "Firefox can use a folder in your home folder, or on a drive in /run/media/$user or /mnt." "$again" ;;
+    esac
+    if [[ ! -d "$at" ]]; then
+        up="$at"
+        while [[ ! -e "${up:-/}" ]]; do up="${up%/*}"; done
+        # Nothing is mounted at or below the drive's place: it is not connected, or not opened yet.
+        if [[ -n "$drive" && "$(stat -c %m -- "${up:-/}")/" != "$drive"/* ]]; then
+            line="To use the drive: connect “${drive##*/}”, open it once in Files, then open Firefox again."
+            # Files would open it in /run/media, not here.
+            [[ "$drive" != "$mnt"/* ]] ||
+                line="To use the drive: connect it so that it is at /mnt/${drive##*/}, then open Firefox again."
+            cant_open 'drive not there' 'your Downloads folder is on a drive that isn’t available.' "$shown" "$line" \
+                'To use this computer instead: in your home folder, delete the link “Downloads” and make a new folder with that name. The files on the drive stay there.'
+        fi
+        [[ ! -e "$at" ]] ||
+            cant_open 'not a folder' 'your Downloads link leads to something that isn’t a folder.' "$shown" "$other" "$again"
+        cant_open 'no folder' 'the folder your Downloads link leads to isn’t there or can’t be reached.' "$shown" "$other" "$again"
+    fi
+
+    # "/." can only be opened on a folder, so this never waits for a pipe put in its place.
+    { exec {DOWNLOADS_FD}<"$at/."; } 2>/dev/null ||
+        cant_open 'not readable' 'this account can’t read the folder your Downloads link leads to.' "$shown" \
+            'In Files, the folder’s Properties show who may open it.' "$other" "$again"
+    here="/proc/$$/fd/$DOWNLOADS_FD"
+    # The folder that is open is the one that was checked, or a program changed the way to it in between.
+    [[ "$(readlink -- "$here")" = "$at" ]] ||
+        cant_open 'changed' "$changed" "$shown" 'Open Firefox again.'
+    if [[ ! -O "$here" ]]; then
+        line="$other"
+        case "$(findmnt -nro FSTYPE --target "$at" 2>/dev/null | tail -n 1 || true)" in
+            vfat|exfat|ntfs|ntfs3|fuseblk)
+                line="On this kind of drive, one owner is set for all files when it is connected. Add the option uid=$UID where the drive is set up (often /etc/fstab), then connect it again." ;;
+        esac
+        cant_open 'other user' 'the folder your Downloads link leads to belongs to another user.' "$shown" "$line" "$again"
+    fi
+    # The same folder can have a second name (a bind mount, or a disk that is mounted twice).
+    up="$home"
+    while :; do
+        [[ ! "$here" -ef "${up:-/}" ]] ||
+            cant_open 'home folder' 'your Downloads link would show it your whole home folder.' "$shown" "$other" "$again"
+        [[ -n "$up" ]] || break
+        up="${up%/*}"
+    done
+    # The top of a drive, unless a folder is mounted there under a second name.
+    if [[ "$(stat -c %m -- "$at")" = "$at" ]]; then
+        root="$(findmnt -nro FSROOT --mountpoint "$at" 2>/dev/null | tail -n 1 || true)"
+        [[ "$root" = /?* && "$at" != "/run/media/$user/${drive##*/}" ]] ||
+            cant_open 'whole drive' 'your Downloads link leads to a whole drive.' "$shown" \
+                'To use the drive: make a folder on it, and make the link lead to that folder.' "$again"
+    fi
+    # What the folder holds. Keys, the settings of programs (an old home folder, a Windows user folder, a browser
+    # profile) and a code project: Git runs programs that are stored or named in .git.
+    for item in .ssh .gnupg; do
+        [[ ! -e "$here/$item" && ! -L "$here/$item" ]] ||
+            cant_open 'keys' 'the folder your Downloads link leads to has a folder for keys in it.' "$shown" \
+                "The folder for keys is “$item”. $mine" "$other" "$again"
+    done
+    for item in .mozilla .thunderbird .config .local .var .password-store AppData NTUSER.DAT ntuser.dat \
+                profiles.ini key4.db 'Local State' 'Login Data'; do
+        [[ ! -e "$here/$item" && ! -L "$here/$item" ]] ||
+            cant_open 'settings' 'the folder your Downloads link leads to has settings of programs in it.' "$shown" \
+                "It has “$item”, which Firefox could read and change. $mine" "$other" "$again"
+    done
+    item=.git
+    [[ ! -d "$here/hooks" || ! -e "$here/HEAD" ]] || item=hooks
+    [[ ! -e "$here/$item" && ! -L "$here/$item" ]] ||
+        cant_open 'code project' 'your Downloads link leads to a code project.' "$shown" \
+            "It has “$item”. Git runs programs that are stored or named there, and Firefox could add one. $mine" "$other" "$again"
+
+    # Hidden files and folders are often links to a folder with another name (~/.ssh -> ~/keys).
+    for item in "$home"/.[!.]* "$home"/.{ssh,gnupg,config,local,local/share}/* "$home"/.local/share/nizho/firefox-profile; do
+        real=
+        [[ ! -L "$item" ]] || real="$(readlink -f -- "$item" || true)"
+        # A link to the home folder or above it says nothing about this folder.
+        if [[ "$item" -ef "$here" || "$real/" = "$at"/* ]] ||
+           [[ -n "$real" && "$at/" = "$real"/* && "$home/" != "$real"/* ]]; then
+            hidden_item "${item#"$home/"}"
+        fi
+    done
+    # The same for links deeper in the settings, such as programs that start by themselves. Only what leads into this folder.
+    mapfile -d '' -t deep < <(find -H "$home/.config" "$home/.local/bin" "$home/.local/share" "$home/.local/state" -mindepth 1 -maxdepth 4 \
+        \( -path "$home/.local/share/containers" -o -path "$home/.local/share/flatpak" -o -path "$home/.local/share/Trash" \) -prune \
+        -o -type l -print0 2>/dev/null || true)
+    # These two can be links themselves, which find does not go into.
+    for item in "$home"/.config/autostart/* "$home"/.config/systemd/user/*; do
+        [[ ! -L "$item" ]] || deep+=("$item")
+    done
+    if (( ${#deep[@]} )); then
+        mapfile -d '' -t reals < <(realpath -mqz -- "${deep[@]}" || true)
+        # A link that leads round in a circle has no answer; then each one is asked by itself.
+        if (( ${#reals[@]} != ${#deep[@]} )); then
+            reals=()
+            for item in "${deep[@]}"; do reals+=("$(realpath -mq -- "$item" || true)"); done
+        fi
+        for hops in "${!deep[@]}"; do
+            [[ "${reals[hops]}/" != "$at"/* ]] || hidden_item "${deep[hops]#"$home/"}"
+        done
+    fi
+    # Programs that start by themselves and are named by their path.
+    [[ "$at" != "$home"/* ]] || rel="${at#"$home"}"
+    for item in "$home"/.config/autostart/*.desktop "$home"/.config/systemd/user/*.*; do
+        [[ -f "$item" ]] || continue
+        line="$(grep -a '^[[:space:]]*Exec' -- "$item" 2>/dev/null || true)"
+        [[ "$line" != *"$at/"* && ( -z "$rel" || "$line" != *"$rel/"* ) ]] || hidden_item "${item#"$home/"}"
+    done
+    # Commands: a program put here would run the next time someone types its name.
+    while IFS= read -r -d : item; do
+        [[ "$item" = /* ]] || continue
+        real="$(realpath -mq -- "$item" || true)"
+        [[ "$real/" != "$at"/* ]] ||
+            cant_open 'commands' 'the folder your Downloads link leads to is one that commands are run from.' "$shown" \
+                "That is $item. Firefox could put a program there." "$other" "$again"
+    done <<<"${PATH:-}:$home/bin:"
+    DOWNLOADS_REAL="$at"
+    DOWNLOADS_ARGS=(--bind-fd "$DOWNLOADS_FD" "$DOWNLOADS")
+}
+# Only for follow_downloads, whose variables it uses.
+hidden_item() {
+    cant_open 'hidden item' 'a hidden item in your home folder uses the folder your Downloads link leads to.' "$shown" \
+        "The hidden item is “$1”. Firefox could change what it uses." "$other" "$again"
+}
+# The first start with a linked folder says once which folder Firefox can now change. The list of folders that were
+# named lies outside everything the browser can write. If the notification can't be sent, the next start tries again.
+tell_new_folder() {
+    local list="$HOME/.local/state/nizho/firefox-downloads" name text title='Firefox can now change a new folder'
+    [[ -n "$DOWNLOADS_REAL" && "$TELL" != log ]] || return 0
+    name="$(printf '%q' "$DOWNLOADS_REAL")"
+    [[ -L "$list" ]] || ! grep -Fxqs -- "$name" "$list" || return 0
+    text="Your Downloads link leads to ${DOWNLOADS_REAL//[[:cntrl:]]/?}. Firefox can read, change and delete everything in that folder."
+    text+=$'\n'"To undo this: in your home folder, delete the link “Downloads” and make a new folder with that name. The files in the other folder stay there."
+    if [[ "$TELL" = text ]]; then
+        printf '%s\n' "$title" "$text" >&2
+    else
+        # It stays until it is closed (the last 0), and nothing waits for it.
+        timeout 3 busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
+            org.freedesktop.Notifications Notify 'susssasa{sv}i' Firefox 0 firefox "$title" "$(as_text "$text")" \
+            0 1 desktop-entry s org.mozilla.firefox 0 >/dev/null 2>&1 || return 0
+    fi
+    [[ ! -L "$list" ]] || return 0
+    { mkdir -p -- "${list%/*}" && printf '%s\n' "$name" >>"$list"; } 2>/dev/null || true
+}
+if [[ -L "$DOWNLOADS" ]]; then
+    follow_downloads
+else
+    [[ ! -e "$DOWNLOADS" || -d "$DOWNLOADS" ]] ||
+        cant_open 'not a folder' '“Downloads” in your home folder isn’t a folder.' \
+            'To fix it: rename it or move it, then open Firefox again. Firefox makes the folder.'
+    mkdir -p -- "$DOWNLOADS" 2>/dev/null ||
+        cant_open 'not made' 'the Downloads folder couldn’t be made in your home folder.' \
+            'The disk may be full, or the home folder can’t be written to.'
+    [[ "$(realpath -e -- "$DOWNLOADS")" = "$(realpath -e -- "$HOME")/Downloads" ]] ||
+        cant_open 'changed' 'your Downloads folder changed while Firefox was starting.' 'Open Firefox again.'
+fi
 
 PRIVATE=0
 if [[ "${1:-}" == "--private-session" ]]; then
@@ -171,10 +423,11 @@ esac
 # Desktop portal access through a filtering D-Bus proxy (see the header).
 # Sets PORTAL_ARGS (extra sandbox arguments) and PROXY_PID. Any failure leaves
 # both empty, and the browser then starts without D-Bus, as it did before.
-APP_ID=org.nizho.SandboxedFirefox
+APP_BASE=org.nizho.SandboxedFirefox
+APP_ID="$APP_BASE"
 # Grants made in the file dialog last, so a private session has its own app id
 # and never sees what the saved session was given.
-if (( PRIVATE )); then APP_ID=org.nizho.SandboxedFirefox.Private; fi
+if (( PRIVATE )); then APP_ID="$APP_BASE.Private"; fi
 HOST_BUS="/run/user/${UID}/bus"
 PROXY_DIR="/run/user/${UID}/nizho-firefox"
 PORTAL_ARGS=()
@@ -197,6 +450,50 @@ cleanup() {
         rm -f -- "$INFO_DIR/bwrapinfo.json" "$INFO_DIR/bwrapinfo.new"
         rmdir -- "$INFO_DIR" 2>/dev/null || true
     fi
+    [[ -z "$PROXY_SOCK" ]] || forget_answers
+}
+permission_store() {
+    timeout 2 busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore \
+        org.freedesktop.impl.portal.PermissionStore "$@" 2>/dev/null
+}
+# The desktop keeps the answer about the camera for good, a "no" included, and its screen sharing
+# dialog offers to remember a share. Forget both when Firefox starts and when it closes, for this
+# browser only. Not while another Firefox runs: that would cut off its call. And not during a call:
+# WirePlumber takes the camera away at once, and Firefox asks the desktop only once per run.
+forget_answers() {
+    local other pid app share
+    # A "no" goes even then: there is no call to cut off, and this Firefox can ask when it starts again.
+    case "$(permission_store GetPermission sss devices camera "$APP_ID")" in
+        *'"no"'*) permission_store DeletePermission sss devices camera "$APP_ID" >/dev/null || true ;;
+    esac
+    for other in "$PROXY_DIR"/proxy-*; do
+        pid="${other##*/proxy-}"
+        [[ ! "$pid" =~ ^[0-9]+$ ]] || return 0
+    done
+    # The calls fail when there is nothing to forget, which is the usual case.
+    local shares=()
+    read -r -a shares < <(permission_store List s screencast || true) || true
+    for app in "$APP_BASE" "$APP_BASE.Private"; do
+        permission_store DeletePermission sss devices camera "$app" >/dev/null || true
+        # busctl prints the type, the count and then each name in quotes.
+        for share in "${shares[@]:2}"; do
+            share="${share//\"/}"
+            [[ "$share" =~ ^[A-Za-z0-9_-]+$ ]] || continue
+            permission_store DeletePermission sss screencast "$share" "$app" >/dev/null || true
+        done
+    done
+}
+# Links that start a terminal connection or run or open something in LibreOffice (the list of
+# system/nizho-link-types). The image takes them from its own apps; an app installed later can take them.
+# The desktop would then open them without a question. This makes it ask each time, for this browser only:
+# after a choice it asks until the same app was picked that many times, and this number means always.
+ASK_LINKS=(ssh telnet rlogin vnd.libreoffice.command vnd.libreoffice.cmis vnd.sun.star.webdav vnd.sun.star.webdavs)
+ask_for_links() {
+    local link
+    for link in "${ASK_LINKS[@]}"; do
+        permission_store SetPermission sbssas desktop-used-apps true "x-scheme-handler/$link" "$APP_ID" \
+            3 "" 0 2147483647 >/dev/null || return 1
+    done
 }
 start_portal_proxy() {
     [[ -x /usr/bin/xdg-dbus-proxy && -S "$HOST_BUS" ]] || return 0
@@ -236,6 +533,7 @@ start_portal_proxy() {
         echo 'nizho-firefox: the document portal folder is missing; using the browser file dialog' >&2
         return 0
     fi
+    forget_answers
     local sock="$PROXY_DIR/proxy-$$"
     rm -f -- "$sock"
     # The instance id is in /.flatpak-info and names the folder the portal reads.
@@ -250,11 +548,33 @@ start_portal_proxy() {
     # controls nothing.
     local rules=(
         --filter
-        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.*@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.OpenFile@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFile@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.FileChooser.SaveFiles@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.AccessCamera@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Camera.OpenPipeWireRemote@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.CreateSession@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.SelectSources@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.Start@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.ScreenCast.OpenPipeWireRemote@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.SchemeSupported@/org/freedesktop/portal/desktop'
+        # The portals' properties are version numbers, kinds of source, whether there is a camera,
+        # and power saver and game mode state.
+        # The desktop's settings are read with Settings.Read, which stays refused.
         '--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.Close@/org/freedesktop/portal/desktop/request/*'
+        '--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.Close@/org/freedesktop/portal/desktop/session/*'
         '--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Request.*@/org/freedesktop/portal/desktop/request/*'
+        '--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Session.*@/org/freedesktop/portal/desktop/session/*'
     )
     (( PRIVATE )) || rules+=('--own=org.mozilla.firefox.*' '--own=org.mpris.MediaPlayer2.firefox.*')
+    # Links only. OpenFile and OpenDirectory stay refused, and OpenURI itself refuses file: links.
+    if ask_for_links; then
+        rules+=('--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop')
+    else
+        echo 'nizho-firefox: links to other apps are off, because the desktop could not be told to ask about them' >&2
+    fi
     # The portal decides what an app is by reading /.flatpak-info in the
     # process that holds the bus connection. Only the proxy has this file.
     exec 6<<<"[Application]
@@ -287,7 +607,10 @@ instance-id=$instance
     # The proxy writes one byte to stdout (--fd=1) when it is listening and
     # stops when this end of the pipe closes, which happens when we exit.
     # Descriptor 8 is bubblewrap's status report; only the proxy's bubblewrap gets it.
-    exec 7< <(exec bwrap "${proxy_bwrap[@]}" /usr/bin/xdg-dbus-proxy --fd=1 \
+    # The open Downloads folder must not reach the proxy: from it a program could walk up to the home folder.
+    # bubblewrap closes the browser's own copy itself.
+    exec 7< <([[ -z "$DOWNLOADS_FD" ]] || exec {DOWNLOADS_FD}<&-
+              exec bwrap "${proxy_bwrap[@]}" /usr/bin/xdg-dbus-proxy --fd=1 \
               "unix:path=$HOST_BUS" "$sock" "${rules[@]}" 8>"$info_dir/bwrapinfo.new")
     PROXY_PID=$!
     exec 6<&-
@@ -320,7 +643,17 @@ instance-id=$instance
         --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$HOST_BUS"
         # Files picked in the dialog show up here and nowhere else.
         --bind "/run/user/${UID}/doc/by-app/$APP_ID" "/run/user/${UID}/doc"
+        # GLib hands a link to the desktop when it knows no app for it itself.
+        --setenv GIO_USE_PORTALS 1
     )
+    # It would know the apps in /usr, and start them inside this sandbox, where they cannot
+    # reach the rest of the system. Take the link types out of the lists it reads; file types stay.
+    local list fd
+    for list in mimeinfo.cache mimeapps.list; do
+        [[ -f "/usr/share/applications/$list" ]] || continue
+        exec {fd}< <(grep -v '^x-scheme-handler/' "/usr/share/applications/$list" 2>/dev/null)
+        PORTAL_ARGS+=(--ro-bind-data "$fd" "/usr/share/applications/$list")
+    done
 }
 trap cleanup EXIT
 start_portal_proxy
@@ -402,13 +735,10 @@ BWRAP_ARGS=(
     --dir /run/user/"${UID}"
     --bind-try /run/user/"${UID}"/"${WAYLAND_DISPLAY:-wayland-0}" \
                /run/user/"${UID}"/"${WAYLAND_DISPLAY:-wayland-0}"
-    # Audio: thread the PipeWire and PulseAudio-compat sockets
-    # through so the browser can actually play sound. libpulse/libpipewire find
-    # these automatically under XDG_RUNTIME_DIR. This is a deliberate capability
-    # grant. Direct audio-server access can include microphone recording;
+    # Audio: the PulseAudio socket, so the browser can play sound. This is a
+    # deliberate capability grant. It can include microphone recording;
     # this is not a playback-only permission or a portal-mediated grant.
-    --bind-try /run/user/"${UID}"/pipewire-0 \
-               /run/user/"${UID}"/pipewire-0
+    # PipeWire's own socket is left out: it would also give every camera (see the header).
     --bind-try /run/user/"${UID}"/pulse/native \
                /run/user/"${UID}"/pulse/native
     # Select the mounted socket explicitly; do not inherit a launcher server
@@ -428,7 +758,7 @@ BWRAP_ARGS=(
     --tmpfs /home
     --tmpfs /root
     --dir "$HOME"
-    --bind  "${DOWNLOADS}" "${DOWNLOADS}"
+    "${DOWNLOADS_ARGS[@]}"
     "${PROFILE_ARGS[@]}"
     --chdir "$HOME"
     # Namespace isolation
@@ -479,6 +809,8 @@ wait_for_start() {
     exec 5>"$PROXY_DIR/start.lock" || return 0
     flock -w 20 5 || true
     (
+        # This helper must not keep a drive in use after Firefox was closed.
+        [[ -z "$DOWNLOADS_FD" ]] || exec {DOWNLOADS_FD}<&-
         for (( i = 0; i < 100; i++ )); do
             # The wrapper is gone, so its Firefox is too.
             kill -0 "$$" 2>/dev/null || break
@@ -491,4 +823,5 @@ wait_for_start() {
 
 # A private session never joins another window, so it has nothing to wait for.
 (( PRIVATE )) || wait_for_start
+tell_new_folder
 launch "${BROWSER}" "$@"

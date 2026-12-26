@@ -176,7 +176,9 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((self.root / 'password-input').read_text(), 'alice:pass:with\\characters\n')
         self.assertTrue((self.root / 'var/lib/nizho-firstboot-done').exists())
         self.assertFalse((self.root / 'etc/sudoers.d/95-nizho-oobe').exists())
-        self.assertIn('User=alice', (self.root / 'etc/sddm.conf.d/20-autologin.conf').read_text())
+        # Relogin=false: SDDM shows the login screen after Log out.
+        self.assertEqual((self.root / 'etc/sddm.conf.d/20-autologin.conf').read_text(),
+                         '[Autologin]\nUser=alice\nSession=plasma.desktop\nRelogin=false\n')
         self.assertNotEqual(self.run_helper().returncode, 0)
 
     def test_autologin_off_removes_previous_config(self):

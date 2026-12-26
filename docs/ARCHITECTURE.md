@@ -14,7 +14,7 @@ The rootfs is immutable at runtime (composefs/ostree); updates are atomic image
 swaps with rollback. A Rust daemon (**nizhod**) enforces privacy invariants
 continuously and exposes state over D-Bus. The desktop is **KDE Plasma** branded
 into the Nizho design system, with a set of first-party GTK4 privacy apps
-(dashboard, capsule, permissions, settings) that talk to nizhod. Firefox runs
+(dashboard, App Library, permissions, settings) that talk to nizhod. Firefox runs
 inside a bubblewrap sandbox that hides the real home, /etc secrets, and D-Bus.
 
 ## Why these foundations
@@ -64,12 +64,12 @@ desktop/sddm-theme-nizho/       — login screen (QML)
 desktop/desktop-files/           — launcher entries for the nizho apps
 nizho-layout.js           — Plasma scripting: top panel + floating dock layout
 nizho-plasma-firstrun     — first-login one-shot: wallpaper, scheme, layout
-nizho-firstboot         — first-boot TUI: user creation, autologin choice
+nizho-firstboot         — first-boot TUI: user creation, how Nizho starts
 ```
 
 ## How nizhod works
 
-On startup nizhod checks each control and applies what is wrong. The computer name and the IPv6
+On startup nizhod checks each control and applies what is wrong. The IPv6
 and MAC address settings are applied at every start, because their check does not cover everything the
 repair sets. A Tokio loop then checks each control on a
 bounded 10–60 second interval; the firewall control runs its full check when firewalld
@@ -78,8 +78,9 @@ subprocesses have timeouts. Failures stay unconfirmed. A repair that failed, or 
 result could not be checked, is tried again at every check. A repair that ran and did not help is
 repeated when the check finds something else than it did right after that repair, when firewalld was
 started again, when the user asks (Re-apply settings), and otherwise every 10 minutes. A
-default zone, a phone link or remote login rule, the computer name or an IPv6 value that is wrong is
-put right at every check. Selected
+default zone, a phone link or remote login rule or an IPv6 value that is wrong is
+put right at every check. The computer name is set only when none that can be used is saved, and once
+after setup chose one; any other name stays. Selected
 enforcement/drift/recovery events are appended to
 `/var/log/nizho/privacy.jsonl` — that file supplies the
 dashboard timeline and weekly event counts, not traffic or DNS uptime.
@@ -98,8 +99,8 @@ auditable and boring on purpose. Config: `/etc/nizhod/nizhod.toml`
 `/usr/bin/firefox` → wrapper → bubblewrap → `/usr/bin/firefox-unwrapped`.
 Home is a tmpfs (real home invisible), /etc is an allowlist (no NetworkManager
 creds, no nizhod config, no machine-id), /run is a tmpfs (the host session and
-system buses are not bound; a filtering proxy gives the browser only the file
-chooser), ~/Downloads is re-exposed rw, and files you have picked in
+system buses are not bound; a filtering proxy gives the browser the file
+chooser, camera and screen sharing requests, and link hand-off), ~/Downloads is re-exposed rw, and files you have picked in
 the file dialog arrive through the document portal. Wayland and audio sockets are passed through;
 direct audio-server access includes recording capability. The wrapper ships
 in the system image, but administrators and other browser installations can
@@ -156,5 +157,5 @@ Plasma Wayland session → nizhod already active (system service since early boo
 ## Archon development integration
 
 See [Archon integration status](ARCHON-INTEGRATION.md) for the package transaction service,
-pinned source, Capsule status client, tests and unimplemented transaction work.
+pinned source, App Library status client, tests and unimplemented transaction work.
 Archon is not yet an operational default package manager.

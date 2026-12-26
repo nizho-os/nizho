@@ -25,7 +25,7 @@ Only one previous version is kept.
 | The system (`/usr`: programs and libraries that come with Nizho) | Returns to the previous version. |
 | Your files (`/home`) | Not touched. Nothing is restored and nothing is removed. |
 | Other data in `/var` (Flatpak apps and their data, logs) | Not touched. |
-| System settings in `/etc` | Each version has its own copy. You get the previous version's copy as it was when you last used that version. Settings you changed after the update stay with the newer version. |
+| System settings in `/etc` | Each version has its own copy. You get the previous version's copy as it was when you last used that version. Settings you changed after the update stay with the newer version. That includes the choice of how Nizho starts (Settings › General): look at it again after going back. |
 
 Going back is not a backup. It does not bring back a deleted file. It does not undo what a newer
 app did to its own data, so an older app may fail to read data that a newer one rewrote. For your
@@ -74,8 +74,8 @@ unclear:
 - A service that is slow and was never restarted passes with a warning.
 
 A bad update that does fail these checks costs time before the rollback: up to about 3 minutes of
-waiting on each of 3 starts. On an encrypted disk every one of those starts asks for the
-passphrase.
+waiting on each of 3 starts. If you type a PIN or a passphrase to open the disk, every one of
+those starts asks for it.
 
 ## What is covered and what is not
 
@@ -89,13 +89,13 @@ passphrase.
 | Black screen while every service looks healthy | No | The checks ask systemd, and cannot see the screen. |
 | Bad graphics driver | Only if it makes `sddm.service` fail. A wrong or frozen picture is not detected. The check is skipped when no graphics device appears. | Script logic only. |
 | Privacy daemon cannot start | Yes, since this change | Script logic only. |
-| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. | Not tested by Nizho. |
+| Download interrupted | bootc is designed to leave the running version untouched until a download is complete. Closing Updates does not stop a download, a restart does. | Closing Updates: with a stand-in for bootc. The rest is not tested by Nizho. |
 | Power lost or `/boot` full while the update is applied at shutdown | The computer starts the version it had. `nizho-stale-trigger-check` stops greenboot from going back one version too far. | VM, before the rename, with a forced failure. Real power loss and a really full `/boot` were not tested. |
 | Power lost while files are being written to the boot partition | Unknown | Not tested. |
 | First start of a new install fails | No. There is no previous version. Reinstall from the USB stick. | Not tested. |
 | Wrong clock | No rollback. Secure connections can fail until the clock is right, so updates may not download. | Not tested for updates. |
 | Boot loader damaged, or the firmware cannot find it | No. Nothing in Nizho repairs it. Start from the install USB stick. | Not tested. |
-| An app or the desktop breaks after you log in | No. The checks end before login. Go back by hand. | |
+| An app or the desktop breaks after you are signed in | No. The checks do not look at the desktop, also when Nizho opens it without asking for your password. Go back by hand. | |
 
 ## What to do
 
@@ -103,24 +103,70 @@ passphrase.
 Open Updates to see which version is installed. Your files are as you left them.
 
 **The computer works but something is wrong since the update.** Open Updates and choose "Use the
-previous version after restart", then restart. In a terminal the same thing is:
+previous version after restart", then restart. Updates asks for an administrator's password. Restart soon:
+a download before the restart, also the daily one, can put the newest version in place of your
+choice. In a terminal the same thing is:
 
     sudo /usr/libexec/nizho-upgrade rollback
 
 Then restart. Updates does the other two steps without a terminal as well. In a terminal they are
-`sudo /usr/libexec/nizho-upgrade check` and `sudo /usr/libexec/nizho-upgrade upgrade`.
+`sudo /usr/libexec/nizho-upgrade check` and `sudo /usr/libexec/nizho-upgrade upgrade`. In
+Updates these two ask for no password when you are signed in at the computer.
 
-**The screen stays black or the login screen never appears.**
+**The screen stays black, or neither the login screen nor your desktop appears.** With "Only my
+disk PIN" (or passphrase) the desktop opens without the login screen, so a missing login screen
+alone is no fault.
 
 1. Hold the power button until the computer turns off. Turn it on again.
-2. When the boot menu appears, pick the second entry with the arrow keys and press Enter. That is
-   the previous version. If no menu appears, turn the computer on again and press Esc several
-   times as soon as it starts.
-3. If the previous version starts, log in, open Updates and choose "Use the previous version after
+2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. It is the second
+   line, which can also say "Another version" or, in a plain text menu, have a longer name.
+   If no menu appears, turn the computer on again and press Esc several times as soon as it starts.
+3. If the previous version starts, sign in if it asks you to, open Updates and choose "Use the previous version after
    restart". Without this step the next start uses the broken version again.
 
-Step 2 depends on the boot menu showing both versions. This path has not been written up as tested
+Step 2 depends on the start menu showing both versions. This path has not been written up as tested
 on a Nizho install.
+
+What the lines of the start menu mean:
+
+| Line | What it starts |
+|---|---|
+| Nizho | The version this computer uses. It starts by itself after 5 seconds. |
+| Previous version | An older version that is still on the disk. |
+| Newer version | After going back: the version you came from. |
+| Another version | Another version on the disk, when Nizho can't tell which is older, or while one of them does not have this start menu yet. When there are more, their names on the right tell them apart. |
+| Windows | Windows Boot Manager, if Windows is on this computer. |
+| Firmware settings | The computer's own settings (BIOS). |
+
+The exact name of the chosen line is on its right. A plain text menu works the same way. You see it at the
+first start after installing, when the power went off while an update was put in place, and when the
+pictures are missing. After a power cut the names can be out of date once. The first line is still the one that
+starts by itself, and the menu puts itself right at that start if there is
+room in /boot. The start menu was tried in a virtual machine, not on real computers yet.
+
+**The computer's own start list.** The installer adds "Nizho" there. A Nizho USB stick, or a computer that lost its
+list, gets "Nizho OS" from the start files themselves, and "Fedora" from a stick or a system made with an older Nizho.
+The other systems in the list stay as they are.
+
+**The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
+gestures or in the part of Crest that watches the top edge can do this, because both run inside the desktop. To turn them off:
+
+1. Wait for the sign-in screen. If it does not come, go on anyway. Press Ctrl + Alt + F3 (on some laptops with Fn too). If the
+   picture jumps back, press it again.
+2. Type your username, not your full name: it is the one you chose when you set up Nizho. Press Enter, then type your password.
+   Nothing shows while you type it.
+3. Type these two lines and press Enter after each:
+
+       kwriteconfig6 --file kwinrc --group Plugins --key nizho-gesturesEnabled false
+       kwriteconfig6 --file kwinrc --group Plugins --key nizho-crest-edgeEnabled false
+
+4. Type `systemctl reboot` and press Enter.
+
+Your choices under Settings › Devices › Touchpad then have no effect, and three fingers up and down do nothing (with more than
+one row of desktops they change the row). KWin's own gestures stay. Pushing the pointer against the top edge no longer opens Crest. The same
+lines with `true` turn both on again. If it does not help, start the previous version in the start menu, as above.
+
+Not tried in a VM or on a laptop yet. Only the setting for the gestures was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
 
 **Nothing starts at all.** Start from the Nizho USB stick. Reinstalling erases the disk. Restore
 your files from your backup ([BACKUP.md](BACKUP.md)).
@@ -141,15 +187,27 @@ download in the background do not use this check.
 
 ## After an update that did not start
 
-Before a restart Nizho writes down the version that is waiting. If the computer then comes up on the old
-version with that one set aside, it records it as failed, tells you once with the date of that version, and
-does not download the same version again. A newer version downloads as usual. To try the failed one anyway,
-open Updates and choose "Try that version again".
+Before a restart Nizho writes down the version that is waiting, also one you chose yourself with `bootc switch`.
+If the computer then comes up on the old version with that one set aside, Nizho tells you once that it went back and the
+date of the version that did not finish starting. What happens next depends on the reason:
+
+- One of the required checks above failed: Nizho does not download the same version again.
+- No failed check was noted. The version may stop too early for the checks, but the battery may also have been empty, the computer
+  switched off at the disk PIN, or the older line chosen in the start menu. Nizho downloads the version once more, like
+  any update. If it does not finish starting the second time either, it is not downloaded again, and Updates says that
+  no failed check was noted. A version that really never starts therefore costs you two rounds of up to 3 starts.
+
+A newer version downloads as usual. If Nizho cannot find out which version is offered, it downloads nothing and the
+next daily run tries again. To try the failed one anyway, open Updates and choose "Try that version again". That asks
+for an administrator's password. If it does not finish starting again, Nizho tells you again and does not try it by
+itself. Starting it once from the start menu does not count as a new try. The record is in `/var/lib/nizho-update`,
+which all versions share.
 
 This is tested with stand-in `bootc` output only. It has not been seen after a real rollback. It does not
-cover a system with added packages (`nizho-dev system-add`). If you go back with `bootc rollback` yourself,
-or choose the older version in the start menu, before the new version has passed its health checks, it is
-counted as failed.
+cover a system with added packages (`nizho-dev system-add`): there the failed version can be downloaded again.
+If you add a package after such a failure, Updates can go on saying that the version will not be downloaded
+again, and that is then not true. Going back with `bootc rollback` yourself before the new
+version has passed its health checks counts as a start that was not finished.
 
 ## For developers
 

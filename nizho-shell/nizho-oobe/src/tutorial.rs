@@ -378,12 +378,12 @@ fn slot(cr: &gtk4::cairo::Context, outer: f64, inner: f64, a0: f64, a1: f64) {
 /// Builds the practice window. `on_stage` is told 1 to 4 whenever the tutorial moves on,
 /// so the step list beside it can follow. The returned closure puts it back at the start.
 pub fn build(dark: Rc<Cell<bool>>, on_stage: Rc<dyn Fn(Stage)>) -> (gtk4::DrawingArea, Rc<dyn Fn()>) {
-    let area = gtk4::DrawingArea::new();
+    let area = gtk4::DrawingArea::builder().accessible_role(gtk4::AccessibleRole::Img).build();
     area.set_content_width(W as i32);
     area.set_content_height(H as i32);
     area.set_halign(gtk4::Align::Start);
     area.set_focusable(true);
-    area.update_property(&[gtk4::accessible::Property::Label("Practice window for the format wheel")]);
+    area.update_property(&[gtk4::accessible::Property::Label("Practice window for the format wheel. Press Space for the next move.")]);
     let st = Rc::new(RefCell::new(State { stage: Stage::Click, since: Instant::now(), hover: None, picked: None }));
 
     let offset = {

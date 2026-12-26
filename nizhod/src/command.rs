@@ -22,6 +22,15 @@ pub async fn run_within(program: &str, args: &[&str], limit: Duration) -> Result
 }
 
 async fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Result<Output, NizhodError> {
+    let output = run_any_exit(program, args, limit).await?;
+    if !output.status.success() {
+        return Err(NizhodError::Enforce(format!("{program} exited with {}", output.status)));
+    }
+    Ok(output)
+}
+
+/// For a helper whose error text says what happened: any exit is an answer.
+pub async fn run_any_exit(program: &str, args: &[&str], limit: Duration) -> Result<Output, NizhodError> {
     let output = tokio::time::timeout(
         limit,
         tokio::process::Command::new(program)
@@ -33,10 +42,20 @@ async fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Resu
     )
     .await
     .map_err(|_| NizhodError::Enforce(format!("{program} timed out")))??;
-    if !output.status.success() {
-        return Err(NizhodError::Enforce(format!("{program} exited with {}", output.status)));
-    }
     Ok(output)
+}
+
+/// Writes a program for a test to run. A child process writes it: a file this process has open for
+/// writing can still be open in a child that another test starts at that moment, and running it then
+/// fails as "text file busy".
+#[cfg(test)]
+pub fn write_program(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "umask 077 && cat > \"$1\" && chmod 700 \"$1\"", "sh"]).arg(path)
+        .stdin(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[cfg(test)]
@@ -53,6 +72,13 @@ mod tests {
     async fn patient_runner_still_returns_output_and_errors() {
         assert_eq!(run_patient("printf", &["ok"]).await.unwrap().stdout, b"ok");
         assert!(run_patient("sh", &["-c", "exit 3"]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_command_can_still_say_why() {
+        let out = run_any_exit("sh", &["-c", "echo why >&2; exit 1"], Duration::from_secs(5)).await.unwrap();
+        assert_eq!((out.stderr.as_slice(), out.status.success()), (&b"why\n"[..], false));
+        assert!(run_any_exit("sleep", &["5"], Duration::from_millis(20)).await.is_err());
     }
 
     #[tokio::test]

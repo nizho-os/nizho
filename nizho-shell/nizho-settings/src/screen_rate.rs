@@ -21,7 +21,7 @@ async fn call(method: &str, args: Option<glib::Variant>) -> Result<glib::Variant
 }
 
 /// Adds the group to the page and keeps it current each time the page is shown.
-pub fn add(page: &gtk4::Box) {
+pub fn add(page: &crate::columns::Columns) {
     let group = adw::PreferencesGroup::new();
     group.set_title(GROUP_TITLE);
     group.set_visible(false);
@@ -30,7 +30,7 @@ pub fn add(page: &gtk4::Box) {
     row.set_subtitle(SUBTITLE);
     row.set_widget_name("nizho-screen-rate");
     group.add(&row);
-    page.append(&group);
+    page.add(&group, crate::columns::Place::First);
 
     let busy = Rc::new(Cell::new(false)); // the code, not the user, moves the switch
     let show: Rc<dyn Fn(Option<&'static str>)> = {

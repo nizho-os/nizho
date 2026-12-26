@@ -35,7 +35,34 @@ user account are not isolated from each other by this mechanism.
 
 The Firefox wrapper constructs a bubblewrap filesystem with read-only system
 files, limited `/etc`, temporary home directories and writable Downloads.
-Downloads symlinks are rejected. By default it also binds a saved profile folder,
+If `~/Downloads` is a link, the folder it leads to is shown at `~/Downloads` instead.
+The wrapper follows the link once, checks the folder, holds it open and gives bubblewrap
+the open folder, so a later change of the path does not change what is shown. It accepts a
+folder of the same user below the home folder, `/run/media/USER` or `/mnt`. It refuses:
+
+- the home folder and everything above it, also under a second name, whole drives, hidden
+  folders and all other places;
+- folders with keys, settings of programs or a Git project at the top (`.ssh`, `.mozilla`,
+  `.config`, `AppData`, `.git` and a few more names);
+- folders that a hidden item in the home folder uses: links in the settings, up to four
+  levels deep, and the `Exec` lines of autostart entries and user services;
+- folders that commands are run from (`PATH`, `~/bin`).
+
+A second link on the way is followed only when it lies directly in the home folder, or in
+`/`, `/var` or `/mnt` while root owns that folder and nobody else can write there. The browser
+runs as the same user and can write in the shown folder, so a link it left there could lead
+anywhere, and taking the write permission away does not make such a link trustworthy.
+
+What this does not find: private files under ordinary names, a shell script that names the
+folder, or programs in it that someone starts by hand. The user's link decides. The
+first start with a new folder says once, in a notification, which folder Firefox can now read
+and change and how to undo it. The list of folders that were named is
+`~/.local/state/nizho/firefox-downloads`, which the browser can't reach. A program in the
+sandbox can keep Firefox from opening by making one of the names above in the shown
+folder. When the folder can't be used, Firefox does not start and a window says why; the
+log gets the reason without names.
+
+By default the wrapper also binds a saved profile folder,
 `~/.local/share/nizho/firefox-profile`, read and write at `~/.mozilla`, so
 bookmarks, logins, history and extensions persist, and its cache,
 `~/.cache/nizho-firefox`. It refuses a path for either that
@@ -47,20 +74,24 @@ Environment-based proxy settings must instead be configured in the browser.
 
 The wrapper creates PID/IPC/UTS namespaces, drops capabilities, uses a separate
 session and terminates with its parent. It starts in the sandbox home. The host
-network is shared. Wayland, PipeWire and PulseAudio access is deliberately exposed.
+network is shared. Wayland and PulseAudio access is deliberately exposed. Web pages and
+Firefox have to ask the desktop for the camera and the screen; PipeWire's own socket, which
+would open every camera without a question, is not passed in.
 The wrapper starts the browser in a systemd scope named like a Flatpak app, which
 is how KWin tells a sandboxed program; KWin then does not offer it the interfaces
 for faking input, reading the clipboard in the background, listing windows or
 recording the screen. In a VM a plain program lost these interfaces in such a scope;
 the browser itself has not been checked yet. If the scope cannot be made, the browser
 starts without it, and a browser that is taken over could then use the Wayland socket
-to send key presses to other windows.
-Direct audio-server access can include microphone recording; this is not a
-playback-only or portal-mediated grant. Downloads and the saved profile are
+to send key presses to other windows. What is left of the Wayland socket still lets a browser
+that has been taken over draw over other windows.
+Direct audio-server access can record the microphone and the sound other apps play, and can
+change the sound setup; it is not a playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on
 127.0.0.1:8737, are reachable from the browser. The host session D-Bus is not
 bound. The browser gets a socket from xdg-dbus-proxy that allows the file
-chooser portal, a property read on the portal, Firefox's own org.mozilla.firefox.*
+chooser, camera and screen sharing requests, handing a link to another app, reading
+portal properties, Firefox's own org.mozilla.firefox.*
 names (how a second launch reaches the running Firefox) and its media player name
 (org.mpris.MediaPlayer2.firefox.*, see below); other bus calls are
 refused. Because that proxy is the only thing between the browser and the host
@@ -74,12 +105,19 @@ can't be opened. It does let a compromised browser talk to the kernel's graphics
 driver, so a flaw there is a way out that drawing with the processor didn't have.
 We accept that because without it every page was drawn by the processor.
 
-Two limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
+Limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
 hand a URL to any other Firefox on the session bus, including a Flathub one; that
 Firefox is not sandboxed by this wrapper. (b) The browser chooses the title and
 button label of the file dialog, so a compromised browser can make the dialog look
 like something else. Files you have picked in the dialog stay granted until revoked.
-(c) With its media player name a browser that has been taken over can show any title and app name in
+(c) The browser can hand a link to an app outside the sandbox. The desktop asks only when
+more than one app can open it, so a browser that has been taken over could open links in your
+apps without a question, for example LibreOffice's `ms-word:` links or a remote desktop link.
+`ssh:`, `telnet:`, `rlogin:` and LibreOffice command and server links are taken from the apps in the image; if
+an app you install later takes them, the desktop asks every time.
+(d) A yes for the camera, and a screen share the desktop was told to remember, hold until the last
+sandboxed Firefox is closed.
+(e) With its media player name a browser that has been taken over can show any title and app name in
 the media controls, control what plays in another Firefox on the session bus, and learn the process
 number of a program that asks it what is playing. It can also name a file for Crest to open as the
 cover outside the sandbox (Crest checks its place, kind and size), and, with the phone link on, for
@@ -95,23 +133,27 @@ so can a Flatpak app that may talk to media players. A program outside a sandbox
 history in the profile folder. Crest and the quick settings show the title and artist. Plasma's lock
 screen shows them only if you turn on its media controls, and then before the password. Crest and
 the quick settings hide them while the screen is shared or when they cannot tell; the lock screen
-does not. While the phone link is on, KDE Connect sends the title, artist, album, length and page
-address to the paired phone, and the phone can pause and skip. We found no Firefox setting that
-leaves out only the page address (read in the source of Firefox 162). In a private window the title
-is "Firefox is playing media", with the length and position and no artist, address or cover. A
-private session (`--private-session`) gets no media player name and tells nothing this way. The
-sound server is separate, and every program that uses it can read the names of sounds. Firefox names
-its sounds after the page, for calls and other sound a page makes itself also in a private window or
-session. Nizho's rule for the sound server gives all of them, played and recorded, the name "Firefox"
+does not. When a website in Firefox shares the screen it should be the same, because the desktop
+records the screen for it in the way the privacy dots see; that was not yet tried. In any share a
+title can stay visible for a moment first (up to about 1.7 seconds with Crest in a VM). While the
+phone link is on, KDE Connect sends the title, artist, album, length and page address to the paired
+phone, and the phone can pause and skip. We found no Firefox setting that leaves out only the page
+address (read in the source of Firefox 162). In a private window the title is "Firefox is playing
+media", with the length and position and no artist, address or cover. A private session
+(`--private-session`) gets no media player name and tells nothing this way. The sound server is
+separate, and every program that uses it can read the names of sounds. Firefox names its sounds
+after the page, for calls and other sound a page makes itself also in a private window or session.
+Nizho's rule for the sound server gives all of them, played and recorded, the name "Firefox"
 instead. From the sound server a program can see that Firefox plays or records, not from which page.
 The media controls described above still give the title and address from normal windows. The rule is
-for Firefox as it ships. A Firefox that is taken over could use another name and pass on any text. To turn
-the media controls off, untick "Control media via keyboard, headset, or virtual interface" in
-Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after a
-crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox 153,
-the real wrapper and a private bus on a development computer; the lock screen setting was tried with
-Plasma 6.7's lock screen in its test mode, and KDE Connect was read in its source. Not yet tried in
-a booted image or with a phone, apart from the song showing in Crest on one laptop with a test copy.
+for Firefox as it ships. A Firefox that is taken over could use another name and pass on any text.
+To turn the media controls off, untick "Control media via keyboard, headset, or virtual interface"
+in Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after
+a crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox
+153, the real wrapper and a private bus on a development computer; the lock screen setting was tried
+with Plasma 6.7's lock screen in its test mode, and KDE Connect was read in its source. Not yet
+tried in a booted image or with a phone, apart from the song showing in Crest on one laptop with a
+test copy.
 
 The sandbox only applies to launches through `/usr/bin/firefox`.
 `/usr/bin/firefox-unwrapped` stays executable by every user, so a program
@@ -200,6 +242,41 @@ Nizho does not set it again.
   connectivity looks full, or govern every application's resolver. Names under a
   domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS on a network you allowed:** "Allow on this network only" saves two things in the
+  network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
+  is in use, nizhod writes its resolver setting with an empty domain list, as with a VPN
+  below, so names go to that network's DNS server and not to Quad9 beside it. Before, both
+  were asked and the first answer was used, so a name that server blocks could still get its
+  real address from Quad9. What the network's server sees and answers is not encrypted, and
+  anybody on that network can read and change it. A network cannot get this by itself: nizhod
+  reads the saved connection, not what the network announces by DHCP or router advertisement.
+  A Wi-Fi network without a password can be copied: whoever sets up one with the same name gets
+  what was allowed on it, and Settings says so before the button.
+  A program running as the user can change the saved connection without a password. While a
+  second network is in use that was not allowed, Quad9 is asked again beside the allowed
+  network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
+  is still the global server, so it is asked at once; the next check puts the catch-all domain
+  back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
+  that a connection came up or went, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
+  D-Bus to check DNS now. Between the connection and that check, about a second, both servers
+  are asked. After the allowed network has gone and until that check, a DNS server of the next
+  network that speaks DNS-over-TLS with a certificate that fits can be asked beside Quad9. If the
+  script cannot reach nizhod, both last until the next check of all settings. Only root may ask. Nothing is passed on from the network, and many requests in a
+  row lead to at most three checks in 3.5 seconds. While the network's server is the only one
+  asked, nizhod looks up `example.org` there at each check, at most once in 9 seconds, to
+  notice when it stops answering. That server, and anybody on that network, sees this name
+  about once a minute, and so can tell that the computer is on and probably runs Nizho.
+  Settings then says that the last test lookup failed. nizhod changes nothing by itself.
+- **DNS server set for a network:** when a server is typed into a network's settings and that
+  network's automatic DNS is off (or its address is set by hand), nizhod sets the running connection
+  so that only this server is asked for every name there, and not Quad9. This also happens when
+  the server isn't encrypted: without a setting on the connection, only a server typed with its
+  certificate's name is asked over TLS. Without TLS, that server and anybody on the way to it can read the
+  names, and anybody on the way can change the answers. A server that a network only announces is never used
+  this way. A program running as the user can type one into a saved connection without a password. nizhod
+  records it and tells the user once, and Settings shows "Changed from default" or "Changed, not
+  encrypted". While a second network without such a server is in use, both servers are asked. While
+  a VPN brings its own DNS for all names, only the VPN's server is asked.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
@@ -218,8 +295,8 @@ Nizho does not set it again.
   plain DNS. When NetworkManager does not answer, the device is left as it is until the
   next check, and lookups can fail until then. The dashboard shows "Using the VPN's DNS", never "Configured", and the
   Activity page records the start and the end. nizhod does not check the VPN's server
-  or whether the VPN carries all traffic. It notices a VPN starting or stopping at its
-  next check (at most 60 seconds). Until the first check after a VPN starts, names go
+  or whether the VPN carries all traffic. It notices a WireGuard VPN that NetworkManager
+  starts within a few seconds, and any other start or stop at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
   to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
@@ -231,8 +308,8 @@ Nizho does not set it again.
   next check; it remembers the device only while it runs, so not if nizhod was restarted
   in between. If another network device claims all names as well, its server is asked
   too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
-  on which you allowed unencrypted DNS is such a device: nizhod gives it the catch-all
-  domain itself. If the resolver keeps that network's DNS server
+  on which you allowed unencrypted DNS is such a device: its saved connection has the
+  catch-all domain. If the resolver keeps that network's DNS server
   while a VPN is on, every name goes to the VPN's server and, in plain text, to that
   network's server too. The dashboard then shows "Off on this network", and the Activity
   page says that another connection's DNS server, usually that of the network you are on,
@@ -276,7 +353,12 @@ Nizho does not set it again.
   containers) are not covered. Not tested on real Wi-Fi hardware. A Wi-Fi card that
   cannot be an access point would get an older, weaker kind of hotspot (ad-hoc, WEP)
   from Plasma's applet; Nizho does not change that.
-- **Hostname:** checks the configured static hostname, not every discovery
+- **Hostname:** the default is `nizho`, or the name chosen in setup. A name an administrator gives
+  later stays, also over restarts and updates, and is shown as "Changed from default": a name with a
+  person in it identifies that person to everything the name reaches. nizhod sets a name only when
+  none, `localhost` or an unusable one is saved. `PutBack` on its D-Bus interface goes back to the
+  default, takes no name from the caller and asks for an administrator password every time.
+  nizhod checks the saved static hostname, not every discovery
   protocol or application for personal information leaks. Two discovery
   protocols are set not to announce it: avahi (mDNS) is set to browse only
   (`disable-publishing=yes`, so it still looks for printers), and LLMNR is off
@@ -339,6 +421,24 @@ The installer encrypts the disk unless you turn that off. The stick image is not
 encrypted. Updates are signed and unsigned images are refused; the start-up chain
 is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
+
+On an encrypted disk setup suggests signing in without the password after the disk
+is opened. Then the disk's PIN, passphrase or recovery key is all that stands between
+a person with the computer and the desktop, its files and the signed-in accounts in
+its apps. That person still needs the password to unlock a locked screen and to make
+changes that ask for an administrator. People who share a computer, or its PIN,
+should choose the PIN and then the password. A disk that the TPM chip opens alone
+does not count: nothing is typed, so the password stays the suggestion.
+KDE Wallet has no password to open itself with in this case. Nizho does not make a
+wallet with an empty password and does not reuse the PIN for it.
+
+A program running as the person signed in at the computer can start an update check
+or a download without a password. It can do so again and again and can switch the
+network off, so it can delay updates, but it cannot freeze a running one: that runs in
+a system service. If that person chose to go back and has not restarted yet, a download
+can put the newest version in place of that choice; the daily timer can do the same. The
+program cannot choose what is downloaded, turn off the signature check or go back to an
+older version that way. A downloaded version is used after the next restart.
 
 Build inputs trust Fedora, upstream tools and container registries. Rust
 lockfiles do not pin every package or image. Release work must include reviewed

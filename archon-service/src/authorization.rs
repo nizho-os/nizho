@@ -231,6 +231,8 @@ mod tests {
         let mut bus = TestBus(
             Command::new("dbus-daemon")
                 .args(["--session", "--nofork", "--print-address=1"])
+                // Nothing this bus starts may reach the desktop's own services.
+                .env("XDG_RUNTIME_DIR", "/nonexistent")
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap(),

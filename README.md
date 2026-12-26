@@ -167,7 +167,10 @@ which the browser can read and write.
 downloads still go to `~/Downloads`. The sandbox also gets one graphics card to
 draw with, unless it runs on NVIDIA's own driver. It
 exposes a short list of system files plus the Wayland and audio sockets. Audio
-access can include microphone recording. The session D-Bus is hidden. The
+access can include microphone recording. The browser has to ask the desktop before
+it uses the camera or shares the screen, and the answer can hold until Firefox is
+closed (checked with a stand-in desktop, not yet with a real camera). The session
+D-Bus is hidden. The
 network is shared, so services on this computer's loopback address are
 reachable. The unwrapped Firefox (`/usr/bin/firefox-unwrapped`) can still be
 started directly, outside the sandbox. Our
@@ -181,7 +184,8 @@ picture of what an app can reach.
 
 **`nizhod` checks settings.** It tries to apply MAC randomization, strict
 DNS-over-TLS, a generic hostname, IPv6 temporary addresses and the Nizho
-firewall zone, then checks them again about every minute. A per-network DNS
+firewall zone, then checks them again: most of them about every minute, the
+firewall when it changes and at least every 10 minutes. A per-network DNS
 exception is shown as an exception, never as encrypted. Checks can fail, and a
 configured DNS policy does not prove that every app uses it. The tray counts a
 check as current only if it finished less than three 30-second polls ago.

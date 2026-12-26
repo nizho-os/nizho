@@ -1,26 +1,36 @@
 use gtk4::glib;
 use gtk4::prelude::*;
+use nizho_shell_common::gestures;
+use nizho_shell_common::side_bar::{End, Item, SideBar};
 use nizho_update::status::{next_step, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
+use wallpaper_now::Now;
 
 mod activity;
 mod address;
 mod app_update;
 mod backup;
 mod bluetooth;
+mod chart;
+mod columns;
 mod battery;
 mod desktop;
 mod battery_saver;
 mod devices;
 mod devtools;
+mod dock;
 mod general;
 mod health;
 mod help;
 mod home;
 mod lock_row;
 mod meeting;
+mod more;
+mod netlist;
+mod ondemand;
+mod overview;
 mod parts;
 mod permissions;
 mod phone;
@@ -29,10 +39,13 @@ mod restore_browser;
 mod screen_rate;
 mod share;
 mod shell;
+mod sign_in;
 mod sound;
 mod split;
 mod sun_place;
+mod touchpad;
 mod typing;
+mod wallpaper_now;
 mod wifi;
 #[cfg(test)]
 #[path = "../examples/fake/mod.rs"]
@@ -40,11 +53,17 @@ mod fake;
 #[cfg(test)]
 #[path = "../examples/fake/net.rs"]
 mod fake_net;
+#[cfg(test)]
+#[path = "../examples/fake/machine.rs"]
+mod fake_machine;
 
 const APP_ID: &str = "org.nizho.settings";
 
+/// The size the window opens at: every page of the side bar shows, with the line under them.
+const WINDOW: (i32, i32) = (1200, 840);
+
 /// One sidebar row: its page name, Phosphor icon (installed as nizho-*-symbolic), search keywords and
-/// whether it opens a new group (a 14 px gap above it). Groups: network and devices; look, privacy,
+/// whether it opens a new group (a line above it). Groups: network and devices; look, privacy,
 /// backup; the rest.
 struct Page {
     name: &'static str,
@@ -54,10 +73,11 @@ struct Page {
 }
 
 const PAGES: &[Page] = &[
-    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: false },
+    Page { name: "Overview", icon: "nizho-house-symbolic", keywords: "overview summary status dashboard storage disk space free", group_start: false },
+    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: true },
     Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
     Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures printer printers mouse touchpad pointer scroll phone kde connect link", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
@@ -71,23 +91,17 @@ const PAGES: &[Page] = &[
 ];
 
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
-/// or in one of its keywords, so "time zone" and "default apps" find their page. Empty matches all.
+/// or in one of its keywords, so "time zone" and "default apps" find their page. One or two letters
+/// count only at the start of a keyword, or "wi" would find "swipe". Empty matches all.
 fn page_matches(page: &Page, query: &str) -> bool {
     let name = page.name.to_lowercase();
     name.contains(query)
-        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.contains(w)))
+        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.starts_with(w) || (w.chars().count() > 2 && k.contains(w))))
 }
 
-/// The line shown under the search box when no page matches.
-fn nothing_found() -> gtk4::Label {
-    let label = gtk4::Label::builder().label("Nothing found").xalign(0.0).margin_start(22).margin_end(12).visible(false)
-        .accessible_role(gtk4::AccessibleRole::Status).build();
-    label.add_css_class("nizho-sub");
-    label
-}
-
-fn say_nothing_found(label: &gtk4::Label, pages: &[&Page], query: &str) {
-    label.set_visible(!pages.iter().any(|p| page_matches(p, query)));
+/// No page matches what is typed.
+fn nothing_matches(pages: &[&Page], query: &str) -> bool {
+    !pages.iter().any(|p| page_matches(p, query))
 }
 
 /// The stack the pages live in. Each page keeps its own height: with GTK's default every page is as
@@ -153,7 +167,7 @@ fn build_ui(app: &adw::Application) {
     }
     let (w, h) = std::env::var("NIZHO_SETTINGS_SIZE").ok()
         .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or((1096, 620));
+        .unwrap_or(WINDOW);
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Settings")
@@ -165,7 +179,7 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font("
     .section-title { font-size: 13px; font-weight: 700; color: @text_lo; }
     .status-ok     { color: @ok; font-size: 12px; font-weight: 600; }
     .status-warn   { color: @warn; font-size: 12px; font-weight: 600; }
@@ -184,31 +198,10 @@ fn build_ui(app: &adw::Application) {
     .wp-tile:hover .wp-frame { border-color: @border_ui; }
     .wp-tile.chosen .wp-frame { border-color: @border_emph; }
     .wp-pic { border-radius: 6px; background: @bg_sunken; }
-    /* Sidebar (Quiet): its own surface, small neutral rows; the accent appears only as a 3x16 bar on the selected row. */
-    .nizho-sidebar { background-color: @bg_side; border-right: 1px solid @border_sub; }
-    .nizho-side-title { font-size: 13px; font-weight: 600; color: @text_hi; }
-    entry.nizho-search { background-color: @bg_field; background-image: none; border: none; box-shadow: none; border-radius: 9px;
-        min-height: 34px; padding: 0 10px; color: @text_hi; font-size: 13.5px; }
-    entry.nizho-search > image { color: @text_muted; -gtk-icon-size: 16px; margin-right: 8px; }
-    entry.nizho-search > text > placeholder { color: @text_muted; opacity: 1; }
-    list.nizho-nav { background: transparent; }
-    list.nizho-nav > row { min-height: 32px; padding: 0; margin: 0; border-radius: 8px; background: transparent; }
-    list.nizho-nav > row.group-start { margin-top: 12px; }
-    list.nizho-nav.searching > row.group-start { margin-top: 0; }
-    list.nizho-nav > row:hover { background-color: @row_hover; }
-    list.nizho-nav > row:selected { background-color: @row_sel; }
-    list.nizho-nav > row:focus-visible { outline: 2px solid alpha(@accent_color, 0.6); outline-offset: -2px; }
-    list.nizho-nav .side-label { font-size: 14px; color: @text_hi; opacity: 0.92; }
-    list.nizho-nav > row:selected .side-label { opacity: 1; font-weight: 500; }
-    list.nizho-nav .side-icon { color: @text_lo; }
-    list.nizho-nav > row:selected .side-icon { color: @text_hi; }
-    list.nizho-nav .side-bar { min-width: 3px; min-height: 16px; border-radius: 2px; background: transparent; }
-    list.nizho-nav > row:selected .side-bar { background-color: @accent; }
-    list.nizho-nav .side-dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: @warn; }
     .backup-status { padding: 20px 24px; border-radius: 16px; }
     .backup-status-title { font-size: 20px; font-weight: 600; }
     .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
-    ");
+    "));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
         &provider,
@@ -219,102 +212,15 @@ fn build_ui(app: &adw::Application) {
     // The content side keeps a quiet header: window buttons only. "Settings" and the search live in the sidebar.
     let (hb, page_title) = split::title_bar("Settings");
 
-    // Sidebar navigation
-    let nav = adw::NavigationSplitView::new();
-    nav.set_min_sidebar_width(220.0);
-    nav.set_max_sidebar_width(220.0);
-
-    let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    sidebar_box.add_css_class("nizho-sidebar");
-    sidebar_box.set_margin_top(0);
-
-    let side_title = gtk4::Label::new(Some("Settings"));
-    side_title.add_css_class("nizho-side-title");
-    side_title.set_xalign(0.0);
-    side_title.set_margin_top(14);
-    side_title.set_height_request(28);   // the title row is 28 px tall, text centred
-    side_title.set_valign(gtk4::Align::Center);
-    side_title.set_margin_start(20);
-    side_title.set_margin_end(12);
-    let title_handle = gtk4::WindowHandle::new();   // the sidebar has no header bar to drag the window by
-    // Folded, the sidebar is the whole window, so it carries the window buttons then.
-    let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    side_title.set_hexpand(true);
-    title_row.append(&side_title);
-    let controls = gtk4::WindowControls::new(gtk4::PackType::End);
-    controls.set_margin_top(8);
-    controls.set_margin_end(8);
-    controls.set_visible(false);
-    nav.bind_property("collapsed", &controls, "visible").sync_create().build();
-    title_row.append(&controls);
-    title_handle.set_child(Some(&title_row));
-    sidebar_box.append(&title_handle);
-
-    let search = gtk4::Entry::new();
-    search.add_css_class("nizho-search");
-    search.set_placeholder_text(Some("Search settings"));
-    search.set_primary_icon_name(Some("nizho-magnifying-glass-symbolic"));
-    search.set_primary_icon_activatable(false);
-    search.set_primary_icon_sensitive(false);
-    search.set_margin_top(10);
-    search.set_margin_bottom(16);
-    search.set_margin_start(12);
-    search.set_margin_end(12);
-    sidebar_box.append(&search);
-    let nothing = nothing_found();
-    sidebar_box.append(&nothing);
-
-    let sidebar_list = gtk4::ListBox::new();
-    sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
-    sidebar_list.add_css_class("nizho-nav");
-    sidebar_list.set_margin_start(12);
-    sidebar_list.set_margin_end(12);
-
     // The Battery page is listed only when UPower reports a laptop battery.
     // Listed from sysfs so the window opens at once even when UPower is not running.
     let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
         PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
-    let privacy_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    privacy_dot.add_css_class("side-dot");
-    privacy_dot.set_visible(false);
-    let mut privacy_row = None;
-    for page in pages.iter() {
-        let row = gtk4::ListBoxRow::new();
-        row.add_css_class("nizho-nav-row");
-        if page.group_start { row.add_css_class("group-start"); }
-        let overlay = gtk4::Overlay::new();
-        let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-        inner.set_margin_start(10);
-        inner.set_margin_end(10);
-        let img = gtk4::Image::from_icon_name(page.icon);
-        img.add_css_class("side-icon");
-        img.set_pixel_size(18);
-        let lbl = gtk4::Label::new(Some(page.name));
-        lbl.add_css_class("side-label");
-        lbl.set_halign(gtk4::Align::Start);
-        inner.append(&img);
-        inner.append(&lbl);
-        overlay.set_child(Some(&inner));
-        // The one place the accent shows in the sidebar: a small bar on the selected row.
-        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        bar.add_css_class("side-bar");
-        bar.set_halign(gtk4::Align::Start);
-        bar.set_valign(gtk4::Align::Center);
-        bar.set_can_target(false);
-        overlay.add_overlay(&bar);
-        if page.name == "Privacy" {
-            // Shown while a privacy setting needs attention.
-            privacy_dot.set_halign(gtk4::Align::End);
-            privacy_dot.set_valign(gtk4::Align::Center);
-            privacy_dot.set_margin_end(10);
-            privacy_dot.set_can_target(false);
-            overlay.add_overlay(&privacy_dot);
-            privacy_row = Some(row.clone());
-        }
-        row.set_child(Some(&overlay));
-        sidebar_list.append(&row);
-    }
+    let items: Vec<_> = pages.iter().map(|p| Item { name: p.name, icon: p.icon, line: p.group_start }).collect();
+    let bar = SideBar::new("Settings", "Search settings", &items);
+    let nav = split::beside(&bar, "Settings");
+    let (sidebar_list, search) = (bar.list().clone(), bar.search().clone());
 
     // Search: filter the rows by name and keywords.
     let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
@@ -323,12 +229,11 @@ fn build_ui(app: &adw::Application) {
         sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
-        let (query, list, pages, nothing) = (query.clone(), sidebar_list.clone(), pages.clone(), nothing.clone());
+        let (query, list, pages, bar) = (query.clone(), sidebar_list.clone(), pages.clone(), bar.clone());
         search.connect_changed(move |e| {
             *query.borrow_mut() = e.text().trim().to_lowercase();
-            if query.borrow().is_empty() { list.remove_css_class("searching") } else { list.add_css_class("searching") }
             list.invalidate_filter();
-            say_nothing_found(&nothing, &pages, &query.borrow());
+            bar.say_nothing_found(nothing_matches(&pages, &query.borrow()));
         });
     }
     {
@@ -346,12 +251,6 @@ fn build_ui(app: &adw::Application) {
             if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
         });
     }
-    let sidebar_scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&sidebar_list)
-        .build();
-    sidebar_box.append(&sidebar_scroll);
 
     let stack = page_stack();
     if battery { stack.add_named(&page_battery(), Some("Battery")); }
@@ -393,20 +292,26 @@ fn build_ui(app: &adw::Application) {
         }
     });
 
-    let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Settings");
     let content_page = adw::NavigationPage::new(shell.widget(), "Settings");
-    nav.set_sidebar(Some(&sidebar_page));
     nav.set_content(Some(&content_page));
     window.set_content(Some(&nav));
 
-    // Below 900 px the sidebar and the page are one column each; below 600 px the pages with a list
+    // In a narrow window the sidebar and the page are one column each; below 600 px the pages with a list
     // of their own fold too.
-    let folded = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
+    let folded = split::fold();
     folded.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    // The Wi-Fi panel is a page of its own as soon as the sidebar folds.
+    folded.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     window.add_breakpoint(folded);
     let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
     narrowest.add_setter(&nav, "collapsed", Some(&true.to_value()));
-    narrowest.add_setter(shell.wifi.widget(), "collapsed", Some(&true.to_value()));
+    // Pages that lay out their lines in another way there look for this.
+    for narrow in [true, false] {
+        let window = window.downgrade();
+        let mark = move |_: &adw::Breakpoint| if let Some(w) = window.upgrade() { if narrow { w.add_css_class("narrow") } else { w.remove_css_class("narrow") } };
+        if narrow { narrowest.connect_apply(mark); } else { narrowest.connect_unapply(mark); }
+    }
+    narrowest.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.privacy.widget(), "collapsed", Some(&true.to_value()));
@@ -414,6 +319,7 @@ fn build_ui(app: &adw::Application) {
         narrowest.add_setter(&card, "orientation", Some(&gtk4::Orientation::Vertical.to_value()));
     }
     window.add_breakpoint(narrowest);
+    window.add_breakpoint(columns::wide_breakpoint(&window));
 
     // Shows one sidebar page on the right.
     let show = {
@@ -489,10 +395,12 @@ fn build_ui(app: &adw::Application) {
     }
     app.add_action(&show_page);
 
-    // The dot on Privacy reads the service itself, so it is right before the page is opened.
-    if let Some(row) = privacy_row {
-        watch_privacy(&privacy_dot, &row);
-    }
+    // The numbers in the side bar are read apart from the pages, so they are right before one is opened.
+    overview::watch_side(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), move |now| {
+        bar.set_end("Overview", End::Attention(now.attention));
+        bar.set_end("Battery", now.battery.clone().map_or(End::Nothing, End::Value));
+        bar.set_foot(now.version.as_deref().unwrap_or(""));
+    });
 
     // Start on the list, not in the search box (a focused entry would show its ring on every open).
     sidebar_list.grab_focus();
@@ -549,26 +457,6 @@ fn backup_card(within: &gtk4::Widget) -> Option<gtk4::Widget> {
     None
 }
 
-/// Marks the Privacy row while a privacy setting needs attention.
-fn watch_privacy(dot: &gtk4::Box, row: &gtk4::ListBoxRow) {
-    let (to, from) = std::sync::mpsc::channel();
-    privacy::Backend::watch(&privacy::System, to);
-    let (dot, row) = (dot.clone(), row.clone());
-    let mut known = privacy::Known::default();
-    glib::timeout_add_seconds_local(1, move || {
-        while let Ok(update) = from.try_recv() {
-            if let nizho_dashboard::state::StateUpdate::Full(state) = update {
-                known.state = Some(*state);
-            }
-        }
-        let attention = privacy::attention(&known, nizho_dashboard::checks::now_secs());
-        dot.set_visible(attention);
-        let name = if attention { "Privacy, needs attention" } else { "Privacy" };
-        row.update_property(&[gtk4::accessible::Property::Label(name)]);
-        glib::ControlFlow::Continue
-    });
-}
-
 fn page_general() -> gtk4::Widget {
     let b = page_box("Language, accounts, power, signing in, help and this computer.");
 
@@ -576,17 +464,17 @@ fn page_general() -> gtk4::Widget {
     group.set_title("Login");
 
     let al_row = adw::ActionRow::new();
-    al_row.set_title("Login screen and automatic sign-in");
+    al_row.set_title("Login screen");
     al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
     al_row.set_activatable(true);
-    al_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    al_row.add_suffix(&parts::chevron());
     al_row.connect_activated(|r| open_app(r, "login screen settings", &["systemsettings", "kcm_sddm"]));
     group.add(&al_row);
     let lock_row = adw::ActionRow::new();
     lock_row.set_title("Screen locking");
     lock_row.set_subtitle("Opens Plasma's screen locking settings");
     lock_row.set_activatable(true);
-    lock_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    lock_row.add_suffix(&parts::chevron());
     lock_row.connect_activated(|r| open_app(r, "screen locking settings", &["systemsettings", "kcm_screenlocker"]));
     group.add(&lock_row);
 
@@ -597,40 +485,53 @@ fn page_general() -> gtk4::Widget {
     health_row.set_title("Health");
     health_row.set_subtitle("Processor, memory and temperature, as the health service last sampled them.");
     health_row.set_activatable(true);
-    health_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    health_row.add_suffix(&parts::chevron());
     health_row.set_action_name(Some("app.show-page"));
     health_row.set_action_target_value(Some(&"General/health".to_variant()));
     about_group.add(&health_row);
 
     let ver = std::fs::read_to_string("/usr/lib/nizho-release")
         .unwrap_or_else(|_| "0.1".into());
-    let ver_row = adw::ActionRow::new();
-    ver_row.set_title("Nizho version");
     // The release name, and the image build the dashboard and Updates show, so the two never seem to disagree.
     let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
-    ver_row.set_subtitle(&match build {
+    let version = match build {
         Some(b) => format!("{} · build {}", ver.trim(), b.trim()),
         None => ver.trim().to_string(),
-    });
-    about_group.add(&ver_row);
-
-    let host_row = adw::ActionRow::new();
-    host_row.set_title("Computer name");
+    };
     let hostname = Command::new("hostname").output()
         .ok().and_then(|o| String::from_utf8(o.stdout).ok())
         .unwrap_or_else(|| "nizho".into());
-    host_row.set_subtitle(hostname.trim());
-    about_group.add(&host_row);
+    about_group.add(&fact_row("Nizho version", &version));
+    about_group.add(&fact_row("Computer name", hostname.trim()));
+    for (name, value) in more::hardware() {
+        about_group.add(&fact_row(name, &value));
+    }
 
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
     let language = plasma_group("Language and time", general::LANGUAGE_AND_TIME, &dirs);
     b.append(&language);
     b.append(&plasma_group("Accounts and apps", general::ACCOUNTS_AND_APPS, &dirs));
+    b.append(&sign_in::group());
     b.append(&plasma_group("Power", general::POWER, &dirs));
     b.append(&group);
     b.append(&help_group());
     b.append(&about_group);
     b.upcast()
+}
+
+/// A short fact among other rows: the name left, the value right, as `parts::fact` has it.
+fn fact_row(name: &str, value: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title(name);
+    let end = parts::paragraph(value, "t-dim");
+    end.set_xalign(1.0);
+    end.set_justify(gtk4::Justification::Right);
+    // Kept whole up to a length, so that the name beside it does not squeeze it into two lines.
+    let whole = (value.chars().count() as i32 + 2).min(34);
+    end.set_width_chars(whole);
+    end.set_max_width_chars(whole);
+    row.add_suffix(&end);
+    row
 }
 
 /// A row that opens one Plasma settings page.
@@ -639,9 +540,9 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     row.set_title(d.title);
     row.set_subtitle(d.subtitle);
     if !d.icon.is_empty() {
-        row.add_prefix(&gtk4::Image::from_icon_name(d.icon));
+        row.add_prefix(&parts::icon(d.icon, 20, "ic"));
     }
-    row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    row.add_suffix(&parts::chevron());
     row.set_activatable(true);
     let module = d.module;
     row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
@@ -665,7 +566,7 @@ fn help_group() -> adw::PreferencesGroup {
     let docs = adw::ActionRow::new();
     docs.set_title(help::HELP_TITLE);
     docs.set_subtitle(help::HELP_SUBTITLE);
-    docs.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    docs.add_suffix(&parts::chevron());
     docs.set_activatable(true);
     docs.connect_activated(|r| {
         if Command::new("xdg-open").arg(help::HELP_URL).spawn().is_err() {
@@ -676,7 +577,7 @@ fn help_group() -> adw::PreferencesGroup {
     let report = adw::ActionRow::new();
     report.set_title(help::REPORT_TITLE);
     report.set_subtitle(help::REPORT_SUBTITLE);
-    report.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    report.add_suffix(&parts::chevron());
     report.set_activatable(true);
     report.connect_activated(|r| report_window(r.root().and_downcast::<gtk4::Window>().as_ref()));
     group.add(&report);
@@ -862,23 +763,66 @@ fn default_wallpaper_label(look: &str) -> String {
     }
 }
 
+/// The wallpaper on the desktop. What Settings recorded counts only while it is newer than Plasma's own file.
+fn wallpaper_now() -> Now {
+    let file = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+    let recorded = match recorded_wallpaper() {
+        r if r.is_empty() => None,
+        r if r == RIBBON => Some(Now::Ribbon),
+        r => Some(Now::Picture(r)),
+    };
+    let since = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    wallpaper_now::now(since.zip(recorded))
+}
+
+/// True when the desktop has Nizho's own wallpaper and nobody picked one: it changes with the look.
+fn wallpaper_follows_look() -> bool {
+    recorded_wallpaper().is_empty() && match wallpaper_now() {
+        Now::Ribbon => true,
+        Now::Picture(p) => is_default_wallpaper(&p),
+        Now::Other | Now::Unknown => false,
+    }
+}
+
+fn wallpaper_now_label() -> String {
+    match wallpaper_now() {
+        Now::Ribbon => RIBBON_LABEL.to_string(),
+        Now::Picture(p) => wallpaper_label(&p),
+        Now::Other => "Another kind of wallpaper, set in Plasma's own settings".to_string(),
+        Now::Unknown => "Couldn't be read from the desktop".to_string(),
+    }
+}
+
+/// After the desktop got the wallpaper that goes with `look`.
+fn set_default_wallpaper(row: &adw::ActionRow, look: &str) {
+    let label = default_wallpaper_label(look);
+    wallpaper_now::set_here(if label == RIBBON_LABEL { Now::Ribbon } else { Now::Picture(label.clone()) });
+    row.set_subtitle(&label);
+}
+
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let b = page_box("Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
 
-    let current_path = match recorded_wallpaper().as_str() {
-        "" => default_wallpaper_label(current_look()),
-        RIBBON => RIBBON_LABEL.to_string(),
-        file => wallpaper_label(file),
-    };
-
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
-    wp_row.set_title("Wallpaper set here");
-    wp_row.set_subtitle(&current_path);
-    let wp_img = gtk4::Image::from_icon_name("image-x-generic-symbolic");
+    wp_row.set_title("On the desktop now");
+    wp_row.set_subtitle(&wallpaper_now_label());
+    // Plasma writes this file some seconds after a wallpaper is picked in its own page.
+    let watch = gtk4::gio::File::for_path(wallpaper_now::plasma_file())
+        .monitor_file(gtk4::gio::FileMonitorFlags::WATCH_MOVES, None::<&gtk4::gio::Cancellable>).ok();
+    if let Some(watch) = &watch {
+        let row = wp_row.downgrade();
+        watch.connect_changed(move |_, _, _, _| if let Some(row) = row.upgrade() { row.set_subtitle(&wallpaper_now_label()); });
+    }
+    // The row keeps the watch for as long as it lives.
+    wp_row.connect_map(move |row| {
+        let _ = &watch;
+        row.set_subtitle(&wallpaper_now_label());
+    });
+    let wp_img = parts::icon("image", 20, "ic");
     wp_row.add_prefix(&wp_img);
     group.add(&wp_row);
 
@@ -906,7 +850,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         let sun_row = adw::ActionRow::new();
         sun_row.set_use_markup(false); // place names may contain & or <
         sun_row.set_title(sun_place::TITLE);
-        sun_row.add_prefix(&gtk4::Image::from_icon_name("nizho-sun-horizon-symbolic"));
+        sun_row.add_prefix(&parts::icon("sun-horizon", 20, "ic"));
         let change = gtk4::Button::with_label("Change…");
         change.add_css_class("pill");
         change.set_valign(gtk4::Align::Center);
@@ -930,7 +874,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let theme_group = adw::PreferencesGroup::new();
     theme_group.set_title("Look");
     theme_group.set_description(Some(
-        "Applies to the desktop and Nizho apps. The login screen is shared by everyone on this \
+        "Applies to the desktop and Nizho apps. The Ribbon dock has its own Light setting in its \
+         menu. The login screen is shared by everyone on this \
          computer and keeps its look until an administrator changes it.",
     ));
     let look_row = adw::ActionRow::new();
@@ -959,7 +904,9 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let presets = nizho_shell_common::theme::listed_accents();
     let mut css = String::from(
         ".accent-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; border: none; }\n\
-         .accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @window_fg_color; }\n",
+         .accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @window_fg_color; }\n\
+         .accent-swatch:focus-visible { outline: 2px solid @window_fg_color; outline-offset: 2px; }\n\
+         .accent-swatch:checked:focus-visible { outline-offset: 5px; }\n",
     );
     for (name, rgb) in &presets {
         css.push_str(&format!(".accent-swatch-{name} {{ background: {}; }}\n", nizho_shell_common::theme::hex(*rgb)));
@@ -1006,7 +953,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             let note = note.clone();
             let reselect = reselect.clone();
             glib::spawn_future_local(async move {
-                let look = current_look();
+                let (look, follows) = (current_look(), wallpaper_follows_look());
                 let ok = gtk4::gio::spawn_blocking(move || {
                     Command::new("/usr/libexec/nizho-apply-look").arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
@@ -1017,8 +964,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 note.set_subtitle(ACCENT_NOTE);
-                if recorded_wallpaper().is_empty() {
-                    wp.set_subtitle(&default_wallpaper_label(look));
+                if follows {
+                    set_default_wallpaper(&wp, look);
                 }
             });
         });
@@ -1031,6 +978,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             let wp = wp.clone();
             let (lb, db) = (lb.clone(), db.clone());
             glib::spawn_future_local(async move {
+                let follows = wallpaper_follows_look();
                 let ok = gtk4::gio::spawn_blocking(move || {
                     Command::new("/usr/libexec/nizho-apply-look").arg(look).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
@@ -1041,8 +989,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                if recorded_wallpaper().is_empty() {
-                    wp.set_subtitle(&default_wallpaper_label(look));
+                if follows {
+                    set_default_wallpaper(&wp, look);
                 }
             });
         });
@@ -1134,64 +1082,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     });
     night_group.add(&night_row);
 
-    // Dock position: Crystal Dock has no menu entry to move an existing dock,
-    // so this writes its setting and restarts it.
-    let dock_group = adw::PreferencesGroup::new();
-    dock_group.set_title("Dock");
-    let dock_row = adw::ActionRow::new();
-    dock_row.set_title("Dock position");
-    dock_row.set_subtitle("Where the dock sits on the screen.");
-    let dock_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    dock_box.add_css_class("linked");
-    dock_box.set_valign(gtk4::Align::Center);
-    let dock_buttons: Vec<(gtk4::ToggleButton, u8)> = [("Bottom", 1u8), ("Left", 2), ("Right", 3)]
-        .iter()
-        .map(|(label, value)| (gtk4::ToggleButton::with_label(label), *value))
-        .collect();
-    for (btn, _) in &dock_buttons {
-        if let Some((first, _)) = dock_buttons.first() {
-            if btn != first {
-                btn.set_group(Some(first));
-            }
-        }
-        dock_box.append(btn);
-    }
-    let shown = dock_position();
-    for (btn, value) in &dock_buttons {
-        if *value == shown {
-            btn.set_active(true);
-        }
-    }
-    for (btn, value) in &dock_buttons {
-        let (row, value) = (dock_row.clone(), *value);
-        let all = dock_buttons.clone();
-        btn.connect_toggled(move |b| {
-            if !b.is_active() || dock_position() == value {
-                return;
-            }
-            let row = row.clone();
-            let all = all.clone();
-            row.set_sensitive(false);
-            glib::spawn_future_local(async move {
-                let ok = gtk4::gio::spawn_blocking(move || set_dock_position(value)).await.unwrap_or(false);
-                // The buttons show where the dock is now, not where it was sent.
-                let now = dock_position();
-                for (b, v) in &all {
-                    if *v == now {
-                        b.set_active(true);
-                    }
-                }
-                row.set_sensitive(true);
-                row.set_subtitle(if ok {
-                    "Where the dock sits on the screen."
-                } else {
-                    "Couldn't move the dock. Right-click it for its own settings."
-                });
-            });
-        });
-    }
-    dock_row.add_suffix(&dock_box);
-    dock_group.add(&dock_row);
+    let dock_group = dock::group();
 
     b.append(&theme_group);
     b.append(&gallery);
@@ -1199,6 +1090,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&motion_group);
     b.append(&night_group);
     b.append(&dock_group);
+    add_all(&b, more::appearance());
     b.upcast()
 }
 
@@ -1232,51 +1124,6 @@ fn set_night_light(on: bool) -> bool {
     }
     ok &= kw("kwinrc", "NightColor", "Active", if on { "true" } else { "false" });
     ok && run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
-}
-
-/// Crystal Dock's two config sets, one per desktop it was started under.
-fn dock_confs() -> Vec<std::path::PathBuf> {
-    let base = gtk4::glib::user_config_dir().join("crystal-dock");
-    ["KDE", "generic"].iter().map(|d| base.join(d).join("panel_1.conf")).collect()
-}
-
-/// 1 bottom, 2 left, 3 right, as Crystal Dock stores it; bottom if unset.
-fn dock_position() -> u8 {
-    dock_confs()
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .find_map(|t| t.lines().find_map(|l| l.strip_prefix("position=").and_then(|v| v.trim().parse().ok())))
-        .unwrap_or(1)
-}
-
-fn set_dock_position(value: u8) -> bool {
-    let v = value.to_string();
-    let mut ok = false;
-    for conf in dock_confs() {
-        if !conf.exists() {
-            continue;
-        }
-        let path = conf.to_string_lossy().to_string();
-        ok |= run_ok("kwriteconfig6", &["--file", &path, "--group", "General", "--key", "position", &v]);
-    }
-    if !ok {
-        return false;
-    }
-    // The dock reads its settings at start, so restart it.
-    let _ = Command::new("pkill").args(["-x", "crystal-dock"]).status();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    // Detached, so the dock is not a child of this window, with its output
-    // sent nowhere: run_ok would wait for the dock to close the pipes it
-    // inherits, which is when the dock exits.
-    use std::process::Stdio;
-    Command::new("setsid")
-        .args(["-f", "/usr/libexec/nizho-dock-start"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
 }
 
 /// KDE's animation speed factor: 0 means no animations.
@@ -1379,12 +1226,18 @@ fn page_desktop() -> gtk4::Widget {
         }
         b.append(&helpers);
     }
+    add_all(&b, more::desktop());
     b.upcast()
 }
 
 fn page_battery() -> gtk4::Widget {
-    let b = page_box("Charging, as your laptop reports it.");
+    use columns::Place;
+    let b = page_with("Charging limit, battery saver and this battery's own readings.", columns::PAGE.shared(680, 832, 56));
+    // Its lines stand among the ones of parts.rs, so they look the same.
+    b.add_css_class("b-page");
+    let now = battery_now(&b);
     let group = adw::PreferencesGroup::new();
+    group.set_title("Charging and saving");
     let row = adw::SwitchRow::new();
     row.set_title(battery::TITLE);
     row.set_visible(false);
@@ -1392,7 +1245,8 @@ fn page_battery() -> gtk4::Widget {
     let note_row = adw::ActionRow::new();
     note_row.set_visible(false);
     group.add(&note_row);
-    b.append(&group);
+    add_saver(&group);
+    b.add(&group, Place::First);
 
     // The batteries that can limit charging, as of the last read.
     let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
@@ -1456,8 +1310,17 @@ fn page_battery() -> gtk4::Widget {
             });
         });
     }
-    b.append(&saver_group());
     screen_rate::add(&b);
+    b.add(&now.readings, Place::First);
+    b.add(&now.about, Place::First);
+    b.add(now.charge.widget(), Place::Second);
+    b.add(now.power.widget(), Place::Second);
+    let sub = |text: &str| parts::paragraph(text, "t-small");
+    b.add(&parts::section("Related", vec![
+        parts::link(Some("moon"), general::POWER[0].title, Some(&sub(general::POWER[0].subtitle)), "General", "General"),
+        parts::link(Some("headset"), "Meeting mode", None, "", "Meeting mode"),
+        parts::link(Some("gear-six"), "Health", Some(&sub("Processor, memory and temperature.")), "", "General/health"),
+    ]), Place::Second);
 
     // Read when the page is shown, so a change made elsewhere is not stale.
     let out = b.upcast::<gtk4::Widget>();
@@ -1468,16 +1331,113 @@ fn page_battery() -> gtk4::Widget {
     out
 }
 
-/// The "Battery saver" group. Hidden while org.nizho.Priority is neither on the session bus nor startable.
-fn saver_group() -> adw::PreferencesGroup {
+/// The part of the Battery page that is only read: the charge now, what the battery reports, the charts.
+struct BatteryNow {
+    about: gtk4::Box,
+    readings: gtk4::Box,
+    charge: chart::Chart,
+    power: chart::Chart,
+}
+
+/// Adds the charge at the top of the page; the rest is given back for the page to place. Read when
+/// the page is shown, and every half minute while it is.
+fn battery_now(page: &columns::Columns) -> std::rc::Rc<BatteryNow> {
+    let top = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let percent = parts::label("", "t-big");
+    percent.set_xalign(0.0);
+    let sentence = parts::paragraph("", "t-dim");
+    top.append(&percent);
+    top.append(&sentence);
+    top.set_visible(false);
+    page.add(&top, columns::Place::First);
+    let now = std::rc::Rc::new(BatteryNow {
+        readings: gtk4::Box::new(gtk4::Orientation::Vertical, 28),
+        about: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+        charge: chart::Chart::new(chart::Plot::Charge, "Charge, last 24 hours", 296),
+        power: chart::Chart::new(chart::Plot::Power, "Power used while on battery, last 24 hours", 216),
+    });
+    now.readings.set_visible(false);
+    now.about.set_visible(false);
+    now.charge.widget().set_visible(false);
+    now.power.widget().set_visible(false);
+
+    let shown: std::rc::Rc<std::cell::RefCell<Vec<battery::Reading>>> = Default::default();
+    let told: std::rc::Rc<std::cell::Cell<Option<(bool, bool)>>> = Default::default();
+    let look = {
+        let now = now.clone();
+        move || {
+            let (now, shown, told) = (now.clone(), shown.clone(), told.clone());
+            let (top, percent, sentence) = (top.clone(), percent.clone(), sentence.clone());
+            glib::spawn_future_local(async move {
+                let (all, limited, charge, rate) = gtk4::gio::spawn_blocking(|| {
+                    let found: Vec<(String, battery::Reading)> = battery::find_batteries().into_iter().filter_map(|p| Some((p.clone(), battery::reading(&p)?))).collect();
+                    let limited = found.iter().any(|(p, _)| battery::read(p).is_some_and(|l| l.supported && l.enabled));
+                    let past = |kind| found.first().and_then(|(p, _)| battery::history(p, kind, chart::SPAN));
+                    let (charge, rate) = (past("charge"), past("rate"));
+                    (found.into_iter().map(|(_, r)| r).collect::<Vec<_>>(), limited, charge, rate)
+                }).await.unwrap_or_default();
+                let headline = battery::headline(&all, limited);
+                if let Some((number, words)) = &headline {
+                    percent.set_text(number);
+                    sentence.set_text(words);
+                }
+                top.set_visible(headline.is_some());
+                let known = (!all.is_empty(), charge.is_some() || rate.is_some());
+                if told.replace(Some(known)) != Some(known) {
+                    while let Some(child) = now.about.first_child() { now.about.remove(&child); }
+                    let lines = battery::about(known.0, known.1).into_iter().map(parts::sentence).collect();
+                    now.about.append(&parts::section("About these readings", lines));
+                    now.about.set_visible(true);
+                }
+                let at = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+                // The history of the first battery, with what it says now at its end.
+                let first = all.first().cloned().unwrap_or_default();
+                for (chart, plot, past, value) in [(&now.charge, chart::Plot::Charge, charge, first.percent), (&now.power, chart::Plot::Power, rate, first.rate)] {
+                    chart.widget().set_visible(past.is_some());
+                    let last = value.map(|value| battery::Point { time: at, value, state: first.state });
+                    let points: Vec<_> = past.into_iter().flatten().chain(last).collect();
+                    chart.set(chart::drawing(plot, &points, at));
+                }
+                if *shown.borrow() != all {
+                    while let Some(child) = now.readings.first_child() { now.readings.remove(&child); }
+                    for (i, r) in all.iter().enumerate() {
+                        let facts: Vec<_> = battery::facts(r).iter().map(|(k, v)| parts::fact(k, v)).collect();
+                        if facts.is_empty() { continue; }
+                        let title = if all.len() > 1 { format!("Battery {}, as the laptop reports it", i + 1) } else { "This battery, as the laptop reports it".into() };
+                        now.readings.append(&parts::section(&title, facts));
+                    }
+                    now.readings.set_visible(now.readings.first_child().is_some());
+                    shown.replace(all);
+                }
+            });
+        }
+    };
+    while_shown(page, 30, look);
+    now
+}
+
+/// Calls `look` when the widget is shown, and again every so many seconds while it is. There is
+/// one timer, and it ends when the widget is left: coming back soon does not leave two running.
+fn while_shown(widget: &impl IsA<gtk4::Widget>, seconds: u32, look: impl Fn() + Clone + 'static) {
+    let timer: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> = Default::default();
+    let running = timer.clone();
+    widget.connect_map(move |_| {
+        look();
+        let look = look.clone();
+        let next = glib::timeout_add_seconds_local(seconds, move || { look(); glib::ControlFlow::Continue });
+        if let Some(old) = running.replace(Some(next)) { old.remove(); }
+    });
+    widget.connect_unmap(move |_| if let Some(old) = timer.take() { old.remove(); });
+}
+
+/// The "Battery saver" row. Hidden while org.nizho.Priority is neither on the session bus nor startable.
+fn add_saver(group: &adw::PreferencesGroup) {
     use gtk4::gio;
     const NAME: &str = "org.nizho.Priority";
     const IFACE: &str = "org.nizho.Priority";
-    let group = adw::PreferencesGroup::new();
-    group.set_title(battery_saver::GROUP_TITLE);
-    group.set_visible(false);
     let row = adw::SwitchRow::new();
     row.set_title(battery_saver::ROW_TITLE);
+    row.set_visible(false);
     group.add(&row);
 
     let on_battery = std::rc::Rc::new(std::cell::Cell::new(true)); // unknown counts as battery
@@ -1501,7 +1461,7 @@ fn saver_group() -> adw::PreferencesGroup {
 
     // The service: load it (this starts it through D-Bus activation when it is not running).
     {
-        let (group, svc, refresh) = (group.clone(), svc.clone(), refresh.clone());
+        let (row, svc, refresh) = (row.clone(), svc.clone(), refresh.clone());
         glib::spawn_future_local(async move {
             let Ok(p) = gio::DBusProxy::for_bus_future(
                 gio::BusType::Session, gio::DBusProxyFlags::NONE, None, NAME, "/org/nizho/Priority", IFACE,
@@ -1510,7 +1470,7 @@ fn saver_group() -> adw::PreferencesGroup {
             let r = refresh.clone();
             p.connect_local("g-properties-changed", false, move |_| { r(); None });
             *svc.borrow_mut() = Some(p);
-            group.set_visible(true);
+            row.set_visible(true);
             refresh();
         });
     }
@@ -1551,54 +1511,49 @@ fn saver_group() -> adw::PreferencesGroup {
             });
         });
     }
-    group
 }
 
 fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Screens, keyboards, mice and printers. Each row opens Plasma's own settings.");
+    let pads = !gestures::touchpads(&gestures::input_devices()).is_empty();
+    let b = page_box(devices::intro(pads));
 
     let group = adw::PreferencesGroup::new();
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
-    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
-    let rows = devices::available(devices::DEVICES, |m| {
-        devices::module_installed(m, &dirs) && (m != devices::TOUCHPAD_MODULE || pads != devices::TouchpadState::None)
-    });
+    let rows = devices::available(devices::DEVICES, |m| devices::module_installed(m, &dirs));
     if rows.is_empty() {
         let row = adw::ActionRow::new();
         row.set_title("No device settings found");
         row.set_subtitle("Plasma's settings for screens, keyboards, mice and printers are not installed.");
         group.add(&row);
     }
+    // The touchpad stands before the printers, whichever of the others are there.
+    let mut touchpad = pads.then(touchpad_row);
     for d in rows {
+        if d.module == "kcm_printer_manager" {
+            touchpad.take().inspect(|row| group.add(row));
+        }
         group.add(&plasma_row(d));
         if d.module == "kcm_keyboard" { group.add(&typing::row()); }
     }
+    touchpad.inspect(|row| group.add(row));
 
     b.append(&group);
-
-    // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
-    if pads != devices::TouchpadState::None {
-        let g = adw::PreferencesGroup::new();
-        if pads == devices::TouchpadState::TwoFingersOnly {
-            let row = adw::ActionRow::new();
-            row.set_title(devices::GESTURES_TITLE);
-            row.set_subtitle(devices::GESTURES_TWO_FINGERS);
-            g.add(&row);
-        } else {
-            let row = adw::SwitchRow::new();
-            row.set_title(devices::GESTURES_TITLE);
-            row.set_subtitle(devices::GESTURES_SUBTITLE);
-            let kwinrc = glib::home_dir().join(".config/kwinrc");
-            row.set_active(devices::gestures_enabled(&std::fs::read_to_string(&kwinrc).unwrap_or_default()));
-            row.connect_active_notify(|row| {
-                let _ = Command::new("kwriteconfig6").args(devices::gestures_write_args(row.is_active())).status();
-            });
-            g.add(&row);
-        }
-        b.append(&g);
-    }
     b.append(&phone_group(window));
+    add_all(&b, more::devices());
     b.upcast()
+}
+
+/// The row that opens the Touchpad page.
+fn touchpad_row() -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title("Touchpad");
+    row.set_subtitle("Gestures, scrolling and tapping.");
+    row.add_prefix(&parts::icon("hand-swipe-right", 20, "ic"));
+    row.add_suffix(&parts::chevron());
+    row.set_activatable(true);
+    row.set_action_name(Some("app.show-page"));
+    row.set_action_target_value(Some(&"Devices/touchpad".to_variant()));
+    row
 }
 
 /// Linking a phone (KDE Connect), on the Devices page.
@@ -1646,7 +1601,9 @@ fn phone_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
                 let msg = phone::apply(want, phone::run_helper, set_kdeconnect);
                 match (mark, &msg) {
                     (Some(uuid), None) => match home::set_home(&uuid, true) {
-                        phone::Outcome::Failed(e) => Some(format!("Phone linking is on, but the network could not be marked as home: {e}")),
+                        home::Marked::Failed(e) => Some(format!("Phone linking is on, but the network could not be marked as home: {e}")),
+                        home::Marked::Later => Some(format!("Phone linking is on. {}", home::HOME_NOT_YET)),
+                        home::Marked::Unread => Some(format!("Phone linking is on. {}", home::HOME_UNREAD)),
                         _ => None,
                     },
                     _ => msg,
@@ -1729,6 +1686,8 @@ fn page_updates() -> gtk4::Widget {
          The previous version is kept so you can go back.",
     );
     let group = adw::PreferencesGroup::new();
+    // Named, so that its rows stand level with those of Apps beside it.
+    group.set_title("System");
     let ver = std::fs::read_to_string("/usr/lib/nizho-release").unwrap_or_default();
     let cur_row = adw::ActionRow::new();
     cur_row.set_title("Nizho version");
@@ -1753,7 +1712,6 @@ fn page_updates() -> gtk4::Widget {
         }
     });
     open_row.add_suffix(&next);
-    open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     open_row.connect_activated(|r| open_app(r, "Updates", &["nizho-update"]));
     group.add(&open_row);
     b.append(&group);
@@ -1808,6 +1766,7 @@ fn page_updates() -> gtk4::Widget {
         });
         versions.set_child(Some(&health::version_section(&read)));
     });
+    add_all(&b, more::updates());
     b.upcast()
 }
 
@@ -1901,8 +1860,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     status_row.add_css_class("dim-label");
     status_row.set_xalign(0.0);
     status_row.set_wrap(true);
-    let status_icon = gtk4::Image::from_icon_name("drive-harddisk-symbolic");
-    status_icon.set_pixel_size(22);
+    let status_icon = parts::icon("hard-drives", 22, "ic");
     status_icon.add_css_class("backup-status-icon");
     status_icon.set_valign(gtk4::Align::Center);
     let status_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
@@ -1943,7 +1901,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     restore_row.set_title("Get a file back");
     restore_row.set_subtitle("Puts an older copy in a folder you choose. Your current files are not changed.");
     restore_row.set_activatable(true);
-    restore_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    restore_row.add_suffix(&parts::chevron());
     restore_row.set_visible(false);
     group.add(&restore_row);
     for (title, sub) in [
@@ -2058,6 +2016,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&limits);
     // Read again when the page is shown: a waiting backup may have run since.
     b.connect_map(move |_| refresh());
+    add_all(&b, more::backup());
     b.upcast()
 }
 
@@ -2169,7 +2128,7 @@ fn page_developer() -> gtk4::Widget {
     open_row.set_title("Open the Hub");
     open_row.set_subtitle("Sign in with your username and Hub password.");
     open_row.set_activatable(true);
-    open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    open_row.add_suffix(&parts::chevron());
     open_row.set_sensitive(hub_row.is_active());
     open_row.connect_activated(|_| { let _ = Command::new("xdg-open").arg(HUB_URL).spawn(); });
 
@@ -2264,6 +2223,7 @@ fn page_developer() -> gtk4::Widget {
     b.append(&devtools::group());
     b.append(&id_group);
     b.append(&hub_group);
+    add_all(&b, more::developer());
     b.upcast()
 }
 
@@ -2279,15 +2239,13 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     bootc_row.set_subtitle("bootc status");
     bootc_row.set_activatable(true);
     bootc_row.connect_activated(|_| run_in_terminal("bootc status; read -p 'Press Enter...'"));
-    let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
-    bootc_row.add_suffix(&chevron);
+    bootc_row.add_suffix(&parts::chevron());
     group.add(&bootc_row);
 
     let composefs_row = adw::ActionRow::new();
     composefs_row.set_title("Read-only system image");
     composefs_row.set_subtitle("The bootc system image is read-only; user data and system configuration remain writable");
-    let composefs_icon = gtk4::Image::from_icon_name("object-locked-symbolic");
-    composefs_row.add_suffix(&composefs_icon);
+    composefs_row.add_suffix(&parts::icon("lock-simple", 16, "ic"));
     group.add(&composefs_row);
 
     let tpm_row = adw::ActionRow::new();
@@ -2295,8 +2253,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     tpm_row.set_subtitle("systemd-analyze pcrs");
     tpm_row.set_activatable(true);
     tpm_row.connect_activated(|_| run_in_terminal("systemd-analyze pcrs 2>/dev/null || echo 'No TPM'; read -p 'Press Enter...'"));
-    let chevron2 = gtk4::Image::from_icon_name("go-next-symbolic");
-    tpm_row.add_suffix(&chevron2);
+    tpm_row.add_suffix(&parts::chevron());
     group.add(&tpm_row);
 
     let logs_group = adw::PreferencesGroup::new();
@@ -2307,8 +2264,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     journal_row.set_subtitle("The last 50 entries");
     journal_row.set_activatable(true);
     journal_row.connect_activated(|_| run_in_terminal("journalctl -n 50 --no-pager; read -p 'Press Enter...'"));
-    let chevron3 = gtk4::Image::from_icon_name("go-next-symbolic");
-    journal_row.add_suffix(&chevron3);
+    journal_row.add_suffix(&parts::chevron());
     logs_group.add(&journal_row);
 
     let nizhod_row = adw::ActionRow::new();
@@ -2316,12 +2272,12 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     nizhod_row.set_subtitle("nizhod, the last 30 entries");
     nizhod_row.set_activatable(true);
     nizhod_row.connect_activated(|_| run_in_terminal("journalctl -u nizhod -n 30 --no-pager; read -p 'Press Enter...'"));
-    let chevron4 = gtk4::Image::from_icon_name("go-next-symbolic");
-    nizhod_row.add_suffix(&chevron4);
+    nizhod_row.add_suffix(&parts::chevron());
     logs_group.add(&nizhod_row);
 
     b.append(&group);
     b.append(&logs_group);
+    add_all(&b, more::advanced());
     b.upcast()
 }
 
@@ -2353,20 +2309,20 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
     group.add(&keys);
     group.add(&key_entry);
 
-    let refresh = {
+    let read = || (home::remote_status(), home::networks().is_some_and(|n| home::any_home(&n)),
+                   std::fs::read_to_string(home::authorized_keys()).map(|t| home::count_keys(&t)).unwrap_or(0));
+    let show = {
         let (main, passwords, hour, keys) = (main.clone(), passwords.clone(), hour.clone(), keys.clone());
-        move |msg: Option<String>| {
-            let r = home::remote_status();
-            let any_home = home::networks().is_some_and(|n| home::any_home(&n));
+        move |(r, any_home, n): (home::Remote, bool, usize), msg: Option<String>| {
             main.set_active(r.on);
             main.set_subtitle(&msg.unwrap_or_else(|| home::remote_subtitle(r, any_home)));
             passwords.set_active(r.passwords);
             hour.set_active(r.timer);
             // The choices apply when remote login is turned on; while it is on they change it.
-            let n = std::fs::read_to_string(home::authorized_keys()).map(|t| home::count_keys(&t)).unwrap_or(0);
             keys.set_subtitle(&home::keys_subtitle(n));
         }
     };
+    let refresh = { let show = show.clone(); move |msg: Option<String>| show(read(), msg) };
     refresh(None);
 
     // One handler for all three switches: whatever changed, ask the helper for the state the switches show.
@@ -2404,7 +2360,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
                     .unwrap_or(phone::Outcome::Failed("The helper did not finish.".into()));
                 let msg = match out {
                     phone::Outcome::Done => None,
-                    phone::Outcome::Cancelled => Some("The password prompt was cancelled, so nothing changed.".to_string()),
+                    phone::Outcome::Cancelled => Some(phone::UNCHANGED.to_string()),
                     phone::Outcome::Failed(e) => Some(format!("Couldn't change remote login: {e}")),
                 };
                 refresh(msg);
@@ -2416,6 +2372,22 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
         let apply = apply.clone();
         row.connect_active_notify(move |_| apply());
     }
+
+    // Read again each time this is shown: a network may have been marked as home on the Wi-Fi page, or
+    // remote login may have turned itself off after its hour.
+    group.connect_map(move |_| {
+        let (show, busy, main, passwords, hour) = (show.clone(), busy.clone(), main.clone(), passwords.clone(), hour.clone());
+        glib::spawn_future_local(async move {
+            let Ok(now) = gtk4::gio::spawn_blocking(read).await else { return };
+            // Not while a change is on its way, and showing what was read is not a change itself.
+            if busy.replace(true) { return; }
+            let chosen = (!now.0.on && !main.is_active()).then(|| (passwords.is_active(), hour.is_active()));
+            show(now, None);
+            // Options chosen before turning on stay as chosen.
+            if let Some((pw, h)) = chosen { passwords.set_active(pw); hour.set_active(h); }
+            busy.set(false);
+        });
+    });
 
     let refresh_keys = refresh.clone();
     key_entry.connect_apply(move |entry| {
@@ -2431,10 +2403,15 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-fn page_box(sub: &str) -> gtk4::Box {
-    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
-    b.set_margin_start(26);
-    b.set_margin_end(26);
+/// An ordinary page: its groups stand in two columns when the window is wide.
+fn page_box(sub: &str) -> columns::Columns {
+    page_with(sub, columns::PAGE)
+}
+
+fn page_with(sub: &str, rule: columns::Rule) -> columns::Columns {
+    let b = columns::Columns::new(rule);
+    // In a wide window the rows stand on the same edge as the lines of parts.rs.
+    b.add_css_class("flush");
     b.set_margin_top(14);
     b.set_margin_bottom(24);
     // The title stands in the window's header, as on every other page.
@@ -2442,8 +2419,14 @@ fn page_box(sub: &str) -> gtk4::Box {
     about.add_css_class("nizho-sub");
     about.set_xalign(0.0);
     about.set_wrap(true);
-    b.append(&about);
+    b.add(&about, columns::Place::Across);
     b
+}
+
+fn add_all(page: &columns::Columns, sections: Vec<gtk4::Box>) {
+    for section in &sections {
+        page.append(section);
+    }
 }
 
 fn run_in_terminal(cmd: &str) {
@@ -2739,7 +2722,7 @@ fn reset_wallpaper(row: adw::ActionRow) {
                 .unwrap_or(false)
         }).await.unwrap_or(false);
         if ok {
-            row.set_subtitle(&default_wallpaper_label(look));
+            set_default_wallpaper(&row, look);
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -2800,7 +2783,7 @@ fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
 /// What a picked file is called: the name in the list for Nizho's own, the path for yours.
 fn wallpaper_label(path: &str) -> String {
     nizho_wallpapers(std::path::Path::new("/usr/share/wallpapers"), false).into_iter()
-        .find(|w| w.pick == path)
+        .find(|w| wallpaper_now::is_pick(path, &w.pick))
         .map_or_else(|| path.to_string(), |w| w.name)
 }
 
@@ -2839,12 +2822,13 @@ fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
     let mark = {
         let tiles = tiles.clone();
         move || {
-            let mut now = recorded_wallpaper();
-            if now.is_empty() {
-                now = RIBBON.into();
-            }
+            let now = wallpaper_now();
             for (pick, b) in tiles.iter() {
-                let on = *pick == now;
+                let on = match &now {
+                    Now::Ribbon => pick == RIBBON,
+                    Now::Picture(p) => wallpaper_now::is_pick(p, pick),
+                    Now::Other | Now::Unknown => false,
+                };
                 if on { b.add_css_class("chosen") } else { b.remove_css_class("chosen") }
                 b.update_state(&[gtk4::accessible::State::Selected(Some(on))]);
             }
@@ -2921,6 +2905,7 @@ fn apply_ribbon(row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), RIBBON);
+            wallpaper_now::set_here(Now::Ribbon);
             row.set_subtitle(RIBBON_LABEL);
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
@@ -2938,6 +2923,7 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), &path);
+            wallpaper_now::set_here(Now::Picture(path.clone()));
             row.set_subtitle(&wallpaper_label(&path));
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
@@ -3011,14 +2997,14 @@ mod sidebar_tests {
     #[test]
     fn an_empty_search_shows_every_page_in_the_agreed_order() {
         let names: Vec<_> = PAGES.iter().map(|p| p.name).collect();
-        assert_eq!(names, ["Wi-Fi", "Bluetooth", "Sound", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
+        assert_eq!(names, ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Devices", "Appearance", "Desktop", "Privacy", "Backup", "Meeting mode", "Updates", "Battery", "General", "Developer tools", "Advanced"]);
         assert_eq!(hits("").len(), PAGES.len());
     }
 
     #[test]
     fn groups_open_at_appearance_and_updates() {
         let starts: Vec<_> = PAGES.iter().filter(|p| p.group_start).map(|p| p.name).collect();
-        assert_eq!(starts, ["Appearance", "Updates"]);
+        assert_eq!(starts, ["Wi-Fi", "Appearance", "Updates"]);
     }
 
     #[test]
@@ -3038,6 +3024,7 @@ mod sidebar_tests {
         assert_eq!(hits("default apps"), ["General"]);
         assert_eq!(hits("lid"), ["General"]);
         assert_eq!(hits("mouse"), ["Devices"]);
+        for word in ["touchpad", "gesture", "swipe", "fingers", "tap to click", "natural scrolling"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
         assert_eq!(hits("report a problem"), ["General"]);
         assert_eq!(hits("report problem"), ["General"]);
         assert_eq!(hits("help"), ["Desktop", "General"]); // Desktop has "helpers"
@@ -3060,6 +3047,36 @@ mod sidebar_tests {
         }
         // General's "Language and region" row is about the desktop's language.
         assert_eq!(hits("language"), ["Devices", "General"]);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn leaving_and_coming_back_leaves_one_timer() {
+        adw::init().expect("needs a display");
+        let page = gtk4::Label::new(None);
+        let window = gtk4::Window::builder().child(&page).build();
+        let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = looks.clone();
+        while_shown(&page, 1, move || counted.set(counted.get() + 1));
+        let wait = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        window.present();
+        wait(100);
+        for _ in 0..3 { page.set_visible(false); page.set_visible(true); }
+        assert_eq!(looks.get(), 4, "once each time it is shown");
+        wait(2600);
+        let more = looks.get() - 4;
+        assert!((1..=3).contains(&more), "one timer, not four: {more}");
+        page.set_visible(false);
+        let left = looks.get();
+        wait(2200);
+        assert_eq!(looks.get(), left, "nothing runs once it is left");
+        window.destroy();
     }
 
     #[test]
@@ -3157,14 +3174,19 @@ mod sidebar_tests {
     #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
     fn a_search_with_no_match_says_so() {
         adw::init().expect("GTK display");
-        let label = nothing_found();
         let pages: Vec<&Page> = PAGES.iter().collect();
-        assert!(!label.is_visible());
-        say_nothing_found(&label, &pages, "zzzz");
-        assert!(label.is_visible() && label.text() == "Nothing found");
+        let bar = SideBar::new("Settings", "Search settings", &[]);
+        let says = || {
+            let mut all = Vec::new();
+            descendants(bar.widget().upcast_ref(), &mut all);
+            all.iter().filter_map(|w| w.downcast_ref::<gtk4::Label>()).any(|l| l.is_visible() && l.text() == "Nothing found")
+        };
+        assert!(!says());
+        bar.say_nothing_found(nothing_matches(&pages, "zzzz"));
+        assert!(says());
         for q in ["", "tamil"] {
-            say_nothing_found(&label, &pages, q);
-            assert!(!label.is_visible(), "{q}");
+            bar.say_nothing_found(nothing_matches(&pages, q));
+            assert!(!says(), "{q}");
         }
     }
 
@@ -3183,7 +3205,7 @@ mod sidebar_tests {
         };
         // KDE Connect runs and the rule is open; the network is not marked as home yet.
         script("pgrep", "exit 0");
-        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tCafe\\n'");
+        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tyes\\t-\\tCafe\\n'");
         std::fs::write(dir.join("state"), "on\n").unwrap();
         std::env::set_var("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()));
         std::env::set_var("NIZHO_PHONE_STATE", dir.join("state"));
@@ -3202,12 +3224,63 @@ mod sidebar_tests {
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON_NO_HOME);
         window.set_content(None::<&gtk4::Widget>);
-        script("home", "printf '1\\twifi\\tyes\\tyes\\tCafe\\n'");
+        script("home", "printf '1\\twifi\\tyes\\tyes\\tyes\\t-\\tCafe\\n'");
         settle();
         window.set_content(Some(&group));
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON);
         window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn remote_login_is_read_again_each_time_it_is_shown() {
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-remote-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |home: &str| backup::stand_in(&dir.join("home"), &format!("#!/bin/sh\nprintf '1\\twifi\\t{home}\\tyes\\tyes\\t-\\tCafe\\n'\n"));
+        let (state, calls) = (dir.join("state"), dir.join("calls"));
+        backup::stand_in(&dir.join("remote"), &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()));
+        mark("no");
+        std::fs::write(&state, "on\n").unwrap();
+        std::env::set_var("NIZHO_REMOTE_LOGIN_STATE", &state);
+        std::env::set_var("NIZHO_REMOTE_LOGIN_HELPER", dir.join("remote"));
+        std::env::set_var("NIZHO_HOME_NETWORK_HELPER", dir.join("home"));
+        let app = adw::Application::builder().application_id("org.nizho.settings.test").build();
+        let window = adw::ApplicationWindow::builder().application(&app).default_width(876).default_height(620).build();
+        let group = remote_login_group(&window);
+        let mut all = Vec::new();
+        descendants(group.upcast_ref(), &mut all);
+        let rows: Vec<_> = all.into_iter().filter_map(|w| w.downcast::<adw::SwitchRow>().ok()).collect();
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let show_again = || {
+            window.set_content(None::<&gtk4::Widget>);
+            settle();
+            window.set_content(Some(&group));
+            settle();
+        };
+        window.present();
+        show_again();
+        let away = format!("{}{}", home::REMOTE_ON_KEYS, home::REMOTE_NO_HOME);
+        assert_eq!(rows[0].subtitle().unwrap(), away);
+        mark("yes");
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), home::REMOTE_ON_KEYS);
+        mark("no");
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), away);
+
+        // It turned itself off; an option chosen since then stays.
+        std::fs::write(&state, "off\n").unwrap();
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), home::REMOTE_OFF);
+        assert!(!rows[0].is_active());
+        rows[2].set_active(true);
+        show_again();
+        assert!(rows[2].is_active());
+        assert!(!calls.exists(), "showing the state changed it: {:?}", std::fs::read_to_string(&calls));
+        window.destroy();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3288,6 +3361,90 @@ mod sidebar_tests {
             std::fs::remove_file(&log).unwrap();
         }
         window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_side_bar_keeps_every_page_in_view_and_is_one_stop_for_tab() {
+        adw::init().expect("GTK display");
+        nizho_shell_common::theme::follow_look();
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let items: Vec<_> = PAGES.iter().map(|p| Item { name: p.name, icon: p.icon, line: p.group_start }).collect();
+        for (height, row, foot) in [(840, 40, true), (800, 40, false), (732, 36, true), (620, 32, false)] {
+            let bar = SideBar::new("Settings", "Search settings", &items);
+            bar.set_foot("Nizho 44.1");
+            let page = gtk4::Button::with_label("on the page");
+            let nav = split::beside(&bar, "Settings");
+            nav.set_content(Some(&adw::NavigationPage::new(&page, "Page")));
+            let window = gtk4::Window::builder().default_width(1200).default_height(height).child(&nav).build();
+            window.present();
+            settle();
+            let (list, at) = (bar.list().clone(), |w: &gtk4::Widget| w.compute_bounds(bar.widget()).expect("in the bar"));
+            assert_eq!((bar.widget().width(), bar.widget().height()), (240, height));
+            let rows: Vec<_> = (0..PAGES.len() as i32).map(|i| list.row_at_index(i).unwrap()).collect();
+            assert!(rows.iter().all(|r| at(r.upcast_ref()).height() == row as f32 && at(r.upcast_ref()).x() == 12.0 && at(r.upcast_ref()).width() == 216.0), "{height}");
+            assert_eq!(at(rows[0].upcast_ref()).y(), 98.0);
+            let last = at(rows.last().unwrap().upcast_ref());
+            assert!(last.y() + last.height() <= height as f32 - 6.0 - if foot { 30.0 } else { 0.0 }, "{height}: {last:?}");
+            assert_eq!(bar.widget().last_child().unwrap().is_child_visible(), foot, "{height}");
+            let lines = || rows.iter().filter(|r| r.header().is_some()).count();
+            assert_eq!(lines(), 3);
+
+            // A number changes no row, and goes again.
+            bar.set_end("Overview", End::Attention(3));
+            settle();
+            assert_eq!(at(rows[0].upcast_ref()).height(), row as f32);
+            let words = |r: &gtk4::ListBoxRow| { let mut all = Vec::new(); descendants(r.upcast_ref(), &mut all); all.iter().filter_map(|w| w.downcast_ref::<gtk4::Label>()).map(|l| l.text().to_string()).collect::<Vec<_>>() };
+            assert_eq!(words(&rows[0]), ["Overview", "3"]);
+            bar.set_end("Overview", End::Attention(0));
+            assert_eq!(words(&rows[0]), ["Overview"]);
+
+            // Tab: the search, the list as one stop, the page. The arrows move inside the list.
+            list.select_row(Some(&rows[1]));
+            gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+            let stops: Vec<_> = (0..3).map(|_| { window.child_focus(gtk4::DirectionType::TabForward); gtk4::prelude::GtkWindowExt::focus(&window).unwrap() }).collect();
+            assert!(stops[0].is_ancestor(bar.search()) && stops[1] == rows[1] && stops[2] == page, "{stops:?}");
+
+            // What a search finds stands together: no lines.
+            let found = std::rc::Rc::new(std::cell::Cell::new(false));
+            let on = found.clone();
+            list.set_filter_func(move |r| !on.get() || page_matches(&PAGES[r.index() as usize], "dev"));
+            bar.search().set_text("dev");
+            found.set(true);
+            list.invalidate_filter();
+            settle();
+            assert_eq!(lines(), 0);
+            assert_eq!(rows.iter().filter(|r| r.is_child_visible()).count(), 2);
+            bar.search().set_text("");
+            found.set(false);
+            list.invalidate_filter();
+            assert_eq!(lines(), 3);
+
+            // It follows the desktop's text size while the window is open.
+            let settings = gtk4::Settings::default().unwrap();
+            let font = settings.gtk_font_name();
+            settings.set_gtk_font_name(Some("Inter 12.5"));
+            settle();
+            assert_eq!(bar.widget().width(), 280);
+            settings.set_gtk_font_name(Some("Inter 10"));
+            settle();
+            assert_eq!((bar.widget().width(), at(rows[0].upcast_ref()).y()), (240, 98.0));
+            settings.set_gtk_font_name(font.as_deref());
+            settle();
+
+            // Folded it is the whole window and carries the window buttons. The rows stay where they were.
+            nav.set_collapsed(true);
+            nav.set_show_content(false);
+            settle();
+            assert_eq!(bar.widget().width(), 1200);
+            assert_eq!(at(rows[0].upcast_ref()).y(), 98.0, "folded, {height}");
+            window.destroy();
+        }
+    }
+
+    #[test]
+    fn the_window_opens_high_enough_for_every_page_and_the_last_line() {
+        assert_eq!(WINDOW, (1200, 840));
     }
 
     #[test]

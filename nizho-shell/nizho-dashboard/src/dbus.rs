@@ -31,9 +31,13 @@ trait Nizhod {
     fn sandbox_status(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn browser_sandbox(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn settings(&self) -> zbus::Result<Vec<std::collections::HashMap<String, String>>>;
 
     #[zbus(allow_interactive_auth)]
     fn enforce_all(&self) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
+    fn put_back(&self, id: &str) -> zbus::Result<()>;
 }
 
 /// Read-only client for nizho-pulse's reliability surface. Mirrors the Nizhod
@@ -113,6 +117,8 @@ async fn fetch_full(
         remote_login_at_home: proxy.remote_login_at_home().await.unwrap_or(false),
         sandbox_status:    SandboxStatus::from(proxy.sandbox_status().await?),
         browser_sandbox:   BrowserSandbox::from(proxy.browser_sandbox().await?),
+        // Older nizhod builds do not say which server is asked: then nothing is said about it.
+        settings:          proxy.settings().await.unwrap_or_default(),
         last_check,
         // Best-effort: if nizho-pulse is unreachable, reliability stays the
         // default "unavailable" rather than failing the whole privacy fetch.
@@ -165,6 +171,18 @@ pub fn call_enforce_all(tx: Sender<StateUpdate>) {
         });
         tx.send(StateUpdate::EnforceResult(result.map_err(|e| e.to_string()))).ok();
     });
+}
+
+/// Asks nizhod to give the computer its default name again. Blocks, also while polkit asks for the password.
+pub fn use_default_name() -> Result<(), String> {
+    let asked = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?.block_on(async {
+        let conn = zbus::Connection::system().await?;
+        NizhodProxy::new(&conn).await?.put_back("hostname").await
+    });
+    asked.map_err(|e| match e {
+        zbus::Error::MethodError(_, Some(why), _) => format!("The name was not changed. {why}."),
+        _ => "The name was not changed. The privacy service did not answer.".into(),
+    })
 }
 
 /// Read the update status nizho-bootc-status.service publishes (bootc status

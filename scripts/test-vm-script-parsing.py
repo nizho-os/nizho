@@ -89,6 +89,33 @@ class VpnCapture(unittest.TestCase):
         self.assertEqual(bash(code + "\nCAP_WHY=; packet_check x true").stdout, "CHECKED\n")
 
 
+class OwnDns(unittest.TestCase):
+    CAPTURE = VpnCapture.LISTENING + VpnCapture.MARK + "".join(f"10:00:01 IP 10.0.2.15.40000 > {line}\n" for line in (
+        "10.0.2.53.53: 1+ [1au] A? n1-ab12cd34.example.net. (50)", "10.0.2.53.53: 2+ [1au] A? n1-ab12cd34.example.net. (50)",
+        "10.0.2.53.53: 3+ A? n2-ab12cd34.example.net. (39)", "10.0.2.53.53: 4+ A? example.org. (29)",
+        "10.0.2.3.53: 5+ A? n3-ab12cd34.example.net. (39)", "9.9.9.9.853: Flags [S], seq 1")) + (
+        "10:00:01 IP6 fd00::2.4000 > fd00::1.53: 6+ A? x. (19)\n10:00:02 IP 10.0.2.53.53 > 10.0.2.15.40000: 1 1/0/0 A 10.66.66.66 (60)\n")
+
+    def on_capture(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cap").write_text(self.CAPTURE)
+            code = f"PEER=10.0.2.53; MARK=192.0.2.53; RUN=ab12cd34; CAP='{tmp}/cap'\n"
+            return bash(code + functions("vm-test-own-dns.sh", "count_packets", "names_asked", "cap_why") + "\n" + command).stdout.split()
+
+    def test_questions_are_counted_by_where_they_go(self):
+        self.assertEqual(self.on_capture('count_packets; echo "$USUAL $OWN $PLAIN"'), ["1", "4", "6"])
+        # Each name once, however often it was asked, and only at the own server.
+        self.assertEqual(self.on_capture("names_asked"), ["2"])
+        self.assertIn("marker", self.on_capture('cap_why "$CAP"'))
+
+    def test_the_entry_of_one_network_is_read(self):
+        answer = '{"type":"aa{ss}","data":[{"id":"dns","dev":"enp1s0","test":"failed"},{"id":"dns","dev":"wlan0","test":""},{"id":"dns"}]}'
+        code = functions("vm-test-own-dns.sh", "entry_field")
+        for args, want in (("enp1s0 test", "failed\n"), ("wlan0 test", "\n"), ("eth9 test", ""), ("enp1s0 other", "\n")):
+            self.assertEqual(bash(f"{code}\necho '{answer}' | entry_field {args}").stdout, want, args)
+        self.assertEqual(bash(f"{code}\necho nonsense | entry_field enp1s0 test").stdout, "")
+
+
 class Coredump(unittest.TestCase):
     def run_with(self, entry, command):
         stub = f"journalctl() {{ printf '%s' '{entry}'; }}\n"

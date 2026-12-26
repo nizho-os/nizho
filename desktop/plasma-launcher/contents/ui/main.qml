@@ -12,6 +12,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.private.kicker as Kicker
+import org.kde.plasma.workspace.dbus as DBus
 
 PlasmoidItem {
     id: root
@@ -60,6 +61,21 @@ PlasmoidItem {
     readonly property Kicker.RecentUsageModel recentModel: Kicker.RecentUsageModel {
         shownItems: Kicker.RecentUsageModel.OnlyApps
         ordering: Kicker.RecentUsageModel.Recent
+    }
+
+    // Tells the Ribbon Dock when the launcher opens and closes: its mark shows that the launcher is open, and only the
+    // launcher knows that Esc closed it. Nothing is sent while another dock is in use.
+    DBus.DBusServiceWatcher {
+        id: ribbonDock
+        busType: DBus.BusType.Session
+        watchedService: "org.nizho.RibbonDock"
+    }
+    onExpandedChanged: {
+        if (!ribbonDock.registered) return
+        DBus.SessionBus.asyncCall({
+            service: "org.nizho.RibbonDock", path: "/", iface: "org.nizho.RibbonDock",
+            member: "LauncherShown", arguments: [new DBus.int32(Plasmoid.id), new DBus.bool(root.expanded)], signature: "(ib)"
+        })
     }
 
     Kicker.ProcessRunner {

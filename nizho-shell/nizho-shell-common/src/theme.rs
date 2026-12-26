@@ -26,6 +26,7 @@ pub const PALETTE_DARK: &str = "
 @define-color seg_on     #202329;
 @define-color bg_side    #131518;
 @define-color bg_field   #1c1f24;
+@define-color field_edge #767b83;
 @define-color row_hover  rgba(255,255,255,0.04);
 @define-color row_sel    rgba(255,255,255,0.075);
 @define-color secondary  #60a5fa;
@@ -51,6 +52,7 @@ pub const PALETTE_LIGHT: &str = "
 @define-color seg_on     #ffffff;
 @define-color bg_side    #f4f5f7;
 @define-color bg_field   #e9ecf0;
+@define-color field_edge #868c94;
 @define-color row_hover  rgba(0,0,0,0.035);
 @define-color row_sel    rgba(0,0,0,0.065);
 @define-color secondary  #0f6cbd;
@@ -183,6 +185,10 @@ pub const ADW_OVERRIDES_LIGHT: &str = "
 @define-color destructive_bg_color #c42b1c;
 @define-color destructive_fg_color #ffffff;
 @define-color borders            #e3e6ea;
+/* libadwaita fades secondary text to 55 %, which is 4.2:1 on white; 4.5:1 is the least that is asked for. */
+:root { --dim-opacity: 63%; }
+/* and draws the keyboard ring at half strength, 2.2:1 on white; 3:1 is the least. */
+window *:focus-visible, window entry:focus-within, window spinbutton:focus-within { outline-color: @accent_color; }
 ";
 
 // ── Accent: follow the user's KDE accent, brand green by default ───────────
@@ -508,11 +514,45 @@ pub fn stylesheet(dark: bool, accent: Rgb) -> String {
     }
 }
 
+/// Our CSS gives text sizes in px, and GTK never changes those: the desktop's text size had no effect on Nizho's own
+/// apps. In `rem` they follow it. 1 rem is the desktop's font size, 10 pt (13.33 px) unless the user changes it, so
+/// nothing moves at the standard size.
+pub fn sizes_follow_font(css: &str) -> String {
+    const KEY: &str = "font-size:";
+    let mut out = String::with_capacity(css.len() + 256);
+    let mut rest = css;
+    while let Some(i) = rest.find(KEY) {
+        let (before, after) = rest.split_at(i + KEY.len());
+        out.push_str(before);
+        let end = after.find([';', '}']).unwrap_or(after.len());
+        match after[..end].trim().strip_suffix("px").and_then(|n| n.trim().parse::<f64>().ok()) {
+            Some(px) => out.push_str(&format!(" {:.4}rem", px * 0.075)),
+            None => out.push_str(&after[..end]),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How much larger than the standard 10 pt the desktop's text is, from a GTK font name such as "Inter 15". Never
+/// below 1: smaller text needs less room, so the standard layout still fits.
+pub fn text_scale_of(font: &str) -> f64 {
+    let size = font.rsplit(' ').next().map(|s| s.trim_end_matches("px")).and_then(|s| s.parse::<f64>().ok());
+    (size.unwrap_or(10.0) / 10.0).clamp(1.0, 4.0)
+}
+
+/// The same for the font in use now. A window that shares out its width by it reads it once, when it opens.
+#[cfg(feature = "gtk")]
+pub fn text_scale() -> f64 {
+    gtk4::Settings::default().and_then(|s| s.gtk_font_name()).map_or(1.0, |font| text_scale_of(&font))
+}
+
 #[cfg(feature = "gtk")]
 fn install(css: &str, priority: u32) {
     if let Some(display) = gtk4::gdk::Display::default() {
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(css);
+        provider.load_from_data(&sizes_follow_font(css));
         gtk4::style_context_add_provider_for_display(&display, &provider, priority);
     }
 }
@@ -534,14 +574,14 @@ pub fn follow_look() {
     crate::motion::apply();
     // One provider for the whole app; every reload goes through it.
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(&stylesheet(manager.is_dark(), resolve_accent()));
+    provider.load_from_data(&sizes_follow_font(&stylesheet(manager.is_dark(), resolve_accent())));
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
     {
         let provider = provider.clone();
-        manager.connect_dark_notify(move |m| provider.load_from_data(&stylesheet(m.is_dark(), resolve_accent())));
+        manager.connect_dark_notify(move |m| provider.load_from_data(&sizes_follow_font(&stylesheet(m.is_dark(), resolve_accent()))));
     }
     watch_kdeglobals(move || {
-        provider.load_from_data(&stylesheet(adw::StyleManager::default().is_dark(), resolve_accent()));
+        provider.load_from_data(&sizes_follow_font(&stylesheet(adw::StyleManager::default().is_dark(), resolve_accent())));
         crate::motion::apply();
     });
 }
@@ -685,6 +725,24 @@ mod tests {
 
     const GREEN_DARK: &str = "@define-color accent     #4db491;\n@define-color accent_dim #0e8f5d;\n@define-color accent_color       #3ddc97;\n@define-color accent_bg_color    #4db491;\n@define-color accent_fg_color    #07080e;\n";
     const GREEN_LIGHT: &str = "@define-color accent     #1f7a5c;\n@define-color accent_dim #0b6e4b;\n@define-color accent_color       #1f7a5c;\n@define-color accent_bg_color    #4db491;\n@define-color accent_fg_color    #07080e;\n";
+
+    #[test]
+    fn the_text_scale_comes_from_the_font_name() {
+        for (font, scale) in [("Inter 10", 1.0), ("Inter 15", 1.5), ("Noto Sans Bold 20", 2.0), ("Inter 8", 1.0), ("Inter", 1.0), ("", 1.0)] {
+            assert_eq!(text_scale_of(font), scale, "{font}");
+        }
+    }
+
+    #[test]
+    fn text_sizes_follow_the_desktop_font() {
+        assert_eq!(
+            sizes_follow_font(".a { font-size: 13.5px; padding: 4px; } .b{font-size:20px} .c { font-size: 90%; }"),
+            ".a { font-size: 1.0125rem; padding: 4px; } .b{font-size: 1.5000rem} .c { font-size: 90%; }"
+        );
+        // 16 px at the standard 10 pt (13.33 px) is still 16 px.
+        assert!((1.2_f64 * 40.0 / 3.0 - 16.0).abs() < 1e-9);
+        assert!(!sizes_follow_font(&stylesheet(false, BRAND_GREEN)).split("font-size:").skip(1).any(|t| t.split([';', '}']).next().unwrap().contains("px")));
+    }
 
     #[test]
     fn parse_general_accent() {

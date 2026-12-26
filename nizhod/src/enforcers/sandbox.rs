@@ -313,12 +313,14 @@ mod tests {
         for forbidden in ["HOST_BUS", "/bus", "/run/dbus", "system_bus_socket", ".flatpak-info"] {
             assert!(!browser.contains(forbidden), "the browser arguments mention {forbidden}");
         }
-        // The portal rules refuse everything but the file chooser, settings reads and the
-        // wanted names: no wildcard talk or call rule for the whole portal.
+        // The portal rules name each request the browser may make: no wildcard talk or call
+        // rule for the whole portal, and links only, never files or folders.
         assert!(shipped.contains("--filter"));
         assert!(!shipped.contains("--talk="));
         assert!(!shipped.contains("--sloppy-names"));
-        assert!(!shipped.contains("OpenURI"));
+        for refused in ["OpenURI.*", "OpenURI.OpenFile", "OpenURI.OpenDirectory"] {
+            assert!(!shipped.contains(refused), "{refused}");
+        }
         assert!(!shipped.contains("--call=org.freedesktop.portal.*"));
     }
 

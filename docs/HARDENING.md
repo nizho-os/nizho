@@ -73,9 +73,29 @@ transactional first-run flow remains future work.
 - WiFi scanning and connection, permission operations and wallpaper changes run
   outside the GTK thread with deadlines. WiFi credentials use stdin rather than
   argv, and escaped SSIDs retain their actual names.
-- Settings use Plasma's SDDM/screen-lock modules and wallpaper helper. The
-  console utility updates Nizho's SDDM drop-in, validates the regular account
-  and reports failures. Other SDDM configuration can override that preference.
+- Settings use Plasma's SDDM/screen-lock modules and wallpaper helper. Who is
+  signed in at start is changed by `nizho-sign-in` (polkit, an administrator's
+  password every time). It takes the words `auto` and `ask`, no name: the account
+  is the one that ran pkexec. It takes `[Autologin]` lines out of other SDDM files
+  in `/etc`, reads the result back and reports a failure.
+- `nizho-disk-unlock.service` reads the disk's LUKS header at every start and
+  writes one word to `/run/nizho/disk-unlock`. Setup suggests signing in without
+  the password only for `pin` and `passphrase`. A TPM key without a PIN, a key
+  file (also one systemd finds by itself), a PIN or passphrase given as a system
+  credential, LUKS 1, an unknown token and every read error lead to asking for
+  the password.
+- A screen that locked by itself asks for the password at once (`LockGrace=0` in
+  `/etc/xdg/kscreenlockerrc`; Plasma's default waits 5 seconds). Plasma locks
+  before sleep by default and Nizho does not change that. Users can change both.
+- Checking for updates and downloading them ask no password in an active local
+  session. `nizho-upgrade` accepts fixed words only, so the caller cannot name an
+  image, a version or a file, and it sets its own umask. The work runs in a system
+  service of its own, so the caller cannot stop it half way, other than by
+  restarting the computer, or hold the system's update lock by not reading the
+  output. Someone signed in only remotely needs an administrator's password. If
+  the same person is signed in at the computer as well, polkit can count a program
+  they start remotely as local, and then nothing is asked. Going back, and
+  downloading a version that did not finish starting, need the password every time.
 - Model traffic is restricted to loopback HTTP, with localhost pinned, proxies
   disabled and redirects disabled. Answers use canonical tool facts, including
   actual write results. Piped input cannot approve writes. Audit records redact
@@ -101,7 +121,8 @@ transactional first-run flow remains future work.
   polkit. Read-only properties and automatic maintenance retain their behavior.
   Denial, missing authorization service and timeout do not invoke an enforcer.
 - Firefox clears the inherited environment, drops capabilities, rejects
-  Downloads symlinks and limits the Wayland socket name. Direct audio access
+  Downloads symlinks (since December 2026 it follows one to a folder it may show, see
+  [the threat model](THREAT-MODEL.md)) and limits the Wayland socket name. Direct audio access
   still includes recording capability; it is not a microphone privacy barrier.
 - Firefox's policies save the session every 60 seconds (up to a minute of open tabs can
   be lost after a crash) and turn on tab unloading when memory runs low; both are
@@ -217,7 +238,7 @@ and disposable image files. It must never use a physical host disk as a target.
   `pactl info` connection succeeded through the real wrapper with a temporary
   home on the development Linux host. This does not verify audible playback
   in the Nokia image.
-- Capsule configures the user Flathub remote before installation, preserves
+- App Library configures the user Flathub remote before installation, preserves
   command failures, displays launch failures, waits asynchronously, and queries
   Flatpak before marking an app installed. Regression tests use fake commands;
   a real install on the rebuilt image is still a release check.

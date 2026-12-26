@@ -57,9 +57,9 @@ for f in image pdf pdf-merge media; do
 done
 install -Dm644 convert/org.nizho.edit.desktop %{buildroot}%{_datadir}/applications/org.nizho.edit.desktop
 install -Dm644 convert/org.nizho.wheel.desktop %{buildroot}%{_datadir}/applications/org.nizho.wheel.desktop
-%{_datadir}/applications/org.nizho.edit.desktop
 install -Dm644 convert/packaging/nizho-wheel.service %{buildroot}%{_userunitdir}/nizho-wheel.service
 install -Dm644 convert/packaging/org.nizho.Wheel.service %{buildroot}%{_datadir}/dbus-1/services/org.nizho.Wheel.service
+install -Dm644 convert/tmpfiles/nizho-convert.conf %{buildroot}%{_datadir}/user-tmpfiles.d/nizho-convert.conf
 
 %post
 %systemd_user_post nizho-wheel.service
@@ -72,7 +72,9 @@ install -Dm644 convert/packaging/org.nizho.Wheel.service %{buildroot}%{_datadir}
 %{_bindir}/nizho-wheel
 %{_bindir}/nizho-edit
 %{_datadir}/kio/servicemenus/nizho-*.desktop
+%{_datadir}/applications/org.nizho.edit.desktop
 %{_datadir}/applications/org.nizho.wheel.desktop
+%{_datadir}/user-tmpfiles.d/nizho-convert.conf
 %{_userunitdir}/nizho-wheel.service
 %{_datadir}/dbus-1/services/org.nizho.Wheel.service
 

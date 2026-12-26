@@ -15,6 +15,21 @@ const REMOTE_HELPER: &str = "/usr/libexec/nizho-remote-login";
 
 pub const HOME_ON: &str = "Home. Phone linking and remote login work here while you have them on.";
 pub const HOME_OFF: &str = "Not home. The firewall turns away connections from this network.";
+/// The helper refuses these too. The words for one that cannot be home, and for one marked before that rule.
+pub const HOME_CANNOT: &str = "This network can't be home. It has no password, or only the old WEP kind, so anyone nearby could copy it.";
+pub const HOME_UNSAFE: &str = "Home, but it has no password, or only the old WEP kind. Anyone nearby could copy it, so turn this off.";
+/// The helper took the mark off by itself.
+pub const HOME_REMOVED: &str = "Not home any more. It has no password, or only the old WEP kind, so anyone nearby could copy it.";
+/// Saved, and the firewall still has the running connection in the zone it was in.
+pub const HOME_STILL: &str = "Saved as not home, but this connection still counts as home. Disconnect and connect again to change that.";
+pub const HOME_NOT_YET: &str = "Saved as home, but this connection does not count as home yet. Disconnect and connect again to change that.";
+pub const HOME_UNREAD: &str = "Saved, but this computer could not read whether this connection already counts that way. Disconnect and connect again to be sure.";
+/// The running connection's zone could not be read: what is saved, and nothing about what the firewall does.
+pub const HOME_ON_UNREAD: &str = "Saved as home. Whether this connection already counts that way could not be read.";
+pub const HOME_OFF_UNREAD: &str = "Saved as not home. Whether this connection already counts that way could not be read.";
+/// Company sign-in with no certificate set.
+pub const HOME_ON_UNCHECKED: &str = "Home, but no certificate is set for this network, so someone nearby could pretend to be it. Whoever runs it can give you one.";
+pub const HOME_OFF_UNCHECKED: &str = "Not home. No certificate is set for this network, so someone nearby could pretend to be it.";
 
 pub const REMOTE_OFF: &str = "Off. No other computer can sign in to this one.";
 pub const REMOTE_ON_KEYS: &str = "On, on home networks only. Computers with a key you added can sign in.";
@@ -33,19 +48,43 @@ pub struct Network {
     pub kind: String,
     pub home: bool,
     pub active: bool,
+    pub may: May,
+    /// Whether the firewall has the running connection in the home zone. None: not active, or not readable;
+    /// `active` tells the two apart.
+    pub counts: Option<bool>,
     pub name: String,
 }
 
-/// `nizho-home-network list`: uuid, kind, home, active, name, tab-separated. Lines of any other
+/// Whether a network can be home.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum May {
+    Yes,
+    /// Yes, but this computer does not check who it signs in to.
+    Unchecked,
+    /// Wi-Fi without a password, which anyone nearby can copy.
+    No,
+    /// The same, and it was home until the helper took the mark off.
+    Removed,
+}
+
+impl May {
+    pub fn allowed(self) -> bool {
+        matches!(self, May::Yes | May::Unchecked)
+    }
+}
+
+/// `nizho-home-network list`: uuid, kind, home, active, can be home, counts, name, tab-separated. Lines of any other
 /// shape are skipped, never guessed at.
 pub fn parse_list(text: &str) -> Vec<Network> {
     text.lines()
         .filter_map(|l| {
-            let mut f = l.splitn(5, '\t');
-            let (uuid, kind, home, active, name) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+            let mut f = l.splitn(7, '\t');
+            let (uuid, kind, home, active, can, counts, name) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let yes = |v: &str| match v { "yes" => Some(true), "no" => Some(false), _ => None };
+            let may = match can { "yes" => May::Yes, "unchecked" => May::Unchecked, "no" => May::No, "removed" => May::Removed, _ => return None };
+            let counts = match counts { "home" => Some(true), "other" => Some(false), "unknown" | "-" => None, _ => return None };
             if !matches!(kind, "wifi" | "ethernet") || uuid.is_empty() { return None; }
-            Some(Network { uuid: uuid.into(), kind: kind.into(), home: yes(home)?, active: yes(active)?, name: name.into() })
+            Some(Network { uuid: uuid.into(), kind: kind.into(), home: yes(home)?, active: yes(active)?, may, counts, name: name.into() })
         })
         .collect()
 }
@@ -80,15 +119,67 @@ pub fn any_home(nets: &[Network]) -> bool {
     nets.iter().any(|n| n.home)
 }
 
-/// The network this computer is on now, if it is a saved Wi-Fi or wired one that is not home yet.
+/// The network this computer is on now, if it is a saved Wi-Fi or wired one that is not home yet
+/// and can be without a warning.
 pub fn current_not_home(nets: &[Network]) -> Option<&Network> {
-    nets.iter().find(|n| n.active && !n.home)
+    nets.iter().find(|n| n.active && !n.home && n.may == May::Yes)
 }
 
-pub fn set_home(uuid: &str, on: bool) -> Outcome {
+/// The line under a network's Home network switch.
+pub fn home_words(home: bool, may: May) -> &'static str {
+    match (home, may) {
+        (true, May::Yes) => HOME_ON,
+        (true, May::Unchecked) => HOME_ON_UNCHECKED,
+        (true, May::No | May::Removed) => HOME_UNSAFE,
+        (false, May::Yes) => HOME_OFF,
+        (false, May::Unchecked) => HOME_OFF_UNCHECKED,
+        (false, May::No) => HOME_CANNOT,
+        (false, May::Removed) => HOME_REMOVED,
+    }
+}
+
+/// The same, when what is saved and what the running connection counts as are not the same.
+pub fn home_line(home: bool, may: May, counts: Option<bool>, active: bool) -> &'static str {
+    match (home, counts) {
+        // These two say what the connection does, which nobody knows while the firewall does not answer.
+        (true, None) if active && may == May::Yes => HOME_ON_UNREAD,
+        (false, None) if active && may == May::Yes => HOME_OFF_UNREAD,
+        (false, Some(true)) => HOME_STILL,
+        (true, Some(false)) if may.allowed() => HOME_NOT_YET,
+        _ => home_words(home, may),
+    }
+}
+
+/// How marking a network ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Marked {
+    /// Saved, and true for the running connection too, when there is one.
+    Now,
+    /// Saved, but the running connection counts as before until it connects again.
+    Later,
+    /// Saved, but the firewall could not be asked about the running connection.
+    Unread,
+    NotAllowed,
+    Failed(String),
+}
+
+fn marked(code: Option<i32>, stderr: &str) -> Marked {
+    match (code, outcome_of(code, stderr)) {
+        (Some(3), _) => Marked::Later,
+        (Some(4), _) => Marked::Unread,
+        (_, Outcome::Done) => Marked::Now,
+        (_, Outcome::Cancelled) => Marked::NotAllowed,
+        (_, Outcome::Failed(why)) => Marked::Failed(why),
+    }
+}
+
+pub fn set_home(uuid: &str, on: bool) -> Marked {
     let mut c = helper("NIZHO_HOME_NETWORK_HELPER", HOME_HELPER);
     c.args(["set", uuid, if on { "on" } else { "off" }]);
-    run(c, "The home network helper is not available on this system.")
+    match c.stdin(Stdio::null()).output() {
+        Err(_) => Marked::Failed("The home network helper is not available on this system.".into()),
+        Ok(out) => marked(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+    }
 }
 
 // ---- the hardware address a network sees ----
@@ -113,6 +204,9 @@ pub fn address_words(address: &Address, wired: bool) -> &'static str {
         Address::Other => "Set by another program.",
     }
 }
+
+/// Said after going back to a made-up address, while the connection still uses the real one.
+pub const STILL_REAL: &str = "This connection still shows the real address. The made-up one is used the next time this network connects.";
 
 fn address_property(kind: &str) -> &'static str {
     if kind == "ethernet" { "802-3-ethernet.cloned-mac-address" } else { "802-11-wireless.cloned-mac-address" }
@@ -155,8 +249,10 @@ const REMOTE_STATE: &str = "/etc/nizho/remote-login";
 const REMOTE_DROPIN: &str = "/etc/ssh/sshd_config.d/10-nizho-remote-login.conf";
 
 /// Reading the status needs no password: the state file and the sshd drop-in are readable by everyone.
+/// Tests set NIZHO_REMOTE_LOGIN_STATE to a file of their own.
 pub fn remote_status() -> Remote {
-    let on = std::fs::read_to_string(REMOTE_STATE).map(|t| t.trim() == "on").unwrap_or(false);
+    let state = std::env::var("NIZHO_REMOTE_LOGIN_STATE").ok().filter(|s| !s.is_empty());
+    let on = std::fs::read_to_string(state.as_deref().unwrap_or(REMOTE_STATE)).map(|t| t.trim() == "on").unwrap_or(false);
     let passwords = std::fs::read_to_string(REMOTE_DROPIN)
         .map(|t| t.lines().any(|l| l.trim() == "PasswordAuthentication yes")).unwrap_or(false);
     let timer = Command::new("systemctl").args(["is-active", "--quiet", "nizho-remote-login-off.timer"])
@@ -246,28 +342,64 @@ mod tests {
 
     #[test]
     fn the_list_is_parsed_and_odd_lines_are_skipped() {
-        let text = "u1\twifi\tyes\tno\tCafé: Ram\\x\nu2\tethernet\tno\tyes\tWired connection 1\n\
-                    u3\tbridge\tno\tno\tbr9\nu4\twifi\tmaybe\tno\tx\nbroken line\n\tswifi\tno\tno\tempty uuid\n";
+        let text = "u1\twifi\tyes\tno\tyes\t-\tCafé: Ram\\x\nu2\tethernet\tno\tyes\tyes\thome\tWired connection 1\n\
+                    u3\tbridge\tno\tno\tyes\t-\tbr9\nu4\twifi\tmaybe\tno\tyes\t-\tx\nbroken line\n\twifi\tno\tno\tyes\t-\tempty uuid\n";
         let nets = parse_list(text);
         assert_eq!(nets.len(), 2);
-        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, name: "Café: Ram\\x".into() });
-        assert!(nets[1].active && !nets[1].home);
+        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, may: May::Yes, counts: None, name: "Café: Ram\\x".into() });
+        assert!(nets[1].active && !nets[1].home && nets[1].counts == Some(true));
         assert!(any_home(&nets));
         assert_eq!(current_not_home(&nets).map(|n| n.uuid.as_str()), Some("u2"));
-        assert_eq!(parse_list("u\twifi\tno\tno\tname\twith\ttabs")[0].name, "name\twith\ttabs");
+        assert_eq!(parse_list("u\twifi\tno\tno\tyes\t-\tname\twith\ttabs")[0].name, "name\twith\ttabs");
+    }
+
+    #[test]
+    fn a_network_without_a_password_is_never_offered_as_home() {
+        let nets = parse_list("u1\twifi\tno\tyes\tno\tother\tFree Wi-Fi\n");
+        assert!(!nets[0].may.allowed());
+        assert_eq!(current_not_home(&nets), None);
+        assert_eq!(home_words(false, May::No), HOME_CANNOT);
+        assert_eq!(home_words(true, May::No), HOME_UNSAFE);
+        assert_eq!((home_words(true, May::Yes), home_words(false, May::Yes)), (HOME_ON, HOME_OFF));
+    }
+
+    #[test]
+    fn what_is_saved_and_what_the_connection_counts_as_are_told_apart() {
+        assert_eq!(home_line(false, May::Yes, Some(true), true), HOME_STILL);
+        assert_eq!(home_line(false, May::Removed, Some(true), true), HOME_STILL);
+        assert_eq!(home_line(true, May::Yes, Some(false), true), HOME_NOT_YET);
+        assert_eq!(home_line(true, May::No, Some(false), true), HOME_UNSAFE);
+        for (home, counts) in [(true, Some(true)), (true, None), (false, Some(false)), (false, None)] {
+            assert_eq!(home_line(home, May::Yes, counts, counts.is_some()), home_words(home, May::Yes));
+        }
+        // Connected, and the firewall did not answer: neither side is claimed.
+        assert_eq!(home_line(false, May::Yes, None, true), HOME_OFF_UNREAD);
+        assert_eq!(home_line(true, May::Yes, None, true), HOME_ON_UNREAD);
+        assert_eq!(home_line(true, May::No, None, true), HOME_UNSAFE);
+        assert_eq!((marked(Some(0), ""), marked(Some(3), "x"), marked(Some(4), "x")), (Marked::Now, Marked::Later, Marked::Unread));
+        assert_eq!((marked(Some(127), ""), marked(Some(1), "nizho-home-network: no")), (Marked::NotAllowed, Marked::Failed("no".into())));
+    }
+
+    #[test]
+    fn a_mark_that_was_taken_off_and_a_sign_in_that_is_not_checked_are_said() {
+        let nets = parse_list("u1\twifi\tno\tyes\tremoved\tunknown\tOld\nu2\twifi\tno\tyes\tunchecked\tother\tCollege\nu3\twifi\tno\tyes\tperhaps\tother\tx\n");
+        assert_eq!(nets.iter().map(|n| n.may).collect::<Vec<_>>(), [May::Removed, May::Unchecked]);
+        assert!(!nets[0].may.allowed() && nets[1].may.allowed());
+        assert_eq!(home_words(false, nets[0].may), HOME_REMOVED);
+        assert_eq!((home_words(true, May::Unchecked), home_words(false, May::Unchecked)), (HOME_ON_UNCHECKED, HOME_OFF_UNCHECKED));
+        // Devices offers the current network with one press, without room for the warning.
+        assert_eq!(current_not_home(&nets), None);
     }
 
     #[test]
     fn the_real_address_choice_goes_to_the_right_setting_and_back() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("nizho-address-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("nmcli");
-        std::fs::write(&fake, "#!/bin/sh\nd=$(dirname \"$0\")\n\
+        crate::backup::stand_in(&fake, "#!/bin/sh\nd=$(dirname \"$0\")\n\
             case \"$1 $2\" in\n\"-g \"*) cat \"$d/value\" 2>/dev/null; true ;;\n\
             \"connection modify\") [ \"$4\" = bad ] && exit 1; printf '%s\\n' \"$5\" >> \"$d/props\"; printf '%s' \"$6\" > \"$d/value\" ;;\n\
-            *) exit 2 ;;\nesac\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+            *) exit 2 ;;\nesac\n");
         // The only test that sets this variable.
         std::env::set_var("NIZHO_NMCLI", &fake);
         assert_eq!(address("u", "wifi"), Some(Address::MadeUp));

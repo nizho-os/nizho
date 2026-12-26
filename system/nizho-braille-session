@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""Nizho: run brltty only while someone uses the desktop and the screen is not locked.
+
+    nizho-braille-session COMMAND...
+
+Started by nizho-braille@.service while a braille display is plugged in. Any USB device can claim to be a braille
+display, so what it sends is read only while logind says that the session in front on seat0 is a person's desktop and
+not locked. At the sign-in screen, on a text console, on the lock screen and after signing out COMMAND is stopped.
+Plasma's lock screen tells logind when it locks. When logind cannot be asked, that counts as locked. logind forgets
+the lock when it is started again; after that a session counts only once it was seen locked, or in a new start of this
+program, when the display is plugged in again.
+
+This program does not open the device. It ends when COMMAND ends by itself, so that systemd counts the failures.
+"""
+import json
+import os
+import select
+import subprocess
+import sys
+
+LOGIND = "org.freedesktop.login1"
+
+
+def ask(path, interface, *names):
+    result = subprocess.run(["busctl", "--system", "--json=short", "get-property", LOGIND, path, f"{LOGIND}.{interface}", *names],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=True)
+    return [json.loads(line)["data"] for line in result.stdout.splitlines()]
+
+
+def desktop_in_front():
+    """The session in front on seat0 and whether it is locked, if it is a person's desktop."""
+    try:
+        session = ask("/org/freedesktop/login1/seat/seat0", "Seat", "ActiveSession")[0][1]
+        kind, screen, locked, state = ask(session, "Session", "Class", "Type", "LockedHint", "State")
+    except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
+        return None, True
+    person = kind == "user" and screen in ("wayland", "x11") and state == "active"
+    return (session, locked is not False) if person else (None, True)
+
+
+def stop(command):
+    command.terminate()
+    try:
+        command.wait(3)
+    except subprocess.TimeoutExpired:
+        command.kill()
+        command.wait()
+
+
+def main(argv):
+    # Prints a line for every change logind announces, and one when logind comes or goes, also as soon as it listens.
+    changes = subprocess.Popen(["gdbus", "monitor", "--system", "--dest", LOGIND], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               env=os.environ | {"LC_ALL": "C"})
+    command = ended = None
+    known = restarted = False   # logind was there; it went away after that
+    seen_locked = set()         # sessions that locked since then
+    while True:
+        ready = select.select([changes.stdout] + ([ended] if command else []), [], [])[0]
+        if ended in ready:
+            print("nizho-braille-session: brltty ended by itself", file=sys.stderr)
+            return 1
+        news = os.read(changes.stdout.fileno(), 65536)
+        if not news:
+            if command:
+                stop(command)
+            print("nizho-braille-session: the connection to logind ended", file=sys.stderr)
+            return 1
+        for line in news.splitlines():
+            if line.startswith(f"The name {LOGIND} is owned by".encode()):
+                known = True
+            elif known and line.startswith(f"The name {LOGIND} does not have an owner".encode()):
+                restarted = True
+                seen_locked.clear()
+        session, locked = desktop_in_front()
+        if session and locked:
+            seen_locked.add(session)
+        here = not locked and (not restarted or session in seen_locked)
+        if here and not command:
+            command = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+            ended = os.pidfd_open(command.pid)
+        elif command and not here:
+            stop(command)
+            os.close(ended)
+            command = ended = None
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

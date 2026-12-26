@@ -277,6 +277,7 @@ Window {
         property string iconName: ""
         property bool primary: false      // the main action: a neutral dark button, as in Nizho's own apps
         property bool selected: false     // a chosen option (tool, size, shape): the accent
+        property bool option: false       // one of a group where exactly one is chosen
         property bool tinted: false       // the panel's one suggested action: a light green wash, green words
         property real dot: 0              // instead of words: a dot this wide (the pen sizes)
         property bool flat: false         // a quiet text button: no edge, green words
@@ -297,8 +298,11 @@ Window {
         border.width: activeFocus ? 2 : 1
         border.color: activeFocus ? win.accentEdge : (primary && enabledState ? win.ink : selected ? win.accentEdge
                       : flat ? "transparent" : enabledState ? win.btnEdge : win.line)
+        // The window has its own Enter, which saves. On a button Enter presses that button: on Cancel it went to the save.
+        Keys.onShortcutOverride: (ev) => { if (ev.key === Qt.Key_Return || ev.key === Qt.Key_Enter) ev.accepted = true }
         Keys.onSpacePressed: if (enabledState) clicked()
         Keys.onReturnPressed: if (enabledState) clicked()
+        Keys.onEnterPressed: if (enabledState) clicked()
         readonly property bool showsIcon: iconName.length > 0 && edit.hasIcon(iconName)
         Image {
             visible: btn.showsIcon
@@ -329,8 +333,10 @@ Window {
             cursorShape: Qt.PointingHandCursor
             onClicked: btn.clicked()
         }
-        Accessible.role: Accessible.Button
+        Accessible.role: option ? Accessible.RadioButton : Accessible.Button
         Accessible.name: text
+        Accessible.checkable: option
+        Accessible.checked: option && selected    // on screen only a colour shows which one is chosen
         Accessible.onPressAction: if (enabledState) clicked()
     }
 
@@ -1383,7 +1389,7 @@ Window {
                 delegate: Btn {
                     required property var modelData
                     text: modelData[0]
-                    selected: Math.abs(win.ratio - modelData[1]) < 0.001
+                    option: true; selected: Math.abs(win.ratio - modelData[1]) < 0.001
                     onClicked: win.pickRatio(modelData[1])
                 }
             }
@@ -1547,7 +1553,7 @@ Window {
                     required property var modelData
                     text: modelData[1]
                     iconName: modelData[2]
-                    selected: win.pen === modelData[0]
+                    option: true; selected: win.pen === modelData[0]
                     onClicked: win.pen = modelData[0]
                 }
             }
@@ -1593,7 +1599,7 @@ Window {
                     dot: [4, 7, 11][index]          // the size itself, not a letter
                     implicitWidth: 40
                     Tip { visible: parent.hovered; text: modelData + " lines and letters" }
-                    selected: win.sizeIx === index
+                    option: true; selected: win.sizeIx === index
                     onClicked: win.sizeIx = index
                     Accessible.name: modelData + " lines and letters"
                 }

@@ -23,6 +23,9 @@ StandardError=journal
 ProtectSystem=strict
 ConfigurationDirectory=NetworkManager/conf.d systemd/resolved.conf.d sysctl.d
 LogsDirectory=nizho
+# What nizhod has to remember: record.toml (record.rs). Only root may read it.
+StateDirectory=nizhod
+StateDirectoryMode=0700
 ReadWritePaths=/etc/NetworkManager/conf.d /etc/systemd/resolved.conf.d /etc/sysctl.d
 ProtectHome=yes
 PrivateTmp=yes

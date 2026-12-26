@@ -78,6 +78,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
     let when = gtk4::DropDown::from_strings(&[]);
     when.set_hexpand(true);
     when.set_sensitive(false);
+    nizho_shell_common::a11y::name_drop_down(&when, "Backup from");
     let when_label = gtk4::Label::new(Some("Backup from"));
     when_label.add_css_class("dim-label");
     let path_label = gtk4::Label::new(Some("Home folder"));
@@ -231,7 +232,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                             row.add_prefix(&check);
                             st.checks.borrow_mut().push((path.clone(), check.clone()));
                             if e.is_dir {
-                                row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+                                row.add_suffix(&crate::parts::chevron());
                                 let open_folder = row_opener(&st, &load_cell, &path);
                                 row.connect_activated(move |_| open_folder());
                             } else {

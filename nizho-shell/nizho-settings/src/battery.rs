@@ -130,6 +130,11 @@ pub fn find_batteries() -> Vec<String> {
     }).map(|p| p.to_string()).collect()
 }
 
+/// One UPower device's properties. Blocking.
+pub fn properties(path: &str) -> Option<HashMap<String, glib::Variant>> {
+    get_all(&system_bus()?, path)
+}
+
 /// Read the charge-limit state from UPower. Blocking.
 pub fn read(path: &str) -> Option<ChargeLimit> {
     let m = get_all(&system_bus()?, path)?;
@@ -140,6 +145,151 @@ pub fn read(path: &str) -> Option<ChargeLimit> {
         end: m.get("ChargeEndThreshold").and_then(|v| v.get()).unwrap_or(u32::MAX),
         enabled: m.get("ChargeThresholdEnabled").and_then(|v| v.get()).unwrap_or(false),
     })
+}
+
+pub const CHARGING: u32 = 1;
+pub const DISCHARGING: u32 = 2;
+
+/// What UPower reports of one battery now. A number it does not know comes as 0 or -1 and is None here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reading {
+    pub percent: Option<f64>,
+    pub state: u32,
+    /// Seconds, UPower's own estimates.
+    pub to_empty: Option<i64>,
+    pub to_full: Option<i64>,
+    /// Watt hours.
+    pub energy: Option<f64>,
+    pub full: Option<f64>,
+    pub full_new: Option<f64>,
+    /// Watts.
+    pub rate: Option<f64>,
+    pub cycles: Option<i32>,
+}
+
+/// None for an empty battery bay.
+fn reading_of(m: &HashMap<String, glib::Variant>) -> Option<Reading> {
+    if m.get("IsPresent").and_then(|v| v.get::<bool>()) == Some(false) {
+        return None;
+    }
+    let number = |key: &str| m.get(key).and_then(|v| v.get::<f64>()).filter(|v| v.is_finite() && *v > 0.0);
+    let seconds = |key: &str| m.get(key).and_then(|v| v.get::<i64>()).filter(|v| *v > 0);
+    Some(Reading {
+        percent: m.get("Percentage").and_then(|v| v.get::<f64>()).filter(|v| (0.0..=100.0).contains(v)),
+        state: m.get("State").and_then(|v| v.get()).unwrap_or(0),
+        to_empty: seconds("TimeToEmpty"),
+        to_full: seconds("TimeToFull"),
+        energy: number("Energy"),
+        full: number("EnergyFull"),
+        full_new: number("EnergyFullDesign"),
+        rate: number("EnergyRate"),
+        cycles: m.get("ChargeCycles").and_then(|v| v.get::<i32>()).filter(|v| *v > 0),
+    })
+}
+
+/// Blocking.
+pub fn reading(path: &str) -> Option<Reading> {
+    reading_of(&get_all(&system_bus()?, path)?)
+}
+
+/// One record of UPower's history; its state is 0 when UPower did not know it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub time: i64,
+    pub value: f64,
+    pub state: u32,
+}
+
+/// UPower's history of the last `span` seconds: `kind` is "charge" (per cent) or "rate" (watts). Blocking.
+pub fn history(path: &str, kind: &str, span: i64) -> Option<Vec<Point>> {
+    let p = proxy(&system_bus()?, path, DEVICE_IFACE)?;
+    let args = (kind, u32::try_from(span).ok()?, 300u32).to_variant();
+    let r = p.call_sync("GetHistory", Some(&args), gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE).ok()?;
+    let (points,): (Vec<(u32, f64, u32)>,) = r.get()?;
+    Some(points.into_iter().map(|(time, value, state)| Point { time: time.into(), value, state }).collect())
+}
+
+/// The lines under "About these readings". Without history there are no charts, and that is said.
+pub fn about(readings: bool, history: bool) -> Vec<&'static str> {
+    if !readings {
+        return vec!["No battery readings were found."];
+    }
+    vec![
+        "The time left changes with what the computer is doing.",
+        "A battery holds less than when it was new as it gets older and is used.",
+        if history { "The charts are the power service's own history, kept on this computer." }
+        else { "No battery history could be read yet, so there are no charts." },
+    ]
+}
+
+fn duration(seconds: i64) -> Option<String> {
+    match (seconds / 3600, seconds % 3600 / 60) {
+        (0, 0) => None,
+        (0, m) => Some(format!("{m} min")),
+        (h, 0) => Some(format!("{h} h")),
+        (h, m) => Some(format!("{h} h {m} min")),
+    }
+}
+
+/// The large number and the sentence under it. With several batteries: how full they are together.
+/// `limited`: charging stops before 100 %, so UPower's time to full would not come true.
+pub fn headline(all: &[Reading], limited: bool) -> Option<(String, String)> {
+    let first = all.first()?;
+    let percent = match all {
+        [one] => one.percent?,
+        _ => {
+            let sum = |of: fn(&Reading) -> Option<f64>| all.iter().map(of).sum::<Option<f64>>();
+            sum(|r| r.energy.or(Some(0.0)))? / sum(|r| r.full)? * 100.0
+        }
+    };
+    let state = [CHARGING, DISCHARGING].into_iter().find(|s| all.iter().any(|r| r.state == *s)).unwrap_or(first.state);
+    let mut said = match state {
+        CHARGING => "Charging.",
+        DISCHARGING => "On battery.",
+        3 => "Empty.",
+        4 if percent >= 99.5 => "Fully charged.",
+        4..=6 => "Plugged in, not charging.",
+        _ => "",
+    }
+    .to_string();
+    if all.len() == 1 {
+        let left = |seconds: Option<i64>| seconds.and_then(duration);
+        match state {
+            DISCHARGING => if let Some(t) = left(first.to_empty) {
+                said.push_str(&format!(" About {t} left, estimated from the power in use now."));
+            },
+            CHARGING if !limited => if let Some(t) = left(first.to_full) {
+                said.push_str(&format!(" About {t} until full, estimated from the charging power now."));
+            },
+            _ => {}
+        }
+    }
+    Some((format!("{}%", percent.round() as i64), said))
+}
+
+/// What one battery says about itself. What it does not report has no line.
+pub fn facts(r: &Reading) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    match (r.state, r.rate) {
+        (DISCHARGING, Some(w)) => out.push(("Power in use now", format!("{w:.1} W"))),
+        (CHARGING, Some(w)) => out.push(("Charging power now", format!("{w:.1} W"))),
+        _ => {}
+    }
+    match (r.energy, r.full) {
+        (Some(e), Some(f)) => out.push(("Charge now", format!("{e:.1} of {f:.1} Wh"))),
+        (None, Some(f)) => out.push(("Full charge now", format!("{f:.1} Wh"))),
+        _ => {}
+    }
+    if let Some(new) = r.full_new {
+        out.push(("Full charge when new", format!("{new:.1} Wh")));
+        if let Some(full) = r.full {
+            out.push(("Holds now, against new", format!("{}%", (full / new * 100.0).round() as i64)));
+        }
+    }
+    if let Some(n) = r.cycles {
+        out.push(("Charge cycles", n.to_string()));
+    }
+    out
 }
 
 /// Call EnableChargeThreshold(on). Polkit may ask. Blocking. Err is the text to show.
@@ -174,6 +324,52 @@ mod tests {
     fn not_supported_has_no_switch() {
         assert_eq!(view(&l(false, 3, 75, 80, true)), View::Unsupported);
         assert_eq!(view(&l(false, 0, 0, 0, false)), View::Unsupported);
+    }
+
+    fn props(list: &[(&str, glib::Variant)]) -> HashMap<String, glib::Variant> {
+        list.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    fn laptop() -> Reading {
+        reading_of(&props(&[("Percentage", 46.0f64.to_variant()), ("State", 2u32.to_variant()), ("TimeToEmpty", 10_340i64.to_variant()), ("TimeToFull", 0i64.to_variant()),
+            ("Energy", 24.7f64.to_variant()), ("EnergyFull", 53.8f64.to_variant()), ("EnergyFullDesign", 58.0f64.to_variant()),
+            ("EnergyRate", 8.6f64.to_variant()), ("ChargeCycles", 142i32.to_variant())])).unwrap()
+    }
+
+    #[test]
+    fn a_reading_becomes_the_sentence_and_the_lines() {
+        let r = laptop();
+        assert_eq!(headline(std::slice::from_ref(&r), true).unwrap(), ("46%".into(), "On battery. About 2 h 52 min left, estimated from the power in use now.".into()));
+        assert_eq!(facts(&r), [("Power in use now", "8.6 W".to_string()), ("Charge now", "24.7 of 53.8 Wh".into()), ("Full charge when new", "58.0 Wh".into()),
+                               ("Holds now, against new", "93%".into()), ("Charge cycles", "142".into())]);
+    }
+
+    #[test]
+    fn what_a_battery_does_not_report_is_left_out() {
+        let r = reading_of(&props(&[("Percentage", 46.0f64.to_variant()), ("State", 2u32.to_variant()), ("TimeToEmpty", 0i64.to_variant()), ("Energy", 0.0f64.to_variant()),
+            ("EnergyRate", 0.0f64.to_variant()), ("ChargeCycles", (-1i32).to_variant())])).unwrap();
+        assert!(facts(&r).is_empty(), "{:?}", facts(&r));
+        assert_eq!(headline(&[r], false).unwrap().1, "On battery.");
+        assert_eq!(headline(&[Reading::default()], false), None);
+        assert_eq!(headline(&[], false), None);
+        assert_eq!(reading_of(&props(&[("IsPresent", false.to_variant())])), None);
+    }
+
+    #[test]
+    fn time_to_full_is_not_told_when_charging_stops_earlier() {
+        let r = Reading { state: CHARGING, to_full: Some(3600), to_empty: None, ..laptop() };
+        assert_eq!(headline(std::slice::from_ref(&r), true).unwrap().1, "Charging.");
+        assert_eq!(headline(&[r], false).unwrap().1, "Charging. About 1 h until full, estimated from the charging power now.");
+        let held = |percent| headline(&[Reading { state: 4, percent: Some(percent), ..laptop() }], true).unwrap().1;
+        assert_eq!((held(80.0).as_str(), held(100.0).as_str()), ("Plugged in, not charging.", "Fully charged."));
+    }
+
+    #[test]
+    fn two_batteries_are_counted_together() {
+        let r = laptop();
+        let second = Reading { state: 4, energy: Some(20.0), full: Some(20.0), ..r.clone() };
+        assert_eq!(headline(&[r.clone(), second], false).unwrap(), ("61%".into(), "On battery.".into()));
+        assert_eq!(headline(&[r, Reading::default()], false), None);
     }
 
     #[test]
@@ -225,6 +421,15 @@ mod tests {
         let off = l(true, 2, 0, 80, false);
         assert!(matches!(view_many(&[on, off]), View::Switch { active: false, .. }));
         assert!(matches!(view_many(&[on, on]), View::Switch { active: true, .. }));
+    }
+
+    #[test]
+    fn missing_history_is_said_and_no_charts_are_promised() {
+        assert!(about(true, true).iter().any(|t| t.starts_with("The charts are")));
+        let without = about(true, false);
+        assert!(without.iter().any(|t| t.contains("No battery history could be read yet")), "{without:?}");
+        assert!(!without.iter().any(|t| t.starts_with("The charts are")), "{without:?}");
+        assert_eq!(about(false, false), ["No battery readings were found."]);
     }
 
     #[test]
