@@ -88,9 +88,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # --layers=false: podman otherwise saves the image after each step, and the last part has
+      # 170 or so. In most of our runs a save takes 12 to 19 seconds, even after copying one small
+      # file. Nothing here reuses those saves, so only the finished image is saved, once.
       - name: Build
         run: |
-          sudo podman build --pull=newer \
+          echo "overlay redirect_dir: $(cat /sys/module/overlay/parameters/redirect_dir 2>/dev/null || echo unknown)"
+          sudo podman build --pull=newer --layers=false \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t localhost/nizho:build .

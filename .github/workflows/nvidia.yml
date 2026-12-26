@@ -192,6 +192,9 @@ jobs:
             tag=candidate-${SHA::7}
           fi
           echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          # The same login in a file of its own, for the container that splits the image.
+          echo "$TOKEN" | sudo skopeo login --authfile /run/split-auth.json ghcr.io -u "${{ github.actor }}" --password-stdin
+          sudo test -s /run/split-auth.json || { echo "::error::the login for the splitting tool was not saved"; exit 1; }
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
           sudo skopeo inspect --raw "docker://$BASE_REPO:$tag" > "$RUNNER_TEMP/manifest"
           digest=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
@@ -218,7 +221,8 @@ jobs:
           if [ "$MODULE_KEY" = test ]; then
             labels=(--label "org.opencontainers.image.description=TEST BUILD of Nizho for computers with NVIDIA graphics. Its kernel module is signed with a TEST key, not the release key. For test computers only. Includes NVIDIA's closed driver, packaged by RPM Fusion, a third party. NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA.")
           fi
-          sudo podman build \
+          # --layers=false: do not save the whole image after each step.
+          sudo podman build --layers=false \
             --label "org.opencontainers.image.revision=$SHA" \
             --label "org.nizho.base-digest=$DIGEST_BASE" \
             --label "org.nizho.module-key=$MODULE_KEY" \
@@ -301,7 +305,7 @@ jobs:
             sudo rm -rf /var/lib/containers/chunked
             sudo podman run --rm --privileged --security-opt label=disable \
               -v /var/lib/containers:/var/lib/containers \
-              -v /run/containers/0/auth.json:/run/containers/0/auth.json:ro \
+              -v /run/split-auth.json:/run/containers/0/auth.json:ro \
               "$BASE_REPO@$DIGEST_BASE" \
               rpm-ostree compose build-chunked-oci --bootc --format-version=1 --max-layers=128 \
                 --from=localhost/nizho-nvidia:build "$@" \
