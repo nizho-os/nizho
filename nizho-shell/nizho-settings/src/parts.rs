@@ -51,6 +51,10 @@ button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accen
 .b-page scale slider { min-width: 16px; min-height: 16px; margin: -7px; background: #ffffff; border: 1px solid @text_lo; box-shadow: none; }
 .b-page scale:focus-visible slider { outline: 2px solid @accent_color; outline-offset: 2px; }
 .t-warn  { color: @warn; }
+.t-big   { font-family: 'Noto Serif', serif; font-size: 46px; font-weight: 600; color: @text_hi; }
+.key-line { min-width: 16px; min-height: 2px; background: @accent_color; border-radius: 1px; }
+.key-band { min-width: 12px; min-height: 12px; background: alpha(@accent_color, 0.14); border-radius: 2px; }
+.flush row > box.header { margin-left: -2px; margin-right: -2px; }
 .t-num   { font-size: 32px; font-weight: 700; letter-spacing: 2px; color: @text_hi; }
 .t-lead  { font-size: 17px; font-weight: 700; color: @text_hi; }
 .b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
@@ -103,7 +107,7 @@ pub fn paragraph(text: &str, class: &str) -> gtk4::Label {
     label
 }
 
-fn heading(text: &str, class: &str) -> gtk4::Label {
+pub fn heading(text: &str, class: &str) -> gtk4::Label {
     let label = gtk4::Label::builder()
         .label(clean(text))
         .xalign(0.0)

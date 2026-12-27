@@ -10,6 +10,7 @@ mod address;
 mod app_update;
 mod backup;
 mod bluetooth;
+mod chart;
 mod columns;
 mod battery;
 mod desktop;
@@ -1387,8 +1388,14 @@ fn page_desktop() -> gtk4::Widget {
 }
 
 fn page_battery() -> gtk4::Widget {
-    let b = page_box("Charging, as your laptop reports it.");
+    use columns::Place;
+    let b = page_with("Charging limit, battery saver and this battery's own readings.", columns::PAGE.shared(680, 832, 56));
+    // Its lines stand among the ones of parts.rs, so they look the same.
+    b.add_css_class("b-page");
+    b.add_css_class("flush");
+    let now = battery_now(&b);
     let group = adw::PreferencesGroup::new();
+    group.set_title("Charging and saving");
     let row = adw::SwitchRow::new();
     row.set_title(battery::TITLE);
     row.set_visible(false);
@@ -1396,7 +1403,8 @@ fn page_battery() -> gtk4::Widget {
     let note_row = adw::ActionRow::new();
     note_row.set_visible(false);
     group.add(&note_row);
-    b.append(&group);
+    add_saver(&group);
+    b.add(&group, Place::First);
 
     // The batteries that can limit charging, as of the last read.
     let targets: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
@@ -1460,8 +1468,17 @@ fn page_battery() -> gtk4::Widget {
             });
         });
     }
-    b.append(&saver_group());
     screen_rate::add(&b);
+    b.add(&now.readings, Place::First);
+    b.add(&now.about, Place::First);
+    b.add(now.charge.widget(), Place::Second);
+    b.add(now.power.widget(), Place::Second);
+    let sub = |text: &str| parts::paragraph(text, "t-small");
+    b.add(&parts::section("Related", vec![
+        parts::link(Some("moon"), general::POWER[0].title, Some(&sub(general::POWER[0].subtitle)), "General", "General"),
+        parts::link(Some("headset"), "Meeting mode", None, "", "Meeting mode"),
+        parts::link(Some("gear-six"), "Health", Some(&sub("Processor, memory and temperature.")), "", "General/health"),
+    ]), Place::Second);
 
     // Read when the page is shown, so a change made elsewhere is not stale.
     let out = b.upcast::<gtk4::Widget>();
@@ -1472,16 +1489,113 @@ fn page_battery() -> gtk4::Widget {
     out
 }
 
-/// The "Battery saver" group. Hidden while org.nizho.Priority is neither on the session bus nor startable.
-fn saver_group() -> adw::PreferencesGroup {
+/// The part of the Battery page that is only read: the charge now, what the battery reports, the charts.
+struct BatteryNow {
+    about: gtk4::Box,
+    readings: gtk4::Box,
+    charge: chart::Chart,
+    power: chart::Chart,
+}
+
+/// Adds the charge at the top of the page; the rest is given back for the page to place. Read when
+/// the page is shown, and every half minute while it is.
+fn battery_now(page: &columns::Columns) -> std::rc::Rc<BatteryNow> {
+    let top = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let percent = parts::label("", "t-big");
+    percent.set_xalign(0.0);
+    let sentence = parts::paragraph("", "t-dim");
+    top.append(&percent);
+    top.append(&sentence);
+    top.set_visible(false);
+    page.add(&top, columns::Place::First);
+    let now = std::rc::Rc::new(BatteryNow {
+        readings: gtk4::Box::new(gtk4::Orientation::Vertical, 28),
+        about: gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+        charge: chart::Chart::new(chart::Plot::Charge, "Charge, last 24 hours", 296),
+        power: chart::Chart::new(chart::Plot::Power, "Power used while on battery, last 24 hours", 216),
+    });
+    now.readings.set_visible(false);
+    now.about.set_visible(false);
+    now.charge.widget().set_visible(false);
+    now.power.widget().set_visible(false);
+
+    let shown: std::rc::Rc<std::cell::RefCell<Vec<battery::Reading>>> = Default::default();
+    let told: std::rc::Rc<std::cell::Cell<Option<(bool, bool)>>> = Default::default();
+    let look = {
+        let now = now.clone();
+        move || {
+            let (now, shown, told) = (now.clone(), shown.clone(), told.clone());
+            let (top, percent, sentence) = (top.clone(), percent.clone(), sentence.clone());
+            glib::spawn_future_local(async move {
+                let (all, limited, charge, rate) = gtk4::gio::spawn_blocking(|| {
+                    let found: Vec<(String, battery::Reading)> = battery::find_batteries().into_iter().filter_map(|p| Some((p.clone(), battery::reading(&p)?))).collect();
+                    let limited = found.iter().any(|(p, _)| battery::read(p).is_some_and(|l| l.supported && l.enabled));
+                    let past = |kind| found.first().and_then(|(p, _)| battery::history(p, kind, chart::SPAN));
+                    let (charge, rate) = (past("charge"), past("rate"));
+                    (found.into_iter().map(|(_, r)| r).collect::<Vec<_>>(), limited, charge, rate)
+                }).await.unwrap_or_default();
+                let headline = battery::headline(&all, limited);
+                if let Some((number, words)) = &headline {
+                    percent.set_text(number);
+                    sentence.set_text(words);
+                }
+                top.set_visible(headline.is_some());
+                let known = (!all.is_empty(), charge.is_some() || rate.is_some());
+                if told.replace(Some(known)) != Some(known) {
+                    while let Some(child) = now.about.first_child() { now.about.remove(&child); }
+                    let lines = battery::about(known.0, known.1).into_iter().map(parts::sentence).collect();
+                    now.about.append(&parts::section("About these readings", lines));
+                    now.about.set_visible(true);
+                }
+                let at = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
+                // The history of the first battery, with what it says now at its end.
+                let first = all.first().cloned().unwrap_or_default();
+                for (chart, plot, past, value) in [(&now.charge, chart::Plot::Charge, charge, first.percent), (&now.power, chart::Plot::Power, rate, first.rate)] {
+                    chart.widget().set_visible(past.is_some());
+                    let last = value.map(|value| battery::Point { time: at, value, state: first.state });
+                    let points: Vec<_> = past.into_iter().flatten().chain(last).collect();
+                    chart.set(chart::drawing(plot, &points, at));
+                }
+                if *shown.borrow() != all {
+                    while let Some(child) = now.readings.first_child() { now.readings.remove(&child); }
+                    for (i, r) in all.iter().enumerate() {
+                        let facts: Vec<_> = battery::facts(r).iter().map(|(k, v)| parts::fact(k, v)).collect();
+                        if facts.is_empty() { continue; }
+                        let title = if all.len() > 1 { format!("Battery {}, as the laptop reports it", i + 1) } else { "This battery, as the laptop reports it".into() };
+                        now.readings.append(&parts::section(&title, facts));
+                    }
+                    now.readings.set_visible(now.readings.first_child().is_some());
+                    shown.replace(all);
+                }
+            });
+        }
+    };
+    while_shown(page, 30, look);
+    now
+}
+
+/// Calls `look` when the widget is shown, and again every so many seconds while it is. There is
+/// one timer, and it ends when the widget is left: coming back soon does not leave two running.
+fn while_shown(widget: &impl IsA<gtk4::Widget>, seconds: u32, look: impl Fn() + Clone + 'static) {
+    let timer: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> = Default::default();
+    let running = timer.clone();
+    widget.connect_map(move |_| {
+        look();
+        let look = look.clone();
+        let next = glib::timeout_add_seconds_local(seconds, move || { look(); glib::ControlFlow::Continue });
+        if let Some(old) = running.replace(Some(next)) { old.remove(); }
+    });
+    widget.connect_unmap(move |_| if let Some(old) = timer.take() { old.remove(); });
+}
+
+/// The "Battery saver" row. Hidden while org.nizho.Priority is neither on the session bus nor startable.
+fn add_saver(group: &adw::PreferencesGroup) {
     use gtk4::gio;
     const NAME: &str = "org.nizho.Priority";
     const IFACE: &str = "org.nizho.Priority";
-    let group = adw::PreferencesGroup::new();
-    group.set_title(battery_saver::GROUP_TITLE);
-    group.set_visible(false);
     let row = adw::SwitchRow::new();
     row.set_title(battery_saver::ROW_TITLE);
+    row.set_visible(false);
     group.add(&row);
 
     let on_battery = std::rc::Rc::new(std::cell::Cell::new(true)); // unknown counts as battery
@@ -1505,7 +1619,7 @@ fn saver_group() -> adw::PreferencesGroup {
 
     // The service: load it (this starts it through D-Bus activation when it is not running).
     {
-        let (group, svc, refresh) = (group.clone(), svc.clone(), refresh.clone());
+        let (row, svc, refresh) = (row.clone(), svc.clone(), refresh.clone());
         glib::spawn_future_local(async move {
             let Ok(p) = gio::DBusProxy::for_bus_future(
                 gio::BusType::Session, gio::DBusProxyFlags::NONE, None, NAME, "/org/nizho/Priority", IFACE,
@@ -1514,7 +1628,7 @@ fn saver_group() -> adw::PreferencesGroup {
             let r = refresh.clone();
             p.connect_local("g-properties-changed", false, move |_| { r(); None });
             *svc.borrow_mut() = Some(p);
-            group.set_visible(true);
+            row.set_visible(true);
             refresh();
         });
     }
@@ -1555,7 +1669,6 @@ fn saver_group() -> adw::PreferencesGroup {
             });
         });
     }
-    group
 }
 
 fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
@@ -2437,7 +2550,11 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
 
 /// An ordinary page: its groups stand in two columns when the window is wide.
 fn page_box(sub: &str) -> columns::Columns {
-    let b = columns::Columns::new(columns::PAGE);
+    page_with(sub, columns::PAGE)
+}
+
+fn page_with(sub: &str, rule: columns::Rule) -> columns::Columns {
+    let b = columns::Columns::new(rule);
     b.set_margin_top(14);
     b.set_margin_bottom(24);
     // The title stands in the window's header, as on every other page.
@@ -3063,6 +3180,36 @@ mod sidebar_tests {
         }
         // General's "Language and region" row is about the desktop's language.
         assert_eq!(hits("language"), ["Devices", "General"]);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn leaving_and_coming_back_leaves_one_timer() {
+        adw::init().expect("needs a display");
+        let page = gtk4::Label::new(None);
+        let window = gtk4::Window::builder().child(&page).build();
+        let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = looks.clone();
+        while_shown(&page, 1, move || counted.set(counted.get() + 1));
+        let wait = |ms: u64| {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < end {
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        window.present();
+        wait(100);
+        for _ in 0..3 { page.set_visible(false); page.set_visible(true); }
+        assert_eq!(looks.get(), 4, "once each time it is shown");
+        wait(2600);
+        let more = looks.get() - 4;
+        assert!((1..=3).contains(&more), "one timer, not four: {more}");
+        page.set_visible(false);
+        let left = looks.get();
+        wait(2200);
+        assert_eq!(looks.get(), left, "nothing runs once it is left");
+        window.destroy();
     }
 
     #[test]

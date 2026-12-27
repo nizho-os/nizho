@@ -30,7 +30,7 @@ pub fn add(page: &crate::columns::Columns) {
     row.set_subtitle(SUBTITLE);
     row.set_widget_name("nizho-screen-rate");
     group.add(&row);
-    page.append(&group);
+    page.add(&group, crate::columns::Place::First);
 
     let busy = Rc::new(Cell::new(false)); // the code, not the user, moves the switch
     let show: Rc<dyn Fn(Option<&'static str>)> = {
