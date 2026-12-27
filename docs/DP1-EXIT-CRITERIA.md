@@ -23,7 +23,7 @@ this list. Each section is verified in a booted VM built by the gated pipeline
 - [ ] Top bar (36px) and floating dock present after first login
 
 ## Core apps (launch + basic function)
-- [ ] Launcher · Dashboard · Capsule · Settings · WiFi · Update · Permissions
+- [ ] Launcher · Dashboard · App Library · Settings · WiFi · Update · Permissions
 
 ## Privacy
 - [ ] Privacy Score reported over D-Bus

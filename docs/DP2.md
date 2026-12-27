@@ -17,11 +17,11 @@ The Hyprland shell crates it mentions were deleted on 2026-10-18 (commit
 
 ## Carried over from DP1 (fixed on `main`, ships in DP2)
 
-- **Lock Screen action** in Capsule/Bar used `swaylock` (Hyprland-era, not in
+- **Lock Screen action** in App Library/Bar used `swaylock` (Hyprland-era, not in
   the KDE image) → dead button. Now `loginctl lock-session`, which triggers
   KDE's kscreenlocker. The lock *screen* itself was always KDE and always
   worked; only the shell's shortcut to it was broken.
-- **Terminal / file-manager actions** across Capsule, Update, and Settings used
+- **Terminal / file-manager actions** across App Library, Update, and Settings used
   `foot` / `thunar` (Hyprland-era). Now `konsole` / `dolphin`, which the
   `@kde-desktop-environment` group actually installs.
 
@@ -31,12 +31,12 @@ booted image.
 
 ## Window-management abstraction (the headline of DP2)
 
-Capsule's "Running" tab previously called `hyprctl` directly — a hard coupling
+App Library's "Running" tab previously called `hyprctl` directly — a hard coupling
 to a compositor Nizho no longer ships. That coupling is gone.
 
 ```
-    Capsule ─▶ WindowService ─▶ KWin        (today)
-    Capsule ─▶ WindowService ─▶ KWin/NizhoWM (tomorrow)
+    App Library ─▶ WindowService ─▶ KWin        (today)
+    App Library ─▶ WindowService ─▶ KWin/NizhoWM (tomorrow)
 ```
 
 - `nizho-shell-common::window` defines a compositor-neutral `Window` type and a
@@ -46,7 +46,7 @@ to a compositor Nizho no longer ships. That coupling is gone.
 - The KWin backend drives KWin's Scripting D-Bus interface via `dbus-send`
   (universally present, unlike the version-variable `qdbus`).
 
-**Verification status:** the abstraction and the Capsule refactor compile and
+**Verification status:** the abstraction and the App Library refactor compile and
 are the correct architecture. The KWin backend's *runtime* behaviour —
 especially `list()`, which reads window info back from the user journal — is
 **to be verified live during the DP2 build cycle**. It is not yet claimed
@@ -65,12 +65,12 @@ correctness.)
 - Audit any other `hyprctl` / `swaymsg` / `foot` / `thunar` / `wofi` residue
   and route real needs through the appropriate abstraction or KDE equivalent.
   A search of the Rust and shell sources on 2026-11-10 found no call to
-  `hyprctl`, `swaymsg`, `swaylock` or `wofi`. One icon lookup in Capsule still
+  `hyprctl`, `swaymsg`, `swaylock` or `wofi`. One icon lookup in App Library still
   matches the name `thunar`, and one comment mentions `hyprctl`.
 
-## Capsule distribution model
+## App Library distribution model
 
-Capsule is a **Flathub client, not a publisher.** It runs
+App Library is a **Flathub client, not a publisher.** It runs
 `flatpak install flathub <app-id>` — pulling from Flathub's remote exactly like
 KDE Discover or GNOME Software — and never hosts, redistributes, or re-signs
 anyone's binaries. That role needs no per-developer agreement (an app store
@@ -88,7 +88,7 @@ time, not by Nizho.
 
 Real captures only — no mockups. The full DP1 set was captured live (2026-07-11)
 and archived under `assets/screenshots/dp1/`: desktop, lock screen, wizard,
-launcher, Privacy Dashboard, Privacy Report, Capsule, Settings, Wi-Fi. They show
+launcher, Privacy Dashboard, Privacy Report, App Library, Settings, Wi-Fi. They show
 the old name and logo, and the README no longer shows them.
 
 ---

@@ -237,7 +237,7 @@ and disposable image files. It must never use a physical host disk as a target.
   `pactl info` connection succeeded through the real wrapper with a temporary
   home on the development Linux host. This does not verify audible playback
   in the Nokia image.
-- Capsule configures the user Flathub remote before installation, preserves
+- App Library configures the user Flathub remote before installation, preserves
   command failures, displays launch failures, waits asynchronously, and queries
   Flatpak before marking an app installed. Regression tests use fake commands;
   a real install on the rebuilt image is still a release check.

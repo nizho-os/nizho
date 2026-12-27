@@ -14,7 +14,7 @@ The rootfs is immutable at runtime (composefs/ostree); updates are atomic image
 swaps with rollback. A Rust daemon (**nizhod**) enforces privacy invariants
 continuously and exposes state over D-Bus. The desktop is **KDE Plasma** branded
 into the Nizho design system, with a set of first-party GTK4 privacy apps
-(dashboard, capsule, permissions, settings) that talk to nizhod. Firefox runs
+(dashboard, App Library, permissions, settings) that talk to nizhod. Firefox runs
 inside a bubblewrap sandbox that hides the real home, /etc secrets, and D-Bus.
 
 ## Why these foundations
@@ -156,5 +156,5 @@ Plasma Wayland session → nizhod already active (system service since early boo
 ## Archon development integration
 
 See [Archon integration status](ARCHON-INTEGRATION.md) for the package transaction service,
-pinned source, Capsule status client, tests and unimplemented transaction work.
+pinned source, App Library status client, tests and unimplemented transaction work.
 Archon is not yet an operational default package manager.

@@ -133,8 +133,8 @@ loading does not cause a flash.
 **Quick settings.** One chip per kind in use. Clicking a chip or pressing Enter
 shows or hides the list. Each row has the name, a line "Kind · /path", "Kind ·
 app.id" or "Kind · name given by the app", and "since <time in the user's
-locale>". Below the rows is "App permissions — For apps installed with Capsule",
-which opens `nizho-perms`. `nizho-perms` controls only Capsule (Flatpak) apps; it
+locale>". Below the rows is "App permissions — For apps installed with App Library",
+which opens `nizho-perms`. `nizho-perms` controls only App Library (Flatpak) apps; it
 has no camera switch of its own (its "All devices" switch covers cameras along
 with other hardware) and cannot control native apps.
 

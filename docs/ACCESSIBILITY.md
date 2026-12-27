@@ -95,14 +95,14 @@ SDDM text sits over a wallpaper gradient, so the real ratio depends on the wallp
 
 ### Fixed text sizes (listed, not changed)
 
-Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), Capsule (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. Whether Nizho apps grow with System Settings, Fonts was not tested. Changing them is a design decision, so they are listed only.
+Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), App Library (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. Whether Nizho apps grow with System Settings, Fonts was not tested. Changing them is a design decision, so they are listed only.
 
 ### Reduce motion
 
 The Settings app stores the switch as `AnimationDurationFactor=0` in `kdeglobals`. KWin and Plasma follow it. Our own widgets:
 
 - Setup (`nizho-oobe`): page changes and, now, the text effect and outline check the GTK animation setting.
-- GTK stack transitions in Capsule and the Dashboard use GTK's own setting.
+- GTK stack transitions in App Library and the Dashboard use GTK's own setting.
 - QML widgets and the SDDM theme use fixed millisecond durations and do not read the factor.
 - The inactive `desktop/nizho-dock` QML dock bounces forever; the Containerfile ships Crystal Dock instead.
 
@@ -129,7 +129,7 @@ Start Orca with Super+Alt+S, or run `orca` from a terminal. Use only the keyboar
 6. Settings, any page: press Escape. Does the window close, and does it stay open while you type in a text box?
 7. Wi-Fi: Tab to the refresh button. Does Orca say "Refresh the network list"? Move through the list. Does each row say its signal strength, Secured or Open, and Connected where it applies?
 8. Bluetooth: does the header switch say "Bluetooth" and its state? Does the menu button say "More actions for" and the device name?
-9. Capsule: Tab to a star. Does it say "Add ... as a favourite"? Press Space, does the name change to Remove? Search for an app, arrow to a result, press Enter. Does it start?
+9. App Library: Tab to a star. Does it say "Add ... as a favourite"? Press Space, does the name change to Remove? Search for an app, arrow to a result, press Enter. Does it start?
 10. Sound: Tab to the slider. Does Orca say "Volume" and the value? Do the arrow keys change it?
 11. Privacy in Settings: does each row say its state in words?
 12. Top bar: Tab to the Spaces switcher with two desktops. Is each one named "Desktop 1, current" and so on? Is the focus outline visible?

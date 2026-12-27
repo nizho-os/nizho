@@ -15,7 +15,7 @@ there is no second package database or custom dependency resolver.
 
 Nizho's `archon-service` owns the system D-Bus endpoint, caller identity, polkit,
 plan IDs, expiry, durable records, conflict exclusion and transaction signals.
-Capsule is the unprivileged GTK4/libadwaita client. Its default Packages page has
+App Library is the unprivileged GTK4/libadwaita client. Its default Packages page has
 Discover, Installed, Updates, Repositories, History and Settings. Existing Apps,
 Running and Favorites views are preserved. Apps retains the previous per-user
 Flatpak workflow; the new service manages the system Flatpak installation.
@@ -167,9 +167,9 @@ release builds. No production policy is installed on the development host.
 ## Validated so far
 
 The full locked Archon workspace suite passed on this host, along with the
-service's 16 tests, strict service Clippy, Capsule compilation and its 10 existing
+service's 16 tests, strict service Clippy, App Library compilation and its 10 existing
 unit tests. A separate ignored-by-default GTK contract test is explicitly run
-by scripts/test-archon-native-ui.sh against the real service and signed fixture. Those Capsule unit tests use stand-ins for legacy terminal commands;
+by scripts/test-archon-native-ui.sh against the real service and signed fixture. Those App Library unit tests use stand-ins for legacy terminal commands;
 they do not certify real package installation.
 
 `scripts/test-archon-dbus.sh` passed real service startup/introspection, native
@@ -186,7 +186,7 @@ unsigned-artifact rejection and rejection of disabled signature policy. Everythi
 happened in a disposable installation, without changing the host Flatpak database.
 The tiny fixture validates deployment, not execution of a desktop application.
 
-Headless Xvfb smoke tests launched Capsule with and without the actual service,
+Headless Xvfb smoke tests launched App Library with and without the actual service,
 kept it alive and captured screenshots. The initial layout was visually inspected.
 A real-widget GTK contract test additionally passed search, categories, details,
 dependency-plan confirmation/cancellation, empty Installed/Updates, repositories,

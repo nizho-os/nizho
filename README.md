@@ -181,7 +181,8 @@ picture of what an app can reach.
 
 **`nizhod` checks settings.** It tries to apply MAC randomization, strict
 DNS-over-TLS, a generic hostname, IPv6 temporary addresses and the Nizho
-firewall zone, then checks them again about every minute. A per-network DNS
+firewall zone, then checks them again: most of them about every minute, the
+firewall when it changes and at least every 10 minutes. A per-network DNS
 exception is shown as an exception, never as encrypted. Checks can fail, and a
 configured DNS policy does not prove that every app uses it. The tray counts a
 check as current only if it finished less than three 30-second polls ago.

@@ -42,7 +42,7 @@ and survives platform updates. Static musl build keeps it dependency-free.
 **006 · bubblewrap sandbox, not Flatpak**
 Reason: no runtime dependency, small image, headless-verifiable, and the
 wrapper is baked read-only by composefs. Flatpak remains available *inside*
-the OS for user apps (Capsule). **Status: Accepted.**
+the OS for user apps (App Library). **Status: Accepted.**
 
 **007 · bootc-image-builder for all artifacts**
 Reason: one source image → qcow2/raw/iso; deployment logic stays in bootc,

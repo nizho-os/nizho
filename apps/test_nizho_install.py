@@ -237,7 +237,7 @@ class Catalog(unittest.TestCase):
             self.assertIn("in place of", apps[i]["about"])
 
     def test_every_capsule_app_is_on_the_list(self):
-        # Capsule installs through nizho, so an app on its grid must be on nizho's list too.
+        # App Library installs through nizho, so an app on its grid must be on nizho's list too.
         import json, re
         capsule = os.path.join(HERE, "..", "nizho-shell", "nizho-capsule", "src", "main.rs")
         with open(capsule) as f:

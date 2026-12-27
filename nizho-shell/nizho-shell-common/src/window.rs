@@ -5,8 +5,8 @@
 //! arrives it implements the same trait and every app keeps working unchanged:
 //!
 //! ```text
-//!     Capsule ─▶ WindowService ─▶ KWin        (today)
-//!     Capsule ─▶ WindowService ─▶ KWin/NizhoWM (tomorrow)
+//!     App Library ─▶ WindowService ─▶ KWin        (today)
+//!     App Library ─▶ WindowService ─▶ KWin/NizhoWM (tomorrow)
 //! ```
 //!
 //! This is deliberately the boundary that lets Nizho eventually replace the

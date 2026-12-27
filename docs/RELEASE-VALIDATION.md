@@ -402,7 +402,7 @@ For fresh disposable USB media, verify the flashed GPT before booting. A primary
 CRC failure with a valid backup is distinct from simple backup-header relocation.
 Actual data-preserving repair of an existing stick is a separate operation.
 
-Check Firefox audible playback and Capsule install/retry on the image; neither
+Check Firefox audible playback and App Library install/retry on the image; neither
 is established by the old Nokia journals. Review ABRT/DrKonqi consent settings
 and observe outbound reporting in the isolated guest before making telemetry
 claims. Evaluate residual CPU-mitigation warnings per hardware target rather

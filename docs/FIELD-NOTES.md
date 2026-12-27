@@ -40,7 +40,7 @@ person living in it, or the assistant during a review).
 ## 2026-07-11 — first contact (assistant, during DP1 verification)
 
 > Scope: a single session driving the DP1 image (wizard, launcher, dashboard,
-> capsule, settings, lock screen). First impressions — **not** lived daily use.
+> App Library, settings, lock screen). First impressions — **not** lived daily use.
 
 **Surprised**
 - Privacy expressed as a *score* — "100 / 100 · Your Computer Is Yours." Not a
@@ -55,7 +55,7 @@ person living in it, or the assistant during a review).
 - Honest UI: "Lock Screen — Coming soon" instead of a toggle that lies.
 
 **Awkward**
-- Capsule "Running" tab feels adrift inside an app-installer (plumbing fixed for
+- App Library "Running" tab feels adrift inside an app-installer (plumbing fixed for
   DP2; the feature's *place* is the open question).
 - Settings "Automatic Login" read OFF while the machine autologged in — a state
   desync to chase (wizard sets SDDM autologin; Settings may not reflect it).
@@ -127,14 +127,14 @@ A displayed 100/100 score was a configuration aggregate, not a protection proof.
    threaded only the Wayland socket into the sandbox, not the audio socket, so
    Firefox couldn't reach PipeWire. **Fix staged** (bind `pipewire-0` + `pulse`
    under `/run/user/UID`); pending a rebuild+reflash to verify on hardware.
-2. **Capsule (app store) install did nothing.** Root cause: the image ships **no
+2. **App Library (app store) install did nothing.** Root cause: the image ships **no
    flatpak remote**, so `flatpak install … flathub …` failed with "remote not
-   found." **Fix staged** — Capsule now adds the Flathub remote at `--user` level
+   found." **Fix staged** — App Library now adds the Flathub remote at `--user` level
    (no root) and installs `--user` before running. Pending rebuild+reflash.
 3. **App icons render monochrome / miss their real colours — OS-wide, not just
-   Capsule.** Nizho sets `Icons=Nizho`, but `desktop/nizho-icons/` is sparse and inherits
+   App Library.** Nizho sets `Icons=Nizho`, but `desktop/nizho-icons/` is sparse and inherits
    breeze-dark; where neither supplies a coloured app icon, KDE/GTK falls back to
-   a flat `*-symbolic` glyph. Capsule's catalogue is the same root cause (it uses
+   a flat `*-symbolic` glyph. App Library's catalogue is the same root cause (it uses
    `chat-symbolic`, `dialog-password-symbolic`, … by name). **Not a quick fix —
    completing/curating the icon theme is a dedicated task** (bundle real app
    icons, or map Flathub app-ids → coloured icons). Logged for a focused pass.
@@ -204,7 +204,7 @@ the first time Nizho felt like an actual OS rather than a VM demo.
 **Workaround I used**
 -
 **Would I miss this if I went back to another OS?**
-- (a "yes" here names a genuine differentiator — e.g. "I'd miss Capsule" or
+- (a "yes" here names a genuine differentiator — e.g. "I'd miss App Library" or
   "I'd miss the Privacy Dashboard")
 
 -->

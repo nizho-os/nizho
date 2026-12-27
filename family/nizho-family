@@ -96,7 +96,7 @@ NOTES = """What this does not stop
   - Anyone with the machine's admin password, a live USB stick, or boot menu access.
   - Browsers: the filter covers apps that ask malcontent, not web pages.
   - Apps that do not ask malcontent. Flatpak and GNOME Software do. Plasma's launcher,
-    Discover and Capsule were not found to do so. Check on a real image.
+    Discover and App Library were not found to do so. Check on a real image.
   - Time limits: malcontent can store them, but the Plasma desktop was not found to
     enforce them. This plan sets none.
   - Changing the clock, a second account, a VPN, other devices.

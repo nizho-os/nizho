@@ -11,7 +11,7 @@ It is not for a determined teenager with physical access to the machine. See the
 ## What is possible today with no new code
 
 1. Create the child as a standard account. Nizho's own setup creates the first user in the `wheel` group (verified in `system/nizho-oobe-apply`). A second user created without `wheel` is a standard account. In System Settings, Users, the account type should offer Standard or Administrator. We did not verify that Plasma 6 shows it, so check it. The command line works too: `useradd -m -s /bin/bash NAME`, then `passwd NAME`, run by an adult in a root shell. `family/nizho-family plan` prints these lines.
-2. Installing apps system wide goes through Archon and asks for an administrator password (verified: `archon-service/org.nizho.archon.policy`, `auth_admin`). A standard user can still install Flatpak apps for their own account with `flatpak install --user`, and Capsule lists per-user apps (verified in `nizho-capsule` source). Only the malcontent setting `--disallow-user-installation` is documented to stop that (man page below). Whether it works on Nizho is untested.
+2. Installing apps system wide goes through Archon and asks for an administrator password (verified: `archon-service/org.nizho.archon.policy`, `auth_admin`). A standard user can still install Flatpak apps for their own account with `flatpak install --user`, and App Library lists per-user apps (verified in `nizho-capsule` source). Only the malcontent setting `--disallow-user-installation` is documented to stop that (man page below). Whether it works on Nizho is untested.
 3. Firefox policies. Mozilla documents `DisablePrivateBrowsing`, `BlockAboutConfig` and a lockable `DNSOverHTTPS` policy ([policy reference](https://mozilla.github.io/enterprise-admin-reference/reference/policies/)). Nizho ships `the image` (source: `system/firefox-policies.json`). Policies apply to every user of the image, so the adult would get them too. They are not per user. A user report says the DNSOverHTTPS lock needs checking on the actual build.
 4. The firewall. The Nizho zone rejects incoming connections only (`system/firewalld/nizho.xml`). It does not limit what a child's apps reach. It is not a parental control.
 
@@ -49,7 +49,7 @@ CleanBrowsing's free tier is throttled. A child can bypass any of these by using
 | Changing the clock | Not relevant | Stops only if the clock needs admin rights to change. Untested |
 | Firefox private mode | Stops only with the Firefox policy, and it applies to all users | Same |
 | Flatpak from another remote or `--user` install | Stops only with `--disallow-user-installation`. Untested | Same |
-| Native apps outside Flatpak | The app filter matches by path, and only programs that ask malcontent honour it. The Plasma launcher, Discover and Capsule were not found to ask | Same |
+| Native apps outside Flatpak | The app filter matches by path, and only programs that ask malcontent honour it. The Plasma launcher, Discover and App Library were not found to ask | Same |
 | VPN or a different DNS | Does not stop | Does not stop |
 | Another device, or a phone | Out of scope | Out of scope |
 | Reading the stored limit and editing it | A standard user may not change it (polkit action in the malcontent package) | Same |
@@ -82,7 +82,7 @@ Microsoft Family Safety limits screen time on Windows, Xbox and Android and filt
 1. Does Fedora 44's Flatpak build enforce the malcontent filter? Test a blocked app with `flatpak run` as the child.
 2. Do the packages install on the bootc image and start the D-Bus and AccountsService parts? Is AccountsService present?
 3. What does `set-app-filter` mean by `section=value`: a maximum? Check with `malcontent-client check-app-filter`.
-4. Does Plasma's launcher, Discover or Capsule hide or run a blocked app?
+4. Does Plasma's launcher, Discover or App Library hide or run a blocked app?
 5. Does System Settings, Users offer a Standard type, and does the child's session stay without admin pages?
 6. Does `--disallow-user-installation` stop `flatpak install --user`?
 7. Can a standard user change the clock or the DNS?
