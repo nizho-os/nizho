@@ -821,7 +821,7 @@ RUN cp -a /usr/share/icons/Nizho /usr/share/icons/Nizho-Light && \
     { gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Light 2>/dev/null || true; }
 
 # Update status for unprivileged apps (bootc status needs root): written to
-# /run/nizho/bootc-status.json at boot, every 10 min, and when deployments change.
+# /run/nizho/bootc-status.json at boot, every hour, and when deployments change.
 COPY system/systemd/nizho-bootc-status.service system/systemd/nizho-bootc-status.timer system/systemd/nizho-bootc-status.path /usr/lib/systemd/system/
 RUN systemctl enable nizho-bootc-status.timer nizho-bootc-status.path
 

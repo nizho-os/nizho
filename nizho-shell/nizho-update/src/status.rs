@@ -184,7 +184,7 @@ pub fn read_published_timed() -> Result<(UpdateStatus, std::time::SystemTime), S
     read_published_at_timed(&published_path(), std::time::SystemTime::now())
 }
 
-// The publisher runs every hour (nizho-bootc-status.timer). A few minutes more for the timer's
+// The publisher runs every hour on the clock (nizho-bootc-status.timer). A few minutes more for the timer's
 // slack, not an indefinitely trusted snapshot after a failed publication.
 const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3900);
 #[cfg(test)]
@@ -359,7 +359,10 @@ mod tests {
     fn a_status_from_the_hourly_publisher_is_still_read_just_before_the_next() {
         assert!(MAX_AGE > std::time::Duration::from_secs(3600 + 60) && MAX_AGE < std::time::Duration::from_secs(2 * 3600));
         let timer = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../system/systemd/nizho-bootc-status.timer")).expect("the timer");
-        assert!(timer.lines().any(|l| l == "OnUnitActiveSec=1h"));
+        // On the clock: a timer that counts from the last run stands still during sleep, and the status
+        // was then too old for up to an hour after waking.
+        assert!(timer.lines().any(|l| l == "OnCalendar=hourly"));
+        assert!(!timer.contains("\nOnUnitActiveSec="));
     }
     fn waiting() -> Value {
         let mut v = host();
