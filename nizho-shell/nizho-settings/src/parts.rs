@@ -70,7 +70,7 @@ row:not(.entry) > box.header label.title { font-size: 14px; font-weight: 500; }
 pub fn install_css() {
     let Some(display) = gtk4::gdk::Display::default() else { return };
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(CSS);
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font(CSS));
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
@@ -134,6 +134,15 @@ fn flexible(label: &gtk4::Label) {
     label.set_hexpand(true);
 }
 
+/// With a larger desktop font the list and the header are too narrow for most names: they take more lines instead of losing their end.
+fn large_text_wraps(label: &gtk4::Label) {
+    if nizho_shell_common::theme::text_scale() > 1.0 {
+        label.set_wrap(true);
+        label.set_wrap_mode(pango::WrapMode::WordChar);
+        label.set_lines(4);
+    }
+}
+
 fn margins(widget: &impl IsA<gtk4::Widget>, top: i32, end: i32, bottom: i32, start: i32) {
     widget.set_margin_top(top);
     widget.set_margin_end(end);
@@ -189,10 +198,12 @@ impl Item {
         text.set_valign(Align::Center);
         let name = label(&self.name, "t-body");
         flexible(&name);
+        large_text_wraps(&name);
         text.append(&name);
         if let Some(sub) = &self.sub {
             let sub = label(sub, "t-small");
             flexible(&sub);
+            large_text_wraps(&sub);
             text.append(&sub);
         }
         line.append(&text);
@@ -252,7 +263,9 @@ pub fn name_header(icon_name: &str, name: &str, sub: &str, icon_class: &str) -> 
     title.set_wrap(true);
     title.set_wrap_mode(pango::WrapMode::WordChar);
     title.set_lines(2);
+    large_text_wraps(&title);
     let under = label(sub, "t-small");
+    large_text_wraps(&under);
     under.set_tooltip_text(Some(&under.text()));
     text.append(&title);
     text.append(&under);

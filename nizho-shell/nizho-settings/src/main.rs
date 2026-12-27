@@ -172,7 +172,7 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font("
     .section-title { font-size: 13px; font-weight: 700; color: @text_lo; }
     .status-ok     { color: @ok; font-size: 12px; font-weight: 600; }
     .status-warn   { color: @warn; font-size: 12px; font-weight: 600; }
@@ -215,7 +215,7 @@ fn build_ui(app: &adw::Application) {
     .backup-status { padding: 20px 24px; border-radius: 16px; }
     .backup-status-title { font-size: 20px; font-weight: 600; }
     .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
-    ");
+    "));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
         &provider,

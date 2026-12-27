@@ -147,7 +147,7 @@ fn build_ui(app: &adw::Application) {
     nizho_shell_common::theme::follow_look();
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data("
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font("
     .sound-window {
         background-color: @bg_base;
         border: 1px solid @border_ui;
@@ -170,7 +170,7 @@ fn build_ui(app: &adw::Application) {
     scale trough { background-color: @bg_sunken; border-radius: 4px; min-height: 4px; }
     scale highlight { background-color: @text_hi; border-radius: 4px; }
     scale slider { background-color: @bg_base; border: 1px solid @border_emph; border-radius: 50%; min-width: 16px; min-height: 16px; }
-    ");
+    "));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
         &provider,

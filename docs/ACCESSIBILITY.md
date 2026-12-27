@@ -10,7 +10,7 @@ Orca 50.3 was run against Nizho's own programs in a hidden test session on a dev
 - **Sound was not tested, and the built image was not tested.** We don't know yet that Orca can be heard on a finished Nizho system.
 - Settings, setup, the installer, the login screen, the Ribbon Dock, the format wheel, the picture and sound editor and App Library had controls that Orca couldn't name or that Tab couldn't reach. Most of the ones found were fixed and tried again in the same test session. The App Library fix is a change in its own repository.
 - In the picture editor, blacking out a part by hand, drawing and free cropping still need a mouse.
-- Text in Nizho's own apps mostly doesn't grow with the desktop's font size. Display scaling does make it larger.
+- Text in Settings, Updates, Welcome, Keyboard shortcuts, App permissions and Sound now follows the desktop's font size. Their windows were looked at with 10, 15 and 20 pt text. Setup, the installer, the wheels, the editor and the login screen keep their own sizes. The panel, the Ribbon Dock and Crest were not checked for this.
 - The Classic dock, the real login screen, a laptop, braille and voice control were not tested.
 
 ## What Plasma, Qt and GTK already provide
@@ -102,7 +102,7 @@ SDDM text sits over a wallpaper gradient, so the real ratio depends on the wallp
 
 ### Fixed text sizes (listed, not changed)
 
-Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), App Library (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. Whether Nizho apps grow with System Settings, Fonts was not tested. Changing them is a design decision, so they are listed only.
+Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), App Library (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. This was so on 2026-11-10; since 23 December 2026 the apps named at the top of this page follow the font size. Changing them is a design decision, so they are listed only.
 
 ### Reduce motion
 

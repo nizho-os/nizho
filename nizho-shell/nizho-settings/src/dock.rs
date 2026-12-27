@@ -265,7 +265,7 @@ impl Ui {
 pub fn group() -> adw::PreferencesGroup {
     if let Some(display) = gtk4::gdk::Display::default() {
         let css = gtk4::CssProvider::new();
-        css.load_from_data(CSS);
+        css.load_from_data(&nizho_shell_common::theme::sizes_follow_font(CSS));
         gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
     let group = adw::PreferencesGroup::new();

@@ -108,6 +108,9 @@ fn sort(parts: &[(Place, i32)], gap: i32) -> Vec<Place> {
     }).collect()
 }
 
+/// The room a header bar keeps above and below what it holds, together.
+const ABOVE_AND_BELOW: i32 = 12;
+
 mod imp {
     use super::*;
 
@@ -316,8 +319,23 @@ mod imp {
     }
 
     impl WidgetImpl for Strip {
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::HeightForWidth
+        }
+
         fn measure(&self, orientation: Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            self.bar.borrow().as_ref().map_or((0, 0, -1, -1), |bar| bar.measure(orientation, for_size))
+            let (Some(bar), Some(inset), Some(rule)) = (self.bar.borrow().clone(), self.inset.borrow().clone(), self.rule.get()) else { return (0, 0, -1, -1) };
+            let (min, natural, _, _) = bar.measure(orientation, for_size);
+            if orientation == Orientation::Horizontal || for_size < 0 {
+                return (min, natural, -1, -1);
+            }
+            // The bar asks for the height of a title on one line. One that wraps needs more, or it runs into the page.
+            let others = bar.measure(Orientation::Horizontal, -1).0 - inset.measure(Orientation::Horizontal, -1).0;
+            let x = if rule.wide(for_size) { rule.inset(for_size) - self.own.get() } else { 0 };
+            let Some(child) = inset.imp().child.borrow().clone() else { return (min, natural, -1, -1) };
+            let across = (for_size - others - x).max(child.measure(Orientation::Horizontal, -1).0);
+            let tall = child.measure(Orientation::Vertical, across).0 + super::ABOVE_AND_BELOW;
+            (min.max(tall), natural.max(tall), -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {

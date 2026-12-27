@@ -103,7 +103,7 @@ fn build_ui(app: &adw::Application) {
     // Follow the desktop look (Light/Dark) instead of forcing dark.
     nizho_shell_common::theme::follow_look();
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(CSS);
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font(CSS));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
         &provider,

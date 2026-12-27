@@ -60,6 +60,8 @@ const WIDE: [Layout; 3] = [
 /// The space between two columns, and the widest one column is.
 const BETWEEN: i32 = 48;
 const COLUMN: i32 = 900;
+/// The narrowest window, at the standard text size, in which the keys stand beside what they do.
+const BESIDE: i32 = 360;
 
 const ARROWS: [(&str, &str); 4] =
     [("\u{2190}", "Left arrow"), ("\u{2192}", "Right arrow"), ("\u{2191}", "Up arrow"), ("\u{2193}", "Down arrow")];
@@ -95,6 +97,33 @@ fn keys(text: &str) -> gtk4::Box {
     line
 }
 
+/// A row for large text: the keys stand under what they do, and long ones wrap.
+fn stacked(key: &str, desc: &str) -> adw::PreferencesRow {
+    let lines = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    lines.set_margin_top(12);
+    lines.set_margin_bottom(12);
+    lines.set_margin_start(12);
+    lines.set_margin_end(12);
+    let what = gtk4::Label::builder().label(desc).xalign(0.0).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).build();
+    let line = keys(key);
+    let mut part = line.first_child();
+    while let Some(widget) = part {
+        part = widget.next_sibling();
+        if let Some(cap) = widget.downcast_ref::<gtk4::Label>().filter(|l| l.has_css_class("kbd")) {
+            cap.set_wrap(true);
+            cap.set_xalign(0.0);
+        }
+    }
+    lines.append(&what);
+    lines.append(&line);
+    let row = adw::PreferencesRow::new();
+    row.set_use_markup(false);
+    row.set_title(desc);
+    row.set_activatable(false);
+    row.set_child(Some(&lines));
+    row
+}
+
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
     nizho_shell_common::app::activate_once(&app, build_ui);
@@ -115,8 +144,8 @@ fn build_ui(app: &adw::Application) {
         .build();
 
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(".kbd { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: @text_lo; \
-        padding: 2px 8px; border: 1px solid @border_ui; border-radius: 6px; }");
+    provider.load_from_data(&nizho_shell_common::theme::sizes_follow_font(".kbd { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: @text_lo; \
+        padding: 2px 8px; border: 1px solid @border_ui; border-radius: 6px; }"));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
         &provider,
@@ -132,6 +161,7 @@ fn build_ui(app: &adw::Application) {
     let title = gtk4::Label::new(Some("Keyboard shortcuts"));
     title.add_css_class("nizho-title");
     title.set_xalign(0.0);
+    title.set_wrap(true);
     let sub = gtk4::Label::new(Some("Meta is the Windows key. The Nizho shortcuts and KDE\u{2019}s window and space shortcuts are listed here; change them in System Settings > Keyboard > Shortcuts."));
     sub.add_css_class("nizho-sub");
     sub.set_xalign(0.0);
@@ -143,6 +173,11 @@ fn build_ui(app: &adw::Application) {
     columns.set_homogeneous(true);
     content.append(&columns);
     let mut groups = Vec::new();
+    // Large text needs a wider window for the same layout.
+    let scale = nizho_shell_common::theme::text_scale();
+    let scaled = move |px: i32| (f64::from(px) * scale).round() as i32;
+    let mut beside = Vec::new();
+    let mut under = Vec::new();
 
     for (section, binds) in HOTKEYS {
         let group = adw::PreferencesGroup::new();
@@ -153,6 +188,13 @@ fn build_ui(app: &adw::Application) {
             row.set_title(desc);
             row.add_suffix(&keys(key));
             group.add(&row);
+            if scale > 1.0 {
+                let other = stacked(key, desc);
+                group.add(&other);
+                row.set_visible(false);
+                under.push(other);
+                beside.push(row);
+            }
         }
         groups.push(group);
     }
@@ -174,18 +216,31 @@ fn build_ui(app: &adw::Application) {
             content.set_margin_start(margin);
             content.set_margin_end(margin);
             let n = sides.len() as i32;
-            let most = if n == 1 { 640 } else { n * COLUMN + (n - 1) * BETWEEN + 2 * margin };
+            let most = scaled(if n == 1 { 640 } else { n * COLUMN + (n - 1) * BETWEEN + 2 * margin });
             clamp.set_maximum_size(most);
             clamp.set_tightening_threshold(most);
         })
     };
     lay_out(NARROW);
+    let place = std::rc::Rc::new(move |side: bool| {
+        beside.iter().for_each(|row| row.set_visible(side));
+        under.iter().for_each(|row| row.set_visible(!side));
+    });
+    // Only one breakpoint counts at a time, the last that fits, so each says where the keys stand.
+    if scale > 1.0 {
+        let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MinWidth, scaled(BESIDE).into(), adw::LengthUnit::Px));
+        let (on, off) = (place.clone(), place.clone());
+        wide.connect_apply(move |_| on(true));
+        wide.connect_unapply(move |_| off(false));
+        window.add_breakpoint(wide);
+    }
     for layout in WIDE {
         let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MinWidth, layout.0.into(), adw::LengthUnit::Px));
-        let (on, off) = (lay_out.clone(), lay_out.clone());
-        wide.connect_apply(move |_| on(layout));
-        wide.connect_unapply(move |_| off(NARROW));
+            adw::BreakpointConditionLengthType::MinWidth, scaled(layout.0).into(), adw::LengthUnit::Px));
+        let (on, off, side, down) = (lay_out.clone(), lay_out.clone(), place.clone(), place.clone());
+        wide.connect_apply(move |_| { on(layout); side(true); });
+        wide.connect_unapply(move |_| { off(NARROW); down(false); });
         window.add_breakpoint(wide);
     }
 
