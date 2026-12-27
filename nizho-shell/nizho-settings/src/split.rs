@@ -153,6 +153,7 @@ impl Split {
             let list = gtk4::ListBox::new();
             list.set_selection_mode(gtk4::SelectionMode::Single);
             list.add_css_class("b-nav");
+            nizho_shell_common::a11y::one_tab_stop(&list);
             list.set_margin_start(8);
             list.set_margin_end(8);
             if let Some(heading) = group.heading {

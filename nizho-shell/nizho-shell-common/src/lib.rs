@@ -3,6 +3,8 @@ pub mod app;
 pub mod commit_identity;
 pub mod disk_unlock;
 pub mod dns;
+#[cfg(feature = "gtk")]
+pub mod a11y;
 #[cfg(feature = "adw")]
 pub mod motion;
 pub mod sandbox;

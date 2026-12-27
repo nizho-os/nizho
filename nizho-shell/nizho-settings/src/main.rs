@@ -276,6 +276,7 @@ fn build_ui(app: &adw::Application) {
     let sidebar_list = gtk4::ListBox::new();
     sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
     sidebar_list.add_css_class("nizho-nav");
+    nizho_shell_common::a11y::one_tab_stop(&sidebar_list);
     sidebar_list.set_margin_start(12);
     sidebar_list.set_margin_end(12);
 
