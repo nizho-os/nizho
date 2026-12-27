@@ -1,7 +1,8 @@
 #!/bin/bash
 # run.sh ISO OUT LAYOUT: the live ISO's end-to-end test for one disk layout (run as root, needs KVM and
 # vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see scripts/esp/layouts.sh),
-# optionally with -sboff appended (Secure Boot off).
+# optionally with -sboff appended (Secure Boot off); or erase or window, which erase a whole disk (whole-disk.sh:
+# steps 2 to 5 are for the others).
 #  1. builds the layout (windows-disk.sh) with a fake Windows (the UEFI Shell, signed with a throwaway db
 #     key that sign-fake-windows.sh put into the Secure Boot variables), boots the live ISO with Secure Boot
 #     on and a software TPM 2.0, and registers "Windows Boot Manager" in the firmware like Windows does;
@@ -39,6 +40,7 @@ case "$BASE" in
   win260)        KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win512)        KNOBS=(DISK_SIZE=80G ESP_MB=512); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   two-esp)       KNOBS=(DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=); MODE=new; NPARTS=5; PBEFORE=5 ;;
+  erase|window)  KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=erase; NPARTS=4 ;;
   *) echo "unknown layout $LAYOUT" >&2; exit 2 ;;
 esac
 # hp100 is the layout that also tests the TPM with a PIN and the recovery key; the others use a passphrase.
@@ -80,6 +82,7 @@ tpm_on() {
   for _ in $(seq 20); do [ -S "$TP/tpm.sock" ] && return 0; sleep 0.5; done; return 1
 }
 
+SLOT=(); DISK1=virtio-blk-pci,drive=hd0,bootindex=1,serial=NIZHOTEST1
 vm() { # NAME [extra qemu args]
   local name=$1; shift
   rm -f "$W/qmp" "$W/pid"
@@ -87,7 +90,7 @@ vm() { # NAME [extra qemu args]
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=qcow2,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$W/vars.fd" \
-    -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device virtio-blk-pci,drive=hd0,bootindex=1,serial=NIZHOTEST1 \
+    "${SLOT[@]}" -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device "$DISK1" \
     "$@" \
     -device virtio-vga -display none -device vhost-vsock-pci,guest-cid=42 \
     -smbios type=11,value=io.systemd.credential.binary:tmpfiles.extra="$cred" \
@@ -101,8 +104,8 @@ shot() { python3 "$H/qmp.py" "$W/qmp" shot "$OUT/$1.png" || true; }
 wait_ssh() { # TRIES
   for _ in $(seq "$1"); do S true 2>/dev/null && return 0; sleep 10; done; return 1
 }
-# Our own qemu only, by its pid file.
-vm_gone() { [ -f "$W/pid" ] && ! kill -0 "$(cat "$W/pid")" 2>/dev/null; }
+# Our own qemu only, by its pid file, which qemu removes when it ends.
+vm_gone() { [ ! -f "$W/pid" ] || ! kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; }
 kill_vm() { [ -f "$W/pid" ] && kill "$(cat "$W/pid")" 2>/dev/null || true; for _ in $(seq 10); do vm_gone && return 0; sleep 1; done; }
 stop_vm() {
   [ -f "$W/pid" ] || return 0
@@ -130,6 +133,8 @@ unlock() { # NAME WHAT
   fail "the installed system did not answer after the $2"
 }
 pnum() { sgdisk -p "$W/win.raw" | awk -v n="$1" '$NF==n {print $1}'; }
+
+if [ "$MODE" = erase ]; then . "$H/whole-disk.sh"; exit 0; fi
 
 # ── 1. the live system ────────────────────────────────────────────────────────────────────────
 log "boot the live ISO (Secure Boot $SB)"

@@ -3,7 +3,7 @@
 
     python3 -I scripts/test-install-callers.py
 
-Without those options apply stops with its usage text (exit 2). The live ISO's test (scripts/live-iso/run.sh) is
+Without those options apply stops with its usage text (exit 2). The live ISO's test (scripts/live-iso) is
 the only automatic install onto a disk, and its workflow does not run on a push to main. Nothing is installed here.
 """
 import re
@@ -42,7 +42,8 @@ class Callers(unittest.TestCase):
         want = needed()
         self.assertEqual(want, ["--plan", "--disk", "--size", "--mode", "--encrypt"])
         found = list(calls())
-        self.assertIn("scripts/live-iso/run.sh", [place for place, _ in found])
+        for script in ("run.sh", "whole-disk.sh"):
+            self.assertIn(f"scripts/live-iso/{script}", [place for place, _ in found])
         for place, call in found:
             with self.subTest(place=place):
                 self.assertEqual([o for o in want if not re.search(rf"{o}(?![a-z-])", call)], [], call)

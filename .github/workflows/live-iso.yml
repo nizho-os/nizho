@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "Disk layouts to test, separated by commas (default: all eight; -sboff = Secure Boot off)"
+        description: "Disk layouts to test, separated by commas (default: all ten; -sboff = Secure Boot off)"
         required: false
         default: ""
 
@@ -37,13 +37,14 @@ jobs:
     outputs:
       layouts: ${{ steps.layouts.outputs.json }}
     steps:
-      # The disk layouts the test job runs on (scripts/esp/layouts.sh describes them).
+      # The disk layouts the test job runs on (scripts/esp/layouts.sh describes them; erase and window:
+      # scripts/live-iso/whole-disk.sh).
       - name: Choose the disk layouts to test
         id: layouts
         env:
           ASKED: ${{ github.event.inputs.layouts }}
         run: |
-          all='hp100 win260 win512 small100-room two-esp hp100-endgap hp100-sboff win260-sboff'
+          all='hp100 win260 win512 small100-room two-esp hp100-endgap hp100-sboff win260-sboff erase window'
           pick=$all
           if [ -n "$ASKED" ]; then
             pick=""
@@ -212,7 +213,8 @@ jobs:
 
   # One job per disk layout: install into it with Secure Boot on, and check Windows is untouched,
   # starts through the firmware and GRUB entries, and still starts after Nizho's partitions are
-  # deleted (scripts/live-iso/run.sh).
+  # deleted (scripts/live-iso/run.sh). erase and window instead erase the whole disk beside a second one that must
+  # not change; window does it through the installer's own window.
   test:
     needs: iso
     runs-on: ubuntu-24.04
