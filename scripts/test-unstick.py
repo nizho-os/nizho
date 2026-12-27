@@ -102,6 +102,10 @@ class Unstick(unittest.TestCase):
         browser, helper, graphics = self.nested("zypak-sandbox")
         self.assertEqual(self.found_in_flatpak(browser, helper, graphics), [graphics])
 
+    def test_other_program_in_the_same_flatpak_is_left_alone(self):
+        stuck, other, graphics = self.nested("other-electron-app")
+        self.assertEqual(self.found_in_flatpak(stuck, other, graphics), [])
+
     def test_another_browser_is_left_alone(self):
         one, _ = self.program()
         _, other_child = self.program()
