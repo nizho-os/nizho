@@ -2,7 +2,7 @@
 //! after re-checking that the disk is exactly as it was when the plan was reviewed.
 
 use crate::disk::{self, EspInfo, Partition};
-use crate::plan::{self, EspChoice, Mode, Plan, Row, DEFS_DIR, MIN_ESP_FREE, NEW_ESP_LABEL, PLAN_DIR};
+use crate::plan::{self, EspChoice, Mode, Plan, Row, MIN_ESP_FREE, NEW_ESP_LABEL, PLAN_DIR};
 use crate::run::{self, log};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -310,6 +310,40 @@ fn write_fallback(esp_mount: &std::path::Path, vendor: &str, root_partuuid: Opti
     Ok(disk::sha256(back.as_bytes()))
 }
 
+/// (size in bytes, serial number) from `lsblk -bdJ -o SIZE,SERIAL`.
+fn read_now(json: &str) -> Option<(u64, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let d = v["blockdevices"].as_array()?.first()?;
+    // Older lsblk prints the size as text.
+    let size = d["size"].as_u64().or_else(|| d["size"].as_str()?.trim().parse().ok())?;
+    let serial = d["serial"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    Some((size, serial))
+}
+
+/// The size and the serial number of the disk that is at `path` now.
+fn disk_now(path: &str) -> Result<(u64, Option<String>), String> {
+    let o = run::stdout("lsblk", &["-bdJ", "-o", "SIZE,SERIAL", path])?;
+    read_now(&o).ok_or_else(|| format!("{path} could not be read again before writing. Nothing was written; plan again."))
+}
+
+/// The disk at `path` must have the planned size and serial number.
+fn still_the_disk(path: &str, size: u64, serial: Option<&str>, now: &(u64, Option<String>)) -> Result<(), String> {
+    let planned = serial.map(str::trim).filter(|s| !s.is_empty());
+    if now.0 != size || now.1.as_deref() != planned {
+        return Err(format!("{path} is no longer the disk that was planned (another size or serial number). Nothing was written; plan again."));
+    }
+    Ok(())
+}
+
+/// The last look at the disk, right before the first write: the name must still stand for the planned
+/// disk. Only then is the "partition" step said: the window goes by the last step, and a refusal here
+/// has written nothing.
+fn begin_writing(planned: &disk::Disk, now: Result<(u64, Option<String>), String>, say: impl FnOnce(&str)) -> Result<(), String> {
+    still_the_disk(&planned.path, planned.size_bytes, planned.serial.as_deref(), &now?)?;
+    say("partition");
+    Ok(())
+}
+
 pub fn apply(p: &Plan) -> Result<Outcome, String> {
     if !run::is_root() {
         return Err("nizho-install apply must run as root. Run it with sudo, or install through Install Nizho.".into());
@@ -324,12 +358,11 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
             return Err("The disk changed after the plan was made. Nothing was written; plan again.".into());
         }
     }
-    // The definitions live in /run: write them again from the plan's own settings and re-run the
-    // dry run; the install goes ahead only if repart still plans exactly what was reviewed.
-    if !std::path::Path::new(DEFS_DIR).is_dir() {
-        return Err("The partition definitions are gone (was the computer restarted?). Plan again.".into());
-    }
-    let again = plan::dry_run(&p.disk.path, &p.empty_arg)?;
+    // The definitions are written again from this plan's own settings, into a folder that only
+    // this run uses, for the dry run here and for the real run: no other plan can change them.
+    // The install goes ahead only if repart still plans exactly what was reviewed.
+    let defs_dir = plan::definitions_of(p, std::path::Path::new(PLAN_DIR))?;
+    let again = plan::dry_run(defs_dir.path(), &p.disk.path, &p.empty_arg)?;
     if ours(&again) != ours(&p.rows) {
         return Err("systemd-repart now plans something different from what was reviewed. Nothing was written; plan again.".into());
     }
@@ -356,8 +389,8 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         None
     };
 
-    step("partition");
-    let defs = format!("--definitions={DEFS_DIR}");
+    begin_writing(&p.disk, disk_now(&p.disk.path), step)?;
+    let defs = format!("--definitions={}", defs_dir.path().display());
     let empty = format!("--empty={}", p.empty_arg);
     // --seed=random: partition and volume IDs must differ between installs (by default repart
     // derives them from this system's machine ID, so two installs from one live session match).
@@ -901,5 +934,35 @@ mod tests {
         // applying it again changes nothing
         let again = with_fallback(&std::fs::read_to_string(format!("{out}/bootuuid.cfg")).unwrap(), root.as_deref()).unwrap();
         std::fs::write(format!("{out}/bootuuid.again.cfg"), again).unwrap();
+    }
+
+    #[test]
+    fn the_disk_is_read_again_before_the_first_write() {
+        let now = super::read_now(r#"{"blockdevices":[{"size":250059350016,"serial":"S3Z9NB0K"}]}"#).expect("read");
+        assert_eq!(now, (250_059_350_016, Some("S3Z9NB0K".to_string())));
+        assert_eq!(super::read_now(r#"{"blockdevices":[{"size":"250059350016","serial":null}]}"#), Some((250_059_350_016, None)));
+        assert_eq!(super::read_now(r#"{"blockdevices":[]}"#), None);
+        assert_eq!(super::read_now("lsblk: /dev/sdb: not a block device"), None);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some(" S3Z9NB0K"), &now), Ok(()));
+        // Another disk has taken the name since the plan was made.
+        const GONE: &str = "/dev/sdb is no longer the disk that was planned (another size or serial number). Nothing was written; plan again.";
+        assert_eq!(super::still_the_disk("/dev/sdb", 500_107_862_016, Some("S3Z9NB0K"), &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some("OTHER"), &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, None, &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some(""), &(250_059_350_016, None)), Ok(()));
+    }
+
+    #[test]
+    fn a_refusal_at_the_last_look_comes_before_the_step_that_writes() {
+        let planned = disk::Disk { path: "/dev/sdb".into(), size_bytes: 250_059_350_016, serial: Some("S3Z9NB0K".into()), ..serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap() };
+        let said = |now| {
+            let mut steps = vec![];
+            let r = super::begin_writing(&planned, now, |s| steps.push(s.to_string()));
+            (r.is_ok(), steps)
+        };
+        assert_eq!(said(Ok((250_059_350_016, Some("S3Z9NB0K".into())))), (true, vec!["partition".to_string()]));
+        for now in [Ok((500_107_862_016, Some("S3Z9NB0K".into()))), Ok((250_059_350_016, Some("OTHER".into()))), Ok((250_059_350_016, None)), Err("lsblk failed (exit 32)".into())] {
+            assert_eq!(said(now), (false, vec![]), "the window would say that the disk may hold unfinished partitions");
+        }
     }
 }

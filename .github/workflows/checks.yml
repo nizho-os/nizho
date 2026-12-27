@@ -64,6 +64,9 @@ on:
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
+      - "scripts/test-install-callers.py"
+      - "scripts/live-iso/run.sh"
+      - "nizho-install/src/main.rs"
       - "system/nizho-typing"
       - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
@@ -154,6 +157,9 @@ on:
       - "system/nizho-kalendarac-if-used"
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
+      - "scripts/test-install-callers.py"
+      - "scripts/live-iso/run.sh"
+      - "nizho-install/src/main.rs"
       - "system/nizho-typing"
       - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
@@ -213,6 +219,8 @@ jobs:
         run: python3 -I scripts/test-build-context.py
       - name: Test the nizho install, remove and update command
         run: cd apps && python3 -m unittest test_nizho_install
+      - name: Test that every script tells the installer which disk and layout were confirmed
+        run: python3 -I scripts/test-install-callers.py
       - name: Test nizho-backup against the real restic
         run: sudo apt-get install -y restic && cd backup && python3 -m unittest test_nizho_backup
       - name: Test nizho-import with real files

@@ -87,7 +87,7 @@ vm() { # NAME [extra qemu args]
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=qcow2,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$W/vars.fd" \
-    -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device virtio-blk-pci,drive=hd0,bootindex=1 \
+    -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device virtio-blk-pci,drive=hd0,bootindex=1,serial=NIZHOTEST1 \
     "$@" \
     -device virtio-vga -display none -device vhost-vsock-pci,guest-cid=42 \
     -smbios type=11,value=io.systemd.credential.binary:tmpfiles.extra="$cred" \
@@ -177,10 +177,33 @@ PY
 IFS=$'\t' read -r KIND ORDER VENDOR ENTRY ESPNODE <<< "$planinfo"
 pass "plan esp_choice=$KIND order=$ORDER"
 
+# What apply is told was confirmed (it refuses a plan that differs): what this layout asked for above, the
+# disk, free space, encryption and whether Windows' EFI partition (the first) is shared, and the size and
+# serial number that lsblk gives in the machine. Nothing here is read from plan.json. One quoted string for S.
+apply_words() { # SIZE SERIAL MODE
+  local words=(/usr/libexec/nizho-install apply --plan /run/nizho-install/plan.json --disk /dev/vda --size "$1" --mode free --encrypt yes)
+  if [ -n "$2" ]; then words+=(--serial "$2"); fi
+  if [ "$3" = shared ]; then words+=(--shares /dev/vda1); fi
+  printf '%q ' "${words[@]}"
+}
+
 # ── 3. apply ──────────────────────────────────────────────────────────────────────────────────
-log "apply"
+DISKSIZE=$(S 'lsblk -bdno SIZE /dev/vda' | tr -d '[:space:]') || fail "lsblk gave no size for /dev/vda"
+[[ $DISKSIZE =~ ^[0-9]+$ ]] || fail "lsblk gave no size for /dev/vda: '$DISKSIZE'"
+SERIAL=$(S 'lsblk -dno SERIAL /dev/vda' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || fail "lsblk failed for /dev/vda"
+[ "$SERIAL" = NIZHOTEST1 ] || fail "the test disk says serial '$SERIAL', expected NIZHOTEST1"
+log "apply for a disk of another size: must be refused with nothing written"
+table=$(S 'sfdisk --dump /dev/vda') || fail "sfdisk could not read /dev/vda"
+call=$(apply_words $((DISKSIZE + 512)) "$SERIAL" "$MODE")
 rc=0
-printf '%s\n' "$SECRET" | S '/usr/libexec/nizho-install apply --plan /run/nizho-install/plan.json' > "$OUT/apply.out" 2> "$OUT/apply.err" || rc=$?
+S "$call" < /dev/null > "$OUT/apply-refused.out" 2>&1 || rc=$?
+[ "$rc" = 3 ] || fail "apply for a disk of another size exited $rc, not 3: $(tail -c 800 "$OUT/apply-refused.out")"
+[ "$(S 'sfdisk --dump /dev/vda')" = "$table" ] || fail "the refused apply changed the partition table"
+pass "apply refused a disk of another size; partition table the same"
+log "apply"
+call=$(apply_words "$DISKSIZE" "$SERIAL" "$MODE")
+rc=0
+printf '%s\n' "$SECRET" | S "$call" > "$OUT/apply.out" 2> "$OUT/apply.err" || rc=$?
 S 'cat /run/nizho-install/install.log' > "$OUT/install.log" 2>&1 || true
 S 'efibootmgr -v' > "$OUT/efibootmgr-live.txt" 2>&1 || true
 shot live-2-after-apply
@@ -318,7 +341,7 @@ pass "freed space starts at $((pend + 1)) = end of partition $PBEFORE + 1"
 bash "$H/check-windows.sh" verify "$W/win.raw" "$W/gpt-before" "$MODE" "$NPARTS" "$VENDOR" | tee "$OUT/windows-check-after-deletion.txt" || fail "after the deletion, Windows or an EFI partition changed"
 sgdisk -p "$W/win.raw" > "$OUT/gpt-after-deletion.txt"
 
-need "plan esp_choice" "apply exit 0" "kept partitions" "firmware:" "bootuuid.cfg fallback" "installed boots" \
+need "plan esp_choice" "apply refused a disk" "apply exit 0" "kept partitions" "firmware:" "bootuuid.cfg fallback" "installed boots" \
      "Windows via firmware entry" "Windows via GRUB entry" "deletion:" "freed space starts" || { finish; exit 1; }
 finish
 chmod -R a+rX "$OUT"

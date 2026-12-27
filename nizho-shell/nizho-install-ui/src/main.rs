@@ -29,7 +29,16 @@ use libadwaita as adw;
 use look::sp;
 
 const APP_ID: &str = "org.nizho.install";
-const PLAN_FILE: &str = "/run/nizho-install/plan.json";
+/// A name for this run of the window. The numbers of its plans start at 1 again when it is started
+/// again, as for another keyboard.
+fn new_run() -> String {
+    glib::uuid_string_random().into()
+}
+/// Every plan for the review gets a file of its own: a plan that answers late, also one that an
+/// earlier run of the window asked for, can't write over the one that is on screen.
+fn plan_file(run: &str, n: u32) -> String {
+    format!("/run/nizho-install/plan-{run}-{n}.json")
+}
 const PAGES: &[&str] = &["welcome", "check", "where", "encrypt", "review", "installing", "done", "failed"];
 /// Ridge peak for each page (the setup's ridge has nine).
 const STOPS: &[usize] = &[0, 1, 2, 4, 6, 7, 8, 7];
@@ -195,6 +204,8 @@ struct St {
     /// The recovery key of this install, kept for the failure page.
     late_key: Option<String>,
     plan: Option<Plan>,
+    /// The file that holds exactly that plan; `apply` gets this one.
+    plan_file: Option<String>,
     last_step: Option<String>,
     installing: bool,
     /// The step on screen now and when it started.
@@ -211,6 +222,9 @@ struct App {
     next: gtk4::Button,
     err: gtk4::Label,
     cur: Cell<usize>,
+    /// The number of the last plan that was asked for the review: an answer to an older one is dropped.
+    planning: Cell<u32>,
+    run: String,
     st: RefCell<St>,
     image: String,
     preview: Option<String>,
@@ -238,7 +252,7 @@ struct App {
 }
 
 impl App {
-    fn build(app: &adw::Application) {
+    fn build(app: &adw::Application) -> Rc<Self> {
         let preview = std::env::var("NIZHO_INSTALL_PREVIEW").ok();
         let size = std::env::var("NIZHO_INSTALL_SIZE").ok().and_then(|v| {
             let (w, h) = v.split_once('x')?;
@@ -460,6 +474,8 @@ impl App {
             next: next.clone(),
             err,
             cur: Cell::new(0),
+            planning: Cell::new(0),
+            run: new_run(),
             st: RefCell::new(St { keymap: keymaps[us].clone(), encrypt: true, tpm_chip, use_tpm: tpm_chip, ..Default::default() }),
             image,
             preview,
@@ -545,6 +561,7 @@ impl App {
         if a.preview.is_some() {
             a.auto();
         }
+        a
     }
 
     fn name(&self) -> &'static str {
@@ -906,6 +923,11 @@ impl App {
         clear(&self.review_body);
         self.review_body.append(&busy("Checking the plan…"));
         self.st.borrow_mut().plan = None;
+        self.st.borrow_mut().plan_file = None;
+        // Counted before anything else, so that an answer still on its way is dropped even when
+        // no new plan is asked for.
+        let n = self.planning.get().wrapping_add(1);
+        self.planning.set(n);
         self.refresh();
         let st = self.st.borrow();
         let Some(c) = st.picked.and_then(|i| st.choices.get(i)).cloned() else { return };
@@ -913,10 +935,19 @@ impl App {
         drop(st);
         let a = self.clone();
         glib::spawn_future_local(async move {
-            let said = gio::spawn_blocking(move || backend::plan(&c.disk, c.mode, encrypt, tpm, &keymap, &image, PLAN_FILE))
+            let file = plan_file(&a.run, n);
+            let out = file.clone();
+            let said = gio::spawn_blocking(move || backend::plan(&c.disk, c.mode, encrypt, tpm, &keymap, &image, &out))
                 .await
                 .unwrap_or_else(|_| Said::Failed(format!("Planning stopped unexpectedly. {}", backend::AGAIN)));
+            // Another plan was asked for meanwhile: this answer is not the one to show or to run.
+            if a.planning.get() != n {
+                return;
+            }
             a.fill_review(said);
+            if a.st.borrow().plan.is_some() {
+                a.st.borrow_mut().plan_file = Some(file);
+            }
         });
     }
 
@@ -996,8 +1027,9 @@ impl App {
         let st = self.st.borrow();
         let Some(p) = st.plan.clone() else { return };
         drop(st);
+        let Some(file) = self.st.borrow().plan_file.clone() else { return };
         if p.mode != "erase" {
-            self.install();
+            self.install(&file, &p);
             return;
         }
         let d = adw::AlertDialog::new(
@@ -1015,14 +1047,17 @@ impl App {
         d.set_close_response("cancel");
         let a = self.clone();
         d.connect_response(None, move |_, r| {
+            // The file and the plan of this question, whatever came since.
             if r == "erase" {
-                a.install();
+                a.install(&file, &p);
             }
         });
         d.present(Some(&self.window));
     }
 
-    fn install(self: &Rc<Self>) {
+    /// Runs the plan in `file`. `sure` is the plan the person saw and confirmed: the backend
+    /// refuses a file that is for another disk or installs in another way.
+    fn install(self: &Rc<Self>, file: &str, sure: &Plan) {
         let passphrase = {
             let mut st = self.st.borrow_mut();
             st.installing = true;
@@ -1050,7 +1085,7 @@ impl App {
         }
         self.go("installing");
         let (tx, rx) = mpsc::channel();
-        backend::apply(PLAN_FILE.into(), passphrase, tx);
+        backend::apply(file.into(), sure, passphrase, tx);
         let a = self.clone();
         glib::timeout_add_local(Duration::from_millis(120), move || {
             if let Some((k, t)) = a.st.borrow().step_start {
@@ -1311,5 +1346,126 @@ impl App {
                 app.quit()
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Runs the window until `done`, for at most `ms`.
+    fn run(ms: u64, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    #[test]
+    fn a_window_that_is_started_again_never_uses_a_plan_file_twice() {
+        let (first, second) = (new_run(), new_run());
+        assert_ne!(plan_file(&first, 1), plan_file(&second, 1));
+        assert!(plan_file(&first, 1).starts_with("/run/nizho-install/plan-") && plan_file(&first, 1) != plan_file(&first, 2));
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_late_plan_for_another_disk_is_not_the_one_that_is_installed() {
+        let dir = std::env::temp_dir().join(format!("nizho-late-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The plan for Alpha answers after 6 s, the one for Beta at once. Each is saved under the name
+        // --out gives it, in the test's folder; apply only notes what it was given and stops.
+        let script = format!(
+            r#"case $1 in
+plan) d=$3; m=$5; while [ $# -gt 1 ]; do [ "$1" = --out ] && out=$2; shift; done
+  case $d in /dev/a) n=Alpha; s=500000000000; sleep 6;; *) n=Beta; s=250000000000;; esac
+  printf '{{"mode":"%s","disk":{{"path":"%s","model":"%s","serial":"%s-1","size_bytes":%s}},"encrypt":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":["x"]}}\n' "$m" "$d" "$n" "$n" "$s" | tee "{0}/${{out##*/}}";;
+apply) echo "$@" > {0}/applied; cat "{0}/${{3##*/}}" > {0}/applied-plan; echo '{{"event":"error","message":"stopped by the test"}}'; exit 1;;
+esac
+"#,
+            dir.display()
+        );
+        std::fs::write(dir.join("late.sh"), script).unwrap();
+        std::env::set_var("NIZHO_INSTALL_BACKEND", format!("/bin/sh {}", dir.join("late.sh").display()));
+        std::env::set_var("NIZHO_INSTALL_POWER", "mains");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        let a = App::build(&app);
+        a.show(2, false);
+        // Two disks that can only be erased.
+        let offered = |letter: &str, model: &str, size: u64| -> (Disk, Vec<Choice>) {
+            let disk = format!(r#"{{"path":"/dev/{letter}","model":"{model}","size_bytes":{size},"partitions":[{{"type":"x"}}]}}"#);
+            let plan = format!(r#"{{"mode":"erase","disk":{disk},"encrypt":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}"#);
+            let disk: Disk = serde_json::from_str(&disk).unwrap();
+            let no = Said::Refused("no".into());
+            let choices = backend::choices(&disk, &no, &no, &Said::Ok(serde_json::from_str(&plan).unwrap()));
+            (disk, choices)
+        };
+        let ((alpha, erase_alpha), (beta, erase_beta)) = (offered("a", "Alpha", 500_000_000_000), offered("b", "Beta", 250_000_000_000));
+        a.fill_choices(Ok((vec![alpha, beta], [erase_alpha, erase_beta].concat())));
+        fn all<T: IsA<gtk4::Widget>>(w: &gtk4::Widget, out: &mut Vec<T>) {
+            if let Some(b) = w.downcast_ref::<T>() {
+                out.push(b.clone());
+            }
+            std::iter::successors(w.first_child(), |c| c.next_sibling()).for_each(|c| all(&c, out));
+        }
+        let card = |n: usize| {
+            let mut found: Vec<gtk4::ToggleButton> = vec![];
+            all(a.where_body.upcast_ref(), &mut found);
+            found.retain(|b| b.has_css_class("ai-card"));
+            assert_eq!(found.len(), 2, "one card for each disk");
+            found[n].clone()
+        };
+        let page = |name: &str| {
+            assert!(run(3000, || a.pages.visible_child_name().as_deref() == Some(name)), "the page {name} never came");
+            run(100, || false);
+        };
+        let on = || {
+            a.next.emit_clicked();
+            page("encrypt");
+            a.pass.set_text("a test passphrase");
+            a.again.set_text("a test passphrase");
+            a.next.emit_clicked();
+            page("review");
+        };
+        // Erase Alpha, on to the review (its plan is slow), back, erase Beta, on to the review.
+        run(200, || false);
+        card(0).emit_clicked();
+        on();
+        a.back.emit_clicked();
+        page("encrypt");
+        a.back.emit_clicked();
+        page("where");
+        card(1).emit_clicked();
+        on();
+        assert!(run(3000, || a.st.borrow().plan.is_some()), "no plan for Beta");
+        a.next.emit_clicked();
+        run(300, || false);
+        let asked = a.window.visible_dialog().and_downcast::<adw::AlertDialog>().expect("the last question");
+        assert_eq!(asked.heading().as_deref(), Some("Erase Beta (232.8 GB)?"));
+        // The question stays open until the late plan for Alpha has come.
+        run(7000, || false);
+        assert_eq!(a.st.borrow().plan.as_ref().map(|p| p.disk.path.clone()).as_deref(), Some("/dev/b"), "the late plan took the review's place");
+        let mut buttons: Vec<gtk4::Button> = vec![];
+        all(asked.upcast_ref(), &mut buttons);
+        buttons.iter().find(|b| b.label().as_deref() == Some("Erase and install")).expect("the red button").emit_clicked();
+        assert!(run(5000, || dir.join("applied-plan").exists()), "apply never ran");
+        run(300, || false);
+        let (given, plan) = (std::fs::read_to_string(dir.join("applied")).unwrap(), std::fs::read_to_string(dir.join("applied-plan")).unwrap());
+        assert!(plan.contains(r#""path":"/dev/b""#), "the plan that was run is not the confirmed one: {plan}");
+        assert!(given.starts_with(&format!("apply --plan {} ", plan_file(&a.run, 2))), "not this run's file: {given}");
+        let b = App::build(&app);
+        assert_ne!(plan_file(&a.run, 1), plan_file(&b.run, 1), "the window started again uses the file names again");
+        b.window.destroy();
+        assert!(given.contains("--disk /dev/b --size 250000000000 --serial Beta-1 --mode erase --encrypt yes"), "apply was not told what was confirmed: {given}");
+        a.window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

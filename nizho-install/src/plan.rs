@@ -20,7 +20,6 @@ pub const NEW_ESP_LABEL: &str = "nizho-esp";
 pub const BOOT_SIZE: u64 = 2 * GIB;
 pub const ESP_SIZE: u64 = 600 * MIB;
 pub const PLAN_DIR: &str = "/run/nizho-install";
-pub const DEFS_DIR: &str = "/run/nizho-install/repart";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -512,19 +511,59 @@ pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspCho
     Ok(files)
 }
 
-fn write_definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
-    let files = definitions(mode, encrypt, root_min, esp, parts)?;
-    let _ = std::fs::remove_dir_all(DEFS_DIR);
-    std::fs::create_dir_all(DEFS_DIR).map_err(|e| e.to_string())?;
-    for (name, body) in files {
-        std::fs::write(format!("{DEFS_DIR}/{name}"), body).map_err(|e| e.to_string())?;
+/// A folder for the partition definitions of one run, of `plan` or of `apply`: made new under a
+/// name nobody else has, for root only (0700), as mkdtemp does. It goes when the run is over.
+/// No other process writes into it, so what repart reads is what this run wrote.
+pub struct OwnDir(std::path::PathBuf);
+
+impl OwnDir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for OwnDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn own_dir_in(base: &std::path::Path) -> Result<OwnDir, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    for _ in 0..16 {
+        let mut name = [0u8; 8];
+        std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut name)).map_err(|e| format!("could not read /dev/urandom: {e}"))?;
+        let dir = base.join(format!("repart-{}", name.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        // Fails when the name is taken: a folder somebody else made is never used.
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(OwnDir(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not make a folder for the partition definitions: {e}")),
+        }
+    }
+    Err("could not make a folder for the partition definitions.".into())
+}
+
+fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
+    for (name, body) in definitions(mode, encrypt, root_min, esp, parts)? {
+        std::fs::write(dir.join(name), body).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
+/// The definitions of a plan, written again from the plan itself into a folder of their own.
+/// `apply` uses only these, for its dry run and for the real run.
+pub fn definitions_of(p: &Plan, base: &std::path::Path) -> Result<OwnDir, String> {
+    let dir = own_dir_in(base)?;
+    let parts: Vec<Partition> = p.disk.partitions.iter().map(|x| x.part.clone()).collect();
+    write_definitions(dir.path(), p.mode, p.encrypt, root_min_for(p.mode, &p.disk, p.esp_choice.as_ref()), p.esp_choice.as_ref(), &parts)?;
+    Ok(dir)
+}
+
 /// Runs repart's dry run and returns its rows. Shared by `plan` and by `apply`'s re-check.
-pub fn dry_run(disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
-    let defs = format!("--definitions={DEFS_DIR}");
+pub fn dry_run(defs: &std::path::Path, disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
+    let defs = format!("--definitions={}", defs.display());
     let empty = format!("--empty={empty_arg}");
     let o = run::capture("systemd-repart", &["--dry-run=yes", "--discard=no", "--seed=random", &defs, &empty, "--json=short", "--no-pager", disk])?;
     let rows: Vec<Row> = serde_json::from_str(o.stdout.trim()).map_err(|_| {
@@ -620,9 +659,12 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };
     let root_min = root_min_for(req.mode, &d, esp_choice.as_ref());
     let parts: Vec<Partition> = d.partitions.iter().map(|p| p.part.clone()).collect();
-    write_definitions(req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
+    // This plan's own folder: another plan that runs at the same time has another one.
+    let defs = own_dir_in(std::path::Path::new(PLAN_DIR)).map_err(plan_err)?;
+    write_definitions(defs.path(), req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
     let empty_arg = req.mode.empty_arg();
-    let rows = dry_run(&d.path, empty_arg).map_err(plan_err)?;
+    let rows = dry_run(defs.path(), &d.path, empty_arg).map_err(plan_err)?;
+    drop(defs);
     let kept: Vec<Partition> = match req.mode {
         Mode::Free => d.partitions.iter().map(|p| p.part.clone()).collect(),
         _ => Vec::new(),
@@ -922,6 +964,34 @@ mod tests {
     }
     fn parts(layout: &str) -> Vec<Partition> {
         disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().partitions
+    }
+
+    #[test]
+    fn a_second_plan_in_between_does_not_change_the_first_ones_definitions() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("nizho-defs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = |d: &OwnDir| std::fs::read_to_string(d.path().join("20-root.conf")).unwrap();
+        // The confirmed plan: erase, encrypted.
+        let first = own_dir_in(&base).unwrap();
+        write_definitions(first.path(), Mode::Erase, true, 111, None, &[]).unwrap();
+        let confirmed = root(&first);
+        assert!(confirmed.contains("Encrypt=key-file") && confirmed.contains("SizeMinBytes=111"));
+        // Another plan runs before the first one is carried out: not encrypted, another size.
+        let second = own_dir_in(&base).unwrap();
+        write_definitions(second.path(), Mode::Empty, false, 222, None, &[]).unwrap();
+        assert_ne!(first.path(), second.path(), "two runs share one folder");
+        assert_eq!(root(&first), confirmed, "the second plan changed the first one's definitions");
+        assert!(root(&second).contains("Encrypt=off"));
+        for d in [&first, &second] {
+            assert_eq!(std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // Each folder goes with its run, and only that one.
+        let gone = second.path().to_path_buf();
+        drop(second);
+        assert!(!gone.exists() && first.path().is_dir());
+        drop(first);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

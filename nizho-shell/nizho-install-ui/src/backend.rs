@@ -35,6 +35,9 @@ pub struct Disk {
     pub path: String,
     #[serde(default)]
     pub model: Option<String>,
+    /// As the backend read it; `apply` is told it with the disk that was confirmed.
+    #[serde(default)]
+    pub serial: Option<String>,
     pub size_bytes: u64,
     #[serde(default)]
     pub partitions: Vec<serde_json::Value>,
@@ -68,6 +71,9 @@ pub struct Plan {
     pub tpm: bool,
     pub rows: Vec<Row>,
     pub entry_label: String,
+    /// The start partition that is shared, when one is.
+    #[serde(default)]
+    pub esp_node: Option<String>,
     pub warnings: Vec<String>,
     pub review: Vec<String>,
     /// What Nizho looks like in Windows' Disk Management; shown as given on the last page.
@@ -287,9 +293,27 @@ pub fn event(line: &str) -> Option<Event> {
 }
 
 /// Runs apply on a thread, sending its events. The passphrase goes to stdin only.
-pub fn apply(plan_file: String, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
+/// The words that tell `apply` what was confirmed, from the plan the person saw: the disk, the way
+/// to install, encryption and a start partition that is kept. It refuses a plan that differs.
+pub fn confirmed_args(sure: &Plan) -> Vec<String> {
+    let word = |s: &str| s.to_string();
+    let mut args = vec![word("--disk"), sure.disk.path.clone(), word("--size"), sure.disk.size_bytes.to_string()];
+    if let Some(s) = sure.disk.serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend([word("--serial"), word(s)]);
+    }
+    args.extend([word("--mode"), sure.mode.clone(), word("--encrypt"), word(if sure.encrypt { "yes" } else { "no" })]);
+    if let Some(node) = &sure.esp_node {
+        args.extend([word("--shares"), node.clone()]);
+    }
+    args
+}
+
+pub fn apply(plan_file: String, sure: &Plan, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
+    let sure = confirmed_args(sure);
     std::thread::spawn(move || {
-        let child = command(&["apply", "--plan", &plan_file]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut args = vec!["apply", "--plan", &plan_file];
+        args.extend(sure.iter().map(String::as_str));
+        let child = command(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -567,6 +591,7 @@ mod tests {
                 Row { raw_size: Some(24 * GIB), activity: "unchanged".into() },
             ],
             entry_label: "Nizho".into(),
+            esp_node: None,
             warnings: vec![],
             review: vec![],
             windows_view: String::new(),
@@ -655,6 +680,36 @@ mod tests {
         let (_, s) = after_failure("The install finished, but a check afterwards failed: x.", Some("boot-menu"), "free", true, true);
         assert!(!s.iter().any(|l| l.contains("No recovery key")));
         assert_eq!(event(r#"{"event":"recovery_key","key":"abc"}"#), Some(Event::Key("abc".into())));
+    }
+
+    #[test]
+    fn a_refusal_at_the_last_look_leads_to_nothing_was_written() {
+        // What apply says until then (apply.rs `begin_writing`): the step "check" and the refusal.
+        let said = [r#"{"event":"step","step":"check"}"#, r#"{"event":"error","message":"/dev/sdb is no longer the disk that was planned (another size or serial number). Nothing was written; plan again."}"#];
+        let [Some(Event::Step(step)), Some(Event::Failed(message))] = said.map(event) else { panic!("not read") };
+        for mode in ["free", "empty", "erase"] {
+            let (_, next) = after_failure(&message, Some(&step), mode, true, false);
+            assert_eq!(next, ["Nothing was written to any disk.", "Choose Start over to read the disks again and make a new plan."], "{mode}");
+        }
+    }
+
+    #[test]
+    fn apply_is_told_what_was_confirmed() {
+        let plan = |serial: &str, mode: &str, encrypt: bool, shares: &str| -> Plan {
+            serde_json::from_str(&format!(
+                r#"{{"mode":"{mode}","disk":{{"path":"/dev/sdb","size_bytes":250000000000,"serial":{serial}}},"encrypt":{encrypt},"esp_node":{shares},"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            confirmed_args(&plan(r#"" S3Z9 ""#, "erase", true, "null")),
+            ["--disk", "/dev/sdb", "--size", "250000000000", "--serial", "S3Z9", "--mode", "erase", "--encrypt", "yes"]
+        );
+        assert_eq!(confirmed_args(&plan("null", "empty", false, "null")), ["--disk", "/dev/sdb", "--size", "250000000000", "--mode", "empty", "--encrypt", "no"]);
+        assert_eq!(
+            confirmed_args(&plan(r#"" ""#, "free", true, r#""/dev/sdb1""#)),
+            ["--disk", "/dev/sdb", "--size", "250000000000", "--mode", "free", "--encrypt", "yes", "--shares", "/dev/sdb1"]
+        );
     }
 
     #[test]
