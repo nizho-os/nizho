@@ -23,7 +23,7 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ("Windows", &[
         ("Alt + Tab",      "Switch between windows"),
         ("Alt + `",        "Switch between windows of the same app"),
-        ("Meta + W",       "Overview of all windows and spaces"),
+        ("Meta + W",       "Overview of all windows and desktops"),
         ("Meta + D",       "Peek at the desktop"),
         ("Meta + PgUp / PgDn", "Maximise / minimise the window"),
         ("Alt + F4",       "Close the window"),
@@ -33,11 +33,11 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
         ("Meta + ↑ / ↓",    "Tile the window up or down (a corner, if it is already on one side)"),
         ("Meta + T",       "Edit the tile layout"),
     ]),
-    ("Spaces", &[
-        ("Ctrl + F1 – F3", "Go to space 1, 2 or 3"),
-        ("Meta + Ctrl + ← / →", "Go to the previous or next space"),
-        ("Meta + Ctrl + Shift + ← / →", "Move the window to the previous or next space"),
-        ("Meta + G",       "Show all spaces as a grid"),
+    ("Desktops", &[
+        ("Ctrl + F1 – F3", "Go to desktop 1, 2 or 3"),
+        ("Meta + Ctrl + ← / →", "Go to the previous or next desktop"),
+        ("Meta + Ctrl + Shift + ← / →", "Move the window to the previous or next desktop"),
+        ("Meta + G",       "Show all desktops as a grid"),
     ]),
     ("Clipboard", &[
         ("Meta + V",       "Clipboard history; pick an item to paste it"),
@@ -162,7 +162,7 @@ fn build_ui(app: &adw::Application) {
     title.add_css_class("nizho-title");
     title.set_xalign(0.0);
     title.set_wrap(true);
-    let sub = gtk4::Label::new(Some("Meta is the Windows key. The Nizho shortcuts and KDE\u{2019}s window and space shortcuts are listed here; change them in System Settings > Keyboard > Shortcuts."));
+    let sub = gtk4::Label::new(Some("Meta is the Windows key. The Nizho shortcuts and KDE\u{2019}s window and desktop shortcuts are listed here; change them in System Settings > Keyboard > Shortcuts."));
     sub.add_css_class("nizho-sub");
     sub.set_xalign(0.0);
     sub.set_wrap(true);

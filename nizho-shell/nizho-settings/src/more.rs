@@ -101,11 +101,11 @@ fn started() -> Vec<(&'static str, String)> {
 
 /// The keys as Nizho sets them (docs/SHORTCUTS.md), only those that were pressed in a test.
 const WINDOW_KEYS: [(&str, &str); 6] = [
-    ("All windows and spaces", "Meta + W"),
+    ("All windows and desktops", "Meta + W"),
     ("Tile on the left or right half", "Meta + \u{2190} or \u{2192}"),
     ("Change the tile layout", "Meta + T"),
-    ("All spaces as a grid", "Meta + G"),
-    ("Next space", "Meta + Ctrl + \u{2192}"),
+    ("All desktops as a grid", "Meta + G"),
+    ("Next desktop", "Meta + Ctrl + \u{2192}"),
     ("Close the window", "Alt + F4"),
 ];
 const NIZHO_KEYS: [(&str, &str); 6] = [
@@ -123,7 +123,7 @@ fn keys(title: &str, list: &[(&str, &str)]) -> gtk4::Box {
 
 pub fn desktop() -> Vec<gtk4::Box> {
     vec![
-        keys("Keys for windows and spaces, as Nizho sets them", &WINDOW_KEYS),
+        keys("Keys for windows and desktops, as Nizho sets them", &WINDOW_KEYS),
         keys("More keys", &NIZHO_KEYS),
         related(&[("palette", "Wallpaper, colours and the dock", "Appearance"), ("devices", "Screens and touchpad gestures", "Devices")]),
         lines("To change a key", &["Open System Settings, Shortcuts. The keys here are the ones a new account starts with."]),
@@ -220,7 +220,7 @@ pub fn devices() -> Vec<gtk4::Box> {
         out.push(values("Keyboards and cameras found", &rest));
     }
     out.push(related(&[("bluetooth", "Headphones, mice and keyboards without a cable", "Bluetooth"), ("speaker-high", "Speakers and microphones", "Sound"),
-                       ("battery-high", "Screen rate on battery", "Battery"), ("squares-four", "Keys for windows and spaces", "Desktop")]));
+                       ("battery-high", "Screen rate on battery", "Battery"), ("squares-four", "Keys for windows and desktops", "Desktop")]));
     out
 }
 
