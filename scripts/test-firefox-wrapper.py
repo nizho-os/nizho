@@ -76,11 +76,12 @@ if '/.flatpak-info' in args:
         info.write(os.read(fd, 4096))
 if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
     sys.exit(1)
+if '--info-fd' in args:
+    # The proxy's sandbox reports its process number first: bubblewrap writes it before the program inside starts.
+    os.write(int(args[args.index('--info-fd') + 1]), json.dumps({'child-pid': os.getpid()}).encode())
 print(json.dumps(args), flush=True)
 if '--info-fd' in args:
-    # The proxy's sandbox: reports its process number and runs until the wrapper stops it.
-    os.write(int(args[args.index('--info-fd') + 1]), json.dumps({'child-pid': os.getpid()}).encode())
-    time.sleep(10)
+    time.sleep(10)  # It runs until the wrapper stops it.
 """)
         fake.chmod(0o755)
         # Stands in for the desktop's answer about light or dark.
@@ -111,6 +112,13 @@ os.execvp(args[0], args)
         scope.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
+        # Its folder for the filtered sockets and the start lock is the one thing changed, so that a real
+        # Firefox or a second copy of these tests is not in the way.
+        self.folder = self.root / 'sockets'
+        line, text = 'PROXY_DIR="/run/user/${UID}/nizho-firefox"\n', self.wrapper.read_text()
+        self.assertEqual(text.count(line), 1)
+        self.wrapper = self.root / 'nizho-firefox'
+        self.wrapper.write_text(text.replace(line, f'PROXY_DIR="{self.folder}"\n'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
                         FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'))
@@ -158,8 +166,9 @@ os.execvp(args[0], args)
         args = json.loads(self.run_wrapper().stdout)
         runtime = f'/run/user/{os.getuid()}'
         binds = [(args[i + 1], args[i + 2]) for i, arg in enumerate(args) if arg == '--bind-try']
-        for socket in [f'{runtime}/pulse/native', f'{runtime}/pipewire-0']:
-            self.assertIn((socket, socket), binds)
+        self.assertIn((f'{runtime}/pulse/native',) * 2, binds)
+        # With PipeWire's own socket a program can open every camera without anyone being asked.
+        self.assertNotIn('pipewire', '\n'.join(args))
         self.assertNotIn((runtime, runtime), binds)
         self.assertNotIn((f'{runtime}/pulse', f'{runtime}/pulse'), binds)
         pos = args.index('PULSE_SERVER')
@@ -376,7 +385,7 @@ os.execvp(args[0], args)
             self.assertNotIn('/.flatpak-info', joined)
             for flag in ['--bind', '--bind-try', '--ro-bind', '--ro-bind-try']:
                 self.assertNotIn(HOST_BUS, [src for src, _ in self.pairs(args, flag)])
-            expected = [f'{runtime}/wayland-0', f'{runtime}/pipewire-0', f'{runtime}/pulse/native']
+            expected = [f'{runtime}/wayland-0', f'{runtime}/pulse/native']
             self.assertEqual(sorted(dst for _, dst in self.pairs(args, '--bind-try')), sorted(expected))
             # The network namespace was shared before and still is; the other namespaces stay.
             unshare = sorted(a for a in args if a.startswith('--unshare') or a == '--share-net')
@@ -392,7 +401,7 @@ os.execvp(args[0], args)
 
     @needs_portal
     def test_a_second_start_waits_for_the_first_to_be_reachable(self):
-        lock = Path(f'/run/user/{os.getuid()}/nizho-firefox/start.lock')
+        lock = self.folder / 'start.lock'
         self.run_wrapper()  # makes the folder and the lock file
         self.assertTrue(lock.is_file())
         with open(lock, 'w') as held:
@@ -413,7 +422,7 @@ os.execvp(args[0], args)
         runtime = f'/run/user/{os.getuid()}'
         socks = [src for src, dst in self.pairs(args, '--bind') if dst == HOST_BUS]
         self.assertEqual(len(socks), 1)
-        self.assertRegex(socks[0], rf'^{runtime}/nizho-firefox/proxy-\d+$')
+        self.assertRegex(socks[0], rf'^{self.folder}/proxy-\d+$')
         self.assertEqual(args[args.index('DBUS_SESSION_BUS_ADDRESS') + 1], f'unix:path={HOST_BUS}')
         self.assertIn((f'{runtime}/doc/by-app/{APP_ID}', f'{runtime}/doc'), self.pairs(args, '--bind'))
         # The identity file belongs to the proxy alone.
@@ -437,7 +446,7 @@ os.execvp(args[0], args)
         rest = proxy[proxy.index('/usr/bin/xdg-dbus-proxy'):]
         self.assertEqual(rest[1], '--fd=1')
         self.assertEqual(rest[2], f'unix:path={HOST_BUS}')
-        self.assertRegex(rest[3], r'/nizho-firefox/proxy-\d+$')
+        self.assertRegex(rest[3], rf'^{self.folder}/proxy-\d+$')
         rules = rest[4:]
         self.assertEqual(sorted(rules), sorted(PROXY_RULES + OWN_NAMES))
 
@@ -481,8 +490,8 @@ os.execvp(args[0], args)
         self.assertNotIn(HOST_BUS, args)
         self.assertEqual(args[-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
         self.assertEqual([dst for _, dst in self.pairs(args, '--bind-try')],
-                         [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pipewire-0', 'pulse/native']])
-        self.assertEqual(list((Path(HOST_BUS).parent / 'nizho-firefox').glob('proxy-*')), [])
+                         [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pulse/native']])
+        self.assertEqual(list(self.folder.glob('proxy-*')), [])
 
     def test_the_browser_runs_in_a_scope_that_kwin_takes_for_a_sandbox(self):
         # KWin looks for a unit named app-flatpak-* directly in app.slice.
@@ -524,7 +533,7 @@ os.execvp(args[0], args)
             self.skipTest('bubblewrap cannot build a sandbox on this machine')
         self.plain_home()
         (self.home / 'secret.txt').write_text('secret')
-        self.env['PATH'] = '/usr/bin:/bin'
+        (self.bin / 'bwrap').unlink()  # the real one; the desktop's tools stay stand-ins
         probe = 'cd "$HOME" && ls -A && echo kept > .mozilla/kept && test ! -e /.flatpak-info && test ! -e /etc/passwd'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
                                 capture_output=True, text=True, timeout=30)
