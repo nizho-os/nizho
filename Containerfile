@@ -944,6 +944,13 @@ RUN test -f /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
     echo 'Hidden=true' >> /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop && \
     printf '[Show]\nkdeconnectfileitemaction=false\n' > /etc/xdg/kservicemenurc
 
+# Discover's update notifier asks PackageKit, whose service does not start on an image system
+# (/run/ostree-booted), so it showed "Could not activate remote peer 'org.freedesktop.PackageKit'"
+# (seen on a Nokia, Dec 2026). System updates come from Updates; apps are updated once a day
+# (nizho-app-update) and in App Library. Only the notifier stays off; Discover opens when asked.
+RUN f=/etc/xdg/autostart/org.kde.discover.notifier.desktop && test -f $f && \
+    test "$(grep -c '^\[' $f)" = 1 && echo 'Hidden=true' >> $f
+
 # KDE Online Accounts: its background module starts the sign-on service at
 # login, which asks KDE Wallet for a wallet. With automatic login no password
 # opens the wallet, so a "create a new wallet" window popped up about 40 s after

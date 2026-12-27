@@ -106,6 +106,7 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -289,6 +290,7 @@ on:
       - "system/flatpak-defaults.conf"
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
+      - "scripts/test-discover-notifier.py"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -475,6 +477,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test that Discover's update notifier stays off
+        run: python3 -I scripts/test-discover-notifier.py
       - name: Test the hotspot devices helper against fakes
         run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
