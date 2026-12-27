@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -25,9 +26,21 @@ _DESK = 'org.freedesktop.portal.Desktop'
 _PATH = '@/org/freedesktop/portal/desktop'
 PROXY_RULES = [
     '--filter',
-    f'--call={_DESK}=org.freedesktop.portal.FileChooser.*{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.OpenFile{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.SaveFile{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.FileChooser.SaveFiles{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Camera.AccessCamera{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Camera.OpenPipeWireRemote{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.CreateSession{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.SelectSources{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.Start{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.ScreenCast.OpenPipeWireRemote{_PATH}',
     f'--call={_DESK}=org.freedesktop.DBus.Properties.Get{_PATH}',
+    f'--call={_DESK}=org.freedesktop.DBus.Properties.GetAll{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.Request.Close{_PATH}/request/*',
+    f'--call={_DESK}=org.freedesktop.portal.Session.Close{_PATH}/session/*',
     f'--broadcast={_DESK}=org.freedesktop.portal.Request.*{_PATH}/request/*',
+    f'--broadcast={_DESK}=org.freedesktop.portal.Session.*{_PATH}/session/*',
 ]
 
 # Names the browser may take on the desktop's bus. Never for a private session.
@@ -451,6 +464,36 @@ os.execvp(args[0], args)
         self.assertEqual(sorted(rules), sorted(PROXY_RULES + OWN_NAMES))
 
     @needs_portal
+    def test_remembered_answers_are_forgotten_at_start_and_close_unless_another_firefox_runs(self):
+        self.plain_home()
+        log = self.root / 'busctl.log'
+        (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" List s screencast") '
+                                         'echo \'as 3 "share-1" "share_2" "../x y"\';; *) exit 1;; esac\n')
+        for extra in ((), ('--private-session',)):
+            log.write_text('')
+            self.run_wrapper(*extra)
+            told = log.read_text()
+            for app in (APP_ID, APP_ID + '.Private'):
+                self.assertEqual(told.count(f'DeletePermission sss devices camera {app}\n'), 2)
+                self.assertEqual(told.count(f'DeletePermission sss screencast share-1 {app}\n'), 2)
+                self.assertEqual(told.count(f'DeletePermission sss screencast share_2 {app}\n'), 2)
+            self.assertNotIn('../x', told)
+        log.write_text('')
+        other = self.folder / f'proxy-{os.getpid()}'  # this test's own process stands in for a running Firefox
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(other))
+            self.addCleanup(other.unlink, missing_ok=True)
+            self.run_wrapper()
+            self.assertNotIn('DeletePermission', log.read_text())
+            # A "no" cannot cut off a call: this browser's own is forgotten, and nothing else.
+            (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" GetPermission "*) '
+                                             'echo \'as 1 "no"\';; *) exit 1;; esac\n')
+            log.write_text('')
+            self.run_wrapper()
+        told = [line.split('PermissionStore ')[-1] for line in log.read_text().splitlines() if 'DeletePermission' in line]
+        self.assertEqual(told, [f'DeletePermission sss devices camera {APP_ID}'] * 2)
+
+    @needs_portal
     def test_a_private_session_does_not_own_firefox_names(self):
         self.plain_home()
         self.run_wrapper('--private-session')
@@ -468,7 +511,7 @@ os.execvp(args[0], args)
         text = self.wrapper.read_text()
         block = text[text.index('local rules=(') + len('local rules=('):]
         block = block[:block.index('\n    )\n')]
-        lines = [line.strip().strip("'") for line in block.splitlines() if line.strip()]
+        lines = [line.strip().strip("'") for line in block.splitlines() if line.strip() and not line.strip().startswith('#')]
         self.assertEqual(lines, PROXY_RULES)
         self.assertNotIn('--see', text)
         self.assertNotIn('--talk', text)
@@ -553,6 +596,28 @@ os.execvp(args[0], args)
         self.assertFalse((self.home / '.mozilla').exists())
 
 
+FAKE_PORTAL = """
+import sys
+from gi.repository import Gio, GLib
+X = '<node><interface name="%s">%s</interface></node>'
+CALLS = {'org.freedesktop.portal.FileChooser': ['OpenFile'], 'org.freedesktop.portal.Camera': ['AccessCamera', 'OpenPipeWireRemote'],
+         'org.freedesktop.portal.ScreenCast': ['CreateSession', 'SelectSources', 'Start'], 'org.freedesktop.portal.Settings': ['ReadOne'],
+         'org.freedesktop.portal.OpenURI': ['OpenURI', 'SchemeSupported', 'OpenFile', 'OpenDirectory'], 'org.freedesktop.portal.RemoteDesktop': ['CreateSession'],
+         'org.freedesktop.portal.Screenshot': ['Screenshot'], 'org.freedesktop.portal.Notification': ['AddNotification']}
+def answer(conn, sender, path, iface, method, args, call): call.return_value(GLib.Variant('(s)', ('reached',)))
+def value(conn, sender, path, iface, name): return GLib.Variant('u', 5)
+def add(conn, path, iface, methods):
+    body = ''.join('<method name="%s"><arg type="s" direction="out"/></method>' % m for m in methods) + '<property name="version" type="u" access="read"/>'
+    conn.register_object(path, Gio.DBusNodeInfo.new_for_xml(X % (iface, body)).interfaces[0], answer, value, None)
+def got(conn, name):
+    desk = '/org/freedesktop/portal/desktop'
+    for iface, methods in CALLS.items(): add(conn, desk, iface, methods)
+    add(conn, desk + '/session/a/b', 'org.freedesktop.portal.Session', ['Close']); add(conn, desk + '/request/a/b', 'org.freedesktop.portal.Request', ['Close'])
+Gio.bus_own_name(Gio.BusType.SESSION, sys.argv[1], 0, got, lambda c, n: print('ready', flush=True), None)
+GLib.MainLoop().run()
+"""
+
+
 FAKE_PLAYER = """
 import sys
 from gi.repository import Gio, GLib
@@ -568,7 +633,61 @@ GLib.MainLoop().run()
                      and subprocess.run([sys.executable, '-c', 'import gi'], capture_output=True).returncode == 0,
                      'the D-Bus proxy or the GLib bindings are not installed')
 class RealFilterTests(unittest.TestCase):
-    """The real proxy, with the wrapper's own rules, in front of another media player on a private bus."""
+    """The real proxy, with the wrapper's own rules, in front of a stand-in desktop or another media player on a private bus."""
+
+    def on_a_private_bus(self, root):
+        """Run the folder's run.sh. This bus can start no program by itself: a real document portal started from here
+        would take the place of the one of the person's desktop."""
+        (root / 'bus.conf').write_text('<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context="default">'
+                                       '<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
+        return subprocess.run(['dbus-run-session', f'--config-file={root}/bus.conf', '--', 'bash', str(root / 'run.sh'), str(root)],
+                              capture_output=True, text=True, timeout=40)
+
+    # What Firefox asks: (object path below the desktop's, interface.method), and whether it may.
+    ASKS = {
+        ('', 'org.freedesktop.portal.FileChooser.OpenFile'): True,
+        ('', 'org.freedesktop.portal.Camera.AccessCamera'): True,
+        ('', 'org.freedesktop.portal.Camera.OpenPipeWireRemote'): True,
+        ('', 'org.freedesktop.portal.ScreenCast.CreateSession'): True,
+        ('', 'org.freedesktop.portal.ScreenCast.Start'): True,
+        ('', 'org.freedesktop.DBus.Properties.GetAll org.freedesktop.portal.ScreenCast'): True,
+        ('/session/a/b', 'org.freedesktop.portal.Session.Close'): True,
+        ('/request/a/b', 'org.freedesktop.portal.Request.Close'): True,
+        ('', 'org.freedesktop.portal.Settings.ReadOne'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenURI'): False,
+        ('', 'org.freedesktop.portal.OpenURI.SchemeSupported'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenFile'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenDirectory'): False,
+        ('', 'org.freedesktop.portal.RemoteDesktop.CreateSession'): False,
+        ('', 'org.freedesktop.portal.Screenshot.Screenshot'): False,
+        ('', 'org.freedesktop.portal.Notification.AddNotification'): False,
+    }
+
+    def test_camera_and_screen_requests_pass_and_the_rest_is_refused(self):
+        for own in (OWN_NAMES, []):  # the saved profile, then a private session
+            with self.subTest(own=own):
+                self.assertEqual(self.portal_answers(own), self.ASKS)
+
+    def portal_answers(self, own):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'portal.py').write_text(FAKE_PORTAL)
+            asks = '\n'.join(
+                f'gdbus call --address "unix:path=$1/proxy" -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop{path} -m {call} >/dev/null 2>&1 && echo yes || echo no'
+                for path, call in self.ASKS)
+            (root / 'run.sh').write_text(f"""
+{sys.executable} "$1/portal.py" org.freedesktop.portal.Desktop > "$1/ready" & P=$!
+mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, *own])} 3>"$1/up" & X=$!
+read -r -N1 -t 5 -u 4 _
+for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
+{asks}
+kill $P $X
+""")
+            result = self.on_a_private_bus(root)
+        answers = [line == 'yes' for line in result.stdout.split()]
+        self.assertEqual(len(answers), len(self.ASKS), result.stderr)
+        return dict(zip(self.ASKS, answers))
 
     # Names a program behind the filter tries to take, and whether it may.
     NAMES = {
@@ -601,8 +720,7 @@ gdbus call --address "$DBUS_SESSION_BUS_ADDRESS" {other} >/dev/null 2>&1 && echo
 {proxy} {other} >/dev/null 2>&1 && echo yes || echo no
 kill $P $X
 """)
-            result = subprocess.run(['dbus-run-session', '--', 'bash', str(root / 'run.sh'), folder],
-                                    capture_output=True, text=True, timeout=40)
+            result = self.on_a_private_bus(root)
         lines = [line == 'yes' for line in result.stdout.split()]
         self.assertEqual(len(lines), len(self.NAMES) + 2, result.stderr)
         self.assertTrue(lines[-2], 'the other player answers on the bus itself')
@@ -744,6 +862,10 @@ console.log(JSON.stringify(all));'''
         for name, setting in policies['Preferences'].items():
             self.assertEqual(setting['Status'], 'default', name)
 
+    def test_the_camera_is_asked_for_through_the_desktop(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertEqual(policies['Preferences']['media.webrtc.camera.allow-pipewire'], {'Value': True, 'Status': 'default'})
+
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],
@@ -791,6 +913,16 @@ class DesktopFileTests(unittest.TestCase):
         self.assertTrue(files < text.index(line) < text.index('FROM scratch AS bins'))
         self.assertLess(text.index('dnf install --setopt=keepcache=True -y firefox bubblewrap'),
                         text.index('COPY --from=files / /'))
+
+    def test_the_desktop_can_name_the_sandboxed_browser_when_it_asks(self):
+        # xdg-desktop-portal takes the name from <app id>.desktop and shows the id when there is none.
+        text = (REPO / 'Containerfile').read_text()
+        for app, name in ((APP_ID, 'Firefox'), (APP_ID + '.Private', 'Firefox (private session)')):
+            lines = (REPO / 'system' / f'{app}.desktop').read_text().splitlines()
+            self.assertIn(f'Name={name}', lines)
+            self.assertIn('NoDisplay=true', lines, 'not a second launcher')
+            self.assertFalse([line for line in lines if line.startswith('MimeType')])
+            self.assertIn(f'COPY system/{app}.desktop /usr/share/applications/{app}.desktop', text)
 
     @unittest.skipUnless(shutil.which('desktop-file-validate'), 'desktop-file-validate is not installed')
     def test_it_is_a_valid_desktop_file(self):

@@ -1,0 +1,8 @@
+# Not a launcher: the name and icon the desktop shows when the sandboxed browser
+# (system/nizho-firefox) asks for something, for example the camera.
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Exec=firefox %u
+Icon=firefox
+NoDisplay=true

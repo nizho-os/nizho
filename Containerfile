@@ -384,6 +384,9 @@ COPY system/nizho-firefox /usr/bin/firefox-sandbox
 # with one more action, "New private session, nothing saved". It replaces the
 # packaged copy because the files stage is copied in after Firefox is installed.
 COPY system/org.mozilla.firefox.desktop /usr/share/applications/org.mozilla.firefox.desktop
+# The browser's name in the desktop's questions; without these they show its app id.
+COPY system/org.nizho.SandboxedFirefox.desktop /usr/share/applications/org.nizho.SandboxedFirefox.desktop
+COPY system/org.nizho.SandboxedFirefox.Private.desktop /usr/share/applications/org.nizho.SandboxedFirefox.Private.desktop
 COPY nizhod/nizhod.service /usr/lib/systemd/system/nizhod.service
 COPY nizhod/nizhod.toml /etc/nizhod/nizhod.toml
 COPY nizhod/org.nizho.nizhod.conf /etc/dbus-1/system.d/org.nizho.nizhod.conf

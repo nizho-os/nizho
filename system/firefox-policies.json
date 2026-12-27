@@ -11,6 +11,10 @@
         "Value": 1,
         "Status": "default"
       },
+      "media.webrtc.camera.allow-pipewire": {
+        "Value": true,
+        "Status": "default"
+      },
       "browser.startup.homepage": {
         "Value": "about:home",
         "Status": "default"

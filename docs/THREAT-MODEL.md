@@ -47,20 +47,24 @@ Environment-based proxy settings must instead be configured in the browser.
 
 The wrapper creates PID/IPC/UTS namespaces, drops capabilities, uses a separate
 session and terminates with its parent. It starts in the sandbox home. The host
-network is shared. Wayland, PipeWire and PulseAudio access is deliberately exposed.
+network is shared. Wayland and PulseAudio access is deliberately exposed. Web pages and
+Firefox have to ask the desktop for the camera and the screen; PipeWire's own socket, which
+would open every camera without a question, is not passed in.
 The wrapper starts the browser in a systemd scope named like a Flatpak app, which
 is how KWin tells a sandboxed program; KWin then does not offer it the interfaces
 for faking input, reading the clipboard in the background, listing windows or
 recording the screen. In a VM a plain program lost these interfaces in such a scope;
 the browser itself has not been checked yet. If the scope cannot be made, the browser
 starts without it, and a browser that is taken over could then use the Wayland socket
-to send key presses to other windows.
-Direct audio-server access can include microphone recording; this is not a
-playback-only or portal-mediated grant. Downloads and the saved profile are
+to send key presses to other windows. What is left of the Wayland socket still lets a browser
+that has been taken over draw over other windows.
+Direct audio-server access can record the microphone and the sound other apps play, and can
+change the sound setup; it is not a playback-only or portal-mediated grant. Downloads and the saved profile are
 readable and writable. Loopback services, such as the VARA Hub on
 127.0.0.1:8737, are reachable from the browser. The host session D-Bus is not
 bound. The browser gets a socket from xdg-dbus-proxy that allows the file
-chooser portal, a property read on the portal, Firefox's own org.mozilla.firefox.*
+chooser, camera and screen sharing requests, handing a link to another app, reading
+portal properties, Firefox's own org.mozilla.firefox.*
 names (how a second launch reaches the running Firefox) and its media player name
 (org.mpris.MediaPlayer2.firefox.*, see below); other bus calls are
 refused. Because that proxy is the only thing between the browser and the host
@@ -74,12 +78,19 @@ can't be opened. It does let a compromised browser talk to the kernel's graphics
 driver, so a flaw there is a way out that drawing with the processor didn't have.
 We accept that because without it every page was drawn by the processor.
 
-Two limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
+Limits of the portal path. (a) `--own=org.mozilla.firefox.*` lets the browser
 hand a URL to any other Firefox on the session bus, including a Flathub one; that
 Firefox is not sandboxed by this wrapper. (b) The browser chooses the title and
 button label of the file dialog, so a compromised browser can make the dialog look
 like something else. Files you have picked in the dialog stay granted until revoked.
-(c) With its media player name a browser that has been taken over can show any title and app name in
+(c) The browser can hand a link to an app outside the sandbox. The desktop asks only when
+more than one app can open it, so a browser that has been taken over could open links in your
+apps without a question, for example LibreOffice's `ms-word:` links or a remote desktop link.
+`ssh:`, `telnet:`, `rlogin:` and LibreOffice command and server links are taken from the apps in the image; if
+an app you install later takes them, the desktop asks every time.
+(d) A yes for the camera, and a screen share the desktop was told to remember, hold until the last
+sandboxed Firefox is closed.
+(e) With its media player name a browser that has been taken over can show any title and app name in
 the media controls, control what plays in another Firefox on the session bus, and learn the process
 number of a program that asks it what is playing. It can also name a file for Crest to open as the
 cover outside the sandbox (Crest checks its place, kind and size), and, with the phone link on, for
@@ -95,23 +106,27 @@ so can a Flatpak app that may talk to media players. A program outside a sandbox
 history in the profile folder. Crest and the quick settings show the title and artist. Plasma's lock
 screen shows them only if you turn on its media controls, and then before the password. Crest and
 the quick settings hide them while the screen is shared or when they cannot tell; the lock screen
-does not. While the phone link is on, KDE Connect sends the title, artist, album, length and page
-address to the paired phone, and the phone can pause and skip. We found no Firefox setting that
-leaves out only the page address (read in the source of Firefox 162). In a private window the title
-is "Firefox is playing media", with the length and position and no artist, address or cover. A
-private session (`--private-session`) gets no media player name and tells nothing this way. The
-sound server is separate, and every program that uses it can read the names of sounds. Firefox names
-its sounds after the page, for calls and other sound a page makes itself also in a private window or
-session. Nizho's rule for the sound server gives all of them, played and recorded, the name "Firefox"
+does not. When a website in Firefox shares the screen it should be the same, because the desktop
+records the screen for it in the way the privacy dots see; that was not yet tried. In any share a
+title can stay visible for a moment first (up to about 1.7 seconds with Crest in a VM). While the
+phone link is on, KDE Connect sends the title, artist, album, length and page address to the paired
+phone, and the phone can pause and skip. We found no Firefox setting that leaves out only the page
+address (read in the source of Firefox 162). In a private window the title is "Firefox is playing
+media", with the length and position and no artist, address or cover. A private session
+(`--private-session`) gets no media player name and tells nothing this way. The sound server is
+separate, and every program that uses it can read the names of sounds. Firefox names its sounds
+after the page, for calls and other sound a page makes itself also in a private window or session.
+Nizho's rule for the sound server gives all of them, played and recorded, the name "Firefox"
 instead. From the sound server a program can see that Firefox plays or records, not from which page.
 The media controls described above still give the title and address from normal windows. The rule is
-for Firefox as it ships. A Firefox that is taken over could use another name and pass on any text. To turn
-the media controls off, untick "Control media via keyboard, headset, or virtual interface" in
-Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after a
-crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox 153,
-the real wrapper and a private bus on a development computer; the lock screen setting was tried with
-Plasma 6.7's lock screen in its test mode, and KDE Connect was read in its source. Not yet tried in
-a booted image or with a phone, apart from the song showing in Crest on one laptop with a test copy.
+for Firefox as it ships. A Firefox that is taken over could use another name and pass on any text.
+To turn the media controls off, untick "Control media via keyboard, headset, or virtual interface"
+in Firefox's settings. Firefox deletes the cover when the sound is stopped or Firefox closes; after
+a crash the file stays in the profile folder until Firefox next clears it. Measured with Firefox
+153, the real wrapper and a private bus on a development computer; the lock screen setting was tried
+with Plasma 6.7's lock screen in its test mode, and KDE Connect was read in its source. Not yet
+tried in a booted image or with a phone, apart from the song showing in Crest on one laptop with a
+test copy.
 
 The sandbox only applies to launches through `/usr/bin/firefox`.
 `/usr/bin/firefox-unwrapped` stays executable by every user, so a program

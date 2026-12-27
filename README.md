@@ -167,7 +167,10 @@ which the browser can read and write.
 downloads still go to `~/Downloads`. The sandbox also gets one graphics card to
 draw with, unless it runs on NVIDIA's own driver. It
 exposes a short list of system files plus the Wayland and audio sockets. Audio
-access can include microphone recording. The session D-Bus is hidden. The
+access can include microphone recording. The browser has to ask the desktop before
+it uses the camera or shares the screen, and the answer can hold until Firefox is
+closed (checked with a stand-in desktop, not yet with a real camera). The session
+D-Bus is hidden. The
 network is shared, so services on this computer's loopback address are
 reachable. The unwrapped Firefox (`/usr/bin/firefox-unwrapped`) can still be
 started directly, outside the sandbox. Our
