@@ -9,8 +9,8 @@ It has not been tried on real hardware.
 | Keys | What it does | Checked |
 |---|---|---|
 | Meta + / | Open this list | Pressed |
-| Meta + Alt + C | Format wheel: convert a file | Pressed (the wheel opens and waits for a file) |
-| Meta + Alt + E | Edit wheel: crop, rotate and more | Pressed (the wheel opens and waits for a file) |
+| Meta + Alt + C | Format wheel: drag a file onto a format to convert it | Pressed (the wheel opens and waits for a file) |
+| Meta + Alt + E | Edit wheel: drag a file onto crop, rotate and more | Pressed (the wheel opens and waits for a file) |
 | Meta | Open the app launcher | Pressed |
 | Alt + F1 | Open the app launcher | Pressed |
 | Ctrl + Alt + T | Open a terminal | Pressed |

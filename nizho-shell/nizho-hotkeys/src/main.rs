@@ -12,8 +12,8 @@ const APP_ID: &str = "org.nizho.hotkeys";
 /// System Settings > Keyboard > Shortcuts. " or " stands between two keys that do the same.
 const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ("Nizho", &[
-        ("Meta + Alt + C", "Format wheel: convert the selected file"),
-        ("Meta + Alt + E", "Edit wheel: crop, rotate and more on the selected file"),
+        ("Meta + Alt + C", "Format wheel: drag a file onto a format to convert it"),
+        ("Meta + Alt + E", "Edit wheel: drag a file onto crop, rotate and more"),
         ("Meta + /",       "Show this page"),
     ]),
     ("Find things", &[

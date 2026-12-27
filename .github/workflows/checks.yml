@@ -80,6 +80,7 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
@@ -264,6 +265,7 @@ on:
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
+      - "scripts/test-wheel-shortcut-text.py"
       - "scripts/test-edit-window.py"
       - "scripts/test-arm-boot-counter.py"
       - "system/greenboot/**"
@@ -441,6 +443,8 @@ jobs:
         run: bash -n system/nizho-firefox && python3 -I scripts/test-firefox-wrapper.py
       - name: Test that the format wheel offers only what nizho-convert accepts
         run: python3 scripts/test-wheel-formats.py
+      - name: Test that the wheel shortcuts are described as they work
+        run: python3 -I scripts/test-wheel-shortcut-text.py
       - name: Test the boot counter's failure paths with fake commands
         run: sh -n system/nizho-arm-boot-counter && python3 scripts/test-arm-boot-counter.py
       - name: Test Nizho's greenboot checks with fake systemctl and a fake /sys
