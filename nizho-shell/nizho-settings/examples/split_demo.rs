@@ -116,7 +116,7 @@ fn wifi(name: &str) -> Split {
         ]).upcast(),
         forget.upcast(),
     ];
-    split.set_details(name, &parts::name_header("wifi-high", name, "Connected. Strong signal.", "ic-hi"), &body);
+    split.set_columns(name, &parts::name_header("wifi-high", name, "Connected. Strong signal.", "ic-hi"), body.into_iter().map(|part| (part, columns::Place::Any)));
     split
 }
 

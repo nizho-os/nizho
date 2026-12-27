@@ -10,18 +10,25 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
+const BATTERY: &str = "org.bluez.Battery1";
 const AGENT_PATH: &str = "/org/nizho/bluetooth/agent";
 
 pub type Objects = HashMap<OwnedObjectPath, HashMap<zbus::names::OwnedInterfaceName, HashMap<String, OwnedValue>>>;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Adapter {
     pub path: String,
     pub powered: bool,
     pub discovering: bool,
+    /// The name other devices see. Empty when not reported.
+    pub name: String,
+    /// Empty when not reported.
+    pub address: String,
+    /// Whether other devices find this computer when they search. None when not reported.
+    pub discoverable: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Device {
     pub path: String,
     pub address: String,
@@ -29,6 +36,12 @@ pub struct Device {
     pub icon: String,
     pub paired: bool,
     pub connected: bool,
+    /// Per cent, from devices that report it while connected.
+    pub battery: Option<u8>,
+    /// Whether it may connect again without a question. None when not reported.
+    pub trusted: Option<bool>,
+    /// The services it says it has, as BlueZ lists them.
+    pub services: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -55,7 +68,11 @@ pub fn parse_objects(objects: &Objects) -> Snapshot {
         objects.get(path).and_then(|m| m.iter().find(|(k, _)| k.as_str() == name).map(|(_, v)| v))
     };
     let adapter = paths.iter().find_map(|p| {
-        iface(p, ADAPTER).map(|a| Adapter { path: p.as_str().into(), powered: flag(a, "Powered"), discovering: flag(a, "Discovering") })
+        iface(p, ADAPTER).map(|a| Adapter {
+            path: p.as_str().into(), powered: flag(a, "Powered"), discovering: flag(a, "Discovering"),
+            name: text(a, "Alias").unwrap_or_default(), address: text(a, "Address").unwrap_or_default(),
+            discoverable: a.get("Discoverable").and_then(|v| bool::try_from(v).ok()),
+        })
     });
     let Some(adapter) = adapter else { return Snapshot::default() };
 
@@ -67,7 +84,10 @@ pub fn parse_objects(objects: &Objects) -> Snapshot {
         if name.is_none() && !paired { return None; }
         let address = text(d, "Address").unwrap_or_default();
         let name = text(d, "Alias").or(name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| address.clone());
-        Some(Device { path: p.as_str().into(), address, name, icon: text(d, "Icon").unwrap_or_default(), paired, connected: flag(d, "Connected") })
+        Some(Device { path: p.as_str().into(), address, name, icon: text(d, "Icon").unwrap_or_default(), paired, connected: flag(d, "Connected"),
+            battery: iface(p, BATTERY).and_then(|b| b.get("Percentage")).and_then(|v| u8::try_from(v).ok()).filter(|n| *n <= 100),
+            trusted: d.get("Trusted").and_then(|v| bool::try_from(v).ok()),
+            services: d.get("UUIDs").and_then(|v| v.try_clone().ok()).and_then(|v| Vec::<String>::try_from(v).ok()).unwrap_or_default() })
     }).collect();
 
     Snapshot { adapter: Some(adapter), devices }

@@ -248,12 +248,7 @@ impl Split {
     }
 
     /// Fills the right side. `name` also titles the page for a screen reader.
-    /// With two columns each part goes to the shorter one.
-    pub fn set_details(&self, name: &str, header: &gtk4::Box, body: &[gtk4::Widget]) {
-        self.set_columns(name, header, body.iter().map(|part| (part.clone(), Place::Any)));
-    }
-
-    /// The same, where the page says which column a part belongs in.
+    /// Each part says which column it belongs in; `Place::Any` goes to the shorter one.
     pub fn set_columns(&self, name: &str, header: &gtk4::Box, body: impl IntoIterator<Item = (gtk4::Widget, Place)>) {
         self.set_header(name, header);
         self.inner.body.clear();

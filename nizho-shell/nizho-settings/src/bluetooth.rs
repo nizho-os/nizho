@@ -3,6 +3,7 @@
 //! BlueZ is read once a second while the page is on the screen; a reading that
 //! changes nothing draws nothing, and drawing never asks BlueZ for anything.
 
+use crate::columns::Place;
 use crate::parts::{self, clean, Item, Kind};
 use crate::split::{self, Group, Split};
 use gtk4::glib;
@@ -10,7 +11,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, Align, Orientation};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use nizho_bluetooth::bluez::{self, Ask, Bluez, Device, Paired, Request, Snapshot, Step};
+use nizho_bluetooth::bluez::{self, Adapter, Ask, Bluez, Device, Paired, Request, Snapshot, Step};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -90,6 +91,85 @@ fn device_icon(icon: &str) -> &'static str {
         "video-display" => "monitor",
         _ => "bluetooth",
     }
+}
+
+fn kind(icon: &str) -> Option<&'static str> {
+    Some(match icon {
+        "audio-headset" => "Headset",
+        "audio-headphones" => "Headphones",
+        "audio-card" => "Audio device",
+        "input-keyboard" => "Keyboard",
+        "input-mouse" => "Mouse",
+        "input-gaming" => "Game controller",
+        "phone" => "Phone",
+        "computer" => "Computer",
+        "video-display" => "Screen",
+        _ => return None,
+    })
+}
+
+fn about(device: &Device) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if let Some(kind) = kind(&device.icon) {
+        out.push(("Kind", kind.to_string()));
+    }
+    if let Some(percent) = device.battery {
+        out.push(("Battery", format!("{percent}%")));
+    }
+    if let Some(trusted) = device.trusted.filter(|_| device.paired) {
+        out.push(("Connects without asking", if trusted { "Yes" } else { "No" }.to_string()));
+    }
+    if !device.address.is_empty() {
+        out.push(("Address", clean(&device.address)));
+    }
+    out
+}
+
+/// What the device says it can do, from the standard service numbers. Others are left out.
+fn abilities(services: &[String]) -> Vec<&'static str> {
+    let has = |short: &str| services.iter().any(|s| s.to_ascii_lowercase() == format!("0000{short}-0000-1000-8000-00805f9b34fb"));
+    [
+        (["110b", "110b"], "Plays sound from this computer."),
+        (["110a", "110a"], "Can send its sound to this computer."),
+        (["111e", "1108"], "Has a microphone for calls."),
+        (["110c", "110e"], "Can use play and pause buttons."),
+        (["1124", "1812"], "Sends keys or pointer movement."),
+        (["1105", "1105"], "Can receive files."),
+        (["1116", "1116"], "Can share a network connection."),
+    ].into_iter().filter(|(ids, _)| ids.iter().any(|id| has(id))).map(|(_, words)| words).collect()
+}
+
+fn this_computer(adapter: &Adapter) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if !adapter.name.is_empty() {
+        out.push(("Name others see", clean(&adapter.name)));
+    }
+    if !adapter.address.is_empty() {
+        out.push(("Address", clean(&adapter.address)));
+    }
+    if let Some(found) = adapter.discoverable {
+        out.push(("Found when others search", if found { "Yes" } else { "No" }.to_string()));
+    }
+    out
+}
+
+const ADD: [&str; 3] = [
+    "Put the device in pairing mode. Its manual says how.",
+    "Press the search button next to the switch above the list.",
+    "Choose the device under Nearby, then press Pair.",
+];
+const TROUBLE: [&str; 3] = [
+    "Check that the device is charged, turned on and close by.",
+    "Headphones can still be connected to a phone. Disconnect them there first.",
+    "Forget the device, then pair it again.",
+];
+
+fn values(title: &str, list: &[(&str, String)]) -> gtk4::Widget {
+    parts::section(title, list.iter().map(|(k, v)| parts::fact(k, v)).collect()).upcast()
+}
+
+fn sentences(title: &str, list: &[&str]) -> gtk4::Widget {
+    parts::section(title, list.iter().map(|t| parts::sentence(t)).collect()).upcast()
 }
 
 fn status(device: &Device, busy: Option<&'static str>) -> &'static str {
@@ -359,7 +439,7 @@ impl Bluetooth {
         }
     }
 
-    fn adapter(&self) -> Option<bluez::Adapter> {
+    fn adapter(&self) -> Option<Adapter> {
         self.inner.snapshot.borrow().as_ref()?.as_ref().ok()?.adapter.clone()
     }
 
@@ -606,11 +686,11 @@ impl Bluetooth {
         let inner = &self.inner;
         let pairing = inner.pairing.borrow().clone();
         let asked = inner.asked.borrow().as_ref().map(|p| p.ask.clone());
-        let about = device.as_ref().map(|d| d.path.clone());
+        let path = device.as_ref().map(|d| d.path.clone());
         // A message about the page as a whole is shown whatever is open.
-        let said = inner.said.borrow().as_ref().filter(|s| s.0.is_none() || s.0 == about).map(|s| s.1.clone());
-        let busy = about.as_ref().and_then(|p| inner.busy.borrow().get(p).copied());
-        let mine = pairing.is_some() && pairing == about;
+        let said = inner.said.borrow().as_ref().filter(|s| s.0.is_none() || s.0 == path).map(|s| s.1.clone());
+        let busy = path.as_ref().and_then(|p| inner.busy.borrow().get(p).copied());
+        let mine = pairing.is_some() && pairing == path;
         let asked = asked.filter(|_| mine);
         let (name, header) = match &device {
             Some(d) => {
@@ -623,8 +703,9 @@ impl Bluetooth {
                 ("Bluetooth".to_string(), parts::name_header("bluetooth", "No devices yet", words, "ic-hi"))
             }
         };
-        let facts = device.as_ref().map(|d| (d.address.clone(), d.connected, d.paired));
-        let shape = format!("{about:?}|{name}|{facts:?}|{busy:?}|{said:?}|{mine}|{}|{asked:?}|{searching}", pairing.is_some());
+        let facts = device.as_ref().map(|d| (about(d), abilities(&d.services), d.connected, d.paired));
+        let adapter = self.adapter().map(|a| this_computer(&a)).unwrap_or_default();
+        let shape = format!("{path:?}|{adapter:?}|{name}|{facts:?}|{busy:?}|{said:?}|{mine}|{}|{asked:?}|{searching}", pairing.is_some());
         if *inner.shape.borrow() == shape {
             inner.split.set_header(&name, &header);
             return;
@@ -651,14 +732,34 @@ impl Bluetooth {
                     self.button(words, kind, "connect", free, move |page| page.act_on(target.path.clone(), target.connected))
                 };
                 body.push(parts::buttons(&[&main]));
-                body.push(parts::section("Device", vec![parts::fact("Address", &clean(&device.address))]).upcast());
+                body.push(values("Device", &about(device)));
+                let abilities = abilities(&device.services);
+                if !abilities.is_empty() {
+                    body.push(sentences("What it says it can do", &abilities));
+                }
                 if device.paired {
                     let target = device.clone();
                     body.push(self.button("Forget this device", Kind::Quiet, "forget", free, move |page| page.ask_forget(&target)).upcast());
                 }
             }
         }
-        inner.split.set_details(&name, &header, &body);
+        // A question about pairing stands alone, so that nothing takes the eye from the code.
+        let mut side: Vec<gtk4::Widget> = Vec::new();
+        if asked.is_none() && !mine {
+            if device.as_ref().is_some_and(|d| d.paired) {
+                body.push(sentences("If it does not connect", &TROUBLE));
+            }
+            side.push(sentences("To add a device", &ADD));
+            if !adapter.is_empty() {
+                side.push(values("This computer", &adapter));
+            }
+            let sound = device.as_ref().filter(|d| d.icon.starts_with("audio-")).map(|_| parts::link(Some("speaker-high"), "Volume and microphone", None, "Sound", "Sound"));
+            side.push(parts::section("Related", sound.into_iter().chain([
+                parts::link(Some("devices"), "Keyboard, mouse and touchpad", None, "Devices", "Devices"),
+                parts::link(Some("device-mobile"), "Link with your phone", None, "Devices", "Devices/phone"),
+            ]).collect()).upcast());
+        }
+        inner.split.set_columns(&name, &header, body.into_iter().map(|w| (w, Place::First)).chain(side.into_iter().map(|w| (w, Place::Second))));
         inner.shape.replace(shape);
         if let Some(grab) = grab {
             grab.grab_focus();
@@ -735,7 +836,27 @@ mod tests {
     use super::*;
 
     fn device(path: &str, name: &str, paired: bool, connected: bool) -> Device {
-        Device { path: path.into(), address: "00:00:5E:00:53:10".into(), name: name.into(), icon: "audio-headphones".into(), paired, connected }
+        Device { path: path.into(), address: "00:00:5E:00:53:10".into(), name: name.into(), icon: "audio-headphones".into(), paired, connected, ..Device::default() }
+    }
+
+    #[test]
+    fn a_device_is_told_of_only_by_what_it_reports() {
+        let mut d = device("/a", "Buds", true, true);
+        assert_eq!(about(&d), [("Kind", "Headphones".to_string()), ("Address", "00:00:5E:00:53:10".into())]);
+        d.battery = Some(80);
+        d.icon = "unknown-thing".into();
+        assert_eq!(about(&d), [("Battery", "80%".to_string()), ("Address", "00:00:5E:00:53:10".into())]);
+        d.trusted = Some(true);
+        assert_eq!(about(&d)[1], ("Connects without asking", "Yes".to_string()));
+        let ids = ["0000110B-0000-1000-8000-00805F9B34FB", "0000111e-0000-1000-8000-00805f9b34fb", "0000fe2c-0000-1000-8000-00805f9b34fb"].map(String::from);
+        assert_eq!(abilities(&ids), ["Plays sound from this computer.", "Has a microphone for calls."]);
+        // 1115 is the side that uses a shared connection, 1116 the side that gives it.
+        let network = |short: &str| abilities(&[format!("0000{short}-0000-1000-8000-00805f9b34fb")]);
+        assert!(network("1115").is_empty());
+        assert_eq!(network("1116"), ["Can share a network connection."]);
+        assert!(this_computer(&Adapter::default()).is_empty());
+        let adapter = Adapter { name: "nizho".into(), discoverable: Some(false), ..Adapter::default() };
+        assert_eq!(this_computer(&adapter), [("Name others see", "nizho".to_string()), ("Found when others search", "No".into())]);
     }
 
     #[test]

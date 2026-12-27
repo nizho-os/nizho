@@ -166,7 +166,7 @@ impl Ops for Bluetooth {
             return Err("Bluetooth isn't running on this computer.");
         }
         let device = |n: u8, name: &str, icon: &str, paired: bool, connected: bool| Device {
-            path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected,
+            path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected, battery: (connected && icon.starts_with("audio")).then_some(80), trusted: Some(paired), services: Vec::new(),
         };
         let devices = if self.view == "devices" { vec![
             device(1, "Mullai Buds", "audio-headphones", true, true),
@@ -174,7 +174,7 @@ impl Ops for Bluetooth {
             device(3, "Vaanam Speaker", "audio-card", false, false),
             device(4, "Study keyboard", "input-keyboard", false, false),
         ] } else { Vec::new() };
-        let adapter = (self.view != "no-adapter").then(|| Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "off", discovering: false });
+        let adapter = (self.view != "no-adapter").then(|| Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "off", name: "nizho".into(), discoverable: Some(false), ..Adapter::default() });
         Ok(Snapshot { adapter, devices })
     }
     fn set_powered(&self, _: &str, on: bool) -> Result<(), &'static str> {

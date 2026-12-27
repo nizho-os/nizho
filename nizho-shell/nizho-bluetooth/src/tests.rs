@@ -46,12 +46,16 @@ fn unnamed_strangers_and_other_adapters_are_left_out() {
     };
     add("/org/bluez/hci0/dev_1", vec![("Name", value("Test Buds")), ("Alias", value("My Buds")), ("Address", value("00:00:00:00:00:01"))]);
     add("/org/bluez/hci0/dev_2", vec![("Alias", value("00-00-00-00-00-02")), ("Address", value("00:00:00:00:00:02"))]);
-    add("/org/bluez/hci0/dev_3", vec![("Paired", value(true)), ("Address", value("00:00:00:00:00:03"))]);
+    add("/org/bluez/hci0/dev_3", vec![("Paired", value(true)), ("Address", value("00:00:00:00:00:03")), ("Trusted", value(true)), ("UUIDs", value(vec!["0000110b-0000-1000-8000-00805f9b34fb".to_string()]))]);
     add("/org/bluez/hci1/dev_4", vec![("Name", value("Elsewhere"))]);
     // A property of the wrong type is read as missing, not trusted.
     add("/org/bluez/hci0/dev_5", vec![("Name", value(7u32))]);
+    objects.get_mut(&path("/org/bluez/hci0/dev_1")).unwrap().insert(iface(BATTERY), HashMap::from([("Percentage".to_string(), value(80u8))]));
     let snap = parse_objects(&objects);
-    assert!(snap.adapter.unwrap().powered);
+    let adapter = snap.adapter.unwrap();
+    assert!(adapter.powered && adapter.discoverable.is_none() && adapter.name.is_empty());
+    assert_eq!(snap.devices.iter().map(|d| d.battery).collect::<Vec<_>>(), [Some(80), None]);
+    assert_eq!(snap.devices.iter().map(|d| (d.trusted, d.services.len())).collect::<Vec<_>>(), [(None, 0), (Some(true), 1)]);
     let names: Vec<&str> = snap.devices.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["My Buds", "00:00:00:00:00:03"]);
     assert_eq!(parse_objects(&Objects::new()), Snapshot::default());
