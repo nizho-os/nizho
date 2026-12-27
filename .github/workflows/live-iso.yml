@@ -10,7 +10,8 @@ name: Live ISO
 
 on:
   push:
-    branches: ["test/**"]
+    # test/start-broken-* are images broken on purpose, for the start test in image.yml.
+    branches: ["test/**", "!test/start-broken-*"]
     paths-ignore:
       - "docs/**"
       - "assets/**"
