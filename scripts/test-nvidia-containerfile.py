@@ -125,7 +125,7 @@ class ContainerfileTest(unittest.TestCase):
 
     def test_the_label_says_what_was_tested_and_no_more(self):
         label = re.search(r'^LABEL org.opencontainers.image.description="(.*)"$', CODE, re.M).group(1)
-        self.assertIn(" Tested on one laptop with an NVIDIA card. ", label)
+        self.assertIn(" An earlier build was tested on one laptop with an NVIDIA card. ", label)
         self.assertNotRegex(label, r"(?i)not yet tested|works|supported")
 
     def test_the_licence_of_the_open_module_ships(self):

@@ -69,7 +69,7 @@ ARG NVIDIA_TOOLKIT_FPR=C95B321B61E88C1809C4F759DDCAE044F796ECB0
 # While the image is private it must not be linked to the public repository (ghcr links by this
 # label, and the default image below carries it).
 LABEL org.opencontainers.image.source=""
-LABEL org.opencontainers.image.description="Nizho for computers with NVIDIA graphics. Includes NVIDIA's closed driver, packaged by RPM Fusion, a third party. Tested on one laptop with an NVIDIA card. NVIDIA's driver licence: https://www.nvidia.com/en-us/drivers/nvidia-license/ NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA."
+LABEL org.opencontainers.image.description="Nizho for computers with NVIDIA graphics. Includes NVIDIA's closed driver, packaged by RPM Fusion, a third party. An earlier build was tested on one laptop with an NVIDIA card. NVIDIA's driver licence: https://www.nvidia.com/en-us/drivers/nvidia-license/ NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA."
 
 COPY nvidia/install-driver.sh nvidia/rpmfusion-trust.sh nvidia/install-container-toolkit.sh \
      nvidia/configure-image.sh nvidia/check-image.sh nvidia/verify-module.sh nvidia/module-key.sh \

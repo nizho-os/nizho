@@ -2,8 +2,10 @@
 
 NVIDIA is a trademark of NVIDIA Corporation. Nizho is not affiliated with or endorsed by NVIDIA.
 
-**Status: built and checked once in CI on 23 December 2026 (driver 620.85.02, kernel 7.3.10), not
-published, not tested on a computer with an NVIDIA card.** The scripts have offline tests. Change
+**Status: not published. An earlier test build ran on one laptop with an NVIDIA card on 27 December
+2026 (driver 620.85.02, HP Victus 15, Secure Boot off): the desktop, a 3D test and video worked.
+Sleep and the screen after waking were repaired there by hand; this version of the repairs has not
+run on a laptop yet.** The scripts have offline tests. Change
 this paragraph only when the step it names has happened.
 
 ## Two images
@@ -111,7 +113,8 @@ computer's memory and is not written to the disk, unless you add swap space on a
 needs free memory of about the size of that copy; with less, the computer stays awake.
 
 After waking, this driver can leave the screens switched off. Nizho switches them on again a few
-seconds later when the lid is open. Seen and repaired on one laptop.
+seconds later when the lid is open. Seen on one laptop, where a trial script with the same rules
+repaired it. The built-in version has not run on a laptop yet.
 
 ## Containers
 

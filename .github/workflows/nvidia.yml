@@ -156,6 +156,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
         with:
           ref: ${{ env.SHA }}
+          persist-credentials: false
 
       # On the runner, before the key goes anywhere near a build: the release key only on main,
       # the test key only on test branches.
@@ -301,19 +302,31 @@ jobs:
           # above (pinned by digest), not from a moving tag.
           DIGEST_BASE: ${{ steps.base.outputs.digest }}
         run: |
+          set -euo pipefail
+          # The tool reads the earlier image with the default image's own policy, which wants the
+          # release signature. For a test image, this one repository is checked with the candidate key.
+          policy=()
+          if [ "$BEFORE" = candidate ]; then
+            sudo podman run --rm --network=none --entrypoint /bin/cat "$BASE_REPO@$DIGEST_BASE" /etc/containers/policy.json |
+              python3 -I nvidia/ci/split-policy.py "$IMAGE" /run/earlier.pub > "$RUNNER_TEMP/split-policy.json"
+            policy=(-v "$RUNNER_TEMP/split-policy.json:/etc/containers/policy.json:ro" -v "$RUNNER_TEMP/candidate.pub:/run/earlier.pub:ro")
+          fi
           split() {
             sudo rm -rf /var/lib/containers/chunked
             sudo podman run --rm --privileged --security-opt label=disable \
               -v /var/lib/containers:/var/lib/containers \
               -v /run/split-auth.json:/run/containers/0/auth.json:ro \
+              "${policy[@]}" \
               "$BASE_REPO@$DIGEST_BASE" \
               rpm-ostree compose build-chunked-oci --bootc --format-version=1 --max-layers=128 \
-                --from=localhost/nizho-nvidia:build "$@" \
+                --from=localhost/nizho-nvidia:build --previous-build="docker://$IMAGE:$1" \
                 --output=oci:/var/lib/containers/chunked
           }
-          split --previous-build="docker://$IMAGE:$BEFORE" || {
+          # Without --previous-build the tool looks for an earlier image in the empty output folder
+          # and stops, so the second try names a tag that no build ever gets.
+          split "$BEFORE" || {
             echo "::warning::could not start from $IMAGE:$BEFORE; this update will be a large one"
-            split
+            split no-earlier-build
           }
           sudo podman rmi localhost/nizho-nvidia:build
 

@@ -8,6 +8,7 @@ nvidia/kmod-prepare.sh and nvidia/check-image.sh.
 Keys are throwaway ones, made in a temporary folder and deleted with it. skopeo and gh are
 fakes: no registry and no GitHub is contacted, and nothing is built.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -300,6 +301,42 @@ class RevisionTest(unittest.TestCase):
         self.revision(IMAGE + ":latest", NEW)
         self.assertEqual(self.run_check("newer", IMAGE, SHA)[0].returncode, 1, "GitHub does not answer")
         self.assertEqual(self.run_check("sideways", IMAGE, SHA)[0].returncode, 1)
+
+
+class SplitTest(unittest.TestCase):
+    """The step that splits the image into layers: which earlier image it reads, and with which key."""
+    REPO = "ghcr.io/nizho-os/nizho-nvidia"
+
+    def policy(self, rules):
+        signed = [{"type": "sigstoreSigned", "keyPath": "/etc/pki/containers/nizho.pub",
+                   "signedIdentity": {"type": "matchRepository"}}]
+        return {"default": [{"type": "reject"}],
+                "transports": {"docker": {"ghcr.io/nizho-os/nizho": signed, self.REPO: rules or signed}}}
+
+    def run_policy(self, policy):
+        return subprocess.run([sys.executable, "-I", str(NVIDIA / "ci/split-policy.py"), self.REPO, "/run/earlier.pub"],
+                              input=json.dumps(policy), capture_output=True, text=True)
+
+    def test_only_the_key_of_the_nvidia_image_changes(self):
+        before = self.policy(None)
+        r = self.run_policy(before)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = json.loads(r.stdout)
+        self.assertEqual(after["transports"]["docker"][self.REPO],
+                         [{"type": "sigstoreSigned", "keyPath": "/run/earlier.pub",
+                           "signedIdentity": {"type": "matchRepository"}}])
+        after["transports"]["docker"][self.REPO] = before["transports"]["docker"][self.REPO]
+        self.assertEqual(after, before)
+
+    def test_a_policy_that_does_not_require_a_signature_stops_the_run(self):
+        self.assertNotEqual(self.run_policy(self.policy([{"type": "insecureAcceptAnything"}])).returncode, 0)
+
+    def test_every_try_names_an_earlier_build(self):
+        step = (ROOT / ".github/workflows/nvidia.yml").read_text().split("- name: Split into small layers")[1]
+        step = step.split("- name: ")[0]
+        self.assertIn('--previous-build="docker://$IMAGE:$1"', step)
+        calls = [line.strip() for line in step.splitlines() if line.strip().startswith("split ")]
+        self.assertEqual(calls, ['split "$BEFORE" || {', "split no-earlier-build"])
 
 
 if __name__ == "__main__":
