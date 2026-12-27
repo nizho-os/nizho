@@ -124,7 +124,7 @@ fn build_ui(app: &adw::Application) {
     // leaves a few words of the first one alone at the end of a line.
     let act_note = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     act_note.set_margin_top(10);
-    act_note.append(&label("Checking, downloading and going back ask for an administrator's password.", "up-note"));
+    act_note.append(&label("Going back, and downloading a version that did not start properly, ask for an administrator's password. Checking and other downloads don't.", "up-note"));
     act_note.append(&label("Nothing restarts until you choose to.", "up-note"));
     col.append(&act_note);
 

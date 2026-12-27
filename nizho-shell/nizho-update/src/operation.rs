@@ -10,12 +10,15 @@ pub enum Operation {
     Rollback,
 }
 
-/// The helper pkexec runs as root. polkit asks for an administrator's password for each of its actions
-/// (system/polkit/org.nizho.update.policy).
+/// The helper pkexec runs as root. polkit asks for an administrator's password to go back and to download a version
+/// that did not start properly; for checking and downloading only of someone who is not signed in at the computer (system/polkit/org.nizho.update.policy).
 pub const HELPER: &str = "/usr/libexec/nizho-upgrade";
 
 /// The line the helper prints when the only newer version is the one that did not start properly.
 pub const HELD: &str = "nizho-upgrade: held the version that did not start properly";
+
+/// The line the helper prints when the same work was started before and has not ended.
+pub const BUSY: &str = "nizho-upgrade: this is already running";
 
 /// The filesystem that holds every system version: the ostree repository is /sysroot/ostree/repo and
 /// bootc's image store is under /sysroot/ostree/bootc. Nizho installs with no separate /var or /home
@@ -53,7 +56,7 @@ impl Operation {
         let args: &[&str] = match self {
             Self::Check => &["check"],
             Self::Upgrade => &["upgrade"],
-            Self::Retry => &["upgrade", "--retry"],
+            Self::Retry => &["retry"],
             Self::Rollback => &["rollback"],
         };
         ["pkexec", HELPER].iter().chain(args).copied().collect()
@@ -152,6 +155,8 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
     // pkexec: 126 is a closed password window, 127 a refused or wrong password.
     if matches!(code, Some(126 | 127)) {
         "Nothing was changed. This needs an administrator's password."
+    } else if output.contains(BUSY) {
+        "This is already running. Try again when it has finished."
     } else if has(&["no space left"]) {
         "There is not enough free disk space. Free some space, then try again."
     } else if has(&["no such host", "dial tcp", "connection refused", "connection reset", "network is unreachable",
@@ -186,7 +191,7 @@ mod tests {
         }
         assert_eq!(Operation::Check.argv()[2..], ["check"]);
         assert_eq!(Operation::Upgrade.argv()[2..], ["upgrade"]);
-        assert_eq!(Operation::Retry.argv()[2..], ["upgrade", "--retry"]);
+        assert_eq!(Operation::Retry.argv()[2..], ["retry"]);
         assert_eq!(Operation::Rollback.argv()[2..], ["rollback"]);
     }
 
@@ -240,6 +245,7 @@ mod tests {
         assert!(say(Some(1), "error: dial tcp: lookup ghcr.io: no such host").contains("internet"));
         assert!(say(Some(1), "write: No space left on device").contains("disk space"));
         assert!(say(Some(1), "error: A signature was required").contains("signature"));
+        assert!(say(Some(1), BUSY).starts_with("This is already running"));
         for code in [Some(1), None] {
             assert!(say(code, "boom").starts_with("It didn't work"));
             assert!(!say(code, "No changes in").contains("no newer"));
