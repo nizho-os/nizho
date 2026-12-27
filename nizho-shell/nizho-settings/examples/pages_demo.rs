@@ -8,6 +8,8 @@
 
 #[path = "../src/activity.rs"]
 mod activity;
+#[path = "../src/columns.rs"]
+mod columns;
 #[path = "../src/health.rs"]
 mod health;
 #[path = "../src/parts.rs"]

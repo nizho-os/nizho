@@ -21,7 +21,7 @@ async fn call(method: &str, args: Option<glib::Variant>) -> Result<glib::Variant
 }
 
 /// Adds the group to the page and keeps it current each time the page is shown.
-pub fn add(page: &gtk4::Box) {
+pub fn add(page: &crate::columns::Columns) {
     let group = adw::PreferencesGroup::new();
     group.set_title(GROUP_TITLE);
     group.set_visible(false);

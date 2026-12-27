@@ -2,6 +2,7 @@
 //! the two become pages with a back arrow. The window's own sidebar is not part
 //! of this; libadwaita allows one split view inside another.
 
+use crate::columns::{Columns, Place, Rule, Strip, DETAILS, PAGE};
 use crate::parts::{self, Item};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, Orientation};
@@ -10,8 +11,11 @@ use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The list column of the stills.
+/// The list column of the stills, and how wide it gets on a large screen.
 pub const LIST_WIDTH: i32 = 280;
+const LIST_WIDEST: i32 = 360;
+/// Its share of the window without the sidebar: 360 px at 1920.
+const LIST_SHARE: f64 = 0.215;
 
 /// A headed group of rows; the first group usually has no heading.
 pub struct Group {
@@ -25,7 +29,7 @@ struct Inner {
     lists: RefCell<Vec<gtk4::ListBox>>,
     selected: RefCell<Option<String>>,
     head: adw::Bin,
-    body: gtk4::Box,
+    body: Columns,
     details: adw::NavigationPage,
     chosen: RefCell<Option<Box<dyn Fn(&str)>>>,
 }
@@ -66,12 +70,10 @@ impl Split {
         // The details, under the name of what is open.
         let head = adw::Bin::new();
         head.set_margin_start(12);
-        let body = gtk4::Box::new(Orientation::Vertical, 22);
+        let body = Columns::new(DETAILS);
         body.set_margin_top(6);
         body.set_margin_bottom(18);
-        body.set_margin_start(24);
-        body.set_margin_end(24);
-        let details_bar = bar(&head);
+        let (details_strip, details_bar) = strip(&head, DETAILS, 24);
         let details_scroll = gtk4::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -79,7 +81,7 @@ impl Split {
             .child(&body)
             .build();
         let details_view = adw::ToolbarView::new();
-        details_view.add_top_bar(&details_bar);
+        details_view.add_top_bar(&details_strip);
         details_view.set_content(Some(&details_scroll));
 
         // The hairline between the two, drawn on the details so it goes when they are one page.
@@ -93,7 +95,8 @@ impl Split {
         let details = adw::NavigationPage::new(&right, title);
         let view = adw::NavigationSplitView::new();
         view.set_min_sidebar_width(f64::from(LIST_WIDTH));
-        view.set_max_sidebar_width(f64::from(LIST_WIDTH));
+        view.set_max_sidebar_width(f64::from(LIST_WIDEST));
+        view.set_sidebar_width_fraction(LIST_SHARE);
         view.set_sidebar(Some(&list_page));
         view.set_content(Some(&details));
         view.add_css_class("b-page");
@@ -245,14 +248,17 @@ impl Split {
     }
 
     /// Fills the right side. `name` also titles the page for a screen reader.
+    /// With two columns each part goes to the shorter one.
     pub fn set_details(&self, name: &str, header: &gtk4::Box, body: &[gtk4::Widget]) {
-        let inner = &self.inner;
+        self.set_columns(name, header, body.iter().map(|part| (part.clone(), Place::Any)));
+    }
+
+    /// The same, where the page says which column a part belongs in.
+    pub fn set_columns(&self, name: &str, header: &gtk4::Box, body: impl IntoIterator<Item = (gtk4::Widget, Place)>) {
         self.set_header(name, header);
-        while let Some(child) = inner.body.first_child() {
-            inner.body.remove(&child);
-        }
-        for widget in body {
-            inner.body.append(widget);
+        self.inner.body.clear();
+        for (part, place) in body {
+            self.inner.body.add(&part, place);
         }
     }
 }
@@ -266,22 +272,34 @@ fn show_name_icon(head: &adw::Bin, shown: bool) {
 /// The 68 px strip over a column. What it holds is packed at the start: as the
 /// bar's title it would be centred between the window buttons.
 fn bar(content: &impl IsA<gtk4::Widget>) -> adw::HeaderBar {
+    let bar = empty_bar(content);
+    bar.pack_start(content);
+    bar
+}
+
+fn empty_bar(content: &impl IsA<gtk4::Widget>) -> adw::HeaderBar {
     let bar = adw::HeaderBar::new();
     bar.add_css_class("flat");
     bar.add_css_class("tall");
     bar.set_show_title(false);
     // The stills' strip is 80 px: this and the header bar's own 6 px above and below.
     content.set_height_request(68);
-    bar.pack_start(content);
     bar
 }
 
+/// The same over a page that may be two columns: what it holds starts where the page
+/// does. `own` is how far from the edge the bar puts it by itself.
+fn strip(content: &impl IsA<gtk4::Widget>, rule: Rule, own: i32) -> (Strip, adw::HeaderBar) {
+    let bar = empty_bar(content);
+    (Strip::new(&bar, content, rule, own), bar)
+}
+
 /// The strip at the top of an ordinary page, the same as the list pages', and its title.
-pub fn title_bar(title: &str) -> (adw::HeaderBar, gtk4::Label) {
+pub fn title_bar(title: &str) -> (Strip, gtk4::Label) {
     let heading = parts::list_title(title, None);
     heading.set_margin_start(6);
     let label = heading.first_child().and_downcast::<gtk4::Label>().expect("the title");
-    (bar(&heading), label)
+    (strip(&heading, PAGE, 18).0, label)
 }
 
 /// The page when there is nothing to list: the list and the details become one,
@@ -289,25 +307,23 @@ pub fn title_bar(title: &str) -> (adw::HeaderBar, gtk4::Label) {
 pub fn whole_page(title: &str, main_switch: Option<&gtk4::Switch>, body: &[gtk4::Widget]) -> adw::ToolbarView {
     let heading = parts::list_title(title, main_switch);
     heading.set_margin_start(6);
-    page_under(bar(&heading), body)
+    page_under(&strip(&heading, PAGE, 18).0, body)
 }
 
 /// A page inside another one: its one back arrow stands in the header.
 pub fn sub_page(title: &str, back: &gtk4::Button, body: &[gtk4::Widget]) -> adw::ToolbarView {
     let heading = parts::list_title(title, None);
     heading.prepend(back);
-    let bar = bar(&heading);
+    let (strip, bar) = strip(&heading, PAGE, 12);
     // The window's own arrow for folded columns would be a second one.
     bar.set_show_back_button(false);
-    page_under(bar, body)
+    page_under(&strip, body)
 }
 
-fn page_under(bar: adw::HeaderBar, body: &[gtk4::Widget]) -> adw::ToolbarView {
-    let column = gtk4::Box::new(Orientation::Vertical, 20);
+fn page_under(bar: &Strip, body: &[gtk4::Widget]) -> adw::ToolbarView {
+    let column = Columns::new(PAGE);
     column.set_margin_top(14);
     column.set_margin_bottom(24);
-    column.set_margin_start(26);
-    column.set_margin_end(26);
     for widget in body {
         column.append(widget);
     }
@@ -318,7 +334,7 @@ fn page_under(bar: adw::HeaderBar, body: &[gtk4::Widget]) -> adw::ToolbarView {
         .child(&column)
         .build();
     let view = adw::ToolbarView::new();
-    view.add_top_bar(&bar);
+    view.add_top_bar(bar);
     view.set_content(Some(&scroll));
     view.add_css_class("b-page");
     view

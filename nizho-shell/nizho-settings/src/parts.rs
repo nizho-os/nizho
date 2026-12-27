@@ -29,6 +29,7 @@ list.b-nav > row:focus-visible { outline: 2px solid @accent_color; outline-offse
 list.lines { background: transparent; border-top: 1px solid @border_ui; border-bottom: 1px solid @border_ui; }
 list.lines > row { background: transparent; padding: 0; border-bottom: 1px solid @border_ui; }
 list.lines > row:last-child { border-bottom: none; }
+.wide list.lines > row { min-height: 48px; }
 button.b { min-height: 32px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 600; }
 button.quiet { background: transparent; box-shadow: inset 0 0 0 1px @border_emph; }
 button.sq { min-width: 32px; min-height: 32px; padding: 0; border-radius: 8px; }

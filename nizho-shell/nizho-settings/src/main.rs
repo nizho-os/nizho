@@ -10,6 +10,7 @@ mod address;
 mod app_update;
 mod backup;
 mod bluetooth;
+mod columns;
 mod battery;
 mod desktop;
 mod battery_saver;
@@ -222,7 +223,9 @@ fn build_ui(app: &adw::Application) {
     // Sidebar navigation
     let nav = adw::NavigationSplitView::new();
     nav.set_min_sidebar_width(220.0);
-    nav.set_max_sidebar_width(220.0);
+    nav.set_max_sidebar_width(240.0);
+    // 220 px up to a 1466 px window, 240 px from 1600.
+    nav.set_sidebar_width_fraction(0.15);
 
     let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     sidebar_box.add_css_class("nizho-sidebar");
@@ -414,6 +417,7 @@ fn build_ui(app: &adw::Application) {
         narrowest.add_setter(&card, "orientation", Some(&gtk4::Orientation::Vertical.to_value()));
     }
     window.add_breakpoint(narrowest);
+    window.add_breakpoint(columns::wide_breakpoint(&window));
 
     // Shows one sidebar page on the right.
     let show = {
@@ -2431,10 +2435,9 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-fn page_box(sub: &str) -> gtk4::Box {
-    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 20);
-    b.set_margin_start(26);
-    b.set_margin_end(26);
+/// An ordinary page: its groups stand in two columns when the window is wide.
+fn page_box(sub: &str) -> columns::Columns {
+    let b = columns::Columns::new(columns::PAGE);
     b.set_margin_top(14);
     b.set_margin_bottom(24);
     // The title stands in the window's header, as on every other page.
@@ -2442,7 +2445,7 @@ fn page_box(sub: &str) -> gtk4::Box {
     about.add_css_class("nizho-sub");
     about.set_xalign(0.0);
     about.set_wrap(true);
-    b.append(&about);
+    b.add(&about, columns::Place::Across);
     b
 }
 

@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+#[path = "../src/columns.rs"]
+mod columns;
 #[path = "../src/parts.rs"]
 mod parts;
 #[path = "../src/split.rs"]
