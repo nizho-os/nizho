@@ -184,6 +184,7 @@ Window {
     Timer { running: Host.testHooks && Host.fakeTasks === ""; interval: 1200; onTriggered: Host.grabWhen(win, "ready") }
     // each cell: a whole-height hit area, a name for assistive technology, a click switches to that desktop
     Repeater {
+        id: cellHits
         model: win.cellCount
         delegate: MouseArea {
             required property int index
@@ -192,6 +193,9 @@ Window {
             x: c[0] - win.fh(win.lay.cellGap); y: win.lay.pill[1]; width: c[2] + win.lay.cellGap; height: win.height - y
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Desktop %1").arg(desk + 1) + (desk === win.deskCurrent ? qsTr(", current") : "")
+            Accessible.focusable: true
+            Accessible.onPressAction: Host.switchDesktop(desk + 1)
+            Keys.forwardTo: [kbd]
             onClicked: { Host.switchDesktop(desk + 1); Host.log("workspace", { "to": desk + 1 }); if (Host.testHooks) wsGrab.restart() }
         }
     }
@@ -356,6 +360,9 @@ Window {
         Accessible.role: Accessible.Button
         Accessible.name: win.trashFull ? qsTr("Trash, has items") : qsTr("Trash, empty")
         Accessible.description: win.trashNote
+        Accessible.focusable: true
+        Accessible.onPressAction: Host.openTrash()
+        Keys.forwardTo: [kbd]
     }
     }
     function openTrashMenu() {
@@ -377,7 +384,13 @@ Window {
         if (k === "trash") return [l.trashCx - fh(l.trashPlate), l.cy - fh(l.trashPlate), l.trashPlate, l.trashPlate, Math.round(12 * sizeFactor)]
         return [l.gridCx - fh(l.gridPlate), l.cy - fh(l.gridPlate), l.gridPlate, l.gridPlate, l.plateRadius]
     }
-    function focusDock() { kf = 0; Host.setKeyboard(win, true); kbd.forceActiveFocus(); kfIdle.restart(); Host.log("focus", { "kf": kf }) }
+    function focusDock() { kf = 0; Host.setKeyboard(win, true); kfFocus(); kfIdle.restart(); Host.log("focus", { "kf": kf }) }
+    // The item under the ring holds the focus and hands its keys to kbd, so a screen reader says what the ring is on.
+    function kfFocus() {
+        var k = kfKind(kf), at = k === "mark" ? markArea : k === "app" ? taskView.itemAt(kf - 1) : k === "cell" ? cellHits.itemAt(kf - 1 - slotCount) : k === "trash" ? trashItem : gridArea
+        at = at && at.hitArea || at || kbd
+        at.forceActiveFocus()
+    }
     function leaveFocus() { kf = -1; kfIdle.stop(); Host.setKeyboard(win, false); Host.log("focus", { "kf": -1 }) }
     function kfAct(i) {
         var k = kfKind(i)
@@ -407,6 +420,7 @@ Window {
             else { win.leaveFocus(); return }
             kfIdle.restart()
             if (win.kfKind(win.kf) === "app") win.showApp(win.kf - 1)
+            if (win.kf >= 0) win.kfFocus()
             e.accepted = true
             if (win.kf >= 0) { Host.log("focus", { "kf": win.kf, "kind": win.kfKind(win.kf) }); if (Host.testHooks) kfGrab.restart() }
         }
@@ -485,6 +499,11 @@ Window {
         id: markArea
         x: win.markCx - win.fh(win.mpw); y: win.markCy - win.mph; width: win.mpw; height: win.height - y
         hoverEnabled: true; acceptedButtons: Qt.LeftButton
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Launcher")
+        Accessible.focusable: true
+        Accessible.onPressAction: win.openLauncher(false)
+        Keys.forwardTo: [kbd]
         onClicked: win.openLauncher(false)
         onContainsMouseChanged: if (containsMouse) labelTimer0.restart(); else { labelTimer0.stop(); if (win.labelFor === -2) win.labelFor = -1 }
         Timer { id: labelTimer0; interval: Motion.LABEL_DELAY_MS; onTriggered: win.labelFor = -2 }
@@ -496,6 +515,11 @@ Window {
         onPressed: win.gridPressed = true
         onReleased: win.gridPressed = false
         onCanceled: win.gridPressed = false
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("All apps")
+        Accessible.focusable: true
+        Accessible.onPressAction: win.openLauncher(true)
+        Keys.forwardTo: [kbd]
         onClicked: win.openLauncher(true)
     }
     // The launcher is the Plasma applet org.nizho.launcher; the same D-Bus call the top bar's brand button makes.
@@ -566,6 +590,7 @@ Window {
             readonly property bool passing: win.scrolling && win.slideX !== win.view.off   // the strip is sliding: apps come and go at the edges
             enabled: shown
             visible: shown || passing
+            readonly property Item hitArea: hit
             readonly property var marks: Ribbon.indicators(win.built.c, cx)
 
             function report(why) {
@@ -649,6 +674,13 @@ Window {
             // The whole slot is the hit area: one pitch wide, the pill's full height
             MouseArea {
                 id: hit
+                Accessible.role: Accessible.Button
+                // the state is a dot, a bar or a badge on screen, so it is said in words here
+                Accessible.name: (slot.model.AppName || slot.model.display || slot.appId)
+                    + (slot.attention ? qsTr(", needs attention") : slot.active ? qsTr(", in use") : slot.starting ? qsTr(", starting") : slot.running ? qsTr(", open") : "")
+                Accessible.focusable: true
+                Accessible.onPressAction: win.primary(slot.index)
+                Keys.forwardTo: [kbd]
                 x: slot.cx - win.fh(win.lay.slotW); y: win.lay.pill[1]
                 width: win.lay.slotW; height: win.lay.pill[3] - win.lay.pill[1]
                 hoverEnabled: true

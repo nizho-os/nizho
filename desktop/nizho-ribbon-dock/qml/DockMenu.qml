@@ -80,9 +80,17 @@ Window {
     // a click outside the menu closes it
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: mw.close() }
     Timer { id: grabT; interval: 300; onTriggered: Host.grabWhen(mw, "menu") }   // test builds only
+    // The row that is picked with the arrow keys holds the focus and hands its keys back, so a screen reader says it.
+    function focusRow() { var r = current >= 0 ? rowView.itemAt(current) : null; (r || keys).forceActiveFocus() }
+    onCurrentChanged: focusRow()
+    onRowsChanged: Qt.callLater(focusRow)
     Item {
+        id: keys
         anchors.fill: parent
         focus: true
+        Accessible.role: Accessible.PopupMenu
+        Accessible.name: mw.trashMode ? qsTr("Trash") : (mw.it ? mw.it.model.AppName || "" : "")
+        Accessible.focusable: true
     Keys.onPressed: function (e) {
             var n = rows.length
             function step(d) { var k = current; do { k = (k + d + n) % n } while (!rows[k] || rows[k].off); current = k }
@@ -108,6 +116,7 @@ Window {
             x: mw.pad; y: mw.pad
             width: parent.width - 2 * mw.pad
             Repeater {
+                id: rowView
                 model: mw.rows
                 delegate: Item {
                     id: row
@@ -118,6 +127,9 @@ Window {
                     Accessible.role: !modelData ? Accessible.Separator : modelData.check ? Accessible.CheckBox : Accessible.MenuItem
                     Accessible.name: modelData ? modelData.text : ""
                     Accessible.checked: !!modelData && modelData.checked === true
+                    Accessible.focusable: !!modelData && !modelData.off
+                    Accessible.onPressAction: mw.pick(index)
+                    Keys.forwardTo: [keys]
                     Rectangle {   // divider
                         visible: !row.modelData
                         anchors.verticalCenter: parent.verticalCenter
