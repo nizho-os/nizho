@@ -49,13 +49,51 @@ pub struct HostnameConfig {
 impl Config {
     pub fn load() -> Self {
         match fs::read_to_string(CONFIG_PATH) {
-            Ok(contents) => toml::from_str(&contents).unwrap_or_else(|e| {
-                warn!("config parse error: {e}, using defaults");
-                Self::default()
-            }),
+            Ok(contents) => Self::parse(&contents),
             Err(_) => Self::default(),
         }
     }
+
+    /// Reads the settings from text. The values end up in a system file or on a command line, so one that
+    /// is not what it should be is replaced by the default, with a warning, and never passed on.
+    fn parse(contents: &str) -> Self {
+        let mut cfg: Self = toml::from_str(contents).unwrap_or_else(|e| {
+            warn!("config parse error: {e}, using defaults");
+            Self::default()
+        });
+        // The address and the name in its certificate belong together: one default beside one other value
+        // would fail the certificate check, and with it every lookup.
+        if cfg.dns.server.parse::<std::net::IpAddr>().is_err() || !is_dns_name(&cfg.dns.tls_name) {
+            warn!("dns.server is not an IP address or dns.tls_name is not a host name, using the default for both");
+            cfg.dns = DnsConfig::default();
+        }
+        if !is_label(&cfg.hostname.name) || cfg.hostname.name.bytes().any(|b| b.is_ascii_uppercase()) {
+            warn!("hostname.name is not a lower-case host name, using the default");
+            cfg.hostname = HostnameConfig::default();
+        }
+        if !cfg.phone_link.state_path.starts_with('/') {
+            warn!("phone_link.state_path is not a full path, using the default");
+            cfg.phone_link = PhoneLinkConfig::default();
+        }
+        if !cfg.remote_login.state_path.starts_with('/') {
+            warn!("remote_login.state_path is not a full path, using the default");
+            cfg.remote_login = RemoteLoginConfig::default();
+        }
+        cfg
+    }
+}
+
+/// One part of a host name: letters, digits and hyphens, with no hyphen first or last.
+fn is_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+/// A full host name such as `dns.quad9.net`.
+fn is_dns_name(name: &str) -> bool {
+    name.len() <= 253 && name.contains('.') && name.split('.').all(is_label)
 }
 
 impl Default for Config {
@@ -128,5 +166,43 @@ mod tests {
         assert_eq!(Config::default().remote_login.state_path, "/etc/nizho/remote-login");
         let c: Config = toml::from_str("[remote_login]\nstate_path = \"/tmp/y\"").unwrap();
         assert_eq!(c.remote_login.state_path, "/tmp/y");
+    }
+
+    fn dns(server: &str, tls_name: &str) -> (String, String) {
+        let c = Config::parse(&format!("[dns]\nserver = {server:?}\ntls_name = {tls_name:?}\n"));
+        (c.dns.server, c.dns.tls_name)
+    }
+
+    #[test]
+    fn good_values_are_kept() {
+        assert_eq!(dns("2620:fe::fe", "dns.quad9.net"), ("2620:fe::fe".into(), "dns.quad9.net".into()));
+        assert_eq!(dns("9.9.9.11", "dns11.quad9.net").0, "9.9.9.11");
+        for name in ["nizho", "ram-pc", "a", "laptop2"] {
+            assert_eq!(Config::parse(&format!("[hostname]\nname = \"{name}\"\n")).hostname.name, name);
+        }
+        let shipped = Config::parse(include_str!("../nizhod.toml"));
+        assert_eq!((shipped.check_interval_secs, shipped.dns.server.as_str(), shipped.hostname.name.as_str()), (60, "9.9.9.9", "nizho"));
+    }
+
+    #[test]
+    fn a_value_that_could_add_a_line_or_an_option_is_replaced() {
+        let good = ("9.9.9.9".to_string(), "dns.quad9.net".to_string());
+        // A new line would add a setting to the resolver's file. The pair is replaced together.
+        for (server, name) in [("9.9.9.9\nDNSOverTLS=no", "dns.quad9.net"), ("9.9.9.11", "x.y\nFallbackDNS=1.1.1.1"),
+                               ("dns.example", "dns.example"), ("", "dns.quad9.net"), ("9.9.9.11", "quad9"),
+                               ("9.9.9.11", "dns..net"), ("9.9.9.11", "dns.quad9.net#x"), ("9.9.9.11", "dns.quad9.net ")] {
+            assert_eq!(dns(server, name), good, "{server:?} {name:?}");
+        }
+        // A leading hyphen would be read as an option by hostnamectl.
+        for name in ["--transient", "", "Nizho", "a b", "a.b", "a-", "a\nb", &"a".repeat(64)] {
+            assert_eq!(Config::parse(&format!("[hostname]\nname = {name:?}\n")).hostname.name, "nizho", "{name:?}");
+        }
+        let c = Config::parse("[phone_link]\nstate_path = \"phone\"\n[remote_login]\nstate_path = \"\"\n");
+        assert_eq!((c.phone_link.state_path.as_str(), c.remote_login.state_path.as_str()), ("/etc/nizho/phone-link", "/etc/nizho/remote-login"));
+    }
+
+    #[test]
+    fn text_that_is_not_toml_gives_the_defaults() {
+        assert_eq!(Config::parse("this is not toml [").hostname.name, "nizho");
     }
 }
