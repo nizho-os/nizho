@@ -202,3 +202,103 @@ fn stale_front_marks_are_cleared_on_start() {
 fn clearing_a_missing_directory_does_nothing() {
     assert_eq!(clear_stale(Path::new("/nonexistent/nizho-prio"), 1), 0);
 }
+
+fn fake_proc(entries: &[(u32, Option<&str>, Option<&str>)]) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("prio-proc-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (pid, exe, comm) in entries {
+        let d = root.join(pid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        if let Some(e) = exe {
+            std::os::unix::fs::symlink(e, d.join("exe")).unwrap();
+        }
+        if let Some(c) = comm {
+            std::fs::write(d.join("comm"), format!("{c}\n")).unwrap();
+        }
+    }
+    root
+}
+
+fn mock_lookup(pid: Option<u32>) -> PidLookup {
+    Arc::new(move |_sender| Box::pin(async move { pid }))
+}
+
+#[tokio::test]
+async fn the_front_window_is_taken_from_the_window_manager() {
+    let root = fake_proc(&[
+        (10, Some("/usr/bin/nizhowm"), Some("nizhowm")),
+        (12, None, Some("kwin_wayland")), // kwin_wayland's exe link is unreadable to its user
+        (13, Some("/usr/bin/kwin_wayland (deleted)"), None),
+    ]);
+    for pid in [10, 12, 13] {
+        assert!(FrontSender::new(mock_lookup(Some(pid)), &root).accepts(":1.5").await, "pid {pid}");
+    }
+}
+
+#[tokio::test]
+async fn the_front_window_is_refused_from_anyone_else() {
+    let root = fake_proc(&[
+        (20, Some("/home/u/bin/nizhowm"), Some("nizhowm")), // right name, wrong place
+        (21, Some("/usr/bin/firefox"), Some("firefox")),
+        (22, None, Some("firefox")),
+        (23, None, None),
+    ]);
+    for pid in [Some(20), Some(21), Some(22), Some(23), Some(999), Some(0), None] {
+        assert!(!FrontSender::new(mock_lookup(pid), &root).accepts(":1.9").await, "pid {pid:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_sender_that_passed_is_remembered() {
+    let root = fake_proc(&[(30, None, Some("kwin_wayland")), (31, None, Some("firefox"))]);
+    let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = asked.clone();
+    let front = FrontSender::new(Arc::new(move |sender| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Some(if sender == ":1.5" { 30 } else { 31 }) })
+    }), &root);
+    for _ in 0..3 { assert!(front.accepts(":1.5").await); }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    for _ in 0..2 { assert!(!front.accepts(":1.9").await); }
+    assert_eq!(asked.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn a_refusal_is_logged_once_for_each_name() {
+    let mut procs = vec![(40, None, Some("kwin_wayland_wr")), (41, None, Some("kwin_wayland_wr")), (42, None, Some("two\nlines"))];
+    let names: Vec<String> = (0..20).map(|n| format!("other{n}")).collect();
+    procs.extend(names.iter().enumerate().map(|(n, name)| (50 + n as u32, None, Some(name.as_str()))));
+    let front = FrontSender::new(mock_lookup(None), fake_proc(&procs));
+    let line = front.refusal(Some(40)).expect("the first refusal is logged");
+    assert!(line.contains("refused \"kwin_wayland_wr\" (process 40)"), "{line}");
+    assert_eq!(front.refusal(Some(40)), None);
+    assert_eq!(front.refusal(Some(41)), None);
+    assert!(!front.refusal(Some(42)).unwrap().contains('\n'));
+    assert!(front.refusal(None).unwrap().contains("unknown"));
+    assert_eq!((50..70).filter(|pid| front.refusal(Some(*pid)).is_some()).count(), REFUSED_LOGGED - 3);
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+#[tokio::test]
+async fn the_log_shows_who_was_refused_and_who_was_accepted() {
+    let root = fake_proc(&[(60, None, Some("kwin_wayland_wr")), (61, None, Some("kwin_wayland"))]);
+    let log = Log::default();
+    let to = log.clone();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false).with_writer(move || to.clone()).finish());
+    let front = FrontSender::new(Arc::new(|sender| Box::pin(async move { Some(if sender == ":1.6" { 60 } else { 61 }) })), &root);
+    for _ in 0..3 { front.accepts(":1.6").await; }
+    for _ in 0..3 { front.accepts(":1.7").await; }
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("refused \"kwin_wayland_wr\"").count(), 1, "{text}");
+    assert_eq!(text.matches("the window manager (process 61)").count(), 1, "{text}");
+}
