@@ -1,0 +1,23 @@
+[Unit]
+Description=Nizho Ribbon Dock
+After=graphical-session.target
+PartOf=graphical-session.target
+# After three starts in three minutes the Classic dock takes over (once per sign-in; the saved choice is not changed).
+# Restarts that a change of settings asks for clear the count first (nizho-dock-switch restart), so only crashes add up.
+StartLimitIntervalSec=180
+StartLimitBurst=3
+OnFailure=nizho-dock-fallback.service
+
+[Service]
+# Started means the dock's windows exist (it takes its bus name then), so a switch that fails is noticed and undone.
+Type=dbus
+BusName=org.nizho.RibbonDock
+TimeoutStartSec=15
+ExecCondition=/usr/libexec/nizho-dock-switch should-run ribbon
+ExecStart=/usr/bin/nizho-ribbon-dock
+Restart=on-failure
+RestartMode=direct
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target

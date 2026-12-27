@@ -1,0 +1,16 @@
+[Unit]
+Description=Nizho Classic Dock (Crystal Dock)
+After=graphical-session.target
+PartOf=graphical-session.target
+# A dock that ends again and again is left off after five starts in a minute; choosing a dock in Settings starts it.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecCondition=/usr/libexec/nizho-dock-switch should-run classic
+ExecStart=/usr/libexec/nizho-dock-start
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

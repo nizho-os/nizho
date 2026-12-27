@@ -243,10 +243,20 @@ exactly that: we haven't tried it.
   screen. Dragging it to a screen edge shows a preview. This is KDE's own tiling,
   unchanged. Tested in a VM (2026-10-25) with the keyboard and by dragging. Not
   yet on a touchpad.
-- **Move the dock.** Settings › Appearance has Bottom, Left and Right. Crystal
-  Dock has no menu entry for this, so Settings changes its setting and restarts
-  it. Tested in a VM (2026-10-25): each choice moved the dock and one dock kept
-  running.
+- **Two docks.** Classic (Crystal Dock) is the default. Settings › Appearance ›
+  Dock can switch to the Ribbon Dock, Nizho's own: pinned and running apps, the
+  desktops, the app grid and the Trash in one strip. Pinned apps move over with
+  the switch. If the Ribbon Dock keeps failing, Classic comes back and Settings
+  says so; choosing Classic there keeps it. The Ribbon Dock, the switch and the
+  way back were tested in a private KWin session (2026-12-23), not yet in a full
+  session, a VM or on a laptop.
+- **Move the dock.** With Classic, Settings › Appearance › Dock has Bottom, Left
+  and Right; with the Ribbon Dock it has Centre and Left. Each dock keeps its own
+  choice, and Settings restarts the dock that is on. Changes that follow each
+  other within a moment share one restart. Ten changes in ten seconds left one
+  dock running, with the last choice (2026-12-23, stand-in docks under a private
+  systemd). Moving Classic was tested in a VM (2026-10-25), before the dock
+  became a user service.
 - **Popups with cut corners.** Notifications, the volume and brightness popups,
   the calendar, the tray and the launcher have corners cut at 45 degrees, like
   the peaks in the Nizho mark and wallpaper, with a thin border and a soft

@@ -1,0 +1,6 @@
+[Unit]
+Description=Put the Classic dock back after the Ribbon Dock kept failing
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-dock-switch classic --fallback

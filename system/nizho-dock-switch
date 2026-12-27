@@ -1,0 +1,275 @@
+#!/bin/sh
+# nizho-dock-switch ribbon | classic | classic --fallback | status | should-run ribbon|classic
+#                   position ribbon [centre|left] | position classic [bottom|left|right]
+#                   restart [classic] [--wait]
+#
+# Chooses which dock runs: "ribbon" (the Ribbon Dock) or "classic" (Crystal Dock with our patches).
+# The choice is kept in ~/.config/nizho/dock; an account that never chose has Classic. Both docks are user services, so they start and stop the
+# same way; a switch masks the one it leaves, unmasks and starts the other, then checks that exactly one
+# is running. If that fails it goes back to the dock that was on and says so, and exits 1.
+#
+# Every run holds one lock, so a click in Settings and the crash fallback cannot interleave.
+# The crash fallback (OnFailure of the Ribbon service, which only fires after its start limit) never
+# overwrites the saved choice: it writes its own marker, runs at most once per sign-in, and never
+# switches back to Ribbon. Settings reads the marker and offers "Try Ribbon again".
+#
+# Restart: a dock reads its colours and its place when it starts, so a change of them restarts it. "restart" asks
+# nizho-dock-restart.service, which waits a moment and starts over when it is asked again: quick changes end in one
+# restart, with the last values. Such a wanted restart clears systemd's start count first, so only crashes add up
+# to the limit that brings Classic back.
+#
+# Positions: each dock keeps its own, in its own file, and a switch never touches either: the Ribbon's in
+# ~/.config/nizho-ribbon-dockrc (General/Position: Centre or Left), Classic's in Crystal Dock's panel_1.conf
+# (position: 1 bottom, 2 left, 3 right). Switching back brings that dock's own last choice back.
+#
+# Pins: switching to Ribbon copies Crystal Dock's launchers into ~/.config/nizho-ribbon-dockrc, switching
+# to Classic writes the Ribbon's pins back into panel_1.conf. Only ids that resolve to an installed
+# .desktop file are carried over. The order is kept.
+set -u
+
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}
+RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+[ -d "$RUN" ] || { echo "no runtime directory ($RUN)" >&2; exit 1; }
+CHOICE=$CFG/nizho/dock
+RC=$CFG/nizho-ribbon-dockrc
+FALLBACK_MARK=$STATE/nizho/dock-fallback           # why Classic is on, for Settings (never read as a choice)
+SPACES_DONE=$CFG/nizho/dock-spaces-done             # nizho-dock-spaces has taken the switcher out for this account
+FALLBACK_DONE=$RUN/nizho-dock-fallback-done        # the sign-in in which the fallback ran, see fell_back()
+COUNTED=$RUN/nizho-dock-sign-in                    # the sign-in whose starts systemd is counting, see should_run()
+LOCK=$RUN/nizho-dock-switch.lock
+RIBBON=nizho-ribbon-dock.service
+CLASSIC=nizho-crystal-dock.service
+RESTART=nizho-dock-restart.service
+SYSTEMCTL=${NIZHO_SYSTEMCTL:-systemctl}
+
+say() { printf '%s\n' "$*"; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+sc() { "$SYSTEMCTL" --user "$@"; }
+
+current() { v=$(cat "$CHOICE" 2>/dev/null); case $v in ribbon) echo ribbon ;; *) echo classic ;; esac; }
+
+running() {
+    r=0 c=0
+    [ "$(sc is-active "$RIBBON" 2>/dev/null)" = active ] && r=1
+    [ "$(sc is-active "$CLASSIC" 2>/dev/null)" = active ] && c=1
+    case "$r$c" in 10) echo ribbon ;; 01) echo classic ;; 11) echo both ;; *) echo none ;; esac
+}
+
+# The fallback ran in this sign-in. The runtime directory can outlive a sign-in (signing in again at once, or a second
+# session), so the mark holds the id systemd gives each start of the graphical session, and only counts for that one.
+sign_in() { sc show graphical-session.target -p InvocationID --value 2>/dev/null; }
+fell_back() { [ -e "$FALLBACK_DONE" ] && [ "$(cat "$FALLBACK_DONE")" = "$(sign_in)" ]; }
+
+# Ids from a launchers="a;b;c" line that resolve to an installed .desktop file, in order, without repeats.
+valid_ids() {
+    echo "$1" | tr ';' '\n' | while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        found=
+        dirs=${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+        oldifs=$IFS; IFS=:
+        for d in $dirs; do
+            [ -f "$d/applications/$id.desktop" ] && { found=1; break; }
+        done
+        IFS=$oldifs
+        [ -n "$found" ] && echo "$id"
+    done | awk '!seen[$0]++' | paste -sd';' -
+}
+
+crystal_conf() { for d in KDE generic; do [ -f "$CFG/crystal-dock/$d/panel_1.conf" ] && echo "$CFG/crystal-dock/$d/panel_1.conf"; done; }
+
+pins_to_ribbon() {
+    conf=$(crystal_conf | head -n 1)
+    [ -n "$conf" ] || return 0
+    raw=$(sed -n 's/^launchers=//p' "$conf" | head -n 1 | sed 's/^"//; s/"[[:space:]]*$//')
+    ok=$(valid_ids "$raw")
+    [ -n "$ok" ] || return 0
+    kwriteconfig6 --file "$RC" --group General --key Pins "$ok"
+}
+
+pins_to_classic() {
+    raw=$(sed -n 's/^Pins=//p' "$RC" 2>/dev/null | head -n 1)
+    ok=$(valid_ids "$raw")
+    [ -n "$ok" ] || return 0
+    crystal_conf | while IFS= read -r conf; do
+        # with quotes, as Crystal Dock writes it: without them its reader stops at the first ";"
+        kwriteconfig6 --file "$conf" --group General --key launchers "\"$ok\""
+    done
+}
+
+# The dock is settled by now: let go of the lock first, because this may wait for plasmashell.
+spaces() { exec 9>&-; [ -x /usr/libexec/nizho-dock-spaces ] && /usr/libexec/nizho-dock-spaces "$1" >/dev/null 2>&1; return 0; }
+
+# apply <ribbon|classic> [nomask]: make exactly that dock the running one. Returns 1 if it did not end up so.
+# The fallback leaves the unit it stops unmasked, so the next sign-in tries it again (see should-run).
+apply() {
+    want=$1
+    if [ "$want" = ribbon ]; then on=$RIBBON off=$CLASSIC; else on=$CLASSIC off=$RIBBON; fi
+    sc stop "$off" >/dev/null 2>&1
+    [ "${2:-}" = nomask ] || sc mask "$off" >/dev/null 2>&1
+    sc unmask "$on" >/dev/null 2>&1
+    sc reset-failed "$on" >/dev/null 2>&1
+    sc start "$on" >/dev/null 2>&1
+    [ "$(running)" = "$want" ]
+}
+
+lock() {
+    mkdir -p "$RUN" 2>/dev/null
+    exec 9>"$LOCK" || die "cannot open the lock $LOCK"
+    flock -w "${NIZHO_LOCK_WAIT:-15}" 9 || die "another dock switch is running"
+}
+
+switch() {
+    to=$1      # apply() uses $want itself
+    prev=$(current)
+    was=$(running)
+    # after a fallback Classic already runs with its own pins: choosing it then only changes the saved choice
+    if [ "$was" != "$to" ]; then
+        if [ "$to" = ribbon ]; then pins_to_ribbon; else pins_to_classic; fi
+    fi
+    # the services' ExecCondition reads the choice, so it is written before they are started
+    mkdir -p "$(dirname "$CHOICE")" && echo "$to" > "$CHOICE"
+    [ "$to" = ribbon ] && rm -f "$FALLBACK_MARK" "$FALLBACK_DONE"
+    if apply "$to"; then
+        # picked by hand: the "Ribbon stopped" notice no longer applies
+        [ "$to" = classic ] && rm -f "$FALLBACK_MARK"
+        NIZHO_SPACES_WAIT=4 spaces "$([ "$to" = classic ] && echo on || echo off)"
+        say "dock: $to"
+        return 0
+    fi
+    # it did not come up: go back to the dock that was on. After a crash fallback that is Classic while the saved
+    # choice is still Ribbon, so the fallback's marks are put back as well.
+    case $was in ribbon | classic) back=$was ;; *) back=$prev ;; esac
+    if [ "$back" = "$to" ]; then [ "$to" = ribbon ] && back=classic || back=ribbon; fi
+    echo "$prev" > "$CHOICE"
+    mode=
+    if [ "$back" = classic ] && [ "$prev" = ribbon ]; then mark_fallback; mode=nomask; fi
+    if apply "$back" $mode; then
+        say "The $to dock did not start. The $back dock is on." >&2
+    else
+        say "The $to dock did not start and the $back dock could not be restored." >&2
+    fi
+    return 1
+}
+
+# Classic stands in for a Ribbon that is still the saved choice. The next Ribbon sign-in takes the spaces switcher
+# out of the bar again.
+mark_fallback() {
+    sign_in > "$FALLBACK_DONE"
+    mkdir -p "$(dirname "$FALLBACK_MARK")"
+    printf 'The Ribbon Dock stopped; Classic is on.\n' > "$FALLBACK_MARK"
+    rm -f "$SPACES_DONE"
+}
+
+fallback() {
+    # A switch by hand that failed has already put the other dock back.
+    [ "$(current)" = ribbon ] || return 0
+    # at most once per sign-in, and never back to Ribbon
+    if fell_back; then say "fallback already ran in this sign-in"; return 0; fi
+    mark_fallback
+    pins_to_classic
+    if apply classic nomask; then
+        # systemd would refuse the Ribbon for the rest of its three minutes, also in a sign-in that follows at once
+        sc reset-failed "$RIBBON" >/dev/null 2>&1
+        spaces on
+        say "dock: classic (fallback; saved choice unchanged)"
+    else
+        say "The Classic dock did not start either." >&2
+        return 1
+    fi
+}
+
+# Called by each dock's ExecCondition= at sign-in, so only the right one starts even though both are enabled:
+# Ribbon when it is the saved choice (and has not already fallen back in this sign-in), Classic when it is the
+# saved choice or the fallback ran.
+should_run() {
+    # Starts of an earlier sign-in do not count: signing out and in a few times is not a crash.
+    id=$(sign_in)
+    if [ ! -e "$COUNTED" ]; then
+        printf '%s\n' "$id" > "$COUNTED"
+    elif [ "$(cat "$COUNTED")" != "$id" ]; then
+        printf '%s\n' "$id" > "$COUNTED"
+        sc reset-failed "$RIBBON" "$CLASSIC" >/dev/null 2>&1
+    fi
+    case ${1:-} in
+        ribbon) [ "$(current)" = ribbon ] && ! fell_back ;;
+        classic) [ "$(current)" = classic ] || fell_back ;;
+        *) return 2 ;;
+    esac
+}
+
+ribbon_position() { v=$(sed -n 's/^Position=//p' "$RC" 2>/dev/null | head -n 1); case $v in Left | left) echo left ;; *) echo centre ;; esac; }
+classic_position() {
+    conf=$(crystal_conf | head -n 1)
+    v=$([ -n "$conf" ] && sed -n 's/^position=//p' "$conf" | head -n 1)
+    case $v in 2) echo left ;; 3) echo right ;; *) echo bottom ;; esac
+}
+
+position() {
+    which=${1:-}; val=${2:-}
+    case $which in
+        ribbon)
+            case $val in
+                "") ribbon_position ;;
+                centre | left) kwriteconfig6 --file "$RC" --group General --key Position "$([ "$val" = left ] && echo Left || echo Centre)" ;;
+                *) die "ribbon position: centre or left" ;;
+            esac ;;
+        classic)
+            case $val in
+                "") classic_position ;;
+                bottom | left | right)
+                    n=1; [ "$val" = left ] && n=2; [ "$val" = right ] && n=3
+                    crystal_conf | while IFS= read -r conf; do kwriteconfig6 --file "$conf" --group General --key position "$n"; done ;;
+                *) die "classic position: bottom, left or right" ;;
+            esac ;;
+        *) die "usage: nizho-dock-switch position ribbon [centre|left] | position classic [bottom|left|right]" ;;
+    esac
+}
+
+# restart [classic] [--wait]: "classic" does nothing while the Ribbon is on (the look changes only Classic's colours; the
+# Ribbon follows by itself). --wait returns when the restart is over, 0 if one dock runs.
+restart() {
+    wait=
+    for a in "$@"; do
+        case $a in
+            classic) [ "$(sc is-active "$RIBBON" 2>/dev/null)" = active ] && return 0 ;;
+            --wait) wait=1 ;;
+            *) die "usage: nizho-dock-switch restart [classic] [--wait]" ;;
+        esac
+    done
+    if [ -z "$wait" ]; then sc --no-block restart "$RESTART"; return; fi
+    sc restart "$RESTART" >/dev/null 2>&1      # fails when a later change took over; that one is waited for below
+    i=0
+    while [ "$i" -lt 200 ]; do
+        case $(sc show "$RESTART" -p ActiveState -p Job 2>/dev/null) in *Job=[0-9]* | *activating*) i=$((i + 1)); sleep 0.1 ;; *) break ;; esac
+    done
+    case $(running) in ribbon | classic) return 0 ;; *) return 1 ;; esac
+}
+
+# Run by nizho-dock-restart.service. try-restart leaves a dock that is off alone, and takes one that is still starting;
+# one that is just between its stop and its start reads the new settings anyway.
+restart_now() {
+    sleep 0.4
+    lock
+    sc reset-failed "$RIBBON" "$CLASSIC" >/dev/null 2>&1
+    sc try-restart "$RIBBON" "$CLASSIC"
+}
+
+status() {
+    say "choice=$(current)"
+    say "ribbon_position=$(ribbon_position)"
+    say "classic_position=$(classic_position)"
+    say "running=$(running)"
+    if [ -f "$FALLBACK_MARK" ]; then say "fallback=yes"; else say "fallback=no"; fi
+}
+
+case "${1:-}" in
+    ribbon) lock; switch ribbon ;;
+    classic) if [ "${2:-}" = --fallback ]; then lock; fallback; else lock; switch classic; fi ;;
+    position) shift; if [ -n "${2:-}" ]; then lock; fi; position "$@" ;;
+    restart) shift; restart "$@" ;;
+    restart-now) restart_now ;;
+    status) status ;;
+    should-run) should_run "${2:-}" ;;
+    *) die "usage: nizho-dock-switch ribbon | classic [--fallback] | restart | position | status | should-run ribbon|classic" ;;
+esac

@@ -15,6 +15,12 @@ on:
       - "scripts/test-focus.py"
       - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -191,6 +197,12 @@ on:
       - "scripts/test-focus.py"
       - "scripts/test-crest-cover.py"
       - "scripts/test-dock-start.py"
+      - "scripts/test-dock-switch.py"
+      - "scripts/test-dock-live.py"
+      - "desktop/nizho-ribbon-dock/**"
+      - "system/nizho-dock-switch"
+      - "system/nizho-dock-spaces"
+      - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
@@ -380,6 +392,10 @@ jobs:
         run: python3 -I scripts/test-crest-cover.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
+      - name: Test the dock switch (Ribbon or Classic, positions, fallback once per sign-in)
+        run: shellcheck system/nizho-dock-switch && sh -n system/nizho-dock-switch && python3 -I scripts/test-dock-switch.py
+      - name: Test that the Ribbon Dock takes the spaces switcher out of the top bar and Classic puts it back
+        run: shellcheck system/nizho-dock-spaces && sh -n system/nizho-dock-spaces && python3 -I scripts/test-dock-spaces.py
       - name: Test the change that makes the clipboard history paste
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
@@ -604,6 +620,11 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+      - name: Test the Ribbon Dock's shapes, overflow, motion and launcher mark
+        run: |
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_ribbon.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_motion.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_launcher.qml
       - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
         run: |
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml

@@ -69,6 +69,16 @@ COPY desktop/crystal-dock/nizho-screens.patch desktop/crystal-dock/nizho-look.pa
      desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh /build/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh
 
+# Stage 2b2: the Ribbon Dock (desktop/nizho-ribbon-dock/), a Qt Quick layer-shell dock.
+# The QML ships as files and is read from /usr/share/nizho-ribbon-dock/qml; its default
+# launchers come from the same list Classic's skel config carries.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS ribbon-builder
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtsvg-devel layer-shell-qt-devel kf6-kglobalaccel-devel libpng-devel
+COPY desktop/nizho-ribbon-dock/ /build-ribbon/
+RUN cmake -G Ninja -S /build-ribbon -B /build-ribbon/out -DCMAKE_BUILD_TYPE=Release \
+      -DRIBBON_QML_DIR=/usr/share/nizho-ribbon-dock/qml -DRIBBON_PINS_CONF=/etc/skel/.config/crystal-dock/KDE/panel_1.conf && \
+    cmake --build /build-ribbon/out
+
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS wheel-builder
@@ -191,7 +201,12 @@ COPY system/systemd/plasmashell/50-nizho-memory.conf /usr/lib/systemd/user/plasm
 # unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
 COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
 COPY system/autostart/nizho-privacy-dots.desktop /etc/xdg/autostart/nizho-privacy-dots.desktop
-COPY desktop/crystal-dock/nizho-dock.desktop /etc/xdg/autostart/nizho-dock.desktop
+# Which dock starts is decided by the user services below (nizho-dock-switch); this entry stays as an application
+# file so the dock keeps its Wayland interfaces, but it no longer autostarts.
+COPY desktop/crystal-dock/nizho-dock.desktop /usr/share/applications/nizho-dock.desktop
+COPY desktop/nizho-ribbon-dock/org.nizho.ribbon-dock.desktop /usr/share/applications/org.nizho.ribbon-dock.desktop
+COPY desktop/nizho-ribbon-dock/qml/ /usr/share/nizho-ribbon-dock/qml/
+COPY desktop/nizho-ribbon-dock/assets/ /usr/share/nizho-ribbon-dock/assets/
 COPY desktop/crystal-dock/nizho-dock-start /usr/libexec/nizho-dock-start
 # Meta+D: KDE's own Show Desktop hides the dock too, so a small KWin script minimizes the windows instead,
 # and a login step hands it the key.
@@ -399,6 +414,7 @@ COPY --from=builder /nizho-install/target/x86_64-unknown-linux-musl/release/nizh
 COPY --from=shell-builder /build/target/release/nizho-install-ui /usr/bin/nizho-install-ui
 COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizho.install.policy
 COPY --from=wheel-builder /build/out/nizho-wheel /usr/bin/nizho-wheel
+COPY --from=ribbon-builder /build-ribbon/out/nizho-ribbon-dock /usr/bin/nizho-ribbon-dock
 COPY --from=wheel-builder /build-edit/out/nizho-edit /usr/bin/nizho-edit
 COPY --from=wheel-builder /build-paste/nizho-paste /usr/libexec/nizho-paste
 COPY --from=wheel-builder /build-crest/out/nizho-crest /usr/bin/nizho-crest
@@ -907,6 +923,16 @@ COPY desktop/panels/nizho-panels.service /usr/lib/systemd/user/nizho-panels.serv
 COPY desktop/panels/kwin /usr/share/kwin/scripts/nizho-panels
 RUN chmod 755 /usr/libexec/nizho-panels && systemctl --global enable nizho-panels.service
 
+# The dock: Classic or the Ribbon Dock runs, chosen by nizho-dock-switch (Settings > Appearance > Dock). Both are user
+# services that check the saved choice before they start. Classic is the default; it also takes over, once per sign-in,
+# if a chosen Ribbon keeps failing. (The binary itself comes in with the other built binaries, last.)
+COPY desktop/nizho-ribbon-dock/nizho-ribbon-dock.service desktop/nizho-ribbon-dock/nizho-dock-fallback.service \
+     desktop/nizho-ribbon-dock/nizho-crystal-dock.service desktop/nizho-ribbon-dock/nizho-dock-restart.service \
+     desktop/nizho-ribbon-dock/nizho-dock-spaces.service /usr/lib/systemd/user/
+COPY system/nizho-dock-switch system/nizho-dock-spaces /usr/libexec/
+RUN chmod 755 /usr/libexec/nizho-dock-switch /usr/libexec/nizho-dock-spaces && ln -s ../libexec/nizho-dock-switch /usr/bin/nizho-dock-switch && \
+    systemctl --global enable nizho-ribbon-dock.service nizho-crystal-dock.service nizho-dock-spaces.service
+
 # KDE Connect is off by default: while it runs, it makes the computer visible
 # to phones and computers on the same network. Opening the KDE Connect app
 # still starts it. Its login autostart is hidden, its tray widget is taken out
@@ -1284,7 +1310,7 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-dashboard /usr/bin/nizho-wifi /usr/bin/nizho-update \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
-      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-hotspot /usr/bin/nizho-crest \
+      /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-hotspot /usr/bin/nizho-crest /usr/bin/nizho-ribbon-dock \
       /usr/libexec/nizho-install /usr/bin/nizho-install-ui
 
 # The gestures plugin (desktop/kwin-gestures/). KWin ignores or crashes on a plugin built for

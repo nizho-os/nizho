@@ -1,0 +1,55 @@
+#!/bin/sh
+# nizho-dock-spaces on | off | sync [--again]
+#
+# The Ribbon Dock shows the desktops itself, so the top bar's spaces switcher (org.nizho.spaces) is taken out
+# while the Ribbon is the dock, and put back for Classic. Plasma has no other way to do it than its scripting
+# interface, so this talks to plasmashell.
+#   on     add the spaces switcher to every top bar that has none (before the system tray)
+#   off    remove it from every top bar
+#   sync   once per account: off, if the Ribbon is the saved choice and runs (not after its crash fallback). Called at sign-in; --again ignores the
+#          "already done" mark (the first-run layout calls it, because it adds the switcher after sign-in started).
+# nizho-dock-switch calls on/off when the dock changes.
+set -u
+
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}
+DONE=$CFG/nizho/dock-spaces-done
+SWITCH=${NIZHO_DOCK_SWITCH:-/usr/libexec/nizho-dock-switch}
+SEND=${NIZHO_DBUS_SEND:-dbus-send}
+
+ON='panels().forEach(function (p) { if (p.location != "top") { return; } var w = p.widgets(); if (w.some(function (x) { return x.type == "org.nizho.spaces" || x.type == "org.kde.plasma.pager"; })) { return; } var tray = w.filter(function (x) { return x.type == "org.kde.plasma.systemtray"; })[0]; if (!tray) { return; } var a = p.addWidget("org.nizho.spaces"); try { a.index = tray.index; } catch (e) {} });'
+OFF='panels().forEach(function (p) { if (p.location != "top") { return; } p.widgets().forEach(function (x) { if (x.type == "org.nizho.spaces") { x.remove(); } }); });'
+
+# plasmashell may still be starting at sign-in: wait for its name on the session bus (up to 20 s, or
+# NIZHO_SPACES_WAIT half seconds: a switch in Settings does not wait for a shell that is not there)
+ready() {
+    i=0
+    while [ "$i" -lt "${NIZHO_SPACES_WAIT:-40}" ]; do
+        "$SEND" --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+            org.freedesktop.DBus.NameHasOwner string:org.kde.plasmashell 2>/dev/null | grep -q "boolean true" && return 0
+        i=$((i + 1)); sleep 0.5
+    done
+    return 1
+}
+
+run() {
+    ready || return 1
+    "$SEND" --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$1" >/dev/null 2>&1
+}
+
+case "${1:-}" in
+    on) run "$ON" ;;
+    off) run "$OFF" ;;
+    sync)
+        [ "${2:-}" = --again ] || { [ -e "$DONE" ] && exit 0; }
+        [ "$(cat "$CFG/nizho/dock" 2>/dev/null)" = ribbon ] || exit 0
+        ready || exit 1
+        "$SWITCH" should-run ribbon || exit 0        # Classic stands in after a crash: the bar keeps its switcher
+        # nizho-panels may still be adding a bar, with a switcher, on a screen without one: let it end (up to 30 s)
+        i=0
+        while [ "$i" -lt 60 ] && ${NIZHO_SYSTEMCTL:-systemctl} --user --quiet is-active nizho-panels.service 2>/dev/null; do
+            i=$((i + 1)); sleep 0.5
+        done
+        run "$OFF" && { mkdir -p "$(dirname "$DONE")" && : > "$DONE"; }
+        ;;
+    *) echo "usage: nizho-dock-spaces on | off | sync [--again]" >&2; exit 2 ;;
+esac
