@@ -30,6 +30,7 @@ pub struct Saved {
     pub wired: bool,
     pub home: bool,
     pub active: bool,
+    pub may: home::May,
     pub address: Option<Address>,
     /// NetworkManager's object for it, which forgetting needs.
     pub profile: Option<String>,
@@ -85,6 +86,7 @@ impl Backend for System {
                     name: n.name,
                     home: n.home,
                     active: n.active,
+                    may: n.may,
                 })
                 .collect()
         });
@@ -483,7 +485,7 @@ impl Wifi {
         let homes: Option<gtk4::Widget> = (!all.is_empty()).then(|| {
             let lines = all.iter().map(|s| {
                 let name = clean(&s.name);
-                parts::control(&name, None, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
+                parts::control(&name, (s.may != home::May::Yes).then(|| home::home_words(s.home, s.may)), &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
             }).collect();
             let title = if open.is_some() { "Home network on your other saved networks" } else { "Home network on your saved networks" };
             parts::explained(title, Some(HOME_WORDS), lines).upcast()
@@ -883,7 +885,8 @@ impl Wifi {
     fn home_switch(&self, saved: &Saved, says: &str, name: &str, busy: bool) -> gtk4::Switch {
         let at_home = parts::switch(says, saved.home);
         at_home.set_widget_name(name);
-        at_home.set_sensitive(!busy);
+        // One marked before that rule can still be turned off.
+        at_home.set_sensitive(!busy && (saved.may.allowed() || saved.home));
         let (weak, uuid) = (Rc::downgrade(&self.inner), saved.uuid.clone());
         at_home.connect_active_notify(move |s| {
             let Some(inner) = weak.upgrade() else { return };
@@ -897,7 +900,7 @@ impl Wifi {
     /// what is so on the network in use.
     fn choices(&self, saved: &Saved, busy: bool, in_use: bool) -> gtk4::Widget {
         let at_home = self.home_switch(saved, "Home network", "k:home", busy);
-        let mut facts = vec![parts::control("Home network", Some(if saved.home { home::HOME_ON } else { home::HOME_OFF }), &at_home)];
+        let mut facts = vec![parts::control("Home network", Some(home::home_words(saved.home, saved.may)), &at_home)];
         if let Some(address) = &saved.address {
             let real = parts::switch("Use this computer's real address", *address == Address::Real);
             real.set_widget_name("k:real");

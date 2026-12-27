@@ -181,6 +181,7 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
@@ -363,6 +364,7 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/NetworkManager/60-nizho-home"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:

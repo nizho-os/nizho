@@ -3357,7 +3357,7 @@ mod sidebar_tests {
         };
         // KDE Connect runs and the rule is open; the network is not marked as home yet.
         script("pgrep", "exit 0");
-        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tCafe\\n'");
+        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tyes\\tCafe\\n'");
         std::fs::write(dir.join("state"), "on\n").unwrap();
         std::env::set_var("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()));
         std::env::set_var("NIZHO_PHONE_STATE", dir.join("state"));
@@ -3376,7 +3376,7 @@ mod sidebar_tests {
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON_NO_HOME);
         window.set_content(None::<&gtk4::Widget>);
-        script("home", "printf '1\\twifi\\tyes\\tyes\\tCafe\\n'");
+        script("home", "printf '1\\twifi\\tyes\\tyes\\tyes\\tCafe\\n'");
         settle();
         window.set_content(Some(&group));
         settle();

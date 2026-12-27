@@ -189,6 +189,7 @@ COPY system/nizho-hotspot-devices /usr/libexec/nizho-hotspot-devices
 COPY system/polkit/org.nizho.hotspot-devices.policy /usr/share/polkit-1/actions/org.nizho.hotspot-devices.policy
 COPY system/dbus-1-org.nizho.Hotspot.service /usr/share/dbus-1/services/org.nizho.Hotspot.service
 COPY system/NetworkManager/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot
+COPY system/NetworkManager/60-nizho-home /usr/lib/NetworkManager/dispatcher.d/no-wait.d/60-nizho-home
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # How the bar widgets start programs: apps in a systemd unit of their own, short commands time-limited
@@ -1161,6 +1162,9 @@ COPY --from=files / /
 RUN chmod 755 /usr/libexec/nizho-hotspot-devices /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot && \
     ln -s no-wait.d/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot && \
     test -x /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot && \
+    chmod 755 /usr/lib/NetworkManager/dispatcher.d/no-wait.d/60-nizho-home && \
+    ln -s no-wait.d/60-nizho-home /usr/lib/NetworkManager/dispatcher.d/60-nizho-home && \
+    test -x /usr/lib/NetworkManager/dispatcher.d/60-nizho-home && \
     grep -q '^EnvironmentFile=-\?/etc/sysconfig/wpa_supplicant' /usr/lib/systemd/system/wpa_supplicant.service && \
     grep -q 'OTHER_ARGS' /usr/lib/systemd/system/wpa_supplicant.service && \
     grep -q '^OTHER_ARGS="[^"]*"$' /etc/sysconfig/wpa_supplicant && \

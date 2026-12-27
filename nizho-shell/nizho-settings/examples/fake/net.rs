@@ -2,7 +2,7 @@
 //! reads or changes anything on the computer.
 
 use crate::bluetooth::{Backend as BluetoothBackend, Ops};
-use crate::home::Address;
+use crate::home::{Address, May};
 use crate::wifi::{Backend as WifiBackend, Read, Saved};
 use nizho_bluetooth::bluez::{Adapter, Ask, Device, Paired, Request, Snapshot};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
@@ -50,7 +50,7 @@ impl Wifi {
             Self::network("Print room", 20, Security::Psk, false, None),
         ] };
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
-            uuid: uuid.into(), name: name.into(), wired, home, active, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
+            uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
             listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
