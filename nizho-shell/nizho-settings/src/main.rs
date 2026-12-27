@@ -4,6 +4,7 @@ use nizho_update::status::{next_step, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
+use wallpaper_now::Now;
 
 mod activity;
 mod address;
@@ -37,6 +38,7 @@ mod sound;
 mod split;
 mod sun_place;
 mod typing;
+mod wallpaper_now;
 mod wifi;
 #[cfg(test)]
 #[path = "../examples/fake/mod.rs"]
@@ -882,22 +884,65 @@ fn default_wallpaper_label(look: &str) -> String {
     }
 }
 
+/// The wallpaper on the desktop. What Settings recorded counts only while it is newer than Plasma's own file.
+fn wallpaper_now() -> Now {
+    let file = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
+    let recorded = match recorded_wallpaper() {
+        r if r.is_empty() => None,
+        r if r == RIBBON => Some(Now::Ribbon),
+        r => Some(Now::Picture(r)),
+    };
+    let since = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    wallpaper_now::now(since.zip(recorded))
+}
+
+/// True when the desktop has Nizho's own wallpaper and nobody picked one: it changes with the look.
+fn wallpaper_follows_look() -> bool {
+    recorded_wallpaper().is_empty() && match wallpaper_now() {
+        Now::Ribbon => true,
+        Now::Picture(p) => is_default_wallpaper(&p),
+        Now::Other | Now::Unknown => false,
+    }
+}
+
+fn wallpaper_now_label() -> String {
+    match wallpaper_now() {
+        Now::Ribbon => RIBBON_LABEL.to_string(),
+        Now::Picture(p) => wallpaper_label(&p),
+        Now::Other => "Another kind of wallpaper, set in Plasma's own settings".to_string(),
+        Now::Unknown => "Couldn't be read from the desktop".to_string(),
+    }
+}
+
+/// After the desktop got the wallpaper that goes with `look`.
+fn set_default_wallpaper(row: &adw::ActionRow, look: &str) {
+    let label = default_wallpaper_label(look);
+    wallpaper_now::set_here(if label == RIBBON_LABEL { Now::Ribbon } else { Now::Picture(label.clone()) });
+    row.set_subtitle(&label);
+}
+
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let b = page_box("Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
 
-    let current_path = match recorded_wallpaper().as_str() {
-        "" => default_wallpaper_label(current_look()),
-        RIBBON => RIBBON_LABEL.to_string(),
-        file => wallpaper_label(file),
-    };
-
     let wp_row = adw::ActionRow::new();
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
-    wp_row.set_title("Wallpaper set here");
-    wp_row.set_subtitle(&current_path);
+    wp_row.set_title("On the desktop now");
+    wp_row.set_subtitle(&wallpaper_now_label());
+    // Plasma writes this file some seconds after a wallpaper is picked in its own page.
+    let watch = gtk4::gio::File::for_path(wallpaper_now::plasma_file())
+        .monitor_file(gtk4::gio::FileMonitorFlags::WATCH_MOVES, None::<&gtk4::gio::Cancellable>).ok();
+    if let Some(watch) = &watch {
+        let row = wp_row.downgrade();
+        watch.connect_changed(move |_, _, _, _| if let Some(row) = row.upgrade() { row.set_subtitle(&wallpaper_now_label()); });
+    }
+    // The row keeps the watch for as long as it lives.
+    wp_row.connect_map(move |row| {
+        let _ = &watch;
+        row.set_subtitle(&wallpaper_now_label());
+    });
     let wp_img = parts::icon("image", 20, "ic");
     wp_row.add_prefix(&wp_img);
     group.add(&wp_row);
@@ -1026,7 +1071,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             let note = note.clone();
             let reselect = reselect.clone();
             glib::spawn_future_local(async move {
-                let look = current_look();
+                let (look, follows) = (current_look(), wallpaper_follows_look());
                 let ok = gtk4::gio::spawn_blocking(move || {
                     Command::new("/usr/libexec/nizho-apply-look").arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
@@ -1037,8 +1082,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 note.set_subtitle(ACCENT_NOTE);
-                if recorded_wallpaper().is_empty() {
-                    wp.set_subtitle(&default_wallpaper_label(look));
+                if follows {
+                    set_default_wallpaper(&wp, look);
                 }
             });
         });
@@ -1051,6 +1096,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             let wp = wp.clone();
             let (lb, db) = (lb.clone(), db.clone());
             glib::spawn_future_local(async move {
+                let follows = wallpaper_follows_look();
                 let ok = gtk4::gio::spawn_blocking(move || {
                     Command::new("/usr/libexec/nizho-apply-look").arg(look).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
@@ -1061,8 +1107,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                if recorded_wallpaper().is_empty() {
-                    wp.set_subtitle(&default_wallpaper_label(look));
+                if follows {
+                    set_default_wallpaper(&wp, look);
                 }
             });
         });
@@ -2883,7 +2929,7 @@ fn reset_wallpaper(row: adw::ActionRow) {
                 .unwrap_or(false)
         }).await.unwrap_or(false);
         if ok {
-            row.set_subtitle(&default_wallpaper_label(look));
+            set_default_wallpaper(&row, look);
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -2944,7 +2990,7 @@ fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
 /// What a picked file is called: the name in the list for Nizho's own, the path for yours.
 fn wallpaper_label(path: &str) -> String {
     nizho_wallpapers(std::path::Path::new("/usr/share/wallpapers"), false).into_iter()
-        .find(|w| w.pick == path)
+        .find(|w| wallpaper_now::is_pick(path, &w.pick))
         .map_or_else(|| path.to_string(), |w| w.name)
 }
 
@@ -2983,12 +3029,13 @@ fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
     let mark = {
         let tiles = tiles.clone();
         move || {
-            let mut now = recorded_wallpaper();
-            if now.is_empty() {
-                now = RIBBON.into();
-            }
+            let now = wallpaper_now();
             for (pick, b) in tiles.iter() {
-                let on = *pick == now;
+                let on = match &now {
+                    Now::Ribbon => pick == RIBBON,
+                    Now::Picture(p) => wallpaper_now::is_pick(p, pick),
+                    Now::Other | Now::Unknown => false,
+                };
                 if on { b.add_css_class("chosen") } else { b.remove_css_class("chosen") }
                 b.update_state(&[gtk4::accessible::State::Selected(Some(on))]);
             }
@@ -3065,6 +3112,7 @@ fn apply_ribbon(row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), RIBBON);
+            wallpaper_now::set_here(Now::Ribbon);
             row.set_subtitle(RIBBON_LABEL);
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
@@ -3082,6 +3130,7 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
             let _ = std::fs::write(conf.join("wallpaper"), &path);
+            wallpaper_now::set_here(Now::Picture(path.clone()));
             row.set_subtitle(&wallpaper_label(&path));
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
