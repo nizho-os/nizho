@@ -150,6 +150,8 @@ list.ai-list > row:focus-visible {{ outline: 2px solid {faint}; outline-offset: 
 list.ai-list.separators > row:not(:last-child) {{ border-bottom: 1px solid {line}; }}
 .ai-ok {{ font-size: 16px; color: {ok}; font-weight: 600; }}
 
+.ai-keyfield:focus-visible {{ outline: 2px solid {faint}; outline-offset: 2px; border-radius: 10px; }}
+.ai-first:focus-visible {{ outline: none; }}
 .ai-key {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 20px; color: {fg}; background-color: {hover}; border-radius: 10px; padding: 16px 20px; letter-spacing: 1px; }}
 .ai-log {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 12px; color: {faint}; }}
 expander.ai-adv title {{ font-size: 15px; color: {muted}; min-height: 32px; padding: 4px 0; }}

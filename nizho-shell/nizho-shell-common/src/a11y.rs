@@ -29,10 +29,20 @@ pub fn name_drop_down(drop: &gtk4::DropDown, what: &str) {
     name(drop, what);
 }
 
-/// All the text on screen in `w`, top to bottom, one sentence after the other.
+/// Keeps a secret that is on screen, such as a recovery key, from a screen reader and out of [`words`].
+/// Call it before the widget is shown. The role is what does it: GTK 4.22 still hands over the text of a
+/// label whose state is "hidden" (measured).
+pub fn keep_silent(w: &(impl IsA<gtk4::Accessible> + IsA<gtk4::Widget>)) {
+    w.set_accessible_role(gtk4::AccessibleRole::Presentation);
+    w.add_css_class(SILENT);
+}
+
+const SILENT: &str = "a11y-silent";
+
+/// All the text on screen in `w`, top to bottom, one sentence after the other, without what is kept silent.
 pub fn words(w: &impl IsA<gtk4::Widget>) -> String {
     fn collect(w: &gtk4::Widget, out: &mut String) {
-        if !w.is_visible() {
+        if !w.is_visible() || w.has_css_class(SILENT) {
             return;
         }
         if let Some(l) = w.downcast_ref::<gtk4::Label>() {

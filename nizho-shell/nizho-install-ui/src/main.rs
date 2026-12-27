@@ -13,7 +13,7 @@
 mod backend;
 mod look;
 mod power;
-use nizho_shell_common::motion;
+use nizho_shell_common::{a11y, motion};
 #[path = "../../nizho-oobe/src/ridge.rs"]
 #[allow(dead_code)]
 mod ridge;
@@ -98,6 +98,77 @@ fn label(text: &str, class: &str) -> gtk4::Label {
     l
 }
 
+/// The recovery key as it stands on the screen. A screen reader finds a button here and not the key:
+/// it would read the key to the whole room. Each press of Enter or Space reads one group.
+fn key_field(shown: &str) -> gtk4::Overlay {
+    let key = label(shown, "ai-key");
+    // The mouse can still select it; the focus goes to the button around it.
+    key.set_selectable(true);
+    key.set_can_focus(false);
+    a11y::keep_silent(&key);
+    // An overlay, because a box passes the focus on to what is in it and never has it.
+    let field = gtk4::Overlay::builder().accessible_role(gtk4::AccessibleRole::Button).focusable(true).child(&key).build();
+    field.add_css_class("ai-keyfield");
+    a11y::name(&field, "Read the recovery key aloud");
+    field.update_property(&[gtk4::accessible::Property::Description(
+        "Recovery key, hidden from the screen reader until you ask. People near you can hear it.",
+    )]);
+    // 0: nothing said yet. 1: the warning was said. 2 and up: that group, counted from 2.
+    let said = Rc::new(Cell::new(0));
+    let keys = gtk4::EventControllerKey::new();
+    let (at, from, text) = (said.clone(), field.clone(), shown.to_string());
+    keys.connect_key_pressed(move |_, k, _, _| {
+        use gtk4::gdk::Key;
+        match k {
+            Key::Return | Key::KP_Enter | Key::ISO_Enter | Key::space => at.set(if at.get() > groups(&text).len() { 2 } else { at.get() + 1 }),
+            Key::Left if at.get() > 1 => {}
+            _ => return glib::Propagation::Proceed,
+        }
+        power::announce(&from, &key_speech(&text, at.get()));
+        glib::Propagation::Stop
+    });
+    field.add_controller(keys);
+    // The next person to come here is warned again.
+    let focus = gtk4::EventControllerFocus::new();
+    focus.connect_leave(move |_| said.set(0));
+    field.add_controller(focus);
+    field
+}
+
+fn groups(key: &str) -> Vec<&str> {
+    key.split(['-', '\n']).filter(|g| !g.is_empty()).collect()
+}
+
+/// What is said for a press on the recovery key: first a warning without the key, then one group at a time.
+fn key_speech(key: &str, press: usize) -> String {
+    let groups = groups(key);
+    let n = groups.len();
+    match press.checked_sub(2).and_then(|i| groups.get(i).map(|g| (i + 1, g))) {
+        None => format!("People near you will hear the recovery key. It has {n} groups, with a dash between them. Each press of Enter reads one group. Left arrow reads it again. Press Enter to start."),
+        Some((i, group)) => {
+            let letters: Vec<String> = group.chars().map(String::from).collect();
+            let end = if i == n { " That was the last group." } else { "" };
+            format!("Group {i} of {n}: {}.{end}", letters.join(", "))
+        }
+    }
+}
+
+/// Lets `part` take the focus once, when its page opens, so that a screen reader starts with it. After
+/// that Tab passes it by, as before.
+fn read_first(part: &gtk4::Overlay, then: &str) {
+    a11y::name(part, &format!("{} {then}", a11y::words(part)));
+    part.set_focusable(true);
+    part.add_css_class("ai-first");
+    let focus = gtk4::EventControllerFocus::new();
+    let p = part.downgrade();
+    focus.connect_leave(move |_| {
+        if let Some(p) = p.upgrade() {
+            glib::idle_add_local_once(move || p.set_focusable(false));
+        }
+    });
+    part.add_controller(focus);
+}
+
 fn clear(b: &gtk4::Box) {
     while let Some(c) = b.first_child() {
         b.remove(&c);
@@ -107,10 +178,12 @@ fn clear(b: &gtk4::Box) {
 /// A page: title, subtitle, body, in a centred column at most 680px wide that scrolls when
 /// the screen is short. Same shape as the setup's pages (motion.rs looks for `oobe-page`).
 fn page(title: &str, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    // A named group: a screen reader says the page's title, and the text in it, when the focus comes into it.
+    let col = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).accessible_role(gtk4::AccessibleRole::Group).build();
     col.add_css_class("oobe-page");
     sub.set_margin_top(sp(14));
     body.as_ref().set_margin_top(sp(36));
+    a11y::name(&col, title);
     col.append(&label(title, "oobe-title"));
     col.append(sub);
     col.append(body);
@@ -421,6 +494,7 @@ impl App {
         let us = keymaps.iter().position(|k| k == "us").unwrap_or(0);
         keymap.set_selected(us as u32);
         let wbody = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
+        a11y::name_drop_down(&keymap, "Keyboard layout");
         wbody.append(&label("Keyboard layout", "ai-section"));
         wbody.append(&keymap);
         wbody.append(&label("The layout you will type the disk PIN or passphrase with when the computer starts.", "oobe-note"));
@@ -465,6 +539,7 @@ impl App {
         again.set_show_peek_icon(true);
         again.set_property("placeholder-text", "Type it again");
         again.add_css_class("oobe-field");
+        a11y::name(&again, "Type it again");
         pass_box.append(&pass);
         pass_box.append(&again);
         let enc_note = label("", "oobe-note");
@@ -704,6 +779,7 @@ impl App {
             if let Some(parts) = parts {
                 motion::play(parts);
             }
+            a.arrive(name);
         };
         match (animate, self.pages.visible_child()) {
             (true, Some(old)) => motion::exit(&old, switch),
@@ -712,6 +788,59 @@ impl App {
         self.step_lbl.set_text(&if i < 5 { format!("{} of 5", i + 1) } else { String::new() });
         self.err.set_visible(false);
         self.refresh();
+    }
+
+    /// Puts the focus where the page starts, or says the page when its content comes later. Before,
+    /// the focus was lost with the old page and nothing told a screen reader that the page changed.
+    fn arrive(&self, name: &str) {
+        let Some(page) = self.pages.child_by_name(name) else { return };
+        match name {
+            "where" if self.where_body.child_focus(gtk4::DirectionType::TabForward) => {}
+            "check" | "where" | "review" => {
+                self.back.grab_focus();
+                self.tell_page(name);
+            }
+            "failed" | "done" => {
+                if self.next.is_sensitive() {
+                    self.next.grab_focus();
+                    self.tell_page(name);
+                } else {
+                    // A recovery key is on the page. The focus goes to the text above it, never to the key or
+                    // its tick box: nothing about the key happens by itself or by a key pressed out of habit.
+                    page.child_focus(gtk4::DirectionType::TabForward);
+                    if let Some(text) = gtk4::prelude::GtkWindowExt::focus(&self.window).and_downcast::<gtk4::Label>() {
+                        text.select_region(0, 0);
+                    }
+                }
+            }
+            "encrypt" => {
+                // Back on this page the first field gets the focus, and a screen reader reads what it shows.
+                for field in [&self.pass, &self.again] {
+                    if let Some(text) = field.first_child().and_downcast::<gtk4::Text>() {
+                        text.set_visibility(false);
+                    }
+                }
+                page.child_focus(gtk4::DirectionType::TabForward);
+            }
+            _ => {
+                page.child_focus(gtk4::DirectionType::TabForward);
+            }
+        }
+    }
+
+    /// Tells a screen reader all the text on a page.
+    fn tell_page(&self, name: &str) {
+        if let Some(page) = self.pages.child_by_name(name) {
+            power::announce(&page, &a11y::words(&page));
+        }
+    }
+
+    /// The same for what has just been filled in on page `name`. While the old page is still fading
+    /// there is nothing to say: `arrive` tells the whole page.
+    fn tell_filled(&self, name: &str, body: &gtk4::Box) {
+        if self.pages.visible_child_name().as_deref() == Some(name) {
+            power::announce(body, &a11y::words(body));
+        }
     }
 
     /// Buttons for the current page and state.
@@ -733,6 +862,7 @@ impl App {
                     (true, false) => backend::passphrase_problem(&self.pass.text(), &self.again.text()),
                 };
                 self.pass.set_property("placeholder-text", if pin { "PIN" } else { "Passphrase" });
+                a11y::name(&self.pass, if pin { "PIN" } else { "Passphrase" });
                 self.use_pass.set_sensitive(st.encrypt);
                 self.enc_sub.set_text(if pin {
                     "Nizho keeps your files and settings on an encrypted partition. When the computer starts, its TPM security chip unlocks it after you type this PIN, as long as Secure Boot is set up as it is now. At the end of the install you get a recovery key, for when the chip can't unlock it."
@@ -741,11 +871,15 @@ impl App {
                 });
                 let typed = !self.pass.text().is_empty() || !self.again.text().is_empty();
                 let show_problem = typed && problem.is_some();
-                self.enc_note.set_text(match (problem, typed) {
+                let note = match (problem, typed) {
                     (Some(p), true) => p,
                     _ if pin => "At least 6 characters. Digits are quickest to type; letters work too.",
                     _ => "At least 8 characters. A few unrelated words are easier to type and remember than a short password.",
-                });
+                };
+                if show_problem && self.enc_note.text() != note {
+                    power::announce(&self.enc_note, note);
+                }
+                self.enc_note.set_text(note);
                 self.enc_note.set_css_classes(&[if show_problem { "oobe-err" } else { "oobe-note" }]);
                 ("Continue", problem.is_none())
             }
@@ -831,6 +965,7 @@ impl App {
                 self.check_view.replace(Some(CheckView::new(r, &self.check_body)));
             }
             Said::Refused(m) | Said::Failed(m) => {
+                power::announce(&self.check_body, &m);
                 self.check_body.append(&label(&m, "oobe-err"));
                 self.check_body.append(&label("Nothing was changed. You can check again, or continue: the installer still checks each disk before it writes.", "oobe-note"));
             }
@@ -876,6 +1011,7 @@ impl App {
     fn restart(&self) {
         if let Err(e) = backend::restart() {
             self.err.set_text(&format!("Could not restart ({e}). Hold the power button to turn the computer off."));
+            power::announce(&self.next, &self.err.text());
             self.err.set_visible(true);
         }
     }
@@ -914,6 +1050,7 @@ impl App {
             Err(m) => {
                 self.where_body.append(&label(&m, "oobe-err"));
                 self.where_body.append(&label("Go back and continue to read the disks again.", "oobe-note"));
+                self.tell_filled("where", &self.where_body);
                 return;
             }
         };
@@ -962,6 +1099,8 @@ impl App {
                 card.add_css_class("ai-danger");
             }
             card.set_child(Some(&inner));
+            // Without this a screen reader says only "toggle button", for the choice of which disk to erase.
+            a11y::name(&card, &a11y::words(&inner));
             card.set_group(group.as_ref());
             if group.is_none() {
                 group = Some(card.clone());
@@ -987,6 +1126,9 @@ impl App {
             st.choices = choices;
         }
         self.refresh();
+        if self.name() == "where" && !self.where_body.child_focus(gtk4::DirectionType::TabForward) {
+            self.tell_filled("where", &self.where_body);
+        }
         if self.preview.is_some() {
             self.auto();
         }
@@ -1048,6 +1190,7 @@ impl App {
             Said::Refused(m) | Said::Failed(m) => {
                 self.review_body.append(&label(&m, "oobe-err"));
                 self.review_body.append(&label("Go back to pick another option.", "oobe-note"));
+                self.tell_filled("review", &self.review_body);
                 return;
             }
         };
@@ -1113,6 +1256,8 @@ impl App {
         self.review_power.replace(Some(line));
         self.st.borrow_mut().plan = Some(p);
         self.refresh();
+        // The focus stays on Back: the next button is the one that changes the disk.
+        self.tell_filled("review", &self.review_body);
         if self.preview.is_some() {
             self.auto();
         }
@@ -1266,6 +1411,9 @@ impl App {
                 st.step_start = Some((k, std::time::Instant::now()));
             }
         }
+        if !self.step_rows[k].text.has_css_class("now") {
+            power::announce(&self.log_lbl, STEPS[k].1);
+        }
         for (i, r) in self.step_rows.iter().enumerate() {
             r.text.remove_css_class("now");
             r.text.remove_css_class("done");
@@ -1289,9 +1437,7 @@ impl App {
         // Two lines of four groups; the dashes are part of the key when it is typed.
         let groups: Vec<&str> = k.split('-').collect();
         let shown = if groups.len() == 8 { format!("{}-\n{}", groups[..4].join("-"), groups[4..].join("-")) } else { k.to_string() };
-        let key = label(&shown, "ai-key");
-        key.set_selectable(true);
-        kb.append(&key);
+        kb.append(&key_field(&shown));
         kb.append(&label(
             if tpm {
                 "Nizho asks for this key when the TPM chip can't unlock the disk: for example after Secure Boot is turned off or its keys change, or if the disk is moved to another computer. Type it with the dashes. Write it down or take a photo, and keep it away from this computer. It is shown only now."
@@ -1350,6 +1496,7 @@ impl App {
                     let name = e.split_once(' ').map(|(_, n)| n).unwrap_or(e);
                     checked.append(&dot_line(&format!("The start-up entry “{name}” is in place."), "create"));
                 }
+                let checked = gtk4::Overlay::builder().accessible_role(gtk4::AccessibleRole::Group).child(&checked).build();
                 self.done_body.append(&checked);
                 {
                     let mut st = self.st.borrow_mut();
@@ -1357,6 +1504,7 @@ impl App {
                     st.key_saved = false;
                 }
                 if let Some(k) = &o.recovery_key {
+                    read_first(&checked, "Your recovery key is next. Press Tab to go to it.");
                     self.done_body.append(&self.key_box(k, tpm));
                 }
                 let view = self.st.borrow().plan.as_ref().map(|p| p.windows_view.clone()).unwrap_or_default();
@@ -1490,6 +1638,20 @@ impl App {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_recovery_key_is_said_only_after_a_warning_and_in_groups() {
+        // Made up.
+        let key = "cbdefghi-jklnrtuv-cccccccc-bbbbbbbb-\ndddddddd-eeeeeeee-ffffffff-gggggggg";
+        for press in [0, 1] {
+            let text = key_speech(key, press);
+            assert!(text.contains("People near you"), "{text}");
+            assert!(groups(key).iter().all(|g| !text.contains(g)), "{text}");
+        }
+        assert_eq!(key_speech(key, 2), "Group 1 of 8: c, b, d, e, f, g, h, i.");
+        assert_eq!(key_speech(key, 9), "Group 8 of 8: g, g, g, g, g, g, g, g. That was the last group.");
+        assert_eq!(key_speech("abcd-efgh", 3), "Group 2 of 2: e, f, g, h. That was the last group.");
+    }
 
     /// The label with exactly this text, if it is on screen.
     fn shown(w: &impl IsA<gtk4::Widget>, text: &str) -> Option<gtk4::Label> {
