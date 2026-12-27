@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -I
+"""Takes link types that no web page needs to open away from the apps that registered them.
+
+The browser may hand a link to the app that opens it, and the desktop does not ask when only one app can.
+These types start a terminal program that connects somewhere, run a LibreOffice command, or open a document
+from a server in LibreOffice. The apps stay installed and still open their files. For apps installed later,
+system/nizho-firefox makes the desktop ask. Run while the image is built, after the apps are installed:
+
+    nizho-link-types /usr/share/applications/mimeinfo.cache /etc/xdg/mimeapps.list
+"""
+import sys
+
+TYPES = ("ssh", "telnet", "rlogin", "vnd.libreoffice.command", "vnd.libreoffice.cmis",
+         "vnd.sun.star.webdav", "vnd.sun.star.webdavs")
+HEADER = "[Removed Associations]"
+
+
+def removed(cache):
+    apps = dict(line.split("=", 1) for line in cache.splitlines() if "=" in line)
+    keys = [f"x-scheme-handler/{name}" for name in TYPES]
+    return [f"{key}={apps[key]}" for key in keys if key in apps]
+
+
+def main(cache_path, list_path):
+    with open(cache_path, encoding="utf-8") as f:
+        lines = removed(f.read())
+    with open(list_path, encoding="utf-8") as f:
+        if HEADER in f.read():
+            sys.exit(f"{list_path} already has {HEADER}")
+    with open(list_path, "a", encoding="utf-8") as f:
+        f.write("\n".join(["", HEADER, *lines]) + "\n")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

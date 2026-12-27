@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import socket
 import stat
@@ -35,6 +36,7 @@ PROXY_RULES = [
     f'--call={_DESK}=org.freedesktop.portal.ScreenCast.SelectSources{_PATH}',
     f'--call={_DESK}=org.freedesktop.portal.ScreenCast.Start{_PATH}',
     f'--call={_DESK}=org.freedesktop.portal.ScreenCast.OpenPipeWireRemote{_PATH}',
+    f'--call={_DESK}=org.freedesktop.portal.OpenURI.SchemeSupported{_PATH}',
     f'--call={_DESK}=org.freedesktop.DBus.Properties.Get{_PATH}',
     f'--call={_DESK}=org.freedesktop.DBus.Properties.GetAll{_PATH}',
     f'--call={_DESK}=org.freedesktop.portal.Request.Close{_PATH}/request/*',
@@ -42,6 +44,9 @@ PROXY_RULES = [
     f'--broadcast={_DESK}=org.freedesktop.portal.Request.*{_PATH}/request/*',
     f'--broadcast={_DESK}=org.freedesktop.portal.Session.*{_PATH}/session/*',
 ]
+
+# Added only when the desktop was told to ask about terminal and LibreOffice links.
+OPEN_LINKS = f'--call={_DESK}=org.freedesktop.portal.OpenURI.OpenURI{_PATH}'
 
 # Names the browser may take on the desktop's bus. Never for a private session.
 OWN_NAMES = ['--own=org.mozilla.firefox.*', '--own=org.mpris.MediaPlayer2.firefox.*']
@@ -99,7 +104,8 @@ if '--info-fd' in args:
         fake.chmod(0o755)
         # Stands in for the desktop's answer about light or dark.
         busctl = self.bin / 'busctl'
-        busctl.write_text('#!/bin/sh\n[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
+        busctl.write_text('#!/bin/sh\ncase "$*" in *" SetPermission "*) exit "${FAKE_NO_STORE:-0}";; esac\n'
+                          '[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
         busctl.chmod(0o755)
         # Stands in for the user's service manager: notes the unit and runs the command.
         scope = self.bin / 'systemd-run'
@@ -169,7 +175,7 @@ os.execvp(args[0], args)
         expected = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR',
                     'WAYLAND_DISPLAY', 'MOZ_ENABLE_WAYLAND', 'MOZ_LEGACY_HOME', 'PULSE_SERVER'}
         if PORTAL:
-            expected.add('DBUS_SESSION_BUS_ADDRESS')
+            expected |= {'DBUS_SESSION_BUS_ADDRESS', 'GIO_USE_PORTALS'}
         self.assertEqual(names, expected)
         self.assertNotIn('synthetic-secret', args)
         self.assertIn('--new-session', args)
@@ -440,7 +446,10 @@ os.execvp(args[0], args)
         self.assertIn((f'{runtime}/doc/by-app/{APP_ID}', f'{runtime}/doc'), self.pairs(args, '--bind'))
         # The identity file belongs to the proxy alone.
         self.assertNotIn('/.flatpak-info', args)
-        self.assertNotIn('--ro-bind-data', args)
+        # Links go to the desktop: the lists of apps lose their link types, and nothing else is handed over.
+        lists = [dst for _, dst in self.pairs(args, '--ro-bind-data')]
+        self.assertLessEqual(set(lists), {'/usr/share/applications/mimeinfo.cache', '/usr/share/applications/mimeapps.list'})
+        self.assertEqual(args[args.index('GIO_USE_PORTALS') + 1], '1')
 
     @needs_portal
     def test_the_proxy_runs_in_its_own_bubblewrap_as_the_named_app_with_a_narrow_filter(self):
@@ -461,7 +470,7 @@ os.execvp(args[0], args)
         self.assertEqual(rest[2], f'unix:path={HOST_BUS}')
         self.assertRegex(rest[3], rf'^{self.folder}/proxy-\d+$')
         rules = rest[4:]
-        self.assertEqual(sorted(rules), sorted(PROXY_RULES + OWN_NAMES))
+        self.assertEqual(sorted(rules), sorted(PROXY_RULES + [OPEN_LINKS] + OWN_NAMES))
 
     @needs_portal
     def test_remembered_answers_are_forgotten_at_start_and_close_unless_another_firefox_runs(self):
@@ -494,6 +503,25 @@ os.execvp(args[0], args)
         self.assertEqual(told, [f'DeletePermission sss devices camera {APP_ID}'] * 2)
 
     @needs_portal
+    def test_the_desktop_is_told_to_ask_about_terminal_links_or_no_link_leaves(self):
+        self.plain_home()
+        log = self.root / 'busctl.log'
+        (self.bin / 'busctl').write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$*" in *" SetPermission "*) exit "$FAKE_NO_STORE";; esac\nexit 1\n')
+        types = runpy.run_path(str(REPO / 'system' / 'nizho-link-types'))['TYPES']
+        for extra, app in (((), APP_ID), (('--private-session',), APP_ID + '.Private')):
+            log.write_text('')
+            self.env['FAKE_NO_STORE'] = '0'
+            self.run_wrapper(*extra)
+            told = [line.split('PermissionStore ')[-1] for line in log.read_text().splitlines() if 'SetPermission' in line]
+            self.assertEqual(told, [f'SetPermission sbssas desktop-used-apps true x-scheme-handler/{name} {app} 3  0 2147483647' for name in types])
+            self.assertIn(OPEN_LINKS, self.calls()[-2])
+            self.env['FAKE_NO_STORE'] = '1'
+            result = self.run_wrapper(*extra)
+            self.assertIn('links to other apps are off', result.stderr)
+            self.assertNotIn(OPEN_LINKS, self.calls()[-2])
+            self.assertIn('--filter', self.calls()[-2])
+
+    @needs_portal
     def test_a_private_session_does_not_own_firefox_names(self):
         self.plain_home()
         self.run_wrapper('--private-session')
@@ -513,6 +541,7 @@ os.execvp(args[0], args)
         block = block[:block.index('\n    )\n')]
         lines = [line.strip().strip("'") for line in block.splitlines() if line.strip() and not line.strip().startswith('#')]
         self.assertEqual(lines, PROXY_RULES)
+        self.assertEqual(re.findall(r"rules\+=\('(--call=\S+)'\)", text), [OPEN_LINKS])
         self.assertNotIn('--see', text)
         self.assertNotIn('--talk', text)
         self.assertEqual(re.findall(r"'(--own=[^']+)'", text), OWN_NAMES)
@@ -583,6 +612,12 @@ os.execvp(args[0], args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((self.home / PROFILE / 'kept').read_text(), 'kept\n')
+        if PORTAL and os.path.isfile('/usr/share/applications/mimeinfo.cache'):
+            lists = ('cd /usr/share/applications; cat mimeinfo.cache | grep -c "^x-scheme-handler/"; '
+                     'grep -c "^text/plain=" mimeinfo.cache; true')
+            result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', lists], env=self.env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.stdout.split(), ['0', '1'], result.stderr)
         display = 'for n in /dev/dri/card*; do [ -e "$n" ] || continue; (exec 3<"$n") 2>/dev/null && echo "opened $n"; done; true'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', display], env=self.env,
                                 capture_output=True, text=True, timeout=30)
@@ -654,8 +689,8 @@ class RealFilterTests(unittest.TestCase):
         ('/session/a/b', 'org.freedesktop.portal.Session.Close'): True,
         ('/request/a/b', 'org.freedesktop.portal.Request.Close'): True,
         ('', 'org.freedesktop.portal.Settings.ReadOne'): False,
-        ('', 'org.freedesktop.portal.OpenURI.OpenURI'): False,
-        ('', 'org.freedesktop.portal.OpenURI.SchemeSupported'): False,
+        ('', 'org.freedesktop.portal.OpenURI.OpenURI'): True,
+        ('', 'org.freedesktop.portal.OpenURI.SchemeSupported'): True,
         ('', 'org.freedesktop.portal.OpenURI.OpenFile'): False,
         ('', 'org.freedesktop.portal.OpenURI.OpenDirectory'): False,
         ('', 'org.freedesktop.portal.RemoteDesktop.CreateSession'): False,
@@ -678,7 +713,7 @@ class RealFilterTests(unittest.TestCase):
             (root / 'run.sh').write_text(f"""
 {sys.executable} "$1/portal.py" org.freedesktop.portal.Desktop > "$1/ready" & P=$!
 mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
-xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, *own])} 3>"$1/up" & X=$!
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, OPEN_LINKS, *own])} 3>"$1/up" & X=$!
 read -r -N1 -t 5 -u 4 _
 for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
 {asks}
@@ -712,7 +747,7 @@ kill $P $X
             (root / 'run.sh').write_text(f"""
 {sys.executable} "$1/player.py" org.mpris.MediaPlayer2.other > "$1/ready" & P=$!
 mkfifo "$1/up"; exec 4<>"$1/up"  # the proxy stops when this end closes
-xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, *own])} 3>"$1/up" & X=$!
+xdg-dbus-proxy --fd=3 "$DBUS_SESSION_BUS_ADDRESS" "$1/proxy" {' '.join("'" + r + "'" for r in [*PROXY_RULES, OPEN_LINKS, *own])} 3>"$1/up" & X=$!
 read -r -N1 -t 5 -u 4 _
 for i in $(seq 50); do grep -q ready "$1/ready" && break; sleep 0.1; done
 {asks}
@@ -866,10 +901,30 @@ console.log(JSON.stringify(all));'''
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['media.webrtc.camera.allow-pipewire'], {'Value': True, 'Status': 'default'})
 
+    def test_links_go_to_the_desktop_which_also_knows_the_default_browser(self):
+        policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
+        self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.mime-handler'], {'Value': 1, 'Status': 'default'})
+        self.assertIs(policies['DontCheckDefaultBrowser'], True)
+
     def test_policies_send_the_file_dialog_through_the_portal(self):
         policies = json.loads((REPO / 'system' / 'firefox-policies.json').read_text())['policies']
         self.assertEqual(policies['Preferences']['widget.use-xdg-desktop-portal.file-picker'],
                          {'Value': 1, 'Status': 'default'})
+
+
+class LinkTypeTests(unittest.TestCase):
+    def test_terminal_and_command_links_lose_their_app_and_others_keep_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache, apps = Path(folder) / 'mimeinfo.cache', Path(folder) / 'mimeapps.list'
+            cache.write_text('[MIME Cache]\nx-scheme-handler/ssh=a.desktop;b.desktop;\nx-scheme-handler/vscode=c.desktop;\n'
+                             'x-scheme-handler/vnd.libreoffice.command=d.desktop;\ntext/plain=e.desktop;\n')
+            apps.write_text('[Default Applications]\ntext/plain=e.desktop\n')
+            tool = Path(__file__).resolve().parents[1] / 'system' / 'nizho-link-types'
+            command = [sys.executable, '-I', str(tool), str(cache), str(apps)]
+            subprocess.run(command, check=True)
+            self.assertEqual(apps.read_text(), '[Default Applications]\ntext/plain=e.desktop\n\n[Removed Associations]\n'
+                             'x-scheme-handler/ssh=a.desktop;b.desktop;\nx-scheme-handler/vnd.libreoffice.command=d.desktop;\n')
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
 
 class DesktopFileTests(unittest.TestCase):

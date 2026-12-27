@@ -1216,6 +1216,9 @@ RUN systemctl disable rsyslog.service atd.service && \
 # override it in Dolphin (Open with... > Remember) or System Settings > Default Applications; their
 # ~/.config/mimeapps.list wins. Fails the build if something already ships /etc/xdg/mimeapps.list.
 RUN test ! -e /etc/xdg/mimeapps.list && printf '%s\n' '[Default Applications]' 'application/vnd.microsoft.portable-executable=org.nizho.windows-app.desktop' 'application/x-msdownload=org.nizho.windows-app.desktop' 'application/x-ms-dos-executable=org.nizho.windows-app.desktop' 'application/x-msi=org.nizho.windows-app.desktop' 'application/x-rpm=org.nizho.rpm.desktop' 'application/vnd.debian.binary-package=org.nizho.other-package.desktop' 'application/vnd.appimage=org.nizho.other-package.desktop' 'application/x-iso9660-appimage=org.nizho.other-package.desktop' > /etc/xdg/mimeapps.list
+# Links the browser may not hand to an app: terminal connections and LibreOffice commands and server links (system/nizho-link-types).
+COPY system/nizho-link-types /tmp/nizho-link-types
+RUN python3 -I /tmp/nizho-link-types /usr/share/applications/mimeinfo.cache /etc/xdg/mimeapps.list && rm /tmp/nizho-link-types
 # Session lock screen (Meta+L): the Nizho clock placement. The script stops the build if Plasma's file changed.
 COPY desktop/lockscreen /tmp/lockscreen
 RUN python3 -I /tmp/lockscreen/nizho-lockscreen-patch.py && rm -r /tmp/lockscreen
