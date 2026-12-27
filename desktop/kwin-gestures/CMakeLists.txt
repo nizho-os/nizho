@@ -7,7 +7,7 @@ include(CTest)
 
 # The decision logic has no KWin dependency, so its test builds anywhere.
 add_executable(test_decision test_decision.cpp)
-target_compile_features(test_decision PRIVATE cxx_std_17)
+target_compile_features(test_decision PRIVATE cxx_std_20)
 if(BUILD_TESTING)
     add_test(NAME decision COMMAND test_decision)
 endif()
