@@ -1,7 +1,9 @@
 # Proprietary NVIDIA driver as an opt-in image
 
-Status on 2026-12-23: **experimental, built, never started on a laptop with an NVIDIA card.** CI built an image from the
-branch `test/nvidia-image` on 2026-12-22. It is not published and not part of `main`. The text below is the plan from
+Status on 2026-12-27: **experimental, tried on one laptop, not published.** A private test image ran on an HP Victus 15
+(RTX 3050, Secure Boot off, from a USB stick). The desktop, a 3D test and video worked. Sleep did not work, and the screen
+stayed black after waking. Both were repaired by hand on that stick and then worked; the repairs have not been tried as part of an image yet
+([what was seen](TEST-LOG.md#checked-on-2026-12-27-private-nvidia-test-image)). It is not part of `main`. The text below is the plan from
 before that build.
 
 ## Why it is not in the default image

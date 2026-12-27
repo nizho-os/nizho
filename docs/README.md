@@ -18,7 +18,7 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **Proposal**: changing the image signing key (not implemented) |
 | [`RELEASE-GATE.md`](RELEASE-GATE.md) | **Proposal**: testing an image before it becomes `latest` (not implemented) |
-| [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **When we shipped DP1** — the gate it had to pass |
+| [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **The exit list for DP1**, which was never filled in |
 | [`RELEASE-NOTES-DP1.md`](RELEASE-NOTES-DP1.md) | **What's in DP1** — and its honest known issues |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | **What changed** — release by release |
 | [`TESTED-LAPTOPS.md`](TESTED-LAPTOPS.md) | **Which laptops have had an install** — recorded facts only |

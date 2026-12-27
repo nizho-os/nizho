@@ -36,7 +36,7 @@ particular app works.
   areweanticheatyet.com for the title before you move. Nizho has not been tested with games.
 - **NVIDIA graphics.** Nizho uses the open driver. The proprietary NVIDIA driver is not included,
   so expect lower performance and higher power use on NVIDIA cards, and no CUDA. An image with that driver is
-  experimental: built, never started on a laptop with an NVIDIA card, and not published.
+  experimental and not published. It ran on one laptop on 27 December 2026; sleep and the screen after waking needed repairs by hand that have not been tried as part of an image yet ([what was seen](TEST-LOG.md#checked-on-2026-12-27-private-nvidia-test-image)).
 - **Printers, Wi-Fi, Bluetooth, sleep.** These depend on your hardware. Nizho has been installed on one real
   laptop ([what was tested](HARDWARE.md)). Try it from a USB stick before you install.
 - **Video and audio formats.** Fedora's media libraries leave out some patented formats. If a file

@@ -13,14 +13,19 @@
 
 <p align="center">Listed on <a href="https://origintech.live/products/nizho-os">Origin Tech</a></p>
 
-> **Where Nizho stands on 23 December 2026: a developer preview.**
+> **Where Nizho stands on 27 December 2026: a developer preview.**
 >
 > - **What it is:** a desktop Linux made from Fedora 44 and KDE Plasma, with privacy settings that are on from the start.
 > - **What works today:** it installs next to Windows with the disk encrypted, checks its privacy settings about once a
 >   minute, and refuses a system update that does not carry Nizho's signature.
 > - **On one laptop:** a test build, newer than the public image (commit `9e8abd5`), installed from the USB installer on a
 >   Nokia PureBook X14 with Secure Boot on. Nizho and Windows both start. Sound, camera, Bluetooth, sleep and updates have
->   not been tried by hand there yet.
+>   not been tried by hand on that laptop yet.
+> - **On a second laptop, from a USB stick:** a newer test build (commit `f404c1f`) on an HP Victus 15, for one evening
+>   (25 December 2026). One update (started with a test script, not from the Updates app), sign-in, sleep and wake, the
+>   screen lock, Wi-Fi, three-finger swipes and sound were tried there
+>   ([what was seen](docs/TEST-LOG.md#checked-on-2026-12-25-nizho-image-a-second-laptop)). It also slept there for one
+>   night on battery. The public image itself has not been tried on a laptop.
 > - **In virtual machines:** the installer on eight made-up disk layouts, setup, the desktop, a refused update, and
 >   going back by itself after a broken update (the last two with test builds).
 > - **No download yet.** The installer is not published. You can [build it yourself](docs/BUILDING.md).
@@ -36,7 +41,7 @@
 
 ## Tested hardware and known limits
 
-As of 23 December 2026. "VM" means a virtual machine. "ArkaOS build" means a build of the project Nizho was copied from.
+As of 27 December 2026. "VM" means a virtual machine. "ArkaOS build" means a build of the project Nizho was copied from.
 
 | | Tested where |
 |---|---|
@@ -45,22 +50,37 @@ As of 23 December 2026. "VM" means a virtual machine. "ArkaOS build" means a bui
 | Disk PIN and recovery key | The same laptop, and a VM |
 | An update with another signature, or with none, is refused | VM with a Nizho test build (23 December 2026). Not on a laptop |
 | Going back by itself after a broken update | VM with a Nizho test build (23 December 2026); VM and one laptop with ArkaOS builds. Not with the public image itself, and not on a laptop with Nizho |
-| Speakers, microphone, camera, Bluetooth, touchpad gestures, sleep and wake, installing an update, going back | Not tried by hand on the laptop yet |
-| Any other laptop | Not tested with Nizho. An HP Victus 15 ran an ArkaOS build |
-| NVIDIA's own driver | Experimental: an image is built, but it was never started on a laptop with an NVIDIA card and is not published. The normal image uses the open driver |
+| Sound from Firefox, three-finger swipes, sleep and wake, the screen lock, Wi-Fi, installing an update | One laptop (HP Victus 15) for one evening, started from a USB stick, with a test build that is newer than the public image (commit `f404c1f`). The update was started with a test script. Apart from Wi-Fi, not tried by hand on the Nokia yet |
+| Microphone, camera, Bluetooth, going back from the Updates app | Not tried on a laptop with Nizho yet |
+| Any other laptop | Not tested with Nizho |
+| NVIDIA's own driver | Experimental. On 27 December 2026 a private test image with NVIDIA's driver ran on one laptop (HP Victus 15, RTX 3050, Secure Boot off, from a USB stick). The desktop, a 3D test and video worked. Sleep did not work, and the screen stayed black after waking. Both were repaired by hand on that stick and then worked. The repairs have not been tried as part of an image yet, and no image with this driver is published. The normal image uses the open driver |
 
 **Known limits**
 
-- There is no download yet, and no date for one here.
+- There is no download yet. The date is announced here when it is fixed.
 - In the current public image (commit `190a4a3`) an update can fail to apply when you restart; you then stay on the
   version you have. Your network's own DNS server can be asked as well as Quad9, also encrypted. Fixes worked in a VM
   and are not in that image yet. The test build `9e8abd5` has them.
+- In the current public image one three-finger swipe can do two things at once. The fix is not in that image yet. With the
+  test build `f404c1f` the swipes worked on one laptop.
+- Nizho does not keep every choice you make. If you rename the computer outside setup, or turn temporary IPv6 addresses
+  off, it sets them back at its next check, about once a minute (read in the code, not tried).
+- Found by reading the installer's code, and shown in a test with a slowed-down stand-in for the disk step. We do not
+  know of a real install where it happened. After very quick changes of the choice, the installer could follow an
+  earlier choice instead of the one you confirmed. That could be another disk, or erasing the disk instead of
+  installing next to Windows. A repair is written and not in the public image yet. Until then, do not use the
+  installer on a computer that has files you want to keep.
+- On the lock screen, a space pressed while only the clock shows can count as the first character of the password, and the
+  password field does not appear. It was seen on the HP Victus 15 with a test build. Move the pointer to show the field, delete what is in it and type the password again.
 - Going back by itself worked in a VM on a Nizho test build that is newer than the public image. It has not been tried
   with the public image itself, or on a laptop with Nizho.
 - On the Nokia the start order had to be set by hand in the firmware settings after the install. The first start of
   Windows from the Nizho menu showed Windows' recovery screen. After Continue, Windows started. The cause is not known.
 - The start files are not encrypted, and Secure Boot does not check all of them
   ([what that means](docs/THREAT-MODEL.md#the-start-files)).
+- On the HP Victus 15, with the test build `f404c1f`, one long sleep was measured once: 523 minutes with the lid closed, on
+  battery, in the night to 26 December 2026. The laptop woke. It used 1.02 W on average (from 34.55 to 25.68 Wh). It did
+  not reach its deepest power state, as in the short sleeps before. This is one laptop, one night.
 - Hibernate is turned off. Printing, scanning and several monitors have not been tried.
 - More in [what has not been tested](docs/HARDWARE.md#what-we-have-not-tested-at-all).
 
@@ -100,7 +120,7 @@ The kernel is Fedora's. Nizho starts it with extra options
 given back, and a running kernel cannot be changed through the usual ways (lockdown, `integrity`).
 
 > **Read this first.** Nizho is a developer preview. Don't rely on it to
-> protect anything important yet. Nizho has run on one laptop since 23 December 2026, and
+> protect anything important yet. Test builds of Nizho have run on two laptops since 23 December 2026, and
 > nothing here is a security guarantee. See the [threat model](docs/THREAT-MODEL.md) and
 > [SECURITY.md](SECURITY.md).
 
@@ -137,7 +157,7 @@ Details: [Release Notes](docs/RELEASE-NOTES-DP1.md) · [Changelog](CHANGELOG.md)
 The work since DP1 is grouped below. Most of it has been tested in a virtual machine only, and each feature
 says what was and was not tested. The full list is in [docs/FEATURES.md](docs/FEATURES.md).
 
-- **Real hardware, Nizho:** an install next to Windows on one laptop, on 23 December 2026 ([what was seen](docs/TESTED-LAPTOPS.md)).
+- **Real hardware, Nizho:** an install next to Windows on one laptop, on 23 December 2026 ([what was seen](docs/TESTED-LAPTOPS.md)), and a second laptop from a USB stick, on 25 to 27 December 2026 ([what was seen](docs/TEST-LOG.md#checked-on-2026-12-25-nizho-image-a-second-laptop)).
 - **Real hardware, ArkaOS builds:** a USB boot and then an install next to Windows on that same laptop, an install next to Windows on a second one, and what they found.
 - **Installing, updating, rolling back:** an installer ISO with disk encryption (PIN with the TPM chip, or a passphrase, and a recovery key), signed updates, automatic rollback.
 - **Privacy and security:** setting checks, the browser sandbox, app permissions, the firewall.
@@ -147,7 +167,7 @@ says what was and was not tested. The full list is in [docs/FEATURES.md](docs/FE
 - **For developers:** VARA and Git in setup.
 - **Toolbx and the developer container:** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](docs/INSTALLING-SOFTWARE.md).
 
-Still a developer preview: one laptop has run Nizho and two have run ArkaOS builds. The known rough edges are in
+Still a developer preview: test builds of Nizho have run on two laptops, the same two that ran ArkaOS builds before. The known rough edges are in
 [docs/HARDWARE.md](docs/HARDWARE.md), the release validation notes and the field notes.
 
 ### Merged to main on 17 and 18 December (#16-#22)
@@ -176,11 +196,11 @@ Nizho had not run on real hardware, so none of these pull requests reports a har
 
 What a daily-use desktop needs that Nizho does not do yet, or that nobody has tested:
 
-- **Video and audio formats:** only Fedora's free codecs are installed, so some files (for example H.265 video or AAC audio) may not play. Not tested. VLC is in Install Apps' suggested list (as a sandboxed Flatpak from Flathub) and brings its own codecs, so it should cover most of these files; we have not checked that either.
-- **NVIDIA graphics cards:** there is no proprietary NVIDIA driver, so those cards use the open driver. Not tested.
+- **Video and audio formats:** only Fedora's free codecs are installed, so some files (for example H.265 video or AAC audio) may not play. Not tested. VLC is in App Library's suggested list (as a sandboxed Flatpak from Flathub) and brings its own codecs, so it should cover most of these files; we have not checked that either.
+- **NVIDIA graphics cards:** the public image has no proprietary NVIDIA driver, so those cards use the open driver. What was tried on one laptop is in [HARDWARE.md](docs/HARDWARE.md).
 - **Backing up your files:** rollback protects the system, not your documents. Settings has a Backup page that saves your files, encrypted, to a drive you choose ([details](docs/BACKUP.md)). The tool was tested on a development computer and the page in a virtual machine, not with a real external drive. Nothing warns you if a scheduled backup fails. It is not an offsite backup.
 - **Bringing your files over:** `nizho-import` copies your documents and pictures from a Windows or macOS drive without changing the drive or overwriting your files ([details](docs/IMPORT.md)). It is a command-line tool, tested with temporary folders only, not on real drives. It does not bring apps, browser data or passwords.
-- **Language and keyboard:** setup now asks for both. It has unit tests and a preview render, but has not yet been run in a booted image. We have not checked how much of the desktop is translated into each language.
+- **Language and keyboard:** setup asks for both. Setup ran in a VM and once on a laptop with Nizho test builds; only the language and keyboard used there were tried. We have not checked how much of the desktop is translated into each language.
 - **Never tried:** printing, scanning, webcam, several monitors, Bluetooth pairing, hibernate (the kernel lockdown setting turns it off), suspend on any machine except those two laptops (on the second, the built-in screen can stay black after sleep), and any other hardware. See [docs/HARDWARE.md](docs/HARDWARE.md).
 
 VPN: not tested. The Containerfile names no VPN package, and we have not checked which VPN types the KDE package group brings.
@@ -272,16 +292,16 @@ To build it yourself, see [docs/BUILDING.md](docs/BUILDING.md).
 
 ## Screenshots
 
-There are none yet. The screenshots we had were taken on ArkaOS builds and show the old name and logo. They will be
-retaken from the first Nizho image, after it is built and tested.
+There are none in this README. The ones we had were taken on ArkaOS builds and show the old name and logo. The
+[website](https://nizho-os.github.io/nizhoweb/) has pictures of older Nizho test builds, taken in a virtual machine.
 
 ## Roadmap
 
 <p align="center">
-  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1: first version (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far Nizho on one laptop and ArkaOS builds on two); Beta, RC and 1.0 not started and not dated"/>
+  <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1: first version (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far Nizho test builds and ArkaOS builds on the same two laptops); Beta, RC and 1.0 not started; dates are announced when they are fixed"/>
 </p>
 
-We don't have dates for Beta, RC or 1.0. DP2's final scope is not fixed yet;
+Dates are announced here when they are fixed. DP2's final scope is not fixed yet;
 it depends on what we learn from daily use ([DP2 notes](docs/DP2.md)).
 
 ## Repository
@@ -326,9 +346,8 @@ scripts/                           QA harnesses, make-disk.sh, make-iso.sh, flas
 assets/                            README diagrams
 ```
 
-Research that is not part of the image lives in its own repositories:
-[nizho-agent](https://github.com/nizho-os/nizho-agent), an on-device assistant that asks for your approval before it
-does anything, and [nizho-wm](https://github.com/nizho-os/nizho-wm), a compositor prototype.
+Research that is not part of the image lives in its own repositories, which are private for now:
+nizho-agent, an on-device assistant, meant to ask before it does anything, and nizho-wm, a compositor prototype.
 
 ## Documentation
 

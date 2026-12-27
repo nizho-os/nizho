@@ -4,7 +4,7 @@ The same list opens inside Nizho with **Meta + /** (Meta is the Windows or Super
 can be changed in System Settings › Shortcuts.
 
 "Pressed" means the key was pressed for real in a booted VM on 2026-11-01 and the result was seen to be what is written here, unless the row says otherwise.
-It has not been tried on real hardware.
+The keys have not been tried one by one on real hardware.
 
 | Keys | What it does | Checked |
 |---|---|---|
@@ -41,10 +41,13 @@ Edit with the edit wheel.
 
 | Gesture | What it does | Whose | Checked |
 |---|---|---|---|
-| Three fingers up | Overview of all windows and spaces | Nizho's KWin plugin | Not tried yet (needs a VM run with `scripts/vm/touchpad-swipe.py`, then hardware) |
-| Three fingers down | Show the desktop | Nizho's KWin plugin | Not tried yet |
-| Three fingers left or right | Switch spaces | Plasma's own | Not checked by us |
+| Three fingers up | Overview of all windows and spaces | Nizho's KWin plugin | One laptop, with a newer test build (2026-12-25) |
+| Three fingers down | Show the desktop | Nizho's KWin plugin | One laptop, with a newer test build (2026-12-25) |
+| Three fingers left or right | Switch spaces | Plasma's own | One laptop, with a newer test build (2026-12-25) |
 | Four-finger gestures | Whatever Plasma sets | Plasma's own | Not checked by us |
+
+**Known problem:** in the current public image one three-finger swipe can do two things, for example open the overview and
+show the desktop. The test build has the fix.
 
 The two Nizho gestures need a touchpad that reports three fingers. They can be turned off in
 Settings > Devices > Touchpad gestures, which appears only when a touchpad is found.

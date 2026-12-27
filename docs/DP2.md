@@ -86,10 +86,9 @@ time, not by Nizho.
 
 ## Screenshot grid — historical DP1 capture
 
-Real captures only — no mockups. The full DP1 set was captured live (2026-07-11)
-and archived under `assets/screenshots/dp1/`: desktop, lock screen, wizard,
-launcher, Privacy Dashboard, Privacy Report, Capsule, Settings, Wi-Fi. They show
-the old name and logo, and the README no longer shows them.
+The DP1 set was captured live (2026-07-11). It showed the old name and logo.
+The nine pictures were removed from this repository on 27 December 2026; the git
+history still has them.
 
 ---
 

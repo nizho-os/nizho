@@ -1,6 +1,16 @@
 # Accessibility
 
-This page says what Nizho does for accessibility, what the code audit of 2026-11-10 found, and what nobody has tested. It does not claim that Nizho meets any accessibility standard. Nobody has run a screen reader or a keyboard-only pass over the whole system for this audit.
+This page says what Nizho does for accessibility, what the code audit of 2026-11-10 found, and what nobody has tested. It does not claim that Nizho meets any accessibility standard. Nobody had run a screen reader or a keyboard-only pass for that audit. Part of that was done on 2026-12-23, see the next section.
+
+## Checked on 23 December 2026
+
+The Orca screen reader was run with Nizho's own programs in a test session on a development computer. The code was newer than the public image. What Orca would say was written to a file; nobody listened to it. No person with a disability took part.
+
+- **For now, installing Nizho, setting it up and signing in need a person who can see.** The screen reader can't be turned on there yet.
+- Many controls had no name that Orca could read, or could not be reached with Tab. This was so in setup, the installer, the login screen, Settings, App Library, the format and edit wheels and the editor. The public image does not have the corrections yet.
+- In the picture editor, drawing, free cropping and blacking out a part by hand need a mouse.
+- Most text in Nizho's own programs does not grow with the desktop's font size. Display scaling at 200 % did make it larger.
+- Sound, braille, voice control, the real login screen and a laptop were not tested.
 
 ## What Plasma, Qt and GTK already provide
 
@@ -8,27 +18,23 @@ These come from KDE, Qt and GTK. Nizho does not write them.
 
 | Feature | Where it lives | In the Nizho image |
 | --- | --- | --- |
-| Orca screen reader | `orca` | Probably yes, see below |
-| Speech engine | `speech-dispatcher`, `speech-dispatcher-espeak-ng`, `espeak-ng` | Probably yes, see below |
+| Orca screen reader | `orca` | Yes, from the desktop on |
+| Speech engine | `speech-dispatcher`, `speech-dispatcher-espeak-ng`, `espeak-ng` | Yes |
 | Accessibility bus (AT-SPI) | `at-spi2-core`, `at-spi2-atk` | Probably yes, see below |
 | Braille | `brltty` | Probably yes, see below |
 | Sticky keys, slow keys, bounce keys | Plasma, System Settings, Accessibility | Part of Plasma; not tried by us |
-| Large text | System Settings, Fonts, and display scaling | Part of Plasma; not tried by us with Nizho's own apps |
+| Large text | System Settings, Fonts, and display scaling | Part of Plasma. Most text in Nizho's own programs does not follow the font size; display scaling does make it larger (23 December 2026) |
 | High contrast | A high contrast colour scheme in System Settings | Not checked; Nizho sets its own colour scheme |
-| On-screen keyboard | `plasma-keyboard` (Wayland virtual keyboard) | No, see the gaps |
+| On-screen keyboard | `plasma-keyboard` (Wayland virtual keyboard) | Yes. It is off on a computer without a touchscreen until you turn it on |
 | Reduce animations | System Settings, Animations (written by the Settings app as `AnimationDurationFactor=0`) | Yes, a switch in Nizho Settings |
 
-### Is Orca installed? Unconfirmed
+### Is Orca installed?
 
-The Containerfile does not name `orca`, `speech-dispatcher` or `espeak-ng`. It installs the group `@kde-desktop-environment`. In the Fedora 44 package groups (the `comps-Everything` file of the release repository), that environment lists the group `desktop-accessibility`. That group lists `at-spi2-core`, `at-spi2-atk`, `brltty`, `orca` and `speech-dispatcher` as default packages. `speech-dispatcher` requires `speech-dispatcher-espeak-ng`, which brings `espeak-ng`.
-
-So Orca and a speech engine are expected in the image. This was not confirmed against a built image. The launcher notes in `docs/NIZHO-SHELL-PLAN.md` record an Orca test in a VM on 2026-10-20, which fits. To confirm, run this on the booted image:
+The Containerfile names `orca`, `speech-dispatcher`, `espeak-ng` and `plasma-keyboard`, so a build fails without them. `brltty` comes with the group `@kde-desktop-environment` and is not named. To confirm on a booted image:
 
 ```
 rpm -q orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng at-spi2-core brltty
 ```
-
-If any of them says "not installed", that is the top gap. Add the packages in the table below to the Containerfile install line. This task did not change the Containerfile.
 
 ### Packages worth deciding on
 
@@ -45,7 +51,7 @@ Sizes and licences are from the Fedora 44 release repository metadata. "Installe
 | `plasma-keyboard` 6.6.4 | On-screen keyboard for Wayland | 1.4 MB | several, including LGPL-2.1-only and GPL-3.0-or-later |
 | `brltty` 6.8 | Braille display support | 8.4 MB | LGPL-2.0-or-later AND LGPL-2.1-or-later AND GPL-2.0-or-later |
 
-The on-screen keyboard is not in the `kde-desktop` group, so it is a likely gap. It is also the first thing a person with a touchscreen or a switch device would need. `qt6-qtspeech` is only needed by apps that ask for it. None of these was tested in a Nizho image.
+`qt6-qtspeech` is only needed by apps that ask for it. None of these was tested in a Nizho image.
 
 ## What the audit looked at
 
@@ -58,8 +64,8 @@ The audit read the code of the GTK apps under `nizho-shell/`, the QML under `des
 | nizho-wifi | Refresh button had an icon and no name | Fixed |
 | nizho-wifi | Signal strength was shown as bar glyphs, which a screen reader reads as symbols | Fixed, now spoken as "Signal strength: good" and so on |
 | nizho-bluetooth | Power switch and the "more" menu button had no name | Fixed |
-| nizho-capsule | Favourite star and window close buttons had no name | Fixed; the star name changes between Add and Remove |
-| nizho-capsule | Search result rows opened only with the mouse | Fixed, Enter and Space now open the result; untested on screen |
+| App Library | Favourite star and window close buttons had no name | Fixed; the star name changes between Add and Remove |
+| App Library | Search result rows opened only with the mouse | Fixed, Enter and Space now open the result; untested on screen |
 | nizho-sound | Volume slider had no name | Fixed |
 | nizho-perms, nizho-bluetooth, nizho-wifi | Hard-coded dark-theme colours stayed in Light mode, some under 2:1 | Fixed, now theme colours; not looked at on screen |
 | nizho-oobe | Text scramble effect and the pulsing outline ignored the GTK animation setting; a screen reader could read the random glyphs | Fixed; the setting itself is untested in the setup session |
@@ -95,14 +101,14 @@ SDDM text sits over a wallpaper gradient, so the real ratio depends on the wallp
 
 ### Fixed text sizes (listed, not changed)
 
-Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), Capsule (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. Whether Nizho apps grow with System Settings, Fonts was not tested. Changing them is a design decision, so they are listed only.
+Many CSS strings use `font-size` in px, for example: shared theme (10 to 30 px), App Library (10 to 14 px), Bluetooth, Wi-Fi, Sound, Update, Welcome, Permissions (11 to 36 px), the privacy dots toast (12 px) and the setup (up to 64 px). In GTK, px sizes are not expected to follow the text scale factor the way pt or em do. On 23 December 2026 most text in Nizho's own programs did not grow with System Settings, Fonts. Changing them is a design decision, so they are listed only.
 
 ### Reduce motion
 
 The Settings app stores the switch as `AnimationDurationFactor=0` in `kdeglobals`. KWin and Plasma follow it. Our own widgets:
 
 - Setup (`nizho-oobe`): page changes and, now, the text effect and outline check the GTK animation setting.
-- GTK stack transitions in Capsule and the Dashboard use GTK's own setting.
+- GTK stack transitions in App Library and the Dashboard use GTK's own setting.
 - QML widgets and the SDDM theme use fixed millisecond durations and do not read the factor.
 - The inactive `desktop/nizho-dock` QML dock bounces forever; the Containerfile ships Crystal Dock instead.
 
@@ -110,10 +116,9 @@ Whether the GTK setting follows `AnimationDurationFactor` inside a Plasma sessio
 
 ## What is not tested
 
-- No screen reader was run for this audit. Every accessible name above is a statement about code, not about what Orca says.
+- No screen reader was run for the audit of 2026-11-10. The accessible names in its table are statements about code, not about what Orca says.
 - No real users with disabilities took part.
-- No keyboard-only pass was made on a screen. Tab order, focus visibility and Escape were read in code only.
-- No high contrast scheme, large text setting or scaling was tried with Nizho's own apps.
+- No high contrast scheme was tried with Nizho's own apps. Large text and scaling were tried on 23 December 2026 only, in a test session.
 - The fixes were built and unit tested only. Their look and behaviour on screen were not checked.
 - Hardware was not used.
 
@@ -129,7 +134,7 @@ Start Orca with Super+Alt+S, or run `orca` from a terminal. Use only the keyboar
 6. Settings, any page: press Escape. Does the window close, and does it stay open while you type in a text box?
 7. Wi-Fi: Tab to the refresh button. Does Orca say "Refresh the network list"? Move through the list. Does each row say its signal strength, Secured or Open, and Connected where it applies?
 8. Bluetooth: does the header switch say "Bluetooth" and its state? Does the menu button say "More actions for" and the device name?
-9. Capsule: Tab to a star. Does it say "Add ... as a favourite"? Press Space, does the name change to Remove? Search for an app, arrow to a result, press Enter. Does it start?
+9. App Library: Tab to a star. Does it say "Add ... as a favourite"? Press Space, does the name change to Remove? Search for an app, arrow to a result, press Enter. Does it start?
 10. Sound: Tab to the slider. Does Orca say "Volume" and the value? Do the arrow keys change it?
 11. Privacy Dashboard: does each row say its state in words?
 12. Top bar: Tab to the Spaces switcher with two desktops. Is each one named "Desktop 1, current" and so on? Is the focus outline visible?
@@ -137,6 +142,6 @@ Start Orca with Super+Alt+S, or run `orca` from a terminal. Use only the keyboar
 14. Switch to Light mode. Open Permissions, Bluetooth and Wi-Fi. Is every line readable?
 15. Raise the font size in System Settings, Fonts. Do Nizho apps grow? Note which do not.
 16. Turn on sticky keys in System Settings, Accessibility. Press Shift five times, then press a shortcut such as Ctrl and C one key at a time. Does it work?
-17. Install `plasma-keyboard` in a test image and check that it appears in a text field.
+17. On a computer with a touchscreen, check that the on-screen keyboard appears in a text field.
 
 Write down every step where Orca says nothing, says "unlabelled", or reads symbols. Those are the next fixes.
