@@ -2,7 +2,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
+use nizho_shell_common::gestures;
 use std::path::{Path, PathBuf};
+
+mod tip;
 
 const APP_ID: &str = "org.nizho.welcome";
 
@@ -98,6 +101,11 @@ button.wl-row-btn:hover .wl-row, button.wl-row-btn:focus-visible .wl-row { backg
 button.wl-done { border-radius: 999px; padding: 10px 26px; font-weight: 600;
                  background-color: @window_fg_color; color: @window_bg_color; }
 ";
+
+/// Closes the window that is open, as its own button does; the app ends with its last window.
+fn close_all(app: &adw::Application) {
+    app.windows().iter().for_each(|w| w.close());
+}
 
 fn build_ui(app: &adw::Application) {
     // Follow the desktop look (Light/Dark) instead of forcing dark.
@@ -195,7 +203,7 @@ fn build_ui(app: &adw::Application) {
     done.set_margin_bottom(28);
     done.set_margin_end(40);
     let app_clone = app.clone();
-    done.connect_clicked(move |_| app_clone.quit());
+    done.connect_clicked(move |_| close_all(&app_clone));
 
     let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -209,12 +217,23 @@ fn build_ui(app: &adw::Application) {
     tb.add_bottom_bar(&done);
     window.set_content(Some(&tb));
 
+    // Closed in any way, the first sign-in goes on with the touchpad tip, where it is true.
+    if std::env::args().any(|a| a == FIRST_LOGIN) {
+        let app = app.clone();
+        window.connect_close_request(move |_| {
+            if tip::wanted(&gestures::input_devices(), &tip::kwinrc()) {
+                tip::show(&app);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
     // Esc = dismiss (same as Done)
     let ctl = gtk4::EventControllerKey::new();
     let app2 = app.clone();
     ctl.connect_key_pressed(move |_, key, _, _| {
         if key == gtk4::gdk::Key::Escape {
-            app2.quit();
+            close_all(&app2);
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
