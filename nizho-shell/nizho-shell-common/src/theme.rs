@@ -183,6 +183,10 @@ pub const ADW_OVERRIDES_LIGHT: &str = "
 @define-color destructive_bg_color #c42b1c;
 @define-color destructive_fg_color #ffffff;
 @define-color borders            #e3e6ea;
+/* libadwaita fades secondary text to 55 %, which is 4.2:1 on white; 4.5:1 is the least that is asked for. */
+:root { --dim-opacity: 63%; }
+/* and draws the keyboard ring at half strength, 2.2:1 on white; 3:1 is the least. */
+window *:focus-visible, window entry:focus-within, window spinbutton:focus-within { outline-color: @accent_color; }
 ";
 
 // ── Accent: follow the user's KDE accent, brand green by default ───────────

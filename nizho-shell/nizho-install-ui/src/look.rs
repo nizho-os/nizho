@@ -44,7 +44,7 @@ pub fn css(dark: bool) -> String {
     let (bg, fg, muted, faint, line, hover, pfg, phover, off) = if dark {
         ("#101114", "#f1f1f1", "#a6a6a6", "#8c8c8c", "#3b3e45", "#1c1e22", "#101114", "#d6d6d6", "#3b3e45")
     } else {
-        ("#f3f2ee", "#111111", "#5c5c5c", "#6b6b6b", "#d0cfca", "#e8e7e3", "#f3f2ee", "#2b2b2b", "#d6d5d0")
+        ("#f3f2ee", "#111111", "#5c5c5c", "#666666", "#d0cfca", "#e8e7e3", "#f3f2ee", "#2b2b2b", "#d6d5d0")
     };
     let fieldline = if dark { "#6b6f78" } else { "#7a7a74" };
     let err = if dark { "#ff8a80" } else { "#b42318" };
@@ -102,6 +102,7 @@ button.oobe-back {{
   border: none; box-shadow: none; min-height: 50px; padding: 0 16px; font-size: 16px; border-radius: 999px;
 }}
 button.oobe-back:hover {{ background-color: {hover}; }}
+button.oobe-primary:focus-visible, button.oobe-back:focus-visible, checkbutton.oobe-tool:focus-visible {{ outline: 2px solid {faint}; outline-offset: 2px; }}
 button.oobe-back:disabled {{ color: {faint}; opacity: 0.5; }}
 
 checkbutton.oobe-tool {{ padding: 8px 0; color: {fg}; font-size: 16px; }}

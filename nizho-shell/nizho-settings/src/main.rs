@@ -204,7 +204,7 @@ fn build_ui(app: &adw::Application) {
     list.nizho-nav.searching > row.group-start { margin-top: 0; }
     list.nizho-nav > row:hover { background-color: @row_hover; }
     list.nizho-nav > row:selected { background-color: @row_sel; }
-    list.nizho-nav > row:focus-visible { outline: 2px solid alpha(@accent_color, 0.6); outline-offset: -2px; }
+    list.nizho-nav > row:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
     list.nizho-nav .side-label { font-size: 14px; color: @text_hi; opacity: 0.92; }
     list.nizho-nav > row:selected .side-label { opacity: 1; font-weight: 500; }
     list.nizho-nav .side-icon { color: @text_lo; }
@@ -1027,7 +1027,9 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let presets = nizho_shell_common::theme::listed_accents();
     let mut css = String::from(
         ".accent-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; border: none; }\n\
-         .accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @window_fg_color; }\n",
+         .accent-swatch:checked { box-shadow: 0 0 0 2px @window_bg_color, 0 0 0 4px @window_fg_color; }\n\
+         .accent-swatch:focus-visible { outline: 2px solid @window_fg_color; outline-offset: 2px; }\n\
+         .accent-swatch:checked:focus-visible { outline-offset: 5px; }\n",
     );
     for (name, rgb) in &presets {
         css.push_str(&format!(".accent-swatch-{name} {{ background: {}; }}\n", nizho_shell_common::theme::hex(*rgb)));

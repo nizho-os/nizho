@@ -387,6 +387,7 @@ button.oobe-back {{
   border: none; box-shadow: none; min-height: 50px; padding: 0 16px; font-size: 16px; border-radius: 999px;
 }}
 button.oobe-back:hover {{ background-color: {hover}; }}
+button.oobe-primary:focus-visible, button.oobe-back:focus-visible, checkbutton.oobe-tool:focus-visible {{ outline: 2px solid {faint}; outline-offset: 2px; }}
 
 button.oobe-tile {{
   background: none; background-color: transparent; border-radius: 16px; padding: 10px;
