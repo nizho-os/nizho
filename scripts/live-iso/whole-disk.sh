@@ -100,10 +100,12 @@ S 'cat /run/nizho-install/install.log' > "$OUT/install.log" 2>&1 || true
 S 'efibootmgr -v' > "$OUT/efibootmgr-live.txt" 2>&1 || true
 if [ "$BASE" = window ]; then
   if grep -rqF -e "$PIN" "$OUT/install.log"; then fail "the PIN is in the install log"; fi
-  grep -q -- '--tpm2-with-pin=yes' "$OUT/install.log" || fail "no TPM key with a PIN was added"
   if [ -s "$W/recovery-key" ] && grep -rqF -f "$W/recovery-key" "$OUT"; then fail "the recovery key is in a log"; fi
 fi
 [ "$rc" = 0 ] || fail "the install did not go as expected (exit $rc): $(tail -c 1500 "$OUT/$([ "$BASE" = window ] && echo window.err || echo apply.out)")"
+if [ "$BASE" = window ]; then
+  grep -q 'added a TPM key that needs the PIN' "$OUT/install.log" || fail "no TPM key with a PIN was added"
+fi
 if grep -q "verify FAILED" "$OUT/install.log"; then fail "the installer's own checks failed: $(grep 'verify FAILED' "$OUT/install.log" | head -3)"; fi
 
 # What ran, from the installer's log: every write of a partition table, and on which disk.
