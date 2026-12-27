@@ -22,6 +22,16 @@ pub enum Kind {
     Microphone,
 }
 
+/// How a device is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    BuiltIn,
+    Bluetooth,
+    Usb,
+    /// HDMI or DisplayPort; ALSA does not say which.
+    Screen,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     /// PipeWire's own name for the node; it stays the same when the number does not.
@@ -33,6 +43,15 @@ pub struct Device {
     pub kind: Kind,
     pub bluetooth: bool,
     pub usb: bool,
+    /// None when PipeWire does not say.
+    pub link: Option<Link>,
+    /// Whether PipeWire says what the device is, or `kind` is only the usual case.
+    pub kind_reported: bool,
+    /// How many channels, and where each one is ("FL", "FR", "MONO").
+    pub channels: Option<u32>,
+    pub positions: Vec<String>,
+    /// The part of the sound card in use, in ALSA's words ("Speaker", "Headphones").
+    pub port: Option<String>,
     /// 0.0 to 1.0 and above, on the scale `wpctl` uses. None when not reported.
     pub volume: Option<f64>,
     pub muted: Option<bool>,
@@ -54,11 +73,20 @@ pub struct Stream {
     pub outputs: Vec<String>,
 }
 
+/// A program that is recording from a microphone right now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recording {
+    pub app: String,
+    /// Node names of the inputs it is connected to.
+    pub inputs: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     pub outputs: Vec<Device>,
     pub inputs: Vec<Device>,
     pub streams: Vec<Stream>,
+    pub recordings: Vec<Recording>,
     /// Sound cards and sound devices PipeWire knows of, with or without a usable output.
     pub cards: usize,
 }
@@ -78,13 +106,53 @@ fn number(value: &Value) -> Option<u32> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).and_then(|v| u32::try_from(v).ok())
 }
 
+/// ALSA names both HDMI and DisplayPort outputs "hdmi", in capitals or not.
+fn on_screen_cable(node: &str) -> bool {
+    node.to_lowercase().contains("hdmi")
+}
+
+fn link(direction: Direction, node: &str, form: &str, bus: &str) -> Option<Link> {
+    match bus {
+        "bluetooth" => Some(Link::Bluetooth),
+        _ if node.starts_with("bluez_") => Some(Link::Bluetooth),
+        "usb" => Some(Link::Usb),
+        _ if direction == Direction::Output && on_screen_cable(node) => Some(Link::Screen),
+        "pci" => Some(Link::BuiltIn),
+        _ if form == "internal" => Some(Link::BuiltIn),
+        _ => None,
+    }
+}
+
+/// "FL,FR", "[ FL, FR ]" or a list.
+fn positions(value: &Value) -> Vec<String> {
+    let words = |text: &str| text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+    match value {
+        Value::String(text) => words(text),
+        Value::Array(list) => list.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What the card says is in use for this node: the active route of the same direction and
+/// card profile device.
+fn port(card: Option<&Value>, props: &Value, direction: Direction) -> Option<String> {
+    let place = number(&props["card.profile.device"])?;
+    let want = if direction == Direction::Output { "Output" } else { "Input" };
+    card?["info"]["params"]["Route"]
+        .as_array()?
+        .iter()
+        .find(|r| r["direction"] == want && number(&r["device"]) == Some(place))
+        .and_then(|r| text(r, "description"))
+        .map(str::to_owned)
+}
+
 fn kind(direction: Direction, node: &str, form: &str) -> Kind {
     match (direction, form) {
         (_, "headset" | "hands-free") => Kind::Headset,
         (Direction::Input, _) => Kind::Microphone,
         (_, "headphone") => Kind::Headphones,
         (_, "tv") => Kind::Screen,
-        _ if node.contains("hdmi") => Kind::Screen,
+        _ if on_screen_cable(node) => Kind::Screen,
         _ => Kind::Speakers,
     }
 }
@@ -151,6 +219,35 @@ fn streams(objects: &[Value], outputs: &[Device]) -> Vec<Stream> {
     list
 }
 
+/// The programs recording from a microphone now. One that records what the computer plays
+/// is linked to an output, and is left out.
+fn recordings(objects: &[Value], inputs: &[Device]) -> Vec<Recording> {
+    let mut list: Vec<Recording> = objects
+        .iter()
+        .filter(|o| o["type"] == "PipeWire:Interface:Node" && o["info"]["state"] == "running")
+        .filter(|o| o["info"]["props"]["media.class"] == "Stream/Input/Audio")
+        .filter_map(|o| {
+            let id = number(&o["id"])?;
+            let props = &o["info"]["props"];
+            let mut from: Vec<String> = objects
+                .iter()
+                .filter(|l| l["type"] == "PipeWire:Interface:Link" && number(&l["info"]["input-node-id"]) == Some(id))
+                .filter_map(|l| number(&l["info"]["output-node-id"]))
+                .filter_map(|source| inputs.iter().find(|d| d.id == source))
+                .map(|d| d.node.clone())
+                .collect();
+            from.sort();
+            from.dedup();
+            // An app without a name is still told of.
+            let app = text(props, "application.name").or_else(|| text(props, "node.description")).or_else(|| text(props, "node.name")).unwrap_or("An app").to_owned();
+            (!from.is_empty()).then_some(Recording { app, inputs: from })
+        })
+        .collect();
+    list.sort_by(|a, b| (&a.app, &a.inputs).cmp(&(&b.app, &b.inputs)));
+    list.dedup();
+    list
+}
+
 /// Reads the output of `pw-dump`.
 pub fn parse(dump: &str) -> Result<Graph, String> {
     let objects: Vec<Value> = serde_json::from_str(dump).map_err(|_| "Unrecognized sound state".to_string())?;
@@ -177,7 +274,7 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
         .iter()
         .filter(|o| is(o, "PipeWire:Interface:Device"))
         .filter(|o| o["info"]["props"]["media.class"] == "Audio/Device")
-        .filter_map(|o| Some((number(&o["id"])?, &o["info"]["props"])))
+        .filter_map(|o| Some((number(&o["id"])?, o)))
         .collect();
 
     let mut graph = Graph { cards: cards.len(), ..Graph::default() };
@@ -195,7 +292,7 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
         }
         let card = number(&props["device.id"]).and_then(|want| cards.iter().find(|c| c.0 == want)).map(|c| c.1);
         // A node's own property first, then its card's.
-        let prop = |key: &str| text(props, key).or_else(|| card.and_then(|c| text(c, key)));
+        let prop = |key: &str| text(props, key).or_else(|| card.and_then(|c| text(&c["info"]["props"], key)));
         let form = prop("device.form-factor").or_else(|| prop("device.form_factor")).unwrap_or("");
         let bus = prop("device.bus").unwrap_or("");
         let (volume, muted) = level(o);
@@ -211,6 +308,11 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
                 kind: kind(direction, node, form),
                 bluetooth: bus == "bluetooth" || node.starts_with("bluez_"),
                 usb: bus == "usb",
+                link: link(direction, node, form, bus),
+                kind_reported: !form.is_empty() && !matches!(form, "internal" | "computer") || on_screen_cable(node),
+                channels: number(&props["audio.channels"]).filter(|n| *n > 0),
+                positions: positions(&props["audio.position"]),
+                port: port(card, props, direction),
                 volume,
                 muted,
                 is_default: default.as_deref() == Some(node),
@@ -225,6 +327,7 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
     graph.outputs.sort_by(|a, b| (&a.name, &a.node).cmp(&(&b.name, &b.node)));
     graph.inputs.sort_by(|a, b| (&a.name, &a.node).cmp(&(&b.name, &b.node)));
     graph.streams = streams(&objects, &graph.outputs);
+    graph.recordings = recordings(&objects, &graph.inputs);
     Ok(graph)
 }
 
@@ -412,6 +515,47 @@ mod tests {
         let graph = parse(&dump("x", vec![card, camera, node(70, "buds", "Audio/Sink", json!({ "device.id": 60 }))])).unwrap();
         assert_eq!(graph.cards, 1);
         assert_eq!((graph.outputs[0].kind, graph.outputs[0].bluetooth, graph.outputs[0].usb), (Kind::Headset, true, false));
+    }
+
+    #[test]
+    fn how_a_device_is_connected_and_its_channels_are_read_and_not_guessed() {
+        let card = json!({ "id": 60, "type": "PipeWire:Interface:Device",
+            "info": { "props": { "media.class": "Audio/Device", "device.bus": "pci", "device.form-factor": "internal" },
+                      "params": { "Route": [
+                          { "direction": "Input", "device": 3, "description": "Digital Microphone" },
+                          { "direction": "Output", "device": 9, "description": "HDMI / DisplayPort" },
+                          { "direction": "Output", "device": 3, "description": "Headphones" } ] } } });
+        let graph = parse(&dump("x", vec![
+            card,
+            node(70, "a", "Audio/Sink", json!({ "device.id": 60, "card.profile.device": 3, "audio.channels": 2, "audio.position": "[ FL, FR ]" })),
+            node(71, "b.HDMI1", "Audio/Sink", json!({ "device.id": 60 })),
+            node(72, "bluez_c", "Audio/Sink", json!({ "audio.channels": 1, "audio.position": "MONO" })),
+            node(73, "d", "Audio/Sink", json!({ "audio.position": ["FL", "FR"] })),
+        ])).unwrap();
+        let of = |i: usize| &graph.outputs[i];
+        assert_eq!((of(0).link, of(0).kind_reported, of(0).channels, of(0).port.as_deref()), (Some(Link::BuiltIn), false, Some(2), Some("Headphones")));
+        assert_eq!(of(0).positions, ["FL", "FR"]);
+        assert_eq!((of(1).link, of(1).kind, of(1).kind_reported, of(1).port.as_deref()), (Some(Link::Screen), Kind::Screen, true, None));
+        assert_eq!((of(2).link, of(2).channels), (Some(Link::Bluetooth), Some(1)));
+        assert_eq!((of(3).link, of(3).kind_reported, of(3).channels, of(3).positions.len()), (None, false, None, 2));
+    }
+
+    #[test]
+    fn only_apps_that_record_from_a_microphone_now_are_listed() {
+        let app = |id: u32, name: &str, state: &str| {
+            let mut n = node(id, name, "Stream/Input/Audio", json!({ "application.name": name }));
+            n["info"]["state"] = json!(state);
+            n
+        };
+        let link = |id: u32, from: u32, to: u32| json!({ "id": id, "type": "PipeWire:Interface:Link", "info": { "output-node-id": from, "input-node-id": to } });
+        let graph = parse(&dump("speakers", vec![
+            node(41, "speakers", "Audio/Sink", json!({})),
+            node(51, "mic", "Audio/Source", json!({})),
+            app(80, "Chat", "running"), app(81, "Chat", "running"), app(82, "Paused", "suspended"), app(83, "Desktop recorder", "running"),
+            link(90, 51, 80), link(91, 51, 80), link(92, 51, 81), link(93, 51, 82), link(94, 41, 83),
+        ])).unwrap();
+        assert_eq!(graph.recordings, [Recording { app: "Chat".into(), inputs: vec!["mic".into()] }]);
+        assert!(graph.streams.is_empty());
     }
 
     #[test]

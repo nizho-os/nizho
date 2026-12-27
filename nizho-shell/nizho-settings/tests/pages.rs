@@ -176,6 +176,10 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     parts::install_css();
     let open = |page: &gtk4::Widget| {
         let window = gtk4::Window::builder().default_width(876).default_height(620).child(page).build();
+        // The lines that open another page work only where the application answers.
+        let app = gtk4::gio::SimpleActionGroup::new();
+        app.add_action(&gtk4::gio::SimpleAction::new("show-page", Some(gtk4::glib::VariantTy::STRING)));
+        window.insert_action_group("app", Some(&app));
         window.present();
         settle();
         window
@@ -185,8 +189,9 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     let window = open(sound.widget().upcast_ref());
     let stops = walk(&window);
     let order = [position(&stops, "GtkListBoxRow", "Mullai Buds"), position(&stops, "GtkScale", "Volume"),
-                 position(&stops, "GtkSwitch", "Mute"), position(&stops, "GtkScale", "Firefox"),
-                 position(&stops, "GtkButton", "Play a sound")];
+                 position(&stops, "GtkSwitch", "Mute"), position(&stops, "GtkButton", "Play a sound"),
+                 position(&stops, "GtkScale", "Firefox"), position(&stops, "GtkButton", "Play sound here"),
+                 position(&stops, "GtkListBoxRow", "Before a call"), position(&stops, "GtkButton", "Use this microphone")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} {stops:#?}");
     assert!(stops.iter().all(|s| !s.1.is_empty()), "{stops:#?}");
     // Walking past a row by keyboard does not mark it as the open one.

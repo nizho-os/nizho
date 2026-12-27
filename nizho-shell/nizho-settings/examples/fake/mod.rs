@@ -43,10 +43,10 @@ impl Sound {
         let objects = [
             core,
             r#"{"id":1,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"key":"default.audio.sink","value":{"name":"buds"}},{"key":"default.audio.source","value":{"name":"budsmic"}}]}"#.into(),
-            node(10, "buds", buds, "Audio/Sink", "headphone", 0.64, ""),
-            node(11, "laptop", "Laptop speakers", "Audio/Sink", "speaker", 0.5, ""),
+            node(10, "buds", buds, "Audio/Sink", "headphone", 0.64, r#","device.bus":"bluetooth","audio.channels":2,"audio.position":"FL,FR""#),
+            node(11, "laptop", "Laptop speakers", "Audio/Sink", "internal", 0.5, r#","device.bus":"pci","audio.channels":2,"audio.position":"FL,FR""#),
             node(12, "hdmi-stereo", "Screen speakers", "Audio/Sink", "", 1.0, ""),
-            node(13, "budsmic", "Buds microphone", "Audio/Source", "microphone", 0.8, ""),
+            node(13, "budsmic", "Buds microphone", "Audio/Source", "headset", 0.8, r#","device.bus":"bluetooth","audio.channels":1,"audio.position":"MONO""#),
             node(14, "lapmic", "Laptop microphone", "Audio/Source", "microphone", 0.7, ""),
             node(20, "ff", "ff", "Stream/Output/Audio", "", 0.8, r#","application.name":"Firefox""#),
             node(21, "music", "music", "Stream/Output/Audio", "", 0.45, &format!(r#","application.name":"{app}""#)),

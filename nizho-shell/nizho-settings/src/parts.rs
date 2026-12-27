@@ -315,6 +315,15 @@ pub struct Fact {
     to: Option<(String, String)>,
 }
 
+impl Fact {
+    /// The same line with an icon before it, in step with the lines `link` makes.
+    pub fn with_icon(self, name: &str) -> Fact {
+        self.line.set_spacing(16);
+        self.line.prepend(&icon(name, 20, "ic"));
+        self
+    }
+}
+
 /// A line the page lays out itself (a slider under its name).
 pub fn custom(line: gtk4::Box, height: i32) -> Fact {
     Fact { line, height, to: None }
