@@ -9,6 +9,16 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
@@ -196,6 +206,16 @@ on:
       - "cosign.pub"
       - "system/containers/**"
       - "scripts/test-signing.py"
+      - "scripts/release/**"
+      - "scripts/test-release.py"
+      - "scripts/start-test/**"
+      - "scripts/test-start-test.py"
+      - "scripts/live-iso/qmp.py"
+      - "system/nizho-update-gate"
+      - "system/systemd/bootc-fetch-apply-updates.service.d/**"
+      - ".github/workflows/put-back.yml"
+      - ".github/workflows/watch.yml"
+      - ".github/ISSUE_TEMPLATE/**"
       - "scripts/test-showdesktop.py"
       - "scripts/test-unstick.py"
       - "desktop/kwin-scripts/**"
@@ -391,6 +411,10 @@ jobs:
           cosign-release: v2.4.1
       - name: Test image signing and verification
         run: python3 -I scripts/test-signing.py
+      - name: Test when an update is published, put back or paused, against a made-up registry
+        run: python3 -I scripts/test-release.py
+      - name: Test that the start test stops a broken image, with a made-up machine
+        run: shellcheck scripts/start-test/guest-facts.sh scripts/start-test/install-disk.sh && python3 -I scripts/test-start-test.py
       - name: Test the Meta+D Show Desktop that keeps the dock
         run: python3 -I scripts/test-showdesktop.py
       - name: Test that a stuck browser is freed and nothing else is touched

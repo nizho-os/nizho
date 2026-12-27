@@ -18,8 +18,9 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
 | [`NOT-WORKING-YET.md`](NOT-WORKING-YET.md) | **What is missing or not tested** — a plain list |
 | [`PASSWORD-RESET.md`](PASSWORD-RESET.md) | **A forgotten password** — steps not tested yet |
-| [`KEY-ROTATION.md`](KEY-ROTATION.md) | **Proposal**: changing the image signing key (not implemented) |
-| [`RELEASE-GATE.md`](RELEASE-GATE.md) | **Proposal**: testing an image before it becomes `latest` (not implemented) |
+| [`KEY-ROTATION.md`](KEY-ROTATION.md) | **The signing key** — how it is kept today, and the plan for changing it (not done yet) |
+| [`RELEASE-GATE.md`](RELEASE-GATE.md) | **How an image becomes `latest`** — the start test, the rules, and how to prove them |
+| [`MAINTAINER.md`](MAINTAINER.md) | **What to click** — publish, pause, put a version back |
 | [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **When we shipped DP1** — the gate it had to pass |
 | [`RELEASE-NOTES-DP1.md`](RELEASE-NOTES-DP1.md) | **What's in DP1** — and its honest known issues |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | **What changed** — release by release |

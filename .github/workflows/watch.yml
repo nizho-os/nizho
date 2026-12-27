@@ -1,0 +1,46 @@
+name: Watch
+
+# Notices when updates stop coming out. Four times a day it looks at the last scheduled Image run and at `latest`.
+# A run that failed is started once more. If it fails again, or `latest` is older than 9 days, or updates have been
+# paused for that long, or `latest` is not signed or did not come through the start test, it opens one issue labelled
+# updates-alarm, and closes it when all is well again.
+# GitHub switches scheduled workflows off after 60 days without activity in the repository, this one too.
+
+on:
+  schedule:
+    - cron: "41 1,7,13,19 * * *"
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: "Alarm when latest is older than this many days (0 shows that the alarm works)"
+        required: false
+        default: "9"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write      # start the failed jobs of a run again
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+      - name: Look at the last weekly run and at latest
+        env:
+          MAX_DAYS: ${{ inputs.max_days }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release/release.py watch

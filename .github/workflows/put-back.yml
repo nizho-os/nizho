@@ -1,0 +1,93 @@
+name: Put a version back
+
+# For a bad update: type an older version, and everyone gets that one. It also pauses publishing by opening an
+# issue labelled updates-paused; closing that issue starts updates again. Only people with write access to this
+# repository can start it. No signing key is needed: the signature belongs to the image, not to its name.
+# How to use it: docs/MAINTAINER.md. The rules: scripts/release/release.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to go back to, for example 44.20270125.310"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  # Looks the version up, checks its signature and shows both digests. Changes nothing.
+  check:
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.find.outputs.version }}
+      digest: ${{ steps.find.outputs.digest }}
+      old_version: ${{ steps.find.outputs.old_version }}
+      old_digest: ${{ steps.find.outputs.old_digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+      # The typed text reaches the script as a variable, never as part of this line.
+      - name: Look the version up
+        id: find
+        env:
+          PUT_BACK_VERSION: ${{ inputs.version }}
+        run: python3 -I scripts/release/release.py find-version
+
+  # First the pause, then the change: a weekly run that is about to publish then stops by itself.
+  pause:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - name: Open the issue that pauses updates
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          TO_DIGEST: ${{ needs.check.outputs.digest }}
+          OLD_VERSION: ${{ needs.check.outputs.old_version }}
+          OLD_DIGEST: ${{ needs.check.outputs.old_digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release/release.py pause
+
+  move:
+    needs: [check, pause]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      issues: read
+    concurrency:
+      group: move-latest
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+      - name: Move latest
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          TO_DIGEST: ${{ needs.check.outputs.digest }}
+          OLD_DIGEST: ${{ needs.check.outputs.old_digest }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$ACTOR" --password-stdin
+          python3 -I scripts/release/release.py put-back

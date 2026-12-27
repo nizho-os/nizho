@@ -1,8 +1,12 @@
 name: Image
 
 # Builds the Nizho bootc image, splits it into many small layers so an update
-# downloads only what changed, signs it, and publishes it to
-# ghcr.io/nizho-os/nizho. Installed systems only accept images signed
+# downloads only what changed, signs it, and pushes it to ghcr.io/nizho-os/nizho
+# under names of its own: 44.YYYYMMDD.N and sha-xxxxxxx.N, N being this run's number.
+# Then a virtual machine updates to it (start-test). Installed systems follow the tag
+# `latest`; only the job "publish" moves it, on Mondays, on Thursdays, or when a run is
+# started by hand with "publish now", and only to the image that passed in the same run.
+# See docs/RELEASE-GATE.md. Installed systems only accept images signed
 # with the key whose public half is cosign.pub (see system/containers/).
 # Two signing keys, kept in two GitHub environments: "release" (main only) holds
 # the production key; "candidate" (test/** only) holds a test key whose public half
@@ -27,16 +31,24 @@ on:
       - "assets/**"
       - "**.md"
   schedule:
-    - cron: "17 3 * * 1"   # weekly, to pick up Fedora security updates
+    # These two runs publish: Monday, and Thursday as the second chance. Fedora's security updates come with them.
+    - cron: "17 3 * * 1"
+    - cron: "17 3 * * 4"
   workflow_dispatch:
+    inputs:
+      publish_now:
+        description: "Publish now: give this version to everyone if it passes the start test (main only)"
+        type: boolean
+        default: false
 
+# A new run takes the place of one that waits in the same group. A merge must never push out a waiting weekly
+# run, so on main only merges share a group; every other run on main has its own.
 concurrency:
-  group: image-${{ github.ref }}
+  group: image-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.event_name == 'push' && 'push' || github.run_id) || '' }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  packages: write
+# Each job names the rights it needs.
+permissions: {}
 
 env:
   IMAGE: ghcr.io/nizho-os/nizho
@@ -45,6 +57,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest || steps.push-candidate.outputs.digest }}
+      tag: ${{ steps.names.outputs.version || steps.push-candidate.outputs.tag }}
     # main -> release, test/** -> candidate, anything else (pull requests, other
     # branches) -> no environment, so no signing key is reachable.
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || (startsWith(github.ref, 'refs/heads/test/') && 'candidate' || '') }}
@@ -67,6 +85,8 @@ jobs:
           df -h / /mnt
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
 
       - name: Build
         run: |
@@ -123,30 +143,44 @@ jobs:
           sudo skopeo inspect oci:/var/lib/containers/chunked --format '{{len .Layers}} layers'
           sudo du -sh /var/lib/containers/chunked
 
-      # latest is moved only after the image is signed (last step): installed machines refuse an
-      # unsigned image, so a failed signing must leave latest where it was.
+      # The run's number, and its attempt when it was started again, are part of both names, so no
+      # later build can take them. The step stops if a name is in use all the same.
+      - name: Name this version
+        id: names
+        if: github.ref == 'refs/heads/main'
+        run: python3 -I scripts/release/release.py names
+
+      # latest is not touched in this job.
       - name: Push
+        id: push
         if: github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          VERSION: ${{ steps.names.outputs.version }}
         run: |
-          echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
-          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:sha-${GITHUB_SHA::7}"
+          echo "$TOKEN" | sudo skopeo login ghcr.io -u "$ACTOR" --password-stdin
+          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:$VERSION"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
+          echo "digest=$(sudo cat digest)" >> "$GITHUB_OUTPUT"
 
       # test/* branches publish only to the candidate tags, never to latest, so an image can be made
       # into a disk (Stick image, tag: candidate) and booted before it is merged. Installed machines
       # follow latest and never move to a candidate on their own,
       # and refuse one: candidates carry the candidate key's signature.
       - name: Push candidate
+        id: push-candidate
         if: startsWith(github.ref, 'refs/heads/test/')
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
-          echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$TOKEN" | sudo skopeo login ghcr.io -u "$ACTOR" --password-stdin
           sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:candidate"
           sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
+          echo "digest=$(sudo cat digest)" >> "$GITHUB_OUTPUT"
+          echo "tag=candidate-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/')
@@ -164,6 +198,7 @@ jobs:
           COSIGN_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           verify_key=cosign.pub
@@ -181,7 +216,7 @@ jobs:
             [ "$cand_fp" != "$empty_fp" ] || { echo "::error::could not read the candidate key"; exit 1; }
             [ "$cand_fp" != "$prod_fp" ] || { echo "::error::the production signing key is in the candidate environment; refusing to sign"; exit 1; }
           fi
-          cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
+          cosign login ghcr.io -u "$ACTOR" -p "$TOKEN"
           signed=0
           for try in 1 2 3; do
             if cosign sign -y --key env://COSIGN_PRIVATE_KEY "$IMAGE@$DIGEST"; then signed=1; break; fi
@@ -191,11 +226,156 @@ jobs:
           cosign verify --key "$verify_key" "$IMAGE@$DIGEST" > /dev/null
           echo "Signed: $IMAGE@$DIGEST"
 
-      - name: Publish the signed image
+      - name: Give the signed image its second name
         if: github.ref == 'refs/heads/main'
+        env:
+          VERSION: ${{ steps.names.outputs.version }}
+          SHA_TAG: ${{ steps.names.outputs.sha_tag }}
         run: |
-          ver=44.$(date -u +%Y%m%d)
-          for tag in "$ver" latest; do
-            sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
+          sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$SHA_TAG"
+          printf '### Built %s\nAlso `%s`, `%s`. Not published: that is the job "publish".\n' "$VERSION" "$SHA_TAG" "$DIGEST" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+  # Installs the version people have now in a virtual machine, updates it to the image from the job above, signs in,
+  # checks, goes back, and lets it update to a version after that one (scripts/start-test/). That later version is made
+  # and signed here, with a key of its own, and offered to the machine only. The job holds no secret and may not write
+  # anything: the image is pulled as anyone can. On main it always runs. On test branches only when the name begins
+  # with test/start-, see docs/RELEASE-GATE.md.
+  start-test:
+    needs: build
+    if: github.repository == 'nizho-os/nizho' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/start-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    permissions:
+      contents: read
+    outputs:
+      tested: ${{ steps.result.outputs.tested }}
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Make room (the image is about 12 GB, the disk holds two versions)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift /usr/local/share/boost
+          sudo mkdir -p /mnt/containers /var/lib/containers /mnt/tmp /mnt/disk /mnt/start-test
+          sudo mount --bind /mnt/containers /var/lib/containers
+          df -h / /mnt
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+
+      - name: Install the test tools
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          for try in 1 2 3; do
+            sudo timeout 600 apt-get update -q && sudo timeout 600 apt-get install -y -q qemu-system-x86 qemu-utils socat && break
+            [ "$try" -lt 3 ] || exit 1
+            sleep 30
           done
-          echo "Published: $IMAGE@$DIGEST"
+          sudo modprobe vhost_vsock
+          test -c /dev/kvm
+
+      # Fedora's Secure Boot firmware, the one the Live ISO tests use.
+      - name: Get the firmware
+        run: |
+          mkdir -p "$HOME/ovmf"
+          for try in 1 2 3; do
+            sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
+              'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
+              | tar -x -C "$HOME/ovmf" && break
+            [ "$try" -lt 3 ] || exit 1
+            sleep 30
+          done
+
+      # `latest` is read once, and checked with the key installed computers trust.
+      - name: Install the version people have now
+        run: |
+          skopeo inspect --raw "docker://$IMAGE:latest" > "$RUNNER_TEMP/manifest"
+          old=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
+          cosign verify --key cosign.pub "$IMAGE@$old" > /dev/null
+          echo "OLD_DIGEST=$old" >> "$GITHUB_ENV"
+          sudo bash scripts/start-test/install-disk.sh "$IMAGE@$old" /mnt/disk/nizho.raw
+
+      # Test branches are signed with the candidate key. Its public half goes into the machine only.
+      - name: Update it to the new version, sign in, check, go back, update once more
+        timeout-minutes: 105
+        env:
+          CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
+        run: |
+          extra=()
+          if [[ $GITHUB_REF == refs/heads/test/* ]]; then
+            [ -n "$CANDIDATE_PUB" ] || { echo "::error::CANDIDATE_PUB is not set"; exit 1; }
+            printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
+            extra=(--test-key "$RUNNER_TEMP/candidate.pub")
+          fi
+          sudo TMPDIR=/mnt/tmp python3 -I scripts/start-test/start_test.py \
+            --disk /mnt/disk/nizho.raw --image "$IMAGE" --tag "$TAG" --digest "$DIGEST" --old-digest "$OLD_DIGEST" \
+            --ovmf-code "$HOME/ovmf/OVMF_CODE_4M.secboot.qcow2" --ovmf-vars "$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" \
+            --out /mnt/start-test "${extra[@]}"
+
+      # What the machine itself said it ran, not what it was asked to run. The publish job compares it.
+      - name: Result
+        id: result
+        run: |
+          tested=$(python3 -I -c 'import json; r = json.load(open("/mnt/start-test/result.json")); print(r["digest"] if r["passed"] is True else "")')
+          if [ -z "$tested" ] || [ "$tested" != "$DIGEST" ]; then
+            echo "::error::the start test has no good result for this image"
+            exit 1
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        run: |
+          sudo chmod -R a+rX /mnt/start-test
+          cat /mnt/start-test/summary.md >> "$GITHUB_STEP_SUMMARY" || echo "The start test did not get far enough to write a summary." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
+        with:
+          name: start-test-${{ github.run_attempt }}
+          path: /mnt/start-test/
+          retention-days: 14
+
+  # The only place where an update is given to everyone. The rules are in scripts/release/release.py.
+  # If the start test fails, is skipped or runs out of time, GitHub does not start this job.
+  publish:
+    needs: [build, start-test]
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_now))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      issues: read        # is there an open issue labelled updates-paused?
+    # Shared with "Put a version back": one at a time, and nobody waiting is dropped.
+    concurrency:
+      group: move-latest
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+
+      - name: Move latest to the tested image
+        env:
+          VERSION: ${{ needs.build.outputs.tag }}
+          BUILT: ${{ needs.build.outputs.digest }}
+          TESTED: ${{ needs.start-test.outputs.tested }}
+          PUBLISH_NOW: ${{ inputs.publish_now }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$ACTOR" --password-stdin
+          python3 -I scripts/release/release.py publish
