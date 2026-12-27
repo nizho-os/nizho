@@ -80,6 +80,13 @@ fn build_ui(app: &adw::Application) {
     failed_box.append(&retry_btn);
     col.append(&failed_box);
 
+    // Shown only when nothing new has come for two weeks (status::stopped).
+    let stopped_text = label("", "up-warn");
+    stopped_text.set_margin_top(16);
+    stopped_text.set_selectable(true);
+    stopped_text.set_visible(false);
+    col.append(&stopped_text);
+
     // Shown only while nizho-image-ref-check.service has left a warning in /run.
     let ref_warning = label("", "up-warn");
     ref_warning.set_margin_top(16);
@@ -206,7 +213,7 @@ fn build_ui(app: &adw::Application) {
         let unconfirmed = unconfirmed.clone();
         let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
         let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
-        let ref_warning = ref_warning.clone();
+        let (ref_warning, stopped_text) = (ref_warning.clone(), stopped_text.clone());
         let (failed_box, failed_text) = (failed_box.clone(), failed_text.clone());
         std::rc::Rc::new(move || {
             let failed = nizho_update::status::read_failed();
@@ -217,7 +224,7 @@ fn build_ui(app: &adw::Application) {
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
             let unconfirmed = unconfirmed.clone();
             let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
-            let strong_restart = restart_btn.clone();
+            let (strong_restart, stopped_text) = (restart_btn.clone(), stopped_text.clone());
             let warning = nizho_update::status::read_image_ref_warning();
             ref_warning.set_visible(warning.is_some());
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
@@ -226,6 +233,16 @@ fn build_ui(app: &adw::Application) {
                 let step = res.as_ref().map_or(NextStep::Check, |u| {
                     next_step(u, nizho_update::status::read_failed().as_ref(), found.get())
                 });
+                let words = res.as_ref().ok().and_then(|u| {
+                    let now = gtk4::glib::DateTime::now_utc().ok()?.to_unix();
+                    stopped_sentence(nizho_update::status::stopped(u, nizho_update::status::read_looked(), now)?)
+                });
+                stopped_text.set_visible(words.is_some());
+                // Only when it changed: setting it again would clear what someone has selected in it.
+                let words = words.unwrap_or_default();
+                if stopped_text.label() != words {
+                    stopped_text.set_label(&words);
+                }
                 emphasise(step, &check_btn, &update_btn, &strong_restart);
                 show_status(res, &vals, &restart_btn, &rb_btn, &unconfirmed);
                 if step != NextStep::Restart {
@@ -381,6 +398,23 @@ fn failed_sentence(failed: &nizho_update::status::Failed) -> String {
     };
     format!("{which} did not start properly, so this computer went back to the version before it. \
              It will not be downloaded again unless you ask.")
+}
+
+fn stopped_sentence(why: nizho_update::status::Stopped) -> Option<String> {
+    use nizho_update::status::Stopped;
+    let day = |time: i64| gtk4::glib::DateTime::from_unix_local(time).ok()?.format("%-d %B %Y").ok();
+    // A computer that was only switched off is told how long it has to be on before this means anything.
+    const TRY: &str = "If this computer has been on and online for most of a day since then, something may be wrong. \
+                       Choose Check for updates to see whether it works.";
+    Some(match why {
+        Stopped::NeverLooked(time) => format!(
+            "No automatic check for updates has worked since this computer was set up on {}. {TRY}", day(time)?),
+        Stopped::NotLooking(time) => format!(
+            "The last automatic check for updates that worked was on {}. {TRY}", day(time)?),
+        Stopped::NothingNew(time) => format!(
+            "The newest version this computer knows of was built on {}. A new one normally comes every week, so \
+             updates may have stopped. News about it is at github.com/nizho-os/nizho.", day(time)?),
+    })
 }
 
 type Unconfirmed = std::rc::Rc<std::cell::Cell<Option<(operation::Confirm, bool)>>>;

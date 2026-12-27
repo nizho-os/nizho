@@ -82,9 +82,12 @@ exactly that: we haven't tried it.
   without one. Tested with stand-in files and unit tests only, not yet in a VM or on hardware.
 - **Signed updates from ghcr.io.** GitHub Actions builds the image on pushes to
   `main` that touch more than docs, the website, assets or Markdown files, and
-  once a week. It splits the image into
-  small layers, signs it with cosign and publishes it as
-  `ghcr.io/nizho-os/nizho`. Nizho accepts an image from there only if it
+  on Mondays and Thursdays. It splits the image into
+  small layers, signs it with cosign and uploads it to
+  `ghcr.io/nizho-os/nizho` under a version of its own. Computers get it as an
+  update only from a Monday or Thursday run, or one started by hand with
+  "publish now", and only after a virtual machine has updated to it and started
+  (new, not yet run on GitHub; see [RELEASE-GATE.md](RELEASE-GATE.md)). Nizho accepts an image from there only if it
   is signed with the Nizho key (`cosign.pub`). In a VM on 2026-10-17 an unsigned
   image and an image checked against another key were both refused before
   anything was downloaded, and the signed image installed and booted. A later

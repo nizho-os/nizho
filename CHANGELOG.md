@@ -5,6 +5,8 @@
 The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ### Added
+- The Updates app says when no automatic check for updates has worked for two weeks, or when the
+  checks work but the newest version they found is older than that. Tested with made-up times only.
 - Backup page in Settings and `nizho-backup`: encrypted backups of your files to a
   drive you choose. Tested on a development computer and, for the page, in a VM; not
   with a real drive.
