@@ -5,8 +5,8 @@ other rows are **ArkaOS** installs, the project Nizho comes from. They say somet
 installer's approach and about these machines, but they are not Nizho tests. One install does not
 mean Nizho works on other laptops.
 
-This page is about installing to the internal disk. Booting from a USB stick and what worked
-afterwards is in [HARDWARE.md](HARDWARE.md).
+This page is about installing to the internal disk. On 2026-12-25 a Nizho test build also ran on the HP Victus from a
+USB stick; its disk was not used for that. Booting from a USB stick and what worked afterwards is in [HARDWARE.md](HARDWARE.md).
 
 ## Recorded installs
 

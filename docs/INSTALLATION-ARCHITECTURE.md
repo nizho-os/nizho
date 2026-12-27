@@ -13,7 +13,7 @@ Container image (Containerfile — the OS)
         ▼
 bootc-image-builder
         │
-        ├── qcow2   (DP1 — QEMU/KVM, shipping today)
+        ├── qcow2   (DP1, for QEMU/KVM; not published today)
         ├── raw     (DP2 — dd to disk / USB)
         └── iso     (DP2 — live installer media)
         │

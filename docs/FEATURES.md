@@ -101,7 +101,7 @@ exactly that: we haven't tried it.
   real browser program is present and that bubblewrap runs. It reads the
   installed files. It does not start a browser or test that the sandbox holds.
   When the check fails, the event names the reason.
-- **Firewall on by default.** An Nizho firewall zone rejects connections other
+- **Firewall on by default.** A Nizho firewall zone rejects connections other
   computers try to open to this one. `nizhod` checks the zone's actual rules and
   policies, not just its name. Setup, the dashboard and the tray show the result.
 - **Encrypted DNS, with one exception.** On a network that blocks encrypted DNS
@@ -145,7 +145,7 @@ exactly that: we haven't tried it.
   effect (not in a VM without 3D). It hides only when a window covers it and
   comes back at the bottom edge. Right-click it to keep it always visible or to
   change apps and sizes. It is
-  [Crystal Dock](https://github.com/dangvd/crystal-dock) with an Nizho patch
+  [Crystal Dock](https://github.com/dangvd/crystal-dock) with a Nizho patch
   (see `desktop/crystal-dock/`). Full-screen apps hide it, and it does not come back at
   the edge until you leave full screen. Tested in a VM (2026-10-18). Not yet on
   hardware.
@@ -207,7 +207,7 @@ exactly that: we haven't tried it.
   not run a full install. `apps/test_nizho_install.py` runs in CI. Not tested in a VM or on hardware.
 - **Keyboard shortcuts page.** Meta+/ opens a list of the Nizho shortcuts and
   KDE's window, split-screen and space shortcuts. Each key on it was checked
-  against KDE's shortcut settings or is set by an Nizho component. In a VM
+  against KDE's shortcut settings or is set by a Nizho component. In a VM
   (2026-11-01) we pressed most of them for real and the result matched the page;
   Alt+`, Ctrl+F3 and Meta+Ctrl+Shift+arrows were not pressed, and two more were
   pressed without checking the result. The list is in
@@ -216,8 +216,9 @@ exactly that: we haven't tried it.
   A small KWin plugin (`desktop/kwin-gestures`) handles those two swipes. Left and
   right, and four-finger gestures, stay Plasma's own. Settings > Devices has a switch
   that appears only when a touchpad is found; on a touchpad that reports two fingers it
-  says so instead. Unit tests cover the decision and the Settings logic. It has not been
-  run in a VM or on a touchpad yet; `scripts/vm/touchpad-swipe.py` is the VM test.
+  says so instead. Unit tests cover the decision and the Settings logic. In the current
+  public image one swipe can do both actions. The fix worked in a VM (2026-12-18). It is in a
+  newer test build, and with that build the three-finger swipes worked on one laptop (2026-12-25).
   Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have

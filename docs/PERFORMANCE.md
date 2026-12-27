@@ -1,7 +1,7 @@
 # Performance
 
 Nizho has budgets for boot time and memory. The only results so far come from one VM, listed at
-the end of this page; nothing has been measured on real hardware. This page says what the budgets
+the end of this page; no result from real hardware has been recorded here yet. This page says what the budgets
 are, how to measure them, and what to write down with each result.
 
 ## Budgets

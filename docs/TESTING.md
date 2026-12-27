@@ -57,8 +57,8 @@ Feature set is frozen. The work is now reliability, performance, consistency.
 
 Boots the image N times headless, records: reached graphical.target (y/n),
 time to graphical.target, failed units, nizhod active. Any failure is a bug.
-The target set for Developer Preview 1 was 100/100 clean boots. DP1 was released
-on 2026-07-11 and that line of its exit checklist
+The target set for Developer Preview 1 was 100/100 clean boots. DP1 is dated
+2026-07-11, and that line of its exit checklist
 ([DP1-EXIT-CRITERIA.md](DP1-EXIT-CRITERIA.md)) was never ticked. No 100-boot run
 is recorded for any image.
 It logs in over the serial console with the test account you created; set
@@ -83,13 +83,13 @@ whole desktop idle ≤ 2.5 GB.
 
 - `systemd-analyze` + `systemd-analyze blame` every pass; boot target ≤ 20 s
   in the VM, no unit > 5 s.
-- App cold-start: launcher, dashboard, capsule, settings each ≤ 1 s to first
+- App cold-start: launcher, dashboard, App Library, settings each ≤ 1 s to first
   frame (eyeball via screendump timestamps until we instrument).
 
 ### Consistency audit
 
 Open every shipped surface side by side (screendumps): SDDM → desktop →
-launcher → dashboard → capsule → settings → perms → wifi → sound → update →
+launcher → dashboard → App Library → settings → perms → wifi → sound → update →
 Dolphin → System Settings. For each: spacing on the 8px grid, radii from the
 design-system table, colors are token values (pick pixels and compare), Inter
 everywhere, one icon language per row. Any deviation is a bug against

@@ -200,12 +200,67 @@ What went wrong:
 Not tried by hand yet: speakers, microphone, camera, Bluetooth, touchpad gestures, sleep and wake, installing an
 update, going back to the version before.
 
+## Checked on 2026-12-25 (Nizho image, a second laptop)
+
+- **Image:** a test build, newer than the public image (commit `f404c1f`).
+- **Where:** real hardware: an HP Victus 15 (board 8DCD), started from a USB stick. Nizho was not installed on its disk.
+  One laptop, one evening.
+
+Seen by the person at the laptop. The two sleeps, the system services and the image were also read from the laptop's log:
+
+- **An update.** The stick had an older test build. The update was started with a test script that first allows our test
+  key next to Nizho's own. It installed, and the laptop started the new version. The Updates app was not used.
+- **Sign-in** worked, and no system service had failed.
+- **Sleep and wake.** The lid was closed twice, for about four minutes and for a few seconds. The laptop slept and woke
+  both times.
+- **Screen lock.** Locked and unlocked five times.
+- **Wi-Fi** joined at the first try. A wrong password gave a message.
+- **Touchpad.** The three-finger swipes up, down and sideways worked.
+- **Sound.** A song in Firefox played through the speakers.
+- **Settings.** Every page opened.
+
+What went wrong:
+
+- Asleep, the laptop did not reach its deepest power state. The cause is not known, and how much battery sleep uses was
+  not measured.
+- The Wi-Fi page in Settings said "Connecting" for about a minute when Wi-Fi was already connected.
+- The Devices page said that no network was marked as home, although one was.
+- The lock screen showed Fedora's wallpaper.
+- The Firefox window had a close button only, without minimise and maximise.
+
+Not tried: installing to the disk, microphone, camera, Bluetooth, going back to the version before, a refused update,
+a long sleep, NVIDIA's own driver. Battery life was not measured. A long sleep and NVIDIA's driver were tried in the two
+days after; see below.
+
+## Checked on 2026-12-26 (Nizho image, one night asleep)
+
+- **Image and laptop:** the same as on 2026-12-25: test build `f404c1f`, HP Victus 15, from a USB stick.
+- **Asleep for one night.** Lid closed, on battery, 523 minutes in one sleep. The laptop woke, and Wi-Fi and Bluetooth came
+  back. No crash was recorded, and no system service had failed.
+- **Battery.** 34.55 Wh before and 25.68 Wh after: 1.02 W on average. Measured once, on one laptop.
+- **What went wrong.** The deepest power state was again not reached. The cause is not known.
+
+## Checked on 2026-12-27 (private NVIDIA test image)
+
+- **Image:** a private test image with NVIDIA's own driver, version 620.85.02 (commit `9d224f9`). It is not published.
+- **Where:** the same HP Victus 15 with an RTX 3050, from the USB stick, with Secure Boot off.
+- **What worked.** The driver was in use, and no system service had failed. The desktop started. A 3D test (`vkcube`) ran on
+  the NVIDIA card for 30 seconds. A video played smoothly with sound.
+- **Sleep did not work.** With the lid closed the laptop tried nine times and never slept. After a repair by hand it slept.
+- **The screen stayed black after waking.** It came back when it was switched on from another computer. After a second repair
+  by hand it came on by itself.
+- **With both repairs** the laptop slept and woke in six of six timed tries. The repairs were made on this stick only. They have not been tried as part of an image yet.
+- **Going back.** The stick was then set back to test build `f404c1f` with a test script, and it started. The Updates app
+  was not used.
+
+Not tried: Secure Boot on, a second screen, a long sleep with this driver, any other NVIDIA card.
+
 ## Not yet checked
 
 - The two fixes found on 2026-11-01, in a booted image.
 - A real Archon install and remove.
 - The icon theme override and the Backup page as built into an image.
 - The CI images built from branches later than `3891a11`.
-- On real hardware: everything in the "Not tried by hand yet" list of 2026-12-23, and any other laptop.
-- Several monitors, a real touchpad and a real phone.
+- On real hardware: what the "Not tried" lists of 2026-12-25 and 2026-12-27 still name, and any other laptop.
+- Several monitors and a real phone.
 - Whether the plasmashell crash is gone, beyond the two logins above.

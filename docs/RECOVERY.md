@@ -10,7 +10,8 @@ Status on 2026-12-23. Read this before trusting any line below.
 - Automatic rollback has been tested in a VM and on one real laptop (12 October 2026, an ArkaOS
   build) for an update that failed its health check; a healthy update also stayed installed there.
   The case where a new version doesn't start at all has been tested only in a VM, on an ArkaOS
-  build. Going back has not been tried with the public image itself, or on a laptop with Nizho.
+  build. Going back by itself has not been tried
+  with the public image, or on a laptop with Nizho.
 - The Nizho health checks described here are new. Their logic is tested with fake commands
   (`scripts/test-greenboot-checks.py`). They ran and passed under greenboot in a virtual machine on
   a Nizho test build (2026-12-23). No rollback caused by them has been observed: the test used a

@@ -11,7 +11,7 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
 - `nizho-import`: copies files in from a Windows or macOS drive. Tested with
   temporary folders only.
 - `nizho-hwreport` and `docs/HARDWARE.md`: a hardware report for bug reports, and
-  the list of the one tested laptop and what is untested.
+  the list of the tested laptops and what is untested.
 - Phosphor tile icon set for the Nizho apps and common KDE apps. Firefox and Trash
   keep their own icons. A critic panel scored it about 6.7 against 6.5 for the old
   set, a small gain.
@@ -34,7 +34,7 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   Configured or not.
 
 ### Known Issues
-- Everything above is untested on real hardware.
+- Most of the above has not been tried on real hardware. What has is in [docs/TEST-LOG.md](docs/TEST-LOG.md).
 
 ## v0.1.0-dp1 — Developer Preview 1 (2026-07-11)
 
