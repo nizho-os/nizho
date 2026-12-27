@@ -42,9 +42,9 @@ button.ink { background: @text_hi; color: @bg_base; }
 button.ink:hover { background: alpha(@text_hi, 0.86); }
 flowbox.b-buttons > flowboxchild { padding: 0; }
 button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
-.b-page switch { background: mix(@text_muted, @bg_base, 0.15); }
-.b-page switch:checked { background: @accent; }
-.b-page switch:disabled { filter: none; opacity: 0.45; }
+switch { background: mix(@text_muted, @bg_base, 0.15); }
+switch:checked { background: @accent; }
+switch:disabled { filter: none; opacity: 0.45; }
 .b-page scale { padding: 4px 0 0 0; min-height: 20px; }
 .b-page scale trough { min-height: 4px; background: @border_emph; border-radius: 2px; }
 .b-page scale highlight { min-height: 4px; background: @accent; border-radius: 2px; }
@@ -54,6 +54,8 @@ button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accen
 .t-big   { font-family: 'Noto Serif', serif; font-size: 46px; font-weight: 600; color: @text_hi; }
 .key-line { min-width: 16px; min-height: 2px; background: @accent_color; border-radius: 1px; }
 .key-band { min-width: 12px; min-height: 12px; background: alpha(@accent_color, 0.14); border-radius: 2px; }
+row:not(.entry) > box.header label.title { font-size: 14px; font-weight: 500; }
+.wide .flush preferencesgroup > box > box.header { min-height: 0; margin-bottom: 8px; }
 .wide .flush row > box.header { margin-left: -2px; margin-right: -2px; }
 .wide .flush row.activatable:hover { box-shadow: -8px 0 0 @row_hover, 8px 0 0 @row_hover; }
 .t-num   { font-size: 32px; font-weight: 700; letter-spacing: 2px; color: @text_hi; }
@@ -81,6 +83,11 @@ pub fn icon(name: &str, size: i32, class: &str) -> gtk4::Image {
         .build();
     image.add_css_class(class);
     image
+}
+
+/// At the end of a row that opens something.
+pub fn chevron() -> gtk4::Image {
+    icon("caret-right", 16, "ic")
 }
 
 pub use nizho_shell_common::plain_text as clean;
@@ -418,7 +425,7 @@ pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, valu
         value.set_ellipsize(pango::EllipsizeMode::None);
         end.append(&value);
     }
-    end.append(&icon("caret-right", 16, "ic"));
+    end.append(&chevron());
     let line = gtk4::Box::new(Orientation::Horizontal, if icon_name.is_some() { 16 } else { 12 });
     if let Some(name) = icon_name {
         line.append(&icon(name, 20, "ic"));

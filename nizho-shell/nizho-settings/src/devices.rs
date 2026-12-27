@@ -20,31 +20,31 @@ pub const DEVICES: &[Device] = &[
         module: "kcm_kscreen",
         title: "Display",
         subtitle: "Resolution, scale, refresh rate and how screens are arranged.",
-        icon: "video-display-symbolic",
+        icon: "monitor",
     },
     Device {
         module: "kcm_keyboard",
         title: "Keyboard",
         subtitle: "Layouts, languages and key repeat.",
-        icon: "input-keyboard-symbolic",
+        icon: "keyboard",
     },
     Device {
         module: "kcm_mouse",
         title: "Mouse",
         subtitle: "Pointer speed, buttons and scrolling.",
-        icon: "input-mouse-symbolic",
+        icon: "mouse-simple",
     },
     Device {
         module: TOUCHPAD_MODULE,
         title: "Touchpad",
         subtitle: "Tapping, scrolling direction and pointer speed.",
-        icon: "input-touchpad-symbolic",
+        icon: "hand-swipe-right",
     },
     Device {
         module: "kcm_printer_manager",
         title: "Printers",
         subtitle: "Add a printer and see what is waiting to print.",
-        icon: "printer-symbolic",
+        icon: "printer",
     },
 ];
 

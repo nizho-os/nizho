@@ -585,14 +585,14 @@ fn page_general() -> gtk4::Widget {
     al_row.set_title("Login screen and automatic sign-in");
     al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
     al_row.set_activatable(true);
-    al_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    al_row.add_suffix(&parts::chevron());
     al_row.connect_activated(|r| open_app(r, "login screen settings", &["systemsettings", "kcm_sddm"]));
     group.add(&al_row);
     let lock_row = adw::ActionRow::new();
     lock_row.set_title("Screen locking");
     lock_row.set_subtitle("Opens Plasma's screen locking settings");
     lock_row.set_activatable(true);
-    lock_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    lock_row.add_suffix(&parts::chevron());
     lock_row.connect_activated(|r| open_app(r, "screen locking settings", &["systemsettings", "kcm_screenlocker"]));
     group.add(&lock_row);
 
@@ -603,35 +603,26 @@ fn page_general() -> gtk4::Widget {
     health_row.set_title("Health");
     health_row.set_subtitle("Processor, memory and temperature, as the health service last sampled them.");
     health_row.set_activatable(true);
-    health_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    health_row.add_suffix(&parts::chevron());
     health_row.set_action_name(Some("app.show-page"));
     health_row.set_action_target_value(Some(&"General/health".to_variant()));
     about_group.add(&health_row);
 
     let ver = std::fs::read_to_string("/usr/lib/nizho-release")
         .unwrap_or_else(|_| "0.1".into());
-    let ver_row = adw::ActionRow::new();
-    ver_row.set_title("Nizho version");
     // The release name, and the image build the dashboard and Updates show, so the two never seem to disagree.
     let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
-    ver_row.set_subtitle(&match build {
+    let version = match build {
         Some(b) => format!("{} · build {}", ver.trim(), b.trim()),
         None => ver.trim().to_string(),
-    });
-    about_group.add(&ver_row);
-
-    let host_row = adw::ActionRow::new();
-    host_row.set_title("Computer name");
+    };
     let hostname = Command::new("hostname").output()
         .ok().and_then(|o| String::from_utf8(o.stdout).ok())
         .unwrap_or_else(|| "nizho".into());
-    host_row.set_subtitle(hostname.trim());
-    about_group.add(&host_row);
+    about_group.add(&fact_row("Nizho version", &version));
+    about_group.add(&fact_row("Computer name", hostname.trim()));
     for (name, value) in more::hardware() {
-        let row = adw::ActionRow::new();
-        row.set_title(name);
-        row.set_subtitle(&glib::markup_escape_text(&value));
-        about_group.add(&row);
+        about_group.add(&fact_row(name, &value));
     }
 
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
@@ -645,15 +636,30 @@ fn page_general() -> gtk4::Widget {
     b.upcast()
 }
 
+/// A short fact among other rows: the name left, the value right, as `parts::fact` has it.
+fn fact_row(name: &str, value: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title(name);
+    let end = parts::paragraph(value, "t-dim");
+    end.set_xalign(1.0);
+    end.set_justify(gtk4::Justification::Right);
+    // Kept whole up to a length, so that the name beside it does not squeeze it into two lines.
+    let whole = (value.chars().count() as i32 + 2).min(34);
+    end.set_width_chars(whole);
+    end.set_max_width_chars(whole);
+    row.add_suffix(&end);
+    row
+}
+
 /// A row that opens one Plasma settings page.
 fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(d.title);
     row.set_subtitle(d.subtitle);
     if !d.icon.is_empty() {
-        row.add_prefix(&gtk4::Image::from_icon_name(d.icon));
+        row.add_prefix(&parts::icon(d.icon, 20, "ic"));
     }
-    row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    row.add_suffix(&parts::chevron());
     row.set_activatable(true);
     let module = d.module;
     row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
@@ -677,7 +683,7 @@ fn help_group() -> adw::PreferencesGroup {
     let docs = adw::ActionRow::new();
     docs.set_title(help::HELP_TITLE);
     docs.set_subtitle(help::HELP_SUBTITLE);
-    docs.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    docs.add_suffix(&parts::chevron());
     docs.set_activatable(true);
     docs.connect_activated(|r| {
         if Command::new("xdg-open").arg(help::HELP_URL).spawn().is_err() {
@@ -688,7 +694,7 @@ fn help_group() -> adw::PreferencesGroup {
     let report = adw::ActionRow::new();
     report.set_title(help::REPORT_TITLE);
     report.set_subtitle(help::REPORT_SUBTITLE);
-    report.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    report.add_suffix(&parts::chevron());
     report.set_activatable(true);
     report.connect_activated(|r| report_window(r.root().and_downcast::<gtk4::Window>().as_ref()));
     group.add(&report);
@@ -890,7 +896,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     wp_row.set_use_markup(false); // the subtitle is a file path, which may contain & or <
     wp_row.set_title("Wallpaper set here");
     wp_row.set_subtitle(&current_path);
-    let wp_img = gtk4::Image::from_icon_name("image-x-generic-symbolic");
+    let wp_img = parts::icon("image", 20, "ic");
     wp_row.add_prefix(&wp_img);
     group.add(&wp_row);
 
@@ -918,7 +924,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         let sun_row = adw::ActionRow::new();
         sun_row.set_use_markup(false); // place names may contain & or <
         sun_row.set_title(sun_place::TITLE);
-        sun_row.add_prefix(&gtk4::Image::from_icon_name("nizho-sun-horizon-symbolic"));
+        sun_row.add_prefix(&parts::icon("sun-horizon", 20, "ic"));
         let change = gtk4::Button::with_label("Change…");
         change.add_css_class("pill");
         change.set_valign(gtk4::Align::Center);
@@ -1855,6 +1861,8 @@ fn page_updates() -> gtk4::Widget {
          The previous version is kept so you can go back.",
     );
     let group = adw::PreferencesGroup::new();
+    // Named, so that its rows stand level with those of Apps beside it.
+    group.set_title("System");
     let ver = std::fs::read_to_string("/usr/lib/nizho-release").unwrap_or_default();
     let cur_row = adw::ActionRow::new();
     cur_row.set_title("Nizho version");
@@ -1879,7 +1887,6 @@ fn page_updates() -> gtk4::Widget {
         }
     });
     open_row.add_suffix(&next);
-    open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     open_row.connect_activated(|r| open_app(r, "Updates", &["nizho-update"]));
     group.add(&open_row);
     b.append(&group);
@@ -2028,8 +2035,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     status_row.add_css_class("dim-label");
     status_row.set_xalign(0.0);
     status_row.set_wrap(true);
-    let status_icon = gtk4::Image::from_icon_name("drive-harddisk-symbolic");
-    status_icon.set_pixel_size(22);
+    let status_icon = parts::icon("hard-drives", 22, "ic");
     status_icon.add_css_class("backup-status-icon");
     status_icon.set_valign(gtk4::Align::Center);
     let status_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
@@ -2070,7 +2076,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     restore_row.set_title("Get a file back");
     restore_row.set_subtitle("Puts an older copy in a folder you choose. Your current files are not changed.");
     restore_row.set_activatable(true);
-    restore_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    restore_row.add_suffix(&parts::chevron());
     restore_row.set_visible(false);
     group.add(&restore_row);
     for (title, sub) in [
@@ -2297,7 +2303,7 @@ fn page_developer() -> gtk4::Widget {
     open_row.set_title("Open the Hub");
     open_row.set_subtitle("Sign in with your username and Hub password.");
     open_row.set_activatable(true);
-    open_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    open_row.add_suffix(&parts::chevron());
     open_row.set_sensitive(hub_row.is_active());
     open_row.connect_activated(|_| { let _ = Command::new("xdg-open").arg(HUB_URL).spawn(); });
 
@@ -2408,15 +2414,13 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     bootc_row.set_subtitle("bootc status");
     bootc_row.set_activatable(true);
     bootc_row.connect_activated(|_| run_in_terminal("bootc status; read -p 'Press Enter...'"));
-    let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
-    bootc_row.add_suffix(&chevron);
+    bootc_row.add_suffix(&parts::chevron());
     group.add(&bootc_row);
 
     let composefs_row = adw::ActionRow::new();
     composefs_row.set_title("Read-only system image");
     composefs_row.set_subtitle("The bootc system image is read-only; user data and system configuration remain writable");
-    let composefs_icon = gtk4::Image::from_icon_name("object-locked-symbolic");
-    composefs_row.add_suffix(&composefs_icon);
+    composefs_row.add_suffix(&parts::icon("lock-simple", 16, "ic"));
     group.add(&composefs_row);
 
     let tpm_row = adw::ActionRow::new();
@@ -2424,8 +2428,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     tpm_row.set_subtitle("systemd-analyze pcrs");
     tpm_row.set_activatable(true);
     tpm_row.connect_activated(|_| run_in_terminal("systemd-analyze pcrs 2>/dev/null || echo 'No TPM'; read -p 'Press Enter...'"));
-    let chevron2 = gtk4::Image::from_icon_name("go-next-symbolic");
-    tpm_row.add_suffix(&chevron2);
+    tpm_row.add_suffix(&parts::chevron());
     group.add(&tpm_row);
 
     let logs_group = adw::PreferencesGroup::new();
@@ -2436,8 +2439,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     journal_row.set_subtitle("The last 50 entries");
     journal_row.set_activatable(true);
     journal_row.connect_activated(|_| run_in_terminal("journalctl -n 50 --no-pager; read -p 'Press Enter...'"));
-    let chevron3 = gtk4::Image::from_icon_name("go-next-symbolic");
-    journal_row.add_suffix(&chevron3);
+    journal_row.add_suffix(&parts::chevron());
     logs_group.add(&journal_row);
 
     let nizhod_row = adw::ActionRow::new();
@@ -2445,8 +2447,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     nizhod_row.set_subtitle("nizhod, the last 30 entries");
     nizhod_row.set_activatable(true);
     nizhod_row.connect_activated(|_| run_in_terminal("journalctl -u nizhod -n 30 --no-pager; read -p 'Press Enter...'"));
-    let chevron4 = gtk4::Image::from_icon_name("go-next-symbolic");
-    nizhod_row.add_suffix(&chevron4);
+    nizhod_row.add_suffix(&parts::chevron());
     logs_group.add(&nizhod_row);
 
     b.append(&group);

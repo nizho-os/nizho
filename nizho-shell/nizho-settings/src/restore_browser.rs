@@ -231,7 +231,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                             row.add_prefix(&check);
                             st.checks.borrow_mut().push((path.clone(), check.clone()));
                             if e.is_dir {
-                                row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+                                row.add_suffix(&crate::parts::chevron());
                                 let open_folder = row_opener(&st, &load_cell, &path);
                                 row.connect_activated(move |_| open_folder());
                             } else {

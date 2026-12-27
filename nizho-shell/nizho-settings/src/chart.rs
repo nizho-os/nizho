@@ -177,7 +177,7 @@ mod imp {
             let Some(plot) = self.plot.get() else { return };
             let cr = snapshot.append_cairo(&graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
             let mut words = Vec::new();
-            let _ = draw(&area, &cr, f64::from(w), f64::from(h), plot, &self.drawing.borrow(), self.pointer.get(), &mut words);
+            let _ = draw(&area, &cr, (f64::from(w), f64::from(h)), plot, &self.drawing.borrow(), self.pointer.get(), &mut words);
             drop(cr);
             for (layout, x, y) in words {
                 snapshot.save();
@@ -289,7 +289,7 @@ fn colour(area: &Area, name: &str) -> gtk4::gdk::RGBA {
     area.style_context().lookup_color(name).unwrap_or_else(|| area.color())
 }
 
-fn draw(area: &Area, cr: &cairo::Context, w: f64, h: f64, plot: Plot, d: &Drawing, pointer: Option<f64>,
+fn draw(area: &Area, cr: &cairo::Context, (w, h): (f64, f64), plot: Plot, d: &Drawing, pointer: Option<f64>,
         words: &mut Vec<(gtk4::pango::Layout, f64, f64)>) -> Result<(), cairo::Error> {
     let (right, bottom) = ((w - GUTTER).floor(), (h - FOOT).floor());
     if right < 1.0 || bottom <= HEAD || d.to <= d.from || d.top <= 0.0 {

@@ -111,13 +111,16 @@ fn sort(parts: &[(Place, i32)], gap: i32) -> Vec<Place> {
 mod imp {
     use super::*;
 
+    /// The width, the parts and the column each was given.
+    type Sorted = (i32, Vec<gtk4::Widget>, Vec<Place>);
+
     #[derive(Default)]
     pub struct Columns {
         pub rule: Cell<Option<Rule>>,
         pub parts: RefCell<Vec<(gtk4::Widget, Place)>>,
         /// The last sorting, with what it was made for: a part must not jump across
         /// because a line was added to another one.
-        pub sorted: RefCell<Option<(i32, Vec<gtk4::Widget>, Vec<Place>)>>,
+        pub sorted: RefCell<Option<Sorted>>,
     }
 
     #[glib::object_subclass]

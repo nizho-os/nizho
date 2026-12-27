@@ -540,6 +540,9 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
 
 // ── the page ────────────────────────────────────────────────────────────────
 
+/// What stands on the page: its address, the two columns' parts, and whether it is busy.
+type Shown = (String, Vec<Block>, Vec<(Block, Place)>, bool);
+
 struct Inner {
     backend: Arc<dyn Backend>,
     split: Split,
@@ -547,7 +550,7 @@ struct Inner {
     open: RefCell<String>,
     shown_list: RefCell<Option<[Vec<Item>; 3]>>,
     shown_head: RefCell<Option<Head>>,
-    shown_body: RefCell<Option<(String, Vec<Block>, Vec<(Block, Place)>, bool)>>,
+    shown_body: RefCell<Option<Shown>>,
     sender: RefCell<Option<mpsc::Sender<StateUpdate>>>,
     network_asked: Cell<u64>,
     apps: Permissions,

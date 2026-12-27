@@ -101,7 +101,7 @@ fn conf_dir() -> PathBuf {
 pub fn row() -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(TITLE);
-    row.add_prefix(&gtk4::Image::from_icon_name("nizho-translate-symbolic"));
+    row.add_prefix(&crate::parts::icon("translate", 20, "ic"));
     let list = gtk4::DropDown::from_strings(&NAMES);
     list.set_valign(gtk4::Align::Center);
     list.set_size_request(142, -1); // one width for every choice, so the row does not shift

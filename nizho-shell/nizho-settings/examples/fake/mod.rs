@@ -74,12 +74,14 @@ impl SoundBackend for Sound {
 
 pub struct Privacy {
     view: String,
+    /// The events keep their times, as in a real log.
+    started: u64,
 }
 
 impl Privacy {
     /// `good`, `quiet` (an empty log), `attention`, `paused`, `stale` or `unavailable`.
     pub fn new(view: &str) -> Privacy {
-        Privacy { view: view.into() }
+        Privacy { view: view.into(), started: now_secs() }
     }
 
     fn state(&self) -> DashboardState {
@@ -134,7 +136,7 @@ impl PrivacyBackend for Privacy {
         if self.view == "quiet" {
             return Ok(Vec::new());
         }
-        let now = now_secs();
+        let now = self.started;
         Ok([
             (86_400 + 300, "system", "started", "Nizho privacy daemon started"),
             (86_400 + 240, "mac", "recovered", "Setting confirmed after applying it again"),
