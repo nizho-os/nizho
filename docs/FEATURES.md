@@ -295,8 +295,8 @@ exactly that: we haven't tried it.
   and Settings shows the real value when reopened. We did not time the
   animations.
 - **Natural touchpad scrolling by default** (content follows the fingers). It
-  can be turned off in System Settings. Tested in a VM with a virtual touchpad.
-  Not yet on a real one.
+  can be turned off in Settings › Devices › Touchpad. The default was tested in a VM
+  with a virtual touchpad. Not yet on a real one.
 - **Installing apps shows what they can reach first.** `nizho install NAME`, and
   the App Library's Install button, print what a Flathub app asks for in plain words
   (all your files, every device, the internet and so on) and ask before
@@ -305,19 +305,23 @@ exactly that: we haven't tried it.
   the prompt and permission text against Flathub from the build machine and did
   not run a full install. `apps/test_nizho_install.py` runs in CI. Not tested in a VM or on hardware.
 - **Keyboard shortcuts page.** Meta+/ opens a list of the Nizho shortcuts and
-  KDE's window, split-screen and space shortcuts. Each key on it was checked
+  KDE's window, split-screen and desktop shortcuts. Each key on it was checked
   against KDE's shortcut settings or is set by an Nizho component. In a VM
   (2026-11-01) we pressed most of them for real and the result matched the page;
   Alt+`, Ctrl+F3 and Meta+Ctrl+Shift+arrows were not pressed, and two more were
   pressed without checking the result. The list is in
   [docs/SHORTCUTS.md](SHORTCUTS.md). Not yet on hardware.
-- **Touchpad gestures: three fingers up for the overview, down for the desktop.**
-  A small KWin plugin (`desktop/kwin-gestures`) handles those two swipes. Left and
-  right, and four-finger gestures, stay Plasma's own. Settings > Devices has a switch
-  that appears only when a touchpad is found; on a touchpad that reports two fingers it
-  says so instead. Unit tests cover the decision and the Settings logic. It has not been
-  run in a VM or on a touchpad yet; `scripts/vm/touchpad-swipe.py` is the VM test.
-  Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
+- **Touchpad gestures you can choose.** Settings › Devices › Touchpad shows every
+  gesture with a drawing and lets you give each swipe with three or four fingers one
+  of 16 actions, or pick a ready-made set. Until you change one, three fingers up
+  opens the overview and three down shows the desktop (our KWin plugin,
+  `desktop/kwin-gestures`), and the others are KWin's own and move with your hand. A
+  changed swipe happens once, when you lift your fingers. The page also sets natural
+  scrolling, scroll speed and tap to click through KWin, and shows only what the
+  touchpad can do. New accounts with a touchpad that reports four fingers see one
+  short tip after the welcome window. Tested with made-up swipes in a KWin 6.7.4
+  without a screen, and with unit tests; not in a VM, and not tried on a real
+  touchpad yet. Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not

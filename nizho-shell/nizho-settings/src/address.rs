@@ -8,6 +8,7 @@ pub enum Part {
     Privacy(&'static str),
     Health,
     Share,
+    Touchpad,
 }
 
 const PRIVACY: [&str; 9] = ["overview", "dns", "mac", "hostname", "ipv6", "sandbox", "firewall", "activity", "permissions"];
@@ -18,6 +19,7 @@ pub fn resolve(address: &str) -> (&str, Part) {
         // The Internet page became the Wi-Fi page; phone linking is on Devices.
         None if address == "Internet" => ("Wi-Fi", Part::Top),
         Some(("Devices", "phone")) => ("Devices", Part::Top),
+        Some(("Devices", "touchpad")) => ("Devices", Part::Touchpad),
         Some(("Internet" | "Wi-Fi", "share")) => ("Wi-Fi", Part::Share),
         Some(("Privacy", rest)) => {
             let rest = if rest == "apps" { "permissions" } else { rest };
@@ -58,6 +60,7 @@ mod tests {
         assert_eq!(resolve("Privacy/dns"), ("Privacy", Part::Privacy("dns")));
         assert_eq!(resolve("Privacy/nothing"), ("Privacy", Part::Top));
         assert_eq!(resolve("General/health"), ("General", Part::Health));
+        assert_eq!(resolve("Devices/touchpad"), ("Devices", Part::Touchpad));
         assert_eq!(resolve("Devices"), ("Devices", Part::Top));
     }
 

@@ -127,6 +127,24 @@ alone is no fault.
 Step 2 depends on the boot menu showing both versions. This path has not been written up as tested
 on a Nizho install.
 
+**The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
+gestures can do this, because they run inside the desktop. To turn them off:
+
+1. Wait for the sign-in screen. If it does not come, go on anyway. Press Ctrl + Alt + F3 (on some laptops with Fn too). If the
+   picture jumps back, press it again.
+2. Type your username, not your full name: it is the one you chose when you set up Nizho. Press Enter, then type your password.
+   Nothing shows while you type it.
+3. Type this line and press Enter:
+
+       kwriteconfig6 --file kwinrc --group Plugins --key nizho-gesturesEnabled false
+
+4. Type `systemctl reboot` and press Enter.
+
+Your choices under Settings › Devices › Touchpad then have no effect, and three fingers up and down do nothing (with more than
+one row of desktops they change the row). KWin's own gestures stay. The same line with `true` turns ours on again. If it does not help, start the previous version in the boot menu, as above.
+
+Not tried in a VM or on a laptop yet. Only the setting itself was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
+
 **Nothing starts at all.** Start from the Nizho USB stick. Reinstalling erases the disk. Restore
 your files from your backup ([BACKUP.md](BACKUP.md)).
 

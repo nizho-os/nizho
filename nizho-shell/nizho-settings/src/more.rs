@@ -125,7 +125,7 @@ pub fn desktop() -> Vec<gtk4::Box> {
     vec![
         keys("Keys for windows and desktops, as Nizho sets them", &WINDOW_KEYS),
         keys("More keys", &NIZHO_KEYS),
-        related(&[("palette", "Wallpaper, colours and the dock", "Appearance"), ("devices", "Screens and touchpad gestures", "Devices")]),
+        related(&[("palette", "Wallpaper, colours and the dock", "Appearance"), ("devices", "Screens, keyboards and mice", "Devices"), ("hand-swipe-right", "Touchpad gestures", "Devices/touchpad")]),
         lines("To change a key", &["Open System Settings, Shortcuts. The keys here are the ones a new account starts with."]),
     ]
 }
@@ -173,7 +173,7 @@ fn pointers(proc_devices: &str) -> Vec<(&'static str, String)> {
             return None;
         }
         // A touchpad often has a second entry for the mouse it stands in for; that is not a mouse.
-        let pad = crate::devices::touchpad_state(block) != crate::devices::TouchpadState::None;
+        let pad = !nizho_shell_common::gestures::touchpads(block).is_empty();
         let twin = name.ends_with(" Mouse") && proc_devices.contains(&name.replace(" Mouse", " Touchpad"));
         (!twin).then_some((if pad { "Touchpad" } else { "Mouse or pointer" }, name))
     }).collect()

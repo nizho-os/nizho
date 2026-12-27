@@ -317,18 +317,34 @@ pub fn sub_page(title: &str, back: &gtk4::Button, body: &[(gtk4::Widget, Place)]
     page_under(&strip, body)
 }
 
+/// The same for a page that fills itself; `end` stands beside the window buttons.
+pub fn own_page(title: &str, back: &gtk4::Button, end: &impl IsA<gtk4::Widget>) -> (adw::ToolbarView, Columns) {
+    let heading = parts::list_title(title, None);
+    heading.prepend(back);
+    let (strip, bar) = strip(&heading, PAGE, 12);
+    bar.set_show_back_button(false);
+    end.set_margin_end(12);
+    bar.pack_end(end);
+    let column = Columns::new(PAGE);
+    (page_around(&strip, &column), column)
+}
+
 fn page_under(bar: &Strip, body: &[(gtk4::Widget, Place)]) -> adw::ToolbarView {
     let column = Columns::new(PAGE);
-    column.set_margin_top(14);
-    column.set_margin_bottom(24);
     for (widget, place) in body {
         column.add(widget, *place);
     }
+    page_around(bar, &column)
+}
+
+fn page_around(bar: &Strip, column: &Columns) -> adw::ToolbarView {
+    column.set_margin_top(14);
+    column.set_margin_bottom(24);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&column)
+        .child(column)
         .build();
     let view = adw::ToolbarView::new();
     view.add_top_bar(bar);

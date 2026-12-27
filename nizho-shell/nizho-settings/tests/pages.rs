@@ -24,6 +24,10 @@ mod share;
 mod sound;
 #[path = "../src/split.rs"]
 mod split;
+#[path = "../src/devices.rs"]
+mod devices;
+#[path = "../src/touchpad.rs"]
+mod touchpad;
 #[path = "../examples/fake/mod.rs"]
 mod fake;
 
@@ -208,8 +212,9 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     let window = open(page.widget().upcast_ref());
     let stops = walk(&window);
     assert_eq!(only_highlight(page.widget()), ["overview"]);
-    assert!(position(&stops, "GtkListBoxRow", "Overview") < position(&stops, "GtkListBoxRow", "Firewall"));
-    assert!(position(&stops, "GtkListBoxRow", "App permissions") < position(&stops, "GtkButton", "Re-apply settings"));
+    // A list is one stop for Tab, on its first row; the arrow keys go through the rest.
+    assert!(position(&stops, "GtkListBoxRow", "Overview") < position(&stops, "GtkListBoxRow", "Encrypted DNS"));
+    assert!(position(&stops, "GtkListBoxRow", "Activity") < position(&stops, "GtkButton", "Re-apply settings"));
     page.go("dns");
     settle();
     let stops = walk(&window);

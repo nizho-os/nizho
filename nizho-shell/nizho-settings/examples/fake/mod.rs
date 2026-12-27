@@ -6,6 +6,7 @@ use crate::permissions::{App, Backend as AppsBackend};
 use crate::share::{Backend as ShareBackend, Network, Secret, Security};
 use crate::privacy::Backend as PrivacyBackend;
 use crate::sound::Backend as SoundBackend;
+use crate::touchpad::{Backend as TouchpadBackend, Pad as TouchpadPad, Setting};
 use nizho_dashboard::activity::{parse_log_line, LogEvent};
 use nizho_dashboard::checks::now_secs;
 use nizho_dashboard::dns::DnsMode;
@@ -69,6 +70,66 @@ impl SoundBackend for Sound {
     }
     fn test(&self, _: &str) -> Result<(), String> {
         Err("preview".into())
+    }
+}
+
+/// One touchpad that counts this many fingers, and what was asked of it.
+pub struct Touchpad {
+    fingers: u8,
+    pub kwinrc: std::sync::Mutex<String>,
+    pub pad: std::sync::Mutex<Option<TouchpadPad>>,
+    pub calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl Touchpad {
+    pub fn new(fingers: u8) -> Touchpad {
+        let pad = TouchpadPad {
+            id: "event5".into(), name: "ELAN2204:00 04F3:3109 Touchpad".into(), natural: Some(true), tap: Some(true), speed: 1.0,
+            natural_default: true, tap_default: true,
+        };
+        Touchpad { fingers, kwinrc: Default::default(), pad: std::sync::Mutex::new(Some(pad)), calls: Default::default() }
+    }
+}
+
+impl TouchpadBackend for Touchpad {
+    fn hardware(&self) -> String {
+        let keys = ["0", "420", "2420", "6420", "e420", "e520"][usize::from(self.fingers)];
+        if self.fingers == 0 {
+            return String::new();
+        }
+        format!("N: Name=\"ELAN2204:00 04F3:3109 Touchpad\"\nB: PROP=5\nB: KEY={keys} 10000 0 0 0 0\nB: ABS=260800000000003\n")
+    }
+    fn kwinrc(&self) -> String {
+        self.kwinrc.lock().unwrap().clone()
+    }
+    /// Does what kwriteconfig6 does to one key of the group.
+    fn write(&self, args: &[String]) -> bool {
+        self.calls.lock().unwrap().push(args[5..].join(" "));
+        let mut text = self.kwinrc.lock().unwrap();
+        let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with(&format!("{}=", args[6])) && *l != "[NizhoGestures]").map(String::from).collect();
+        if args[7] != "--delete" {
+            lines.push(format!("{}={}", args[6], args[7]));
+        }
+        *text = format!("[NizhoGestures]\n{}\n", lines.join("\n"));
+        true
+    }
+    fn pads(&self) -> Result<Vec<TouchpadPad>, String> {
+        self.pad.lock().unwrap().clone().map(|p| vec![p]).ok_or("no answer".into())
+    }
+    fn set(&self, _: &TouchpadPad, what: Setting) -> Result<(), String> {
+        self.calls.lock().unwrap().push(format!("{what:?}"));
+        let mut pad = self.pad.lock().unwrap();
+        let pad = pad.as_mut().ok_or("no answer")?;
+        match what {
+            Setting::Natural(on) => pad.natural = Some(on),
+            Setting::Tap(on) => pad.tap = Some(on),
+            Setting::Speed(by) => pad.speed = by,
+            Setting::Default => (pad.natural, pad.tap, pad.speed) = (Some(true), Some(true), 1.0),
+        }
+        Ok(())
+    }
+    fn plasma(&self, _: &str) -> bool {
+        true
     }
 }
 

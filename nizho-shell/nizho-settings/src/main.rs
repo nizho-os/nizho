@@ -1,5 +1,6 @@
 use gtk4::glib;
 use gtk4::prelude::*;
+use nizho_shell_common::gestures;
 use nizho_update::status::{next_step, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
@@ -38,6 +39,7 @@ mod sign_in;
 mod sound;
 mod split;
 mod sun_place;
+mod touchpad;
 mod typing;
 mod wallpaper_now;
 mod wifi;
@@ -64,7 +66,7 @@ const PAGES: &[Page] = &[
     Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: false },
     Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
     Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures printer printers mouse touchpad pointer scroll phone kde connect link", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link", group_start: false },
     Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
@@ -78,11 +80,12 @@ const PAGES: &[Page] = &[
 ];
 
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
-/// or in one of its keywords, so "time zone" and "default apps" find their page. Empty matches all.
+/// or in one of its keywords, so "time zone" and "default apps" find their page. One or two letters
+/// count only at the start of a keyword, or "wi" would find "swipe". Empty matches all.
 fn page_matches(page: &Page, query: &str) -> bool {
     let name = page.name.to_lowercase();
     name.contains(query)
-        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.contains(w)))
+        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.starts_with(w) || (w.chars().count() > 2 && k.contains(w))))
 }
 
 /// The line shown under the search box when no page matches.
@@ -416,6 +419,12 @@ fn build_ui(app: &adw::Application) {
     window.add_breakpoint(folded);
     let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
     narrowest.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    // Pages that lay out their lines in another way there look for this.
+    for narrow in [true, false] {
+        let window = window.downgrade();
+        let mark = move |_: &adw::Breakpoint| if let Some(w) = window.upgrade() { if narrow { w.add_css_class("narrow") } else { w.remove_css_class("narrow") } };
+        if narrow { narrowest.connect_apply(mark); } else { narrowest.connect_unapply(mark); }
+    }
     narrowest.add_setter(shell.wifi.widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
@@ -1637,51 +1646,46 @@ fn add_saver(group: &adw::PreferencesGroup) {
 }
 
 fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Screens, keyboards, mice and printers. Each row opens Plasma's own settings.");
+    let pads = !gestures::touchpads(&gestures::input_devices()).is_empty();
+    let b = page_box(devices::intro(pads));
 
     let group = adw::PreferencesGroup::new();
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
-    let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
-    let rows = devices::available(devices::DEVICES, |m| {
-        devices::module_installed(m, &dirs) && (m != devices::TOUCHPAD_MODULE || pads != devices::TouchpadState::None)
-    });
+    let rows = devices::available(devices::DEVICES, |m| devices::module_installed(m, &dirs));
     if rows.is_empty() {
         let row = adw::ActionRow::new();
         row.set_title("No device settings found");
         row.set_subtitle("Plasma's settings for screens, keyboards, mice and printers are not installed.");
         group.add(&row);
     }
+    // The touchpad stands before the printers, whichever of the others are there.
+    let mut touchpad = pads.then(touchpad_row);
     for d in rows {
+        if d.module == "kcm_printer_manager" {
+            touchpad.take().inspect(|row| group.add(row));
+        }
         group.add(&plasma_row(d));
         if d.module == "kcm_keyboard" { group.add(&typing::row()); }
     }
+    touchpad.inspect(|row| group.add(row));
 
     b.append(&group);
-
-    // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
-    if pads != devices::TouchpadState::None {
-        let g = adw::PreferencesGroup::new();
-        if pads == devices::TouchpadState::TwoFingersOnly {
-            let row = adw::ActionRow::new();
-            row.set_title(devices::GESTURES_TITLE);
-            row.set_subtitle(devices::GESTURES_TWO_FINGERS);
-            g.add(&row);
-        } else {
-            let row = adw::SwitchRow::new();
-            row.set_title(devices::GESTURES_TITLE);
-            row.set_subtitle(devices::GESTURES_SUBTITLE);
-            let kwinrc = glib::home_dir().join(".config/kwinrc");
-            row.set_active(devices::gestures_enabled(&std::fs::read_to_string(&kwinrc).unwrap_or_default()));
-            row.connect_active_notify(|row| {
-                let _ = Command::new("kwriteconfig6").args(devices::gestures_write_args(row.is_active())).status();
-            });
-            g.add(&row);
-        }
-        b.append(&g);
-    }
     b.append(&phone_group(window));
     add_all(&b, more::devices());
     b.upcast()
+}
+
+/// The row that opens the Touchpad page.
+fn touchpad_row() -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title("Touchpad");
+    row.set_subtitle("Gestures, scrolling and tapping.");
+    row.add_prefix(&parts::icon("hand-swipe-right", 20, "ic"));
+    row.add_suffix(&parts::chevron());
+    row.set_activatable(true);
+    row.set_action_name(Some("app.show-page"));
+    row.set_action_target_value(Some(&"Devices/touchpad".to_variant()));
+    row
 }
 
 /// Linking a phone (KDE Connect), on the Devices page.
@@ -3134,6 +3138,7 @@ mod sidebar_tests {
         assert_eq!(hits("default apps"), ["General"]);
         assert_eq!(hits("lid"), ["General"]);
         assert_eq!(hits("mouse"), ["Devices"]);
+        for word in ["touchpad", "gesture", "swipe", "fingers", "tap to click", "natural scrolling"] { assert_eq!(hits(word), ["Devices"], "{word}"); }
         assert_eq!(hits("report a problem"), ["General"]);
         assert_eq!(hits("report problem"), ["General"]);
         assert_eq!(hits("help"), ["Desktop", "General"]); // Desktop has "helpers"

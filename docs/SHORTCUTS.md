@@ -40,12 +40,35 @@ Edit with the edit wheel.
 
 ## Touchpad gestures
 
-| Gesture | What it does | Whose | Checked |
-|---|---|---|---|
-| Three fingers up | Overview of all windows and spaces | Nizho's KWin plugin | Not tried yet (needs a VM run with `scripts/vm/touchpad-swipe.py`, then hardware) |
-| Three fingers down | Close the overview if it is open, otherwise show the desktop | Nizho's KWin plugin | Not tried yet |
-| Three fingers left or right | Switch spaces | Plasma's own | Not checked by us |
-| Four-finger gestures | Whatever Plasma sets | Plasma's own | Not checked by us |
+Every gesture below was run with made-up swipes in a KWin 6.7.4 without a screen (Nizho has 6.8.4), and none has
+been tried on a real touchpad yet.
 
-The two Nizho gestures need a touchpad that reports three fingers. They can be turned off in
-Settings > Devices > Touchpad gestures, which appears only when a touchpad is found.
+| Gesture | What it does until you change it | Whose |
+|---|---|---|
+| Three fingers up | Overview of all windows and desktops | Nizho's KWin plugin |
+| Three fingers down | Close the overview if it is open, otherwise show the desktop | Nizho's KWin plugin |
+| Three fingers left / right | Go to the next / previous desktop. The desktops move with your hand | KWin's own |
+| Four fingers up | Overview of all windows and desktops. It moves with your hand | KWin's own |
+| Four fingers down | Show all desktops as a grid. It moves with your hand | KWin's own |
+| Four fingers left / right | Go to the next / previous desktop. The desktops move with your hand | KWin's own |
+
+With more than one row of desktops, three fingers up and down change the row instead, as KWin does.
+
+Settings › Devices › Touchpad gives each of the eight swipes another action, with ready-made sets (Switch apps, Volume
+and media, Off). A changed swipe happens once, when you lift your fingers; it does not move with your hand. The
+actions are:
+
+| Action | How it works |
+|---|---|
+| Show all windows, Desktop grid, Next and Previous desktop | The same as Meta + W, Meta + G and Meta + Ctrl + → / ← |
+| Show the desktop | The same as Meta + D. If the overview is open, it closes that |
+| Maximise | Maximises the window; on a maximised window it goes back |
+| Minimise | Minimises the window |
+| Next app, Previous app | Goes through the open windows of this desktop in the order they were opened. This is not the order of Alt + Tab |
+| Open the launcher | The same as Meta |
+| Volume up, Volume down | One step for each swipe, as the volume keys |
+| Play or pause, Next and Previous track | As the media keys; without a player nothing happens |
+| Nothing | The swipe does nothing |
+
+The swipes need a touchpad that reports three or four fingers. A touchpad that reports two shows only what it can do.
+On the lock screen and on the sign-in screen they do nothing.

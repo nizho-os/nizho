@@ -1,6 +1,6 @@
 //! Preview only, never installed: the Sound and Privacy pages with made-up
 //! devices and states. Pictures: NIZHO_SHOT=out.png DEMO_SIZE=1096x620
-//! DEMO_PAGE=sound|privacy|health|share DEMO_APP=in.example.lipi DEMO_VIEW=estimate|open|refused|devices|long|none|unreadable|good|attention|paused|stale|unavailable
+//! DEMO_PAGE=sound|privacy|health|share|touchpad (DEMO_VIEW: fingers, 0 to 5) DEMO_APP=in.example.lipi DEMO_VIEW=estimate|open|refused|devices|long|none|unreadable|good|attention|paused|stale|unavailable
 //! DEMO_OPEN=overview|dns|…|activity|permissions|list DEMO_FOCUS=N (Tab presses)
 //! cargo run -p nizho-settings --example pages_demo
 
@@ -24,6 +24,10 @@ mod share;
 mod sound;
 #[path = "../src/split.rs"]
 mod split;
+#[path = "../src/devices.rs"]
+mod devices;
+#[path = "../src/touchpad.rs"]
+mod touchpad;
 mod fake;
 
 use gtk4::prelude::*;
@@ -129,6 +133,11 @@ fn build(app: &adw::Application) {
         let widget = page.widget().clone();
         std::mem::forget(page);
         ("General", 11, widget.upcast(), None)
+    } else if env("DEMO_PAGE", "sound") == "touchpad" {
+        let page = touchpad::Page::new(Arc::new(fake::Touchpad::new(env("DEMO_VIEW", "5").parse().unwrap_or(5).min(5))));
+        let widget = page.widget().clone();
+        std::mem::forget(page);
+        ("Devices", 3, widget.upcast(), None)
     } else {
         let page = sound::Sound::new(Arc::new(fake::Sound::new(&env("DEMO_VIEW", "devices"))));
         let (widget, split) = (page.widget().clone(), page.split().widget().clone());
@@ -149,6 +158,7 @@ fn build(app: &adw::Application) {
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
     narrow.add_setter(&outer, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(narrow);
+    window.add_breakpoint(columns::wide_breakpoint(&window));
     let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
     narrowest.add_setter(&outer, "collapsed", Some(&true.to_value()));
     if let Some(split) = &split {

@@ -61,6 +61,17 @@ row:not(.entry) > box.header label.title { font-size: 14px; font-weight: 500; }
 .wide .flush row.activatable:hover { box-shadow: -8px 0 0 @row_hover, 8px 0 0 @row_hover; }
 .t-num   { font-size: 32px; font-weight: 700; letter-spacing: 2px; color: @text_hi; }
 .t-lead  { font-size: 17px; font-weight: 700; color: @text_hi; }
+menubutton.pick > button { background: none; box-shadow: none; min-height: 32px; padding: 0 8px; margin-right: -8px; border-radius: 8px; font-size: 14px; font-weight: 400; color: @text_hi; }
+menubutton.pick.under > button { margin-left: -8px; margin-right: 0; min-height: 28px; font-weight: 500; }
+menubutton.pick > button:hover { background: @row_hover; }
+menubutton.pick > button:checked { background: @row_sel; }
+menubutton.pick > button:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+popover.pick > contents { padding: 8px; border-radius: 12px; border: 1px solid @border_emph; box-shadow: 0 2px 6px rgba(0,0,0,0.14); }
+popover.pick button { background: none; box-shadow: none; padding: 0 8px; min-height: 32px; border-radius: 8px; font-size: 14px; font-weight: 400; color: @text_hi; }
+popover.pick button:hover { background: @row_hover; }
+popover.pick button.on { background: @row_sel; font-weight: 500; }
+popover.pick button:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+popover.pick .rule { background: @border_ui; min-height: 1px; }
 .b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
 .b-page button.b-open:hover { background: @bg_overlay; }
 .b-page button.b-open:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
@@ -339,6 +350,8 @@ pub struct Fact {
     height: i32,
     /// A line that opens another page: its address, and what is read out for it.
     to: Option<(String, String)>,
+    /// A line that does something else when it is chosen, such as opening another program.
+    run: Option<Box<dyn Fn()>>,
 }
 
 impl Fact {
@@ -352,7 +365,7 @@ impl Fact {
 
 /// A line the page lays out itself (a slider under its name).
 pub fn custom(line: gtk4::Box, height: i32) -> Fact {
-    Fact { line, height, to: None }
+    Fact { line, height, to: None, run: None }
 }
 
 /// A line with a value that can only be read.
@@ -386,7 +399,7 @@ pub fn sentence(text: &str) -> Fact {
     text.set_hexpand(true);
     margins(&text, 8, 0, 8, 0);
     line.append(&text);
-    Fact { line, height: SENTENCE, to: None }
+    Fact { line, height: SENTENCE, to: None, run: None }
 }
 
 /// A line with something on the right: a switch, a level, a button.
@@ -406,7 +419,7 @@ pub fn control(key: &str, sub: Option<&str>, widget: &impl IsA<gtk4::Widget>) ->
     line.append(&text);
     widget.set_valign(Align::Center);
     line.append(widget);
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None }
 }
 
 /// A line with an icon and two lines of text: "Cable, Wired connection 1".
@@ -426,7 +439,7 @@ pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::
     if let Some(end) = end {
         line.append(end);
     }
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None }
 }
 
 /// A line that opens another page of Settings (`to`, see address.rs), with what that page
@@ -455,7 +468,12 @@ pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, valu
     line.append(&text);
     line.append(&end);
     let spoken = if value.is_empty() { clean(name) } else { clean(&format!("{name}, {value}")) };
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: Some((to.into(), spoken)) }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: Some((to.into(), spoken)), run: None }
+}
+
+/// The same line for something outside Settings: `run` opens it, `value` says what that is.
+pub fn opens(name: &str, value: &str, run: impl Fn() + 'static) -> Fact {
+    Fact { run: Some(Box::new(run)), ..link(None, name, None, value, name) }
 }
 
 /// A name over its value, with a control at the end (the Share page).
@@ -498,7 +516,8 @@ pub fn explained(title: &str, text: Option<&str>, facts: Vec<Fact>) -> gtk4::Box
     if !title.is_empty() {
         list.update_property(&[Property::Label(title)]);
     }
-    for fact in facts {
+    let mut runs = Vec::new();
+    for (index, fact) in facts.into_iter().enumerate() {
         fact.line.set_height_request(fact.height);
         let row = gtk4::ListBoxRow::builder().activatable(false).selectable(false).focusable(false).child(&fact.line).build();
         if fact.height == SENTENCE {
@@ -508,12 +527,23 @@ pub fn explained(title: &str, text: Option<&str>, facts: Vec<Fact>) -> gtk4::Box
             row.set_activatable(true);
             row.set_focusable(true);
             row.add_css_class("go");
-            row.set_action_name(Some("app.show-page"));
-            row.set_action_target_value(Some(&to.to_variant()));
+            if let Some(run) = fact.run {
+                runs.push((index as i32, run));
+            } else {
+                row.set_action_name(Some("app.show-page"));
+                row.set_action_target_value(Some(&to.to_variant()));
+            }
             row.update_property(&[Property::Label(&spoken)]);
             row.set_widget_name(&format!("{KEEP}{to}"));
         }
         list.append(&row);
+    }
+    if !runs.is_empty() {
+        list.connect_row_activated(move |_, row| {
+            if let Some((_, run)) = runs.iter().find(|r| r.0 == row.index()) {
+                run();
+            }
+        });
     }
     group.append(&list);
     group
@@ -591,7 +621,7 @@ mod tests {
         for n in ["wifi-high", "wifi-medium", "wifi-low", "lock-simple", "broadcast", "plus", "qr-code", "check", "caret-right",
                   "dots-three", "wifi-slash", "wifi-x", "computer-tower", "device-mobile", "warning-circle", "bluetooth",
                   "speaker-high", "arrows-clockwise", "speaker-x", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
-                  "browser", "wall", "app-window", "caret-left", "keyboard", "copy", "eye", "eye-slash", "headphones", "headset", "microphone", "monitor", "shield-check"] {
+                  "browser", "wall", "app-window", "caret-left", "keyboard", "copy", "eye", "eye-slash", "headphones", "headset", "microphone", "monitor", "shield-check", "caret-down", "hand-swipe-right"] {
             assert!(dir.join(format!("nizho-{n}-symbolic.svg")).is_file(), "{n}");
         }
     }
