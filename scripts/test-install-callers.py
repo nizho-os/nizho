@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Every script that calls `nizho-install apply` tells it what was confirmed. Offline and unprivileged.
+
+    python3 -I scripts/test-install-callers.py
+
+Without those options apply stops with its usage text (exit 2). The live ISO's test (scripts/live-iso/run.sh) is
+the only automatic install onto a disk, and its workflow does not run on a push to main. Nothing is installed here.
+"""
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUN = ROOT / "scripts/live-iso/run.sh"
+CALL = re.compile(r"""nizho-install['"]?\s+['"]?apply\b""")
+
+
+def needed():
+    """The options apply must have, from the program's own usage text: those outside square brackets."""
+    usage = re.search(r'nizho-install apply (--plan [^(\\"]*)', (ROOT / "nizho-install/src/main.rs").read_text().split("fn usage()")[1])
+    return re.findall(r"--[a-z]+", re.sub(r"\[[^]]*\]", "", usage[1]))
+
+
+def calls():
+    """(place, call) for each call in the scripts, the system files, the workflows and the documents."""
+    files = [p for d in ("scripts", "system", "docs", ".github") for p in sorted((ROOT / d).rglob("*"))] + sorted(ROOT.glob("*.md"))
+    for p in files:
+        if not p.is_file() or p.is_symlink() or p == Path(__file__).resolve():
+            continue
+        try:
+            text = p.read_text()
+        except UnicodeDecodeError:
+            continue
+        for line in text.replace("\\\n", " ").splitlines():
+            if CALL.search(line) and not line.lstrip().startswith("#"):
+                yield p.relative_to(ROOT).as_posix(), line.strip()
+
+
+class Callers(unittest.TestCase):
+    def test_every_call_has_the_options_apply_needs(self):
+        want = needed()
+        self.assertEqual(want, ["--plan", "--disk", "--size", "--mode", "--encrypt"])
+        found = list(calls())
+        self.assertIn("scripts/live-iso/run.sh", [place for place, _ in found])
+        for place, call in found:
+            with self.subTest(place=place):
+                self.assertEqual([o for o in want if not re.search(rf"{o}(?![a-z-])", call)], [], call)
+
+    def words(self, *args):
+        """What the machine's shell makes of run.sh's apply_words, as S hands it over: one string."""
+        made = re.search(r"^apply_words\(\) \{.*?^\}\n", RUN.read_text(), re.S | re.M)
+        self.assertIsNotNone(made, "run.sh has no apply_words")
+        line = subprocess.run(["bash", "-euc", made[0] + 'apply_words "$@"', "run.sh", *args], check=True, capture_output=True, text=True).stdout
+        out = subprocess.run(["bash", "-c", f"set -- {line}; printf '%s\\0' \"$@\""], check=True, capture_output=True, text=True).stdout
+        return out.split("\0")[:-1]
+
+    def test_the_live_iso_test_says_what_the_layout_asked_for(self):
+        plain = ["/usr/libexec/nizho-install", "apply", "--plan", "/run/nizho-install/plan.json", "--disk", "/dev/vda",
+                 "--size", "85899345920", "--mode", "free", "--encrypt", "yes"]
+        self.assertEqual(self.words("85899345920", "", "new"), plain)
+        self.assertEqual(self.words("85899345920", "", "shared"), plain + ["--shares", "/dev/vda1"])
+        odd = "WD 1; $(x) 'y'"
+        self.assertEqual(self.words("85899345920", odd, "new"), plain + ["--serial", odd])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Shows the power mode in use and switches between modes",
+        "Icon": "nizho-widget-power",
+        "Id": "org.nizho.widget.power",
+        "License": "GPL-3.0-or-later",
+        "Name": "Power mode",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

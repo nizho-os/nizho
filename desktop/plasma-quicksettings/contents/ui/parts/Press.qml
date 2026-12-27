@@ -4,6 +4,7 @@
 
 import QtQuick
 import QtQuick.Templates as T
+import "../MenuText.js" as M
 
 T.AbstractButton {
     id: press
@@ -12,7 +13,7 @@ T.AbstractButton {
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     Accessible.role: Accessible.Button
-    Accessible.name: label
+    Accessible.name: M.plain(label)
     Accessible.onPressAction: clicked()
     Keys.onReturnPressed: clicked()
     Keys.onEnterPressed: clicked()

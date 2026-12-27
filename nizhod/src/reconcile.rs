@@ -116,7 +116,8 @@ async fn pass(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: 
     }
     let mut s = state.write().await;
     s.privacy_score = score::compute(&s);
-    crate::record::store().tell(&s.settings);
+    let closed = s.firewall;
+    crate::record::store().tell(&mut s.settings, only.is_none_or(|n| n == "ipv6"), closed);
     s.last_check = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     failed
 }

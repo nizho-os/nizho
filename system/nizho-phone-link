@@ -9,8 +9,9 @@
 # from there (an older Nizho put it there). firewalld defines it as 1714-1764 tcp and udp
 # (config/services/kdeconnect.xml), the range KDE documents.
 #
-# Ordering. nizhod re-checks every minute: with the flag off it removes any kdeconnect rule it finds, with the
-# flag on it adds a missing one. So the thing that must never persist is "port open while the flag says off".
+# Ordering. nizhod re-checks every minute: with the flag off it removes any kdeconnect rule it finds. With the
+# flag on it adds none: a rule that is missing then was removed by somebody, and Settings shows that. Only one that
+# nizhod removed itself, between the two steps of "on", comes back. So the thing that must never persist is "port open while the flag says off".
 #   on : firewall first, then flag. The flag can only ever say "on" after the firewall really accepted the rule.
 #        A crash in between leaves the port open with the flag off; nizhod treats that as drift and closes it.
 #   off: flag first, then firewall. From the first step nizhod sees "off", so a crash while removing the rule

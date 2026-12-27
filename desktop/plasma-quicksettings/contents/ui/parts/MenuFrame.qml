@@ -11,10 +11,10 @@ Item {
     id: frame
     required property Theme t
     property int cut: 10
-    readonly property real dpr: Screen.devicePixelRatio
+    readonly property real dpr: Window.window ? Window.window.devicePixelRatio : 1   // not the screen's, see Hairline.qml
     readonly property int deviceWidth: Math.round(width * dpr)
     readonly property int deviceHeight: Math.round(height * dpr)
-    readonly property int line: Math.max(1, Math.round(dpr))
+    readonly property int line: Math.max(1, Math.floor(dpr))
     readonly property int bite: Math.round(cut * dpr)
 
     component Outline: ShapePath {

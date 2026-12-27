@@ -25,30 +25,39 @@ Item {
     readonly property int peak: 6
     // The drawing is 22 px tall and sits in the middle of whatever height it is given.
     readonly property int base: Math.round((height - 22) / 2) + 18
-    readonly property int run: 6       // flat run either side of a peak, inside its slot
 
     implicitWidth: count * slot + 6
     implicitHeight: 22
 
+    PixelGrid { id: grid; item: ridge }
+    readonly property int line: grid.thick(1)
+
+    // In screen pixels. The flat runs fill whole rows; the slopes go through the middle of the pixels.
     function ridgePoints() {
-        var pts = [Qt.point(0, base)]
+        var r = grid.ratio, flat = Math.round(base * r) + line / 2
+        var side = Math.round(peak * r) + (line % 2) / 2
+        var pts = [Qt.point(0, flat)]
         for (var i = 0; i < count; i++) {
-            var x0 = 3 + i * slot
-            var cx = x0 + slot / 2
-            pts.push(Qt.point(x0 + run, base))
-            pts.push(Qt.point(cx, base - peak))
-            pts.push(Qt.point(x0 + slot - run, base))
+            var cx = Math.round((3 + i * slot + slot / 2) * r)
+            pts.push(Qt.point(cx - side, flat))
+            pts.push(Qt.point(cx, flat - side))
+            pts.push(Qt.point(cx + side, flat))
         }
-        pts.push(Qt.point(width, base))
+        pts.push(Qt.point(grid.width, flat))
         return pts
     }
 
     Shape {
-        anchors.fill: parent
+        x: grid.x
+        y: grid.y
+        width: grid.width
+        height: grid.height
+        scale: 1 / grid.ratio
+        transformOrigin: Item.TopLeft
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: ridge.lineColor
-            strokeWidth: 1
+            strokeWidth: ridge.line
             fillColor: "transparent"
             joinStyle: ShapePath.MiterJoin
             PathPolyline { path: ridge.ridgePoints() }

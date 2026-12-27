@@ -18,6 +18,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
 import org.kde.ksvg as KSvg
+import "MenuText.js" as M
 import "backend"
 import "parts"
 
@@ -42,6 +43,11 @@ PlasmoidItem {
     Loader { id: printingLoader; source: "backend/Printing.qml" }
     Loader { id: mediaLoader; source: "backend/Media.qml" }
     Loader { id: screenKeysLoader; source: "backend/ScreenKeyboard.qml" }
+    // The hotspot is not offered until it has worked in the test VM. Then this is true. One that another program
+    // turned on shows all the same; watching for its name on the bus does not start the service.
+    readonly property bool hotspotOffered: false
+    Loader { id: hotspotLoader; source: "backend/Hotspot.qml" }
+    Binding { target: netLoader.item; when: !!netLoader.item; property: "sharing"; value: !!hotspotLoader.item && hotspotLoader.item.running }
     Connections {
         target: drivesLoader.item
         function onOpenFolder(path) { root.expanded = false; commands.openFolder(path) }
@@ -50,6 +56,8 @@ PlasmoidItem {
 
     property string phone: "unknown"       // on, off, unknown
     property bool byKeyboard: false        // the menu was opened with the keyboard
+    property int barHeight: 0               // what the bar takes of its screen's height
+    property int screenHeight: 768
     Plasmoid.onActivated: root.byKeyboard = true
 
     // Who is capturing (backend/CaptureList.qml).
@@ -99,6 +107,12 @@ PlasmoidItem {
         id: compact
         Layout.minimumWidth: button.implicitWidth
         Layout.preferredWidth: button.implicitWidth
+        // Read here, in the bar's own window: the pop-up's window may still be on another screen.
+        Binding { target: root; property: "screenHeight"; when: compact.Screen.height > 0; value: compact.Screen.height }
+        Binding {
+            target: root; property: "barHeight"
+            value: Plasmoid.formFactor === PlasmaCore.Types.Horizontal ? compact.Window.height : 0
+        }
 
         // The user's accent. Read inside each window: outside one the theme has no highlight colour.
         Accent { id: barAccent }
@@ -114,7 +128,8 @@ PlasmoidItem {
         BarButton {
             id: button
             anchors.centerIn: parent
-            height: Math.min(parent.height - 4, implicitHeight)
+            // A 36px bar leaves a widget 22px: the button keeps 28 and stands past that, as far above as below.
+            height: Math.max(28, Math.min(parent.height - 4, implicitHeight))
             ink: Kirigami.Theme.textColor
             warn: barLook.warn
             focusColor: barAccent.accent
@@ -169,6 +184,8 @@ PlasmoidItem {
             y: -plasmaFrame.margins.top
             t: look
             net: netLoader.item
+            hotspot: hotspotLoader.item
+            hotspotOffered: root.hotspotOffered
             bt: btLoader.item
             sound: soundLoader.item
             screen: screenLoader.item
@@ -185,7 +202,7 @@ PlasmoidItem {
             captures: root.captures
             clock: root.clock
             animate: Kirigami.Units.longDuration > 0
-            maxHeight: Screen.desktopAvailableHeight - 8
+            maxHeight: M.tallest(root.screenHeight, root.barHeight)
             showPercent: Plasmoid.configuration.batteryPercent
             onPercentWanted: on => Plasmoid.configuration.batteryPercent = on
             onRequested: what => root.act(what)

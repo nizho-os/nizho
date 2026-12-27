@@ -266,8 +266,9 @@ class Card(threading.Thread):
             kind = ask(path, "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (NM + ".Device", "DeviceType")))[0]
             if kind == 2:
                 bus.signal_subscribe(NM, NM + ".Device", "StateChanged", path, None, 0, heard)
-        # An answered question means that the subscription before it is in place.
-        ask("/org/freedesktop/NetworkManager", "org.freedesktop.DBus.Peer", "Ping", None)
+        # An answered question means that the subscription before it is in place. (NetworkManager lets
+        # only root call Ping.)
+        ask("/org/freedesktop/NetworkManager", "org.freedesktop.DBus.Properties", "Get", GLib.Variant("(ss)", (NM, "State")))
         self.ready.set()
         GLib.MainLoop.new(context, False).run()
 

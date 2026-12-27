@@ -7,6 +7,8 @@ pub mod disk_unlock;
 pub mod dns;
 pub mod dns_pause;
 #[cfg(feature = "gtk")]
+pub mod focus;
+#[cfg(feature = "gtk")]
 pub mod gesture_art;
 pub mod gestures;
 #[cfg(feature = "gtk")]
@@ -14,6 +16,7 @@ pub mod a11y;
 #[cfg(feature = "adw")]
 pub mod motion;
 pub mod sandbox;
+pub mod send_port;
 #[cfg(feature = "gtk")]
 pub mod side_bar;
 pub mod theme;
@@ -49,7 +52,7 @@ pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address fo
 /// The same for "Computer name".
 pub const COMPUTER_NAME_WORDS: &str = "Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.";
 
-/// The same for "Firewall".
+/// The same for "Firewall". Said through `send_port::rejects`.
 pub const FIREWALL_WORDS: &str = "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on. A port opened with another program can stay open.";
 
 #[cfg(test)]

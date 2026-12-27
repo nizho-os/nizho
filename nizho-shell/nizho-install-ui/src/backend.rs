@@ -36,19 +36,73 @@ pub struct Disk {
     pub path: String,
     #[serde(default)]
     pub model: Option<String>,
+    /// As the backend read it; `apply` is told it with the disk that was confirmed.
+    #[serde(default)]
+    pub serial: Option<String>,
     pub size_bytes: u64,
+    #[serde(default)]
+    pub transport: Option<String>,
     #[serde(default)]
     pub partitions: Vec<serde_json::Value>,
     #[serde(default)]
     pub has_windows: bool,
     #[serde(default)]
+    pub esps: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub gaps: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub other_linux: Vec<String>,
+    #[serde(default)]
     pub in_use: bool,
+    /// Whether BitLocker was found on it, as the backend read it.
+    #[serde(default)]
+    pub lock: Lock,
+    /// Set by the backend when Windows leaves too little free space to install beside it.
+    #[serde(default)]
+    pub room: Option<Room>,
     /// A file system, LVM or LUKS signature on the whole disk (no partition table).
     #[serde(default)]
     pub fs: Option<String>,
 }
 
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Lock {
+    #[default]
+    No,
+    Yes,
+    Unread,
+}
+
+/// The planner's numbers for making room in Windows (nizho-install's plan.rs).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub min_gb: u64,
+    pub shrink_mb: u64,
+    pub after_gb: u64,
+}
+
 impl Disk {
+    pub fn usb(&self) -> bool {
+        self.transport.as_deref() == Some("usb")
+    }
+
+    /// The largest free area between the partitions (GPT, 1 MiB steps), in bytes.
+    pub fn largest_gap(&self) -> u64 {
+        self.gaps.iter().filter_map(|g| g["size"].as_u64()).max().unwrap_or(0)
+    }
+
+    /// One of its EFI partitions holds Windows' start files: Windows starts from this disk. An
+    /// NTFS partition alone (`has_windows`) can be a data disk.
+    pub fn starts_windows(&self) -> bool {
+        self.esps.iter().any(|e| e["has_windows_boot"] == true)
+    }
+
+    /// Something beside Windows is on it.
+    pub fn other_system(&self) -> bool {
+        !self.other_linux.is_empty()
+    }
+
     /// Data on the disk that a partition list would not show.
     pub fn holds_data(&self) -> bool {
         !self.partitions.is_empty() || self.fs.as_deref().is_some_and(|f| !f.is_empty())
@@ -67,6 +121,10 @@ pub struct Row {
     #[serde(default)]
     pub raw_size: Option<u64>,
     #[serde(default)]
+    pub offset: Option<u64>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
     pub activity: String,
 }
 
@@ -79,11 +137,22 @@ pub struct Plan {
     pub tpm: bool,
     pub rows: Vec<Row>,
     pub entry_label: String,
+    #[serde(default)]
+    pub lock: Lock,
+    /// The start partition that is shared, when one is.
+    #[serde(default)]
+    pub esp_node: Option<String>,
     pub warnings: Vec<String>,
     pub review: Vec<String>,
     /// What Nizho looks like in Windows' Disk Management; shown as given on the last page.
     #[serde(default)]
     pub windows_view: String,
+    /// The start menu gets a Windows entry.
+    #[serde(default)]
+    pub windows_in_menu: bool,
+    /// What to know about a Windows on another disk; shown as given.
+    #[serde(default)]
+    pub windows_note: Option<String>,
 }
 
 impl Plan {
@@ -106,6 +175,12 @@ pub struct Outcome {
     /// The installer's firmware check line; non-empty only when that check passed.
     #[serde(default)]
     pub firmware: String,
+    /// Whether the start option of a Nizho on another disk was put back; None when there was none to put back.
+    #[serde(default)]
+    pub other_nizho_back: Option<bool>,
+    /// It could not be checked whether one was lost.
+    #[serde(default)]
+    pub other_nizho_unchecked: bool,
 }
 
 /// One line of "Check this laptop". The backend decides everything; the screen only shows it.
@@ -127,7 +202,7 @@ pub struct Report {
 }
 
 /// The check's headings, in the order they are shown.
-pub const GROUPS: [(&str, &str); 3] = [("action", "Needs action"), ("unknown", "Could not check"), ("fine", "Fine")];
+pub const GROUPS: [(&str, &str); 3] = [("action", "To do before installing"), ("unknown", "Could not check"), ("fine", "Fine")];
 
 /// The heading a line goes under. A status this screen does not know counts as not checked,
 /// never as fine.
@@ -139,46 +214,17 @@ pub fn group(i: &CheckItem) -> &'static str {
     }
 }
 
-/// How many lines need action, could not be checked, and are fine.
+/// How many lines have something to do, could not be checked, and are fine.
 pub fn counts(r: &Report) -> String {
     let count = |k: &str| r.items.iter().filter(|i| group(i) == k).count();
     let need = match count("action") {
-        1 => "1 needs action".to_string(),
-        n => format!("{n} need action"),
+        n => format!("{n} to do"),
     };
     format!("{need} · {} could not be checked · {} fine", count("unknown"), count("fine"))
 }
 
 pub fn check() -> Said<Report> {
     run(&["check"])
-}
-
-/// What the failure page says: its first line, and what the person can do next. `last_step` is
-/// the last step the backend reported; `mode` and `encrypt` are the plan's.
-pub fn after_failure(message: &str, last_step: Option<&str>, mode: &str, encrypt: bool, has_key: bool) -> (&'static str, Vec<String>) {
-    const PHOTO: &str = "Photograph this screen before restarting: the install log is lost when the computer restarts.";
-    if message.starts_with("The install finished") {
-        let mut s = vec![PHOTO.to_string(), "Do not delete or erase anything yet.".into()];
-        if mode == "free" {
-            s.push("Restart and check that the system that was on this computer before still starts.".into());
-        }
-        if encrypt && !has_key {
-            s.push("No recovery key was shown, so do not keep files on this Nizho install that exist nowhere else.".into());
-        }
-        return ("Nizho was copied to the disk, but a check afterwards failed.", s);
-    }
-    let s = match last_step {
-        None | Some("check") => vec!["Nothing was written to any disk.".into(), "Choose Start over to read the disks again and make a new plan.".into()],
-        Some(_) => {
-            let next = match mode {
-                "erase" => "The disk was being erased: treat what was on it as gone. Choose Start over to try the same disk again.",
-                "empty" => "Choose Start over to try again. The disk may now have partitions on it, so it may be offered under “Or erase a disk”.",
-                _ => "The disk may now hold unfinished Nizho partitions in what was free space. Restart and check that the system that was there before still starts. Before trying again, delete the unfinished partitions (see “Remove Nizho from Windows” in Nizho's documentation).",
-            };
-            vec![PHOTO.into(), next.into()]
-        }
-    };
-    ("Nizho was not installed. The installer's own message is below.", s)
 }
 
 /// What the backend said: a result, or a refusal / error message meant for the person.
@@ -277,6 +323,8 @@ pub fn plan(disk: &str, mode: &str, encrypt: bool, tpm: bool, keymap: &str, imag
 /// One thing apply reported while it ran.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Whether the lid, the power button and sleep are held off while the disk is written.
+    Awake(bool),
     Step(String),
     /// A line of the backend's own log, for the details view.
     Log(String),
@@ -301,6 +349,7 @@ pub fn event(line: &str) -> Option<Event> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     match v["event"].as_str()? {
         "step" => Some(Event::Step(v["step"].as_str()?.to_string())),
+        "awake" => Some(Event::Awake(v["held"].as_bool()?)),
         "recovery_key" => Some(Event::Key(v["key"].as_str()?.to_string())),
         "done" => Some(Event::Done(serde_json::from_value(v["result"].clone()).ok()?)),
         "error" | "refused" => Some(Event::Failed(v["message"].as_str().unwrap_or("The install stopped.").to_string())),
@@ -309,9 +358,27 @@ pub fn event(line: &str) -> Option<Event> {
 }
 
 /// Runs apply on a thread, sending its events. The passphrase goes to stdin only.
-pub fn apply(plan_file: String, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
+/// The words that tell `apply` what was confirmed, from the plan the person saw: the disk, the way
+/// to install, encryption and a start partition that is kept. It refuses a plan that differs.
+pub fn confirmed_args(sure: &Plan) -> Vec<String> {
+    let word = |s: &str| s.to_string();
+    let mut args = vec![word("--disk"), sure.disk.path.clone(), word("--size"), sure.disk.size_bytes.to_string()];
+    if let Some(s) = sure.disk.serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend([word("--serial"), word(s)]);
+    }
+    args.extend([word("--mode"), sure.mode.clone(), word("--encrypt"), word(if sure.encrypt { "yes" } else { "no" })]);
+    if let Some(node) = &sure.esp_node {
+        args.extend([word("--shares"), node.clone()]);
+    }
+    args
+}
+
+pub fn apply(plan_file: String, sure: &Plan, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
+    let sure = confirmed_args(sure);
     std::thread::spawn(move || {
-        let child = command(&["apply", "--plan", &plan_file]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut args = vec!["apply", "--plan", &plan_file];
+        args.extend(sure.iter().map(String::as_str));
+        let child = command(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -352,20 +419,88 @@ pub fn apply(plan_file: String, passphrase: Option<String>, tx: std::sync::mpsc:
     });
 }
 
-/// The keyboard layouts the console knows (`localectl list-keymaps`), or a short fallback.
-pub fn keymaps() -> Vec<String> {
-    let listed = Command::new("localectl")
-        .arg("list-keymaps")
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>())
-        .unwrap_or_default();
-    if listed.is_empty() {
-        ["us", "uk", "de", "fr", "es", "it", "dvorak", "colemak"].iter().map(|s| s.to_string()).collect()
-    } else {
+/// A keyboard that types the same here and at the PIN question when the computer starts: the image
+/// build compared them key by key (system/nizho-keyboards).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Keyboard {
+    /// The console keymap, for the kernel command line.
+    pub keymap: String,
+    pub name: String,
+    /// Signs that come out differently on some key.
+    pub unsafe_signs: String,
+    /// The digits need the Shift key, as on a French keyboard.
+    pub shift_digits: bool,
+}
+
+pub fn parse_keyboards(list: &str) -> Vec<Keyboard> {
+    list.lines()
+        .filter_map(|l| match l.split('\t').collect::<Vec<_>>()[..] {
+            [keymap, _, _, name, signs, digits] if !keymap.is_empty() => {
+                Some(Keyboard { keymap: keymap.into(), name: name.into(), unsafe_signs: signs.into(), shift_digits: digits == "shift" })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The keyboards to choose from. Without the list only the US one, which needs no setting.
+pub fn keyboards() -> Vec<Keyboard> {
+    let path = std::env::var("NIZHO_KEYBOARDS").unwrap_or_else(|_| "/usr/share/nizho/keyboards.tsv".into());
+    let listed = parse_keyboards(&std::fs::read_to_string(path).unwrap_or_default());
+    if listed.iter().any(|k| k.keymap == "us") {
         listed
+    } else {
+        vec![Keyboard { keymap: "us".into(), name: "English (US)".into(), unsafe_signs: "<>".into(), shift_digits: false }]
+    }
+}
+
+/// The keyboard this window types with, where the login script set one or could set one
+/// (system/installer/live/live-profile). None when it can't be known, for example on a desktop.
+pub fn typing_with() -> Option<String> {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    set("NIZHO_KEYBOARD").or_else(|| set("NIZHO_INSTALL_KEYBOARD_FILE").map(|_| "us".into()))
+}
+
+/// Leaves the keyboard's name for the login script, which starts this window again with it.
+/// False when nobody would read it.
+pub fn ask_for_keyboard(keymap: &str) -> bool {
+    std::env::var_os("NIZHO_INSTALL_KEYBOARD_FILE").is_some_and(|f| !f.is_empty() && std::fs::write(f, keymap).is_ok())
+}
+
+/// The keyboard this window was started again for, once.
+pub fn asked_for_keyboard() -> Option<String> {
+    let file = std::env::var_os("NIZHO_INSTALL_KEYBOARD_FILE")?;
+    let name = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
+/// What in a PIN or passphrase could be read differently when the computer starts. `here`: this
+/// window types with the same keyboard. If not, only digits are taken.
+pub fn typing_problem(p: &str, k: &Keyboard, here: bool) -> Option<String> {
+    if !here && p.chars().any(|c| !c.is_ascii_digit()) {
+        return Some(format!("Use digits only. This window can't type with the keyboard {}, which is used when the computer starts.", k.name));
+    }
+    let mut out = String::new();
+    for c in p.chars().filter(|c| !(' '..='~').contains(c) || k.unsafe_signs.contains(*c)) {
+        if !out.contains(c) {
+            out.push(c);
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let signs = out.chars().map(String::from).collect::<Vec<_>>().join(" ");
+    let shift = if k.shift_digits { " Hold Shift for digits." } else { "" };
+    Some(format!("Leave out {signs}. It can come out differently when the computer starts.{shift}"))
+}
+
+/// The line under an empty or good PIN field. `here` is false when this window types with another keyboard.
+pub fn typing_hint(k: &Keyboard, here: bool) -> &'static str {
+    match (k.shift_digits, here) {
+        (true, true) => " On this keyboard, hold Shift for digits.",
+        (true, false) => " At the start, hold Shift for digits.",
+        _ => "",
     }
 }
 
@@ -458,42 +593,10 @@ pub fn power_item(p: &Power) -> Option<CheckItem> {
     Some(CheckItem { id: "power".into(), title: "Power".into(), status: status.into(), detail: format!("{detail}{level}"), action: action.into() })
 }
 
-/// A readable name for a console keymap: "English (US) · us". Layouts not listed keep their code.
-pub fn keymap_name(code: &str) -> String {
-    const NAMES: &[(&str, &str)] = &[
-        ("us", "English (US)"),
-        ("uk", "English (UK)"),
-        ("us-acentos", "English (US, international)"),
-        ("de", "German"),
-        ("de-latin1-nodeadkeys", "German, no dead keys"),
-        ("fr", "French"),
-        ("fr-latin1", "French (Latin-1)"),
-        ("be-latin1", "Belgian"),
-        ("es", "Spanish"),
-        ("it", "Italian"),
-        ("pt-latin1", "Portuguese"),
-        ("br-abnt2", "Portuguese (Brazil)"),
-        ("nl", "Dutch"),
-        ("se-lat6", "Swedish"),
-        ("no", "Norwegian"),
-        ("dk", "Danish"),
-        ("fi", "Finnish"),
-        ("pl2", "Polish"),
-        ("cz-qwertz", "Czech"),
-        ("hu", "Hungarian"),
-        ("ru", "Russian"),
-        ("ua", "Ukrainian"),
-        ("gr", "Greek"),
-        ("trq", "Turkish (Q)"),
-        ("jp106", "Japanese"),
-        ("ch", "Swiss German"),
-        ("fr_CH", "Swiss French"),
-        ("dvorak", "English (Dvorak)"),
-        ("colemak", "English (Colemak)"),
-    ];
-    match NAMES.iter().find(|(c, _)| *c == code) {
-        Some((_, n)) => format!("{n} · {code}"),
-        None => code.to_string(),
+impl Keyboard {
+    /// "French · fr"
+    pub fn shown(&self) -> String {
+        format!("{} · {}", self.name, self.keymap)
     }
 }
 
@@ -510,6 +613,8 @@ pub struct Choice {
     pub refused: Option<String>,
     pub warnings: Vec<String>,
     pub destructive: bool,
+    /// The plan behind it; None when it was refused.
+    pub plan: Option<Plan>,
 }
 
 /// The backup reminder at the top of the review's partition list, by install mode. Page 1 says
@@ -530,7 +635,7 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
     if d.in_use {
         return vec![];
     }
-    let disk_line = format!("{} · {} · {}", d.name(), gb(d.size_bytes), d.path);
+    let disk_line = format!("{}{} · {} · {}", if d.usb() { "USB disk · " } else { "" }, d.name(), gb(d.size_bytes), d.path);
     let warnings = |s: &Said<Plan>| match s {
         Said::Ok(p) => p.warnings.clone(),
         _ => vec![],
@@ -544,12 +649,13 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             title: besides.into(),
             disk_line: disk_line.clone(),
             sub: format!(
-                "Nizho gets {} of free space. The partitions already on this disk are kept as they are.",
+                "Nizho uses all of the largest free space on this disk, {}. Your other partitions stay. To give Nizho less, make less room in Windows first.",
                 gb(p.created_size())
             ),
             refused: None,
             warnings: warnings(free),
             destructive: false,
+            plan: Some(p.clone()),
         }),
         Said::Refused(why) if d.has_windows => out.push(Choice {
             disk: d.path.clone(),
@@ -560,10 +666,11 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             refused: Some(why.clone()),
             warnings: vec![],
             destructive: false,
+            plan: None,
         }),
         _ => {}
     }
-    if let Said::Ok(_) = empty {
+    if let Said::Ok(p) = empty {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "empty",
@@ -573,9 +680,10 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             refused: None,
             warnings: warnings(empty),
             destructive: false,
+            plan: Some(p.clone()),
         });
     }
-    if let (Said::Ok(_), true) = (erase, d.holds_data()) {
+    if let (Said::Ok(p), true) = (erase, d.holds_data()) {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "erase",
@@ -586,6 +694,7 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             refused: None,
             warnings: warnings(erase),
             destructive: true,
+            plan: Some(p.clone()),
         });
     }
     out
@@ -659,15 +768,19 @@ mod tests {
             disk: disk(true, 4, 0),
             encrypt: true,
             tpm: false,
+            lock: Default::default(),
             rows: vec![
-                Row { raw_size: Some(2 * GIB), activity: "create".into() },
-                Row { raw_size: Some(root), activity: "create".into() },
-                Row { raw_size: Some(24 * GIB), activity: "unchanged".into() },
+                Row { raw_size: Some(2 * GIB), activity: "create".into(), offset: None, label: None },
+                Row { raw_size: Some(root), activity: "create".into(), offset: None, label: None },
+                Row { raw_size: Some(24 * GIB), activity: "unchanged".into(), offset: None, label: None },
             ],
             entry_label: "Nizho".into(),
+            esp_node: None,
             warnings: vec![],
             review: vec![],
             windows_view: String::new(),
+            windows_in_menu: true,
+            windows_note: None,
         })
     }
 
@@ -675,13 +788,13 @@ mod tests {
     fn subtitle_counts_every_created_partition() {
         let mut p = plan(48 * GIB);
         if let Said::Ok(p) = &mut p {
-            p.rows.push(Row { raw_size: Some(512 << 20), activity: "create".into() });
+            p.rows.push(Row { raw_size: Some(512 << 20), activity: "create".into(), offset: None, label: None });
             // a kept partition (placeholder) is not counted
-            p.rows.push(Row { raw_size: Some(100 << 20), activity: "unchanged".into() });
+            p.rows.push(Row { raw_size: Some(100 << 20), activity: "unchanged".into(), offset: None, label: None });
             assert_eq!(p.created_size(), 50 * GIB + (512 << 20));
         }
         let c = choices(&disk(true, 4, 50 * GIB), &p, &Said::Refused("x".into()), &plan(77 * GIB));
-        assert!(c[0].sub.starts_with("Nizho gets 50.5 GB of free space"), "{}", c[0].sub);
+        assert!(c[0].sub.starts_with("Nizho uses all of the largest free space on this disk, 50.5 GB."), "{}", c[0].sub);
     }
 
     #[test]
@@ -709,7 +822,10 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].title, "Next to Windows");
         assert_eq!(c[0].disk_line, "QEMU disk · 80.0 GB · /dev/vdb");
-        assert!(c[0].sub.starts_with("Nizho gets 50.0 GB"));
+        assert!(c[0].sub.contains("on this disk, 50.0 GB. Your other partitions stay."));
+        let mut stick = disk(true, 4, 0);
+        stick.transport = Some("usb".into());
+        assert_eq!(choices(&stick, &plan(48 * GIB), &Said::Refused("x".into()), &plan(77 * GIB))[1].disk_line, "USB disk · QEMU disk · 80.0 GB · /dev/vdb");
         assert!(c[1].destructive);
     }
 
@@ -754,6 +870,7 @@ mod tests {
         );
         assert!(matches!(parse::<Vec<Disk>>("not json", false), Said::Failed(_)));
         assert_eq!(event("{\"event\":\"step\",\"step\":\"install\"}"), Some(Event::Step("install".into())));
+        assert_eq!(event("{\"event\":\"awake\",\"held\":true}"), Some(Event::Awake(true)));
         let done = event("{\"event\":\"done\",\"result\":{\"boot_entry\":\"Boot0005 Nizho\",\"created\":[],\"kept_unchanged\":true,\"log\":\"x\",\"windows_boot_files_unchanged\":true}}");
         assert!(matches!(done, Some(Event::Done(o)) if o.kept_unchanged && o.windows_boot_files_unchanged == Some(true)));
     }
@@ -765,30 +882,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.items.iter().map(group).collect::<Vec<_>>(), ["fine", "action", "unknown"]);
-        assert_eq!(counts(&r), "1 needs action · 1 could not be checked · 1 fine");
+        assert_eq!(counts(&r), "1 to do · 1 could not be checked · 1 fine");
+    }
+
+
+    #[test]
+    fn keyboards_come_from_the_compared_list() {
+        let k = parse_keyboards("us\tus\t\tEnglish (US)\t<>\t\nfr\tfr\t\tFrench\t\"'^`\tshift\nbroken line\n");
+        assert_eq!(k.iter().map(|k| (k.shown(), k.shift_digits)).collect::<Vec<_>>(),
+            [("English (US) · us".into(), false), ("French · fr".into(), true)]);
+        assert_eq!(k[1].unsafe_signs, "\"'^`");
     }
 
     #[test]
-    fn failure_page_says_what_next() {
-        let (sub, s) = after_failure("The disk changed", Some("check"), "free", true, false);
-        assert!(sub.starts_with("Nizho was not installed") && s[0] == "Nothing was written to any disk." && s.len() == 2);
-        let (_, s) = after_failure("bootc failed", Some("install"), "free", true, false);
-        assert!(s[0].contains("log is lost") && s[1].contains("unfinished Nizho partitions"), "{s:?}");
-        let (_, s) = after_failure("bootc failed", Some("install"), "erase", true, false);
-        assert!(s[1].contains("treat what was on it as gone"));
-        let (sub, s) = after_failure("The install finished, but a check afterwards failed: x.", Some("boot-menu"), "free", true, false);
-        assert!(sub.starts_with("Nizho was copied"), "{sub}");
-        assert!(s.iter().any(|l| l.contains("No recovery key was shown")));
-        // With the key on the screen, the page must not also say none was shown.
-        let (_, s) = after_failure("The install finished, but a check afterwards failed: x.", Some("boot-menu"), "free", true, true);
-        assert!(!s.iter().any(|l| l.contains("No recovery key")));
-        assert_eq!(event(r#"{"event":"recovery_key","key":"abc"}"#), Some(Event::Key("abc".into())));
-    }
-
-    #[test]
-    fn keymap_names() {
-        assert_eq!(keymap_name("us"), "English (US) · us");
-        assert_eq!(keymap_name("de-latin1"), "de-latin1");
+    fn a_pin_has_only_what_types_the_same_at_the_start() {
+        let k = |signs: &str, shift| Keyboard { keymap: "x".into(), name: "French".into(), unsafe_signs: signs.into(), shift_digits: shift };
+        let (us, fr) = (k("<>", false), k("\"'^`", true));
+        assert_eq!(typing_problem("abc 123 !?", &us, true), None);
+        // The French digit row without Shift.
+        assert_eq!(typing_problem("&é\"'é", &fr, true).unwrap(),
+            "Leave out é \" '. It can come out differently when the computer starts. Hold Shift for digits.");
+        assert_eq!(typing_problem("a<b", &us, true).unwrap(), "Leave out <. It can come out differently when the computer starts.");
+        assert_eq!(typing_problem("123456", &fr, false), None);
+        assert!(typing_problem("a12345", &fr, false).unwrap().starts_with("Use digits only."));
+        // This window types with another keyboard: Shift is needed only later.
+        assert_eq!((typing_hint(&fr, false), typing_hint(&us, false)), (" At the start, hold Shift for digits.", ""));
+        assert!(typing_hint(&fr, true).contains("On this keyboard") && typing_hint(&us, true).is_empty());
     }
 
     /// A made-up /sys/class/power_supply: each supply's name with its files. The same trees are
@@ -851,6 +970,38 @@ mod tests {
         }
         assert!(check.contains("format!(\" Battery at {n}%.\")"));
         assert_eq!(power_item(&Power::default()), None);
+    }
+
+    #[test]
+    fn a_refusal_at_the_last_look_leads_to_nothing_was_written() {
+        // What apply says until then (apply.rs `begin_writing`): the step "check" and the refusal.
+        let said = [r#"{"event":"step","step":"check"}"#, r#"{"event":"error","message":"/dev/sdb is no longer the disk that was planned (another size or serial number). Nothing was written; plan again."}"#];
+        let [Some(Event::Step(step)), Some(Event::Failed(message))] = said.map(event) else { panic!("not read") };
+        for mode in ["free", "empty", "erase"] {
+            let page = crate::screens::stopped(crate::screens::Failure { message: &message, step: Some((&step, "Checking the disk again")), mode, windows: true, encrypt: true, ..Default::default() });
+            assert_eq!(page.case, crate::screens::Stop::Nothing, "{mode}");
+            assert_eq!(page.changed, [("", "Nothing was written to any disk.".to_string())], "{mode}");
+            assert!(page.start_over);
+        }
+    }
+
+    #[test]
+    fn apply_is_told_what_was_confirmed() {
+        let plan = |serial: &str, mode: &str, encrypt: bool, shares: &str| -> Plan {
+            serde_json::from_str(&format!(
+                r#"{{"mode":"{mode}","disk":{{"path":"/dev/sdb","size_bytes":250000000000,"serial":{serial}}},"encrypt":{encrypt},"esp_node":{shares},"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            confirmed_args(&plan(r#"" S3Z9 ""#, "erase", true, "null")),
+            ["--disk", "/dev/sdb", "--size", "250000000000", "--serial", "S3Z9", "--mode", "erase", "--encrypt", "yes"]
+        );
+        assert_eq!(confirmed_args(&plan("null", "empty", false, "null")), ["--disk", "/dev/sdb", "--size", "250000000000", "--mode", "empty", "--encrypt", "no"]);
+        assert_eq!(
+            confirmed_args(&plan(r#"" ""#, "free", true, r#""/dev/sdb1""#)),
+            ["--disk", "/dev/sdb", "--size", "250000000000", "--mode", "free", "--encrypt", "yes", "--shares", "/dev/sdb1"]
+        );
     }
 
     #[test]

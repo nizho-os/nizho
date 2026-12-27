@@ -55,6 +55,26 @@ function startOnRibbon(desk) {
     }
 }
 
+// A new account's desktop has one widget, the Ribbon clock, at the top left: the first cell of the grid of "Edit
+// widgets". Files on the desktop line up from the right, or the first ones would lie under it. Plasma's setting for
+// that is mirrored in a language written from the right: there they start at the right without it. Only for an account
+// that gets its first desktop: firstrun, which reshapes one that is already there, sets nizhoReshape.
+var CLOCK = 'org.nizho.widget.clock';
+function addDesktopClock(desk) {
+    if (!fileExists('/usr/share/plasma/plasmoids/' + CLOCK + '/metadata.json') || desk.widgets(CLOCK).length > 0) {
+        return;
+    }
+    desk.currentConfigGroup = ['General'];
+    // The language as a code ("ar"); Plasma's own `language` is its English name.
+    var words = typeof languageId === 'undefined' ? '' : String(languageId);
+    desk.writeConfig('alignment', /^(ar|arc|ckb|dv|fa|he|iw|ks|ps|sd|ug|ur|yi)$/.test(words) ? 0 : 1);
+    desk.writeConfig('arrangement', 1);
+    // Unsorted, as after the first drag of a file: a new file then takes a free cell, and "Edit widgets" can keep it from
+    // under a widget (DesktopFiles.qml). Sorted by name, Plasma's default, it moves the others along.
+    desk.writeConfig('sortMode', -1);
+    desk.addWidget(CLOCK, 16, 16, 160, 160);
+}
+
 // The object that holds a tray's entries: the tray itself on Plasma 6.7,
 // a separate containment named by SystrayContainmentId on older versions.
 function trayItems(tray) {
@@ -65,10 +85,8 @@ function trayItems(tray) {
 
 // --- Top bar ----------------------------------------------------------------
 // launcher | wordmark | spacer | search | status pill | spaces | tray | clock
-// Plasma will not make a panel thinner than a minimum it works out from the font size
-// (about two grid units): asking for 28 gives the minimum, not 28, and a test session with
-// large fallback fonts showed 48. So this is a request, and the bar's real height follows the
-// font. Setting a height above the minimum (64) does work.
+// Plasma will not make a panel lower than the top and bottom corners of the Plasma style's frame
+// (desktop/plasma-style/, 2 x 16 px). With 24 px corners this bar was 48 px high.
 // Tray entries that quick settings (org.nizho.quicksettings) also offers.
 var QS_COVERS = ['org.kde.plasma.volume', 'org.kde.plasma.networkmanagement',
     'org.kde.plasma.brightness', 'org.kde.plasma.bluetooth'];
@@ -190,6 +208,9 @@ for (var s = 0; s < screenCount; s++) {
     }
     if (!keepPanels) {
         startOnRibbon(desk);
+        if (s == 0 && typeof nizhoReshape === 'undefined') {
+            addDesktopClock(desk);
+        }
     }
     var hasBar = keepPanels && all.some(function (p) { return p.screen == s && p.location == 'top'; });
     if (!hasBar) {

@@ -3,18 +3,23 @@
 
 While idle the clock is large, light and to the left, as on the Nizho login screen; when the password
 field appears it moves back above the account, where KDE puts it. Only the clock block, its shadow and
-a darkening over the wallpaper change. If Plasma's file no longer contains the exact blocks below, this exits non-zero and the image
-build stops, so a changed upstream file can never ship half-patched. kscreenlocker falls back to its
+a darkening over the wallpaper change. If Plasma's files no longer contain the exact blocks
+and names below, this exits non-zero and the image build stops, so a changed upstream file can never ship
+half-patched, and a renamed one can never keep Enter from signing in. kscreenlocker falls back to its
 built-in locker if the QML fails to load. A mistake that still loads can block unlocking, so after a
 change here test sleep with the field showing, a wrong password and two screens.
 
-It also keeps a password that was typed before the check was ready (NizhoPassword.qml, copied beside it).
+It also keeps a password that was typed before the check was ready (NizhoPassword.qml, copied beside it),
+and with only the clock on screen a key shows the password field before the field takes the key: Space only
+shows it, a character shows it and is typed. For that MainBlock.qml is edited too. Both files are checked
+before either is written.
 """
 import os
+import re
 import shutil
 import sys
 
-PATH = "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen/LockScreenUi.qml"
+DIR = "/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen"
 
 EDITS = [
     ("""    property string pendingPassword
@@ -23,6 +28,7 @@ EDITS = [
     NizhoPassword {
         id: nizhoPassword
         check: authenticator
+        onWake: lockScreenRoot.uiVisible = true
     }
 
 """),
@@ -123,16 +129,52 @@ EDITS = [
 ]
 
 
-def main(path=PATH):
-    text = open(path, encoding="utf-8").read()
-    for old, new in EDITS:
-        if text.count(old) != 1:
-            sys.exit(f"nizho-lockscreen-patch: expected block not found exactly once in {path}; Plasma changed it")
-        text = text.replace(old, new)
-    helper = os.path.join(os.path.dirname(path), "NizhoPassword.qml")
+# The password field looks at each key first. It has the keyboard also while only the clock shows.
+MAIN_BLOCK_EDITS = [
+    ("""            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Left && !text) {
+""", """            Keys.onPressed: event => {
+                // Nizho: with only the clock on screen, a key shows this field; some keys do nothing more.
+                if (nizhoPassword.onlyWakes(event, text, sessionManager.lockScreenUiVisible)) {
+                    event.accepted = true;
+                    return;
+                }
+                if (event.key === Qt.Key_Left && !text) {
+"""),
+]
+
+FILES = {"LockScreenUi.qml": EDITS, "MainBlock.qml": MAIN_BLOCK_EDITS}
+
+# Names of Plasma's that the new code above uses and that are in none of the blocks. QML would not report a
+# renamed one: "lockScreenUiVisible" would only be undefined, and no key would reach the password check.
+NEEDS = {
+    "LockScreenUi.qml": ["id: lockScreenRoot", "property bool uiVisible", "lockScreenUiVisible: lockScreenRoot.uiVisible",
+                         "initialItem: MainBlock", "import org.kde.kirigami as Kirigami"],
+    "MainBlock.qml": ["id: sessionManager", "property bool lockScreenUiVisible", "signal passwordResult(string password)"],
+}
+
+
+def main(folder=DIR):
+    texts = {}
+    for name, edits in FILES.items():
+        path = os.path.join(folder, name)
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError as error:
+            sys.exit(f"nizho-lockscreen-patch: {path}: {error.strerror}")
+        for need in NEEDS[name]:
+            if not re.search(re.escape(need) + r"(?!\w)", text):
+                sys.exit(f"nizho-lockscreen-patch: \"{need}\" not found in {path}; Plasma changed it")
+        for old, new in edits:
+            if text.count(old) != 1:
+                sys.exit(f"nizho-lockscreen-patch: expected block not found exactly once in {path}; Plasma changed it")
+            text = text.replace(old, new)
+        texts[name] = text
+    helper = os.path.join(folder, "NizhoPassword.qml")
     shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "NizhoPassword.qml"), helper)
     os.chmod(helper, 0o644)
-    open(path, "w", encoding="utf-8").write(text)
+    for name, text in texts.items():
+        open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
     print("nizho-lockscreen-patch: applied")
 
 

@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "Multimedia",
+        "Description": "What is playing, with its controls",
+        "Icon": "nizho-widget-media",
+        "Id": "org.nizho.widget.media",
+        "License": "GPL-3.0-or-later",
+        "Name": "Media",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

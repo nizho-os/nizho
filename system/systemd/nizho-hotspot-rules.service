@@ -1,0 +1,31 @@
+# Makes the blocked-device rules match the hotspot (system/nizho-hotspot-devices apply). Started by
+# system/NetworkManager/50-nizho-hotspot when a Wi-Fi card goes up or down; never at boot, and no
+# process stays.
+#
+# Why a unit and not the dispatcher script itself:
+#   - SELinux. wpa_supplicant answers the helper on a socket, and an answer counts as sent to the
+#     domain that made the socket. Fedora's policy lets NetworkManager_t (wpa_supplicant) answer
+#     unconfined_t, which is also what the helper runs as through pkexec. It does not let it answer
+#     NetworkManager_dispatcher_custom_t (a dispatcher script) or unconfined_service_t (a unit without
+#     the line below). Without the answer only the first blocked address was refused when it joined.
+#     No rule is added to the policy. All three domains are unconfined, so this is not a narrower one.
+#     The "-" : if a later policy has no such domain, the rules are still loaded and the helper says
+#     that the addresses are not refused when they join (exit 4).
+#   - Time. A dispatcher script that waits makes NetworkManager's other scripts wait, and with them
+#     the next connection (10 seconds were measured while the helper's lock was held).
+#
+# "restart" is used on it, not "start": the newest event wins, so the last look at the card is never
+# from before the event. The helper may be stopped at any point (its header says why).
+[Unit]
+Description=Nizho hotspot rules for blocked devices
+# Wi-Fi that comes and goes often must not make systemd refuse the next look.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+SELinuxContext=-system_u:system_r:unconfined_t:s0
+ExecStart=/usr/libexec/nizho-hotspot-devices apply
+# 4: the traffic rules are loaded; the helper has written to the journal what is missing.
+SuccessExitStatus=4
+# The helper ends itself after 30 seconds.
+TimeoutStartSec=40

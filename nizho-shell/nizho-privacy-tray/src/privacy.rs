@@ -80,6 +80,8 @@ pub struct Enforcement {
     pub hostname: bool,
     pub ipv6: bool,
     pub firewall: bool,
+    /// Phone Transfer has its one port open.
+    pub transfer_port: bool,
     pub browser_detail: String,
     pub browser_ok: bool,
 }
@@ -120,7 +122,7 @@ impl Enforcement {
             Row { name: "Computer name", detail: if self.hostname { "Nizho keeps the saved name".into() } else { "No usable name is saved".into() }, active: self.hostname },
             Row { name: "Temporary IPv6 addresses", detail: if self.ipv6 { "On".into() } else { "Off".into() }, active: self.ipv6 },
             Row { name: "Sandboxed browser", detail: self.browser_detail.clone(), active: self.browser_ok },
-            Row { name: "Firewall", detail: if self.firewall { "Rejects incoming connections".into() } else { "Needs attention".into() }, active: self.firewall },
+            Row { name: "Firewall", detail: if self.firewall { nizho_shell_common::send_port::rejects("Rejects incoming connections", self.transfer_port) } else { "Needs attention".into() }, active: self.firewall },
         ]
     }
 
@@ -196,6 +198,9 @@ pub struct Event {
     /// The sentences for a notice, on an event the person is told about.
     #[serde(default)]
     pub say: Option<String>,
+    /// The page of Settings with the switch it is about.
+    #[serde(default)]
+    pub page: Option<String>,
 }
 
 impl Event {
@@ -235,6 +240,8 @@ pub struct Notification {
     pub summary: String,
     pub body: String,
     pub critical: bool,
+    /// The page of Settings the notice's button opens; no button without one.
+    pub page: Option<String>,
 }
 
 /// Decides, honestly and sparingly, when to raise a desktop notification.
@@ -291,6 +298,7 @@ impl Notifier {
                 summary: "A privacy setting needs attention".to_string(),
                 body: format!("Needs attention: {}. Privacy in Settings shows it.", down.join(", ")),
                 critical: true,
+                page: None,
             })
         } else {
             None
@@ -330,7 +338,7 @@ impl Notifier {
             format!("{n} privacy configuration drifts detected.")
         };
         self.last_fire = Some(now);
-        Some(Notification { summary, body, critical: false })
+        Some(Notification { summary, body, critical: false, page: None })
     }
 
     fn advance_seen(&mut self, events: &[Event]) {
@@ -342,16 +350,23 @@ impl Notifier {
     }
 }
 
-/// The notice for choices nizhod saw for the first time, and the time up to which they are told.
+/// The notice for choices nizhod saw for the first time and for what it changed back, and the time up to which they are told.
 /// nizhod writes each of them once (nizhod/src/record.rs), so none is repeated here, and none waits
 /// for `NOTIFY_MIN_GAP_SECS`. Events of the running second stay for the next look: another one can
 /// still be written in it.
 pub fn choice_notice(events: &[Event], told_until: u64, now: u64) -> Option<(Notification, u64)> {
-    let new: Vec<&Event> = events.iter().filter(|e| e.ev == "choice" && e.ts > told_until && e.ts < now && e.say.is_some()).collect();
+    let new: Vec<&Event> = events.iter().filter(|e| matches!(e.ev.as_str(), "choice" | "put-back") && e.ts > told_until && e.ts < now && e.say.is_some()).collect();
     let last = new.iter().map(|e| e.ts).max()?;
     let body = new.iter().filter_map(|e| e.say.clone()).collect::<Vec<_>>().join("\n");
-    let summary = if let [one] = new[..] { one.msg.clone() } else { format!("{} settings changed from default", new.len()) };
-    Some((Notification { summary, body, critical: false }, last))
+    let summary = match new[..] {
+        [one] => one.msg.clone(),
+        _ if new.iter().all(|e| e.ev == "choice") => format!("{} settings changed from default", new.len()),
+        _ => format!("{} changes to privacy settings", new.len()),
+    };
+    // The page goes into a command line: letters, "/" and "-" only, a letter first.
+    let plain = |p: &&String| p.starts_with(|c: char| c.is_ascii_alphabetic()) && p.chars().all(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '-'));
+    let page = new[0].page.as_ref().filter(plain).filter(|p| new.iter().all(|e| e.page.as_ref() == Some(*p))).cloned();
+    Some((Notification { summary, body, critical: false, page }, last))
 }
 
 /// What the file with that time holds. Without it, as after an update or for a new account, the
@@ -489,6 +504,27 @@ mod tests {
     }
 
     #[test]
+    fn what_nizho_put_back_is_told_with_the_page_of_its_switch() {
+        let back = r#"{"ts":100,"cat":"firewall","ev":"put-back","msg":"The port was closed","say":"Nizho closed it.","page":"Advanced"}"#;
+        let choice = r#"{"ts":110,"cat":"dns","ev":"choice","msg":"DNS server set","say":"Names on Home."}"#;
+        let told = |log: &str| choice_notice(&parse_log(log, 60), 0, 300).unwrap().0;
+        let n = told(back);
+        assert_eq!((n.summary.as_str(), n.body.as_str(), n.page.as_deref()), ("The port was closed", "Nizho closed it.", Some("Advanced")));
+        assert_eq!(told(choice).page, None);
+        let n = told(&format!("{back}\n{choice}"));
+        assert_eq!((n.summary.as_str(), n.page.as_deref()), ("2 changes to privacy settings", None), "one button cannot be about both");
+        for page in ["Wi-Fi", "Privacy/dns"] {
+            assert_eq!(told(&back.replace("Advanced", page)).page.as_deref(), Some(page));
+        }
+        // Only a page of Settings is opened, whatever the log says.
+        for page in ["--help", "-Wi",  "/bin/sh", "Devices phone", ""] {
+            assert_eq!(told(&back.replace("Advanced", page)).page, None, "{page}");
+        }
+        // Put back is not a drift: nothing else is told about it.
+        assert!(!parse_log(back, 60)[0].is_drift());
+    }
+
+    #[test]
     fn freshness_requires_a_completed_recent_check() {
         for last in [None, Some(0), Some(101), Some(10)] {
             assert!(!check_is_fresh(last, 100, 30), "{last:?}");
@@ -557,9 +593,17 @@ mod tests {
             hostname: true,
             ipv6: true,
             firewall: true,
+            transfer_port: false,
             browser_detail: "Ephemeral sandbox".into(),
             browser_ok: true,
         }
+    }
+
+    #[test]
+    fn the_open_port_of_a_transfer_is_named() {
+        let line = |open| Enforcement { transfer_port: open, ..enf_all_on() }.rows()[5].detail.clone();
+        assert_eq!(line(false), "Rejects incoming connections");
+        assert_eq!(line(true), "Rejects incoming connections, except one port that Phone Transfer has open now");
     }
 
     #[test]
@@ -649,8 +693,8 @@ mod tests {
         let e = enf_all_on();
         // ready/recovered events, no drift → no notification ever
         let evs = vec![
-            Event { ts: 10, cat: "system".into(), ev: "ready".into(), msg: "up".into(), say: None },
-            Event { ts: 20, cat: "system".into(), ev: "recovered".into(), msg: "ok".into(), say: None },
+            Event { ts: 10, cat: "system".into(), ev: "ready".into(), msg: "up".into(), say: None, page: None },
+            Event { ts: 20, cat: "system".into(), ev: "recovered".into(), msg: "ok".into(), say: None, page: None },
         ];
         assert_eq!(n.evaluate(&evs, &e, 30), None);
     }
@@ -659,7 +703,7 @@ mod tests {
     fn notifier_fires_once_on_new_drift_then_rate_limits() {
         let mut n = Notifier::new(60, 0);
         let e = enf_all_on();
-        let evs = vec![Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None }];
+        let evs = vec![Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None, page: None }];
         assert_eq!(n.evaluate(&evs, &e, 100), None, "too fresh to judge");
         let first = n.evaluate(&evs, &e, 130);
         assert!(first.is_some());
@@ -668,8 +712,8 @@ mod tests {
         assert_eq!(n.evaluate(&evs, &e, 131), None);
         // a second drift arrives but within the rate-limit window → suppressed
         let evs2 = vec![
-            Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None },
-            Event { ts: 140, cat: "system".into(), ev: "drift".into(), msg: "again".into(), say: None },
+            Event { ts: 100, cat: "system".into(), ev: "drift".into(), msg: "drifted".into(), say: None, page: None },
+            Event { ts: 140, cat: "system".into(), ev: "drift".into(), msg: "again".into(), say: None, page: None },
         ];
         assert_eq!(n.evaluate(&evs2, &e, 170), None); // 170-130 < 60
     }
@@ -680,15 +724,15 @@ mod tests {
         let mut n = Notifier::new(60, 0);
         let e = enf_all_on();
         let evs = vec![
-            Event { ts: 100, cat: "ipv6".into(), ev: "drift".into(), msg: "could not be confirmed".into(), say: None },
-            Event { ts: 100, cat: "ipv6".into(), ev: "recovered".into(), msg: "confirmed again".into(), say: None },
+            Event { ts: 100, cat: "ipv6".into(), ev: "drift".into(), msg: "could not be confirmed".into(), say: None, page: None },
+            Event { ts: 100, cat: "ipv6".into(), ev: "recovered".into(), msg: "confirmed again".into(), say: None, page: None },
         ];
         for t in [100, 130, 160, 400] {
             assert_eq!(n.evaluate(&evs, &e, t), None, "t={t}");
         }
         // A drift in another setting that stays unfixed still warns.
         let mut evs2 = evs.clone();
-        evs2.push(Event { ts: 500, cat: "dns".into(), ev: "drift".into(), msg: "dns drifted".into(), say: None });
+        evs2.push(Event { ts: 500, cat: "dns".into(), ev: "drift".into(), msg: "dns drifted".into(), say: None, page: None });
         assert_eq!(n.evaluate(&evs2, &e, 510), None);
         assert_eq!(n.evaluate(&evs2, &e, 530).unwrap().body, "dns drifted");
     }
@@ -855,7 +899,7 @@ mod tests {
     fn a_name_cannot_give_a_notice_a_form_of_its_own() {
         let name = "<b>Free</b> <img src=\"file:///a.png\"/> R&D";
         let plain = "&lt;b&gt;Free&lt;/b&gt; &lt;img src=\"file:///a.png\"/&gt; R&amp;D";
-        let event = Event { ts: 100, cat: "dns".into(), ev: "choice".into(), msg: "DNS server set".into(), say: Some(format!("The server set for \u{201c}{name}\u{201d}.")) };
+        let event = Event { ts: 100, cat: "dns".into(), ev: "choice".into(), msg: "DNS server set".into(), say: Some(format!("The server set for \u{201c}{name}\u{201d}.")), page: None };
         let (notice, _) = choice_notice(&[event], 0, 200).unwrap();
         for body in [notice.body, portal_offer(name).body] {
             let shown = as_text(&body);

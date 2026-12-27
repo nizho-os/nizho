@@ -6,8 +6,10 @@ import io
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +20,10 @@ nb = importlib.util.module_from_spec(spec)
 loader.exec_module(nb)
 
 RESTIC = os.environ.get("NIZHO_RESTIC") or shutil.which("restic")
+BOX = ["bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
+       "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+if not shutil.which("bwrap") or subprocess.run(BOX + ["true"], capture_output=True).returncode != 0:
+    BOX = None  # not installed, or not allowed here
 
 
 class Env(unittest.TestCase):
@@ -66,6 +72,8 @@ class Rules(Env):
         code, _, err = self.run_cli("setup", "--to", os.path.join(self.home, "backups"))
         self.assertEqual(code, 1)
         self.assertIn("inside your home folder", err)
+        self.assertNotIn("--", err, "Settings shows this sentence, and there are no options there")
+        self.assertIn("another drive", err)
         self.assertFalse(os.path.exists(nb.key_path()))
 
     def test_refuses_backup_folder_that_is_a_symlink_into_home(self):
@@ -78,7 +86,10 @@ class Rules(Env):
         self.assertFalse(os.path.exists(nb.key_path()))
 
     def test_key_removed_when_setup_is_interrupted_or_fails_late(self):
-        os.environ["NIZHO_RESTIC"] = "/bin/true"
+        os.environ["NIZHO_RESTIC"] = os.path.join(self.tmp, "restic")
+        with open(os.environ["NIZHO_RESTIC"], "w") as f:
+            f.write('#!/bin/sh\ncd "$RESTIC_REPOSITORY"; mkdir -p data/00 index locks snapshots keys; touch keys/k config\n')
+        os.chmod(f.name, 0o755)
         for exc in (KeyboardInterrupt(), OSError("disk full")):
             with mock.patch.object(nb, "save_config", side_effect=exc):
                 try:
@@ -86,6 +97,9 @@ class Rules(Env):
                 except (KeyboardInterrupt, OSError):
                     pass
             self.assertFalse(os.path.exists(nb.key_path()), repr(exc))
+            self.assertEqual(os.listdir(self.drive), [], "and no backup that no key opens")
+        self.assertEqual(self.run_cli("setup", "--to", self.drive)[0], 0)
+        self.assertEqual(sorted(os.listdir(self.drive)), ["config", "data", "index", "keys", "locks", "snapshots"])
 
     def test_existing_key_without_settings_is_kept(self):
         os.makedirs(os.path.dirname(nb.key_path()), exist_ok=True)
@@ -167,8 +181,8 @@ class Rules(Env):
             self.assertEqual(code, 1, bad)
 
 
-class ScheduledFailure(Env):
-    """A failed timer run is said once. restic is a stand-in here; gdbus only writes its arguments down."""
+class StandIn(Env):
+    """restic is a stand-in here; gdbus only writes its arguments down."""
 
     def setUp(self):
         super().setUp()
@@ -192,6 +206,10 @@ class ScheduledFailure(Env):
                 return len(f.read().splitlines())
         except FileNotFoundError:
             return 0
+
+
+class ScheduledFailure(StandIn):
+    """A failed timer run is said once."""
 
     def test_it_is_said_once_until_a_backup_works_again(self):
         for _ in range(3):
@@ -222,6 +240,360 @@ class ScheduledFailure(Env):
         self.script("gdbus", f'echo "$@" >> "{self.log}"')
         self.run_cli("now", "--quiet")
         self.assertEqual(self.told(), 1)
+
+
+class Reason(StandIn):
+    """Why a backup failed stays readable until one works. The words are those of the real restic 0.19.1 and 0.16.4."""
+
+    def fails_with(self, words, code=1):
+        with open(os.path.join(self.tmp, "words"), "w") as f:
+            f.write(words.replace("REPO", self.drive))
+        self.script("restic", f'[ "$1" = backup ] || exit 0; cat "{self.tmp}/words" >&2; exit {code}')
+
+    def problem(self):
+        return json.loads(self.run_cli("status", "--json")[1]).get("problem")
+
+    def test_each_reason_is_told_apart(self):
+        lock = "unable to create lock in backend: "
+        for want, code, words in (
+                ("full", 1, "Fatal: unable to save snapshot: write REPO/data/ab/abcd-tmp-1: no space left on device"),
+                ("full", 1, '{"message_type":"exit_error","code":1,"message":"' + lock + 'write REPO/locks/ab: no space left on device"}'),
+                ("full_tmp", 1, f"Fatal: unable to save snapshot: Write: write {tempfile.gettempdir()}/restic-temp-pack-1: no space left on device"),
+                ("full_any", 1, "Fatal: no space left on device"),
+                ("readonly", 1, lock + "open REPO/locks/ab-tmp-1: read-only file system"),
+                ("denied", 1, lock + "open REPO/locks/ab-tmp-1: permission denied"),
+                ("key", 12, '{"message_type":"exit_error","code":12,"message":"Fatal: wrong password or no key found"}'),
+                ("key", 1, "Fatal: wrong password or no key found"),
+                ("nokey", 1, "Resolving password failed: Fatal: /home/u/.config/nizho/backup.key does not exist"),
+                ("nokey", 1, "Fatal: an empty password is not allowed by default."),
+                ("damaged", 1, "Error loading snapshot 66f9: LoadRaw(<snapshot/66f9>): invalid data returned"),
+                ("damaged", 3, "tree bc59 could not be loaded; the repository could be damaged: ReadFull"),
+                ("locked", 11, "unable to create lock in backend: repository is already locked by PID 5"),
+                ("unknown", 1, "Fatal: something new"),
+                ("unknown", 1, "error: open /home/u/file: permission denied"),
+                ("unknown", 2, "panic: runtime error: slice bounds out of range [16:8]"),
+                ("unknown", 1, "")):
+            with self.subTest(words=words):
+                self.fails_with(words, code)
+                self.assertEqual(self.run_cli("now")[0], 1)
+                self.assertEqual(self.problem()["kind"], want)
+
+    def test_an_unknown_reason_says_so_and_keeps_the_exact_words(self):
+        self.fails_with("Fatal: something new")
+        code, _, err = self.run_cli("now")
+        self.assertIn("Fatal: something new", err)
+        self.assertEqual(err.strip().splitlines()[-1], "nizho-backup: The reason is not known to Nizho.")
+        self.assertIn("The reason is not known to Nizho.", self.problem()["text"])
+        self.assertIn("Fatal: something new", self.problem()["detail"])
+        self.assertNotIn("something new", self.run_cli("status")[1])
+        self.assertIn("something new", self.run_cli("status", "--detail")[1])
+
+    def test_it_stays_until_a_backup_works(self):
+        self.fails_with("write REPO/data/ab: no space left on device")
+        for how in (["now"], ["now", "--quiet"]):
+            self.run_cli(*how)
+            for _ in range(2):
+                text = self.run_cli("status")[1]
+                self.assertIn("The backup drive is full. Delete other files from it, but keep the folder drive.", text)
+        self.assertIn("The latest scheduled backup failed.", text)
+        self.script("restic", "exit 0")
+        self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertIsNone(self.problem())
+        self.assertFalse(os.path.exists(nb.record_path()))
+        self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+
+    def test_a_backup_started_by_hand_is_not_called_a_scheduled_one(self):
+        self.run_cli("now")
+        self.assertIn("The latest backup failed.", self.run_cli("status")[1])
+
+    def test_a_failure_noted_by_an_older_version_says_that_the_reason_was_not_saved(self):
+        nb.save_config({"repo": self.drive, "paths": [self.home], "last_failed": "2026-12-20T10:00:00"})
+        self.assertIn("The reason was not saved.", self.run_cli("status")[1])
+
+    def test_a_step_that_is_not_possible_now_is_not_offered(self):
+        self.run_cli("now")
+        os.remove(os.path.join(self.drive, "config"))
+        text = self.problem()["text"]
+        self.assertIn("Connect the backup drive to try again.", text)
+        self.assertNotIn("Press Back up now", text)
+
+    def test_a_missing_drive_is_told_and_not_called_missing_when_it_is_back(self):
+        os.remove(os.path.join(self.drive, "config"))
+        self.assertEqual(self.run_cli("now")[0], 1)
+        self.assertIn("may not be connected", self.problem()["text"])
+        open(os.path.join(self.drive, "config"), "w").close()
+        self.assertIn("It is there now.", self.problem()["text"])
+
+    def test_the_record_is_readable_by_its_owner_only(self):
+        os.umask(0o022)
+        self.fails_with("write REPO/data/ab: no space left on device")
+        self.run_cli("now")
+        for path in (nb.record_path(), nb.config_path()):
+            self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600", path)
+        self.assertEqual([n for n in os.listdir(nb.config_dir()) if n.startswith(".backup-")], [])
+
+    def test_the_timers_run_writes_no_names_into_the_system_log(self):
+        self.fails_with("Fatal: open REPO/Documents/letter.odt: permission denied")
+        code, out, err = self.run_cli("now", "--quiet", "--scheduled")
+        self.assertEqual((code, out, err), (1, "", 'nizho-backup: the daily run of "now" failed (denied).\n'))
+        self.script("restic", f'cat "{self.tmp}/words" >&2; exit 1')
+        code, out, err = self.run_cli("tidy", "--scheduled")
+        self.assertEqual((code, out, err), (1, "", 'nizho-backup: the daily run of "tidy" failed.\n'))
+        with open(nb.config_path(), "w") as f:
+            f.write("[]")
+        self.assertNotIn(self.home, self.run_cli("now", "--quiet", "--scheduled")[2])
+
+    def test_a_drive_that_is_away_is_no_error_for_the_timers_tidying(self):
+        os.remove(os.path.join(self.drive, "config"))
+        self.assertEqual(self.run_cli("tidy", "--scheduled"), (0, "", ""))
+
+    def test_a_damaged_record_is_not_a_crash(self):
+        for text in ("", "[]", '{"failed": 3}', '{"failed": {}}', '{"running": {"pid": "x"}}', '{"failed": {"kind": ["a"]}}',
+                     '{"unsaved": {}}', '{"unsaved": {"count": "x", "items": 3}}',
+                     '{"unsaved": {"items": [3, ["a"]]}}'):
+            with open(nb.record_path(), "w") as f:
+                f.write(text)
+            code, out, err = self.run_cli("status")
+            self.assertEqual((code, err), (0, ""), text)
+
+    def test_files_that_were_not_saved_are_counted_only_when_each_is_named(self):
+        def error(item, during="archival"):
+            return json.dumps({"message_type": "error", "error": {"message": "open x: permission denied"}, "during": during, "item": item})
+        for lines, count, text in (([error(self.home + "/a"), error(self.home + "/a"), error("/b"), error(self.home + "/c", "scan")], 2, "2 files or folders"),
+                                   ([error(self.home + "/a"), error("")], None, "Some files or folders"),
+                                   ([], None, "Some files or folders")):
+            self.fails_with("\n".join(lines) + "\nWarning: at least one source file could not be read", 3)
+            self.assertEqual(self.run_cli("now")[0], 0)
+            unsaved = json.loads(self.run_cli("status", "--json")[1])["unsaved"]
+            self.assertEqual(unsaved["count"], count)
+            self.assertTrue(unsaved["text"].startswith(text))
+        out, err = self.run_cli("now", "--quiet", "--scheduled")[1:]
+        self.assertNotIn(self.home, out + err)
+
+    def test_a_backup_that_is_cut_off_is_told_as_one(self):
+        self.script("restic", f'touch "{self.tmp}/began"; exec sleep 30')
+        tool = subprocess.Popen([os.path.join(HERE, "nizho-backup"), "now"], start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not os.path.exists(os.path.join(self.tmp, "began")):
+            time.sleep(0.02)
+        self.assertIsNone(self.problem(), "still running")
+        os.killpg(tool.pid, signal.SIGKILL)
+        tool.wait()
+        self.assertIn("The backup was stopped before it finished.", self.run_cli("status")[1])
+
+
+class Open(StandIn):
+    def test_a_folder_without_a_backup_and_one_with_only_a_part(self):
+        os.unlink(nb.config_path())
+        for part, sentence in ((None, "does not hold a backup"), ("config", "does not hold a backup")):
+            if part:
+                open(os.path.join(self.drive, part), "w").close()
+            self.assertIn(sentence, self.run_cli("open", "--from", self.drive)[2])
+        self.assertIn("holds part of a backup", self.run_cli("setup", "--to", self.drive)[2])
+
+
+class Series(StandIn):
+    def test_tidying_names_one_series_and_never_all(self):
+        log = os.path.join(self.tmp, "args")
+        self.script("restic", f"""echo "$@" >> "{log}"; echo '[]'""")
+        for bad in (None, "", 5, "nizho-", "laptop"):
+            nb.save_config({"repo": self.drive, "paths": [self.home], "id": bad, "machine": getattr(nb, "machine", str)()})
+            open(log, "w").close()
+            self.assertEqual(self.run_cli("tidy")[0], 0)
+            with open(log) as f:
+                self.assertRegex(f.readline(), r"^forget --host nizho-[0-9a-f]{16} --tag nizho --prune ")
+
+    def test_a_full_drive_with_copies_that_are_not_tidied_says_so(self):
+        self.script("restic", f'echo "write {self.drive}/data/x: no space left on device" >&2; exit 1')
+        words = "The drive also holds copies that Nizho does not remove"
+        for others, said in ((0, False), (3, True)):
+            nb.save_config(dict(nb.load_config(), others=others))
+            self.run_cli("now")
+            self.assertEqual(words in self.run_cli("status")[1], said)
+
+    def test_status_says_whether_the_drive_holds_something_to_get_back(self):
+        for change, holds in (({}, False), ({"others": 3}, True), ({"last_ok": "2026-12-26T09:00:00"}, True)):
+            cfg = {k: v for k, v in nb.load_config().items() if k not in ("others", "last_ok")}
+            nb.save_config(dict(cfg, **change))
+            self.assertEqual(json.loads(self.run_cli("status", "--json")[1])["has_copies"], holds)
+
+
+class Room(StandIn):
+    def ran(self, second, free):
+        """Which restic commands run when the first try finds the drive full and the next one ends with SECOND."""
+        log = os.path.join(self.tmp, "ran")
+        first, then = "write DRIVE/data/x: no space left on device", second
+        self.script("restic", f"""echo "$1" >> "{log}"; case "$1" in backup) if [ -e "{self.tmp}/tried" ]; then echo "{then}" >&2
+                else touch "{self.tmp}/tried"; echo "{first}" >&2; fi; exit 1;; snapshots) echo '[]';; esac""".replace("DRIVE", self.drive))
+        for old in (log, os.path.join(self.tmp, "tried")):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(old)
+        sizes = iter(free)
+        with mock.patch.object(nb, "free_space", lambda folder: next(sizes)):
+            self.assertEqual(self.run_cli("now")[0], 1)
+        with open(log) as f:
+            return [x for x in f.read().split() if x != "snapshots"]
+
+    def test_only_a_full_drive_is_cleaned_and_not_a_damaged_one(self):
+        big, small = nb.LITTLE * 2, nb.LITTLE // 2
+        full, damaged = "write DRIVE/data/x: no space left on device", "ciphertext verification failed"
+        self.assertEqual(self.ran(full, (big, big, big + 1)), ["backup", "forget", "prune", "backup", "prune"])
+        self.assertEqual(self.ran(damaged, (big, big, big + 1)), ["backup", "forget", "prune", "backup"])
+        self.assertIn("Do not delete anything on the drive.", self.run_cli("status")[1])
+        # The next day there is little room. A drive that was found damaged is left as it is.
+        self.script("restic", f'echo "$1" >> "{self.tmp}/ran2"; echo "{damaged}" >&2; exit 1')
+        with mock.patch.object(nb, "free_space", lambda folder: small):
+            self.run_cli("now")
+        with open(os.path.join(self.tmp, "ran2")) as f:
+            self.assertEqual(f.read().split(), ["backup"])
+
+
+class WithoutLock(StandIn):
+    def asked(self, words, *args):
+        """How restic was started, when its lock fails with WORDS."""
+        log = os.path.join(self.tmp, "args")
+        self.script("restic", f"""echo "$@" >> "{log}"; case "$*" in *--no-lock*) echo '[]';; *)
+            echo "unable to create lock in backend: {words.replace('REPO', self.drive)}" >&2; exit 1;; esac""")
+        self.run_cli(*args)
+        with open(log) as f:
+            asked = f.read().splitlines()
+        os.unlink(log)
+        return ["--no-lock" in line.split() for line in asked]
+
+    def test_reading_goes_on_without_a_lock_only_when_the_lock_could_not_be_written(self):
+        full, read_only = "write REPO/locks/ab-tmp-1: no space left on device", "open REPO/locks/ab-tmp-1: read-only file system"
+        for words in (full, read_only):
+            for args in (["list"], ["snapshots", "--json"], ["ls"], ["restore", "a", "--to", os.path.join(self.tmp, "r")]):
+                self.assertEqual(self.asked(words, *args), [False, True], (words, args))
+        for words in ("open REPO/locks/ab-tmp-1: permission denied", "something new"):
+            self.assertEqual(self.asked(words, "list"), [False], words)
+        self.assertNotIn(True, self.asked("repository is already locked by PID 5", "list"))
+
+    def test_nothing_is_ever_written_without_a_lock(self):
+        for words in ("write REPO/locks/ab-tmp-1: no space left on device", "open REPO/locks/ab-tmp-1: read-only file system"):
+            for args in (["now"], ["now", "--quiet"], ["tidy"], ["tidy", "--scheduled"]):
+                self.assertEqual(set(self.asked(words, *args)), {False}, (words, args))
+
+
+class LeftOut(StandIn):
+    def run_with(self, *names, how=("now", "--quiet")):
+        lines = "".join(f"""echo '{{"message_type":"error","item":"{self.home}/{n}","error":{{"message":"open x: permission denied"}}}}' >&2\n""" for n in names)
+        self.script("restic", lines + ("exit 3" if names else "exit 0"))
+        self.assertEqual(self.run_cli(*how)[0], 0)
+        return self.told()
+
+    def test_a_daily_run_says_it_once_and_again_only_for_others(self):
+        self.assertEqual(self.run_with("a"), 1)
+        with open(self.log) as f:
+            self.assertIn("Some files were not saved", f.read())
+        self.assertEqual(self.run_with("a"), 1, "not every day")
+        self.assertEqual(self.run_with("a", "b"), 2)
+        self.assertEqual(self.run_with("b"), 2, "fewer is no news")
+        self.assertEqual(self.run_with(), 2)
+        self.assertEqual(self.run_with("a"), 2, "a file that comes and goes is not told each time")
+        self.assertNotIn("not saved", (self.run_with(), self.run_cli("status")[1])[1])
+
+    def test_a_run_by_hand_shows_it_on_the_page_only(self):
+        self.assertEqual(self.run_with("a", how=("now",)), 0)
+        self.assertEqual(self.run_with("a"), 0, "the page said so already")
+
+    def test_one_that_did_not_arrive_is_tried_again(self):
+        os.environ["NIZHO_GDBUS"] = "/bin/false"
+        self.run_with("a")
+        os.environ["NIZHO_GDBUS"] = os.path.join(self.tmp, "gdbus")
+        self.assertEqual(self.run_with("a"), 1)
+
+
+class Words(StandIn):
+    def test_words_that_are_not_utf_8_are_no_crash(self):
+        self.script("restic", "printf 'open /x/caf\\351: something new\\n' >&2; exit 1")
+        self.assertEqual(self.run_cli("now")[0], 1)
+        problem = json.loads(self.run_cli("status", "--json")[1])["problem"]
+        self.assertEqual(problem["kind"], "unknown", "it was not stopped, it failed")
+        self.assertIn("something new", problem["detail"])
+
+    def test_a_file_name_cannot_steer_the_terminal(self):
+        self.script("restic", """echo '{"message_type":"error","item":"HOME/a\\u001b[2Jb\\nc","error":{"message":"open x: permission denied"}}' >&2; exit 3"""
+                    .replace("HOME", self.home))
+        self.run_cli("now")
+        out = self.run_cli("status", "--detail")[1]
+        self.assertNotIn("\x1b", out)
+        self.assertIn("  a\ufffd[2Jb\ufffdc: permission denied", out.splitlines())
+
+
+class KeyFile(StandIn):
+    """Someone saves their own key file while the program runs. It is never removed."""
+
+    def setUp(self):
+        super().setUp()
+        os.unlink(nb.config_path())
+        self.save = f'echo precious > "{nb.key_path()}.new"; mv "{nb.key_path()}.new" "{nb.key_path()}"\n'
+
+    def kept(self):
+        with open(nb.key_path()) as f:
+            self.assertEqual(f.read(), "precious\n")
+        self.assertIsNone(nb.load_config())
+
+    def test_while_a_backup_is_opened(self):
+        os.makedirs(os.path.join(self.drive, "keys", "k"))
+        self.script("restic", self.save + 'echo "[]"')
+        with mock.patch("sys.stdin", io.StringIO("mine\n")):
+            code, _, err = self.run_cli("open", "--from", self.drive)
+        self.kept()
+        self.assertEqual((code, "Another recovery key is already on this computer." in err), (1, True), err)
+
+    def test_while_a_set_up_fails(self):
+        os.unlink(os.path.join(self.drive, "config"))
+        self.script("restic", self.save + "exit 1")
+        self.assertEqual(self.run_cli("setup", "--to", self.drive)[0], 1)
+        self.kept()
+
+
+class SetupRefused(StandIn):
+    def setUp(self):
+        super().setUp()
+        os.unlink(nb.config_path())
+        os.unlink(os.path.join(self.drive, "config"))
+        self.repo = os.path.join(self.drive, "b")
+
+    def refused(self, words, sentence):
+        code, _, err = self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn(words, err)
+        self.assertTrue(err.strip().splitlines()[-1].startswith("nizho-backup: " + sentence), err)
+        self.assertFalse(os.path.exists(nb.key_path()))
+        self.assertIsNone(nb.load_config())
+
+    def test_the_reason_and_the_exact_words(self):
+        for words, sentence in (("write REPO/keys/ab-tmp-1: no space left on device", "That drive is full."),
+                                ("open REPO/keys/ab-tmp-1: read-only file system", "That drive is read-only"),
+                                ("Fatal: something new", "Backups could not be set up. The reason is not known to Nizho.")):
+            words = words.replace("REPO", self.repo)
+            self.script("restic", f'echo "{words}" >&2; exit 1')
+            self.refused(words, sentence)
+
+    def test_a_folder_you_may_not_write_to(self):
+        if os.geteuid() == 0:
+            self.skipTest("root may write everywhere")
+        os.chmod(self.drive, 0o500)
+        self.refused("Permission denied", "You do not have permission to write to that folder.")
+        os.chmod(self.drive, 0o700)
+
+    def test_what_a_failed_setup_wrote_is_taken_back_but_nothing_else(self):
+        self.script("restic", 'mkdir -p "$RESTIC_REPOSITORY/keys" "$RESTIC_REPOSITORY/data/00" "$RESTIC_REPOSITORY/snapshots"\n'
+                              'touch "$RESTIC_REPOSITORY/keys/k"; exit 1')
+        self.refused("", "Backups could not be set up.")
+        self.assertEqual(os.listdir(self.repo), [])
+        # What stood in the folder before is left as it is, and nothing is added to it.
+        with open(os.path.join(self.repo, "letter.txt"), "w") as f:
+            f.write("mine")
+        self.refused("", "Backups could not be set up.")
+        self.assertEqual(os.listdir(self.repo), ["letter.txt"])
+        os.makedirs(os.path.join(self.repo, "keys", "k"))
+        # Now it holds part of a backup, and restic is not even started.
+        self.script("restic", f'touch "{self.tmp}/started"')
+        self.refused("", "That folder holds part of a backup, so it was not touched.")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "started")))
 
 
 @unittest.skipUnless(RESTIC, "needs a real restic (set NIZHO_RESTIC)")
@@ -370,8 +742,100 @@ class RealRestic(Env):
         self.assertEqual(code, 0, err)
         self.assertIn("some files could not be read", err)
         _, out, _ = self.run_cli("status", "--json")
-        self.assertIsNotNone(json.loads(out)["last_ok"])
-        self.assertEqual(len(self.run_cli("list")[1].strip().splitlines()), 1)
+        info = json.loads(out)
+        self.assertIsNotNone(info["last_ok"])
+        self.assertEqual(info["text"], "Last backup: just now. Some files were not saved.")
+        self.assertEqual(info["unsaved"], {"count": 1, "items": [["Documents/locked.txt", "permission denied"]],
+                                           "text": "1 file or folder could not be read, so it is not in this backup. The next backup tries it again."})
+        folder = os.path.join(self.home, "Documents", "ab & c")
+        os.makedirs(folder)
+        os.chmod(folder, 0)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        out = self.run_cli("status", "--detail")[1]
+        self.assertIn("2 files or folders could not be read", out)
+        self.assertIn("\n  Documents/ab & c", out)  # restic 0.16 gives no reason for a folder
+        self.assertNotIn("locked.txt", self.run_cli("status")[1])
+        # A later failure does not make the backup before it look complete.
+        os.rename(nb.key_path(), nb.key_path() + ".away")
+        self.assertEqual(self.run_cli("now")[0], 1)
+        self.assertIn("Some files were not saved. The latest backup failed.", self.run_cli("status")[1])
+        os.rename(nb.key_path() + ".away", nb.key_path())
+        os.chmod(folder, 0o700)
+        os.chmod(secret, 0o600)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+        self.assertEqual(len(self.run_cli("list")[1].strip().splitlines()), 3)
+
+    def test_real_failures_give_their_reason_and_the_old_backup_stays_usable(self):
+        self.assertEqual(self.run_cli("setup", "--to", self.repo)[0], 0)
+        self.assertEqual(self.run_cli("now")[0], 0)
+
+        def reason():
+            self.assertEqual(self.run_cli("now")[0], 1)
+            return json.loads(self.run_cli("status", "--json")[1])["problem"]["kind"]
+
+        with open(nb.key_path()) as f:
+            key = f.read()
+        os.rename(nb.key_path(), nb.key_path() + ".away")
+        self.assertEqual(reason(), "nokey")
+        with open(nb.key_path(), "w") as f:
+            f.write("another key\n")
+        self.assertEqual(reason(), "key")
+        with open(nb.key_path(), "w") as f:
+            f.write(key)
+        os.rename(self.repo, self.repo + "-away")
+        self.assertEqual(reason(), "missing")
+        os.rename(self.repo + "-away", self.repo)
+        if os.geteuid() != 0:
+            os.chmod(os.path.join(self.repo, "locks"), 0o500)
+            self.assertEqual(reason(), "denied")
+            os.chmod(os.path.join(self.repo, "locks"), 0o700)
+        whole = os.path.join(self.tmp, "whole")
+        shutil.copytree(self.repo, whole)
+        for name in os.listdir(os.path.join(self.repo, "snapshots")):
+            path = os.path.join(self.repo, "snapshots", name)
+            os.chmod(path, 0o600)
+            with open(path, "w") as f:
+                f.write("garbage")
+        shutil.rmtree(os.path.expanduser("~/.cache/restic"), ignore_errors=True)
+        self.assertEqual(reason(), "damaged")
+        shutil.rmtree(self.repo)
+        os.rename(whole, self.repo)
+        target = os.path.join(self.tmp, "back")
+        self.assertEqual(self.run_cli("restore", "Documents/report.txt", "--to", target)[0], 0)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small drive and a read-only one")
+    def test_a_full_drive_and_a_read_only_one(self):
+        code = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--dir", "/home/u",
+                                     "--size", str(24 << 20), "--tmpfs", "/drive", "--clearenv", "--setenv", "HOME", "/home/u",
+                                     "--setenv", "PATH", "/usr/bin", "--setenv", "NIZHO_RESTIC", "/restic",
+                                     "bash", "-euc", """
+            fails() { if /tool/nizho-backup now --quiet; then exit 9; fi; /tool/nizho-backup status --json | tee -a /home/u/said | grep -q "\\"kind\\": \\"$1\\""; }
+            echo "quarterly numbers" >/home/u/report.txt
+            head -c 24M /dev/zero >/drive/fill 2>/dev/null || true
+            if /tool/nizho-backup setup --to /drive/b 2>/home/u/err; then exit 7; fi
+            grep -q "That drive is full." /home/u/err; [ -z "$(ls -A /drive/b)" ]; rm /drive/fill
+            /tool/nizho-backup setup --to /drive/b >/dev/null
+            /tool/nizho-backup now >/dev/null
+            head -c 40M /dev/urandom >/home/u/film
+            fails full
+            rm /home/u/film
+            /tool/nizho-backup restore report.txt --to /home/u/back >/dev/null
+            cmp /home/u/report.txt /home/u/back/report.txt
+            /tool/nizho-backup now >/dev/null
+            if /tool/nizho-backup status --json | grep problem; then exit 8; fi
+        """], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(code.returncode, 0, code)
+        os.makedirs(self.repo)
+        nb.save_config({"repo": self.repo, "paths": [self.home]})
+        open(os.path.join(self.repo, "config"), "w").close()
+        began = time.monotonic()
+        subprocess.run(BOX + ["--bind", self.tmp, self.tmp, "--ro-bind", self.drive, self.drive, "--ro-bind", HERE, "/tool",
+                              "/tool/nizho-backup", "now"], capture_output=True, env=dict(os.environ, NIZHO_RESTIC="/bin/true"))
+        self.assertEqual(json.loads(self.run_cli("status", "--json")[1])["problem"]["kind"], "readonly")
+        self.assertLess(time.monotonic() - began, 10, "restic itself would try for 15 minutes")
 
     def test_drive_unplugged_during_quiet_run_stays_quiet_and_unmarked(self):
         self.run_cli("setup", "--to", self.repo)
@@ -402,6 +866,517 @@ class RealRestic(Env):
         target = os.path.join(self.tmp, "only")
         self.assertEqual(self.run_cli("restore", "Pictures/trip [2020]", "--to", target)[0], 0)
         self.assertFalse(os.path.exists(os.path.join(target, "Pictures", "what?")))
+
+    def test_a_backup_from_before_a_new_installation_can_be_opened(self):
+        self.assertEqual(self.run_cli("setup", "--to", self.repo)[0], 0)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        with open(nb.key_path()) as f:
+            key = f.read().strip()
+
+        def contents():
+            return {os.path.relpath(os.path.join(root, n), self.repo): (os.stat(os.path.join(root, n)).st_size, os.stat(os.path.join(root, n)).st_mtime_ns)
+                    for root, _, names in os.walk(self.repo) for n in names}
+
+        def type_key(text):
+            with mock.patch("sys.stdin", io.StringIO(text + "\n")):
+                return self.run_cli("open", "--from", self.repo)
+
+        # A new installation: another account name, nothing of the old settings.
+        self.home = os.path.join(self.tmp, "newname")
+        os.makedirs(self.home)
+        os.environ["HOME"] = self.home
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.home, ".config")
+        before = contents()
+        code, _, err = self.run_cli("setup", "--to", self.repo)
+        self.assertEqual((code, "already holds a backup" in err), (4, True))
+        self.assertEqual(type_key("")[0], 5)
+        code, _, err = type_key("not the key")
+        self.assertEqual((code, "That key does not open this backup." in err), (5, True))
+        self.assertIsNone(nb.load_config())
+        self.assertEqual([n for n in os.listdir(nb.config_dir()) if "key" in n], [], "a wrong key is not kept")
+        # The key of another backup is not overwritten.
+        with open(nb.key_path(), "w") as f:
+            f.write("precious\n")
+        code, _, err = type_key(key)
+        self.assertEqual((code, "Another recovery key" in err), (1, True))
+        with open(nb.key_path()) as f:
+            self.assertEqual(f.read(), "precious\n")
+        os.unlink(nb.key_path())
+        code, out, err = type_key("  " + key)
+        self.assertEqual(code, 0, err)
+        self.assertIn("It holds 1 saved copy.", out)
+        self.assertNotIn(key, out + err)
+        self.assertEqual(contents(), before, "opening writes nothing to the drive")
+        self.assertEqual(oct(os.stat(nb.key_path()).st_mode & 0o777), "0o600")
+        self.assertEqual(self.run_cli("status")[1].strip(), "No backup from this computer yet. The drive holds earlier copies.")
+        target = os.path.join(self.tmp, "from-before")
+        self.assertEqual(self.run_cli("restore", "Documents/report.txt", "--to", target)[0], 0)
+        with open(os.path.join(target, "Documents", "report.txt")) as f:
+            self.assertEqual(f.read(), "quarterly numbers\n")
+        # New backups are added; tidying up keeps the old one.
+        with open(os.path.join(self.home, "new.txt"), "w") as f:
+            f.write("new")
+        self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(self.run_cli("tidy")[0], 0)
+        self.assertEqual(len(self.run_cli("list")[1].splitlines()), 2)
+        self.assertEqual([e["name"] for e in json.loads(self.run_cli("ls", "--json")[1]) if e["name"] != ".config"], ["new.txt"])
+
+    def test_a_lost_settings_file_needs_no_key_when_the_key_is_still_here(self):
+        self.run_cli("setup", "--to", self.repo)
+        os.unlink(nb.config_path())
+        with mock.patch("sys.stdin", io.StringIO("")):
+            self.assertEqual(self.run_cli("open", "--from", self.repo)[0], 0)
+        self.assertEqual(self.run_cli("status")[1].strip(), "No backup has finished yet.")
+        self.assertEqual(self.run_cli("now")[0], 0)
+
+    def on_this_drive(self, body):
+        """A stand-in that does something first and is then the real restic, under the same process number."""
+        path = os.path.join(self.tmp, "restic-too")
+        with open(path, "w") as f:
+            f.write(f'#!/bin/bash\n{body}\nexec "{RESTIC}" "$@"\n')
+        os.chmod(path, 0o755)
+        os.environ["NIZHO_RESTIC"] = path
+
+    def test_another_backup_made_in_the_same_folder_meanwhile_is_left_alone(self):
+        self.on_this_drive(f"""[ "$1" = init ] && RESTIC_REPOSITORY="{self.repo}" RESTIC_PASSWORD_FILE= RESTIC_PASSWORD=theirs "{RESTIC}" init >/dev/null""")
+        code, _, err = self.run_cli("setup", "--to", self.repo)
+        self.assertEqual((code, "already holds a backup" in err), (4, True), err)
+        theirs = subprocess.run([RESTIC, "-r", self.repo, "check"], env=dict(os.environ, RESTIC_PASSWORD="theirs"), capture_output=True, text=True)
+        self.assertEqual(theirs.returncode, 0, theirs)
+        self.assertEqual(len(os.listdir(os.path.join(self.repo, "keys"))), 1, "no second key in their backup")
+        self.assertEqual(sorted(os.listdir(self.repo)), ["config", "data", "index", "keys", "locks", "snapshots"])
+        self.assertEqual((nb.load_config(), os.path.exists(nb.key_path())), (None, False))
+
+    def test_a_folder_of_yours_put_there_meanwhile_is_left_alone(self):
+        self.on_this_drive(f"""[ "$1" = init ] && mkdir -p "{self.repo}/index" && echo mine >"{self.repo}/index/letter.txt" """)
+        code, _, err = self.run_cli("setup", "--to", self.repo)
+        self.assertEqual((code, "That folder already holds other files. Choose another folder." in err), (1, True), err)
+        self.assertEqual([os.listdir(self.repo), os.listdir(os.path.join(self.repo, "index"))], [["index"], ["letter.txt"]])
+
+    def lock_of(self, *args, stop=True):
+        """Starts restic and waits until its lock is there."""
+        locks = os.path.join(self.repo, "locks")
+        env = dict(os.environ, RESTIC_REPOSITORY=self.repo, RESTIC_PASSWORD_FILE=nb.key_path())
+        p = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        while not any("tmp" not in n for n in os.listdir(locks)):
+            self.assertIsNone(p.poll(), "it ended without a lock")
+            time.sleep(0.005)
+        os.killpg(p.pid, signal.SIGSTOP)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        return p, locks
+
+    def test_a_lock_of_our_own_cut_off_backup_is_taken_away_and_one_in_use_stays(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        for n in range(300):
+            with open(os.path.join(self.home, f"more{n}"), "w") as f:
+                f.write(str(n) * 9000)
+        ours, locks = self.lock_of(os.path.join(HERE, "nizho-backup"), "now")
+        self.assertEqual(self.run_cli("tidy")[0], 1, "it still runs")
+        os.killpg(ours.pid, signal.SIGKILL)
+        ours.wait()
+        self.assertEqual(len(os.listdir(locks)), 1)
+        self.assertEqual(self.run_cli("tidy")[0], 0)
+        self.assertEqual(os.listdir(locks), [])
+        self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+
+    def test_a_lock_that_is_not_ours_is_never_taken_away(self):
+        # Another computer with the same name looks just like this: its process number does not run here.
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        other, locks = self.lock_of(RESTIC, "check")
+        os.killpg(other.pid, signal.SIGKILL)
+        other.wait()
+        before = os.listdir(locks)
+        self.assertEqual(self.run_cli("now")[0], 1)
+        self.assertIn("A backup may be running on this drive.", self.run_cli("status")[1])
+        self.assertEqual(self.run_cli("tidy")[0], 1)
+        self.assertEqual(os.listdir(locks), before)
+
+    def killed_lock(self, *command):
+        other, locks = self.lock_of(RESTIC, *command)
+        os.killpg(other.pid, signal.SIGKILL)
+        other.wait()
+        return locks
+
+    def test_a_lock_that_nobody_renews_can_be_removed_after_a_while(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        locks = self.killed_lock("check")
+        now = 1000.0
+        with mock.patch.object(nb, "awake", lambda: now, create=True):
+            self.assertEqual(self.run_cli("now")[0], 1)
+            self.assertIn("A backup may be running on this drive.", self.run_cli("status")[1])
+            now += 600
+            code, _, err = self.run_cli("unlock")
+            self.assertEqual((code, len(os.listdir(locks))), (1, 1), "too early")
+            self.assertNotIn("lock_left", json.loads(self.run_cli("status", "--json")[1]))
+            now += 100
+            info = json.loads(self.run_cli("status", "--json")[1])
+            self.assertTrue(info["lock_left"])
+            self.assertRegex(info["problem"]["text"], r"^Another backup on this drive did not finish\. It last ran on \d+ [A-Z][a-z]+ at \d\d:\d\d\.")
+            self.assertEqual(len(os.listdir(locks)), 1, "never by itself")
+            # Someone renews it at the last moment: it lives, and nothing is removed.
+            old = os.listdir(locks)[0]
+            os.rename(os.path.join(locks, old), os.path.join(locks, "a" * 64))
+            code, _, err = self.run_cli("unlock")
+            self.assertEqual((code, "still running or has just finished" in err, os.listdir(locks)), (1, True, ["a" * 64]))
+            self.assertNotIn("lock_left", json.loads(self.run_cli("status", "--json")[1]), "it is watched anew")
+            os.rename(os.path.join(locks, "a" * 64), os.path.join(locks, old))
+            self.run_cli("status")
+            now += 700
+            self.assertEqual(self.run_cli("unlock")[0], 0)
+            self.assertEqual(os.listdir(locks), [])
+            self.assertIn("It no longer is. Press Back up now.", self.run_cli("status")[1])
+            self.assertEqual(self.run_cli("now")[0], 0)
+        self.assertEqual(self.run_cli("status")[1].strip(), "Last backup: just now.")
+        self.assertFalse(os.path.exists(os.path.join(nb.config_dir(), "backup.lockseen")))
+
+    def test_a_lock_that_stops_only_the_tidying_is_told_too_and_a_restart_starts_the_wait_anew(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        for n in range(300):
+            with open(os.path.join(self.home, f"more{n}"), "w") as f:
+                f.write(str(n) * 9000)
+        self.killed_lock("backup", self.home)
+        now = 1000.0
+        with mock.patch.object(nb, "awake", lambda: now, create=True):
+            self.assertEqual(self.run_cli("now", "--quiet")[0], 0)
+            self.assertEqual(self.run_cli("tidy", "--scheduled")[0], 1)
+            now += 700
+            with mock.patch.object(nb, "boot_id", lambda: "another"):
+                self.assertNotIn("lock_left", json.loads(self.run_cli("status", "--json")[1]))
+                now += 700
+                self.assertIn("Another backup on this drive did not finish.", self.run_cli("status")[1])
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small drive")
+    def test_a_full_drive_is_tidied_by_the_usual_rule_and_the_backup_tried_again(self):
+        script = """
+            cd /home/u; r() { RESTIC_PASSWORD_FILE=.config/nizho/backup.key /restic -q -r /drive/b "$@"; }
+            nizho-backup setup --to /drive/b >/dev/null
+            own() { python3 -c 'import json; print(json.load(open("/home/u/.config/nizho/backup.json"))["id"])'; }
+            echo 0 >f; nizho-backup now >/dev/null
+            head -c 5000000 /dev/urandom >f; r backup --host nizho-00000000000000ff --tag nizho --time "2026-12-01 08:00:00" /home/u
+            for h in 09 10 11; do head -c 6000000 /dev/urandom >f; r backup --host "$(own)" --tag nizho --time "2026-12-01 $h:00:00" /home/u; done
+            head -c 6000000 /dev/urandom >f
+            FILL
+            code=0; nizho-backup now 2>err || code=$?
+            echo "code $code"; nizho-backup status; r --no-lock snapshots --json | python3 -c '
+import json,sys
+for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time"][5:13])'
+            r --no-lock check >/dev/null 2>&1 && echo "check ok"
+            code=0; nizho-backup now 2>err || code=$?; echo "again $code"
+        """
+        def run(fill):
+            done = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--dir", "/home/u",
+                                         "--size", str(26 << 20), "--tmpfs", "/drive", "--clearenv", "--setenv", "HOME", "/home/u", "--setenv", "LANG", "C.UTF-8",
+                                         "--setenv", "PATH", "/tool:/usr/bin", "--setenv", "NIZHO_RESTIC", "/restic", "bash", "-euc", script.replace("FILL", fill)],
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=100)
+            self.assertEqual(done.returncode, 0, done.stderr[-600:] + done.stdout)
+            return done.stdout
+        out = run(":")
+        self.assertIn("code 0", out)
+        self.assertIn("Last backup: just now.", out)
+        self.assertNotIn("copy False 12-01T10", out, "the rule keeps the oldest and the last of that day")
+        self.assertEqual(out.count("copy "), 5, "that one went and nothing else: " + out)
+        self.assertIn("copy True 12-01T08", out)
+        self.assertIn("copy False 12-01T11", out)
+        self.assertIn("check ok", out)
+        # Not a byte left: even tidying needs a little room.
+        out = run("cat /dev/zero >/drive/fill 2>/dev/null || true")
+        self.assertIn("code 1", out)
+        self.assertIn("The backup drive is so full that older copies cannot be removed either. Delete other files from it", out)
+        self.assertIn("copy False 12-01T10", out, "nothing was removed")
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small drive")
+    def test_a_backup_that_did_not_fit_leaves_no_half_written_data(self):
+        done = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--dir", "/home/u",
+                                     "--size", str(30 << 20), "--tmpfs", "/drive", "--clearenv", "--setenv", "HOME", "/home/u",
+                                     "--setenv", "PATH", "/tool:/usr/bin", "--setenv", "NIZHO_RESTIC", "/restic", "bash", "-euc", """
+            cd /home/u; used() { du -sm /drive | cut -f1; }
+            nizho-backup setup --to /drive/b >/dev/null; head -c 3000000 /dev/urandom >small; nizho-backup now >/dev/null; echo "first $(used)"
+            head -c 45000000 /dev/urandom >big; code=0; nizho-backup now 2>/dev/null || code=$?; echo "code $code"; echo "failed $(used)"
+            nizho-backup status | tail -1; rm big; nizho-backup now >/dev/null; echo "after $(used)"
+            nizho-backup list | wc -l
+        """], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=100)
+        self.assertEqual(done.returncode, 0, done)
+        at = dict(line.split() for line in done.stdout.splitlines() if len(line.split()) == 2)
+        self.assertEqual(at["code"], "1")
+        self.assertIn("The backup drive is full.", done.stdout)
+        self.assertLessEqual(int(at["failed"]), int(at["first"]) + 1, done.stdout)
+        self.assertLessEqual(int(at["after"]), int(at["first"]) + 1, done.stdout)
+
+    def whole_folder(self):
+        top = os.path.join(self.home, "Work")
+        os.makedirs(os.path.join(top, "locked"))
+        for name, text in (("a.txt", "a"), ("locked/r.txt", "r"), ("odd: name.txt", "odd")):
+            with open(os.path.join(top, name), "w") as f:
+                f.write(text)
+        os.symlink("a.txt", os.path.join(top, "link"))
+        os.symlink("/nowhere", os.path.join(top, "dangling"))
+        os.setxattr(os.path.join(top, "a.txt"), "user.note", b"hi")
+        os.utime(os.path.join(top, "a.txt"), (978300000, 978300000))
+        os.chmod(os.path.join(top, "locked", "r.txt"), 0o400)
+        os.chmod(os.path.join(top, "locked"), 0o500)
+        self.addCleanup(lambda: [os.chmod(r, 0o700) for r, _, _ in os.walk(self.tmp) if not os.path.islink(r)])
+        return top
+
+    def look(self, top):
+        """Everything one can see of a folder: names, kinds, rights, owners, times, links, contents, attributes."""
+        out = {}
+        for root, dirs, files in os.walk(top):
+            for p in [root] + [os.path.join(root, n) for n in dirs + files]:
+                st = os.lstat(p)
+                link = os.path.islink(p)
+                out[os.path.relpath(p, top)] = (oct(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns if not link else 0, os.readlink(p) if link else "",
+                                                open(p, "rb").read() if os.path.isfile(p) and not link else b"", os.listxattr(p, follow_symlinks=False))
+        return out
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a read-only drive")
+    def test_a_whole_folder_comes_back_from_a_read_only_drive_as_it_was(self):
+        def run(bind, *args):
+            done = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--bind", self.home, "/home/u",
+                                         bind, self.drive, "/drive", "--clearenv", "--setenv", "HOME", "/home/u", "--setenv", "PATH", "/usr/bin",
+                                         "--setenv", "NIZHO_RESTIC", "/restic", "/tool/nizho-backup"] + list(args),
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(done.returncode, 0, done)
+        before = self.look(self.whole_folder())
+        run("--bind", "setup", "--to", "/drive/b")
+        run("--bind", "now")
+        run("--ro-bind", "restore", "Work", "--to", "/home/u/back")
+        self.assertEqual(self.look(os.path.join(self.home, "back", "Work")), before)
+        # A folder that is itself read-only.
+        run("--ro-bind", "restore", "Work/locked", "--to", "/home/u/back2")
+        self.assertEqual(os.listdir(os.path.join(self.home, "back2")), ["Work"], "no working folder is left")
+        self.assertEqual(self.look(os.path.join(self.home, "back2", "Work", "locked")), self.look(os.path.join(self.home, "Work", "locked")))
+
+    def test_what_cannot_be_read_is_named_and_the_rest_comes_back(self):
+        top = self.whole_folder()
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        packs = {os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names}
+        with open(os.path.join(top, "film: one.bin"), "wb") as f:
+            f.write(os.urandom(3000000))
+        self.assertEqual(self.run_cli("now")[0], 0)
+        new = max(({os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names} - packs), key=os.path.getsize)
+        os.chmod(new, 0o600)
+        with open(new, "r+b") as f:
+            f.seek(1000000)
+            f.write(b"XXXX")
+        target = os.path.join(self.tmp, "back")
+        code, _, err = self.run_cli("restore", "Work", "--to", target)
+        self.assertEqual(code, 1)
+        self.assertIn("Not everything came back. 1 file or folder is missing: Work/film: one.bin. Part of the backup could not be read.", err)
+        self.assertEqual(sorted(os.listdir(target)), ["Missing files.txt", "Work"])
+        with open(os.path.join(target, "Missing files.txt")) as f:
+            self.assertIn("Work/film: one.bin", f.read().splitlines())
+        got = os.path.join(target, "Work")
+        self.assertFalse(os.path.exists(os.path.join(got, "film: one.bin")), "a broken file is not put there as if it were whole")
+        self.assertEqual(sorted(os.listdir(got)), ["a.txt", "dangling", "link", "locked", "odd: name.txt"])
+        # Only that file: nothing at all, and the folder stays empty.
+        target = os.path.join(self.tmp, "back2")
+        code, _, err = self.run_cli("restore", "Work/film: one.bin", "--to", target)
+        self.assertEqual((code, "Nothing came back." in err, os.listdir(target)), (1, True, []), err)
+
+    def test_a_damaged_file_is_not_replaced_by_another_of_the_same_name(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        packs = {os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names}
+        with open(os.path.join(self.home, "report.txt"), "wb") as f:
+            f.write(os.urandom(3000000))
+        self.assertEqual(self.run_cli("now")[0], 0)
+        new = max(({os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names} - packs), key=os.path.getsize)
+        os.chmod(new, 0o600)
+        with open(new, "r+b") as f:
+            f.seek(1000000)
+            f.write(b"XXXX")
+        target = os.path.join(self.tmp, "back")
+        code, _, err = self.run_cli("restore", "report.txt", "Documents/report.txt", "--to", target)
+        self.assertEqual((code, "1 file or folder is missing: report.txt." in err), (1, True), err)
+        self.assertEqual(sorted(os.listdir(target)), ["Documents", "Missing files.txt"])
+        with open(os.path.join(target, "Documents", "report.txt")) as f:
+            self.assertEqual(f.read(), "quarterly numbers\n")
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small disk")
+    def test_a_disk_too_small_for_what_comes_back(self):
+        done = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--dir", "/home/u",
+                                     "--size", str(4 << 20), "--tmpfs", "/small", "--dir", "/drive", "--clearenv", "--setenv", "HOME", "/home/u",
+                                     "--setenv", "PATH", "/tool:/usr/bin", "--setenv", "NIZHO_RESTIC", "/restic", "bash", "-uc", """
+            cd /home/u; mkdir W; echo little >W/little; head -c 9000000 /dev/urandom >W/big
+            nizho-backup setup --to /drive/b >/dev/null; nizho-backup now >/dev/null
+            nizho-backup restore W --to /small/x; echo "code $?"; find /small/x -name big; ls -A /small/x
+        """], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertIn("code 1", done.stdout)
+        self.assertRegex(done.stderr, r"(Not everything|Nothing) came back\..* W/big")
+        self.assertIn("That disk is full. Choose a folder on another disk.", done.stderr)
+        self.assertNotIn("/small/x/W/big", done.stdout)
+        self.assertNotIn(".nizho-restore", done.stdout)
+
+    def test_nothing_is_restored_into_the_backup_itself(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        link = os.path.join(self.tmp, "way-in")
+        os.symlink(self.repo, link)
+        for target in (os.path.join(self.repo, "locks"), os.path.join(self.repo, "new"), link, os.path.join(link, "data", "zz")):
+            code, _, err = self.run_cli("restore", "Documents/report.txt", "--to", target)
+            self.assertEqual((code, "That folder is part of the backup. Choose another folder." in err), (1, True), err)
+        self.assertEqual(sorted(os.listdir(self.repo)), ["config", "data", "index", "keys", "locks", "snapshots"])
+
+    def test_a_note_from_before_a_restart_does_not_fit_a_lock_renewed_after_it(self):
+        self.run_cli("setup", "--to", self.repo)
+        self.run_cli("now")
+        locks = self.killed_lock("check")
+        env = dict(os.environ, RESTIC_REPOSITORY=self.repo, RESTIC_PASSWORD_FILE=nb.key_path())
+        held = json.loads(subprocess.run([RESTIC, "--no-lock", "cat", "lock", os.listdir(locks)[0]], env=env, capture_output=True).stdout)
+        os.makedirs(nb.runs_dir(), exist_ok=True)
+
+        def note():
+            with open(os.path.join(nb.runs_dir(), str(held["pid"])), "w") as f:
+                json.dump({"pid": held["pid"], "start": "1", "boot": "an earlier one", "machine": nb.machine(), "host": held["hostname"], "when": time.time() - 3600}, f)
+        note()
+        with mock.patch.object(nb, "started_at", lambda: time.time() - 600, create=True):
+            self.assertEqual(self.run_cli("tidy")[0], 1, "another computer renewed it after our run had ended")
+            self.assertEqual(len(os.listdir(locks)), 1)
+        note()
+        with mock.patch.object(nb, "started_at", lambda: time.time() + 60, create=True):
+            self.assertEqual(self.run_cli("tidy")[0], 0)
+
+    def computer(self, name):
+        """Go to another computer, or to this one after a new installation. The computer's name and the home
+        folder's are the same on all of them, as they are when nobody changes them."""
+        self.home = os.path.join(self.tmp, "u")
+        for old, new in ((self.home, getattr(self, "at", "")), (name, self.home)):
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(os.path.join(self.tmp, old), os.path.join(self.tmp, new or "none"))
+        self.at = name
+        os.makedirs(self.home, exist_ok=True)
+        os.environ.update(HOME=self.home, XDG_CONFIG_HOME=os.path.join(self.home, ".config"))
+        with open(os.path.join(self.tmp, "machine-id"), "w") as f:
+            f.write(name + "\n")
+        os.environ["NIZHO_BACKUP_MACHINE_ID"] = f.name
+
+    def times(self):
+        env = dict(os.environ, RESTIC_PASSWORD=self.key)
+        snaps = json.loads(subprocess.run([RESTIC, "-r", self.repo, "snapshots", "--json"], env=env, capture_output=True, text=True).stdout)
+        return sorted(x["time"][8:13] for x in snaps)
+
+    def daily(self, name, when):
+        """The timer's run of the computer NAME at WHEN."""
+        self.computer(name)
+        self.on_this_drive(f"""[ "$1" = backup ] && exec "{RESTIC}" "$@" --time "{when}" """)
+        for args in (["now", "--quiet", "--scheduled"], ["tidy", "--scheduled"]):
+            self.assertEqual(self.run_cli(*args)[0], 0, (name, when, args))
+
+    def start(self, name):
+        self.computer(name)
+        self.run_cli("setup", "--to", self.repo)
+        with open(nb.key_path()) as f:
+            self.key = f.read().strip()
+
+    def join(self, name):
+        self.computer(name)
+        with mock.patch("sys.stdin", io.StringIO(self.key + "\n")):
+            code, _, err = self.run_cli("open", "--from", self.repo)
+        self.assertEqual(code, 0, err)
+
+    def test_two_computers_of_one_name_do_not_remove_each_others_copies(self):
+        self.start("a")
+        self.join("b")
+        for day in ("01", "02", "03"):
+            self.daily("a", f"2026-12-{day} 09:00:00")
+            self.daily("b", f"2026-12-{day} 18:00:00")
+        self.assertEqual(self.times(), ["01T09", "01T18", "02T09", "02T18", "03T09", "03T18"])
+        self.daily("b", "2026-12-03 21:00:00")  # the usual rule goes on for its own copies
+        self.assertEqual(self.times(), ["01T09", "01T18", "02T09", "02T18", "03T09", "03T21"])
+        # Whose is whose: b gets back its own newest copy, and Settings can name the others.
+        seen = json.loads(self.run_cli("snapshots", "--json")[1])
+        self.assertEqual([x["other"] for x in seen], [False, True, False, True, False, True])
+        self.computer("a")
+        self.assertEqual([x["other"] for x in json.loads(self.run_cli("snapshots", "--json")[1])], [True, False, True, False, True, False])
+        with open(os.path.join(self.home, "only-a.txt"), "w") as f:
+            f.write("a")
+        self.daily("a", "2026-12-04 09:00:00")
+        self.daily("b", "2026-12-04 10:00:00")
+        self.computer("a")
+        self.assertIn("only-a.txt", self.run_cli("ls")[1], "the latest is the latest of this computer")
+
+    def test_copies_from_before_a_new_installation_stay(self):
+        self.start("old")
+        with open(os.path.join(self.home, "thesis.txt"), "w") as f:
+            f.write("years of work")
+        for day in ("01", "02", "03"):
+            self.daily("old", f"2026-12-{day} 09:00:00")
+        self.join("new")
+        self.assertEqual(self.run_cli("status")[1].strip(), "No backup from this computer yet. The drive holds earlier copies.")
+        for when in ("03 20", "04 20", "05 20"):
+            self.daily("new", f"2026-12-{when}:00:00")
+        self.assertEqual(self.times(), ["01T09", "02T09", "03T09", "03T20", "04T20", "05T20"])
+        oldest = json.loads(self.run_cli("snapshots", "--json")[1])[-1]["id"]
+        self.assertIn("thesis.txt", self.run_cli("ls", "--snapshot", oldest)[1])
+
+    def test_copies_of_the_version_before_this_one_stay_and_still_count(self):
+        self.start("a")
+        self.daily("a", "2026-12-01 09:00:00")
+        cfg = nb.load_config()
+        for name in ("id", "machine"):
+            cfg.pop(name, None)
+        cfg["last_ok"] = "2026-12-02T10:00:00"
+        nb.save_config(cfg)
+        env = dict(os.environ, RESTIC_PASSWORD=self.key)
+        first = json.loads(self.run_cli("snapshots", "--json")[1])[0]["id"]
+        subprocess.run([RESTIC, "-r", self.repo, "forget", first], env=env, capture_output=True, check=True)
+        for hour in ("09", "10"):  # as that version made them: no --host, so under the name of the computer
+            subprocess.run([RESTIC, "-r", self.repo, "backup", "-q", "--tag", "nizho", "--time", f"2026-12-02 {hour}:00:00", self.home],
+                           env=env, capture_output=True, check=True)
+        self.assertEqual(json.loads(self.run_cli("status", "--json")[1])["last_ok"], "2026-12-02T10:00:00")
+        self.daily("a", "2026-12-02 20:00:00")
+        self.assertEqual(self.times(), ["02T09", "02T10", "02T20"], "whose they are is not certain, so they stay")
+        self.assertEqual([x["other"] for x in json.loads(self.run_cli("snapshots", "--json")[1])], [False, False, False])
+
+    def test_settings_carried_to_another_computer_are_another_series(self):
+        self.start("a")
+        for day in ("01", "02"):
+            self.daily("a", f"2026-12-{day} 09:00:00")
+        shutil.copytree(self.home, os.path.join(self.tmp, "b"))
+        for day in ("02", "03"):
+            self.daily("b", f"2026-12-{day} 18:00:00")
+        self.assertEqual(self.times(), ["01T09", "02T09", "02T18", "03T18"])
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small drive and a read-only one")
+    def test_a_file_comes_back_from_a_full_drive(self):
+        done = subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--dir", "/home/u",
+                                     "--size", str(8 << 20), "--tmpfs", "/drive", "--clearenv", "--setenv", "HOME", "/home/u",
+                                     "--setenv", "PATH", "/tool:/usr/bin", "--setenv", "NIZHO_RESTIC", "/restic",
+                                     "bash", "-euc", """
+            echo "quarterly numbers" >/home/u/report.txt
+            nizho-backup setup --to /drive/b >/dev/null; nizho-backup now >/dev/null
+            cat /dev/zero >/drive/fill 2>/dev/null || true
+            [ "$(stat -f -c %a /drive)" = 0 ]
+            nizho-backup list; nizho-backup ls | grep report.txt
+            nizho-backup restore report.txt --to /home/u/back >/dev/null; cmp /home/u/report.txt /home/u/back/report.txt
+            if nizho-backup now 2>/dev/null; then exit 9; fi
+            nizho-backup status --json | grep '"kind": "full_stuck"'
+        """], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(done.returncode, 0, done)
+
+    @unittest.skipUnless(BOX, "needs bubblewrap, for a small drive and a read-only one")
+    def test_a_file_comes_back_from_a_read_only_drive(self):
+        def run(bind, *args):
+            return subprocess.run(BOX + ["--ro-bind", HERE, "/tool", "--ro-bind", RESTIC, "/restic", "--bind", self.home, "/home/u",
+                                         bind, self.drive, "/drive", "--clearenv", "--setenv", "HOME", "/home/u", "--setenv", "PATH", "/usr/bin",
+                                         "--setenv", "NIZHO_RESTIC", "/restic", "/tool/nizho-backup"] + list(args),
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        for args in (["setup", "--to", "/drive/b"], ["now"]):
+            done = run("--bind", *args)
+            self.assertEqual(done.returncode, 0, done)
+        for args in (["snapshots", "--json"], ["ls", "Documents"], ["restore", "Documents/report.txt", "--to", "/home/u/back"]):
+            began = time.monotonic()
+            done = run("--ro-bind", *args)
+            self.assertEqual(done.returncode, 0, done)
+            self.assertLess(time.monotonic() - began, 20, "restic itself would try for 15 minutes to write its lock")
+        with open(os.path.join(self.home, "back", "Documents", "report.txt")) as f:
+            self.assertEqual(f.read(), "quarterly numbers\n")
 
     def test_the_backup_does_not_contain_its_own_recovery_key(self):
         self.run_cli("setup", "--to", self.repo)

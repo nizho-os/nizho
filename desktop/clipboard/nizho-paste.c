@@ -5,8 +5,10 @@
  * Shift + Insert in the window that has the keyboard again. Shift + Insert and not Ctrl + V,
  * because terminals take it too.
  *
- * KWin gives both protocols used here only to programs that ask for them in a desktop file
- * (org.nizho.paste.desktop). The program takes no input, reads no clipboard content, and can
+ * With --there the item is on the clipboard already and the keyboard is back: Crest starts it that
+ * way (desktop/nizho-crest/clips.cpp), once it has seen both.
+ *
+ * KWin 6.8 keeps both protocols from sandboxed programs only. The program takes no other input, reads no clipboard content, and can
  * press nothing but those two keys. */
 #include "ext-data-control-client.h"
 #include "fake-input-client.h"
@@ -74,14 +76,15 @@ static void key(struct wl_display *display, uint32_t code, uint32_t state) {
     wl_display_roundtrip(display);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const int there = argc > 1 && !strcmp(argv[1], "--there");
     struct wl_display *display = wl_display_connect(NULL);
     if (!display) { fputs("nizho-paste: no Wayland display\n", stderr); return 1; }
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registry_events, NULL);
     wl_display_roundtrip(display);
     if (!input) { fputs("nizho-paste: the desktop does not let this program press keys\n", stderr); return 1; }
-    if (control && seat) {
+    if (!there && control && seat) {
         /* The first selection is what is on the clipboard now, the second the picked item. If the
          * item was there before this program started, there is no second one and the wait ends. */
         struct ext_data_control_device_v1 *device = ext_data_control_manager_v1_get_data_device(control, seat);

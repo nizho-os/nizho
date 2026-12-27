@@ -33,10 +33,13 @@ function displayName(c) { return (c && (c.name || c.app_id)) || "An app" }
 
 // JSON text -> array of captures, camera first, then microphone, then screen. Bad JSON, non-arrays and
 // entries of an unknown kind give nothing. Order inside a kind is kept as received.
-function parse(text) {
+function parse(text) { return parseStrict(text) || [] }
+
+// Like parse(), but null when the text is not a JSON list: a damaged reading is not "nothing is being captured".
+function parseStrict(text) {
     var raw
-    try { raw = JSON.parse(text) } catch (e) { return [] }
-    if (!Array.isArray(raw)) return []
+    try { raw = JSON.parse(text) } catch (e) { return null }
+    if (!Array.isArray(raw)) return null
     var out = []
     for (var i = 0; i < raw.length; i++) {
         var r = raw[i]

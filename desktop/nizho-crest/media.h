@@ -37,20 +37,21 @@ public:
     // The installed app's own name goes before what the player calls itself.
     QString name() const { return appName.isEmpty() ? identity : appName; }
     QString artUrl;                    // the picture's address as the player sent it; nothing is done with it here
-    qint64 length = 0, position = 0;   // microseconds
+    qint64 length = 0, position = 0;   // microseconds; length 0: none, or none to believe
     qint64 stamp = 0;                  // when `position` was true, ms on the media clock
     double rate = 1;
     // false until the player says otherwise: a control shows only for what it reports
-    bool canControl = false, canPrevious = false, canNext = false, canPlay = false, canPause = false;
+    bool canControl = false, canPrevious = false, canNext = false, canPlay = false, canPause = false, canSeek = false, trackIsPath = false;
     bool positionSeen = false;          // it has told its place at least once
     quint64 lastPlayed = 0;            // order of the last time it started to play; 0 never
     bool askingAll = false, askingPosition = false;
     int retries = 0;                   // questions repeated because the player gave no answer
     void askAll();
     void askPosition();
+public slots:
+    void seeked(qlonglong position);
 private slots:
     void propertiesChanged(const QString &iface, const QVariantMap &changed, const QStringList &invalidated);
-    void seeked(qlonglong position);
 private:
     void apply(const QVariantMap &p);
     void get(const QString &iface, const QString &name);
@@ -110,10 +111,13 @@ class Media : public QObject
     Q_PROPERTY(bool hasPosition READ hasPosition NOTIFY positionChanged)
     Q_PROPERTY(bool canPrevious READ canPrevious NOTIFY changed)
     Q_PROPERTY(bool canNext READ canNext NOTIFY changed)
+    Q_PROPERTY(bool canSeek READ canSeek NOTIFY changed)
     Q_PROPERTY(bool canToggle READ canToggle NOTIFY changed)
     Q_PROPERTY(QVariantList players READ players NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY positionChanged)
     Q_PROPERTY(int captureKinds READ captureKinds NOTIFY dotsMoved)
+    // what the dots remember of camera, microphone and screen: see usesFrom()
+    Q_PROPERTY(QVariantMap uses READ uses NOTIFY usesChanged)
 public:
     explicit Media(QObject *parent = nullptr);
     void start();
@@ -134,6 +138,13 @@ public:
     // how many of camera, microphone and screen it names: that many dots are drawn
     static int kindsFrom(const QString &captures);
     int captureKinds() const { return dotsKinds; }
+    // The dots' `History` text as {since, uses: [{kind, name, own, icon, from, to}], unchecked: [{from, to}]}, times in
+    // seconds since 1970, `to` 0 while it lasts, `own` when the program gave the name itself. Without `names`: neither
+    // name nor icon. Empty for a text that cannot be read, or before the dots have looked.
+    static QVariantMap usesFrom(const QString &history, bool names);
+    QVariantMap uses() const { return usesFrom(dotsHistory, why.isEmpty()); }
+    // Has this screen Nizho's own top bar, shown or hidden? As the dots say (property `Bars`).
+    bool barOn(const QString &screen) const { return dotsBars.contains(screen); }
     // Does the dots' plate hang at the top middle of this screen? As the dots say (property `Middle`).
     bool dotsInMiddle(const QString &screen) const { return dotsKinds > 0 && dotsMiddle.contains(screen); }
 #ifdef CREST_TEST_HOOKS
@@ -153,6 +164,7 @@ public:
     bool canPrevious() const;
     bool canNext() const;
     bool canToggle() const;
+    bool canSeek() const;
     QVariantList players() const;
     int revision() const { return rev; }
 
@@ -162,6 +174,7 @@ public:
     Q_INVOKABLE void toggle();
     Q_INVOKABLE void previous();
     Q_INVOKABLE void next();
+    Q_INVOKABLE void seek(double to);   // microseconds from the start
     Q_INVOKABLE void select(const QString &service);
 
     // used by MediaPlayer
@@ -170,15 +183,18 @@ public:
     void started(MediaPlayer *p);          // it began to play
     void positionKnown(MediaPlayer *p);
 
-    static QString clean(const QString &s);
-    static qint64 time(qlonglong microseconds);   // a place or length, kept between 0 and 100 days
+    static QString clean(const QString &s, int most = 200);
+    static qint64 time(qlonglong microseconds);   // a place, kept between 0 and 100 days
+    static qint64 lengthOf(qlonglong microseconds);   // 0 above 24 hours: some players give a live stream a length of years
     static QString iconName(const QString &desktopEntry);
     static QString appName(const QString &desktopEntry);
+    static bool isHidden(const QString &desktopEntry);   // not in the launcher
 
 signals:
     void changed();
     void liveChanged();
     void positionChanged();
+    void usesChanged();
     void dotsMoved();   // captureKinds() or dotsInMiddle() may have changed
 
 private slots:
@@ -205,11 +221,12 @@ private:
     int rev = 0, artSerial = 0, iconSerial = 0;
     bool isLive = false, wasPlaying = false;
     // the privacy dots, as last heard
+    QString dotsHistory;
     bool dotsThere = false, dotsAnswered = false, dotsCapture = true, askingDots = false, askDotsAgain = false;
     bool sawShare = false;   // a share was seen and has not been over for `calmMs` yet
     int calmMs = 5000;
     QString dotsState;
-    QStringList dotsMiddle;
+    QStringList dotsMiddle, dotsBars;
     int dotsKinds = 0;
     QString why = QStringLiteral("off");
 };

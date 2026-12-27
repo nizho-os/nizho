@@ -10,7 +10,8 @@ under /run/user, so it can never appear in a real session. It reads one JSON com
 privacy dots of the brand in "brand", default nizho, and publishes that `Captures` text with the
 `State` in "state", default "ok"; "gap" waits that many seconds between the two change messages,
 "own_only" takes the name without an object behind it, "announce": false sends no change message) or
-{"quit": true}. It prints one line for every method called on it. With "late": seconds in its first
+{"quit": true}. It prints one line for every method called on it, with its
+arguments; "oddtrack" in its first state gives the song an id that is no object path, as some players do. With "late": seconds in its first
 state it answers nothing for that long after it took its name, as a player that is still starting.
 """
 import json
@@ -32,6 +33,8 @@ XML = """<node>
 </interface>
 <interface name="org.mpris.MediaPlayer2.Player">
   <method name="PlayPause"/><method name="Next"/><method name="Previous"/>
+  <method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method>
+  <method name="Seek"><arg type="x" direction="in"/></method>
   <signal name="Seeked"><arg type="x"/></signal>
   <property name="PlaybackStatus" type="s" access="read"/>
   <property name="Metadata" type="a{sv}" access="read"/>
@@ -42,6 +45,7 @@ XML = """<node>
   <property name="CanPause" type="b" access="read"/>
   <property name="CanGoNext" type="b" access="read"/>
   <property name="CanGoPrevious" type="b" access="read"/>
+  <property name="CanSeek" type="b" access="read"/>
 </interface>
 </node>"""
 PLAYER = "org.mpris.MediaPlayer2.Player"
@@ -60,7 +64,7 @@ def position():
 
 
 def metadata():
-    md = {"mpris:trackid": GLib.Variant("o", "/track/%d" % track), "xesam:title": GLib.Variant("s", state["title"]),
+    md = {"mpris:trackid": GLib.Variant("s", "track:%d" % track) if state.get("oddtrack") else GLib.Variant("o", "/track/%d" % track), "xesam:title": GLib.Variant("s", state["title"]),
           "xesam:artist": GLib.Variant("as", [state["artist"]])}
     if state["art"]:
         md["mpris:artUrl"] = GLib.Variant("s", state["art"])
@@ -104,9 +108,16 @@ def set_state(new):
     changed(*keys)
 
 
-def method(_c, _sender, _path, _iface, what, _args, invocation):
-    print(what, flush=True)
+def method(_c, _sender, _path, _iface, what, args, invocation):
+    global base, since
+    print(" ".join([what] + [str(a) for a in args.unpack()]), flush=True)
     invocation.return_value(None)
+    if what in ("SetPosition", "Seek"):
+        to = args.unpack()[-1] + (position() if what == "Seek" else 0)
+        if what == "Seek" or args.unpack()[0] == "/track/%d" % track and 0 <= to <= state["length"]:
+            base, since = to, time.monotonic()
+            bus.emit_signal(None, OBJECT, PLAYER, "Seeked", GLib.Variant("(x)", (to,)))
+        return
     if what == "PlayPause":
         set_state({"status": "Paused" if state["status"] == "Playing" else "Playing"})
     else:

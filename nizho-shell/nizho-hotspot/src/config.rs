@@ -4,7 +4,7 @@
 
 use crate::secret::{generate_name, Password};
 use crate::Error;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -96,32 +96,10 @@ impl Config {
 
     /// Write the file in one step (a new file beside it, then a rename), readable by the user only.
     pub fn save(&self, path: &Path) -> Result<(), Error> {
-        let failed = Error::Settings("saved");
-        if !valid_name(&self.name) { return Err(failed); }
-        let folder = path.parent().ok_or(failed.clone())?;
-        std::fs::create_dir_all(folder).map_err(|_| failed.clone())?;
-        // Left by a kill between writing and renaming; each holds a password.
-        if let Ok(entries) = std::fs::read_dir(folder) {
-            for e in entries.flatten() {
-                if e.file_name().to_string_lossy().starts_with(".hotspot.conf.") { let _ = std::fs::remove_file(e.path()); }
-            }
-        }
-        let mut tag = [0u8; 8];
-        crate::secret::random_bytes(&mut tag)?;
-        let tmp = folder.join(format!(".hotspot.conf.{}", tag.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        if !valid_name(&self.name) { return Err(Error::Settings("saved")); }
         let text = format!("name={}\npassword={}\nauto_off={}\n", self.name, self.password.expose(), self.auto_off.minutes());
-        let write = || -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            f.write_all(text.as_bytes())?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        };
-        write().map_err(|_| { let _ = std::fs::remove_file(&tmp); failed })
+        crate::devices::write_own(path, &text, ".hotspot.conf.")
     }
-
-    pub fn join_code(&self) -> String { crate::code::join_code(&self.name, &self.password) }
 }
 
 #[cfg(test)]

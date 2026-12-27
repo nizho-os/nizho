@@ -7,3 +7,4 @@ Enums 1.0 Enums.qml
 AppletProxyModel 1.0 AppletProxyModel.qml
 singleton Configuration 1.0 Configuration.qml
 singleton NetworkModelItem 1.0 NetworkModelItem.qml
+singleton Cards 1.0 Cards.qml

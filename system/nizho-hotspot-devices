@@ -5,7 +5,7 @@
     nizho-hotspot-devices block MAC      only an address joined now
     nizho-hotspot-devices unblock MAC    only an address on the list
     nizho-hotspot-devices apply          make the rules match the list and the hotspot; run after each start,
-                                         after it ends, and by system/NetworkManager/50-nizho-hotspot
+                                         after it ends, and by nizho-hotspot-rules.service
     nizho-hotspot-devices first-only     on the profile "Phone Transfer" only: keep the device that joined first
     nizho-hotspot-devices watch          renews the rules while a hotspot is on and removes them when it has
                                          gone; started by the calls above through systemd, one at a time,
@@ -31,9 +31,10 @@ a shared access point AND that the kernel reports as type AP, never on a card in
 there is nothing "before the start": a blocked address can pass for the moment between the hotspot
 coming up and the `apply` that follows. Every entry in the kernel carries a time limit of 60 seconds.
 While the hotspot is on, `watch` (one root process, a transient systemd unit) loads the list again
-every 15 seconds; when the hotspot has gone, by whatever way (turned off, the program died,
+every 15 seconds, and every 3 when that failed; when the hotspot has gone, by whatever way (turned off, the program died,
 NetworkManager restarted, sleep), it removes both tables and leaves. If `watch` itself is gone, the
-kernel drops the entries within the minute. So a removal that was missed repairs itself, and a card
+kernel drops the entries within the minute. /run/nizho-hotspot-held says until when the entries last
+loaded live, so the hotspot service does not call traffic stopped after that. So a removal that was missed repairs itself, and a card
 that is back on ordinary Wi-Fi is filtered for a minute at the very most. `block` also refuses an
 address that this computer knows as a neighbour on another card (the router of its own network).
 If `watch` cannot be started, block, unblock and apply fail (exit 1), so a block does not lapse
@@ -73,7 +74,8 @@ others, so it cannot outlive the hotspot either.
 
 Exit codes: 0 done (block: the device is gone); 1 failed, stderr says what holds now; 2 wrong
 arguments, nothing changed; 3 refused, nothing changed (no hotspot, not joined now, not on the list,
-list full, an address of this computer's own network); 4 the traffic rule is right but the deny list
+list full, an address of this computer's own network), standard output has one word for a program:
+not-on, not-joined, not-on-list, list-full or own-network; 4 the traffic rule is right but the deny list
 is not: after block the address's traffic is stopped and it is still joined (the button must then say
 "Block internet"), after unblock it is off the list and the running hotspot may refuse it until
 restarted; 77 not root.
@@ -115,6 +117,8 @@ FIRST_TABLE = "nizho_hotspot_first"
 FIRST_PROFILE = "Phone Transfer"
 MAX = 64
 RULE_SECONDS = 60     # how long an entry lives in the kernel when nobody renews it
+HELD = "/run/nizho-hotspot-held"  # until when the loaded entries live, see load_list
+HELD_LESS = 5         # said to end this much earlier: a page looks every three seconds
 WATCH_EVERY = 15.0    # how often `watch` renews
 LIMIT = 30            # seconds until a call ends itself
 WAIT_GONE = 2.0
@@ -134,7 +138,11 @@ NAME_OK = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _.
 
 
 class Refused(Exception):
-    """Nothing was changed; exit 3."""
+    """Nothing was changed; exit 3. `word` is the reason for a program, printed on standard output."""
+
+    def __init__(self, text, word):
+        super().__init__(text)
+        self.word = word
 
 
 class Failed(Exception):
@@ -485,6 +493,25 @@ def nft_load(text):
     return code == 0
 
 
+def load_list(macs, cards):
+    """Load the blocked addresses, and note until when the kernel keeps them if nobody loads them again.
+
+    /run/nizho-hotspot-held holds one number, seconds of CLOCK_BOOTTIME; everyone may read it. The
+    hotspot service says that traffic is stopped only until then. A load that fails leaves the note
+    alone: the entries of the last one that worked are still there until that time."""
+    until = int(time.clock_gettime(time.CLOCK_BOOTTIME) + RULE_SECONDS - HELD_LESS)
+    if not nft_load(nft_rules(macs, cards)):
+        return False
+    try:
+        if macs and cards:
+            replace_file(p(HELD), f"{until}\n", 0o644, ".nizho-hotspot-held.")
+        else:
+            os.unlink(p(HELD))
+    except OSError:
+        pass  # without the note nobody says that traffic is stopped
+    return True
+
+
 def read_first():
     """(card, profile uuid, address kept) of the running first-only session, or None."""
     data = read_small(os.path.join(p(RUN_DIR), "first"), 256)
@@ -513,7 +540,7 @@ def renew_first(active):
 
 
 def remove_everything():
-    nft_load(nft_rules([], []))
+    load_list([], [])
     forget_first()
 
 
@@ -550,7 +577,8 @@ def control(iface, command):
     """Send one command to the access point on that card. True only for the reply OK.
 
     The reply comes to a socket of ours in wpa_supplicant's own folder: root only, and the place
-    it is allowed to write to. A card that gave no reply is not asked again in this call (each
+    it is allowed to write to. SELinux also asks who made the socket: wpa_supplicant may answer us
+    as started by pkexec or by nizho-hotspot-rules.service, not as a dispatcher script. A card that gave no reply is not asked again in this call (each
     wait is 3 seconds, and a long list would otherwise run into the call's time limit); the
     caller then ends with exit 4, the traffic rules being loaded all the same."""
     if iface in SILENT:
@@ -620,7 +648,7 @@ def do_names():
     """Takes no lock and changes nothing."""
     cards = [c for c, _ in hotspots()]
     if not cards:
-        raise Refused("no hotspot is on")
+        raise Refused("no hotspot is on", "not-on")
     rows = []
     for card in cards:
         known = leases(card)
@@ -640,22 +668,22 @@ def do_block(mac):
     active = hotspots()
     cards = [c for c, _ in active]
     if not cards:
-        raise Refused("no hotspot is on")
+        raise Refused("no hotspot is on", "not-on")
     on = [c for c in cards if mac in stations(c)]
     if not on:
-        raise Refused("that address is not joined now")
+        raise Refused("that address is not joined now", "not-joined")
     if mac in own_network_addresses(cards):
         raise Refused("that address belongs to this computer's own network (its router, for example); "
-                      "to keep the device out, change the hotspot password")
+                      "to keep the device out, change the hotspot password", "own-network")
     macs, _ = read_list()
     if mac not in macs:
         if len(macs) >= MAX:
-            raise Refused(f"the list is full ({MAX} addresses); unblock one first")
+            raise Refused(f"the list is full ({MAX} addresses); unblock one first", "list-full")
         macs.append(mac)
     die_at("before-list")
     write_list(macs)
     die_at("list-saved")
-    if not nft_load(nft_rules(macs, cards)):
+    if not load_list(macs, cards):
         raise Failed("the address is on the list, but its traffic could not be stopped now; "
                      "the list is loaded again at the next hotspot start")
     die_at("traffic-stopped")
@@ -672,7 +700,7 @@ def do_block(mac):
 def do_unblock(mac):
     macs, _ = read_list()
     if mac not in macs:
-        raise Refused("that address is not on the list")
+        raise Refused("that address is not on the list", "not-on-list")
     macs.remove(mac)
     die_at("before-list")
     write_list(macs)
@@ -683,7 +711,7 @@ def do_unblock(mac):
         say("the address is off the list, but the running hotspot could not be checked; "
             "it may refuse the address until the hotspot is turned off and on")
         return PARTIAL
-    if not nft_load(nft_rules(macs, cards)):
+    if not load_list(macs, cards):
         raise Failed("the address is off the list, but its traffic is still stopped for up to a minute")
     die_at("traffic-stopped")
     told = all([control(card, f"DENY_ACL DEL_MAC {mac}") for card in cards])
@@ -709,7 +737,7 @@ def do_apply():
         remove_everything()  # no hotspot: no rule on any card
         return OK
     first = renew_first(active)
-    if not nft_load(nft_rules(macs, cards)):
+    if not load_list(macs, cards):
         if macs:
             raise Failed("the block list could not be loaded; the hotspot must not stay on")
         return OK  # nothing to block and no table of ours to remove
@@ -734,11 +762,11 @@ def is_first_profile(uuid):
 def do_first_only():
     found = [(c, u) for c, u in hotspots() if is_first_profile(u)]
     if len(found) != 1:
-        raise Refused(f'no hotspot of the profile "{FIRST_PROFILE}" is on')
+        raise Refused(f'no hotspot of the profile "{FIRST_PROFILE}" is on', "not-on")
     card, uuid = found[0]
     joined = stations(card)
     if not joined:
-        raise Refused("no device has joined yet")
+        raise Refused("no device has joined yet", "not-joined")
     keep = max(sorted(joined), key=lambda m: joined[m])  # joined longest
     replace_file(os.path.join(run_dir(), "first"), f"{card} {uuid} {keep}\n", 0o600, ".first.")
     if not nft_load(first_rules(card, keep)):
@@ -770,6 +798,7 @@ def do_watch():
             time.sleep(0.05)
     unknown = 0
     while True:
+        held = True
         signal.alarm(LIMIT)  # a round that hangs ends the watcher; the entries then lapse by themselves
         try:
             lock = take_lock(wait=2)
@@ -788,7 +817,7 @@ def do_watch():
             if active:
                 macs, _ = read_list()
                 first = renew_first(active)
-                nft_load(nft_rules(macs, [c for c, _ in active]))
+                held = load_list(macs, [c for c, _ in active]) or not macs
             if active == [] or unknown >= 8 or (active and not macs and not first):
                 # Known to be over (or not knowable for two minutes): nothing of ours stays behind.
                 # Our own lock goes first, while the other lock is still held, so a caller that
@@ -799,7 +828,7 @@ def do_watch():
         finally:
             os.close(lock)
         signal.alarm(0)
-        time.sleep(WATCH_EVERY)
+        time.sleep(WATCH_EVERY if held else min(WATCH_EVERY, 3))  # not renewed: try again soon
 
 
 def main(argv):
@@ -863,7 +892,7 @@ def main(argv):
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.alarm(LIMIT)  # no call runs longer; a kill at any point is safe (see the top)
-    code = FAILED
+    code, word = FAILED, ""
     try:
         os.chdir("/")
         if call == "names":
@@ -886,7 +915,7 @@ def main(argv):
                 os.close(lock)
     except Refused as e:
         say(f"{e}; nothing was changed")
-        code = REFUSED
+        code, word = REFUSED, e.word
     except Failed as e:
         say(str(e))
         code = FAILED
@@ -894,6 +923,11 @@ def main(argv):
         say(f"failed ({errno.errorcode.get(e.errno, 'error')})")
         code = FAILED
     tell()  # only now: the lock is released
+    if word:
+        try:
+            os.write(1, (word + "\n").encode("ascii"))
+        except OSError:
+            pass
     return code
 
 

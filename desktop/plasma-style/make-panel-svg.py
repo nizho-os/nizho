@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageChops
 # floating-surface token (0 8px 24px, 45%), which looked heavy under the bar.
 # A Gaussian reaches about 2 sigma.
 PANEL = dict(
-    R=24,          # corner radius (design system: dock, launcher panel)
+    R=16,          # corner radius. Plasma draws no panel lower than two corners: 24 made the 36px top bar 48px
     HINT=8,        # content padding at the sides
     HINT_TB=7,     # content padding above and below (sizes the top bar's clock)
     THICK=True,    # also the thick-panel hints

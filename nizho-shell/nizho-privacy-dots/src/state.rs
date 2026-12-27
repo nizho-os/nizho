@@ -10,6 +10,7 @@
 //! program, show as one entry.
 //! `since: 0` means unknown (no first-seen time was recorded).
 
+use crate::history::History;
 use nizho_sensors::{Kind, Use};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ pub type Key = (Kind, String, Option<String>, Option<String>);
 /// First-seen unix seconds for every capture that is currently active.
 pub type Since = HashMap<Key, u64>;
 
-fn key(u: &Use) -> Key {
+pub fn key(u: &Use) -> Key {
     (u.kind, u.name.clone(), u.path.clone(), u.app_id.clone())
 }
 
@@ -32,7 +33,7 @@ fn kind_rank(k: Kind) -> u8 {
     }
 }
 
-fn kind_str(k: Kind) -> &'static str {
+pub fn kind_str(k: Kind) -> &'static str {
     match k {
         Kind::Camera => "camera",
         Kind::Microphone => "microphone",
@@ -42,7 +43,7 @@ fn kind_str(k: Kind) -> &'static str {
 
 /// How the program was identified: by its executable path, by a portal app ID,
 /// or only by the name the app gave itself.
-fn source(u: &Use) -> &'static str {
+pub fn source(u: &Use) -> &'static str {
     if u.path.is_some() {
         "program"
     } else if u.app_id.is_some() {
@@ -161,12 +162,13 @@ pub fn after_read(last_sent: &Option<Reading>, result: Option<Vec<Use>>, retried
 pub struct Board {
     pub json: String,
     pub state: &'static str,
+    pub history: History,
     since: Since,
 }
 
 impl Default for Board {
     fn default() -> Self {
-        Board { json: "[]".into(), state: STATE_UNKNOWN, since: Since::new() }
+        Board { json: "[]".into(), state: STATE_UNKNOWN, history: History::default(), since: Since::new() }
     }
 }
 
@@ -175,6 +177,7 @@ impl Board {
     /// An unknown reading empties the list and forgets the start times: a capture seen
     /// again afterwards counts from then, since nothing was watched in between.
     pub fn apply(&mut self, reading: &Reading, now: u64) -> (bool, bool) {
+        self.history.apply(reading, now);
         let (uses, state): (&[Use], _) = match reading {
             Reading::Known(uses) => (uses, STATE_OK),
             Reading::Unknown => (&[], STATE_UNKNOWN),

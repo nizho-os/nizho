@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "The time in cities you choose, from the system's own time zone data",
+        "Icon": "nizho-widget-world",
+        "Id": "org.nizho.widget.world",
+        "License": "GPL-3.0-or-later",
+        "Name": "Ribbon world clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

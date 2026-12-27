@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import "../../desktop/plasma-quicksettings/contents/ui/MenuText.js" as Text
 import "../../desktop/plasma-quicksettings/contents/ui/parts" as P
 
 // The top bar menu's parts (design 2026-12-23, B2): sizes from the approved stills, colours from the theme
@@ -23,6 +24,17 @@ TestCase {
     Component { id: switchC; P.MenuSwitch { t: light } }
     Component { id: headC; P.PageHeader { t: light; width: 408; title: "Wi-Fi"; backLabel: "Back" } }
     Component { id: frameC; P.MenuFrame { t: dark; width: 440; height: 383 } }
+    // A small one on a loud ground, so that both lower corners are within reach of pixel() at every scale.
+    Component {
+        id: groundC
+        Rectangle {
+            id: ground
+            required property var t
+            property alias frame: small
+            width: 440; height: 400; color: "#ff00ff"
+            P.MenuFrame { id: small; t: ground.t; x: 20; y: 20; width: 120; height: 80 }
+        }
+    }
     Component { id: spyC; SignalSpy {} }
     Component { id: imageC; Image {} }
 
@@ -34,7 +46,7 @@ TestCase {
             var c = item.children[i]
             if (!c.visible || c.width <= 0) continue
             var p = c.mapToItem(box, 0, 0)
-            verify(p.x >= -0.5 && p.y >= -0.5 && p.x + c.width <= box.width + 0.5 && p.y + c.height <= box.height + 0.5,
+            verify(p.x >= -0.5 && p.y >= -0.5 && p.x + c.width * c.scale <= box.width + 0.5 && p.y + c.height * c.scale <= box.height + 0.5,
                    c + " leaves its box: " + p.x + "," + p.y + " " + c.width + "x" + c.height)
             inside(c, box)
         }
@@ -81,7 +93,7 @@ TestCase {
     function test_frame_corners_are_cut_and_edged() {
         var f = createTemporaryObject(frameC, test)
         // Whole device pixels at any scale.
-        compare(f.line, Math.max(1, Math.round(f.dpr)))
+        compare(f.line, Math.max(1, Math.floor(f.dpr)))          // 1 below 200 %, as every thin line
         compare(f.bite, Math.round(10 * f.dpr))
         compare(f.deviceWidth, Math.round(440 * f.dpr))
         // grabImage's pixel() can only reach the whole picture at scale 1, so the colours are read there.
@@ -96,6 +108,63 @@ TestCase {
         compare(at(200, 0), String(dark.edge))
         compare(at(200, 5), String(dark.bg))
         compare(at(0, 200), String(dark.edge))
+    }
+
+    // Outside the cut there is only what lies behind the menu, inside it only the menu.
+    function test_nothing_is_drawn_outside_the_cut_corners_data() { return [{ tag: "light", t: light }, { tag: "dark", t: dark }] }
+    function test_nothing_is_drawn_outside_the_cut_corners(data) {
+        var ground = createTemporaryObject(groundC, test, { t: data.t }), f = ground.frame
+        waitForRendering(ground)
+        wait(50)
+        var img = grabImage(ground), s = f.dpr, out = 0, inner = 0
+        var left = Math.round(20 * s), right = left + f.deviceWidth - 1, low = Math.round(20 * s) + f.deviceHeight - 1
+        for (var up = 0; up < f.bite; up++) for (var side = 0; side < f.bite; side++) {
+            var far = side + up - (f.bite - 1)             // steps from the cut line, less than 0 is outside
+            var want = far < -1 ? "#ff00ff" : far > 3 * f.line && side >= f.line && up >= f.line ? String(data.t.bg) : ""
+            if (want === "") continue
+            compare(String(img.pixel(left + side, low - up)), want, "left " + side + "," + up)
+            compare(String(img.pixel(right - side, low - up)), want, "right " + side + "," + up)
+            if (far < 0) out++; else inner++
+        }
+        verify(out >= 36 && inner >= 6, out + " " + inner)
+    }
+
+    // Marks piled up on a letter stay in the line of their own name.
+    function test_a_name_does_not_draw_over_its_neighbours_data() {
+        return [{ tag: "network", part: "ShortRow", as: "title" }, { tag: "in use, device", part: "ListRow", as: "title" },
+                { tag: "tile", part: "Tile", as: "detail" }, { tag: "sound", part: "SliderRow", as: "title" }]
+    }
+    function test_a_name_does_not_draw_over_its_neighbours(data) {
+        var pile = "N" + "\u0300".repeat(14) + "\u0323".repeat(14)
+        function picture(clipped) {
+            var ground = createTemporaryObject(groundC, test, { t: light })
+            ground.frame.visible = false
+            var part = Qt.createComponent("../../desktop/plasma-quicksettings/contents/ui/parts/" + data.part + ".qml")
+            var how = { t: light, y: 100, width: 300 }
+            how[data.as] = pile
+            var row = part.createObject(ground, how), line = null
+            ;(function walk(item) { for (var i = 0; i < item.children.length; i++) { var c = item.children[i]; if (c.text === pile) line = c; walk(c) } })(row)
+            verify(line !== null)
+            if (!clipped) line.clip = false
+            waitForRendering(ground)
+            wait(30)
+            var img = grabImage(ground), s = Math.round(ground.Screen.devicePixelRatio * 100) / 100, top = Math.floor(line.mapToItem(ground, 0, 0).y * s), out = 0
+            for (var y = Math.max(0, top - Math.round(60 * s)); y < top - 1; y++) for (var x = 0; x < 100 * s; x++) if (row.y * s > y && String(img.pixel(x, y)) !== "#ff00ff") out++
+            row.destroy()
+            ground.destroy()
+            return out
+        }
+        if (picture(false) === 0) skip("no font here piles marks up")
+        compare(picture(true), 0)
+    }
+    function test_a_name_is_drawn_on_one_line_without_hidden_signs() {
+        compare(["Nila-Home", "மலர் இல்லம்\u200d", "a\nb", "a\r\n\u0000\u2029b", "\u202Etxt\u2066.\u2069", "a\u200bb\u00ad\ufeff", "\n\u202e", "",
+                 "a\u115f\u1160\u3164\uffa0\ufff9\ufffcb", "a\udb40\udc41\udb40\udc7fb", "\u3164\u2800", " \u200d\u200c ", "\ud83c\udfe0 Home",
+                 // A Mongolian name keeps its vowel separator, and the empty Braille cell is a space in Braille.
+                 "\u182d\u180e\u1820", "\u2809\u2800\u2801", "\u180e", "\u2800", " \u180e\u200d\u2800"].map(Text.plain),
+                ["Nila-Home", "மலர் இல்லம்\u200d", "ab", "ab", "txt.", "ab", "", "",
+                 "ab", "ab", "", "", "\ud83c\udfe0 Home",
+                 "\u182d\u180e\u1820", "\u2809 \u2801", "", "", ""])
     }
 
     function test_tile_switches_on_the_left_and_opens_on_the_right() {

@@ -33,13 +33,14 @@ TestCase {
         property real dpr: 1
         property bool onBar: false
         property bool visible: true
+        property bool low: false
     }
     Component { id: lineC; Line { shell: host; width: lk.line.winW; height: lk.line.winH } }
 
     function init() {
         fake.live = false; fake.hidden = false; fake.playing = true; fake.length = 200000000; fake.hasPosition = true
         fake.where = 50000000; fake.reads = 0
-        host.dpr = 1; host.onBar = false; host.visible = true
+        host.dpr = 1; host.onBar = false; host.visible = true; host.low = false
     }
     // the drawn rectangles: rim, line, played part, gap
     function parts(l) {
@@ -113,6 +114,18 @@ TestCase {
         fake.playing = true
         host.visible = false
         verify(!running(l).running, "not seen (covered): no timer")
+    }
+
+    // The battery is low: one colour, no place in the song and no timer; the charger is in: as before.
+    function test_low_battery() {
+        var l = createTemporaryObject(lineC, tc), r = parts(l)
+        host.low = true
+        compare(r[1].width, 96); compare(r[1].color, lk.warn)
+        fake.live = true
+        compare(r[1].width, 200); compare(r[1].color, lk.warn)
+        verify(!r[2].visible && !r[3].visible && !running(l).running)
+        host.low = false
+        compare(r[1].color, lk.ink2); compare(r[2].width, 50)
     }
 
     function test_what_it_must_not_tell() {

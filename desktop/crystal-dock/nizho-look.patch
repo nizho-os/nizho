@@ -194,15 +194,27 @@ index 1a5e1bb..a3a2b7d 100644
    int endBackgroundHeight_;
  
 diff --git a/src/view/separator.cc b/src/view/separator.cc
-index da51675..3f5b10d 100644
+index da51675..b313cca 100644
 --- a/src/view/separator.cc
 +++ b/src/view/separator.cc
-@@ -53,7 +53,7 @@ void Separator::draw(QPainter* painter) const {
+@@ -50,12 +50,18 @@ void Separator::draw(QPainter* painter) const {
+     h = 1;
+   }
+ 
++  // Whole device pixels at every scale, on one: 1 below 200 %, 2 from there.
++  const qreal dpr = painter->device()->devicePixelRatioF();
++  const auto onPixel = [dpr](int v) { return qRound(v * dpr) / dpr; };
++  const qreal line = qMax(1, static_cast<int>(dpr)) / dpr;
++  const QRectF rect(onPixel(x), onPixel(y), w == 1 ? line : w, h == 1 ? line : h);
++
    if (parent_->isGlass()) {
      // For Glass 2D/3D styles, do not draw anything.
    } else if (parent_->isFlat2D()) {
 -    painter->fillRect(x, y, w, h, model_->backgroundColor2D().lighter());
-+    painter->fillRect(x, y, w, h, model_->borderColor());
++    painter->fillRect(rect, model_->borderColor());
    } else {  // Metal 2D.
-     painter->fillRect(x, y, w, h, model_->borderColor());
+-    painter->fillRect(x, y, w, h, model_->borderColor());
++    painter->fillRect(rect, model_->borderColor());
    }
+ }
+ 

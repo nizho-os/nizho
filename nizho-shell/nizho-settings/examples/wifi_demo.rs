@@ -7,6 +7,16 @@
 
 #![allow(dead_code)]
 
+// Only the tests of the files below use these three.
+#[cfg(test)]
+#[path = "../src/backup.rs"]
+mod backup;
+#[cfg(test)]
+#[path = "../src/bluetooth.rs"]
+mod bluetooth;
+#[cfg(test)]
+#[path = "fake/net.rs"]
+mod fake_net;
 #[path = "../src/home.rs"]
 mod home;
 #[path = "../src/netlist.rs"]

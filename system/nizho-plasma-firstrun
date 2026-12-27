@@ -42,7 +42,7 @@ STOCK_PANEL_JS="panels().forEach(function (p) { if (p.location == 'top') { retur
 if [ -f "$LAYOUT" ] && ! grep -q -e "org.nizho.launcher" -e "org.kde.plasma.kickerdash" "$APPLETSRC" 2>/dev/null; then
     dbus-send --session --type=method_call --dest=org.kde.plasmashell \
         /PlasmaShell org.kde.PlasmaShell.evaluateScript \
-        string:"$(cat "$LAYOUT")" 2>/dev/null || true
+        string:"var nizhoReshape = true; $(cat "$LAYOUT")" 2>/dev/null || true
 elif grep -q -E '^location=[456]$' "$APPLETSRC" 2>/dev/null; then
     dbus-send --session --type=method_call --dest=org.kde.plasmashell \
         /PlasmaShell org.kde.PlasmaShell.evaluateScript \

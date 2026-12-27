@@ -14,7 +14,7 @@ const ABOUT: &str = "Ribbon is Nizho's own dock. Classic is the earlier one, wit
 const STOPPED: &str = "Ribbon dock stopped, so Classic is in use until you sign in again. Choose Classic to keep it, or Ribbon to try it now.";
 const NONE: &str = "No dock is running. Choose one to start it.";
 /// The size of a card's picture; the files are twice as large, for sharp screens.
-const PICTURE: (i32, i32) = (220, 96);
+pub const PICTURE: (i32, i32) = (220, 96);
 
 /// The cards: the picture and its name inside one ring, as the ring marks the whole card.
 const CSS: &str = "
@@ -152,7 +152,8 @@ fn segments(options: &[(&str, &'static str)]) -> (gtk4::Box, Vec<Choice>) {
     (row, buttons)
 }
 
-fn card(label: &str, kind: &'static str) -> gtk4::ToggleButton {
+/// A picture for Light or Dark with its name under it. `marks`: a mark on the picture and one before the name.
+pub fn card(label: &str, picture: impl Fn(bool) -> &'static [u8] + 'static, marks: Option<(&gtk4::Box, &gtk4::Box)>) -> gtk4::ToggleButton {
     let pic = gtk4::Picture::new();
     pic.set_size_request(PICTURE.0, PICTURE.1);
     pic.set_can_shrink(true);
@@ -162,7 +163,7 @@ fn card(label: &str, kind: &'static str) -> gtk4::ToggleButton {
         let pic = pic.downgrade();
         move |style: &adw::StyleManager| {
             let Some(pic) = pic.upgrade() else { return };
-            let bytes = glib::Bytes::from_static(picture(kind, style.is_dark()));
+            let bytes = glib::Bytes::from_static(picture(style.is_dark()));
             pic.set_paintable(gtk4::gdk::Texture::from_bytes(&bytes).ok().as_ref());
         }
     };
@@ -173,8 +174,22 @@ fn card(label: &str, kind: &'static str) -> gtk4::ToggleButton {
     name.set_halign(gtk4::Align::Start);
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     // The picture file is twice this size; without the limit the card would grow to it.
-    column.append(&adw::Clamp::builder().maximum_size(PICTURE.0).tightening_threshold(PICTURE.0).child(&pic).build());
-    column.append(&name);
+    let clamp = adw::Clamp::builder().maximum_size(PICTURE.0).tightening_threshold(PICTURE.0).child(&pic).build();
+    match marks {
+        None => {
+            column.append(&clamp);
+            column.append(&name);
+        }
+        Some((on_picture, before_name)) => {
+            let over = gtk4::Overlay::builder().child(&clamp).build();
+            over.add_overlay(on_picture);
+            column.append(&over);
+            let caption = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            caption.append(before_name);
+            caption.append(&name);
+            column.append(&caption);
+        }
+    }
     let b = gtk4::ToggleButton::new();
     b.set_child(Some(&column));
     b.add_css_class("flat");
@@ -182,6 +197,33 @@ fn card(label: &str, kind: &'static str) -> gtk4::ToggleButton {
     b.set_valign(gtk4::Align::Start);
     b.update_property(&[gtk4::accessible::Property::Label(label)]);
     b
+}
+
+/// The cards side by side in a row of their group, below each other when the page is narrow.
+pub fn card_row(title: &str, cards: &[&gtk4::ToggleButton]) -> adw::PreferencesRow {
+    let row = gtk4::FlowBox::new();
+    row.add_css_class("dock-cards");
+    row.set_selection_mode(gtk4::SelectionMode::None);
+    row.set_max_children_per_line(2);
+    row.set_column_spacing(12);
+    row.set_row_spacing(8);
+    row.set_halign(gtk4::Align::Start);
+    row.set_margin_start(4); // the pictures line up with the text of the rows below
+    row.set_margin_top(8);
+    row.set_margin_bottom(8);
+    for b in cards {
+        row.append(*b);
+        // the card takes the keyboard, not the cell around it
+        if let Some(cell) = b.parent() {
+            cell.set_focusable(false);
+        }
+    }
+    let holder = adw::PreferencesRow::new();
+    holder.set_activatable(false);
+    holder.set_focusable(false);
+    holder.set_title(title);
+    holder.set_child(Some(&row));
+    holder
 }
 
 struct Ui {
@@ -264,6 +306,7 @@ impl Ui {
 
 pub fn group() -> adw::PreferencesGroup {
     if let Some(display) = gtk4::gdk::Display::default() {
+        // The Style group's cards use it too.
         let css = gtk4::CssProvider::new();
         css.load_from_data(&nizho_shell_common::theme::sizes_follow_font(CSS));
         gtk4::style_context_add_provider_for_display(&display, &css, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -277,30 +320,8 @@ pub fn group() -> adw::PreferencesGroup {
     line.set_title_lines(0);
     group.add(&line);
 
-    let cards: Vec<Choice> = [("Ribbon", "ribbon"), ("Classic", "classic")].map(|(label, kind)| (card(label, kind), kind)).into();
-    let row = gtk4::FlowBox::new();
-    row.add_css_class("dock-cards");
-    row.set_selection_mode(gtk4::SelectionMode::None);
-    row.set_max_children_per_line(2);
-    row.set_column_spacing(12);
-    row.set_row_spacing(8);
-    row.set_halign(gtk4::Align::Start);
-    row.set_margin_start(4); // the pictures line up with the text of the rows below
-    row.set_margin_top(8);
-    row.set_margin_bottom(8);
-    for (b, _) in &cards {
-        row.append(b);
-        // the card takes the keyboard, not the cell around it
-        if let Some(cell) = b.parent() {
-            cell.set_focusable(false);
-        }
-    }
-    let holder = adw::PreferencesRow::new();
-    holder.set_activatable(false);
-    holder.set_focusable(false);
-    holder.set_title("Dock style");
-    holder.set_child(Some(&row));
-    group.add(&holder);
+    let cards: Vec<Choice> = [("Ribbon", "ribbon"), ("Classic", "classic")].map(|(label, kind)| (card(label, move |dark| picture(kind, dark), None), kind)).into();
+    group.add(&card_row("Dock style", &cards.iter().map(|(b, _)| b).collect::<Vec<_>>()));
 
     let position = adw::ActionRow::new();
     position.set_title("Dock position");

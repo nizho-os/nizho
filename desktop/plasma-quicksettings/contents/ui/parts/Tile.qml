@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import "../MenuText.js" as M
 
 Rectangle {
     id: tile
@@ -58,8 +59,8 @@ Rectangle {
             x: 50
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - x - (tile.arrow && tile.whole ? go.width : 8)
-            Label { width: parent.width; text: tile.title; font.weight: Font.Medium; color: tile.dim ? tile.t.off : tile.t.hi }
-            Label { width: parent.width; text: tile.detail; px: 12; color: tile.dim ? tile.t.off : tile.t.lo }
+            Label { width: parent.width; text: M.plain(tile.title); font.weight: Font.Medium; color: tile.dim ? tile.t.off : tile.t.hi }
+            Label { width: parent.width; text: M.plain(tile.detail); clip: true; px: 12; color: tile.dim ? tile.t.off : tile.t.lo }
         }
         FocusRing { t: tile.t; visible: main.visualFocus }
     }
@@ -77,9 +78,9 @@ Rectangle {
         Accessible.ignored: tile.whole
         onClicked: tile.opened()
 
-        Rectangle {
+        Hairline {
             visible: !tile.whole
-            width: Math.max(1, Math.round(Screen.devicePixelRatio)) / Screen.devicePixelRatio
+            upright: true
             height: parent.height
             color: tile.t.ui
         }

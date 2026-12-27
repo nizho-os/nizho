@@ -129,18 +129,118 @@ impl NizhodIface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
-        let e = self.enforcers.iter().find(|e| id == "hostname" && e.name() == id)
-            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Not a setting that can be put back here".into()))?;
+        self.set(id, conn, &header, true).await
+    }
+
+    /// Makes the choice again that is missing after going back a version (record.rs): the computer
+    /// name. The value is nizhod's, the caller does not say it.
+    async fn use_again(
+        &self,
+        id: &str,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.set(id, conn, &header, false).await
+    }
+
+    /// Leaves open ports open without asking again. `ports` names them as `Settings` has them; anything
+    /// else is refused. Nothing is opened by this.
+    async fn keep_open(
+        &self,
+        ports: Vec<String>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let shown = |p: &String, st: &crate::state::NizhodState| st.settings.iter().any(|e| e.id == "firewall" && !e.more.contains_key("for") && e.scope == *p);
+        let e = self.enforcers.iter().find(|e| e.name() == "firewall");
+        let known = { let st = self.state.read().await; !ports.is_empty() && ports.iter().all(|p| shown(p, &st)) };
+        let e = e.filter(|_| known).ok_or_else(|| zbus::fdo::Error::InvalidArgs("Not an open port that is asked about".into()))?;
         let auth_guard = self.authorization_lock.try_lock()
             .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, &header, super::authorization::PUT_BACK).await?;
+        super::authorization::check(conn, &header, super::authorization::PORTS).await?;
         drop(auth_guard);
         let _guard = self.enforcement_lock.lock().await;
-        let done = tokio::time::timeout(std::time::Duration::from_secs(15), e.put_back()).await;
+        e.keep_open(&ports).await.map_err(|_| zbus::fdo::Error::Failed("The port is no longer open the same way".into()))?;
+        reconcile::reconcile_only(&self.enforcers, &self.state, false, Some(e.name())).await;
+        Ok(())
+    }
+
+    /// Closes the ports of Phone linking and Remote login on networks that are not marked as home. Nothing
+    /// is taken from the caller.
+    async fn close_ports(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.ports(conn, &header, false).await
+    }
+
+    /// Opens the ports of Phone linking and Remote login on home networks again, where somebody closed them
+    /// while their switch is on. Nothing is taken from the caller, and no other port is opened.
+    async fn open_ports(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        self.ports(conn, &header, true).await
+    }
+
+    /// The person does not want a missing choice again. `dev` is the card of the network it is for,
+    /// empty for one about the whole computer. No setting changes. It is for the person at the computer;
+    /// the computer name was an administrator's choice, so there an administrator answers.
+    async fn forget(
+        &self,
+        id: &str,
+        dev: &str,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        let auth_guard = self.authorization_lock.try_lock()
+            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
+        super::authorization::check(conn, &header, if id == "hostname" { super::authorization::PUT_BACK } else { super::authorization::FORGET }).await?;
+        drop(auth_guard);
+        let mut st = self.state.write().await;
+        for e in st.settings.iter_mut().filter(|e| e.id == id && e.more.get("dev").map(String::as_str).unwrap_or_default() == dev) {
+            if e.more.remove("missing").is_some() { crate::record::store().forget(e.id, &e.scope); }
+        }
+        Ok(())
+    }
+}
+
+impl NizhodIface {
+    /// For `ClosePorts` and `OpenPorts`.
+    async fn ports(&self, conn: &zbus::Connection, header: &zbus::message::Header<'_>, open: bool) -> zbus::fdo::Result<()> {
+        let e = self.enforcers.iter().find(|e| e.name() == "firewall")
+            .ok_or_else(|| zbus::fdo::Error::Failed("The firewall is not looked after here".into()))?;
+        let auth_guard = self.authorization_lock.try_lock()
+            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
+        super::authorization::check(conn, header, super::authorization::PORTS).await?;
+        drop(auth_guard);
+        let _guard = self.enforcement_lock.lock().await;
+        let done = tokio::time::timeout(std::time::Duration::from_secs(15), async { if open { e.open_ports().await } else { e.close_ports().await } }).await;
+        // Something else can still be open: that is not about this.
+        reconcile::reconcile_only(&self.enforcers, &self.state, false, Some(e.name())).await;
+        match done {
+            Ok(Ok(())) => Ok(()),
+            _ if open => Err(zbus::fdo::Error::Failed("Not every port could be opened".into())),
+            _ => Err(zbus::fdo::Error::Failed("Not every port could be closed".into())),
+        }
+    }
+
+    /// For `PutBack` and `UseAgain`: asks for permission, changes the setting and checks it.
+    async fn set(&self, id: &str, conn: &zbus::Connection, header: &zbus::message::Header<'_>, back: bool) -> zbus::fdo::Result<()> {
+        let e = self.enforcers.iter().find(|e| id == "hostname" && e.name() == id)
+            .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Not a setting that can be changed here".into()))?;
+        let auth_guard = self.authorization_lock.try_lock()
+            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
+        super::authorization::check(conn, header, super::authorization::PUT_BACK).await?;
+        drop(auth_guard);
+        let _guard = self.enforcement_lock.lock().await;
+        let done = tokio::time::timeout(std::time::Duration::from_secs(15), if back { e.put_back() } else { e.use_again() }).await;
         let failed = reconcile::reconcile_only(&self.enforcers, &self.state, false, Some(e.name())).await;
         match done {
             Ok(Ok(())) if failed.is_empty() => Ok(()),
-            _ => Err(zbus::fdo::Error::Failed("The setting could not be put back".into())),
+            _ => Err(zbus::fdo::Error::Failed("The setting could not be changed".into())),
         }
     }
 }

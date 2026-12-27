@@ -89,7 +89,7 @@ Then use Extend Volume again, as in section 3, to take in the space it held.
 
 ### The shared `EFI\fedora` folder
 
-Only if Nizho used Windows' EFI partition, and only if no other Fedora-based system is installed on this computer: such a system uses the same folder, and it would stop starting. If S: is already in use, pick another free letter in all three lines. In Terminal (Admin):
+This is Nizho's folder: its signed start program comes from Fedora and needs that name. Delete it only if Nizho used Windows' EFI partition, and only if no other Fedora-based system is installed on this computer: such a system uses the same folder, and it would stop starting. If S: is already in use, pick another free letter in all three lines. In Terminal (Admin):
 
 ```powershell
 mountvol S: /s

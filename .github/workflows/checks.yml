@@ -4,6 +4,11 @@ on:
   push:
     paths:
       - "scripts/test-build-context.py"
+      - "scripts/test-dot-wallpaper.py"
+      - "scripts/test-dot-style.py"
+      - "desktop/NizhoDot.colors"
+      - "desktop/NizhoDotLight.colors"
+      - "desktop/wallpapers/make-dot.py"
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
@@ -38,6 +43,17 @@ on:
       - "nizhod/**"
       - "nizho-pulse/**"
       - "nizho-shell/**"
+      - "scripts/test-send-page.py"
+      - "scripts/test-send-attack.py"
+      - "scripts/send-attack-phone.mjs"
+      - "scripts/send-page-order.mjs"
+      - "scripts/nz1.py"
+      - "system/nizho-send-port"
+      - "system/polkit/org.nizho.send-port.policy"
+      - "scripts/test-send-port.py"
+      - "scripts/test-send-quick.py"
+      - "scripts/quick-vectors.py"
+      - "scripts/quick_phone.py"
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
@@ -46,6 +62,7 @@ on:
       - "desktop/panels/**"
       - "scripts/test-layout.py"
       - "system/nizho-layout.js"
+      - "desktop/plasma-style/**"
       - "Containerfile"
       - "archon-service/**"
       - "integrations/archon/**"
@@ -91,6 +108,7 @@ on:
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
+      - "system/nizho-crest-timer"
       - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
@@ -99,6 +117,13 @@ on:
       - "desktop/plasma-launcher/**"
       - "desktop/plasma-search/**"
       - "desktop/plasma-brand/**"
+      - "desktop/plasma-widget-*/**"
+      - "desktop/plasma-widgets-common/**"
+      - "desktop/plasma-desktop-edit/**"
+      - "scripts/test-desktop-edit.py"
+      - "desktop/plasma-ribbon-common/**"
+      - "scripts/test-ribbon-tokens.py"
+      - "scripts/test-ribbon-widgets.py"
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
@@ -131,6 +156,9 @@ on:
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-discover-notifier.py"
+      - "scripts/test-quiet-units.py"
+      - "scripts/test-no-airplay.py"
+      - "system/pipewire-no-airplay.conf"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -146,6 +174,9 @@ on:
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
+      - "scripts/test-install-callers.py"
+      - "scripts/live-iso/run.sh"
+      - "nizho-install/src/main.rs"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
@@ -174,6 +205,12 @@ on:
       - "system/polkit/org.nizho.sign-in.policy"
       - "system/systemd/nizho-disk-unlock.service"
       - "scripts/test-sign-in.py"
+      - "system/nizho-keyboards"
+      - "system/nizho-keyboard-env.sh"
+      - "system/nizho-setup-profile"
+      - "system/installer/live/live-profile"
+      - "scripts/test-keyboards.py"
+      - "scripts/test-start-keyboard.sh"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
@@ -183,6 +220,8 @@ on:
       - "desktop/wallpapers/reveal/**"
       - "desktop/lockscreen/**"
       - "scripts/test-qml-accent-copies.py"
+      - "scripts/test-menu-corners.py"
+      - "desktop/plasma-style/**"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
       - "scripts/check-plasma-api.py"
@@ -209,14 +248,27 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/systemd/nizho-hotspot-rules.service"
       - "system/NetworkManager/60-nizho-home"
       - "system/NetworkManager/70-nizho-recheck"
       - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
+      - "scripts/test-hotspot-words.py"
       - "system/systemd/meeting-gate/**"
+      - "desktop/plasma-dot-common/**"
+      - "desktop/plasma-dot-*/**"
+      - "desktop/plasma-dotclock/**"
+      - "scripts/qml-dot/**"
+      - "scripts/qml-edit/**"
+      - "scripts/run-qml-tests.sh"
   pull_request:
     paths:
       - "scripts/test-build-context.py"
+      - "scripts/test-dot-wallpaper.py"
+      - "scripts/test-dot-style.py"
+      - "desktop/NizhoDot.colors"
+      - "desktop/NizhoDotLight.colors"
+      - "desktop/wallpapers/make-dot.py"
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
@@ -251,6 +303,17 @@ on:
       - "nizhod/**"
       - "nizho-pulse/**"
       - "nizho-shell/**"
+      - "scripts/test-send-page.py"
+      - "scripts/test-send-attack.py"
+      - "scripts/send-attack-phone.mjs"
+      - "scripts/send-page-order.mjs"
+      - "scripts/nz1.py"
+      - "system/nizho-send-port"
+      - "system/polkit/org.nizho.send-port.policy"
+      - "scripts/test-send-port.py"
+      - "scripts/test-send-quick.py"
+      - "scripts/quick-vectors.py"
+      - "scripts/quick_phone.py"
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
@@ -259,6 +322,7 @@ on:
       - "desktop/panels/**"
       - "scripts/test-layout.py"
       - "system/nizho-layout.js"
+      - "desktop/plasma-style/**"
       - "Containerfile"
       - "archon-service/**"
       - "integrations/archon/**"
@@ -304,6 +368,7 @@ on:
       - "desktop/nizho-crest/**"
       - "scripts/test-crest-shared.py"
       - "system/nizho-crest-switch"
+      - "system/nizho-crest-timer"
       - "system/systemd/nizho-crest.service"
       - "system/nizho-arm-boot-counter"
       - "desktop/plymouth-theme-nizho/**"
@@ -312,6 +377,13 @@ on:
       - "desktop/plasma-launcher/**"
       - "desktop/plasma-search/**"
       - "desktop/plasma-brand/**"
+      - "desktop/plasma-widget-*/**"
+      - "desktop/plasma-widgets-common/**"
+      - "desktop/plasma-desktop-edit/**"
+      - "scripts/test-desktop-edit.py"
+      - "desktop/plasma-ribbon-common/**"
+      - "scripts/test-ribbon-tokens.py"
+      - "scripts/test-ribbon-widgets.py"
       - "desktop/nizho-dock/**"
       - "scripts/test-nizho-convert.py"
       - "scripts/test-wheel-formats.py"
@@ -344,6 +416,9 @@ on:
       - "scripts/test-flatpak-defaults.py"
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-discover-notifier.py"
+      - "scripts/test-quiet-units.py"
+      - "scripts/test-no-airplay.py"
+      - "system/pipewire-no-airplay.conf"
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
@@ -359,6 +434,9 @@ on:
       - "scripts/test-grub-menu-order.py"
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
+      - "scripts/test-install-callers.py"
+      - "scripts/live-iso/run.sh"
+      - "nizho-install/src/main.rs"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
@@ -387,6 +465,12 @@ on:
       - "system/polkit/org.nizho.sign-in.policy"
       - "system/systemd/nizho-disk-unlock.service"
       - "scripts/test-sign-in.py"
+      - "system/nizho-keyboards"
+      - "system/nizho-keyboard-env.sh"
+      - "system/nizho-setup-profile"
+      - "system/installer/live/live-profile"
+      - "scripts/test-keyboards.py"
+      - "scripts/test-start-keyboard.sh"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "desktop/desktop-files/org.nizho.other-package.desktop"
       - "system/polkit/org.nizho.update.policy"
@@ -396,6 +480,8 @@ on:
       - "desktop/wallpapers/reveal/**"
       - "desktop/lockscreen/**"
       - "scripts/test-qml-accent-copies.py"
+      - "scripts/test-menu-corners.py"
+      - "desktop/plasma-style/**"
       - "scripts/test-plain-names.py"
       - "desktop/app-names/**"
       - "scripts/check-plasma-api.py"
@@ -422,11 +508,19 @@ on:
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
+      - "system/systemd/nizho-hotspot-rules.service"
       - "system/NetworkManager/60-nizho-home"
       - "system/NetworkManager/70-nizho-recheck"
       - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
+      - "scripts/test-hotspot-words.py"
       - "system/systemd/meeting-gate/**"
+      - "desktop/plasma-dot-common/**"
+      - "desktop/plasma-dot-*/**"
+      - "desktop/plasma-dotclock/**"
+      - "scripts/qml-dot/**"
+      - "scripts/qml-edit/**"
+      - "scripts/run-qml-tests.sh"
   workflow_dispatch:
 
 permissions:
@@ -466,6 +560,10 @@ jobs:
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
         run: python3 -I scripts/test-qml-accent-copies.py
+      - name: Test the desktop widgets' packages, words and colours
+        run: python3 -I scripts/test-ribbon-widgets.py && python3 -I scripts/test-ribbon-tokens.py
+      - name: Test how "Edit widgets" is put in the image, and the way back to Plasma's desktop
+        run: shellcheck desktop/plasma-desktop-edit/nizho-desktop-guard && python3 -I scripts/test-desktop-edit.py
       - name: Plain app names
         run: python3 -I scripts/test-plain-names.py
       - name: Test the check that the image's Plasma modules have the names the menu uses
@@ -482,6 +580,8 @@ jobs:
         run: python3 -I scripts/test-boot-entry-name.py
       - name: Test the nizho install, remove and update command
         run: cd apps && python3 -m unittest test_nizho_install
+      - name: Test that every script tells the installer which disk and layout were confirmed
+        run: python3 -I scripts/test-install-callers.py
       - name: Test nizho-backup against the real restic
         run: sudo apt-get install -y restic && cd backup && python3 -m unittest test_nizho_backup
       - name: Test that the daily backup waits on a low battery, against fake power supplies
@@ -491,7 +591,7 @@ jobs:
       - name: Test nizho-hwreport on fake system trees
         run: cd hardware && python3 -I test_nizho_hwreport.py
       - name: Check shell helpers
-        run: shellcheck system/nizho-oobe-apply system/nizho-typing system/nizho-polkit-agent-env system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
+        run: shellcheck system/nizho-apply-look system/nizho-oobe-apply system/nizho-typing system/nizho-polkit-agent-env system/nizho-plasma-firstrun system/nizho-firefox system/nizho-firstboot scripts/flash-usb.sh
       - name: Check first-run shell syntax
         run: bash -n system/nizho-oobe-apply && bash -n system/nizho-firstboot && bash -n scripts/measure-baseline.sh
       - name: Test setup with isolated accounts and paths
@@ -539,20 +639,30 @@ jobs:
         run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
       - name: Test the sign-in helper, how it reads the disk, and the text setup's choices
         run: python3 -m py_compile system/nizho-sign-in && python3 -I scripts/test-sign-in.py
+      - name: Test that the keyboard at the disk PIN is the one chosen in the installer
+        run: python3 -m py_compile system/nizho-keyboards && python3 -I scripts/test-keyboards.py
       - name: Check and test the dnf hook for interactive bash
         run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Check and test the python hook for interactive bash
         run: shellcheck -s bash system/profile.d/nizho-python.sh && bash -n system/profile.d/nizho-python.sh && python3 -I scripts/test-python-hook.py
       - name: Test the phone-link, home-network and remote-login helpers against fakes
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
+      - name: Check the Phone Transfer port helper and test it against fakes
+        run: shellcheck system/nizho-send-port && sh -n system/nizho-send-port && python3 -I scripts/test-send-port.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
       - name: Test that Discover's update notifier stays off
         run: python3 -I scripts/test-discover-notifier.py
+      - name: Test that Fedora units that contact somebody without need stay off
+        run: python3 -I scripts/test-quiet-units.py
+      - name: Check that the sound system does not look for speakers on the network
+        run: python3 -I scripts/test-no-airplay.py
       - name: Test the hotspot devices helper against fakes
         run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
       - name: Test the script that asks nizhod for a DNS check when a network comes up
         run: shellcheck system/NetworkManager/70-nizho-recheck && python3 -I scripts/test-dns-recheck.py
+      - name: Check that the menu has the same hotspot words as Settings
+        run: python3 -I scripts/test-hotspot-words.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the crash-dump limits and that the image installs them
@@ -563,6 +673,10 @@ jobs:
         run: python3 -I scripts/test-dhcp6-id.py
       - name: Test how the VM test scripts read captures and journal entries
         run: python3 -I scripts/test-vm-script-parsing.py
+      - name: Test the Dot style wallpaper generator
+        run: sudo apt-get update -q && sudo apt-get install -y python3-pil && python3 -I scripts/test-dot-wallpaper.py
+      - name: Test the Dot style colour schemes
+        run: python3 -I scripts/test-dot-style.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Test that a desktop's first picture is already the right one
@@ -596,7 +710,7 @@ jobs:
       - name: Test the background app update (skip rules and the record it writes) against fakes
         run: sudo apt-get update && sudo apt-get install -y python3-gi && shellcheck system/nizho-app-update && sh -n system/nizho-app-update && python3 -I scripts/test-app-update.py
       - name: Check that the Crest on/off switch is plain POSIX shell
-        run: shellcheck system/nizho-crest-switch && sh -n system/nizho-crest-switch
+        run: shellcheck system/nizho-crest-switch system/nizho-crest-timer && sh -n system/nizho-crest-switch && sh -n system/nizho-crest-timer
 
   rust:
     runs-on: ubuntu-24.04
@@ -690,7 +804,8 @@ jobs:
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
             qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
-            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils
+            layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils rsms-inter-fonts \
+            rust cargo python3-cryptography nodejs-npm iproute procps-ng util-linux git-core
       - name: Allow user namespaces on the runner
         # Ubuntu 24.04 runners set this to 1, which strips the capabilities of every user namespace made by a
         # process without CAP_SYS_ADMIN on the host. mat2 reads pictures through glycin, which starts its own
@@ -699,10 +814,20 @@ jobs:
         run: |
           f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
           if [ -e "$f" ]; then echo 0 > "$f"; fi
+      - name: Check that the Phone Transfer page script is what its sources and pinned libraries give
+        run: sh nizho-shell/nizho-send-page/web/build.sh check
+      - name: Test the Phone Transfer page program, confined as the window will start it
+        run: CI=1 python3 -I scripts/test-send-page.py
+      - name: Attack Phone Transfer (browser rows run on the build machine only; test-send-page.py runs the page script in node here)
+        run: python3 -I scripts/test-send-attack.py
+      - name: Test the Quick Share way of Phone Transfer (known answers, then the real program in its sandbox in a private network)
+        run: python3 -I scripts/test-send-quick.py
       - name: Test nizho-convert with real files in the real sandbox
         run: python3 scripts/test-nizho-convert.py
       - name: Test the wheel's slots against nizho-convert
         run: python3 scripts/test-wheel-formats.py
+      - name: Test that the top bar menu and the pop-ups of the Plasma style cut the same corners
+        run: python3 -I scripts/test-menu-corners.py
       - name: Test the wheel's QML and the launcher's calculator
         run: |
           # The wheel imports the shared spring module org.nizho.motion, installed with the image; point Qt at the repo copy.
@@ -714,12 +839,18 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_captures.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_reveal_state.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_password.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_lock_keys.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_anchor.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_spaces.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_bar_choice.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_rows.qml
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml
+          for scale in 1 1.25 1.5 2; do      # the cut corners must be clean at every one
+            QT_SCALE_FACTOR=$scale QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_parts.qml || exit 1
+          done
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_backend.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_home.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_wifi.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_speed.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_bluetooth.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_sound.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_battery.qml -import scripts/qml/fakes
@@ -728,18 +859,42 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+      - name: Test the desktop widgets' drawing at four display scales, and what they read
+        run: |
+          mkdir -p /tmp/qml/org/nizho && ln -sfn "$PWD/desktop/plasma-widgets-common" /tmp/qml/org/nizho/widgets
+          ln -sfn "$PWD/desktop/plasma-ribbon-common" /tmp/qml/org/nizho/ribbon
+          ln -sfn "$PWD/desktop/nizho-motion" /tmp/qml/org/nizho/motion
+          export QML_IMPORT_PATH=/tmp/qml QT_QPA_PLATFORM=offscreen
+          for t in scripts/qml/tst_ribbon_*.qml scripts/qml/tst_widget_state.qml scripts/qml/tst_edit_*.qml; do
+            for s in 1 1.25 1.5 2; do
+              QT_SCALE_FACTOR=$s /usr/lib64/qt6/bin/qmltestrunner -input "$t" -import scripts/qml/fakes || exit 1
+            done
+          done
+          /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml-edit -import scripts/qml/fakes -import scripts/qml-edit/fakes
+      - name: Test the Dot style's drawing at four display scales
+        run: |
+          ln -sfn "$PWD/desktop/plasma-dot-common" /tmp/qml/org/nizho/dot
+          for s in 1 1.25 1.5 2; do
+            QML_IMPORT_PATH=/tmp/qml QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$s /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml-dot -import scripts/qml/fakes || exit 1
+          done
       - name: Test the Ribbon Dock's shapes, overflow, motion and launcher mark
         run: |
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_ribbon.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_motion.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-ribbon-dock/tests/tst_launcher.qml
+      - name: Test that thin lines are whole pixels at every scale
+        run: |
+          export QML_IMPORT_PATH=/tmp/qml
+          for scale in 1 1.25 1.5 1.75 2; do
+            for file in scripts/qml/tst_line_*.qml; do
+              QT_SCALE_FACTOR=$scale QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input "$file" -import scripts/qml/fakes || exit 1
+            done
+          done
       - name: Test Crest's contour and motion maths, and that the shared core matches its manifest
         run: |
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_contour.qml
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_motion.qml
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_frame.qml
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_media.qml
-          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input desktop/nizho-crest/tests/tst_line.qml
+          for t in contour motion moves frame media line strip glance system timer privacy home clipboard files projects; do
+              QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -import scripts/qml/fakes -import desktop/nizho-crest/tests/fakes -input "desktop/nizho-crest/tests/tst_$t.qml"
+          done
           python3 -I scripts/test-crest-shared.py
       - name: Test when a push at the top edge is a push
         run: |
@@ -751,8 +906,16 @@ jobs:
           ! grep -q CrestTest /tmp/crest-strings.txt
       - name: Test how Crest treats what a media player sends
         run: |
-          cmake -S desktop/nizho-crest -B /tmp/crest-test-build -DCREST_TEST_HOOKS=ON && cmake --build /tmp/crest-test-build -j"$(nproc)" --target tst_media
+          cmake -S desktop/nizho-crest -B /tmp/crest-test-build -DCREST_TEST_HOOKS=ON && cmake --build /tmp/crest-test-build -j"$(nproc)" --target tst_media tst_cover tst_power tst_computer tst_countdown tst_clips
           /tmp/crest-test-build/tst_media
+          QT_QPA_PLATFORM=offscreen /tmp/crest-test-build/tst_cover
+          /tmp/crest-test-build/tst_power
+          QT_QPA_PLATFORM=offscreen /tmp/crest-test-build/tst_computer
+          /tmp/crest-test-build/tst_countdown
+          QT_QPA_PLATFORM=offscreen /tmp/crest-test-build/tst_clips
+          cmake --build /tmp/crest-test-build -j"$(nproc)" --target tst_projects tst_shelf
+          /tmp/crest-test-build/tst_projects
+          QT_QPA_PLATFORM=offscreen /tmp/crest-test-build/tst_shelf
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves

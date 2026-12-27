@@ -49,6 +49,9 @@ pub const DETAILS: Rule = Rule { from: 900, cap: 1208, margin: 24, gap: 22, shar
 /// A page without a list.
 pub const PAGE: Rule = Rule { from: 1181, cap: 1568, margin: 26, gap: 20, share: (1, 1), between: 48 };
 
+/// One column with the page rules' side margin, however wide: the page lays its own columns.
+pub const PLAIN: Rule = Rule { from: i32::MAX, cap: 0, margin: 24, gap: 0, share: (1, 1), between: 0 };
+
 /// The space between two parts when there are two columns.
 const WIDE_GAP: i32 = 28;
 
@@ -60,6 +63,11 @@ struct Spans {
 }
 
 impl Rule {
+    /// Two equal text columns inside a page, one under the other when there is not `from` px.
+    pub const fn pair(from: i32) -> Rule {
+        Rule { from, cap: i32::MAX, margin: 0, gap: 26, share: (1, 1), between: 32 }
+    }
+
     pub const fn shared(self, first: i32, second: i32, between: i32) -> Rule {
         Rule { share: (first, second), between, ..self }
     }
@@ -70,7 +78,8 @@ impl Rule {
 
     /// Where the page's text starts.
     pub fn inset(&self, width: i32) -> i32 {
-        if !self.wide(width) {
+        // A rule without a margin is for columns inside a page, which stay at its edges.
+        if !self.wide(width) || self.margin == 0 {
             return self.margin;
         }
         // 40 px when two columns first fit, 56 px when the widest pair does.
@@ -336,7 +345,7 @@ mod imp {
             }
             // The bar asks for the height of a title on one line. One that wraps needs more, or it runs into the page.
             let others = bar.measure(Orientation::Horizontal, -1).0 - inset.measure(Orientation::Horizontal, -1).0;
-            let x = if rule.wide(for_size) { rule.inset(for_size) - self.own.get() } else { 0 };
+            let x = (rule.inset(for_size) - self.own.get()).max(0);
             let Some(child) = inset.imp().child.borrow().clone() else { return (min, natural, -1, -1) };
             let across = (for_size - others - x).max(child.measure(Orientation::Horizontal, -1).0);
             let tall = child.measure(Orientation::Vertical, across).0 + super::ABOVE_AND_BELOW;
@@ -345,7 +354,7 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let (Some(bar), Some(inset), Some(rule)) = (self.bar.borrow().clone(), self.inset.borrow().clone(), self.rule.get()) else { return };
-            let x = if rule.wide(width) { rule.inset(width) - self.own.get() } else { 0 };
+            let x = (rule.inset(width) - self.own.get()).max(0);
             inset.imp().x.set(x);
             bar.size_allocate(&gtk4::Allocation::new(0, 0, width, height), -1);
         }

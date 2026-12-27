@@ -749,19 +749,25 @@ Item {
         readonly property real resultTop: searchView.mapToItem(full, 0, 0).y + (full.wantedHeight, searchView.y, 0)
         readonly property real bend: Math.min(from - edge, full.unit * 1.6)
 
+        // Drawn in screen pixels: the straight parts fill whole rows and columns.
+        PixelGrid { id: grid; item: full; active: line.wanted }
+        readonly property int thick: grid.thick(2)
+        function on(place) { return Math.round(place * grid.ratio) + (thick % 2) / 2 }
+
         anchors.fill: parent
         visible: wanted
+        transform: [Scale { xScale: 1 / grid.ratio; yScale: 1 / grid.ratio }, Translate { x: grid.x; y: grid.y }]
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeColor: root.look === "dark" ? acc.accent : acc.accentText
-            strokeWidth: 2
+            strokeWidth: line.thick
             fillColor: "transparent"
             capStyle: ShapePath.RoundCap
-            startX: line.to
-            startY: line.under
-            PathLine { x: line.edge + line.bend; y: line.under }
-            PathQuad { x: line.edge; y: line.under + line.bend; controlX: line.edge; controlY: line.under }
-            PathLine { x: line.edge; y: line.resultTop + searchView.leadHeight }
+            startX: line.on(line.to)
+            startY: line.on(line.under)
+            PathLine { x: line.on(line.edge + line.bend); y: line.on(line.under) }
+            PathQuad { x: line.on(line.edge); y: line.on(line.under + line.bend); controlX: line.on(line.edge); controlY: line.on(line.under) }
+            PathLine { x: line.on(line.edge); y: line.on(line.resultTop + searchView.leadHeight) }
         }
     }
 

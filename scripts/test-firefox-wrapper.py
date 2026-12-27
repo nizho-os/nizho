@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check sandbox launch arguments using a fake bwrap and temporary home."""
+import configparser
 import fcntl
 import json
 import os
@@ -112,6 +113,9 @@ if '/.flatpak-info' in args:
                 log.write(os.readlink('/proc/self/fd/' + fd) + '\\n')
             except OSError:
                 pass
+if '/etc/glib-2.0/settings/defaults' in args:
+    with open(os.environ['FAKE_GTK'], 'wb') as gtk:
+        gtk.write(os.read(int(args[args.index('/etc/glib-2.0/settings/defaults') - 1]), 4096))
 if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
     sys.exit(1)
 if '--info-fd' in args:
@@ -128,6 +132,10 @@ if '--info-fd' in args:
                           '*" Notify "*) [ -z "$FAKE_NO_NOTICE" ] || exit 1; for a in "$@"; do printf "%s\\0" "$a"; done >> "$FAKE_NOTICE"; exit 0;; esac\n'
                           '[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
         busctl.chmod(0o755)
+        # Stands in for the desktop's settings for GTK programs, which may be more than the browser should know.
+        dconf = self.bin / 'dconf'
+        dconf.write_text('#!/bin/sh\n[ "$*" = "dump /org/gnome/desktop/" ] && printf "%s" "$FAKE_DCONF"\n')
+        dconf.chmod(0o755)
         # Stands in for the user's service manager: notes the unit and runs the command.
         scope = self.bin / 'systemd-run'
         # Like the real one, it fills in ${NAME} and $NAME in the command unless told not to.
@@ -166,7 +174,7 @@ os.execvp(args[0], args)
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
                         FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'),
-                        FAKE_WINDOW=str(self.root / 'window'),
+                        FAKE_WINDOW=str(self.root / 'window'), FAKE_GTK=str(self.root / 'gtk-settings'),
                         FAKE_NOTICE=str(self.root / 'notice'), LC_ALL='C.UTF-8')
 
     def run_wrapper(self, *args, stderr=subprocess.PIPE):
@@ -206,7 +214,7 @@ class WrapperTests(WrapperBase):
         self.assertEqual(args[args.index('--cap-drop') + 1], 'ALL')
         names = {args[i + 1] for i, value in enumerate(args) if value == '--setenv'}
         expected = {'PATH', 'HOME', 'LANG', 'LC_ALL', 'XDG_RUNTIME_DIR',
-                    'WAYLAND_DISPLAY', 'MOZ_ENABLE_WAYLAND', 'MOZ_LEGACY_HOME', 'PULSE_SERVER'}
+                    'WAYLAND_DISPLAY', 'MOZ_ENABLE_WAYLAND', 'MOZ_LEGACY_HOME', 'PULSE_SERVER', 'GSETTINGS_BACKEND'}
         if PORTAL:
             expected |= {'DBUS_SESSION_BUS_ADDRESS', 'GIO_USE_PORTALS'}
         self.assertEqual(names, expected)
@@ -343,6 +351,35 @@ class WrapperTests(WrapperBase):
             (self.home / '.config' / 'nizho-look').write_text(saved + '\n')
         args = json.loads(self.run_wrapper().stdout)
         return args[args.index('GTK_THEME') + 1] if 'GTK_THEME' in args else None
+
+    def gtk_settings(self, dump, *args):
+        """What the browser's GTK gets to read, by group, when the desktop's settings are `dump`."""
+        self.env['FAKE_DCONF'] = dump
+        launch = json.loads(self.run_wrapper(*args).stdout)
+        self.assertEqual(launch[launch.index('GSETTINGS_BACKEND') + 1], 'keyfile')
+        found = configparser.RawConfigParser()
+        found.read(self.root / 'gtk-settings')
+        self.assertEqual(found.sections(), ['org/gnome/desktop/wm/preferences', 'org/gnome/desktop/interface'])
+        self.assertEqual(list(found[found.sections()[0]]), ['button-layout'])
+        return found[found.sections()[0]]['button-layout'], dict(found[found.sections()[1]])
+
+    def test_window_buttons_font_pointer_and_animations_follow_the_desktop(self):
+        look = {'font-name': "'Inter  10'", 'cursor-theme': "'NizhoCursor'", 'cursor-size': '24', 'enable-animations': 'false'}
+        dump = ("[input-sources]\nsources=[('xkb', 'us')]\nxkb-options=@as []\n\n[interface]\n" + '\n'.join('='.join(i) for i in look.items())
+                + "\nxkb=@as []\ngtk-theme='Other'\n\n[wm/preferences]\nbutton-layout='%s'\ntheme='Other'\n\n[wm/other]\nbutton-layout='close:'\n")
+        for layout in ('icon:minimize,maximize,close', 'close,minimize,maximize:icon', 'close:', ':'):
+            for args in ((), ('--private-session',), ('--shell', '-c', 'true')):
+                # Only the wanted values, whatever else the desktop keeps there.
+                self.assertEqual(self.gtk_settings(dump % layout, *args), (f"'{layout}'", look))
+
+    def test_a_strange_setting_does_not_reach_the_browser(self):
+        usual = "':minimize,maximize,close'"
+        self.assertEqual(self.gtk_settings(''), (usual, {}))  # nothing set, or no dconf
+        for layout in ("'close'", "'close:evil'", "'minimize,,close:'", "'close:minimize:maximize'", "'close:' ", '"close:"', "'CLOSE:'", 'close:', "@s ''"):
+            self.assertEqual(self.gtk_settings(f'[wm/preferences]\nbutton-layout={layout}\n')[0], usual, layout)
+        for line in ("font-name='Inter'", "font-name='In\\'ter 10'", "font-name='Inter 1000'", "cursor-theme='../../x'", "cursor-theme=''",
+                     'cursor-size=-1', 'cursor-size=9999', 'enable-animations=maybe'):
+            self.assertEqual(self.gtk_settings(f'[interface]\n{line}\n'), (usual, {}), line)
 
     def test_dark_follows_the_desktop_and_then_the_saved_look(self):
         self.assertIsNone(self.look())
@@ -481,7 +518,8 @@ class WrapperTests(WrapperBase):
         self.assertNotIn('/.flatpak-info', args)
         # Links go to the desktop: the lists of apps lose their link types, and nothing else is handed over.
         lists = [dst for _, dst in self.pairs(args, '--ro-bind-data')]
-        self.assertLessEqual(set(lists), {'/usr/share/applications/mimeinfo.cache', '/usr/share/applications/mimeapps.list'})
+        self.assertLessEqual(set(lists), {'/usr/share/applications/mimeinfo.cache', '/usr/share/applications/mimeapps.list',
+                                          '/etc/glib-2.0/settings/defaults'})
         self.assertEqual(args[args.index('GIO_USE_PORTALS') + 1], '1')
 
     @needs_portal

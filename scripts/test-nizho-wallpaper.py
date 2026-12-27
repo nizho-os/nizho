@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as home:
         check("plugin present: the Nizho Ribbon file", "file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif" in js, js)
         check("plugin present: coordinates and AutoDetect off", "'ManualLatitude',22.53" in js and "'ManualLongitude',88.37" in js and "'AutoDetectLocation',false" in js, js)
         check("plugin present: no plain image set", "d.wallpaperPlugin='org.kde.image'" not in js, js)
-        check("apply js has ownership guard", "/usr/share/nizho/wallpapers/default" in js and "Nizho-Dark" in js and "Nizho-Light" in js and "var force=0" in js, js)
+        check("apply js has ownership guard", "/usr/share/nizho/wallpapers/default" in js and "Nizho-Dark" in js and "Nizho-Light" in js and "Nizho-Dot-" in js and "var force=0" in js, js)
         check("ownership guard leaves the Ribbon moods alone", "Nizho-Ribbon" not in js.partition("if(mine){")[0], js)
         check("no arka names left", "arka" not in js.lower(), js)
         check("apply js single quotes only", '"' not in js.strip(), js)
@@ -166,7 +166,7 @@ with tempfile.TemporaryDirectory() as home:
     rc, js, _ = run(["--print-js", "apply", "--force", "dark"], pe, home)
     check("custom wallpaper: --force still applies", rc == 0 and "Nizho-Dark" in js, js)
     # What Nizho itself recorded: the old default paths still count as not picked.
-    for rec_text in ("/usr/share/nizho/wallpapers/default-dark.png\n", "/usr/share/wallpapers/Nizho-Light\n", ""):
+    for rec_text in ("/usr/share/nizho/wallpapers/default-dark.png\n", "/usr/share/wallpapers/Nizho-Light\n", "/usr/share/wallpapers/Nizho-Dot-Dark\n", ""):
         with open(rec, "w") as f:
             f.write(rec_text)
         rc, js, _ = run(["--print-js", "apply", "dark"], pe, home)
@@ -447,6 +447,45 @@ with tempfile.TemporaryDirectory() as plug:
 for args in (["place", "set", "1.00"], ["place", "bogus"], ["place", "clear", "x"]):
     rc, _, err = run(args)
     check("usage error " + " ".join(args), rc == 2 and "usage" in err, f"rc={rc}")
+# apply-image: the Dot wallpapers go through the same "is it ours" test as apply.
+rc, js, _ = run(["--print-js", "apply-image", "/usr/share/wallpapers/Nizho-Dot-Dark"], pe, home)
+check("apply-image: sets the image plugin with the given package", rc == 0 and "org.kde.image" in js and "'file:///usr/share/wallpapers/Nizho-Dot-Dark'" in js, js)
+check("apply-image: keeps a wallpaper the user picked (same ownership test as apply)",
+      "var force=0" in js and "mine=(img===''" in js and "Nizho-Dot-" in js and "Nizho-Light" in js and "default" in js, js)
+check("apply-image: does not touch the dynamic wallpaper settings", "ManualLatitude" not in js and "AutoDetectLocation" not in js, js)
+check("apply-image: single quotes only", '"' not in js.strip(), js)
+for bad in (["apply-image"], ["apply-image", "relative.png"], ["apply-image", "/tmp/a b.png"], ["apply-image", "/tmp/x'; evil('"],
+            ["apply-image", "/tmp/a.png", "extra"]):
+    rc, _, _ = run(["--print-js"] + bad, pe, home)
+    check("apply-image rejects %r" % bad, rc == 2, str(rc))
+
+# Into the Dot style and back: a lock screen that follows the desktop goes along, one with its own picture stays.
+with tempfile.TemporaryDirectory() as home2:
+    dot, night = "/usr/share/wallpapers/Nizho-Dot-Dark", "file:///home/u/night.png"
+    os.mkdir(os.path.join(home2, ".config"))
+    applets = os.path.join(home2, ".config", "plasma-org.kde.plasma.desktop-appletsrc")
+    de = dict(pe, DBUS_RECORD=os.path.join(home2, "sent"), NIZHO_WALLPAPER_PLUGIN_DIR=home2)
+
+    def shows(kind, image):
+        open(applets, "w").write("[Containments][7]\nlastScreen=0\nplugin=org.kde.plasma.folder\nwallpaperplugin=%s\n\n"
+                                 "[Containments][7][Wallpaper][%s][General]\nImage=%s\n" % (kind, kind, image))
+
+    def locked():
+        return open(os.path.join(home2, "kscreenlockerrc")).read() if os.path.exists(os.path.join(home2, "kscreenlockerrc")) else ""
+
+    shows("com.github.zzag.dynamic", AVIF)
+    run(["apply-image", dot], de, home2)
+    check("into Dot: the lock screen gets the dotted Ribbon", "Image=file://%s\n" % dot in locked() and "WallpaperPlugin=org.kde.image" in locked(), locked())
+    shows("org.kde.image", "file://" + dot)
+    run(["apply", "dark"], de, home2)
+    check("back to Nizho: the lock screen gets the Ribbon again", "WallpaperPlugin=com.github.zzag.dynamic" in locked(), locked())
+    run(["lock", "own", night], de, home2)
+    run(["apply-image", dot], de, home2)
+    check("a lock screen picture of the user's stays", night in locked() and dot not in locked().split("[Greeter][Wallpaper][org.kde.image][General]")[1].split("[")[0], locked())
+    os.remove(os.path.join(home2, "kscreenlockerrc"))
+    shows("org.kde.image", "file:///home/u/mine.png")
+    run(["apply-image", dot], de, home2)
+    check("a desktop picture of the user's: the lock screen is left alone", locked() == "", locked())
 
 for args in (["apply"], ["apply", "dim"], ["apply", "green", "dark"], ["apply", "dark", "light"], ["login-place", "/tmp/x"], ["bogus"], []):
     rc, _, err = run(args)

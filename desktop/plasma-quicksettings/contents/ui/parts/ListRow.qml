@@ -6,6 +6,7 @@
 
 import QtQuick
 import org.kde.kirigami as Kirigami
+import "../MenuText.js" as M
 
 Item {
     id: row
@@ -37,7 +38,7 @@ Item {
         anchors.fill: parent
         enabled: row.pressable
         visible: row.pressable
-        label: row.detail === "" ? row.title : row.title + ". " + row.detail
+        label: [row.title, row.detail, row.value].filter(function (part) { return part !== "" }).join(". ")
         Accessible.role: row.radio ? Accessible.RadioButton : Accessible.Button
         Accessible.checkable: row.radio
         Accessible.checked: row.radio && row.checked
@@ -52,10 +53,10 @@ Item {
         x: row.textLeft
         anchors.verticalCenter: parent.verticalCenter
         width: row.width - x - (tail.width > 0 ? tail.width + 12 : 0) - (amount.visible ? amount.width + 12 : 0)
-        Label { width: parent.width; text: row.title; font.weight: Font.Medium; color: row.t.hi }
-        Label { width: parent.width; visible: row.detail !== ""; text: row.detail; px: 12; color: row.t.lo; wrapMode: Text.Wrap }
+        Label { width: parent.width; text: M.plain(row.title); clip: true; font.weight: Font.Medium; color: row.t.hi }
+        Label { width: parent.width; visible: row.detail !== ""; text: M.plain(row.detail); px: 12; color: row.t.lo; wrapMode: Text.Wrap }
     }
-    Label { id: amount; visible: row.value !== ""; anchors { right: tail.left; rightMargin: tail.width > 0 ? 8 : 0; verticalCenter: parent.verticalCenter } text: row.value; px: 12; font.features: ({ "tnum": 1 }); color: row.t.lo }
+    Label { id: amount; visible: row.value !== ""; anchors { right: tail.left; rightMargin: tail.width > 0 ? 8 : 0; verticalCenter: parent.verticalCenter } text: M.plain(row.value); px: 12; font.features: ({ "tnum": 1 }); color: row.t.lo }
     Row {
         id: tail
         anchors { right: parent.right; verticalCenter: parent.verticalCenter }

@@ -9,6 +9,7 @@ Window {
     readonly property var look: Look
     readonly property var media: typeof Media !== "undefined" ? Media : null
     property real dpr: 1          // the window's own scale, set by the host
+    readonly property bool low: Host.low   // the battery is low
     property bool shown: false    // set by the host: nothing covers the screen, no tab, no dots in this place
     property bool onBar: false    // it lies on the top bar's lower edge, not over windows
     visible: shown

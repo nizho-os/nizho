@@ -1,0 +1,5 @@
+# The versions of Plasma's desktop (plasma-desktop, contents/ui/main.qml) that main.qml.patch was read against.
+# Version, the SHA-256 of that main.qml, and how far it was looked at: "read" (compared) or "tried" (used in a session).
+# Add a line after the steps in install-desktop-edit's header. The build warns about a version that was only read.
+6.7.4 5d05e70850c0d1a1fa897b0af207f2fd47ac111605aaab936f99b1ac04ecf3e6 tried
+6.8.4 f693b5eccc17ff5def3feafbef6510c392c223ead55c362f97aa8ef5185d8616 read

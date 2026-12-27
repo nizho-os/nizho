@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Transfer
+Comment=Send a file from this computer to a phone nearby
+Exec=nizho-send
+Icon=nizho-send
+Keywords=send;phone;share;transfer;
+Categories=Network;
+X-KDE-Shortcuts=Meta+Alt+T

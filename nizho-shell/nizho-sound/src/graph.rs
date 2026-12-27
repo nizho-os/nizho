@@ -459,7 +459,9 @@ fn change_with(
     }
     // The number is looked up just before use: it is handed to another device
     // once this one is unplugged.
-    let id = read_with(run)?.find(direction, node).ok_or("That device is no longer there")?.id.to_string();
+    // A screen output with nothing plugged in can still be chosen and set.
+    let any = |g: &Graph| g.find(direction, node).or_else(|| g.not_connected.iter().find(|d| d.direction == direction && d.node == node)).cloned();
+    let id = any(&read_with(run)?).ok_or("That device is no longer there")?.id.to_string();
     let written = match change {
         Change::MakeDefault => run("wpctl", &["set-default", &id]),
         Change::Volume(value) => run("wpctl", &["set-volume", &id, &format!("{value:.2}")]),
@@ -471,7 +473,7 @@ fn change_with(
             wait();
         }
         let graph = read_with(run)?;
-        let device = graph.find(direction, node).ok_or("That device is no longer there")?;
+        let device = any(&graph).ok_or("That device is no longer there")?;
         let done = match change {
             Change::MakeDefault => device.is_default,
             Change::Volume(value) => device.volume.is_some_and(|v| (v - value).abs() < 0.011),
@@ -786,6 +788,22 @@ mod tests {
             assert!(change_with(Direction::Output, node, change, &mut fake(0, &mut calls), &mut || {}).is_err());
             assert!(!calls.iter().any(|c| c.starts_with("wpctl")), "{calls:?}");
         }
+    }
+
+    #[test]
+    fn a_screen_output_with_nothing_plugged_in_can_still_be_chosen() {
+        let route = json!({ "direction": "Output", "description": "HDMI / DisplayPort 1", "available": "no", "devices": [1], "device": 1, "info": [1, "port.type", "hdmi"] });
+        let screen = |default: &str| dump(default, vec![
+            json!({ "id": 30, "type": "PipeWire:Interface:Device", "info": { "props": { "media.class": "Audio/Device", "device.bus": "pci" }, "params": { "EnumRoute": [route] } } }),
+            node(41, "speakers", "Audio/Sink", json!({})),
+            node(42, "out.hdmi1", "Audio/Sink", json!({ "device.id": 30, "card.profile.device": 1 })),
+        ]);
+        let mut chosen = false;
+        let graph = change_with(Direction::Output, "out.hdmi1", Change::MakeDefault, &mut |program, _| {
+            chosen |= program == "wpctl";
+            Ok(screen(if chosen { "out.hdmi1" } else { "speakers" }))
+        }, &mut || {});
+        assert!(graph.unwrap().outputs.iter().any(|d| d.node == "out.hdmi1" && d.is_default));
     }
 
     fn playing(state: &str, serial: u64, volume: f64) -> Vec<Value> {

@@ -80,6 +80,18 @@ private slots:
         QCOMPARE(Media::clean(tamil), tamil);
         QCOMPARE(Media::clean(QStringLiteral("   ")), QString());
     }
+    // a browser may give a live stream a length of years: no length then, and no line that would creep along
+    void lengths()
+    {
+        const qint64 day = 24LL * 3600 * 1000000;
+        QCOMPARE(Media::lengthOf(538000000), 538000000);
+        QCOMPARE(Media::lengthOf(day), day);
+        QCOMPARE(Media::lengthOf(day + 1), 0);
+        QCOMPARE(Media::lengthOf(8640000000000LL), 0);
+        QCOMPARE(Media::lengthOf(std::numeric_limits<qlonglong>::max()), 0);
+        QCOMPARE(Media::lengthOf(0), 0);
+        QCOMPARE(Media::lengthOf(-5), 0);
+    }
     void addresses()
     {
         // telling a local file's address from the text alone: no file is touched
@@ -447,6 +459,44 @@ private slots:
         QCOMPARE(::mkfifo(QFile::encodeName(pipe).constData(), 0600), 0);
         QVERIFY(MediaArt::load(pipe, box).isNull());   // and it returns at once
         QVERIFY(MediaArt::load(dir.path(), box).isNull());
+    }
+    // what the dots remember: only what can be read, names only when nothing is shared
+    void whatWasUsed()
+    {
+        const QString text = QStringLiteral(R"({"since":1000,"unchecked":[[1100,1200],[1900,0],"x",[5]],"uses":[
+            {"kind":"microphone","name":"Fire<b>fox</b>\nx","source":"app","path":null,"app_id":"../evil","from":1300,"to":1400},
+            {"kind":"camera","name":"","source":"portal","path":null,"app_id":"org.gnome.Cheese","from":1500,"to":0},
+            {"kind":"keyboard","name":"x","from":1500,"to":0},{"kind":"screen","name":"x","from":1500,"to":1400},{"kind":"screen","from":"soon"},7]})");
+        const QVariantMap m = Media::usesFrom(text, true);
+        QCOMPARE(m.value("since").toDouble(), 1000.0);
+        const QVariantList uses = m.value("uses").toList(), gaps = m.value("unchecked").toList();
+        QCOMPARE(uses.size(), 2);
+        QCOMPARE(uses[0].toMap().value("name").toString(), Media::clean("Fire<b>fox</b>\nx"));
+        QVERIFY(uses[0].toMap().value("own").toBool() && uses[0].toMap().value("icon").toString().isEmpty());
+        QCOMPARE(uses[1].toMap().value("name").toString(), QStringLiteral("org.gnome.Cheese"));
+        QCOMPARE(uses[1].toMap().value("to").toDouble(), 0.0);
+        QCOMPARE(gaps.size(), 2);
+        for (const QVariant &u : Media::usesFrom(text, false).value("uses").toList())
+            QVERIFY(u.toMap().value("name").toString().isEmpty() && u.toMap().value("icon").toString().isEmpty() && !u.toMap().value("own").toBool());
+        for (const char *odd : {"", "[]", "{", R"({"since":0,"uses":[]})", R"({"since":-4})", R"({"since":"x"})"}) QVERIFY(Media::usesFrom(odd, true).isEmpty());
+        QVERIFY(Media::usesFrom(QString(600 << 10, ' ') + text, true).isEmpty());
+    }
+    void whatWasUsedIsHeard()
+    {
+        Media media;
+        QVERIFY(media.uses().isEmpty());
+        QSignalSpy s(&media, &Media::usesChanged);
+        media.testDotsSignal({{QStringLiteral("History"), QStringLiteral(R"({"since":5,"uses":[{"kind":"camera","name":"Cam","from":6,"to":7}],"unchecked":[]})")}});
+        QCOMPARE(s.count(), 1);
+        QCOMPARE(media.uses().value("uses").toList().value(0).toMap().value("name").toString(), QString());   // the dots have not said "ok"
+        dotsFine(media);
+        const QVariantMap told{{QStringLiteral("History"), QStringLiteral(R"({"since":5,"uses":[{"kind":"camera","name":"Cam","from":6,"to":7}],"unchecked":[]})")}};
+        media.testDotsSignal(told);
+        QCOMPARE(media.uses().value("uses").toList().value(0).toMap().value("name").toString(), QStringLiteral("Cam"));
+        const int before = s.count();
+        media.testDotsSignal({{QStringLiteral("Captures"), QStringLiteral(R"([{"kind":"screen"}])")}});
+        QVERIFY(s.count() > before);
+        QCOMPARE(media.uses().value("uses").toList().value(0).toMap().value("name").toString(), QString());
     }
 };
 

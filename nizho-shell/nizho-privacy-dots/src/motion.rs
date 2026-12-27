@@ -47,6 +47,19 @@ pub fn light_text(kdeglobals: &str) -> bool {
     false
 }
 
+/// Whether the saved style (~/.config/nizho-style) is Dot: only the exact word "dot".
+pub fn dot_style(saved: &str) -> bool {
+    saved.trim() == "dot"
+}
+
+/// Width of the near-black ring round a corner dot, in px: 2 in the Dot style, none otherwise. The corner dots sit
+/// straight on the wallpaper (a Focus layout has no top bar), where a plain dot can disappear into the picture.
+pub const CORNER_RING: f64 = 2.0;
+pub const CORNER_RING_COLOUR: (f64, f64, f64) = (10.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0);
+pub fn corner_ring(dot: bool) -> f64 {
+    if dot { CORNER_RING } else { 0.0 }
+}
+
 fn rank(k: Kind) -> usize {
     match k {
         Kind::Camera => 0,
@@ -271,6 +284,17 @@ pub fn plate_colours(kdeglobals: &str, over_full_screen: bool) -> ([f64; 3], [f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_corner_ring_is_two_px_in_the_dot_style_only() {
+        assert!(dot_style("dot\n"));
+        assert!(!dot_style("nizho\n"));
+        assert!(!dot_style(""));
+        assert!(!dot_style("Dot"));
+        assert_eq!(corner_ring(true), 2.0);
+        assert_eq!(corner_ring(false), 0.0);
+        assert_eq!(CORNER_RING_COLOUR, (10.0 / 255.0, 10.0 / 255.0, 10.0 / 255.0));
+    }
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -12,11 +12,16 @@ mod activity;
 mod address;
 mod app_update;
 mod backup;
+mod backup_page;
+mod bar;
 mod bluetooth;
 mod chart;
 mod columns;
 mod battery;
 mod desktop;
+mod desktop_page;
+mod general_page;
+mod paged;
 mod battery_saver;
 mod devices;
 mod devtools;
@@ -29,6 +34,7 @@ mod lock_row;
 mod meeting;
 mod more;
 mod netlist;
+mod night;
 mod ondemand;
 mod overview;
 mod parts;
@@ -42,6 +48,7 @@ mod shell;
 mod sign_in;
 mod sound;
 mod split;
+mod style;
 mod sun_place;
 mod touchpad;
 mod typing;
@@ -198,9 +205,6 @@ fn build_ui(app: &adw::Application) {
     .wp-tile:hover .wp-frame { border-color: @border_ui; }
     .wp-tile.chosen .wp-frame { border-color: @border_emph; }
     .wp-pic { border-radius: 6px; background: @bg_sunken; }
-    .backup-status { padding: 20px 24px; border-radius: 16px; }
-    .backup-status-title { font-size: 20px; font-weight: 600; }
-    .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
     "));
     gtk4::style_context_add_provider_for_display(
         &gtk4::gdk::Display::default().expect("display"),
@@ -254,9 +258,7 @@ fn build_ui(app: &adw::Application) {
 
     let stack = page_stack();
     if battery { stack.add_named(&page_battery(), Some("Battery")); }
-    stack.add_named(&page_general(),         Some("General"));
     stack.add_named(&page_appearance(&window), Some("Appearance"));
-    stack.add_named(&page_desktop(),    Some("Desktop"));
     stack.add_named(&page_devices(&window), Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
     stack.add_named(&page_backup(&window), Some("Backup"));
@@ -285,6 +287,10 @@ fn build_ui(app: &adw::Application) {
         }
     };
     let shell = shell::Shell::new(&content_toolbar, shell::Backends::system(), back);
+    shell.add("General", page_general(&window).widget());
+    shell.add("Desktop", desktop_page::page(desktop_page::system(|| {
+        let _ = Command::new("systemsettings").arg("kcm_keys").spawn();
+    })).widget());
     let to_bluetooth = app.downgrade();
     shell.sound.on_open_bluetooth(move || {
         if let Some(app) = to_bluetooth.upgrade() {
@@ -312,12 +318,8 @@ fn build_ui(app: &adw::Application) {
         if narrow { narrowest.connect_apply(mark); } else { narrowest.connect_unapply(mark); }
     }
     narrowest.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
-    narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.privacy.widget(), "collapsed", Some(&true.to_value()));
-    if let Some(card) = backup_card(stack.upcast_ref()) {
-        narrowest.add_setter(&card, "orientation", Some(&gtk4::Orientation::Vertical.to_value()));
-    }
     window.add_breakpoint(narrowest);
     window.add_breakpoint(columns::wide_breakpoint(&window));
 
@@ -442,96 +444,42 @@ fn build_ui(app: &adw::Application) {
 
 // ── Pages ───────────────────────────────────────────────────────────────────
 
-/// The status card on the Backup page.
-fn backup_card(within: &gtk4::Widget) -> Option<gtk4::Widget> {
-    if within.has_css_class("backup-status") {
-        return Some(within.clone());
-    }
-    let mut child = within.first_child();
-    while let Some(c) = child {
-        if let Some(found) = backup_card(&c) {
-            return Some(found);
-        }
-        child = c.next_sibling();
-    }
-    None
-}
+fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
+    let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
+    let open = |rows: &'static [devices::Device]| -> Vec<general_page::Open> {
+        devices::available(rows, |m| devices::module_installed(m, &dirs)).into_iter().map(|d| {
+            let module = d.module;
+            general_page::Open {
+                title: d.title,
+                subtitle: d.subtitle,
+                run: std::rc::Rc::new(move || { let _ = Command::new("systemsettings").arg(module).spawn(); }),
+            }
+        }).collect()
+    };
 
-fn page_general() -> gtk4::Widget {
-    let b = page_box("Language, accounts, power, signing in, help and this computer.");
-
-    let group = adw::PreferencesGroup::new();
-    group.set_title("Login");
-
-    let al_row = adw::ActionRow::new();
-    al_row.set_title("Login screen");
-    al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
-    al_row.set_activatable(true);
-    al_row.add_suffix(&parts::chevron());
-    al_row.connect_activated(|r| open_app(r, "login screen settings", &["systemsettings", "kcm_sddm"]));
-    group.add(&al_row);
-    let lock_row = adw::ActionRow::new();
-    lock_row.set_title("Screen locking");
-    lock_row.set_subtitle("Opens Plasma's screen locking settings");
-    lock_row.set_activatable(true);
-    lock_row.add_suffix(&parts::chevron());
-    lock_row.connect_activated(|r| open_app(r, "screen locking settings", &["systemsettings", "kcm_screenlocker"]));
-    group.add(&lock_row);
-
-    let about_group = adw::PreferencesGroup::new();
-    about_group.set_title("About");
-
-    let health_row = adw::ActionRow::new();
-    health_row.set_title("Health");
-    health_row.set_subtitle("Processor, memory and temperature, as the health service last sampled them.");
-    health_row.set_activatable(true);
-    health_row.add_suffix(&parts::chevron());
-    health_row.set_action_name(Some("app.show-page"));
-    health_row.set_action_target_value(Some(&"General/health".to_variant()));
-    about_group.add(&health_row);
-
-    let ver = std::fs::read_to_string("/usr/lib/nizho-release")
-        .unwrap_or_else(|_| "0.1".into());
     // The release name, and the image build the dashboard and Updates show, so the two never seem to disagree.
     let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
-    let version = match build {
-        Some(b) => format!("{} · build {}", ver.trim(), b.trim()),
-        None => ver.trim().to_string(),
-    };
+    let details = help::details(std::path::Path::new("/"), build);
     let hostname = Command::new("hostname").output()
-        .ok().and_then(|o| String::from_utf8(o.stdout).ok())
-        .unwrap_or_else(|| "nizho".into());
-    about_group.add(&fact_row("Nizho version", &version));
-    about_group.add(&fact_row("Computer name", hostname.trim()));
-    for (name, value) in more::hardware() {
-        about_group.add(&fact_row(name, &value));
-    }
+        .ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+    let mut facts: Vec<(&'static str, String)> = vec![
+        ("Name", hostname.trim().to_string()), ("Model", details.model), ("Nizho version", details.version),
+        ("Build", details.build), ("Kernel", details.kernel),
+    ];
+    facts.extend(more::hardware());
+    facts.retain(|(_, v)| !v.is_empty());
 
-    let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
-    let language = plasma_group("Language and time", general::LANGUAGE_AND_TIME, &dirs);
-    b.append(&language);
-    b.append(&plasma_group("Accounts and apps", general::ACCOUNTS_AND_APPS, &dirs));
-    b.append(&sign_in::group());
-    b.append(&plasma_group("Power", general::POWER, &dirs));
-    b.append(&group);
-    b.append(&help_group());
-    b.append(&about_group);
-    b.upcast()
-}
-
-/// A short fact among other rows: the name left, the value right, as `parts::fact` has it.
-fn fact_row(name: &str, value: &str) -> adw::ActionRow {
-    let row = adw::ActionRow::new();
-    row.set_title(name);
-    let end = parts::paragraph(value, "t-dim");
-    end.set_xalign(1.0);
-    end.set_justify(gtk4::Justification::Right);
-    // Kept whole up to a length, so that the name beside it does not squeeze it into two lines.
-    let whole = (value.chars().count() as i32 + 2).min(34);
-    end.set_width_chars(whole);
-    end.set_max_width_chars(whole);
-    row.add_suffix(&end);
-    row
+    let starts = sign_in::SignIn::new();
+    let parent = window.downgrade();
+    general_page::page(general_page::General {
+        language: open(general::LANGUAGE_AND_TIME),
+        accounts: open(general::ACCOUNTS_AND_APPS),
+        screen: open(general::SCREEN_AND_POWER),
+        starts: std::rc::Rc::new(move || starts.view().upcast()),
+        facts,
+        guides: std::rc::Rc::new(|| { let _ = Command::new("xdg-open").arg(help::HELP_URL).spawn(); }),
+        report: std::rc::Rc::new(move || report_window(parent.upgrade().as_ref().map(|w| w.upcast_ref()))),
+    })
 }
 
 /// A row that opens one Plasma settings page.
@@ -547,41 +495,6 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     let module = d.module;
     row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
     row
-}
-
-/// A titled group of those rows, only the ones whose Plasma page is installed.
-fn plasma_group(title: &str, rows: &'static [devices::Device], dirs: &[std::path::PathBuf]) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::new();
-    group.set_title(title);
-    for d in devices::available(rows, |m| devices::module_installed(m, dirs)) {
-        group.add(&plasma_row(d));
-    }
-    group
-}
-
-/// Help and "Report a problem".
-fn help_group() -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::new();
-    group.set_title("Help");
-    let docs = adw::ActionRow::new();
-    docs.set_title(help::HELP_TITLE);
-    docs.set_subtitle(help::HELP_SUBTITLE);
-    docs.add_suffix(&parts::chevron());
-    docs.set_activatable(true);
-    docs.connect_activated(|r| {
-        if Command::new("xdg-open").arg(help::HELP_URL).spawn().is_err() {
-            r.set_subtitle(help::HELP_URL);
-        }
-    });
-    group.add(&docs);
-    let report = adw::ActionRow::new();
-    report.set_title(help::REPORT_TITLE);
-    report.set_subtitle(help::REPORT_SUBTITLE);
-    report.add_suffix(&parts::chevron());
-    report.set_activatable(true);
-    report.connect_activated(|r| report_window(r.root().and_downcast::<gtk4::Window>().as_ref()));
-    group.add(&report);
-    group
 }
 
 /// The whole text of a report, then "Open in browser". Nothing is sent from here.
@@ -722,12 +635,18 @@ fn current_accent() -> &'static str {
 /// The default Nizho wallpaper for a look: the Plasma wallpaper package folder (Nizho-Light /
 /// Nizho-Dark), from which Plasma picks the image for each screen. It is the same for every
 /// accent, as in nizho-apply-look; the old -blue pictures stay installed but are not used.
-fn default_wallpaper(look: &str) -> String {
-    if look == "light" {
-        "/usr/share/wallpapers/Nizho-Light".to_string()
-    } else {
-        "/usr/share/wallpapers/Nizho-Dark".to_string()
-    }
+fn default_wallpaper(style: &str, look: &str) -> String {
+    let base = if style == "dot" { "Nizho-Dot-" } else { "Nizho-" };
+    let shade = if look == "light" { "Light" } else { "Dark" };
+    format!("/usr/share/wallpapers/{base}{shade}")
+}
+
+const ACCENT_NOTE: &str = "The boot screen stays green.";
+const CUSTOM_ACCENT_NOTE: &str = "A custom accent is set. The boot screen stays green.";
+const DOT_ACCENT_NOTE: &str = "The Dot style uses its mark colour instead. Your accent comes back with Nizho.";
+
+fn accent_note(style: &str) -> &'static str {
+    if style == "dot" { DOT_ACCENT_NOTE } else if current_accent() == "custom" { CUSTOM_ACCENT_NOTE } else { ACCENT_NOTE }
 }
 
 /// True for a stored wallpaper path that is one of Nizho's own defaults (old single PNGs or the
@@ -738,6 +657,13 @@ fn is_default_wallpaper(p: &str) -> bool {
     p.starts_with("/usr/share/nizho/wallpapers/default")
         || p.starts_with("/usr/share/wallpapers/Nizho-Light")
         || p.starts_with("/usr/share/wallpapers/Nizho-Dark")
+        || p.starts_with("/usr/share/wallpapers/Nizho-Dot-")
+}
+
+/// Whether a wallpaper package in the system folder is listed in the gallery. The look's own defaults (Light,
+/// Dark and the Dot pair) follow the look and are never "picked", so they are not offered.
+fn gallery_lists(id: &str) -> bool {
+    !["Nizho-Light", "Nizho-Dark", "Nizho-Dot-"].iter().any(|d| id.starts_with(d))
 }
 
 /// The wallpaper picked here: a file, RIBBON, or empty for the Nizho one that follows the look.
@@ -755,11 +681,14 @@ const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day";
 
 /// What Settings shows for the Nizho wallpaper: the dynamic Ribbon when the plugin is installed,
 /// otherwise the package path as before.
-fn default_wallpaper_label(look: &str) -> String {
-    if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
+/// In the Dot style it is the dotted Ribbon package for the look.
+fn default_wallpaper_label(style: &str, look: &str) -> String {
+    if style == "dot" {
+        default_wallpaper("dot", look)
+    } else if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
         RIBBON_LABEL.to_string()
     } else {
-        default_wallpaper(look)
+        default_wallpaper("nizho", look)
     }
 }
 
@@ -795,13 +724,17 @@ fn wallpaper_now_label() -> String {
 
 /// After the desktop got the wallpaper that goes with `look`.
 fn set_default_wallpaper(row: &adw::ActionRow, look: &str) {
-    let label = default_wallpaper_label(look);
+    let label = default_wallpaper_label(style::current(), look);
     wallpaper_now::set_here(if label == RIBBON_LABEL { Now::Ribbon } else { Now::Picture(label.clone()) });
     row.set_subtitle(&label);
 }
 
+fn reset_note(style: &str) -> &'static str {
+    if style == "dot" { "The Ribbon drawn in dots, one for Light and one for Dark." } else { "The Ribbon that changes through the day, the same for Light and Dark." }
+}
+
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
+    let b = page_box("A style, light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
@@ -838,7 +771,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let reset_row = adw::ActionRow::new();
     reset_row.set_title("Use the Nizho wallpaper");
-    reset_row.set_subtitle("The Ribbon that changes through the day, the same for Light and Dark.");
+    reset_row.set_subtitle(reset_note(style::current()));
     let reset_btn = gtk4::Button::with_label("Reset");
     reset_btn.add_css_class("pill");
     reset_btn.set_valign(gtk4::Align::Center);
@@ -864,6 +797,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // Both work with the plugin of the changing Ribbon, so only with it.
     if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
         group.add(&lock_row::row(window, &wp_row, || match recorded_wallpaper().as_str() {
+            "" if style::current() == "dot" => format!("file://{}", default_wallpaper("dot", current_look())),
             "" | RIBBON => RIBBON.to_string(),
             file => gtk4::gio::File::for_path(file).uri().to_string(),
         }));
@@ -896,9 +830,8 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     // the boot splash is drawn before sign-in and stays green.
     let accent_row = adw::ActionRow::new();
     accent_row.set_title("Accent colour");
-    const ACCENT_NOTE: &str = "The boot screen stays green.";
-    const CUSTOM_NOTE: &str = "A custom accent is set. The boot screen stays green.";
-    accent_row.set_subtitle(if current_accent() == "custom" { CUSTOM_NOTE } else { ACCENT_NOTE });
+    accent_row.set_subtitle(accent_note(style::current()));
+    accent_row.set_sensitive(style::current() != "dot");
     let swatch_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     swatch_box.set_valign(gtk4::Align::Center);
     let presets = nizho_shell_common::theme::listed_accents();
@@ -1029,6 +962,26 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
         reset_wallpaper(wp_row_ref2.clone());
     });
 
+    let style_group = {
+        let follows = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (theme, wallpapers, before) = (theme_group.clone(), group.clone(), follows.clone());
+        let (wp, accent, reset) = (wp_row.clone(), accent_row.clone(), reset_row.clone());
+        style::group(
+            move |busy| {
+                if busy { before.set(wallpaper_follows_look()); }
+                // One change of the look at a time.
+                theme.set_sensitive(!busy);
+                wallpapers.set_sensitive(!busy);
+            },
+            move |now, ok| {
+                accent.set_sensitive(now != "dot");
+                accent.set_subtitle(accent_note(now));
+                reset.set_subtitle(reset_note(now));
+                if ok && follows.get() { set_default_wallpaper(&wp, current_look()); }
+            },
+        )
+    };
+
     // Motion: KDE's own animation setting, which windows, menus and the shell
     // all follow. 0 turns the animations off; unset means normal speed.
     let motion_group = adw::PreferencesGroup::new();
@@ -1058,32 +1011,32 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     });
     motion_group.add(&motion_row);
 
-    // Night light: warmer colours in the evening. KDE's schedule defaults to
-    // finding your location, so this sets fixed times and asks for no location.
+    // Night light: warmer colours in the evening (night.rs).
     let night_group = adw::PreferencesGroup::new();
     night_group.set_title("Night light");
     let night_row = adw::SwitchRow::new();
     night_row.set_title("Warmer colours in the evening");
-    night_row.set_subtitle(NIGHT_SUBTITLE);
-    night_row.set_active(night_light_on());
+    night_row.set_subtitle(night::subtitle());
+    night_row.set_active(night::on());
     night_row.connect_active_notify(|row| {
         let want = row.is_active();
-        if want == night_light_on() {
+        if want == night::on() {
             return; // the change made below, shown back to the switch
         }
         let row = row.clone();
         row.set_sensitive(false);
         glib::spawn_future_local(async move {
-            let ok = gtk4::gio::spawn_blocking(move || set_night_light(want)).await.unwrap_or(false);
-            row.set_active(night_light_on());
+            let ok = gtk4::gio::spawn_blocking(move || night::set(want)).await.unwrap_or(false);
+            row.set_active(night::on());
             row.set_sensitive(true);
-            row.set_subtitle(if ok { NIGHT_SUBTITLE } else { "Couldn't change this. Try System Settings > Night Light." });
+            row.set_subtitle(if ok { night::subtitle() } else { "Couldn't change this. Try System Settings > Night Light." });
         });
     });
     night_group.add(&night_row);
 
     let dock_group = dock::group();
 
+    b.append(&style_group);
     b.append(&theme_group);
     b.append(&gallery);
     b.append(&group);
@@ -1094,36 +1047,12 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.upcast()
 }
 
-const NIGHT_SUBTITLE: &str =
-    "From 8 pm to 6 am the screen turns warmer and easier on the eyes. Uses no location.";
-
 fn kread(file: &str, group: &str, key: &str) -> String {
     Command::new("kreadconfig6")
         .args(["--file", file, "--group", group, "--key", key])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default()
-}
-
-fn night_light_on() -> bool {
-    kread("kwinrc", "NightColor", "Active") == "true"
-}
-
-fn set_night_light(on: bool) -> bool {
-    let kw = |file: &str, group: &str, key: &str, value: &str| {
-        // --notify tells KWin and the schedule service; without it they keep the old values.
-        run_ok("kwriteconfig6", &["--notify", "--file", file, "--group", group, "--key", key, value])
-    };
-    let mut ok = true;
-    if on {
-        // KDE's schedule defaults to GeoClue; fixed times need no location.
-        ok &= kw("knighttimerc", "General", "Source", "Times");
-        ok &= kw("knighttimerc", "Times", "SunsetStart", "20:00:00");
-        ok &= kw("knighttimerc", "Times", "SunriseStart", "06:00:00");
-        ok &= kw("kwinrc", "NightColor", "Mode", "DarkLight");
-    }
-    ok &= kw("kwinrc", "NightColor", "Active", if on { "true" } else { "false" });
-    ok && run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
 }
 
 /// KDE's animation speed factor: 0 means no animations.
@@ -1148,86 +1077,6 @@ fn set_motion_reduced(on: bool) -> bool {
     }
     // Windows and the shell pick the new value up when KWin is told to reread its settings.
     run_ok("dbus-send", &["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
-}
-
-fn page_desktop() -> gtk4::Widget {
-    let b = page_box("Nizho's own desktop programs and helpers. Each switch changes only the one thing it names.");
-
-    let programs = adw::PreferencesGroup::new();
-    programs.set_title("Programs");
-    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
-        let row = adw::SwitchRow::new();
-        row.set_title(a.title);
-        row.set_subtitle(a.subtitle);
-        row.set_active(desktop::is_on(a));
-        row.connect_active_notify(move |row| {
-            let want = row.is_active();
-            if want == desktop::is_on(&desktop::AUTOSTARTS[i]) { return; }
-            let row = row.clone();
-            row.set_sensitive(false);
-            glib::spawn_future_local(async move {
-                let ok = gtk4::gio::spawn_blocking(move || desktop::set(&desktop::AUTOSTARTS[i], want)).await.unwrap_or(false);
-                // The switch shows what is now set, not what was asked.
-                row.set_active(desktop::is_on(&desktop::AUTOSTARTS[i]));
-                row.set_sensitive(true);
-                row.set_subtitle(if ok { desktop::AUTOSTARTS[i].subtitle } else { "Couldn't change this." });
-            });
-        });
-        programs.add(&row);
-    }
-    // Crest: a user service, switched through its own script. No row where there is no Crest.
-    if desktop::crest_state() != desktop::Crest::Unavailable {
-        let row = adw::SwitchRow::new();
-        row.set_title(desktop::CREST_TITLE);
-        row.set_subtitle(desktop::CREST_SUBTITLE);
-        row.set_active(desktop::crest_state() == desktop::Crest::On);
-        row.connect_active_notify(move |row| {
-            let want = row.is_active();
-            if want == (desktop::crest_state() == desktop::Crest::On) { return; }
-            let row = row.clone();
-            row.set_sensitive(false);
-            glib::spawn_future_local(async move {
-                let ok = gtk4::gio::spawn_blocking(move || desktop::crest_set(want)).await.unwrap_or(false);
-                // The switch shows what is now set, not what was asked.
-                row.set_active(desktop::crest_state() == desktop::Crest::On);
-                row.set_sensitive(true);
-                row.set_subtitle(if ok { desktop::CREST_SUBTITLE } else { "Couldn't change this." });
-            });
-        });
-        programs.add(&row);
-    }
-    b.append(&programs);
-
-    let helpers_now = desktop::scripts_now();
-    if !helpers_now.is_empty() {
-        let helpers = adw::PreferencesGroup::new();
-        helpers.set_title("Window helpers");
-        for (script, on) in helpers_now {
-            let id = script.id;
-            let row = adw::SwitchRow::new();
-            row.set_title(script.title);
-            row.set_subtitle(script.subtitle);
-            row.set_active(on);
-            row.connect_active_notify(move |row| {
-                let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
-                let want = row.is_active();
-                if want == desktop::script_state(s) { return; }
-                let row = row.clone();
-                row.set_sensitive(false);
-                glib::spawn_future_local(async move {
-                    let s = desktop::SCRIPTS.iter().find(|s| s.id == id).expect("known script");
-                    let ok = gtk4::gio::spawn_blocking(move || desktop::set_script(s, want)).await.unwrap_or(false);
-                    row.set_active(desktop::script_state(s));
-                    row.set_sensitive(true);
-                    row.set_subtitle(if ok { s.subtitle } else { "Couldn't change this." });
-                });
-            });
-            helpers.add(&row);
-        }
-        b.append(&helpers);
-    }
-    add_all(&b, more::desktop());
-    b.upcast()
 }
 
 fn page_battery() -> gtk4::Widget {
@@ -1317,7 +1166,7 @@ fn page_battery() -> gtk4::Widget {
     b.add(now.power.widget(), Place::Second);
     let sub = |text: &str| parts::paragraph(text, "t-small");
     b.add(&parts::section("Related", vec![
-        parts::link(Some("moon"), general::POWER[0].title, Some(&sub(general::POWER[0].subtitle)), "General", "General"),
+        parts::link(Some("moon"), general::SCREEN_AND_POWER[0].title, Some(&sub(general::SCREEN_AND_POWER[0].subtitle)), "General", "General"),
         parts::link(Some("headset"), "Meeting mode", None, "", "Meeting mode"),
         parts::link(Some("gear-six"), "Health", Some(&sub("Processor, memory and temperature.")), "", "General/health"),
     ]), Place::Second);
@@ -1564,6 +1413,8 @@ fn phone_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
     phone_group.set_title("Phone and other devices");
     let phone_row = adw::SwitchRow::new();
     phone_row.set_title("Link with your phone (KDE Connect)");
+    let row = phone_row.downgrade();
+    port_button(&phone_row, move || if let Some(row) = row.upgrade() { show_phone(&row, None) });
     show_phone(&phone_row, None);
     let win = window.clone();
     phone_row.connect_active_notify(move |row| {
@@ -1627,7 +1478,55 @@ fn show_phone(row: &adw::SwitchRow, msg: Option<String>) {
     let (d, r) = (kdeconnect_running(), phone::rule_open());
     row.set_active(phone::switch_on(d, r));
     let no_home = d && r && !home::networks().is_some_and(|n| home::any_home(&n));
+    let plain = msg.is_none() && d && r && !no_home;
     row.set_subtitle(&msg.unwrap_or_else(|| if no_home { phone::ON_NO_HOME } else { phone::subtitle(d, r) }.to_string()));
+    say_closed_port(row, "Phone linking", plain.then(|| phone::ON_PORT_CLOSED.into()));
+}
+
+const OPEN_PORT: &str = "open-port";
+
+/// The button that opens the port of this switch on home networks again, shown only while somebody closed it.
+/// `again` shows the row as it is.
+fn port_button(row: &adw::SwitchRow, again: impl Fn() + 'static) {
+    let button = gtk4::Button::with_label("Open port");
+    button.set_widget_name(OPEN_PORT);
+    button.set_valign(gtk4::Align::Center);
+    button.set_visible(false);
+    row.add_suffix(&button);
+    let (row, again) = (row.downgrade(), std::rc::Rc::new(again));
+    button.connect_clicked(move |button| {
+        let (button, row, again) = (button.clone(), row.clone(), again.clone());
+        button.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let done = gtk4::gio::spawn_blocking(|| nizho_dashboard::dbus::ask(nizho_dashboard::dbus::Ask::OpenPorts)).await;
+            button.set_sensitive(true);
+            match (done, row.upgrade()) {
+                (Ok(Err(why)), Some(row)) => row.set_subtitle(&why),
+                _ => again(),
+            }
+        });
+    });
+}
+
+/// Says in the row of a switch that is on that its port is closed, when the privacy service says so.
+/// `words` is None while the row has something else to say.
+fn say_closed_port(row: &adw::SwitchRow, switch: &'static str, words: Option<String>) {
+    fn find(w: &gtk4::Widget) -> Option<gtk4::Widget> {
+        if w.widget_name() == OPEN_PORT { return Some(w.clone()); }
+        std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| find(&c))
+    }
+    let Some(button) = find(row.upcast_ref()) else { return };
+    button.set_visible(false);
+    let Some(words) = words else { return };
+    let (row, said) = (row.clone(), row.subtitle());
+    glib::spawn_future_local(async move {
+        // Tests set NIZHO_PORT_SHUT to the switch it is about.
+        let shut = gtk4::gio::spawn_blocking(move || std::env::var("NIZHO_PORT_SHUT").map_or_else(|_| nizho_dashboard::dbus::port_is_shut(switch), |s| s == switch)).await;
+        if shut.unwrap_or(false) && row.is_active() && row.subtitle() == said {
+            row.set_subtitle(&words);
+            button.set_visible(true);
+        }
+    });
 }
 
 fn kdeconnect_running() -> bool {
@@ -1772,252 +1671,9 @@ fn page_updates() -> gtk4::Widget {
 
 // ── Backup ──────────────────────────────────────────────────────────────────
 
-fn recovery_key_dialog(window: &adw::ApplicationWindow, key: &str, folder: &str) -> adw::MessageDialog {
-    let d = adw::MessageDialog::new(
-        Some(window),
-        Some("Save your recovery key"),
-        Some("Write this key down or keep a copy somewhere other than this computer. If this computer is lost \
-              and you do not have the key, the backup cannot be opened. It is shown only now."),
-    );
-    let k = gtk4::Label::new(None);
-    k.set_markup(&format!(
-        "<span font_family=\"monospace\" size=\"x-large\" weight=\"bold\">{}</span>",
-        glib::markup_escape_text(key)
-    ));
-    k.set_selectable(true);
-    k.set_wrap(true);
-    k.set_wrap_mode(gtk4::pango::WrapMode::Char);
-    k.set_margin_top(6);
-    let f = gtk4::Label::new(Some(&format!("Backup folder: {folder}")));
-    f.set_wrap(true);
-    f.add_css_class("dim-label");
-    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    col.append(&k);
-    col.append(&f);
-    d.set_extra_child(Some(&col));
-    d.add_response("copy", "Copy key");
-    d.add_response("done", "I have saved it");
-    d.set_default_response(Some("done"));
-    d.set_close_response("done");
-    d
-}
-
-/// The old way: type the path of the file or folder. Returns None if they cancel or the path is not usable.
-async fn ask_typed_path(window: &adw::ApplicationWindow, status_row: &gtk4::Label) -> Option<String> {
-    let entry = gtk4::Entry::new();
-    entry.set_placeholder_text(Some("Documents/report.odt"));
-    entry.set_activates_default(true);
-    let d = adw::MessageDialog::new(
-        Some(window),
-        Some("Get a file back"),
-        Some("Type the file or folder as it appears in your home folder. You will choose where the older copy goes."),
-    );
-    d.set_extra_child(Some(&entry));
-    d.add_response("cancel", "Cancel");
-    d.add_response("go", "Choose a folder");
-    d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
-    d.set_default_response(Some("go"));
-    d.set_close_response("cancel");
-    if d.choose_future().await != "go" {
-        return None;
-    }
-    let path = entry.text().to_string();
-    if !backup::valid_restore_path(&path) {
-        status_row.set_text("Write the file or folder as it appears in your home folder, for example Documents/report.odt.");
-        return None;
-    }
-    Some(path)
-}
-
-/// Asks once for an empty folder, then restores all of `paths` there in one go (from one chosen backup, or
-/// the newest). If any item is missing nothing is restored, and the tool's message says which.
-async fn restore_into_folder(window: &adw::ApplicationWindow, status_row: &gtk4::Label, paths: Vec<String>, snapshot: Option<String>) {
-    let title = if paths.len() == 1 { "Choose an empty folder for the older copy" } else { "Choose an empty folder for the older copies" };
-    let dlg = gtk4::FileDialog::builder().title(title).build();
-    let Ok(folder) = dlg.select_folder_future(Some(window)).await else { return };
-    let Some(target) = folder.path() else { return };
-    status_row.set_text(&if paths.len() == 1 { "Restoring\u{2026}".to_string() } else { format!("Restoring {} items\u{2026}", paths.len()) });
-    let res = gtk4::gio::spawn_blocking(move || {
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        backup::restore(&refs, &target, snapshot.as_deref())
-    })
-    .await
-    .unwrap_or_else(|_| Err("The restore did not finish.".into()));
-    status_row.set_text(&match res { Ok(m) => m, Err(e) => e });
-}
-
+/// In the tests there is no file window: the folder is the one the stand-in is told about.
 fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box(
-        "Saves your files, encrypted, to a drive you choose, and keeps older copies so you can get back \
-         something you deleted. It does not copy the system.",
-    );
-    // Status card (design 2026-11-11): what the backup is doing in large type, the main action beside it.
-    let status_title = gtk4::Label::new(Some("Checking\u{2026}"));
-    status_title.add_css_class("backup-status-title");
-    status_title.set_xalign(0.0);
-    status_title.set_wrap(true);
-    let status_row = gtk4::Label::new(Some("Encrypted, on the drive you choose."));
-    status_row.add_css_class("dim-label");
-    status_row.set_xalign(0.0);
-    status_row.set_wrap(true);
-    let status_icon = parts::icon("hard-drives", 22, "ic");
-    status_icon.add_css_class("backup-status-icon");
-    status_icon.set_valign(gtk4::Align::Center);
-    let status_col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-    status_col.set_hexpand(true);
-    status_col.set_valign(gtk4::Align::Center);
-    status_col.append(&status_title);
-    status_col.append(&status_row);
-    let setup_row = gtk4::Button::with_label("Choose a drive\u{2026}");
-    setup_row.add_css_class("suggested-action");
-    setup_row.add_css_class("pill");
-    setup_row.set_valign(gtk4::Align::Center);
-    setup_row.set_tooltip_text(Some("Pick a folder on an external drive. It cannot be inside your home folder."));
-    setup_row.set_visible(false);
-    let now_row = gtk4::Button::with_label("Back up now");
-    now_row.add_css_class("suggested-action");
-    now_row.add_css_class("pill");
-    now_row.set_valign(gtk4::Align::Center);
-    now_row.set_visible(false);
-    let status_card = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);
-    status_card.add_css_class("card");
-    status_card.add_css_class("backup-status");
-    status_icon.set_halign(gtk4::Align::Start);
-    status_card.append(&status_icon);
-    status_card.append(&status_col);
-    // The action button gets a slot of its own with a fixed width, so the status text keeps the same
-    // width (and the same wrapping) before and after the button shows up.
-    let action_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    action_slot.set_size_request(160, -1);
-    action_slot.set_halign(gtk4::Align::End);
-    action_slot.set_valign(gtk4::Align::Center);
-    action_slot.append(&setup_row);
-    action_slot.append(&now_row);
-    status_col.set_height_request(65);   // a title line plus two lines of detail
-    status_card.append(&action_slot);
-
-    let group = adw::PreferencesGroup::new();
-    let restore_row = adw::ActionRow::new();
-    restore_row.set_title("Get a file back");
-    restore_row.set_subtitle("Puts an older copy in a folder you choose. Your current files are not changed.");
-    restore_row.set_activatable(true);
-    restore_row.add_suffix(&parts::chevron());
-    restore_row.set_visible(false);
-    group.add(&restore_row);
-    for (title, sub) in [
-        ("Schedule", "Once a day, while the drive is plugged in"),
-        ("Older copies kept", backup::KEEP_TEXT),
-        ("Recovery key", "Shown once, when backups were set up. If this computer is lost and you do not have the key, \
-                          the backup cannot be opened."),
-    ] {
-        let r = adw::ActionRow::new();
-        r.set_title(title);
-        r.set_subtitle(sub);
-        group.add(&r);
-    }
-
-    let limits = gtk4::Label::new(Some(
-        "A backup drive kept next to this computer does not protect against fire or theft. \
-         The system itself is not copied: updates keep the previous version for that.",
-    ));
-    limits.set_wrap(true);
-    limits.set_xalign(0.0);
-    limits.add_css_class("dim-label");
-
-    let refresh: std::rc::Rc<dyn Fn()> = {
-        let (status_title, status_row, setup_row, now_row, restore_row) =
-            (status_title.clone(), status_row.clone(), setup_row.clone(), now_row.clone(), restore_row.clone());
-        std::rc::Rc::new(move || {
-            let (status_title, status_row, setup_row, now_row, restore_row) =
-                (status_title.clone(), status_row.clone(), setup_row.clone(), now_row.clone(), restore_row.clone());
-            glib::spawn_future_local(async move {
-                let st = gtk4::gio::spawn_blocking(backup::status).await.unwrap_or_else(|_| backup::Status::unknown());
-                status_title.set_text(backup::card(&st).0);
-                status_row.set_text(backup::detail(&st));
-                setup_row.set_visible(!st.configured);
-                setup_row.set_sensitive(st.readable);
-                now_row.set_visible(st.configured && st.connected);
-                restore_row.set_visible(st.configured && st.connected);
-            });
-        })
-    };
-    refresh();
-
-    {
-        let (window, refresh, setup_row, status_row) = (window.clone(), refresh.clone(), setup_row.clone(), status_row.clone());
-        setup_row.clone().connect_clicked(move |_| {
-            let (window, refresh, setup_row, status_row) = (window.clone(), refresh.clone(), setup_row.clone(), status_row.clone());
-            glib::spawn_future_local(async move {
-                let dlg = gtk4::FileDialog::builder().title("Choose the drive or folder for your backup").build();
-                let Ok(file) = dlg.select_folder_future(Some(&window)).await else { return };
-                let Some(path) = file.path() else { return };
-                setup_row.set_sensitive(false);
-                status_row.set_text("Setting up\u{2026}");
-                let dest = path.join("nizho-backup");
-                let res = gtk4::gio::spawn_blocking(move || backup::setup(&dest))
-                    .await
-                    .unwrap_or_else(|_| Err("The setup did not finish.".into()));
-                setup_row.set_sensitive(true);
-                match res {
-                    Ok(done) => loop {
-                        let r = recovery_key_dialog(&window, &done.key, &done.folder).choose_future().await;
-                        if r == "copy" {
-                            gtk4::prelude::WidgetExt::display(&window).clipboard().set_text(&done.key);
-                            continue;
-                        }
-                        break;
-                    },
-                    Err(e) => status_row.set_text(&e),
-                }
-                refresh();
-            });
-        });
-    }
-
-    {
-        let (refresh, now_row, status_row) = (refresh.clone(), now_row.clone(), status_title.clone());
-        now_row.clone().connect_clicked(move |_| {
-            let (refresh, now_row, status_row) = (refresh.clone(), now_row.clone(), status_row.clone());
-            glib::spawn_future_local(async move {
-                now_row.set_sensitive(false);
-                status_row.set_text("Backing up\u{2026}");
-                let res = gtk4::gio::spawn_blocking(backup::backup_now).await.unwrap_or_else(|_| Err("The backup did not finish.".into()));
-                now_row.set_sensitive(true);
-                refresh();
-                if let Err(e) = res {
-                    status_row.set_text(&e);
-                }
-            });
-        });
-    }
-
-    {
-        let (window, restore_row, status_row) = (window.clone(), restore_row.clone(), status_row.clone());
-        restore_row.clone().connect_activated(move |_| {
-            let (window2, status_row2) = (window.clone(), status_row.clone());
-            restore_browser::open(&window, move |pick| {
-                let (window, status_row) = (window2.clone(), status_row2.clone());
-                glib::spawn_future_local(async move {
-                    match pick {
-                        restore_browser::Pick::Items { paths, snapshot } => restore_into_folder(&window, &status_row, paths, Some(snapshot)).await,
-                        restore_browser::Pick::TypeInstead => {
-                            if let Some(path) = ask_typed_path(&window, &status_row).await {
-                                restore_into_folder(&window, &status_row, vec![path], None).await;
-                            }
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    b.append(&status_card);
-    b.append(&group);
-    b.append(&limits);
-    // Read again when the page is shown: a waiting backup may have run since.
-    b.connect_map(move |_| refresh());
-    add_all(&b, more::backup());
-    b.upcast()
+    backup_page::page(window, cfg!(test).then(|| "/drive".into()))
 }
 
 // The VARA Hub runs as this user's systemd service (vara-hub.service), off
@@ -2315,7 +1971,9 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
         let (main, passwords, hour, keys) = (main.clone(), passwords.clone(), hour.clone(), keys.clone());
         move |(r, any_home, n): (home::Remote, bool, usize), msg: Option<String>| {
             main.set_active(r.on);
+            let plain = msg.is_none() && r.on && any_home;
             main.set_subtitle(&msg.unwrap_or_else(|| home::remote_subtitle(r, any_home)));
+            say_closed_port(&main, "Remote login", plain.then(|| format!("{}{}", home::REMOTE_ON_PORT_CLOSED, if r.timer { home::REMOTE_TIMER } else { "" })));
             passwords.set_active(r.passwords);
             hour.set_active(r.timer);
             // The choices apply when remote login is turned on; while it is on they change it.
@@ -2323,6 +1981,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
         }
     };
     let refresh = { let show = show.clone(); move |msg: Option<String>| show(read(), msg) };
+    port_button(&main, { let refresh = refresh.clone(); move || refresh(None) });
     refresh(None);
 
     // One handler for all three switches: whatever changed, ask the helper for the state the switches show.
@@ -2704,16 +2363,25 @@ fn reveal_row() -> adw::SwitchRow {
     row
 }
 
-/// Forget the picked wallpaper and let nizho-wallpaper set the Nizho one for the current look.
+/// Forget the picked wallpaper and set the default for the current look: in the Nizho style
+/// nizho-wallpaper sets the Ribbon, in the Dot style the dotted Ribbon package is applied.
 fn reset_wallpaper(row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let look = current_look();
+        let style = style::current();
         let ok = gtk4::gio::spawn_blocking(move || {
             let rec = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
             match std::fs::remove_file(rec) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return false,
+            }
+            if style == "dot" {
+                return Command::new("plasma-apply-wallpaperimage")
+                    .arg(default_wallpaper("dot", look))
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
             }
             Command::new("timeout")
                 .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
@@ -2768,7 +2436,7 @@ fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
     let mut rest: Vec<Wall> = std::fs::read_dir(dir).into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|id| id.starts_with("Nizho-") && !id.starts_with("Nizho-Ribbon")
-            && !["Nizho-Light", "Nizho-Dark"].iter().any(|d| id.starts_with(d)))
+            && gallery_lists(id))
         .filter_map(|id| {
             let p = picture(&id)?;
             let name = id.trim_start_matches("Nizho-").replace('-', " ");
@@ -2969,8 +2637,11 @@ mod accent_tests {
 
     #[test]
     fn default_wallpaper_follows_the_look_only() {
-        assert_eq!(default_wallpaper("light"), "/usr/share/wallpapers/Nizho-Light");
-        assert_eq!(default_wallpaper("dark"), "/usr/share/wallpapers/Nizho-Dark");
+        assert_eq!(default_wallpaper("nizho", "light"), "/usr/share/wallpapers/Nizho-Light");
+        assert_eq!(default_wallpaper("nizho", "dark"), "/usr/share/wallpapers/Nizho-Dark");
+        assert_eq!(default_wallpaper("dot", "light"), "/usr/share/wallpapers/Nizho-Dot-Light");
+        assert_eq!(default_wallpaper("dot", "dark"), "/usr/share/wallpapers/Nizho-Dot-Dark");
+        assert!(is_default_wallpaper(&default_wallpaper("dot", "dark")));
     }
 
     #[test]
@@ -2983,6 +2654,15 @@ mod accent_tests {
         assert!(!is_default_wallpaper("ribbon"));
         assert!(!is_default_wallpaper("/home/ram/Pictures/me.png"));
         assert!(!is_default_wallpaper(""));
+    }
+
+    #[test]
+    fn gallery_skips_the_look_defaults_and_the_dot_packages() {
+        for id in ["Nizho-Light", "Nizho-Dark", "Nizho-Dot-Light", "Nizho-Dot-Dark"] {
+            assert!(!gallery_lists(id), "{id}");
+        }
+        assert!(gallery_lists("Nizho-Fold"));
+        assert!(gallery_lists("Nizho-Doting"), "only the Nizho-Dot- prefix is skipped");
     }
 }
 
@@ -3164,10 +2844,235 @@ mod sidebar_tests {
         settle();
         let words: Vec<String> = labels(&page).iter().map(|l| l.text().to_string()).collect();
         assert!(words.iter().any(|w| w == "The nizho-backup program could not be run."), "{words:?}");
-        let choose = all(&page).into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
-            .find(|b| b.label().is_some_and(|l| l.starts_with("Choose a drive"))).expect("the button");
-        assert!(choose.is_visible() && !choose.is_sensitive());
+        assert!(words.iter().any(|w| w == "Look again") && !words.iter().any(|w| w.starts_with("Choose a drive")), "{words:?}");
         window.destroy();
+    }
+
+    /// A Backup page in a window, with a stand-in for the tool, and what its labels say after a while.
+    fn backup_page(script: &str) -> (std::path::PathBuf, adw::ApplicationWindow, gtk4::Widget) {
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-backup-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("nizho-backup");
+        backup::stand_in(&tool, &format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\n"));
+        std::env::set_var("NIZHO_BACKUP_BIN", &tool);
+        let app = adw::Application::builder().application_id("org.nizho.settings.test").build();
+        let window = adw::ApplicationWindow::builder().application(&app).default_width(876).default_height(620).build();
+        let page = page_backup(&window);
+        window.set_content(Some(&page));
+        window.present();
+        wait_a_while();
+        (dir, window, page)
+    }
+
+    fn wait_a_while() {
+        let ctx = glib::MainContext::default();
+        for _ in 0..400 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(3)); }
+    }
+
+    /// The text of every label that can be seen.
+    fn seen(within: &gtk4::Widget) -> String {
+        let mut all = Vec::new();
+        descendants(within, &mut all);
+        all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<gtk4::Label>().ok()).map(|l| l.text().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn press(within: &gtk4::Widget, label: &str) {
+        let mut all = Vec::new();
+        descendants(within, &mut all);
+        all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok()).find(|b| b.is_mapped() && (b.label().is_some_and(|l| l == label) || seen(b.upcast_ref()) == label))
+            .unwrap_or_else(|| panic!("no button {label}: {}", seen(within))).emit_clicked();
+        wait_a_while();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_open_backup_page_reads_again_when_the_backup_state_changes_and_not_by_the_clock() {
+        let ok = r#"{"configured": true, "connected": true, "has_copies": true, "last_ok": "2026-12-21T10:00:00", "text": "Last backup: 2 days ago."}"#;
+        let (dir, window, page) = backup_page(&format!("cat \"$here/status\" 2>/dev/null || echo '{ok}'"));
+        assert!(seen(&page).contains("Get a file back"), "{}", seen(&page));
+        // The drive is taken out. Nothing tells the page, and the clock alone does not make it ask.
+        std::fs::write(dir.join("status"), r#"{"configured": true, "connected": false, "has_copies": true, "last_ok": "2026-12-21T10:00:00", "text": "Last backup: 2 days ago. The backup drive is not connected."}"#).unwrap();
+        for _ in 0..5 { wait_a_while(); }
+        assert!(seen(&page).contains("Get a file back"), "{}", seen(&page));
+        // The backup program writes its state: the page that stayed open reads again.
+        let state = backup::state_folder();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("backup.problem"), "{}").unwrap();
+        wait_a_while();
+        let text = seen(&page);
+        assert!(text.contains("The backup drive is not connected") && !text.contains("Get a file back"), "{text}");
+        let _ = std::fs::remove_file(state.join("backup.problem"));
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_backup_page_is_drawn_as_approved() {
+        let (dir, window, page) = backup_page(
+            "cat \"$here/status\" 2>/dev/null || echo '{\"configured\": true, \"connected\": true, \"last_ok\": \"2026-12-21T10:00:00\", \
+             \"text\": \"Last backup: 2 days ago. The latest backup failed.\", \"problem\": {\"kind\": \"full\", \"text\": \"The backup drive is full.\", \"detail\": \"no space\"}}'");
+        let has = |text: &str, line: &str| text.lines().any(|l| l == line);
+        let again = |status: &str| {
+            std::fs::write(dir.join("status"), status).unwrap();
+            page.set_visible(false);
+            page.set_visible(true);
+            wait_a_while();
+            seen(&page)
+        };
+        let text = seen(&page);
+        for line in ["Last backup: 2 days ago", "Encrypted, on the drive you chose.", "The latest backup failed", "The backup drive is full.",
+                     "Exact message", "Get a file back", "How it works", "When a backup waits or is skipped", "What is saved", "Versions of the system"] {
+            assert!(has(&text, line), "{line}: {text}");
+        }
+        assert!(text.find("Get a file back") < text.find("Exact message"), "{text}");
+        assert!(has(&text, "For someone who helps you. It can contain names of your files."), "{text}");
+        assert!(!has(&text, "Which drive") && !text.contains("check"), "{text}");
+
+        let text = again(r#"{"configured": false, "text": "Backups are not set up."}"#);
+        for line in ["Backups are not set up", "Which drive", "Fire and theft"] {
+            assert!(has(&text, line), "{line}: {text}");
+        }
+        assert!(!has(&text, "Get a file back") && !has(&text, "Exact message"), "{text}");
+
+        let text = again(r#"{"configured": true, "connected": false, "last_ok": "2026-12-20T10:00:00", "text": "Last backup: 3 days ago. The backup drive is not connected."}"#);
+        for line in ["Last backup: 3 days ago", "The backup drive is not connected", "Connect it to back up, or to get a file back."] {
+            assert!(has(&text, line), "{line}: {text}");
+        }
+        assert!(!has(&text, "Back up now") && !has(&text, "Get a file back"), "{text}");
+
+        let text = again("not json");
+        assert!(has(&text, "Couldn’t read the backup status") && has(&text, "Look again"), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn why_a_backup_failed_stays_on_the_page() {
+        let ok = r#"{"configured": true, "connected": true, "last_ok": "2026-12-23T10:00:00", "text": "Last backup: 3 days ago."}"#;
+        let failed = r#"{"configured": true, "connected": true, "last_ok": "2026-12-23T10:00:00", "text": "Last backup: 3 days ago. The latest backup failed.", "problem": {"kind": "full", "text": "The backup drive is full.", "detail": "write x: no space left on device"}}"#;
+        let (dir, window, page) = backup_page(&format!(
+            "case $1 in status) cat \"$here/status\" 2>/dev/null || echo '{ok}';;\n\
+             now) [ -e \"$here/busy\" ] && {{ echo 'nizho-backup: Another backup is running.' >&2; exit 1; }}\n\
+             echo '{failed}' > \"$here/status\"; echo 'nizho-backup: The backup drive is full.' >&2; exit 1;; esac"));
+        assert!(!seen(&page).contains("Exact message"));
+        // One the tool does not keep stays as well, until something else is known.
+        std::fs::write(dir.join("busy"), "").unwrap();
+        press(&page, "Back up now");
+        assert!(seen(&page).contains("Another backup is running"), "{}", seen(&page));
+        std::fs::remove_file(dir.join("busy")).unwrap();
+        press(&page, "Back up now");
+        for _ in 0..2 {
+            let text = seen(&page);
+            assert!(text.contains("The backup drive is full.") && text.contains("Exact message") && text.contains("The latest backup failed"), "{text}");
+            assert!(!text.contains("Another backup"), "{text}");
+            page.set_visible(false);   // another page of Settings, and back
+            page.set_visible(true);
+            wait_a_while();
+        }
+        std::fs::remove_file(dir.join("status")).unwrap();   // a backup worked
+        page.set_visible(false);
+        page.set_visible(true);
+        wait_a_while();
+        let text = seen(&page);
+        assert!(!text.contains("full") && !text.contains("Exact message") && text.contains("Encrypted, on the drive you chose."), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn why_a_set_up_was_refused_stays_on_the_page() {
+        let (dir, window, page) = backup_page(
+            "case $1 in status) echo '{\"configured\": false, \"text\": \"Backups are not set up.\"}';;\n\
+             setup) printf 'write x: no space left on device\\nnizho-backup: That drive is full.\\n' >&2; exit 1;; esac");
+        assert!(seen(&page).contains("It keeps older copies"), "{}", seen(&page));
+        press(&page, "Choose a drive\u{2026}");
+        let text = seen(&page);
+        assert!(text.contains("That drive is full.") && text.contains("Exact message") && text.contains("Backups are not set up") && text.contains("Backups could not be set up"), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn files_that_were_not_saved_are_named_on_the_page() {
+        let (dir, window, page) = backup_page(
+            "echo '{\"configured\": true, \"connected\": true, \"text\": \"Last backup: just now. Some files were not saved.\", \"unsaved\": \
+             {\"count\": 3, \"text\": \"3 files or folders could not be read.\", \"items\": [[\"a <b> & c\", \"\"], [\"d\", \"\"], [\"e\", \"\"]]}}'");
+        let text = seen(&page);
+        for want in ["Some files were not saved", "3 files or folders could not be read.", "What was not saved", "a <b> & c, d and 1 more"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(!text.contains("Exact message"), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_lock_left_on_the_drive_goes_only_after_the_question() {
+        let (dir, window, page) = backup_page(
+            "case $1 in unlock) touch \"$here/gone\";; status) if [ -e \"$here/gone\" ]; then \
+             echo '{\"configured\": true, \"connected\": true, \"text\": \"Last backup: 2 days ago.\"}'; else \
+             echo '{\"configured\": true, \"connected\": true, \"text\": \"Last backup: 2 days ago.\", \"lock_left\": true, \
+             \"problem\": {\"kind\": \"lock_left\", \"text\": \"Another backup on this drive did not finish.\"}}'; fi;; esac");
+        assert!(seen(&page).contains("Another backup on this drive did not finish"), "{}", seen(&page));
+        let answer = |response: &str| {
+            let mut all = Vec::new();
+            descendants(&page, &mut all);
+            let row = all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok()).find(|r| r.is_mapped() && seen(r.upcast_ref()).starts_with("Remove the lock\n")).unwrap();
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            wait_a_while();
+            let d = gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()).find(|d| d.is_visible()).expect("the question");
+            assert_eq!((d.default_response().as_deref(), d.close_response().as_str()), (Some("cancel"), "cancel"));
+            d.response(response);
+            d.close();
+            wait_a_while();
+        };
+        answer("cancel");
+        assert!(!dir.join("gone").exists() && seen(&page).contains("Remove the lock"));
+        answer("remove");
+        assert!(dir.join("gone").exists());
+        assert!(!seen(&page).contains("lock"), "{}", seen(&page));
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_drive_with_a_backup_asks_for_its_key() {
+        let (dir, window, page) = backup_page(
+            "case $1 in status) [ -e \"$here/open\" ] && echo '{\"configured\": true, \"connected\": true, \"text\": \"Last backup: 9 days ago.\"}' \
+             || echo '{\"configured\": false, \"text\": \"Backups are not set up.\"}';;\n\
+             setup) echo 'nizho-backup: That folder already holds a backup.' >&2; exit 4;;\n\
+             open) read -r k; [ \"$k\" = KEY-1 ] && touch \"$here/open\" && exit 0\n\
+             [ -z \"$k\" ] && echo 'nizho-backup: The recovery key of that backup is needed.' >&2 || echo 'nizho-backup: That key does not open this backup.' >&2; exit 5;; esac");
+        let question = || gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::MessageDialog>().ok()).find(|d| d.is_visible()).expect("the question");
+        let answer = |key: &str, response: &str| {
+            let d = question();
+            assert!(!d.is_response_enabled("open"), "nothing typed yet");
+            d.extra_child().and_downcast::<gtk4::Entry>().unwrap().set_text(key);
+            assert!(d.is_response_enabled("open"));
+            d.response(response);
+            d.close();
+            wait_a_while();
+        };
+        press(&page, "Choose a drive\u{2026}");
+        assert!(question().body().starts_with("Type its recovery key"));
+        answer("x", "cancel");
+        assert!(seen(&page).contains("The backup on that drive was not changed."), "{}", seen(&page));
+        press(&page, "Choose a drive\u{2026}");
+        answer("x", "open");
+        assert!(question().body().starts_with("That key does not open this backup."));
+        answer("KEY-1", "open");
+        let text = seen(&page);
+        assert!(text.contains("Last backup: 9 days ago") && text.contains("Get a file back"), "{text}");
+        window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -3266,6 +3171,18 @@ mod sidebar_tests {
         mark("yes");
         show_again();
         assert_eq!(rows[0].subtitle().unwrap(), home::REMOTE_ON_KEYS);
+        // Somebody closed its port: said in the row, with the button that opens it.
+        let button = || { let mut all = Vec::new(); descendants(group.upcast_ref(), &mut all); all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok()).find(|b| b.widget_name() == OPEN_PORT).expect("the button") };
+        assert!(!button().is_visible());
+        std::env::set_var("NIZHO_PORT_SHUT", "Phone linking");
+        show_again();
+        assert_eq!((rows[0].subtitle().unwrap().as_str(), button().is_visible()), (home::REMOTE_ON_KEYS, false), "of the other switch");
+        std::env::set_var("NIZHO_PORT_SHUT", "Remote login");
+        show_again();
+        assert_eq!((rows[0].subtitle().unwrap().as_str(), button().is_visible()), (home::REMOTE_ON_PORT_CLOSED, true));
+        std::env::set_var("NIZHO_PORT_SHUT", "");
+        show_again();
+        assert_eq!((rows[0].subtitle().unwrap().as_str(), button().is_visible()), (home::REMOTE_ON_KEYS, false));
         mark("no");
         show_again();
         assert_eq!(rows[0].subtitle().unwrap(), away);

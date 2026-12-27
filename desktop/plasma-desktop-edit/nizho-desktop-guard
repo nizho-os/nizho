@@ -1,0 +1,57 @@
+#!/bin/bash
+# nizho-desktop-guard: a last look, once at each sign-in, that the desktop with "Edit widgets" has come up.
+#
+# Plasma falls back to its own desktop by itself when ours is not there. If ours is there but does not load, the
+# screen would stay without files and widgets: then this takes the account's link to it away and starts Plasma's
+# shell again, which brings Plasma's own desktop with the same files. Our desktop says it has loaded by making the
+# file below.
+#
+# The computer may only have been slow, so the next sign-in tries once more: "nizho-desktop-guard again" puts the link
+# back before Plasma's shell starts (nizho-desktop-again.service). When it fails again, Plasma's desktop stays.
+set -u
+link=${XDG_DATA_HOME:-$HOME/.local/share}/plasma/plasmoids/org.kde.desktopcontainment
+# Where the link led when the desktop did not load.
+note=${XDG_STATE_HOME:-$HOME/.local/state}/nizho/desktop-did-not-load
+loaded=${XDG_RUNTIME_DIR:?}/nizho-desktop-loaded
+wait=${NIZHO_GUARD_WAIT:-40}
+
+if [ "${1:-}" = again ]; then
+    was=$(cat "$note" 2>/dev/null)
+    # Not over something the person has put there since.
+    [ ! -e "$link" ] && [ ! -L "$link" ] || exit 0
+    case "$was" in */nizho/plasma-desktop/*) [ ! -e "$was/metadata.json" ] || ln -s "$was" "$link" ;; esac
+    exit 0
+fi
+
+# Not ours (the account has none, or another desktop package of its own), or it leads nowhere: Plasma's is in use.
+case "$(readlink "$link" 2>/dev/null)" in */nizho/plasma-desktop/*) ;; *) exit 0 ;; esac
+[ -e "$link/metadata.json" ] || exit 0
+
+# The next sign-in must not find this one's file.
+done_() { rm -f "$loaded" "$note"; exit 0; }
+
+# Plasma's shell answers first; a slow computer may take long over that, and the wait below starts after it.
+# Two of Plasma's desktops load ours: with files on it (a "folder", Nizho's default) and without.
+ask='var ours = ["org.kde.plasma.folder", "org.kde.desktopcontainment"]; print(desktops().filter(function (d) { return ours.indexOf(d.type) >= 0 }).length + " of " + desktops().length)'
+answer=
+for _ in $(seq "${NIZHO_GUARD_ASK:-300}"); do
+    [ -e "$loaded" ] && done_
+    answer=$(busctl --user --timeout=5 call org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell evaluateScript s "$ask" 2>/dev/null)
+    case "$answer" in *" of "[1-9]*) break ;; esac
+    answer=
+    sleep 2
+done
+# No answer at all says nothing about our desktop, and another kind of desktop does not load it.
+case "$answer" in ""|*'"0 of '*) exit 0 ;; esac
+for _ in $(seq "$wait"); do
+    [ -e "$loaded" ] && done_
+    sleep 1
+done
+echo "the desktop with Edit widgets did not load; back to Plasma's own desktop" >&2
+if [ -e "$note" ]; then
+    rm -f "$note"
+else
+    mkdir -p "$(dirname "$note")" && readlink "$link" > "$note"
+fi
+rm -f "$link"
+systemctl --user restart plasma-plasmashell.service

@@ -203,7 +203,9 @@ pub struct Bluetooth {
 }
 
 impl Bluetooth {
-    /// `devices`, `empty`, `off`, `no-adapter` or `unreadable`.
+    /// `devices`, `empty`, `off`, `no-adapter` or `unreadable`; for pictures the devices of the
+    /// approved ones: `drawn`, `drawn-new` (nothing paired), `drawn-off`, `drawn-none` (nothing
+    /// nearby) or `drawn-silent` (a device that does not answer).
     pub fn new(view: &str) -> Bluetooth {
         Bluetooth { view: view.into(), calls: Calls::default(), question: Mutex::new(None), fail: Mutex::new(None), slow_search: Default::default(), asks: Mutex::new(None), answered: Arc::default() }
     }
@@ -233,6 +235,28 @@ impl BluetoothBackend for Bluetooth {
     }
 }
 
+impl Bluetooth {
+    fn drawn(&self) -> Snapshot {
+        let services = |short: &[&str]| short.iter().map(|s| format!("0000{s}-0000-1000-8000-00805f9b34fb")).collect();
+        let device = |end: &str, name: &str, icon: &str, paired: bool, connected: bool, has: &[&str]| Device {
+            path: format!("/org/bluez/hci0/dev_{end}"), address: format!("02:00:5E:10:23:{end}"), name: name.into(), icon: icon.into(),
+            paired, connected, battery: (connected && icon.starts_with("audio")).then_some(80), trusted: Some(paired), services: services(has),
+        };
+        let mut devices = Vec::new();
+        if self.view != "drawn-new" {
+            devices.push(device("11", "Mullai Buds", "audio-headphones", true, self.view != "drawn-off", &["110b", "111e", "110c"]));
+            devices.push(device("15", "Desk mouse", "input-mouse", true, false, &["1124"]));
+        }
+        if self.view != "drawn-off" && self.view != "drawn-none" {
+            devices.push(device("07", "Hall TV", "video-display", false, false, &["110b"]));
+            devices.push(device("02", "Study phone", "phone", false, false, &[]));
+            devices.push(device("16", "Study keyboard", "input-keyboard", false, false, &[]));
+        }
+        Snapshot { adapter: Some(Adapter { path: "/org/bluez/hci0".into(), powered: self.view != "drawn-off", name: "nizho".into(),
+            address: "02:00:5E:10:23:E1".into(), discoverable: Some(false), ..Adapter::default() }), devices }
+    }
+}
+
 impl Ops for Bluetooth {
     fn snapshot(&self) -> Result<Snapshot, &'static str> {
         self.calls.lock().unwrap().push("snapshot".into());
@@ -242,6 +266,9 @@ impl Ops for Bluetooth {
         let device = |n: u8, name: &str, icon: &str, paired: bool, connected: bool| Device {
             path: format!("/org/bluez/hci0/dev_{n}"), address: format!("00:00:5E:00:53:{n:02}"), name: name.into(), icon: icon.into(), paired, connected, battery: (connected && icon.starts_with("audio")).then_some(80), trusted: Some(paired), services: Vec::new(),
         };
+        if self.view.starts_with("drawn") {
+            return Ok(self.drawn());
+        }
         let devices = if self.view == "devices" { vec![
             device(1, "Mullai Buds", "audio-headphones", true, true),
             device(2, "Desk mouse", "input-mouse", true, false),
@@ -267,6 +294,9 @@ impl Ops for Bluetooth {
     }
     fn pair(&self, device: &str) -> Result<Paired, &'static str> {
         self.note(&format!("pair {device}"))?;
+        if self.view == "drawn-silent" {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
         let question = self.question.lock().unwrap().clone();
         if let Some(ask) = question {
             let (reply, answer) = async_channel::bounded(1);

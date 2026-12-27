@@ -289,8 +289,14 @@ else
     al_note="Nizho asks for your password when the computer starts."
 fi
 
+# The keyboard of this console, chosen in the installer. The password was typed with it, so the sign-in uses it too.
+keyboard=
+# shellcheck source=/dev/null
+if . /usr/share/nizho/keyboard-env.sh && nizho_keyboard_of_start; then
+    keyboard=$XKB_DEFAULT_LAYOUT${XKB_DEFAULT_VARIANT:+($XKB_DEFAULT_VARIANT)}
+fi
 configure_account() {
-    printf '%s\n' "$password" | /usr/libexec/nizho-oobe-apply "$username" "$autologin"
+    printf '%s\n' "$password" | /usr/libexec/nizho-oobe-apply "$username" "$autologin" dark nizho "" "" "" "" green "" "$keyboard"
 }
 if ! spin "Creating account and configuring desktop" configure_account; then
     unset password confirm

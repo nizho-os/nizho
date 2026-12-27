@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import Nizho.Ribbon
 import "Motion.js" as Motion
+import "Ribbon.js" as Ribbon
 
 // The app menu: the strings and icons of the org.nizho.dock prototype, in the dock's colours. It is a full-screen,
 // transparent layer window (an xdg popup on a layer surface was put at the wrong x by KWin), so a click anywhere outside the
@@ -132,8 +133,13 @@ Window {
                     Keys.forwardTo: [keys]
                     Rectangle {   // divider
                         visible: !row.modelData
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: Math.round(12 * mw.sz) - mw.pad; width: parent.width - 2 * x; height: 1
+                        // Whole screen pixels, on one: the window's corner is one, the row can stand between two.
+                        readonly property real rowTop: panel.y + mw.pad + row.y
+                        // Sized in screen pixels and scaled back: without OpenGL, Qt draws a height like 2/3 one pixel larger.
+                        readonly property real thick: Ribbon.edgeOf(mw.dpr)
+                        scale: 1 / mw.dpr; transformOrigin: Item.TopLeft
+                        x: Math.round(12 * mw.sz) - mw.pad; width: Math.round((parent.width - 2 * x) * mw.dpr); height: Math.round(thick * mw.dpr)
+                        y: Math.round((rowTop + (row.height - thick) / 2) * mw.dpr) / mw.dpr - rowTop
                         color: mw.dock.pal.sep
                     }
                     Rectangle {   // hover / keyboard highlight

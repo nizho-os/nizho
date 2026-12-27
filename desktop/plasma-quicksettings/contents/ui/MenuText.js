@@ -5,6 +5,19 @@
 // sent is never passed on.
 function themeIcon(name) { return /^[A-Za-z0-9._+-]+$/.test(name || "") ? String(name) : "" }
 
+// A name from outside (a network, a device, an app) as it is shown: one line, without control characters, the
+// marks that reorder the text around them and the ones that draw nothing. The two joiners stay, Indian scripts
+// need them, and so does the Mongolian vowel separator, unless there is nothing for them to join; the empty
+// Braille cell is a space, as in Braille. The same list as plain_text() of nizho-shell-common. Only for drawing
+// and for a screen reader: whatever is joined or opened is asked for by its own name.
+function plain(text) {
+    var shown = String(text === undefined || text === null ? "" : text)
+        .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffc]/g, "")
+        .replace(/\udb40[\udc00-\udc7f]/g, "")                        // U+E0000 to U+E007F
+        .replace(/\u2800/g, " ").trim()
+    return shown.replace(/[\u200c\u200d\u180e]/g, "").trim() === "" ? "" : shown
+}
+
 function wifiBars(strength) { return strength > 66 ? "wifi-high" : strength > 33 ? "wifi-medium" : "wifi-low" }
 
 // `net` is backend/Network.qml, or null when it could not load.
@@ -38,7 +51,12 @@ function duration(ms) {
     return minutes > 0 ? [Math.floor(minutes / 60), minutes % 60] : null
 }
 
-// Bytes a second -> "1.2 MB/s" or "80 KB/s".
+// Bytes a second -> "112 MB/s", "1.2 MB/s" or "80 KB/s".
 function rate(bytes) {
-    return bytes >= 1000000 ? (bytes / 1000000).toFixed(1) + " MB/s" : Math.round(bytes / 1000) + " KB/s"
+    if (bytes < 999500) return Math.round(bytes / 1000) + " KB/s"
+    return (bytes / 1000000).toFixed(bytes < 9950000 ? 1 : 0) + " MB/s"
 }
+
+// The tallest the menu may be: the screen without the bar it hangs from, and a little free room below it.
+// Screen.desktopAvailableHeight is no help: on Wayland it is the whole screen, bar included.
+function tallest(screenHeight, barHeight) { return Math.max(240, Math.floor(screenHeight - barHeight - 24)) }

@@ -1,0 +1,29 @@
+[package]
+name = "nizho-send-quick"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+# "Send to phone", the Quick Share way: built only when nizho-send has the feature
+# `quick-share`. It reads input from strangers on the network, so it has no GTK, no D-Bus and
+# no async runtime. The program runs twice, each time in bubblewrap: once to find the phone, once
+# to send. Sockets, the connection and the file come from the window (`find::open`, `launch`).
+# Parts are ported from quickie-core (MIT): see NOTICE.md in this folder.
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+# Exact versions: reviewed code only.
+p256 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "ecdh"] }
+aes = { version = "=0.9.4", default-features = false }
+cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding"] }
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+hmac = { version = "=0.13.0", default-features = false }
+hkdf = "=0.13.0"
+sha2 = { version = "=0.11.3", default-features = false }
+prost = { version = "=0.14.6", default-features = false, features = ["derive", "std"] }
+subtle = { version = "2.6", default-features = false }
+zeroize = { version = "1.8", default-features = false }
+
+# For examples/quick-phone-test.rs only: the code in a terminal.
+[dev-dependencies]
+qrcodegen = "=1.8.0"

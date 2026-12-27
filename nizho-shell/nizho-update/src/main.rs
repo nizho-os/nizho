@@ -41,7 +41,7 @@ fn build_ui(app: &adw::Application) {
         .application(app)
         .title("Updates")
         .default_width(640)
-        .default_height(680)
+        .default_height(696)
         // One size: a bigger window would only be empty. A small screen still makes it smaller.
         .resizable(false)
         .build();
@@ -181,7 +181,8 @@ fn build_ui(app: &adw::Application) {
     let back_note = label(
         "Use this if something stopped working after an update. It changes the system only: files \
          and settings in your home folder stay as they are now, and older copies of personal files \
-         are not restored. Any downloaded update is discarded.",
+         are not restored. If you changed your sign-in password after the update, the old one is valid \
+         again. Any downloaded update is discarded.",
         "up-note",
     );
     back_note.set_margin_top(8);

@@ -58,7 +58,10 @@ class ApplyTests(unittest.TestCase):
         xkb = self.root / 'usr/share/X11/xkb/rules/evdev.lst'
         xkb.parent.mkdir(parents=True, exist_ok=True)
         xkb.write_text('! model\n  pc105  Generic 105-key PC\n\n! layout\n  us   English (US)\n  de   German\n'
-                       '  in   Indian\n  fr   French\n\n! variant\n  intl  us: English (US, intl.)\n')
+                       '  in   Indian\n  fr   French\n  ru   Russian\n\n! variant\n  intl  us: English (US, intl.)\n  dvorak  us: English (Dvorak)\n')
+        listed = self.root / 'usr/share/nizho/keyboards.tsv'
+        listed.parent.mkdir(parents=True, exist_ok=True)
+        listed.write_text('us\tus\t\tEnglish (US)\t\t\nde\tde\t\tGerman\t\t\nfr\tfr\t\tFrench\t\tshift\n')
         scheme = self.root / 'usr/share/color-schemes/Nizho.colors'
         scheme.parent.mkdir(parents=True, exist_ok=True)
         scheme.write_text('green-scheme')
@@ -488,8 +491,36 @@ class ApplyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assert_no_account_changes()
 
+    def keyboard_set(self, keyboard):
+        """(what localectl was told, the layout keys of the new account)"""
+        self.temp.cleanup()
+        self.setUp()
+        result = self.run_helper(look='dark', keyboard=keyboard)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = [c for c in self.calls_to('kwriteconfig6') if any(a.endswith('/.config/kxkbrc') for a in c)]
+        told = [c[2:] for c in self.calls_to('localectl') if c[1] == 'set-x11-keymap']
+        return told[-1], {c[c.index('--key') + 1]: c[-1] for c in writes if '--delete' not in c}
+
+    def test_a_keyboard_without_latin_letters_comes_second(self):
+        # The password was typed with the first one. The sign-in, the lock screen and the desktop start with it.
+        both = 'grp:alt_shift_toggle'
+        for keyboard, layouts, variants in (('de,ru', 'de,ru', ','), ('us(dvorak),ru', 'us,ru', 'dvorak,'), ('ru', 'us,ru', ',')):
+            with self.subTest(keyboard=keyboard):
+                told, keys = self.keyboard_set(keyboard)
+                self.assertEqual(told, [layouts, '', variants, both])
+                self.assertEqual((keys['LayoutList'], keys['VariantList'], keys['Options'], keys['ResetOldOptions']), (layouts, variants, both, 'true'))
+
+    def test_a_variant_is_handed_on(self):
+        told, keys = self.keyboard_set('us(dvorak)')
+        self.assertEqual(told, ['us', '', 'dvorak'])
+        self.assertEqual((keys['LayoutList'], keys['VariantList']), ('us', 'dvorak'))
+        self.assertNotIn('Options', keys)
+        # A setup that goes on with another keyboard leaves nothing of the first one.
+        removed = [c for c in self.calls_to('kwriteconfig6') if '--delete' in c and any(a.endswith('/.config/kxkbrc') for a in c)]
+        self.assertEqual([c[c.index('--key') + 1] for c in removed], ['ResetOldOptions', 'Options'])
+
     def test_a_keyboard_the_system_does_not_list_is_refused(self):
-        for bad in ('zz', 'de;reboot', '../us', 'US', 'de us', '-us'):
+        for bad in ('us(zz)', 'de(dvorak)', 'us,ru,de', 'us,', ',ru', 'us(dvorak', 'us,zz', 'zz', 'de;reboot', '../us', 'US', 'de us', '-us'):
             with self.subTest(keyboard=bad):
                 result = self.run_helper(look='dark', keyboard=bad)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -719,7 +750,7 @@ class ApplyTests(unittest.TestCase):
 
 
 APPLY_LOOK_MOCK = r'''#!/usr/bin/python3
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 name = Path(sys.argv[0]).name
 root = Path(os.environ['OOBE_TEST_ROOT'])
@@ -730,6 +761,15 @@ store = json.loads(store_path.read_text()) if store_path.exists() else {}
 
 def put(file, group, key, value):
     store.setdefault(Path(file).name, {}).setdefault(group, {})[key] = value
+    store_path.write_text(json.dumps(store))
+
+def drop(file, group, key):
+    groups = store.get(Path(file).name, {})
+    groups.get(group, {}).pop(key, None)
+    if group in groups and not groups[group]:
+        del groups[group]
+    if Path(file).name in store and not groups:
+        del store[Path(file).name]
     store_path.write_text(json.dumps(store))
 
 def parse(argv):
@@ -748,13 +788,39 @@ def parse(argv):
 
 if name == 'kwriteconfig6':
     f, g, k, rest = parse(sys.argv[1:])
-    if rest and rest[0] != '--delete':
+    if '--delete' in rest:
+        drop(f, g, k)
+    elif rest:
         put(f, g, k, rest[-1])
 elif name == 'kreadconfig6':
-    f, g, k, rest = parse(sys.argv[1:])
-    print(store.get(Path(f).name, {}).get(g, {}).get(k, ''))
+    default = ''
+    argv = sys.argv[1:]
+    if '--default' in argv:
+        i = argv.index('--default')
+        default = argv[i + 1]
+        del argv[i:i + 2]
+    f, g, k, rest = parse(argv)
+    print(store.get(Path(f).name, {}).get(g, {}).get(k, default))
 elif name == 'dbus-send':
     print('   boolean true')
+    # A Plasma script answers "nizho-ok" unless the test says Plasma isn't ready.
+    if any('evaluateScript' in a for a in sys.argv) and not os.environ.get('PLASMA_NOT_READY'):
+        js = [a for a in sys.argv if a.startswith('string:') and 'screenGeometry' in a]
+        if js and os.environ.get('FAKE_SCREEN'):
+            # Run the real script against a stand-in desktop of the given size and report what it did.
+            w, h = os.environ['FAKE_SCREEN'].split('x')
+            stub = ("var __adds = []; var __d = {widgets: function () { return []; }, addWidget: function (id, x, y, w, h) "
+                    "{ __adds.push([id, x, y, w, h]); }}; function desktopForScreen() { return __d; } "
+                    "function screenGeometry() { return {width: %s, height: %s}; } var __out = ''; "
+                    "function print(s) { __out = s; }\n" % (w, h))
+            tail = "\nrequire('fs').writeFileSync(process.env.FAKE_ADDS, JSON.stringify(__adds)); console.log(__out);"
+            r = subprocess.run(['node', '-e', stub + js[0][len('string:'):] + tail], capture_output=True, text=True)
+            print('   string "%s"' % r.stdout.strip())
+        else:
+            moved = 'moved=%s;' % os.environ.get('NIZHO_CLOCKS', '0') if any('moved' in a for a in sys.argv) else ''
+            print('   string "nizho-ok %s"' % moved)
+elif name == os.environ.get('FAILS'):
+    sys.exit(255)
 elif name == 'plasma-apply-colorscheme':
     if '--help' in sys.argv:
         print('Usage: plasma-apply-colorscheme [options] colorscheme')
@@ -779,15 +845,22 @@ class ApplyLookTests(unittest.TestCase):
         accents.parent.mkdir(parents=True)
         accents.write_text((Path(__file__).resolve().parents[1] / 'nizho-shell/nizho-shell-common/accents.list').read_text())
         source = (Path(__file__).resolve().parents[1] / 'system' / 'nizho-apply-look').read_text()
-        for prefix in ('/usr/share/nizho/', '/usr/libexec/', '/usr/lib/'):
+        for prefix in ('/usr/share/nizho/', '/usr/share/wallpapers/', '/usr/libexec/', '/usr/lib/'):
             source = source.replace(prefix, str(self.root) + prefix)
+        for pkg in ('Nizho-Light', 'Nizho-Dark', 'Nizho-Dot-Light', 'Nizho-Dot-Dark'):
+            (self.root / 'usr/share/wallpapers' / pkg / 'contents/images').mkdir(parents=True)
         self.script = self.root / 'apply-look'
         self.script.write_text(source)
         for name in ('kwriteconfig6', 'kreadconfig6', 'plasma-apply-colorscheme', 'plasma-apply-desktoptheme',
-                     'plasma-apply-wallpaperimage', 'systemctl', 'dbus-send', 'pkill'):
+                     'plasma-apply-wallpaperimage', 'systemctl', 'dbus-send', 'pkill', 'systemd-run'):
             command = self.root / 'bin' / name
             command.write_text(APPLY_LOOK_MOCK)
             command.chmod(0o755)
+        # The Nizho style hands its wallpaper to nizho-wallpaper (the Ribbon that changes through the day).
+        helper = self.root / 'usr/libexec/nizho-wallpaper'
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text(APPLY_LOOK_MOCK)
+        helper.chmod(0o755)
         self.env = dict(os.environ, OOBE_TEST_ROOT=str(self.root), HOME=str(self.root / 'home/alice'))
         self.env['PATH'] = str(self.root / 'bin') + os.pathsep + '/usr/bin:/bin'
 
@@ -807,6 +880,19 @@ class ApplyLookTests(unittest.TestCase):
     def calls(self, name):
         import json
         return [c for c in (json.loads(line) for line in (self.root / 'calls').read_text().splitlines()) if c[0] == name]
+
+    def icon_theme(self):
+        import json
+        return json.loads((self.root / 'store.json').read_text())['kdeglobals']['Icons']['Theme']
+
+    def test_the_icon_theme_follows_style_and_look_including_coming_back_from_dot(self):
+        steps = [('dot', 'light', 'Nizho-Dot'), ('dot', 'dark', 'Nizho-Dot-Dark'),
+                 ('nizho', 'light', 'Nizho-Light'), ('dot', 'dark', 'Nizho-Dot-Dark'),
+                 ('nizho', 'dark', 'Nizho'), ('dot', 'light', 'Nizho-Dot'), ('nizho', 'light', 'Nizho-Light')]
+        for style, look, theme in steps:
+            with self.subTest(style=style, look=look):
+                self.assertEqual(self.run_look('--style', style, look).returncode, 0)
+                self.assertEqual(self.icon_theme(), theme)
 
     def test_a_look_switch_without_an_accent_keeps_the_users_accent_and_wallpaper_flag(self):
         self.seed('210,115,108', 'true')
@@ -892,6 +978,407 @@ class ApplyLookTests(unittest.TestCase):
                 store = json.loads((self.root / 'store.json').read_text())
                 self.assertEqual(store['kdeglobals']['Icons']['Theme'], theme)
 
+
+    def store(self):
+        import json
+        path = self.root / 'store.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def wallpapers(self):
+        return [c[1] for c in self.calls('plasma-apply-wallpaperimage')]
+
+    def clock_script(self):
+        scripts = [a for c in self.calls('dbus-send') for a in c if 'digitalclock' in a]
+        self.assertEqual(len(scripts), 1, scripts)
+        return scripts[0]
+
+    def test_nizho_to_dot_to_nizho_leaves_the_settings_as_they_were(self):
+        for seeded in (True, False):
+            with self.subTest(accent_set=seeded):
+                (self.root / 'store.json').unlink(missing_ok=True)
+                if seeded:
+                    self.seed('210,115,108', 'true')
+                self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+                before = self.store()
+                result = self.run_look('--style', 'dot', 'dark')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # In Dot the accent is the mark colour (signal orange by default), then it all comes back.
+                self.assertEqual(self.general()['AccentColor'], '240,90,36')
+                self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+                self.assertEqual(self.store(), before)
+                self.assertFalse((self.root / 'home/alice/.config/nizho/accent-before-dot').exists())
+
+    def test_the_dot_style_applies_its_schemes_and_the_mark_colour_as_the_accent(self):
+        self.seed('210,115,108', 'true')
+        for look, scheme in (('dark', 'NizhoDot'), ('light', 'NizhoDotLight')):
+            with self.subTest(look=look):
+                (self.root / 'calls').unlink(missing_ok=True)
+                result = self.run_look('--style', 'dot', look, APPLY_HAS_ACCENT='1', SCHEME_RESETS_ACCENT='1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(['plasma-apply-colorscheme', scheme], self.calls('plasma-apply-colorscheme'))
+                self.assertIn(['plasma-apply-colorscheme', '--accent-color', '#f05a24'], self.calls('plasma-apply-colorscheme'))
+                self.assertEqual(self.general(), {'AccentColor': '240,90,36', 'accentColorFromWallpaper': 'false'})
+
+    def test_the_dot_mark_colour_follows_the_choice_and_round_trips(self):
+        self.seed('210,115,108', 'true')
+        before = self.general()
+        cfg = self.root / 'home/alice/.config/nizho'
+        cfg.mkdir(parents=True, exist_ok=True)
+        # nizho -> dot (default: signal orange)
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', APPLY_HAS_ACCENT='1').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '240,90,36')
+        # dot/green: Nizho green, live and in the dock; the saved accent is still the user's own
+        (cfg / 'dot-accent').write_text('green\n')
+        (self.root / 'calls').unlink(missing_ok=True)
+        self.assertEqual(self.run_look('dark', APPLY_HAS_ACCENT='1').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '77,180,145')
+        self.assertIn(['plasma-apply-colorscheme', '--accent-color', '#4db491'], self.calls('plasma-apply-colorscheme'))
+        self.assertEqual((cfg / 'accent-before-dot').read_text(), 'AccentColor=210,115,108\naccentColorFromWallpaper=true\n')
+        # back to orange: the user's saved accent is untouched by either mark
+        (cfg / 'dot-accent').write_text('orange\n')
+        self.assertEqual(self.run_look('dark', APPLY_HAS_ACCENT='1').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '240,90,36')
+        self.assertEqual((cfg / 'accent-before-dot').read_text(), 'AccentColor=210,115,108\naccentColorFromWallpaper=true\n')
+        # dot -> nizho: the user's accent is restored exactly, whichever mark was on
+        (cfg / 'dot-accent').write_text('green\n')
+        self.assertEqual(self.run_look('dark', APPLY_HAS_ACCENT='1').returncode, 0)
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark', APPLY_HAS_ACCENT='1').returncode, 0)
+        self.assertEqual(self.general(), before)
+        self.assertFalse((cfg / 'accent-before-dot').exists())
+
+    def test_an_unknown_dot_accent_value_is_signal_orange(self):
+        cfg = self.root / 'home/alice/.config/nizho'
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / 'dot-accent').write_text('purple\n')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '240,90,36')
+
+    def test_an_accent_given_in_the_dot_style_comes_back_in_the_nizho_style(self):
+        self.seed('1,2,3', 'true')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', 'purple').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '240,90,36')   # the mark colour, not the purple
+        self.assertNotIn('--accent-color', [a for c in self.calls('plasma-apply-colorscheme') for a in c if a == '#ae7bc5'])
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '174,123,197')
+        self.assertEqual(self.general()['accentColorFromWallpaper'], 'false')
+
+    def test_an_accent_picked_in_kde_while_in_the_dot_style_is_kept(self):
+        import json
+        self.seed('210,115,108', 'true')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        store = self.store()
+        store.setdefault('kdeglobals', {}).setdefault('General', {})['AccentColor'] = '1,2,3'
+        (self.root / 'store.json').write_text(json.dumps(store))
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        self.assertEqual(self.general()['AccentColor'], '1,2,3')
+        self.assertNotEqual(self.general().get('accentColorFromWallpaper'), 'true')
+        self.assertFalse((self.root / 'home/alice/.config/nizho/accent-before-dot').exists())
+
+    def wallpaper_calls(self):
+        return [c for c in self.calls('nizho-wallpaper') if c[1:] != ['lock']]
+
+    def test_the_dot_wallpapers_replace_the_nizho_ones_and_a_custom_wallpaper_stays(self):
+        pkgs = self.root / 'usr/share/wallpapers'
+        self.assertEqual(self.run_look('--style', 'dot', 'light').returncode, 0)
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        # The Dot wallpapers go through nizho-wallpaper, which replaces only a Nizho wallpaper (or none).
+        self.assertEqual(self.wallpapers(), [])
+        self.assertEqual(self.wallpaper_calls(), [['nizho-wallpaper', 'apply-image', str(pkgs / 'Nizho-Dot-Light')],
+                                                  ['nizho-wallpaper', 'apply-image', str(pkgs / 'Nizho-Dot-Dark')],
+                                                  ['nizho-wallpaper', 'apply', 'dark']])
+        custom = self.root / 'my-wallpaper.png'
+        custom.write_text('x')
+        (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
+        (self.root / 'home/alice/.config/nizho/wallpaper').write_text(str(custom) + '\n')
+        for args in (('--style', 'dot', 'light'), ('--style', 'nizho', 'dark'), ('--style', 'dot', 'dark')):
+            self.assertEqual(self.run_look(*args).returncode, 0)
+        self.assertEqual(self.wallpapers(), [str(custom)] * 3)
+        self.assertEqual(len(self.wallpaper_calls()), 3)   # the two Dot applies above and the first Nizho one
+
+    def test_a_wallpaper_the_dot_style_set_is_swapped_when_leaving_it(self):
+        (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
+        (self.root / 'home/alice/.config/nizho/wallpaper').write_text(str(self.root / 'usr/share/wallpapers/Nizho-Dot-Dark') + '\n')
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        self.assertEqual(self.wallpapers(), [])
+        self.assertEqual(self.wallpaper_calls(), [['nizho-wallpaper', 'apply', 'dark']])
+
+    def test_a_switch_that_did_not_go_through_says_so(self):
+        # Settings shows "Couldn't switch the style completely" for this. The rest of the switch is still done.
+        for style in ('nizho', 'dot'):
+            for fails in ('plasma-apply-colorscheme', 'plasma-apply-desktoptheme'):
+                with self.subTest(style=style, fails=fails):
+                    self.assertEqual(self.run_look('--style', style, 'dark', FAILS=fails).returncode, 1)
+                    self.assertEqual(self.wallpaper_calls()[-1][1], 'apply-image' if style == 'dot' else 'apply')
+                    self.assertEqual(self.run_look('--style', style, 'dark').returncode, 0)
+
+    def test_a_desktop_that_does_not_answer_is_a_failed_switch(self):
+        quick = dict(PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='1')
+        for style in ('nizho', 'dot', 'nizho'):
+            with self.subTest(style=style):
+                self.assertEqual(self.run_look('--style', style, 'dark', **quick).returncode, 1)
+                self.assertEqual(self.run_look('--style', style, 'dark').returncode, 0)
+
+    def test_every_tool_failing_is_a_failed_switch(self):
+        for name in ('kwriteconfig6', 'kreadconfig6', 'plasma-apply-colorscheme', 'plasma-apply-desktoptheme', 'dbus-send'):
+            (self.root / 'bin' / name).write_text('#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', NIZHO_LOOK_TRIES='1').returncode, 1)
+
+    def test_an_unknown_style_exits_2_and_changes_nothing(self):
+        for args in (['--style', 'neon', 'dark'], ['--style', 'dark'], ['--style', 'dot'], ['--style'], ['--style', '', 'dark', 'x', 'y']):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_look(*args).returncode, 2)
+        self.assertFalse((self.root / 'calls').exists())
+        self.assertFalse((self.root / 'home/alice/.config/nizho-style').exists())
+
+    def test_without_the_option_the_saved_style_stays(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        self.assertEqual((self.root / 'home/alice/.config/nizho-style').read_text(), 'dot\n')
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual((self.root / 'home/alice/.config/nizho-style').read_text(), 'dot\n')
+        self.assertIn(['plasma-apply-colorscheme', 'NizhoDotLight'], self.calls('plasma-apply-colorscheme'))
+        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.assertEqual((self.root / 'home/alice/.config/nizho-style').read_text(), 'nizho\n')
+        self.assertEqual(self.calls('plasma-apply-colorscheme')[-1], ['plasma-apply-colorscheme', 'Nizho'])
+
+    def test_the_dot_clock_script_names_doto_and_the_nizho_one_only_resets_doto(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        script = self.clock_script()
+        for part in ("writeConfig('fontFamily','Nizho Dot')", "writeConfig('fontSize',16)",
+                     "writeConfig('fontStyleName','')", "writeConfig('fontWeight',400)"):
+            self.assertIn(part, script)
+        self.assertIn("currentConfigGroup = ['Appearance']", script)
+        # The clock's own settings are saved once, before the first change.
+        self.assertIn("if (w.readConfig('nizhoBeforeDot','') != 'saved') { w.writeConfig('nizhoFamilyBeforeDot', "
+                      "w.readConfig('fontFamily',''));", script)
+        self.assertLess(script.index("nizhoBeforeDot','saved'"), script.index("writeConfig('fontFamily','Nizho Dot')"))
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        script = self.clock_script()
+        # The font from before Dot comes back, unless the user picked another one while in Dot.
+        self.assertIn("var ours = (f == 'Nizho Dot' || f == 'Doto')", script)
+        self.assertIn("if (ours) { var sf = w.readConfig('nizhoFamilyBeforeDot','')", script)
+        self.assertIn("w.writeConfig('fontSize', w.readConfig('nizhoSizeBeforeDot',12))", script)
+        self.assertIn("w.writeConfig('nizhoBeforeDot','')", script)
+        self.assertIn("else if (ours) { w.writeConfig('fontFamily',''); w.writeConfig('fontSize',12); }", script)
+        self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
+        self.assertNotIn("writeConfig('fontSize',16)", script)
+
+    def widget_scripts(self):
+        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dotclock' in a]
+
+    def test_the_desktop_clock_is_added_once_and_removed_on_return(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        added = self.widget_scripts()
+        self.assertEqual(len(added), 1, added)
+        self.assertIn("addWidget('org.nizho.dotclock'", added[0])
+        self.assertIn("widgets('org.nizho.dotclock').length == 0", added[0])
+        self.assertIn("64, 80, 400, 192)", added[0])
+        self.assertTrue(mark.exists())
+        # A light/dark switch inside Dot doesn't add it again (a clock the user removed stays removed).
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(self.widget_scripts(), [])
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
+        removed = self.widget_scripts()
+        self.assertEqual(len(removed), 1, removed)
+        self.assertIn(".remove()", removed[0])
+        self.assertNotIn("addWidget", removed[0])
+        self.assertFalse(mark.exists())
+        # Nizho to Nizho touches no widget.
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.assertEqual(self.widget_scripts(), [])
+
+    def nizho_clock_scripts(self):
+        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.widget.clock' in a]
+
+    def test_the_nizho_clock_makes_room_for_the_dot_clock_and_comes_back(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', NIZHO_CLOCKS='1').returncode, 0)
+        scripts = self.nizho_clock_scripts()
+        self.assertEqual(len(scripts), 1, scripts)
+        self.assertIn('(g.x == 16 || g.x == 24 || g.x == 32) && g.y == g.x && g.width == 160 && g.height == 160', scripts[0])
+        self.assertNotIn('addWidget', scripts[0])
+        self.assertEqual(mark.read_text(), 'nizho-clock\n')
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        back = self.nizho_clock_scripts()
+        self.assertEqual(len(back), 1, back)
+        self.assertIn("addWidget('org.nizho.widget.clock', 16, 16, 160, 160)", back[0])
+        self.assertIn("widgets('org.nizho.widget.clock').length == 0", back[0])
+        # After the Dot widgets are gone, so that its place is free.
+        every = [a for c in self.calls('dbus-send') for a in c]
+        self.assertGreater(every.index(back[0]), every.index(self.tile_scripts()[0]))
+
+    def test_a_desktop_without_the_nizho_clock_is_not_given_one(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
+        self.assertEqual(self.nizho_clock_scripts(), [])
+
+    def tile_scripts(self):
+        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dot.toggles' in a]
+
+    def test_the_dot_tiles_are_placed_once_and_removed_on_return(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        added = self.tile_scripts()
+        self.assertEqual(len(added), 1, added)
+        s = added[0]
+        for name in ('toggles', 'wifi', 'volume', 'battery', 'brightness', 'privacy', 'timer', 'worldclock',
+                     'media', 'date', 'powermode'):
+            self.assertIn("'org.nizho.dot.%s'" % name, s)
+        self.assertNotIn('analogclock', s)
+        # Widest of 6, 4 or 2 columns, a 208 px pitch from a 64 px margin, 192 px tall tiles.
+        self.assertIn('W >= 1360', s)
+        self.assertIn('cols = 6', s)
+        self.assertIn('W >= 944', s)
+        self.assertIn('cols = 4', s)
+        self.assertIn('var cols = 2', s)
+        self.assertIn('64 + c * 208, 80 + r * 208, span * 192 + (span - 1) * 16, 192', s)
+        # A tile already on the desktop is not added twice.
+        self.assertIn('d.widgets(items[i][0]).length == 0', s)
+        self.assertTrue(mark.exists())
+        # Light/dark inside Dot adds nothing (a tile the user removed stays removed).
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(self.tile_scripts(), [])
+        # Back to Nizho: only these tiles are removed.
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
+        removed = self.tile_scripts()
+        self.assertEqual(len(removed), 1, removed)
+        self.assertIn('.remove()', removed[0])
+        self.assertNotIn('addWidget', removed[0])
+        self.assertFalse(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.assertEqual(self.tile_scripts(), [])
+
+    def place_tiles(self, size):
+        import json, shutil
+        if shutil.which('node') is None:
+            self.skipTest('node is not installed')
+        adds = self.root / 'adds.json'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', FAKE_SCREEN=size, FAKE_ADDS=str(adds)).returncode, 0)
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
+        return json.loads(adds.read_text()), mark.read_text().split()
+
+    def test_the_dot_tiles_fill_a_tall_screen_in_six_columns_with_no_overlap(self):
+        adds, placed = self.place_tiles('1800x1125')
+        self.assertEqual(len(adds), 11)
+        self.assertEqual([a[0].split('.')[-1] for a in adds], [p.split('.')[-1] for p in placed])
+        self.assertEqual(max(a[1] + a[3] for a in adds), 64 + 6 * 208 - 16)
+        cells = {(0, 80), (1, 80)}   # the clock
+        for _id, x, y, w, h in adds:
+            self.assertEqual(h, 192)
+            for cx in range((x - 64) // 208, (x - 64 + w + 16) // 208):
+                self.assertNotIn((cx, y), cells)
+                cells.add((cx, y))
+        # Three full rows: no hole and nothing alone on a row.
+        self.assertEqual(cells, {(c, 80 + r * 208) for c in range(6) for r in range(3)})
+        # Everything is inside the screen with a 64 px margin.
+        self.assertLessEqual(max(a[2] + a[4] for a in adds), 1125 - 64)
+
+    def test_four_columns_leave_no_hole_either(self):
+        adds, _ = self.place_tiles('1280x800')
+        cells = {(0, 80), (1, 80)}
+        for _id, x, y, w, h in adds:
+            cells |= {(c, y) for c in range((x - 64) // 208, (x - 64 + w + 16) // 208)}
+        self.assertEqual(cells, {(c, 80 + r * 208) for c in range(4) for r in range(3)})
+
+    def test_tiles_that_do_not_fit_the_screen_height_are_skipped_and_not_recorded(self):
+        # 600 px tall: (600 - 64 - 80 + 16) / 208 = 2 rows of six, so the third row is skipped.
+        adds, placed = self.place_tiles('1800x600')
+        names = [a[0].split('.')[-1] for a in adds]
+        self.assertEqual(names, ['battery', 'date', 'toggles', 'powermode', 'media', 'timer', 'worldclock'])
+        self.assertEqual([p.split('.')[-1] for p in placed], names)
+        for skipped in ('privacy', 'brightness', 'volume', 'wifi'):
+            self.assertNotIn('org.nizho.dot.' + skipped, placed)
+        self.assertLessEqual(max(a[2] + a[4] for a in adds), 600 - 64)
+
+    def test_a_screen_with_no_room_places_nothing_but_still_counts_as_done(self):
+        adds, placed = self.place_tiles('1800x200')
+        self.assertEqual(adds, [])
+        self.assertEqual(placed, [])
+
+    def test_the_dot_tiles_are_retried_when_plasma_was_not_ready(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='1').returncode, 1)
+        self.assertFalse(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(len(self.tile_scripts()), 1)
+        self.assertTrue(mark.exists())
+
+    def test_a_plasma_that_is_not_ready_gets_the_clock_on_the_next_run(self):
+        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
+        self.assertEqual(self.run_look('--style', 'dot', 'dark', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='2').returncode, 1)
+        self.assertEqual(self.widget_scripts(), [])
+        self.assertFalse(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertEqual(len(self.widget_scripts()), 1)
+        self.assertTrue(mark.exists())
+        # A removal Plasma didn't confirm is tried again too.
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('--style', 'nizho', 'light', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='1').returncode, 1)
+        self.assertTrue(mark.exists())
+        (self.root / 'calls').unlink()
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertIn(".remove()", self.widget_scripts()[0])
+        self.assertFalse(mark.exists())
+
+    def test_a_kde_accent_picked_in_dot_survives_a_light_dark_switch(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        saved = self.root / 'home/alice/.config/nizho/accent-before-dot'
+        self.assertTrue(saved.exists())
+        # The user picks an accent in KDE while in Dot, then switches to light.
+        self.seed('10,20,30', 'false')
+        self.assertEqual(self.run_look('light').returncode, 0)
+        self.assertIn('AccentColor=10,20,30', saved.read_text())
+
+    def test_the_privacy_pill_is_told_the_style_in_the_same_plasma_run(self):
+        for style, want in (('dot', 'true'), ('nizho', 'false')):
+            with self.subTest(style=style):
+                (self.root / 'calls').unlink(missing_ok=True)
+                self.assertEqual(self.run_look('--style', style, 'dark').returncode, 0)
+                script = self.clock_script()   # one script: the clock and the pill share it
+                self.assertIn("widgets('org.nizho.statuspill')", script)
+                self.assertIn("writeConfig('dotStyle', %s)" % want, script)
+
+    def test_the_dot_clock_can_be_turned_off(self):
+        (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
+        (self.root / 'home/alice/.config/nizho/dot-clock').write_text('off\n')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        script = self.clock_script()
+        self.assertNotIn("writeConfig('fontFamily','Nizho Dot')", script)
+        self.assertIn("writeConfig('fontSize',12)", script)
+
+    def test_only_the_exact_word_off_turns_the_dot_clock_off(self):
+        (self.root / 'home/alice/.config/nizho').mkdir(parents=True, exist_ok=True)
+        (self.root / 'home/alice/.config/nizho/dot-clock').write_text('not off at all\n')
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        self.assertIn("writeConfig('fontFamily','Nizho Dot')", self.clock_script())
+
+    def test_the_dot_dock_colours(self):
+        for style, look, bg in (('dot', 'light', '#edf6f6f4'), ('dot', 'dark', '#eb101010'), ('nizho', 'dark', '#a61c2027')):
+            with self.subTest(style=style, look=look):
+                conf = self.root / 'home/alice/.config/crystal-dock/KDE/appearance.conf'
+                conf.parent.mkdir(parents=True, exist_ok=True)
+                conf.write_text('')
+                (self.root / 'calls').unlink(missing_ok=True)
+                self.assertEqual(self.run_look('--style', style, look).returncode, 0)
+                writes = [c for c in self.calls('kwriteconfig6') if 'backgroundColor2D' in c]
+                self.assertEqual(writes[0][-1], bg)
+                dots = [c[-1] for c in self.calls('kwriteconfig6') if 'activeIndicatorColor2D' in ' '.join(c)]
+                if style == 'dot':
+                    # The small dock dots use the mark colour of the look: #C2410C on light, the fill on dark.
+                    self.assertEqual(dots, ['#C2410C' if look == 'light' else '#F05A24'] * 2)
 
 if __name__ == '__main__':
     unittest.main()

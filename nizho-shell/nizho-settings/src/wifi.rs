@@ -14,7 +14,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, Align};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use nizho_dashboard::checks::{checked_text, home_words, now_secs, setting_rows, Row as Check};
+use nizho_dashboard::checks::{checked_text, home_port_words, now_secs, setting_rows, Row as Check};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
 use nizho_wifi::form::Form;
 use nizho_wifi::nm::{self, Link, Listing, Network, Nm, Outcome, Secret, Security};
@@ -272,12 +272,12 @@ struct Service {
 fn service(state: Option<&DashboardState>, now: u64) -> Service {
     let rows = state.map_or([Check::Checking; 6], |s| setting_rows(s, now));
     // On and Off are said only while the service answers.
-    let on = |of: fn(&DashboardState) -> bool| match state {
+    let on = |switch: &str, of: fn(&DashboardState) -> bool| match state {
         None => Check::Checking.words(),
         Some(s) if !s.available => Check::Unavailable.words(),
-        Some(s) => home_words(of(s), rows[5]),
+        Some(s) => home_port_words(s, switch, of(s), rows[5]),
     };
-    Service { dns: rows[0], address: rows[1], firewall: rows[5], phone: on(|s| s.phone_link_at_home), remote: on(|s| s.remote_login_at_home) }
+    Service { dns: rows[0], address: rows[1], firewall: rows[5], phone: on("Phone linking", |s| s.phone_link_at_home), remote: on("Remote login", |s| s.remote_login_at_home) }
 }
 
 const HOME_WORDS: &str = "Phone linking and remote login accept connections only on networks you mark as home.";

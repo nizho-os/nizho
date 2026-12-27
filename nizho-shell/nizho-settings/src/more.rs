@@ -109,7 +109,7 @@ fn started() -> Vec<(&'static str, String)> {
 // ── the pages ───────────────────────────────────────────────────────────────
 
 /// The keys as Nizho sets them (docs/SHORTCUTS.md), only those that were pressed in a test.
-const WINDOW_KEYS: [(&str, &str); 6] = [
+pub const WINDOW_KEYS: [(&str, &str); 6] = [
     ("All windows and desktops", "Meta + W"),
     ("Tile on the left or right half", "Meta + \u{2190} or \u{2192}"),
     ("Change the tile layout", "Meta + T"),
@@ -117,7 +117,7 @@ const WINDOW_KEYS: [(&str, &str); 6] = [
     ("Next desktop", "Meta + Ctrl + \u{2192}"),
     ("Close the window", "Alt + F4"),
 ];
-const NIZHO_KEYS: [(&str, &str); 6] = [
+pub const NIZHO_KEYS: [(&str, &str); 6] = [
     ("The whole list of keys", "Meta + /"),
     ("App launcher", "Meta"),
     ("Convert a file", "Meta + Alt + C"),
@@ -125,19 +125,6 @@ const NIZHO_KEYS: [(&str, &str); 6] = [
     ("Terminal", "Ctrl + Alt + T"),
     ("Lock the screen", "Meta + L"),
 ];
-
-fn keys(title: &str, list: &[(&str, &str)]) -> gtk4::Box {
-    values(title, &list.iter().map(|(k, v)| (*k, v.to_string())).collect::<Vec<_>>())
-}
-
-pub fn desktop() -> Vec<gtk4::Box> {
-    vec![
-        keys("Keys for windows and desktops, as Nizho sets them", &WINDOW_KEYS),
-        keys("More keys", &NIZHO_KEYS),
-        related(&[("palette", "Wallpaper, colours and the dock", "Appearance"), ("devices", "Screens, keyboards and mice", "Devices"), ("hand-swipe-right", "Touchpad gestures", "Devices/touchpad")]),
-        lines("To change a key", &["Open System Settings, Shortcuts. The keys here are the ones a new account starts with."]),
-    ]
-}
 
 /// The screens as the desktop reports them, read again each time the page is shown.
 pub fn screens() -> gtk4::Box {
@@ -235,28 +222,6 @@ pub fn devices() -> Vec<gtk4::Box> {
 
 pub fn appearance() -> Vec<gtk4::Box> {
     vec![related(&[("squares-four", "Desktop programs and keys", "Desktop"), ("monitor", "Screen size and scale", "Devices")])]
-}
-
-/// What `nizho-backup` leaves out (its EXCLUDES and --one-file-system) and when it waits.
-pub fn backup() -> Vec<gtk4::Box> {
-    vec![
-        lines("What is saved", &[
-            "The files in your home folder, with the settings of your apps.",
-            "Every backup shows all files as they were then. Only what changed takes new space.",
-        ]),
-        lines("What is left out", &[
-            "Caches, thumbnails and the trash.",
-            "Folders named node_modules, which developer tools can download again.",
-            "Other drives that are opened inside your home folder.",
-            "The recovery key itself. Keep a copy of it somewhere else.",
-        ]),
-        lines("When a backup waits", &[
-            "The daily backup is skipped while the backup drive is not connected.",
-            "On battery at 20% or less, it waits for the charger.",
-            "While meeting mode is on, it waits until you turn that off.",
-        ]),
-        related(&[("arrows-clockwise", "Versions of the system", "Updates"), ("headset", "Meeting mode", "Meeting mode"), ("battery-high", "Charging and saving", "Battery")]),
-    ]
 }
 
 pub fn meeting() -> Vec<gtk4::Box> {

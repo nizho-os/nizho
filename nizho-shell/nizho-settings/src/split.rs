@@ -2,7 +2,7 @@
 //! the two become pages with a back arrow. The window's own sidebar is not part
 //! of this; libadwaita allows one split view inside another.
 
-use crate::columns::{Columns, Place, Rule, Strip, DETAILS, PAGE};
+use crate::columns::{Columns, Place, Rule, Strip, DETAILS, PAGE, PLAIN};
 use crate::parts::{self, Item};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, Orientation};
@@ -33,7 +33,17 @@ struct Inner {
     body: Columns,
     details: adw::NavigationPage,
     chosen: RefCell<Option<Box<dyn Fn(&str)>>>,
+    button: RefCell<Option<Box<dyn Fn(&str)>>>,
+    /// The page rules of 26 December: everything on one line, and a panel where asked.
+    plain: bool,
+    bars: adw::ToolbarView,
+    details_bar: adw::HeaderBar,
+    panel: gtk4::Box,
+    panel_body: gtk4::Box,
 }
+
+/// The panel of facts at the right of a wide page.
+pub const PANEL_WIDTH: i32 = 440;
 
 #[derive(Clone)]
 pub struct Split {
@@ -43,6 +53,15 @@ pub struct Split {
 impl Split {
     /// `foot` is a note that stays at the bottom of the list.
     pub fn new(title: &str, main_switch: Option<&gtk4::Switch>, foot: Option<&str>) -> Split {
+        Split::build(title, main_switch, foot, false)
+    }
+
+    /// A page by the page rules of 26 December: it lays its own columns and may have a panel.
+    pub fn plain(title: &str) -> Split {
+        Split::build(title, None, None, true)
+    }
+
+    fn build(title: &str, main_switch: Option<&gtk4::Switch>, foot: Option<&str>, plain: bool) -> Split {
         // The list, under its title and the page's main switch.
         let groups = gtk4::Box::new(Orientation::Vertical, 0);
         let scroll = gtk4::ScrolledWindow::builder()
@@ -61,7 +80,8 @@ impl Split {
             column.append(&note);
         }
         let list_title = parts::list_title(title, main_switch);
-        list_title.set_margin_start(6);
+        // The title, the headings and the rows start on one line.
+        list_title.set_margin_start(if plain { 12 } else { 6 });
         let list_bar = bar(&list_title);
         let list_view = adw::ToolbarView::new();
         list_view.add_top_bar(&list_bar);
@@ -71,10 +91,11 @@ impl Split {
         // The details, under the name of what is open.
         let head = adw::Bin::new();
         head.set_margin_start(12);
-        let body = Columns::new(DETAILS);
-        body.set_margin_top(6);
-        body.set_margin_bottom(18);
-        let (details_strip, details_bar) = strip(&head, DETAILS, 24);
+        let rule_of = if plain { PLAIN } else { DETAILS };
+        let body = Columns::new(rule_of);
+        body.set_margin_top(if plain { 4 } else { 6 });
+        body.set_margin_bottom(if plain { 24 } else { 18 });
+        let (details_strip, details_bar) = strip(&head, rule_of, 24);
         let details_scroll = gtk4::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -92,6 +113,38 @@ impl Split {
         right.append(&rule);
         right.append(&details_view);
 
+        // The panel runs the whole height, with the window's buttons over it.
+        let panel_bar = adw::HeaderBar::new();
+        panel_bar.add_css_class("flat");
+        panel_bar.add_css_class("tall");
+        panel_bar.set_show_title(false);
+        panel_bar.set_show_back_button(false);
+        let panel_body = gtk4::Box::new(Orientation::Vertical, 26);
+        panel_body.set_margin_start(24);
+        panel_body.set_margin_end(24);
+        panel_body.set_margin_top(4);
+        panel_body.set_margin_bottom(24);
+        let panel_scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&panel_body)
+            .build();
+        let panel_view = adw::ToolbarView::new();
+        panel_view.add_top_bar(&panel_bar);
+        panel_view.set_content(Some(&panel_scroll));
+        panel_view.set_hexpand(true);
+        let panel_rule = gtk4::Box::new(Orientation::Vertical, 0);
+        panel_rule.add_css_class("b-rule");
+        let panel = gtk4::Box::new(Orientation::Horizontal, 0);
+        panel.add_css_class("pg-panel");
+        panel.append(&panel_rule);
+        panel.append(&panel_view);
+        panel.set_size_request(PANEL_WIDTH, -1);
+        panel.set_hexpand(false);
+        panel.set_visible(false);
+        right.append(&panel);
+
         let list_page = adw::NavigationPage::new(&list_view, title);
         let details = adw::NavigationPage::new(&right, title);
         let view = adw::NavigationSplitView::new();
@@ -101,6 +154,9 @@ impl Split {
         view.set_sidebar(Some(&list_page));
         view.set_content(Some(&details));
         view.add_css_class("b-page");
+        if plain {
+            view.add_css_class("pg-list");
+        }
 
         let folded = {
             let (column, rule, bar, head) = (list_view.clone(), rule.clone(), details_bar.clone(), head.clone());
@@ -125,6 +181,12 @@ impl Split {
                 body,
                 details,
                 chosen: RefCell::new(None),
+                button: RefCell::new(None),
+                plain,
+                bars: details_view,
+                details_bar,
+                panel,
+                panel_body,
             }),
         }
     }
@@ -140,6 +202,11 @@ impl Split {
 
     /// Replaces the rows. The selected row stays selected if it is still there,
     /// and keeps the keyboard focus if it had it.
+    /// What a button in a row does; it gets the row's key.
+    pub fn on_button(&self, call: impl Fn(&str) + 'static) {
+        self.inner.button.replace(Some(Box::new(call)));
+    }
+
     pub fn set_list(&self, groups: Vec<Group>) {
         let inner = &self.inner;
         let focused = inner.lists.borrow().iter().find_map(|list| {
@@ -150,19 +217,42 @@ impl Split {
             inner.groups.remove(&child);
         }
         inner.lists.borrow_mut().clear();
+        let mut first = true;
         for group in groups {
             let list = gtk4::ListBox::new();
             list.set_selection_mode(gtk4::SelectionMode::Single);
             list.add_css_class("b-nav");
             nizho_shell_common::a11y::one_tab_stop(&list);
-            list.set_margin_start(8);
-            list.set_margin_end(8);
+            let side = if inner.plain { 12 } else { 8 };
+            list.set_margin_start(side);
+            list.set_margin_end(side);
             if let Some(heading) = group.heading {
-                inner.groups.append(&parts::group_heading(heading));
+                let head = parts::group_heading(heading);
+                if inner.plain {
+                    head.set_css_classes(&["pg-h"]);
+                    head.set_margin_start(24);
+                    head.set_margin_top(if first { 5 } else { 22 });
+                    head.set_margin_bottom(8);
+                }
+                first = false;
+                inner.groups.append(&head);
                 list.update_property(&[Property::Label(heading)]);
             }
             for item in &group.items {
-                list.append(&item.row());
+                let row = item.row();
+                if item.button.is_some() {
+                    let (weak, key) = (Rc::downgrade(&self.inner), item.key.clone());
+                    if let Some(button) = row.child().and_then(|line| line.last_child()).and_downcast::<gtk4::Button>() {
+                        button.connect_clicked(move |_| {
+                            if let Some(inner) = weak.upgrade() {
+                                if let Some(call) = inner.button.borrow().as_ref() {
+                                    call(&key);
+                                }
+                            }
+                        });
+                    }
+                }
+                list.append(&row);
             }
             // Weak: the list is owned by the page that this would otherwise keep alive.
             let weak = Rc::downgrade(&self.inner);
@@ -235,6 +325,12 @@ impl Split {
 
     /// What a click or Enter on a row does.
     pub fn open(&self, key: &str) {
+        if key.starts_with(parts::ACT) {
+            if let Some(call) = self.inner.chosen.borrow().as_ref() {
+                call(key);
+            }
+            return;
+        }
         self.mark(key);
         if let Some(call) = self.inner.chosen.borrow().as_ref() {
             call(key);
@@ -257,6 +353,39 @@ impl Split {
         for (part, place) in body {
             self.inner.body.add(&part, place);
         }
+    }
+}
+
+impl Split {
+    /// The whole page at once, for a plain split. `header` goes in the bar over `body`; with a
+    /// `panel` there is no bar there, the body holds the header itself and the window's
+    /// buttons stand over the panel.
+    pub fn set_page(&self, name: &str, header: Option<&gtk4::Box>, body: &impl IsA<gtk4::Widget>, panel: &[gtk4::Widget]) {
+        let inner = &self.inner;
+        let beside = !panel.is_empty();
+        let bar = header.cloned().unwrap_or_else(|| gtk4::Box::new(Orientation::Horizontal, 0));
+        bar.set_hexpand(true);
+        self.set_header(name, &bar);
+        inner.body.clear();
+        inner.body.add(body, Place::First);
+        while let Some(child) = inner.panel_body.first_child() {
+            inner.panel_body.remove(&child);
+        }
+        for part in panel {
+            inner.panel_body.append(part);
+        }
+        inner.panel.set_visible(beside);
+        inner.bars.set_reveal_top_bars(header.is_some() || !beside);
+        inner.details_bar.set_show_end_title_buttons(!beside);
+    }
+
+    /// The list is 320 px beside a panel, as drawn for a whole screen.
+    pub fn set_list_width(&self, wide: bool) {
+        let view = &self.inner.view;
+        let (least, most) = if wide { (320, 320) } else { (LIST_WIDTH, LIST_WIDEST) };
+        view.set_min_sidebar_width(0.0);
+        view.set_max_sidebar_width(f64::from(most));
+        view.set_min_sidebar_width(f64::from(least));
     }
 }
 

@@ -65,6 +65,8 @@ Filesystem binds (all read-only unless noted):
   localtime                         — timezone
   ld.so.cache, ld.so.conf.d        — dynamic linker
   alternatives/                     — RHEL alternatives symlinks
+  glib-2.0/settings/defaults        - written by the wrapper: your window buttons, font, mouse
+                                      pointer and animation settings, nothing else of the desktop's
 
 Hidden from /etc (confirmed absent inside sandbox):
   NetworkManager/     — WiFi credentials not visible to browser

@@ -96,7 +96,12 @@ events()      { tail -n +"$((LOG_START+1))" "$LOG" 2>/dev/null | grep '"cat":"dn
 count_ev()    { events | grep -c "\"ev\":\"$1\""; }
 has_ev()      { events | grep "\"ev\":\"$1\"" | grep -q -- "$2"; }
 dev_ev()      { has_ev "$1" "\"$2\\\\\""; }        # the event names this device
-reloads()     { journalctl -u systemd-resolved --since "$START" --no-pager -q 2>/dev/null | grep -c 'Config file reloaded'; }
+# Reloads since the part began, by count and not by time: a VM's clock can be hours ahead in the
+# first seconds of a start, and "--since" then also finds the reloads of earlier starts.
+all_reloads() { journalctl --sync 2>/dev/null; journalctl -b -u systemd-resolved --no-pager -q 2>/dev/null | grep -c 'Config file reloaded'; }
+reloads()     { echo $(($(all_reloads) - RELOADS0)); }
+# The saved choice of a connection: encryption and search domains. Some versions of nmcli write "0 (no)", some "0".
+saved_choice() { nmcli -g connection.dns-over-tls,ipv4.dns-search connection show uuid "$1" | sed 's/ (.*//' | tr '\n' ' '; }
 # Waits up to 100 seconds (one check of nizhod and some room) for a command to succeed.
 wait_for()    { local _; for _ in $(seq 50); do "$@" && return 0; sleep 2; done; return 1; }
 cable_all()   { resolvectl domain "$CABLE" 2>/dev/null | grep -qF '~.'; }
@@ -182,7 +187,7 @@ capture_lookups() {
 begin() {
     head_ "$1"
     settle usual_back || { fail "$1: the usual state before the part (status $(status); Global: $(global_dom))"; return 1; }
-    START=$(date '+%Y-%m-%d %H:%M:%S'); LOG_START=$(wc -l < "$LOG" 2>/dev/null || echo 0); PID0=$(resolved_pid)
+    RELOADS0=$(all_reloads); LOG_START=$(wc -l < "$LOG" 2>/dev/null || echo 0); PID0=$(resolved_pid)
     NET_DNS=$(link_dns "$CABLE" | awk '{print $1}' | sed 's/#.*//')
 }
 end_part() {  # the VPN(s) are off again
@@ -314,7 +319,7 @@ part_allowed() {
     # connection. The saved one stays, and the choice comes back when the VPN ends.
     settle is_status VpnDns; check "allowed 1b the state is the VPN's DNS ($(status))" is_status VpnDns
     check "allowed 1c the cable is no longer asked for every name ($(link_lines "$CABLE"))" cable_not_all
-    check "allowed 1c' the saved choice is still there" [ "$(nmcli -g connection.dns-over-tls,ipv4.dns-search connection show uuid "$CABLE_UUID" | tr '\n' ' ')" = "0 (no) ~. " ]
+    check "allowed 1c' the saved choice is still there" [ "$(saved_choice "$CABLE_UUID")" = "0 ~. " ]
     check "allowed 1d the running resolver's Global scope has no ~. ($(global_dom))" no_global_all
     capture_lookups
     packet_check "allowed 1e nothing to the network's server $NET_DNS ($TO_NET packets)" [ "$TO_NET" = 0 ]
@@ -403,7 +408,7 @@ part_reboot_before() {
 part_reboot_after() {
     head_ "reboot-after: audit row C4f"
     local boot; boot=$(date -d "$(uptime -s)" +%s)
-    START=$(uptime -s); PID0=$(resolved_pid); NET_DNS=
+    PID0=$(resolved_pid); NET_DNS=
     LOG_START=$(awk -v t="$boot" -F'"ts":' '{split($2,a,","); if (a[1] < t) n=NR} END {print n+0}' "$LOG")
     [ -e "$NMDIR/nzh-vpn-a.nmconnection" ] || { skip "reboot-after: run reboot-before first"; return; }
     wait_for vpn_held; check "reboot-after 1 after the start: VpnDns and no ~. ($(status); $(global_dom))" vpn_held

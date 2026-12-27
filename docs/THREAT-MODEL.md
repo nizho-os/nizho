@@ -13,6 +13,28 @@ and does not retain authorization. Denials, service errors, malformed replies
 and timeouts fail closed. Periodic maintenance does not require a prompt.
 Administrator-supplied polkit rules can change authorization decisions.
 
+`ClosePorts` closes the ports of Phone linking and Remote login on networks that are not
+marked as home. It takes nothing from the caller, opens nothing, and asks for administrator
+authentication every time (`org.nizho.nizhod.ports`).
+
+`OpenPorts` opens the ports of Phone linking and Remote login on home networks again after
+somebody closed them there. It takes nothing from the caller and opens nothing else, and only
+the port of a switch that is on. It asks for administrator authentication every time, with the same
+action. The service itself does not open such a port again.
+
+`KeepOpen` leaves a port open that somebody opened with another program, and stops asking
+about it: until the restart, or for a saved port until it is closed. It opens nothing. It takes
+only names of ports that the service itself shows as open or as set to open with the restart; the same port on another kind of
+network is asked about again. It asks for administrator authentication every time.
+
+`PutBack` and `UseAgain` change the computer name: back to the default, or to the name
+that is missing after going back a version. `Forget` drops the question about a missing choice
+and changes no setting. None of the three takes the value to set from the caller, so none can set
+something the computer did not have before. For the name each asks for administrator
+authentication every time. For a choice about one network `Forget` asks for no password but
+is refused outside the active local session: an application running there as the user can
+dismiss that question, and could change that network's settings anyway.
+
 Desktop and assistant clients allow a prompt for user-triggered repair. The
 assistant's own confirmation is an additional UI step, not a privilege boundary.
 An application running as the user can still read that user's files and access
@@ -30,6 +52,115 @@ accepted for JavaScript interpolation. Scripts use fresh private directories and
 files rather than predictable shared paths. This prevents another ordinary
 account from preplacing or rewriting the script. Applications sharing the same
 user account are not isolated from each other by this mechanism.
+
+## Phone Transfer
+
+Sending a file opens one TCP port on the network in use. A root helper
+(`/usr/libexec/nizho-send-port`) does it through polkit, and an active local
+session is not asked for a password. So any program running as the active user
+can open one such port without a password for up to 30 minutes at a time, and
+again as often as it likes, also on networks not marked as home: on one of this
+computer's addresses, from port 32768 to 60999, where that user is already
+listening, one at a time. Firewall still reads as confirmed meanwhile, because
+nizhod allows exactly the rule named in the helper's state file
+(`/run/nizho/send-port`, written by root) while that helper runs. Settings, the
+dashboard and the privacy notices name the open port. Ordinary inactive and
+remote sessions are refused. That is checked when the port is opened: a program
+that goes on running after a sign-out or a switch of user keeps its port while
+it listens, for up to 30 minutes.
+
+Phone Transfer's own code ends after 10 minutes, and the port closes when the
+transfer ends. The longer limit is for a download that is still running then.
+The helper looks at least every 10 seconds, and closes the port when the address,
+the firewall zone or the rule has changed or the program no longer listens.
+
+The rule is never saved, and firewalld drops it after 30 minutes if the helper
+is killed. nizhod no longer allows the rule once the helper is gone. Its check
+looks for rules of this shape that the state file does not allow, in use and
+saved, in the zones for home networks, for all other networks and for a network
+this computer shares. It removes what it finds. A rule left in the zone for a
+shared network is only looked for while a network is shared. Until then it opens
+nothing. The check runs when firewalld reports a change, when a transfer starts
+or ends, and otherwise every 10 minutes, or every minute while nizhod cannot
+listen to firewalld.
+
+The phone gets the file through a web page served over plain HTTP, because a
+phone's browser will not accept a certificate for an address on a local network
+without a warning. On top of that, everything about the file is encrypted by the
+page program and opened by the page's script (ChaCha20-Poly1305 in 64 KiB chunks;
+keys from the 20-letter key in the code and a one-time X25519 exchange). The key
+is in the part of the address after `#`, which a browser does not send.
+
+What this stops, each checked by `scripts/test-send-page.py` and
+`scripts/test-send-attack.py`:
+
+- Someone who records the network cannot read the file, its name, its preview or
+  the number, even if they also photographed the code.
+- A file that was changed, cut short, reordered or replaced by an older
+  recording is refused by the page and not saved, and the window does not say it
+  was sent.
+- A device without the key gets no number and takes no place.
+
+What it does not stop:
+
+- Someone on the same network who alters the connection while the page loads
+  (ARP spoofing, a fake access point) can replace the page's script, take the
+  key, and read or change the file. Neither device notices. The attack test
+  asserts that this still works. The window says so on every network.
+- Anyone who can see the screen can scan the code. The number chosen on the
+  computer ties the transfer to the one page that showed it: every opening of
+  the code gets its own number, a number is given out once, and after the choice
+  no other opening is let in, also not from the same address. Someone who has the code and
+  can also alter the connection can stand between the two and read or change
+  the file; having the code and only listening is not enough.
+- The page's address stays in the phone's browser history without the key, but
+  the app that scanned the code may keep the whole address.
+- Someone who listens can see that a transfer takes place, between which two
+  devices, when, and about how big the file is.
+- The page does not scan the file for harmful content, and the decrypted file is
+  held in the browser's memory until it is saved. Files above the limit
+  (500 MiB) are not sent this way.
+
+### Quick Share
+
+Only the images of test branches have this (`NIZHO_QUICK_SHARE` in the
+Containerfile). In every other image the window has the browser page alone, and
+the root helper refuses the opening described here.
+
+The window's second way, for Android phones, is chosen under *Other ways* and
+remembered for the next file (`~/.config/nizho/phone-transfer`; a missing or
+damaged file means the browser page). It works only on networks marked as home,
+because this computer has to hear the phone's answer.
+
+- For that the same root helper opens UDP port 5353 for the mDNS group
+  224.0.0.251 in the zone for home networks, and in no other zone, for as long
+  as the code waits and 11 minutes at most. The rules above hold for it too: one
+  opening at a time, no password for a program of the active user, named in the
+  state file while the helper runs. No TCP port is opened. This computer connects
+  to the phone.
+- Two runs of `/usr/libexec/nizho-send-quick` read what comes from the network,
+  each in its own bubblewrap sandbox with a system call filter and no network of
+  its own. One has the two sockets of the search and never the file. The other
+  has the file and the one connection to the phone.
+- Whatever answers the code learns the name this computer gives, which is
+  always "Nizho computer", and the file's name, type and size, before a number
+  is chosen. Its contents leave only after the right number of the three was
+  chosen here and the phone accepted. One wrong choice ends it. A person who
+  picks without looking at the phone is right one time in three.
+- If a second device answers within 2 seconds of the first, nothing is sent to
+  either. A later answer is not noticed; the number check is what stands against
+  it.
+- The connection uses Quick Share's own key exchange (UKEY2) and encryption
+  (AES-256-CBC with HMAC-SHA256). The four digits come from that key exchange, so
+  a device that stands between the two gets other digits than the phone, except
+  by chance (about once in 10,000).
+- Listeners on the network can see that this computer searches for a phone, the
+  name of the phone if it announces it openly, the two addresses, the
+  name "Nizho computer", and about how big the file is.
+
+`scripts/test-send-quick.py` and `scripts/test-send-quick-window.py` check this
+with pretend phones on a pretend network. The window has not been tried with a
+real phone.
 
 ## Browser boundary
 
@@ -240,7 +371,8 @@ Nizho does not set it again.
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
-  domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
+  domain the network or a VPN claims still go to that network's DNS server, and so can the
+  one name of the connectivity check (below). Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
@@ -252,9 +384,13 @@ Nizho does not set it again.
   reads the saved connection, not what the network announces by DHCP or router advertisement.
   A Wi-Fi network without a password can be copied: whoever sets up one with the same name gets
   what was allowed on it, and Settings says so before the button.
-  A program running as the user can change the saved connection without a password. While a
-  second network is in use that was not allowed, Quad9 is asked again beside the allowed
-  network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
+  A program running as the user can change the saved connection without a password. With two
+  networks in use, the one that carries the traffic (the kernel's default route with the lowest
+  metric) decides: its own server if one was chosen there, or else Quad9. Only that server is
+  asked, so it also gets the names of programs that use the other network; a network's own
+  domain is still looked up at that network. If nizhod cannot make sure of it, or cannot tell
+  which network carries the traffic, the setting needs attention and Settings says why. When only the
+  route changes and no connection comes or goes, the next check of all settings sees it. When the allowed network goes, its server goes with it, and Quad9 over TLS
   is still the global server, so it is asked at once; the next check puts the catch-all domain
   back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
   that a connection came up or went, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
@@ -334,6 +470,14 @@ Nizho does not set it again.
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
   address. Nizho uses the result to offer the sign-in page DNS pause.
+  One name goes past Quad9 here: NetworkManager checks each network card by itself and
+  first asks the DNS server that card's network announced for `fedoraproject.org`, on
+  port 853 with DNS over TLS, once per check: every 5 minutes, and more often until the
+  internet is found. That server gets the name only if it takes DNS over TLS with a
+  certificate that is valid for its address. Otherwise no name is sent and Quad9 is asked.
+  Read in the code of NetworkManager 1.56.1 and systemd-resolved 259. The tries were seen
+  in a virtual machine with a server that takes no DNS over TLS; one that does was not
+  tested. Nizho has no setting for this alone.
 - **MAC:** checks the address settings (Wi-Fi: a made-up address per network name,
   cable: a made-up address per saved cable connection, both kept) and changed locally
   administered addresses on active physical interfaces. Reconnection can be required.
@@ -353,6 +497,22 @@ Nizho does not set it again.
   containers) are not covered. Not tested on real Wi-Fi hardware. A Wi-Fi card that
   cannot be an access point would get an older, weaker kind of hotspot (ad-hoc, WEP)
   from Plasma's applet; Nizho does not change that.
+- **Blocking a device on the hotspot:** it stops a hardware address, not a phone or a
+  person. What the address sends is dropped at this computer's Wi-Fi card (nftables), and
+  the Wi-Fi service disconnects it and refuses it when it joins again. The list is kept and loaded
+  at every start of any hotspot on this computer.
+  What someone who knows the hotspot's password can still do: change the device's address, which
+  phones offer in their settings, and join again; take the address of another device, so that
+  blocking it stops that one; give their device any name, also somebody else's; use up the 64 places
+  of the block list with new addresses, after which another can be blocked only once one is
+  unblocked. Only a new password keeps a person out, and it disconnects everybody. Between the
+  hotspot coming up and the list being loaded a blocked address can join for a moment
+  (51 ms were measured once in a test machine). A blocked address that is still joined, because the
+  Wi-Fi service did not answer, sends nothing but can still hear what is sent to every
+  device; the page then says that it is still connected.
+  Any program of the person signed in can turn the hotspot on, read its password, block and
+  unblock, without a password being asked. Checked in a test machine with made-up Wi-Fi cards, not
+  with real cards or phones.
 - **Hostname:** the default is `nizho`, or the name chosen in setup. A name an administrator gives
   later stays, also over restarts and updates, and is shown as "Changed from default": a name with a
   person in it identifies that person to everything the name reaches. nizhod sets a name only when
@@ -361,7 +521,7 @@ Nizho does not set it again.
   nizhod checks the saved static hostname, not every discovery
   protocol or application for personal information leaks. Two discovery
   protocols are set not to announce it: avahi (mDNS) is set to browse only
-  (`disable-publishing=yes`, so it still looks for printers), and LLMNR is off
+  (`disable-publishing=yes`, so it still asks for printers, but the firewall turns the answers away), and LLMNR is off
   in the resolver file. Not covered: while the phone link is on, KDE Connect
   announces itself, with its device name, by its own mDNS on every network
   (`docs/PHONE-LINK.md`), and other programs can announce what they like. Checked in source and by `scripts/test-local-names.py`, not yet in a
@@ -390,10 +550,26 @@ Nizho does not set it again.
   in NetworkManager 1.56.1's source and checked by `scripts/test-dhcp6-id.py`;
   no capture in a booted image has been made yet. nizhod
   does not check these settings. Read in NetworkManager 1.56.1's source and checked by
-  `scripts/test-dhcp-hostname.py`; a capture in a booted image has not been made
-  yet (the command is in that test).
+  `scripts/test-dhcp-hostname.py`; a capture in a virtual machine on 24 December 2026
+  showed no name in the IPv4 request. For IPv6 no capture has been checked for the name.
 - **IPv6:** checks temporary-address preferences on enabled interfaces. Actual
-  address generation and use depend on network configuration and traffic.
+  address generation and use depend on network configuration and traffic. Off in a
+  network's own settings (`ipv6.ip6-privacy` 0 or 1), or in a file of an administrator in
+  `/etc/sysctl.d`, stays off and is shown as "Changed from default". A line in such a file
+  for `all` or `default` counts for the whole computer, a line that names a network card for
+  that card only. On such a network this
+  computer keeps one address for as long as the network's settings make it. nizhod looks for
+  a network's own setting only when a card has no temporary address or another kernel value.
+  When a network card has an address and no temporary one although nobody turned them off (a
+  network that hands out addresses by DHCPv6, or an address typed in), the setting is shown as
+  "No temporary address" and is not counted as in place.
+- **A value set back is told:** the message that a DNS or IPv6 value "was changed outside Settings"
+  comes only when a value that was right at an earlier check is not, while NetworkManager's running
+  connection is still the same one, unchanged. Changing it that way (`sysctl`, `resolvectl`, a file in
+  `/etc`) takes root or an administrator's password. A program without those rights can change the running
+  connection through NetworkManager; that counts as the person's own doing and brings no message. The
+  log and the record are written by root only. The service cannot tell who changed the value, and the
+  message does not say. nizhod checks once a minute, so a value changed and changed back in between is not seen.
 
 - **Time:** chrony also asks four time servers by fixed address, over plain
   NTP, so a laptop with a dead clock battery can get the date right before DNS
@@ -405,6 +581,19 @@ Nizho does not set it again.
   each wake, chrony may set the clock in one step, so a wrong answer can take
   effect then. These servers also see your IP address. NTS (authenticated NTP) exists and Nizho does not use it.
   This setting is not one of the six that the dashboard checks.
+
+- **App Library:** when you open it, it asks Flathub for its list of apps (when the
+  copy here is more than a day old), for updates, and for the screenshots on the
+  first page (up to four, when they are not already stored or the list names other
+  ones). Flathub, and Fastly, the company that delivers its files, see your IP address
+  and what was asked for. An app's page and an install ask for that app. Flathub
+  signs its list, not the screenshots: App Library takes them only from
+  `https://dl.flathub.org/media/`, without following redirects, up to 3 MB, 10
+  seconds and 4000 px a side, and only as PNG, JPEG or WebP by content. They are then
+  decoded through GdkPixbuf. On the build computer (Arch Linux) GdkPixbuf hands
+  the file to a glycin loader, which runs in its own bubblewrap sandbox. Whether a
+  Nizho image does the same has not been checked. App Library adds no sandbox of its
+  own, and a flaw in a decoder or in that sandbox could still be reached by a picture.
 
 Failed observations must not be shown as protection. Offline operation, captive
 portals, VPNs, split DNS and reconnects need separate guest tests.

@@ -1,0 +1,27 @@
+module org.nizho.widgets
+TimeMath 1.0 TimeMath.js
+ZoneMath 1.0 ZoneMath.js
+BatteryMath 1.0 BatteryMath.js
+PowerMath 1.0 PowerMath.js
+ClockData 1.0 ClockData.qml
+ZoneData 1.0 ZoneData.qml
+BatteryData 1.0 BatteryData.qml
+PowerData 1.0 PowerData.qml
+TimerMath 1.0 TimerMath.js
+MediaMath 1.0 MediaMath.js
+PrivacyMath 1.0 PrivacyMath.js
+ToggleState 1.0 ToggleState.qml
+RunCommand 1.0 RunCommand.qml
+WifiData 1.0 WifiData.qml
+BluetoothData 1.0 BluetoothData.qml
+DndData 1.0 DndData.qml
+NightLightData 1.0 NightLightData.qml
+TimerData 1.0 TimerData.qml
+MediaData 1.0 MediaData.qml
+PrivacyData 1.0 PrivacyData.qml
+singleton DesktopState 1.0 DesktopState.qml
+DesktopMath 1.0 DesktopMath.js
+WidgetScene 1.0 WidgetScene.qml
+CaptureSource 1.0 CaptureSource.qml
+Zones 1.0 Zones.qml
+TimerAlert 1.0 TimerAlert.qml

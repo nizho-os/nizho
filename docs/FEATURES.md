@@ -156,17 +156,21 @@ exactly that: we haven't tried it.
   real browser program is present and that bubblewrap runs. It reads the
   installed files. It does not start a browser or test that the sandbox holds.
   When the check fails, the event names the reason.
-- **Firewall on by default.** An Nizho firewall zone rejects connections other
-  computers try to open to this one. `nizhod` checks the zone's actual rules and
-  policies, not just its name. Setup, the dashboard and the tray show the result.
+- **Firewall on by default.** A Nizho firewall zone rejects connections other
+  computers try to open to this one, except phone linking and remote login on home
+  networks while they are on, and one port while *Phone Transfer* offers a file. A port
+  opened with another program can stay open. `nizhod` checks the zone's actual rules and policies, not just
+  its name. Setup, the dashboard and the tray show the result.
 - **Encrypted DNS, with two exceptions.** On a network that blocks encrypted DNS
   (some hotels and sign-in pages), the dashboard notices that names aren't
   resolving and offers to allow unencrypted DNS **on that network only**. It then
   shows *Off on this network*, and other networks stay strict.
   The exception is the NetworkManager setting `connection.dns-over-tls=no` on
   that connection, together with the routing domain `~.` in its DNS search list.
-  With both, that network's own server is the only one asked: Quad9 is not asked
-  beside it, unless another network that was not allowed, or a VPN, is in use too. Settings
+  With both, that network's own server is the only one asked while that network carries
+  the traffic: Quad9 is not asked beside it, and the names used over a second network go to
+  it too. When another network carries the traffic, or a VPN brings its own DNS, it is not
+  asked. Settings
   names the server that is asked, and says so when a DNS server typed into the
   network's settings is not used.
   Because of that entry, NetworkManager may no longer use the domain name the
@@ -180,10 +184,35 @@ exactly that: we haven't tried it.
   network's automatic DNS turned off. `nizhod` then asks only that server there, also
   when it isn't encrypted: lookups are encrypted if the network's connection asks for it,
   or if the server was typed with its certificate's name. If it does not answer, no other
-  server is asked. Other networks keep Quad9, and when one of them is in use at the same
-  time, both are asked. While a VPN brings its own DNS for all names, only the VPN's server
+  server is asked. Other networks keep Quad9. When two networks are in use, the one that
+  carries the traffic decides which server is asked, for the names of both. While a VPN brings its own DNS for all names, only the VPN's server
   is asked. Settings shows the server and whether it is encrypted, and has a
   button that goes back to Quad9. Tested with stand-in tools, not yet in a VM or on a laptop.
+- **Your own choices stay.** A DNS server you type into a network's settings, with that
+  network's automatic DNS off, is used at once and is the only one asked there. A VPN with
+  its own DNS server comes first while it is on. A name an administrator gives this computer
+  stays, and so do temporary IPv6 addresses you turn off for a network. Settings marks each as
+  "Changed from default", tells you once, and has the way back. If your server does not answer,
+  Settings says so and offers Quad9; it never changes by itself. After going back to an earlier
+  version of Nizho, whose settings can lack a choice you made since, Settings asks if you want it
+  again, and counts it as "to decide" until you answer. That works only between versions that both have this. Nizho starts a
+  stopped firewall again, sets its default zone back, and closes the ports for Phone linking
+  (1714 to 1764, TCP and UDP) and Remote login (22, TCP) if they are opened, as a service or
+  by number, while their switch is off. A wider range that includes them stays open and is shown. It tells you, the same thing at most once in ten
+  minutes. While the switch is on, such a port that is open on networks not marked as home
+  stays open: Nizho tells you once, and Settings shows it and can close it. A port that is closed
+  on home networks while its switch is on stays closed: Nizho tells you once, the row of that switch
+  says so, and Settings can open it. Any other port that
+  is opened by number stays open too: Settings names it, says on which networks it is open and
+  whether it closes with the restart, and asks if you want to keep it. It cannot tell which app
+  uses it and cannot close it yet. A port that is saved and opens only with the next restart is shown and asked about
+  in the same way. Known limit: such a saved port of Phone linking or Remote login while its switch is off is not shown;
+  it opens with the restart, and Nizho closes it then and tells you. When a system value for DNS or temporary
+  IPv6 addresses is changed past a network's settings while Nizho runs (for example with `sysctl -w`
+  or `resolvectl`), Nizho sets it back within about a minute and tells you once for each value until the computer
+  starts again or you change that setting; each time is in the list of events. For DNS that is Nizho's file for the name
+  service, and the server in use on a network where you set your own or allowed unencrypted DNS. On other
+  networks a server set with `resolvectl` is not set back. Tested with stand-ins, not in a built image.
 - **Kernel hardening.** Stricter kernel boot options (memory wiping, lockdown in
   integrity mode, and others) and some runtime settings. User namespaces stay
   on, because Firefox's sandbox and Flatpak need them.
@@ -200,6 +229,27 @@ exactly that: we haven't tried it.
   closed, and it came back after logging in again. Not tested with a real phone.
 
 ### Desktop
+
+- **Dot style** (Settings > Appearance > Style). A second look next to the usual Nizho one, off until you choose
+  it, for Light and Dark: black and white with one mark colour (signal orange, or Nizho green), red only for
+  errors and delete buttons, the Ribbon wallpaper drawn in dots, pixel icons on rounded tiles (`Nizho-Dot`,
+  `Nizho-Dot-Dark`), the top bar clock in Nizho Dot (a heavy, round-dot version of the OFL font Doto) and Geist for
+  text. The first time you choose it, it puts a clock and eleven tiles on the desktop, as many as fit the screen;
+  the Nizho clock of a new account makes room for them. A tile you remove stays removed.
+  - *The way back.* Choosing Nizho again brings back your accent, icons, wallpaper, lock screen picture and top bar
+    clock as they were, takes only the Dot widgets away and puts the Nizho clock back in its place. A wallpaper,
+    accent or clock font you chose yourself while in Dot stays.
+  - *The tiles:* battery, power mode, analog clock, world clock, date, brightness, volume, Wi-Fi, four switches,
+    focus timer, media and privacy (the analog clock is not placed; it is in Plasma's list). They show what the system or the player reports; a value that could not be read
+    says UNKNOWN or that it is not available. Music titles are hidden while the screen is shared or when that can't
+    be told, by the same rule as the top bar. The Wi-Fi name is hidden unless you turn it on in the tile's settings, and then
+    follows the same rule.
+    While the screen is locked or one window covers it, the timer and media tiles stop waking every second.
+  - *Checked:* the drawing at display scales 1, 1.25, 1.5 and 2 with pixel tests in Light and Dark; the rules of each
+    tile as plain functions; the switch there and back with stand-ins for the desktop's tools, and in a hidden
+    Plasma session on a development computer; the Settings page in that session. *Not checked:* a built image, a
+    laptop, real changes of brightness, volume, Wi-Fi and power mode from the tiles, a live player, camera or
+    microphone, a full timer run to its notification, and a second screen.
 
 - **New setup and a Light/Dark look (Fedora 44 candidate).** A rewritten
   first-boot setup: choose Light or Dark, create your account, see where each
@@ -278,6 +328,43 @@ exactly that: we haven't tried it.
   shadow. The launcher's search field, highlights and tiles match. It is part of
   the Nizho Plasma style, so it follows Light and Dark. Tested in a VM
   (2026-10-20).
+- **Desktop widgets.** Ten cards for the desktop: Clock, Ribbon analog clock, Ribbon calendar, Ribbon world
+  clock, Battery, Power mode, Quick toggles, Ribbon timer, Media and Privacy, most in two sizes. Add them from
+  Plasma's own list: right-click the desktop, *Enter Edit Mode*, *Add or Manage Widgets*. A new account
+  starts with the clock, and files on its desktop line up from the right; an account you already have keeps its
+  desktop as it is. While an app is in front, the cards take the hue of the wallpaper instead of white or
+  black (a grey wallpaper gives the default tint); the camera, microphone and screen dots keep their colours. The world clock uses the system's own time zone data and nothing
+  is fetched: Media shows only covers that are on this computer. Media says "Title hidden" while the screen is
+  shared or recorded, or when it can't tell, as the menu does; Quick toggles then says "On" instead of the
+  Wi-Fi name. Privacy shows what the dots in the top bar
+  report, and says "Not available" when they are not running. Behind a maximised window or the lock screen,
+  Media stops asking for the position and the timer looks only about twice a minute. Tested on the build computer
+  with stand-ins, at four display scales in light and dark, and in a hidden KDE session. Not yet tested in a VM
+  or on hardware.
+- **Edit widgets.** On an account made with this version, right-click the desktop and choose *Edit widgets*. The
+  windows step aside, a grid shows, and a panel lists the ten widgets with their sizes and a preview (values in a
+  preview are examples where it says so). Drag a widget to move it, drag its corner to change its size, and press
+  the cross to remove it; Plasma then offers *Undo* for a while. The keyboard does the same: arrow keys move the
+  selected widget, Shift and arrow keys resize it, Delete removes it, Tab goes on, Esc ends. It is Plasma's own
+  desktop with one small change and our files beside it. If a new Plasma no longer fits, the account
+  gets Plasma's own desktop with the same files and widgets, and *Edit widgets* is not in the menu. If this desktop
+  does not load, the same happens about 40 seconds after sign-in; a new account's clock can be missing then. The next
+  sign-in tries it once more. New accounts also have Plasma's *Enter Edit Mode*; accounts from before keep Plasma's
+  desktop. With Dot tiles on the desktop the entry is hidden. Editing ends when the screen locks or a window opens.
+  Tried in a hidden KDE session (Plasma 6.7.4), with the way back tried by breaking it on purpose. Nizho has Plasma
+  6.8.4, on which it has not been tried. Not yet tested in a VM or on hardware.
+  - *Where they stand:* 16 px from the top bar, the dock and the sides, and 16 px from each other. A group counts from
+    the corner it is nearest to. One that is added with a click or Enter goes beside the last one: down, then into the
+    next column. While a widget is dragged the panel is away, so the cells behind it can be reached.
+  - *On another screen:* the places are kept for each screen size. On a size that is new, each group keeps its distance
+    from its corner, and a widget that would be off the screen or on another one goes to the nearest free place. What
+    you change there counts there only; back on the first size, the widgets stand where you had them. A widget
+    with no room on a small screen is not shown there, and *Edit widgets* says how many wait.
+  - *Beside files:* a widget that is added, moved or resized keeps clear of the files on the desktop, and a new file that
+    Plasma puts under a widget goes on to the next free place. Files that are there already never move. For this, files
+    on a new account's desktop are not sorted; *Icons* › *Sort By* in the desktop's menu changes it. Not covered:
+    sorted files, which Plasma moves along for each new one, and a widget and a file that are both there already, as
+    on another screen size.
 - **Lock screen picture.** The lock screen shows the desktop's picture, or one of
   your own that you choose in Settings › Appearance. It is darkened there,
   so the white clock stays readable. A picture you chose stays when you change the
@@ -297,7 +384,9 @@ exactly that: we haven't tried it.
 - **Night light.** Settings › Appearance has a switch for warmer screen colours
   from 8 pm to 6 am. KDE's own schedule looks up your location by default. This
   one uses fixed times, so the switch asks for no location (we read this in the
-  schedule library's source and did not check it with a network trace). Tested
+  schedule library's source and did not check it with a network trace). Hours, a
+  place or "all day" that you set in System Settings stay when you turn it off
+  and on again. Tested
   in a VM (2026-10-25): KWin reported Night light at 4500 K when on and 6500 K
   when off.
 - **Reduce motion.** Settings › Appearance has a switch that turns off most
@@ -316,6 +405,15 @@ exactly that: we haven't tried it.
   metadata. It limits nothing by itself and does not make an app safe. We read
   the prompt and permission text against Flathub from the build machine and did
   not run a full install. `apps/test_nizho_install.py` runs in CI. Not tested in a VM or on hardware.
+- **App Library's first page.** It shows one lead app, up to four picks with a
+  screenshot, a row of logos and what verified publishers updated lately. When you
+  open App Library, it asks Flathub for its list of apps, for updates and for the
+  screenshots on the first page (up to four). Flathub, and Fastly, the company that
+  delivers its files, see your internet address and what was asked for. The
+  screenshots are kept in the app's cache; they are not fetched on a connection
+  marked as metered, and they are not part of Nizho's image. The lead picture comes
+  with the app. Rendered in a headless preview only; not yet tested on a Nizho
+  image, in a VM or on hardware.
 - **Keyboard shortcuts page.** Meta+/ opens a list of the Nizho shortcuts and
   KDE's window, split-screen and desktop shortcuts. Each key on it was checked
   against KDE's shortcut settings or is set by an Nizho component. In a VM
@@ -381,6 +479,26 @@ exactly that: we haven't tried it.
 
 ### Working with files
 
+- **Send a file to a phone.** *Phone Transfer* in the launcher (Meta+Alt+T), or *Send to
+  phone* in Dolphin's right-click menu, sends one file to a phone on the same
+  network, with no app on the phone. The phone's camera scans a code, you choose on the computer the number
+  that phone shows, and the phone downloads the file. The code stops after one
+  download or 10 minutes. The file, its name and its preview are encrypted on
+  the way with a key that is only in the code, and the phone's page refuses a
+  file that was changed or cut short. People on the network can't read the file
+  by listening. Someone on the network who alters the connection while the page
+  loads could still read or change it. Files over 500 MiB are not sent this way.
+  Tested with automated tests on the build machine, with a
+  stand-in network and port helper, and with an attack test on one machine. An image with it has not been built or run
+  in a VM. Not yet on hardware.
+- **Quick Share, as the other way to an Android phone.** *Other ways* in *Phone Transfer*
+  offers it on networks you marked as home, and the window remembers which way you
+  chose. The phone scans the code, shows four digits, and gets the file after
+  you chose the same digits on the computer and accepted on the phone. The
+  phone that answers sees the file's name, type and size before that. iPhones use the
+  browser page. Only the images of test branches have this; the published image
+  has the browser page alone. Tested with pretend phones on a pretend network.
+  This window has not been tried with a real phone.
 - **Convert files from the right-click menu.** In Dolphin, *Convert to* turns
   pictures into PNG, JPEG, WebP or PDF, a PDF into one PNG per page or a smaller
   PDF (pictures reduced to 220, 150 or 72 dpi by level; nothing is kept if it would not be smaller),
@@ -456,6 +574,35 @@ exactly that: we haven't tried it.
   stand-in player (2026-12-23) and with Firefox 153 (2026-12-24), in a VM
   without Firefox (2026-12-25), and on one laptop with a test copy of the Firefox
   part (2026-12-25). The wait after sharing was added after that VM run.
+  The panel's Home page shows the time and the week,
+  Wi-Fi and Bluetooth with their switches, sound, screen brightness, the
+  battery with an estimated time, and a timer. The Wi-Fi network's name and a
+  connected Bluetooth device's name are hidden under the same rule as titles
+  ("Connected", "1 device"). Home was tested only in a hidden session on the
+  build computer with stand-ins for Wi-Fi, Bluetooth, sound, brightness and
+  battery (2026-12-27), not in a VM or on a laptop.
+  Clipboard shows the clipboard history that Plasma keeps, up to 12 entries, and
+  the picture that is copied now; a click pastes one into the window below.
+  Crest writes neither to the disk. An entry marked as a secret by a password
+  manager is left out; a password copied without that mark is shown like any
+  other text. Timer counts down 5, 15, 25 or 50 minutes, or a length you set on
+  its scale, up to 3 hours. The time is kept by systemd, so it also ends while
+  Crest is not running, but it does not wake a sleeping computer. Files keeps a
+  list of up to 12 dropped files, their places and the time, in
+  `~/.local/state/nizho-crest/shelf` until you remove them. A click opens a
+  file, and *Convert* hands it to the format wheel. Projects shows, for up to 12
+  folders you choose, the Git branch, the files to commit, the commits to push
+  or pull and the days with commits in the last two weeks. It asks no server:
+  what there is to pull is as old as the last fetch. System shows the battery
+  and its last hours, sound and brightness, the memory and the apps that use
+  most of it, and the processor and network of the last half minute. It keeps
+  the names of apps while the screen is shared. Privacy shows which programs use
+  the microphone, the camera or screen sharing, now and in the last 24 hours, as
+  far as the dots can see. That record is in memory only, and other programs of
+  your account can read it. Clipboard, Files and Projects show none of their
+  contents, and Privacy no program names, under the same rule as titles. These
+  six pages were tested only in hidden sessions on the build computer, not in a
+  VM or on a laptop.
 - **Edit from the right-click menu.** For a picture: *Crop* (drag the corners, or
   pick 1:1, 16:9, 3:2, 4:3 or 3:4), *Black out parts*, *Add a background* (a
   colour or gradient, and how much room to leave) and *Rotate left* or *right*.
@@ -490,8 +637,8 @@ exactly that: we haven't tried it.
   prints a recovery key once. A daily timer runs it after setup and skips the day when
   the drive is not plugged in. On battery at 20 % or less the daily run waits and starts once
   you plug in; Settings > Backup says so, and Back up now still runs. It does not back up the system, is not an offsite
-  backup, never overwrites files when restoring, shows no progress, and does not tell
-  you when a scheduled backup fails. Restoring one file means typing its path. Facts
+  backup, never overwrites files when restoring and shows no progress. When a backup
+  fails, Settings says why until one works. Restoring one file means typing its path. Facts
   and limits: [BACKUP.md](BACKUP.md). Tested on a development computer against restic
   0.19.1 with temporary folders (make a backup, delete a file, restore it, compare;
   the backup folder holds no file names or contents in the clear; a wrong key and a

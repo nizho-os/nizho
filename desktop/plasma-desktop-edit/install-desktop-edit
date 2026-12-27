@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""install-desktop-edit: puts the desktop with Nizho's "Edit widgets" beside Plasma's own, at image build.
+
+    install-desktop-edit <Plasma's desktop package> <our files> <where it goes>
+
+Our desktop is Plasma's package from the same image with one small patch to its main.qml (main.qml.patch), one more entry
+in its settings (main.xml) and our own files in contents/ui/nizho. Plasma's package is never changed. A new account gets a link to ours in its home
+(/etc/skel); when the link leads nowhere, Plasma loads its own desktop. So a patch that does not fit any more only
+takes "Edit widgets" away: nothing is installed, and the build goes on with a warning.
+
+When Plasma has a new version (the warning gives the checksum of its main.qml):
+  1. compare the old and the new contents/ui/main.qml:
+     https://invent.kde.org/plasma/plasma-desktop/-/blob/v<version>/containments/desktop/package/contents/ui/main.qml
+  2. look at what changed near AppletsLayout, its appletContainerComponent and configAction (the patched places), and
+     in plasma-workspace at components/containmentlayoutmanager (releaseSpace, positionItem, save);
+  3. try "Edit widgets" in a VM: move, resize, remove and add a widget, sign out and in;
+  4. add the version and the checksum to UPSTREAM: "read" after steps 1 and 2, "tried" after step 3.
+"""
+import hashlib
+import re
+import shutil
+import sys
+from pathlib import Path
+
+MAIN = "contents/ui/main.qml"
+SETTINGS = "contents/config/main.xml"
+# Our one setting: the places of the widgets for each screen size (KeepPlaces.qml).
+GROUP = '  <group name="General">\n'
+PLACES = """    <entry name="nizhoPlaces" type="String" hidden="true">
+      <label>Nizho: where the widgets stand, for each screen size.</label>
+    </entry>
+"""
+
+
+def patched(text, diff):
+    """The text with every hunk of a unified diff applied, or None: each hunk's old lines must be there exactly once."""
+    for hunk in re.split(r"(?m)^@@.*\n", diff)[1:]:
+        lines = hunk.splitlines(keepends=True)
+        old = "".join(l[1:] for l in lines if l[0] in " -")
+        new = "".join(l[1:] for l in lines if l[0] in " +")
+        if text.count(old) != 1:
+            return None
+        text = text.replace(old, new)
+    return text
+
+
+def main(plasma, ours, target):
+    plasma, ours, target = Path(plasma), Path(ours), Path(target)
+    source = (plasma / MAIN).read_bytes()
+    checksum = hashlib.sha256(source).hexdigest()
+    shutil.rmtree(target, ignore_errors=True)
+    text = patched(source.decode(), (ours / "main.qml.patch").read_text())
+    settings = (plasma / SETTINGS).read_text() if (plasma / SETTINGS).exists() else ""
+    if text is None or settings.count(GROUP) != 1:
+        print("::warning::Edit widgets is left out: main.qml.patch does not fit this Plasma's main.qml (%s), "
+              "or its main.xml has no place for our setting. "
+              "The steps are in install-desktop-edit." % checksum)
+        return
+    known = {row[1]: row for row in map(str.split, (ours / "UPSTREAM").read_text().splitlines()) if len(row) == 3}
+    if checksum in known and known[checksum][2] != "tried":
+        print("::warning::Edit widgets has only been compared with Plasma %s, not tried on it. "
+              "The steps are in install-desktop-edit." % known[checksum][0])
+    if checksum not in known:
+        print("::warning::Edit widgets has not been tried with this Plasma's main.qml (%s). "
+              "The steps are in install-desktop-edit." % checksum)
+    shutil.copytree(plasma, target)
+    (target / MAIN).write_text(text)
+    (target / SETTINGS).write_text(settings.replace(GROUP, GROUP + PLACES))
+    for path in sorted(ours.iterdir()):
+        if path.suffix in (".qml", ".js"):
+            (target / "contents/ui/nizho").mkdir(exist_ok=True)
+            shutil.copy(path, target / "contents/ui/nizho")
+    print("Edit widgets is installed in %s" % target)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

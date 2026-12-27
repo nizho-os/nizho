@@ -16,6 +16,7 @@ Old copies are kept, so you can get back a file you deleted last week. After eac
 
 ```
 nizho-backup setup --to /run/media/you/MyDrive/nizho-backup
+nizho-backup open --from /run/media/you/MyDrive/nizho-backup
 nizho-backup now
 nizho-backup status
 nizho-backup list
@@ -31,6 +32,10 @@ programs. `nizho-backup snapshots --json` lists the backups, newest first.
 `setup` prints a recovery key once. It also saves the key on this computer, in `~/.config/nizho/backup.key`
 (readable only by you). Write it down or keep a copy somewhere other than this computer. The backup does
 not contain its own key, so a lost key cannot be found inside it.
+`open` goes on with a backup that is already on a drive, for example after a new installation. It asks for its
+recovery key, and it only reads there. Setting up never writes over an existing backup; in Settings, choosing a
+drive that holds one asks for its key. After that, new backups are added to it, and the copies that
+are there stay (see "Whose copies").
 A daily timer runs `now` for you after setup, and does nothing when the drive is not plugged in. On battery at 20 % or less the daily run does not start; it runs once the laptop is charging, and Settings > Backup says it is waiting. A backup you start yourself always runs, and one already running is not stopped.
 `setup` refuses a backup folder inside your home folder unless you add `--allow-home`.
 
@@ -61,14 +66,67 @@ so its layout and keyboard behaviour are not visually verified.
 - If you lose the recovery key and this computer, the backup cannot be opened. That is how the
   encryption works.
 - Backup progress is not shown while it runs.
-- A scheduled backup that fails shows one notification, and `nizho-backup status` (and the Settings page)
-  says so until a backup works again. An unplugged drive is not counted as a failure. Tested with a
-  stand-in for restic; the notification has not been seen on a running Nizho.
+- A scheduled backup that fails shows one notification. An unplugged drive is not counted as a failure.
+  Tested with a stand-in for restic; the notification has not been seen on a running Nizho.
 - You restore one file or folder at a time, because the restore folder must be empty.
+
+## When a backup fails
+
+Settings and `nizho-backup status` say why, with one next step, until a backup works again: also after
+Settings was closed, and for the daily backup. Told apart are a full, missing or read-only drive, no
+permission to write, a key that does not fit or is gone, a backup that is damaged or in use, and one that
+was cut off. Anything else is called unknown. `nizho-backup status --detail` prints the exact message.
+
+It is kept in `~/.config/nizho/backup.problem`, readable only by you, because it can name your files. The
+daily run writes only the kind of failure to the system log.
+
+When files or folders could not be read, the backup is saved without them. Settings then says "Some files were
+not saved", how many, and which ones; `nizho-backup status --detail` lists them too.
+The daily run also shows one notification, and another only when other files are left out than in the last 30 days.
+
+When the drive is full, or has less than 100 MB free, the usual tidying runs first and the backup is tried once more. It
+follows the same rule as every day, so no more copies go than otherwise. If the drive is too full even for that,
+Settings says so.
+
+A file can be brought back from a drive that is full or read-only too. restic then reads without its lock; nothing is
+ever written without one.
+
+A file or folder that cannot be brought back, because the backup is damaged or the disk is full, is named, and the rest
+is put into the folder you chose, with a list in "Missing files.txt". A file that came back only in part is left out.
+
+A backup that was cut off leaves a lock in the backup folder. The next run on the same installation removes it. Any
+other lock is never removed by itself, because another computer may be using the backup at that moment. A running restic
+writes its lock anew every 5 minutes. When the same lock is still there after 11 minutes of watching, Settings says that
+the other backup did not finish and offers to remove the lock, after asking whether another computer is using the drive.
+In a terminal: `nizho-backup unlock`.
+
+## Whose copies
+
+Each installation gives itself a random name when it makes its first backup and saves its copies under it. `tidy` removes
+only copies with that name. This version never removes these: copies of another computer in the same folder, copies from before a new
+installation, and copies of the first versions of `nizho-backup`, which saved them under the computer's name. In "Get a file
+back", copies with another such name are marked "other computer or setup".
+
+They take up room until you remove them. Nizho has no button for that. On the command line:
+
+```sh
+restic -r FOLDER -p ~/.config/nizho/backup.key snapshots          # Host "nizho-...": the random name
+restic -r FOLDER -p ~/.config/nizho/backup.key forget --prune ID  # removes that copy for good
+```
+
+The random name is in `~/.config/nizho/backup.json`, with a short sum of `/etc/machine-id`. Settings that were
+carried to another computer get a new name there. A disk that was copied as a whole to a second computer
+keeps the name, so give each of the two a backup folder of its own.
+The first backup after this change reads every file again once, so it takes longer.
+
+restic reads part of the backup when it adds to it, not all of it. A backup that works does not show that
+every older copy can still be read.
 
 ## What we checked
 
 The tests make a backup, delete a file, restore it, and check that the restored copy matches. They
 also check that the backup folder does not contain your file names or contents in the clear, that a
-wrong key is refused, and that a backup folder inside your home folder is refused. They run in CI
+wrong key is refused, and that a backup folder inside your home folder is refused. A drive that is full, read-only,
+missing, damaged or has another key is tried with the real restic, on a small
+pretend drive (the full and the read-only one only where bubblewrap runs). They run in CI
 (`.github/workflows/checks.yml`) and use temporary folders, not a real external drive.

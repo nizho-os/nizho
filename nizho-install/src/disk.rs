@@ -190,6 +190,27 @@ pub fn pick_esp(esps: &[EspInfo]) -> Option<&EspInfo> {
     most_free(true).or_else(|| most_free(false))
 }
 
+/// What is known about BitLocker on a disk. blkid knows BitLocker by its own header on the
+/// partition ("-FVE-FS-"); "Unread" is a Windows data partition nothing could be read from.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Lock {
+    #[default]
+    No,
+    Yes,
+    Unread,
+}
+
+pub fn windows_lock(partitions: &[PartInfo], bitlocker: &[String]) -> Lock {
+    if !bitlocker.is_empty() {
+        Lock::Yes
+    } else if partitions.iter().any(|p| p.fs.is_none() && p.part.ptype.eq_ignore_ascii_case(MS_BASIC_DATA)) {
+        Lock::Unread
+    } else {
+        Lock::No
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Disk {
     pub path: String,
@@ -207,6 +228,12 @@ pub struct Disk {
     pub esps: Vec<EspInfo>,
     pub has_windows: bool,
     pub bitlocker: Vec<String>,
+    /// Whether BitLocker was found on this disk; see `windows_lock`.
+    #[serde(default)]
+    pub lock: Lock,
+    /// Set when Windows leaves too little free space to install beside it.
+    #[serde(default)]
+    pub room: Option<crate::plan::Room>,
     pub other_linux: Vec<String>,
     /// Holds the system that is running now (the live medium or this computer's own system).
     pub in_use: bool,
@@ -483,7 +510,8 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         Some(t) if t.label == "gpt" => gaps(t),
         _ => Vec::new(),
     };
-    Disk {
+    let lock = windows_lock(&partitions, &bitlocker);
+    let mut disk = Disk {
         path: path.to_string(),
         model,
         serial,
@@ -496,11 +524,15 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         esps,
         has_windows,
         bitlocker,
+        lock,
+        room: None,
         other_linux,
         in_use,
         fingerprint,
         fs: None,
-    }
+    };
+    disk.room = crate::plan::room_needed(&disk);
+    disk
 }
 
 /// One firmware boot entry from `efibootmgr -v`.

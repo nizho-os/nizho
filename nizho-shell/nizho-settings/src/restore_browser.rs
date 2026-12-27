@@ -70,22 +70,26 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
         generation: Cell::new(0),
     });
 
-    let header = adw::HeaderBar::new();
     let back = gtk4::Button::with_label("Back");
+    back.set_css_classes(&["b", "quiet"]);
+    back.set_valign(gtk4::Align::Center);
     back.set_sensitive(false);
-    header.pack_start(&back);
 
     let when = gtk4::DropDown::from_strings(&[]);
     when.set_hexpand(true);
     when.set_sensitive(false);
     nizho_shell_common::a11y::name_drop_down(&when, "Backup from");
     let when_label = gtk4::Label::new(Some("Backup from"));
-    when_label.add_css_class("dim-label");
+    when_label.add_css_class("pg-lo");
     let path_label = gtk4::Label::new(Some("Home folder"));
     path_label.set_xalign(0.0);
     path_label.set_wrap(true);
     path_label.set_selectable(false);
-    path_label.add_css_class("heading");
+    path_label.add_css_class("pg-bold");
+    path_label.set_hexpand(true);
+    let place = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    place.append(&back);
+    place.append(&path_label);
 
     let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     top.append(&when_label);
@@ -128,28 +132,39 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
     typed.add_css_class("flat");
     typed.add_css_class("link");
     typed.set_halign(gtk4::Align::Start);
+    let cancel = gtk4::Button::with_label("Cancel");
+    cancel.set_css_classes(&["b", "quiet"]);
+    let weak = win.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(win) = weak.upgrade() {
+            win.close();
+        }
+    });
     let restore = gtk4::Button::with_label("Restore selected");
-    restore.add_css_class("suggested-action");
+    restore.set_css_classes(&["b", "ink"]);
     restore.set_sensitive(false);
     let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     typed.set_hexpand(true);
     bottom.append(&typed);
+    bottom.append(&cancel);
     bottom.append(&restore);
 
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    body.set_margin_start(16);
-    body.set_margin_end(16);
-    body.set_margin_top(12);
-    body.set_margin_bottom(16);
+    body.set_margin_start(24);
+    body.set_margin_end(24);
+    body.set_margin_top(24);
+    body.set_margin_bottom(20);
+    let title = crate::parts::heading("Get a file back", "t-name");
+    let about = crate::parts::paragraph("Tick what you want. Next you choose an empty folder for the older copies. Your current files are not changed.", "pg-lo");
+    body.append(&title);
+    body.append(&about);
     body.append(&top);
-    body.append(&path_label);
+    body.append(&place);
     body.append(&stack);
     body.append(&bottom);
 
-    let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    outer.append(&header);
-    outer.append(&body);
-    win.set_content(Some(&outer));
+    body.add_css_class("b-page");
+    win.set_content(Some(&body));
 
     let show_message = {
         let (stack, message) = (stack.clone(), message.clone());
@@ -315,11 +330,12 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                 Ok(s) if s.is_empty() => show_message("There are no backups yet. Back up now first."),
                 Ok(s) => {
                     let now = today();
-                    let labels: Vec<String> = s.iter().map(|x| backup::friendly_time(&x.time, now)).collect();
+                    let labels: Vec<String> = s.iter().map(|x| backup::snap_label(x, now)).collect();
                     let refs: Vec<&str> = labels.iter().map(|x| x.as_str()).collect();
+                    let first = backup::first_choice(&s);
                     *st.snaps.borrow_mut() = s;
                     when.set_model(Some(&gtk4::StringList::new(&refs)));
-                    when.set_selected(0);
+                    when.set_selected(first as u32);
                     when.set_sensitive(true);
                     load();
                 }

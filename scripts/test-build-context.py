@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -70,6 +71,50 @@ class BuildContextTests(unittest.TestCase):
                 if "/" not in flat and not flat.startswith("**") and fnmatch.fnmatch(top, flat):
                     hidden.append(f"line {n}: {src} matches {p}")
         self.assertEqual(hidden, [])
+
+    def test_quick_share_is_built_only_when_asked_for(self):
+        text = (ROOT / "Containerfile").read_text()
+        self.assertEqual(re.findall(r"^ARG NIZHO_QUICK_SHARE.*", text, re.M), ["ARG NIZHO_QUICK_SHARE=0"])
+        self.assertEqual(re.findall(r"^COPY .*/quick.*", text, re.M), ["COPY --from=shell-builder /quick/ /"])
+        self.assertNotIn("nizho-send-quick", text.split("AS applib-builder")[1], "only /quick brings it into the image")
+        step = re.search(r"^ARG NIZHO_QUICK_SHARE=0\nRUN ((?:.*\\\n)*.*)", text, re.M).group(1)
+        for value, features, files in (
+                ("0", False, []),
+                ("1", True, ["libexec/nizho-send-quick", "share/licenses/nizho-send-quick/NOTICE.md",
+                             "share/licenses/nizho-send-quick/THIRD-PARTY-LICENSES.txt"]),
+                ("yes", None, [])):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
+                folder = Path(folder)
+                (folder / "build/target/release").mkdir(parents=True)
+                (folder / "build/nizho-send-quick").symlink_to(ROOT / "nizho-shell/nizho-send-quick")
+                cargo = folder / "cargo"
+                cargo.write_text(f'#!/bin/sh\necho "$*" >> {folder}/log\n: > target/release/nizho-send-quick\n')
+                cargo.chmod(0o755)
+                done = subprocess.run(["sh", "-c", step.replace(" /quick/", f" {folder}/quick/")], cwd=folder / "build",
+                                      env={"PATH": f"{folder}:/usr/bin:/bin", "NIZHO_QUICK_SHARE": value}, capture_output=True)
+                self.assertEqual(done.returncode, 1 if features is None else 0, done.stderr)
+                log = (folder / "log").read_text() if (folder / "log").exists() else ""
+                self.assertEqual("quick-share" in log, bool(features), log)
+                usr = folder / "quick/usr"
+                self.assertEqual(sorted(str(f.relative_to(usr)) for f in usr.rglob("*") if f.is_file()), files)
+
+    def test_only_test_branches_get_quick_share(self):
+        """The build step of image.yml, run with a pretend podman."""
+        workflows = ROOT / ".github" / "workflows"
+        self.assertEqual([f.name for f in workflows.glob("*.yml") if "QUICK_SHARE" in f.read_text()], ["image.yml"])
+        text = (workflows / "image.yml").read_text()
+        self.assertEqual(text.count("podman build"), 1)
+        step = re.search(r"      - name: Build\n(?:        #.*\n)*        run: \|\n((?:          .*\n)+)", text).group(1)
+        step = re.sub(r"\$\{\{.*?\}\}", "x", step)
+        for ref, value in (("refs/heads/main", 0), ("refs/pull/12/merge", 0), ("refs/heads/feat/test/x", 0), ("refs/heads/tests", 0),
+                           ("refs/tags/test/1", 0), ("refs/heads/test/nizho-30dec", 1), ("refs/heads/test/start-1", 1)):
+            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as folder:
+                sudo = Path(folder) / "sudo"
+                sudo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+                sudo.chmod(0o755)
+                said = subprocess.run(["bash", "-e", "-c", step], env={"PATH": f"{folder}:/usr/bin:/bin", "GITHUB_REF": ref},
+                                      capture_output=True, text=True, check=True).stdout.splitlines()
+                self.assertEqual([s for s in said if "QUICK_SHARE" in s], [f"NIZHO_QUICK_SHARE={value}"])
 
     def test_the_paths_the_workflows_pass_to_shellcheck_exist(self):
         bad = []

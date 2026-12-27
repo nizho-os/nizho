@@ -1,0 +1,25 @@
+# What the pages of the open panel show, one class each, with no look in it (see the .h files).
+# A test is built with each of them in harness builds.
+function(crest_data name)
+    cmake_parse_arguments(A "" "" "SOURCES;LIBS;DEFS" ${ARGN})
+    target_sources(nizho-crest PRIVATE ${A_SOURCES})
+    target_link_libraries(nizho-crest PRIVATE ${A_LIBS})
+    target_compile_definitions(nizho-crest PRIVATE ${A_DEFS})
+    if(CREST_TEST_HOOKS)
+        qt_add_executable(tst_${name} tests/tst_${name}.cpp media.cpp media.h data/paths.cpp data/box.cpp ${A_SOURCES})
+        target_link_libraries(tst_${name} PRIVATE Qt6::Quick Qt6::DBus Qt6::Test ${A_LIBS})
+        target_compile_definitions(tst_${name} PRIVATE CREST_TEST_HOOKS CREST_APP="${CREST_APP}"
+            CREST_PRIVACY_BUS="${CREST_PRIVACY_BUS}" CREST_PRIVACY_PATH="${CREST_PRIVACY_PATH}" ${A_DEFS})
+    endif()
+endfunction()
+
+target_sources(nizho-crest PRIVATE data/paths.cpp data/box.cpp)
+crest_data(projects SOURCES data/projects.cpp data/projects.h DEFS CREST_SHELL_RUN="${CREST_SHELL_RUN}")
+if(NOT DEFINED CREST_WHEEL_BUS)
+    set(CREST_WHEEL_BUS "org.${CREST_BRAND}.Wheel")
+endif()
+target_sources(nizho-crest PRIVATE data/pictures.cpp)
+crest_data(shelf SOURCES data/shelf.cpp data/shelf.h DEFS CREST_WHEEL_BUS="${CREST_WHEEL_BUS}" CREST_SHELL_RUN="${CREST_SHELL_RUN}")
+if(CREST_TEST_HOOKS)
+    target_sources(tst_shelf PRIVATE data/pictures.cpp)
+endif()

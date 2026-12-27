@@ -35,6 +35,9 @@ pub const REMOTE_OFF: &str = "Off. No other computer can sign in to this one.";
 pub const REMOTE_ON_KEYS: &str = "On, on home networks only. Computers with a key you added can sign in.";
 pub const REMOTE_ON_PASSWORDS: &str = "On, on home networks only. Computers with a key you added, or anyone \
 who knows an account's password, can sign in.";
+/// Closed by somebody while this is on (nizhod/src/enforcers/firewall.rs).
+pub const REMOTE_ON_PORT_CLOSED: &str = "On, but the firewall's port for it is closed on home networks, so no other \
+computer can sign in. Nizho leaves it closed.";
 pub const REMOTE_NO_HOME: &str = " No network is marked as home yet, so nothing can connect.";
 pub const REMOTE_TIMER: &str = " It turns itself off within an hour.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).

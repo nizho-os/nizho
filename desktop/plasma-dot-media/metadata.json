@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Multimedia",
+        "Description": "The media player that is playing, with its track, its artist, how far into the track it is, and previous, play or pause and next. It shows only what the player itself reports.",
+        "Icon": "media-playback-start",
+        "Id": "org.nizho.dot.media",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot media",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -12,7 +12,8 @@ Item {
     function s(v) { return Math.round(v * shell.dpr) / shell.dpr }
 
     readonly property bool music: !!media && media.live
-    readonly property bool known: music && !media.hidden && media.length > 0 && media.hasPosition
+    readonly property bool low: !!shell.low      // the battery: it wins over the place in the song
+    readonly property bool known: music && !low && !media.hidden && media.length > 0 && media.hasPosition
     readonly property real w: s(music ? size.musicW : size.w)
     readonly property real h: s(size.h)
     readonly property real rim: height - h             // what the window has below the line
@@ -47,7 +48,7 @@ Item {
         x: line.x0; y: line.y0; width: line.w; height: line.h
         topLeftRadius: line.shell.onBar ? 2 : 0; topRightRadius: topLeftRadius
         bottomLeftRadius: line.shell.onBar ? 0 : 2; bottomRightRadius: bottomLeftRadius
-        color: line.look.ink2
+        color: line.low ? line.look.warn : line.look.ink2
     }
     Box {
         dpr: line.shell.dpr

@@ -2,7 +2,8 @@
 """Crest at the top edge with a real Plasma panel, in a hidden KWin session of its own.
 
   cmake -S desktop/kwin-crest-edge -B EDGE -DNIZHO_TEST_HAND=ON && cmake --build EDGE
-  cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON && cmake --build CREST
+  cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON -DCREST_SYSTEMD_RUN=/usr/bin/true \
+        -DCREST_SYSTEMCTL=/usr/bin/true && cmake --build CREST
   scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR]
 
 With only EDGE it checks the plugin, with stand-ins for Crest and the dots. With the two programs it
@@ -20,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -87,6 +89,38 @@ def stand_in(name, path, props):
     loop.run()
 
 
+def upower():
+    """UPower on the test bus: a battery at 80 %, on battery. Lines on stdin: {"Percentage": 18} or {"OnBattery": false}."""
+    from gi.repository import Gio, GLib
+    if "/tmp/" not in os.environ.get("DBUS_SESSION_BUS_ADDRESS", ""):
+        sys.exit("refusing: not a test bus")
+    name, root = "org.freedesktop.UPower", "/org/freedesktop/UPower"
+    parts = {root: (name, {"OnBattery": GLib.Variant("b", True)}),
+             root + "/devices/DisplayDevice": (name + ".Device", {"IsPresent": GLib.Variant("b", True), "Type": GLib.Variant("u", 2),
+                                                                  "State": GLib.Variant("u", 2), "Percentage": GLib.Variant("d", 80.0)})}
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    for path, (iface, props) in parts.items():
+        xml = "<node><interface name='%s'>%s</interface></node>" % (iface, "".join(
+            "<property name='%s' type='%s' access='read'/>" % (k, v.get_type_string()) for k, v in props.items()))
+        bus.register_object(path, Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0], None, lambda _c, _s, p, _i, key: parts[p][1][key], None)
+    Gio.bus_own_name_on_connection(bus, name, 0, lambda *a: print("ready", flush=True), lambda *a: None)
+
+    def line(ch, _c):
+        text = ch.readline()
+        if not text:
+            loop.quit()
+            return False
+        for k, v in json.loads(text).items():
+            for path, (iface, props) in parts.items():
+                if k in props:
+                    props[k] = GLib.Variant(props[k].get_type_string(), v)
+                    bus.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged", GLib.Variant("(sa{sv}as)", (iface, {k: props[k]}, [])))
+        return True
+    loop = GLib.MainLoop()
+    GLib.io_add_watch(GLib.IOChannel.unix_new(0), GLib.IO_IN | GLib.IO_HUP, line)
+    loop.run()
+
+
 class Desk(live.Session):
     """KWin with our plugin, our script and the test hand, and a real plasmashell with one Nizho bar."""
 
@@ -102,8 +136,13 @@ class Desk(live.Session):
             share = s.env["XDG_DATA_HOME"]
             shutil.copytree(ROOT / "desktop/nizho-crest/kwin-script", share + "/kwin/scripts/nizho-crest-cover")
             shutil.copytree(ROOT / "desktop/plasma-statuspill", share + "/plasma/plasmoids/org.nizho.statuspill")
+            # The helper of this tree: the one in /usr/libexec is only in the image.
+            helper = shutil.copy(ROOT / "system/nizho-shell-run", self.home)
+            choice = Path(share, "plasma/plasmoids/org.nizho.statuspill/contents/ui/BarChoice.qml")
+            choice.write_text(choice.read_text().replace("/usr/libexec/nizho-shell-run", helper))
             motion = os.path.join(s.home, "qml/org/nizho/motion")
             shutil.copytree(ROOT / "desktop/nizho-motion", motion)
+            shutil.copytree(ROOT / "desktop/plasma-dot-common", os.path.join(s.home, "qml/org/nizho/dot"))   # the pill's marks
             s.env["QML_IMPORT_PATH"] = os.path.join(s.home, "qml")
         super().__init__(outputs, prepare)
         self.outs = {}
@@ -210,7 +249,7 @@ def edge_checks(edge):
         crest = s.stand(CREST, TakesPush=False)
         dots = s.stand(DOTS, Bars=["Virtual-0"])
         time.sleep(0.5)
-        check(s.hidden() == (True, True), "Crest does not take pushes (the default): the reveal edge stays")
+        check(s.hidden() == (True, True), "Crest says it takes no pushes: the reveal edge stays")
         s.push()
         check(s.until(lambda: not s.hidden()[0], 1) and not s.calls(CREST, "Push"), "the push brings the bar and Crest hears nothing")
         s.until(lambda: s.hidden() == (True, True), 6)
@@ -422,17 +461,19 @@ def crest_checks(edge, crest, dots):
 
         # ---- nobody chose anything ----
         w = s.window("max")
-        check(bool(s.until(lambda: s.hidden() == (True, True))), "no choice made: the bar hides with Plasma's reveal edge")
+        check(bool(s.until(lambda: s.hidden() == (True, False))), "no choice made: the bar hides and its edge is Crest's (%s)" % s.bars())
         s.push()
-        check(bool(s.until(lambda: not s.hidden()[0], 1)), "the push brings the bar")
-        s.until(lambda: s.hidden() == (True, True), 6)
+        check(bool(s.until(lambda: live.tab_shown(s), 1)) and s.hidden()[0], "the push brings Crest's tab, the bar stays hidden")
+        s.hand("Move", 200, 800)
+        s.until(lambda: not live.tab_shown(s), 6)
         p = live.player(s, "one", length=200000000, status="Playing")
         check(bool(s.until(lambda: live.tab_shown(s), 5)), "something plays: the tab is there by itself")
         time.sleep(0.6)
-        check(not windows(s, LINE, shown=False) and not last(s, "line") and s.hidden() == (True, True) and prop(s, CREST, "TakesPush") is False,
-              "no line window was ever made, and the reveal edge is still Plasma's")
+        check(not windows(s, LINE, shown=False) and not last(s, "line") and s.hidden() == (True, False) and prop(s, CREST, "TakesPush") is True,
+              "no line window was ever made, and the edge of the hidden bar is Crest's")
         s.push()
-        check(bool(s.until(lambda: not s.hidden()[0], 1)) and not last(s, "push"), "the push still brings the bar, Crest hears nothing")
+        check(bool(s.until(lambda: last(s, "push"), 1)) and s.hidden()[0] and live.tab_shown(s), "the push opens Crest, the bar stays hidden")
+        s.hand("Move", 200, 800)
         s.stop(w)
         s.until(lambda: not s.hidden()[0])
 
@@ -463,8 +504,7 @@ def crest_checks(edge, crest, dots):
         check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 4)), "and then it goes back by itself")
         s.push()
         s.hand("Move", 960, 12)
-        time.sleep(5)
-        check(live.tab_shown(s) and not s.panel_open(), "with the pointer on it, it stays and does not open")
+        check(bool(s.until(s.panel_open, 2)), "with the pointer held on it, the panel opens")
         s.hand("Move", 200, 800)
         check(bool(s.until(lambda: not live.tab_shown(s), 2)), "the pointer leaves: it goes back")
         s.push()
@@ -478,6 +518,58 @@ def crest_checks(edge, crest, dots):
         s.until(lambda: not s.panel_open(), 3)
         s.test("Toggle") if s.panel_open() else None
         check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)), "the panel closes: nothing but the line is left")
+        # the gear: 44 px from the right wall, 313 down (the bar is hidden, so the panel hangs from the top edge)
+        s.toggle_and_settle()
+        s.hand("Move", 960 + 460 - 44, 313)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(lambda: last(s, "open"), 2)) and last(s, "open").get("what") == "settings" and last(s, "open").get("known")
+              and bool(s.until(lambda: not s.panel_open(), 2)), "a click on the gear asks for Settings and the panel closes")
+        s.hand("Move", 200, 800)
+        s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)
+        # the timer: its icon in the strip, wherever that is, then "15", the second length. It goes on until the end of this test.
+        def timer():
+            try:
+                return json.loads(Path(s.rt, "nizho-crest", "timer.json").read_text())
+            except (OSError, ValueError):
+                return {}
+        s.toggle_and_settle()
+        for x, y in ((960 - 460 + 44 + 48 * re.findall(r'{ id: "(\w+)"', (ROOT / "desktop/nizho-crest/qml/looks/nizho/pages.js").read_text()).index("timer"), 313), (960 - 460 + 582 + 62 + 26, 66)):
+            s.hand("Move", x, y)
+            s.hand("Button", "true")
+            s.hand("Button", "false")
+            time.sleep(1)
+        check(timer().get("length") == 900 and 890 < timer()["end"] / 1000 - time.time() <= 900, "two clicks set the timer to 15 minutes (%s)" % timer())
+        ends = timer().get("end")
+        # the line of the song on Home: 437 px from the left wall, 212 wide, 147 down; the player's own words for what it was asked
+        def asked(p):
+            said = select.select([p.stdout], [], [], 2)[0]
+            return os.read(p.stdout.fileno(), 4096).decode().split() if said else []
+        s.stop(p)      # it plays, so Crest would show it and not a paused one
+        for odd in (False, True):
+            song = live.player(s, "seek%d" % odd, length=212000000, status="Paused", oddtrack=odd)
+            time.sleep(1)
+            s.hand("Move", 960 - 460 + 44, 313)
+            s.hand("Button", "true")
+            s.hand("Button", "false")
+            time.sleep(1)
+            s.hand("Move", 960 - 460 + 437 + 40, 147)
+            s.hand("Button", "true")
+            s.hand("Move", 960 - 460 + 437 + 90, 150)
+            s.hand("Move", 960 - 460 + 437 + 60, 150)
+            time.sleep(0.3)
+            early = select.select([song.stdout], [], [], 0)[0]
+            s.hand("Button", "false")
+            want = ["Seek", "-46000000"] if odd else ["SetPosition", "/track/1", "60000000"]
+            got = asked(song)
+            check(not early and len(got) == len(want) and got[:-1] == want[:-1] and abs(int(got[-1]) - int(want[-1])) <= 1500000 and not asked(song),
+                  "the song's knob, dragged and let go: the player is asked once, at the end (%s, wanted %s)" % (" ".join(got), " ".join(want)))
+            song.kill()
+            time.sleep(0.5)
+        p = live.player(s, "one", length=200000000, status="Playing")
+        s.test("Toggle")
+        s.hand("Move", 200, 800)
+        s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)
 
         # ---- fifty throws at the edge, as a mouse sends them ----
         n = len([e for e in s.events() if e["ev"] == "push"])
@@ -531,6 +623,10 @@ def crest_checks(edge, crest, dots):
         check(bool(s.until(lambda: windows(s, PLATE) == {(920.0, 0.0, 80.0, 16.0)}, 4)), "three kinds: three dots (%s)" % windows(s, PLATE))
         capture(s)
         check(bool(s.until(lambda: not windows(s, PLATE) and windows(s, LINE), 4)), "nothing is captured: the line is back")
+        told = json.loads(prop(s, DOTS, "History") or "{}")
+        uses = sorted((u["kind"], u["to"] >= u["from"] > 0) for u in told.get("uses", []))
+        check(uses == [("camera", True), ("microphone", True), ("screen", True)] and 0 < told["since"] <= min(u["from"] for u in told["uses"]) and told["unchecked"] == [],
+              "the dots still know who captured what and when (%s)" % told)
 
         # ---- full screen ----
         f = s.window("full")
@@ -552,8 +648,39 @@ def crest_checks(edge, crest, dots):
 
         # ---- nothing plays ----
         p.kill()
-        check(bool(s.until(lambda: prop(s, CREST, "TakesPush") is False and s.hidden() == (True, True) and windows(s, LINE), 8)),
-              "nothing plays: the line stays, and the push brings the bar")
+        time.sleep(1.5)
+        check(windows(s, LINE) and prop(s, CREST, "TakesPush") is True and s.hidden() == (True, False), "nothing plays: the line stays, and the push is still Crest's")
+        s.push()
+        check(bool(s.until(lambda: live.tab_shown(s) and {g[1] for g in windows(s, TAB)} == {0.0}, 1)) and s.hidden()[0], "the push brings the tab with the time, the bar stays hidden")
+        check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 6)), "and it goes back to the line")
+        q = live.player(s, "late", length=200000000, status="Paused")
+        time.sleep(0.5)
+        s.push()
+        s.hand("Move", 960, 12)
+        time.sleep(0.6)
+        live.send(q, set={"status": "Playing"})
+        time.sleep(0.5)
+        q.kill()
+        time.sleep(1)
+        check(live.tab_shown(s), "music that starts and ends in the meantime does not take the tab with the time away")
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(s.panel_open, 2)), "a click on it opens the panel")
+        # ---- the bar comes back and goes again with the button in the panel ----
+        hiding = lambda: s.script("panels().forEach(function(p){if(p.location=='top')print(p.hiding)})")
+        time.sleep(1)
+        s.hand("Move", 1288, 315)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(lambda: not s.hidden()[0] and "none" in hiding(), 3)), "Show top bar: the bar is there and stays (%s, %s)" % (s.hidden(), hiding()))
+        time.sleep(0.6)
+        s.hand("Move", 1288, 315 + 36)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(lambda: s.hidden()[0] and "dodgewindows" in hiding(), 5)), "Hide top bar: it hides the way it did before (%s, %s)" % (s.hidden(), hiding()))
+        s.test("Toggle") if s.panel_open() else None
+        s.hand("Move", 200, 600)
+        check(bool(s.until(lambda: not live.tab_shown(s) and windows(s, LINE) and s.hidden() == (True, False), 8)), "the panel closes: the line, and the edge without Plasma's reveal")
         time.sleep(1)
         frames, ms = cost(10)
         check(frames == 0 and ms <= 20, "at rest: %d frames in 10 s, %.0f ms" % (frames, ms))
@@ -569,14 +696,14 @@ def crest_checks(edge, crest, dots):
 
         # ---- back to the default, and what an odd file does ----
         p = live.player(s, "two", length=200000000, status="Playing")
-        s.until(lambda: prop(s, CREST, "TakesPush") is True, 5)
+        time.sleep(1.5)
         rest(s, "something")
-        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, True), 3)),
+        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, False), 3)),
               "an unknown word: as if nothing was chosen, with music the tab, no line window")
         rest(s, "always")
         check(bool(s.until(lambda: windows(s, LINE) and s.hidden() == (True, False), 3)), "always again")
         rest(s, None)
-        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, True), 3)), "the file is gone: the default")
+        check(bool(s.until(lambda: not windows(s, LINE, shown=False) and live.tab_shown(s) and s.hidden() == (True, False), 3)), "the file is gone: the default")
         rest(s, "always")
         check(bool(s.until(lambda: windows(s, LINE), 3)), "a new file is seen too")
 
@@ -586,6 +713,8 @@ def crest_checks(edge, crest, dots):
         check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "Crest is killed: the push is Plasma's")
         s.start_crest(crest)
         check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 8)), "started again: it knows the bar is hidden (%s)" % windows(s, LINE))
+        time.sleep(1)
+        check(ends and timer().get("end") == ends, "and it still has the timer (%s)" % timer())
         warn = [e for e in s.events() if e["ev"] in ("qt-warning", "qt-error", "qml-error")]
         check(not warn, "no Qt or QML warnings (%s)" % (warn[0] if warn else "none"))
 
@@ -673,6 +802,37 @@ def line_pixels(edge, crest, dots):
             h = int(3 * scale + 0.5)
             check(len(set(rows[:h])) == 1 and rows[h] != rows[0] and len(set(rows[h:-1])) == 1 and rows[-1] == (0xe4, 0xe6, 0xea),
                   "%s: %d rows of line, %d of rim, then the window (%s)" % (scale, h, round(4 * scale) - h, " ".join("%02x%02x%02x" % r for r in rows)))
+
+        # ---- a low battery (at 200 %: the line is 192 or 400 pixels wide around the middle, 960) ----
+        def ends(colour):
+            """How wide the line of this colour is in its second row, 0 for none."""
+            path = os.path.join(s.home, "low.png")
+            shot(s, path)
+            im = Image.open(path).convert("RGB")
+            return sum(im.getpixel((x, 1)) == colour for x in range(im.width))
+        warn, ink = (0xb4, 0x53, 0x09), rows[0]
+        power = s.spawn("upower", sys.executable, os.path.abspath(__file__), "--upower", stdin=subprocess.PIPE)
+        say = lambda **k: (power.stdin.write((json.dumps(k) + "\n").encode()), power.stdin.flush(), time.sleep(0.6))
+        s.until(lambda: "ready" in s.out("upower"))
+        time.sleep(0.5)
+        check(ends(ink) == 192 and ends(warn) == 0, "the battery is at 80 %: the line as ever")
+        say(Percentage=20.0)
+        check(ends(warn) == 192 and ends(ink) == 0, "20 %, on battery: the line takes the warning colour")
+        n = len([e for e in s.events() if e["ev"] == "lineFrame"])
+        say(Percentage=19.0)
+        time.sleep(5)
+        check(len([e for e in s.events() if e["ev"] == "lineFrame"]) == n, "and stands still: nothing is drawn in 5 s, nor for the next percent")
+        p = live.player(s, "one", length=200000000, status="Playing")
+        time.sleep(1.5)
+        check(ends(warn) == 400, "music: longer, all of it in the warning colour (%d)" % ends(warn))
+        p.kill()
+        time.sleep(1.5)
+        say(OnBattery=False)
+        check(ends(ink) == 192 and ends(warn) == 0, "the charger is in: as before")
+        say(OnBattery=True)
+        power.kill()
+        time.sleep(1)
+        check(ends(warn) == 0, "nobody tells about the battery: no warning")
     finally:
         keep(s)
         s.close()
@@ -716,6 +876,12 @@ def pictures(edge, crest, dots, to):
                 live.send(p, set={"status": "Stopped"})
                 time.sleep(6)
                 shot(s, name("line"))
+                s.push(int(960 / float(scale)))
+                s.hand("Move", int(960 / float(scale)), 12)
+                time.sleep(0.8)
+                shot(s, name("tab-time"))
+                s.hand("Move", 200, 400)
+                time.sleep(1)
                 s.stop(w)
                 time.sleep(1.5)
                 shot(s, name("bar"))
@@ -738,6 +904,9 @@ def keep(s):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--stand-in":
         stand_in(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] == "--upower":
+        upower()
         return 0
     args = sys.argv[1:]
     to = args[args.index("--pictures") + 1] if "--pictures" in args else None

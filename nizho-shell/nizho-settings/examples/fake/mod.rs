@@ -21,7 +21,8 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// `devices`, `long`, `none` or `unreadable`.
+    /// `devices`, `long`, `none` or `unreadable`; else a laptop as in the approved pictures: `speaker`,
+    /// `gone`, `buds`, `muted`, `apps`, `mic`, `silent` or `quiet`.
     pub fn new(view: &str) -> Sound {
         Sound { view: view.into() }
     }
@@ -33,6 +34,9 @@ impl Sound {
         let core = r#"{"id":0,"type":"PipeWire:Interface:Core"}"#.to_string();
         if self.view == "none" {
             return graph::parse(&format!("[{core}]"));
+        }
+        if !matches!(self.view.as_str(), "devices" | "long") {
+            return laptop(&self.view);
         }
         let node = |id: u32, name: &str, words: &str, class: &str, form: &str, volume: f64, extra: &str| {
             let cubed = volume.powi(3);
@@ -56,6 +60,57 @@ impl Sound {
         ];
         graph::parse(&format!("[{}]", objects.join(",")))
     }
+}
+
+/// A laptop's own sound card with three screen sockets and one microphone socket.
+fn laptop(view: &str) -> Result<Graph, String> {
+    let route = |direction: &str, at: u32, words: &str, kind: &str, available: &str| {
+        format!(r#"{{"direction":"{direction}","device":{at},"devices":[{at}],"description":"{words}","available":"{available}","info":[1,"port.type","{kind}"]}}"#)
+    };
+    let routes = [
+        route("Output", 1, "Speaker", "speaker", "unknown"),
+        route("Output", 2, "HDMI / DisplayPort 1", "hdmi", "no"),
+        route("Output", 3, "HDMI / DisplayPort 2", "hdmi", "no"),
+        route("Output", 4, "HDMI / DisplayPort 3", "hdmi", "no"),
+        route("Input", 6, "Digital Microphone", "mic", "unknown"),
+        route("Input", 7, "Stereo Microphone", "mic", "no"),
+    ]
+    .join(",");
+    let node = |id: u32, name: &str, words: &str, class: &str, volume: Option<f64>, muted: bool, extra: &str| {
+        let level = volume.map(|v| format!(r#","channelVolumes":[{}]"#, v.powi(3))).unwrap_or_default();
+        format!(r#"{{"id":{id},"type":"PipeWire:Interface:Node","info":{{"state":"running","props":{{"node.name":"{name}","node.description":"{words}","media.class":"{class}","object.serial":{id}{extra}}},"params":{{"Props":[{{"mute":{muted}{level}}}]}}}}}}"#)
+    };
+    let part = |at: u32| format!(r#","device.id":30,"card.profile.device":{at},"audio.channels":2,"audio.position":"FL,FR""#);
+    let link = |from: u32, to: u32| format!(r#"{{"id":{},"type":"PipeWire:Interface:Link","info":{{"output-node-id":{from},"input-node-id":{to}}}}}"#, 900 + from);
+    let full = "Raptor Lake-P/U/H cAVS";
+    let sink = if view == "gone" { "alsa.hdmi1" } else { "alsa.speaker" };
+    let mut objects = vec![
+        r#"{"id":0,"type":"PipeWire:Interface:Core"}"#.to_string(),
+        format!(r#"{{"id":1,"type":"PipeWire:Interface:Metadata","props":{{"metadata.name":"default"}},"metadata":[{{"key":"default.audio.sink","value":{{"name":"{sink}"}}}},{{"key":"default.audio.source","value":{{"name":"alsa.dmic"}}}}]}}"#),
+        format!(r#"{{"id":30,"type":"PipeWire:Interface:Device","info":{{"props":{{"media.class":"Audio/Device","device.bus":"pci","device.form-factor":"internal"}},"params":{{"Route":[{routes}],"EnumRoute":[{routes}]}}}}}}"#),
+        node(10, "alsa.speaker", &format!("{full} Speaker"), "Audio/Sink", Some(0.7), view == "muted", &part(1)),
+    ];
+    for n in 1..=3 {
+        objects.push(node(10 + n, &format!("alsa.hdmi{n}"), &format!("{full} HDMI / DisplayPort {n} Output"), "Audio/Sink", Some(1.0), false, &part(1 + n)));
+    }
+    if view != "quiet" {
+        let level = (view != "silent").then_some(1.0);
+        objects.push(node(20, "alsa.dmic", &format!("{full} Digital Microphone"), "Audio/Source", level, false, &part(6)));
+        objects.push(node(21, "alsa.mic", &format!("{full} Stereo Microphone"), "Audio/Source", Some(1.0), view == "mic", &part(7)));
+    }
+    if view == "buds" {
+        objects.push(node(40, "bluez_output.buds", "Mullai Buds", "Audio/Sink", Some(0.4), false,
+                          r#","device.bus":"bluetooth","device.form-factor":"headphone","audio.channels":2,"audio.position":"FL,FR""#));
+    }
+    if matches!(view, "apps" | "muted") {
+        objects.push(node(50, "ff", "ff", "Stream/Output/Audio", Some(0.6), false, r#","application.name":"Firefox""#));
+        objects.push(link(50, 10));
+    }
+    if view == "muted" {
+        objects.push(node(51, "chat", "chat", "Stream/Output/Audio", Some(0.8), true, r#","application.name":"Sangam Chat""#));
+        objects.push(link(51, 10));
+    }
+    graph::parse(&format!("[{}]", objects.join(",")))
 }
 
 impl SoundBackend for Sound {
@@ -179,6 +234,24 @@ impl PrivacyBackend for Privacy {
     }
     fn networks(&self) -> Nets {
         Nets { list: vec![Net { dev: "wlan0".into(), name: "Home-5G".into(), uuid: "u1".into(), main: true, open: Some(false) }], server: "dns.quad9.net".into(), ..Default::default() }
+    }
+    fn use_temporary_addresses(&self, _: &Net) -> Result<(), String> {
+        Ok(())
+    }
+    fn choose_again(&self, _: &str, _: Option<&Net>) -> Result<(), String> {
+        Ok(())
+    }
+    fn keep_open(&self, _: &[String]) -> Result<(), String> {
+        Err("preview".into())
+    }
+    fn close_ports(&self) -> Result<(), String> {
+        Err("preview".into())
+    }
+    fn open_ports(&self) -> Result<(), String> {
+        Err("preview".into())
+    }
+    fn forget_choice(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
     }
     fn use_default_name(&self) -> Result<(), String> {
         Ok(())

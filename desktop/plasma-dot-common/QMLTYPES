@@ -1,0 +1,16 @@
+org/kde/plasma/private/battery BatteryControlModel hasInternalBatteries percent state pluggedIn smoothedRemainingMsec chargeStopThreshold
+org/kde/plasma/private/batterymonitor PowerProfilesControl isPowerProfileDaemonInstalled profiles activeProfile profileHolds degradationReason inhibitionReason profileError setProfile
+org/kde/plasma/clock Clock dateTime trackSeconds timeZone timeZoneOffset
+org/kde/plasma/workspace/timezoneselector TimeZoneUtils availableTimeZoneIds
+org/kde/plasma/private/brightnesscontrolplugin ScreenBrightnessControl displays isBrightnessAvailable setBrightness
+org/kde/kitemmodels KRoleNames role
+org/kde/plasma/networkmanagement NetworkModel delayModelUpdates
+org/kde/plasma/networkmanagement EnabledConnections wirelessEnabled wirelessHwEnabled
+org/kde/plasma/networkmanagement AvailableDevices wirelessDeviceAvailable
+org/kde/plasma/private/brightnesscontrolplugin NightLightInhibitor inhibited toggleInhibition
+org/kde/plasma/networkmanagement Handler enableWireless
+org/kde/plasma/workspace/dbus Plasma::DBusProperties properties
+org/kde/notification KNotification componentName eventId iconName title text sendEvent
+org/kde/plasma/workspace/dbus DBusServiceWatcher registered watchedService busType
+org/kde/plasma/private/mpris PlayerContainer identity playbackStatus canPlay canPause canGoNext canGoPrevious track artist length position updatePosition Play Pause Next Previous
+org/kde/plasma/private/mpris Mpris2Model currentPlayer

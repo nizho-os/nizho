@@ -1,0 +1,15 @@
+#!/bin/sh
+# What happens when the timer of Crest is over. The user's systemd starts it at the time that was set, so it
+# comes also when Crest itself is not running. Arguments: the length in words, the time it ended.
+# "critical": it stays until it is closed, also while do not disturb is on, because the user asked for this one.
+notify-send --app-name=Timer --icon=clock --urgency=critical "Timer finished" "$1, ended at $2"
+# In meeting mode there is no sound: it would be heard in the call.
+case "$(busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.nizho.Meeting1 2>/dev/null)" in
+    "b true") exit 0 ;;
+esac
+for f in /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga /usr/share/sounds/Nizho/stereo/bell.wav; do
+    [ -r "$f" ] || continue
+    pw-play "$f"
+    break
+done
+exit 0

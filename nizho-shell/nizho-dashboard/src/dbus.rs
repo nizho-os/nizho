@@ -38,6 +38,15 @@ trait Nizhod {
     fn enforce_all(&self) -> zbus::Result<()>;
     #[zbus(allow_interactive_auth)]
     fn put_back(&self, id: &str) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
+    fn use_again(&self, id: &str) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
+    fn forget(&self, id: &str, dev: &str) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
+    fn close_ports(&self) -> zbus::Result<()>;
+    fn open_ports(&self) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
+    fn keep_open(&self, ports: &[String]) -> zbus::Result<()>;
 }
 
 /// Read-only client for nizho-pulse's reliability surface. Mirrors the Nizhod
@@ -115,6 +124,7 @@ async fn fetch_full(
         // Older nizhod builds open no exceptions at home: none to name.
         phone_link_at_home:   proxy.phone_link_at_home().await.unwrap_or(false),
         remote_login_at_home: proxy.remote_login_at_home().await.unwrap_or(false),
+        transfer_port:     nizho_shell_common::send_port::is_open(),
         sandbox_status:    SandboxStatus::from(proxy.sandbox_status().await?),
         browser_sandbox:   BrowserSandbox::from(proxy.browser_sandbox().await?),
         // Older nizhod builds do not say which server is asked: then nothing is said about it.
@@ -173,16 +183,56 @@ pub fn call_enforce_all(tx: Sender<StateUpdate>) {
     });
 }
 
-/// Asks nizhod to give the computer its default name again. Blocks, also while polkit asks for the password.
-pub fn use_default_name() -> Result<(), String> {
+/// What Settings asks nizhod to do about a choice.
+pub enum Ask<'a> {
+    /// The computer's default name again.
+    DefaultName,
+    /// The name that is missing after going back a version.
+    NameAgain,
+    /// The missing choice of this setting, on this card's network, is not wanted again.
+    Forget(&'a str, &'a str),
+    /// The ports of Phone linking and Remote login are not to be open away from home.
+    ClosePorts,
+    /// The ports of Phone linking and Remote login are to be open at home again, where their switch is on.
+    OpenPorts,
+    /// These open ports, as nizhod names them, stay open.
+    KeepOpen(&'a [String]),
+}
+
+/// Asks nizhod. Blocks, also while polkit asks for the password.
+pub fn ask(what: Ask<'_>) -> Result<(), String> {
     let asked = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?.block_on(async {
         let conn = zbus::Connection::system().await?;
-        NizhodProxy::new(&conn).await?.put_back("hostname").await
+        let nizhod = NizhodProxy::new(&conn).await?;
+        match &what {
+            Ask::DefaultName => nizhod.put_back("hostname").await,
+            Ask::NameAgain => nizhod.use_again("hostname").await,
+            Ask::Forget(id, dev) => nizhod.forget(id, dev).await,
+            Ask::ClosePorts => nizhod.close_ports().await,
+            Ask::OpenPorts => nizhod.open_ports().await,
+            Ask::KeepOpen(ports) => nizhod.keep_open(ports).await,
+        }
     });
     asked.map_err(|e| match e {
-        zbus::Error::MethodError(_, Some(why), _) => format!("The name was not changed. {why}."),
-        _ => "The name was not changed. The privacy service did not answer.".into(),
+        // Some of them can be closed, or open.
+        zbus::Error::MethodError(_, Some(why), _) if matches!(what, Ask::ClosePorts | Ask::OpenPorts) => format!("{why}."),
+        zbus::Error::MethodError(_, Some(why), _) => format!("Nothing was changed. {why}."),
+        _ => "Nothing was changed. The privacy service did not answer.".into(),
     })
+}
+
+/// Whether the service says that the port of this switch is closed on home networks while it is on. False
+/// when it does not answer. Blocks for two seconds at most.
+pub fn port_is_shut(switch: &str) -> bool {
+    let Ok(rt) = tokio::runtime::Runtime::new() else { return false };
+    let read = rt.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let conn = zbus::Connection::system().await?;
+            let nizhod = NizhodProxy::builder(&conn).cache_properties(zbus::proxy::CacheProperties::No).build().await?;
+            Ok::<_, zbus::Error>(DashboardState { available: true, settings: nizhod.settings().await?, last_check: nizhod.last_check().await?, ..Default::default() })
+        }).await
+    });
+    matches!(read, Ok(Ok(s)) if s.check_is_fresh_at(crate::checks::now_secs()) && crate::checks::port_is_shut(&s, switch))
 }
 
 /// Read the update status nizho-bootc-status.service publishes (bootc status

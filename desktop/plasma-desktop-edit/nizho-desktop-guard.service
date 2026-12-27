@@ -1,0 +1,13 @@
+[Unit]
+Description=Check that the desktop has loaded
+PartOf=graphical-session.target
+After=plasma-plasmashell.service
+ConditionPathIsSymbolicLink=%h/.local/share/plasma/plasmoids/org.kde.desktopcontainment
+
+[Service]
+# Not oneshot: plasma-workspace.target would wait for it (see nizho-panels.service).
+Type=exec
+ExecStart=/usr/libexec/nizho-desktop-guard
+
+[Install]
+WantedBy=plasma-workspace.target

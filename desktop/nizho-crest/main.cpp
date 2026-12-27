@@ -13,9 +13,9 @@
 // output (reason "meeting"), separate from the KWin full-screen cover (reason "kwin").
 // At rest: ~/.config/<CREST_CONFIG> holds Rest=playing (the default, also for anything unknown) or
 // Rest=always. It is read at start and when it changes. "playing": the tab is there while something
-// plays, and nothing else is ever on the screen. "always": a line of 3 px at the top middle of each
-// screen (Rest.qml, one small window each, made only then), and the tab comes down after a push
-// against the top edge, which the KWin side reports with Push().
+// plays, and nothing else stays on the screen. "always": also a line of 3 px at the top middle of each
+// screen (Rest.qml, one small window each, made only then). With either, while the top bar is hidden
+// the tab comes down after a push against the top edge, which the KWin side reports with Push().
 //   --renderer software|rhi  software (default): Qt's own renderer, on the processor. A graphics driver alone takes
 //                        more memory than Crest may (measured 23 Dec 2026, an empty Qt Quick window: 136 MiB on
 //                        NVIDIA, 62 to 102 MiB on AMD, 21 MiB on the processor); rhi is kept for comparing
@@ -23,6 +23,8 @@
 #include <QAction>
 #include <QCoreApplication>
 #include <QDBusConnection>
+#include <QDateTime>
+#include <QRegularExpression>
 #include <QDBusConnectionInterface>
 #include <QDBusContext>
 #include <QDBusError>
@@ -41,6 +43,8 @@
 #include <QMap>
 #include <QSet>
 #include <QPolygonF>
+#include <QProcess>
+#include <QJSValue>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -54,7 +58,15 @@
 #include <KGlobalAccel>
 #include <LayerShellQt/Window>
 #include <cstdio>
+#include "barchoice.h"
+#include "clips.h"
+#include "data/projects.h"
+#include "data/shelf.h"
+#include "computer.h"
+#include "countdown.h"
+#include "cover.h"
 #include "media.h"
+#include "power.h"
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -105,6 +117,9 @@ class Host : public QObject
     Q_PROPERTY(QString lineUrl MEMBER m_lineUrl CONSTANT)
     Q_PROPERTY(bool idleHidden MEMBER m_idleHidden CONSTANT)
     Q_PROPERTY(bool prewarm MEMBER m_prewarm CONSTANT)
+    Q_PROPERTY(QString menuDir READ menuDir CONSTANT)   // the menu at the top right: its readers are used here too
+    Q_PROPERTY(bool low READ low NOTIFY lowChanged)     // the battery is low; known with Rest=always only
+    Q_PROPERTY(bool homeClipboard MEMBER m_homeClipboard NOTIFY homeClipboardChanged)
 #ifdef CREST_TEST_HOOKS
     Q_PROPERTY(double fadeHoldAt MEMBER m_holdAt)
 #endif
@@ -124,10 +139,16 @@ public:
     bool m_systemReduced = false;
     QMap<QString, bool> m_kwinCover;   // reason "kwin": a full-screen window covers the output
     bool m_meeting = false;            // reason "meeting": the meeting bus name has an owner
+    bool m_homeClipboard = false;      // HomeClipboard=true: Home shows the last thing that was copied
     bool m_always = false;             // Rest=always
     QMap<QString, int> m_bar;          // how far down the top bar reaches on an output, 0 hidden or none
     bool m_toldTakes = false;
     QStringList m_toldOut;
+    Power *power = nullptr;
+    bool low() const { return power && power->low(); }
+    static QString menuDir() { return QUrl::fromLocalFile(QStringLiteral(CREST_MENU_DIR)).toString(); }
+    bool m_testBus = false;            // test builds: system services are asked for on the session bus
+    QDBusConnection systemBus() const { return m_testBus ? QDBusConnection::sessionBus() : QDBusConnection::systemBus(); }
 
     bool reduced() const { return m_forceReduced || m_systemReduced; }
     void readSystemReduced()
@@ -174,6 +195,8 @@ public:
         connect(w, &QWindow::widthChanged, this, [this, w](int) { geom(w, "size"); });
         connect(w, &QWindow::heightChanged, this, [this, w](int) { geom(w, "size"); });
         connect(w, &QWindow::visibleChanged, this, [this, w](bool v) { tlog("visible", {{"v", v}, {"screen", w->screen() ? w->screen()->name() : ""}}); if (v) geom(w, "visible"); restChanged(); });
+        connect(w, SIGNAL(outChanged()), this, SLOT(outMoved()));
+        connect(s, &QScreen::refreshRateChanged, w, [this, w] { pushDpr(w); });
         connect(w, &QQuickWindow::frameSwapped, this, [this, w] {
             Rec &r = recs[w];
             if (r.live.isValid() && r.on) { tlog("firstFrame", {{"ms", r.live.nsecsElapsed() / 1e6}}); r.live.invalidate(); }
@@ -195,8 +218,10 @@ public:
     // a bar that can hide reserves nothing, so with Rest=always the place is taken from BarChanged.
     void place(QScreen *s, QQuickWindow *w)
     {
-        LayerShellQt::Window::get(w)->setExclusiveZone(m_always ? -1 : 0);
-        setTop(w, m_margin + (m_always ? m_bar.value(s->name()) : 0));
+        // known: the KWin side has said how far the bar of this screen reaches; else the compositor places the tab
+        const bool known = m_always || m_bar.contains(s->name());
+        LayerShellQt::Window::get(w)->setExclusiveZone(known ? -1 : 0);
+        setTop(w, m_margin + (known ? m_bar.value(s->name()) : 0));
     }
 
     // ---- the line at rest (Rest=always) ----
@@ -232,7 +257,13 @@ public:
         const QString name = s->name();
         const int bar = m_bar.value(name);
         const bool plate = bar == 0 && media && media->dotsInMiddle(name);
-        if (QQuickWindow *w = wins.value(s)) w->setProperty("dots", plate ? media->captureKinds() : 0);
+        if (QQuickWindow *w = wins.value(s)) {
+            w->setProperty("dots", plate ? media->captureKinds() : 0);
+            w->setProperty("always", m_always);
+            w->setProperty("barShown", m_always && bar > 0);
+            // hidden, not absent: KWin's side has spoken, and the dots know Nizho's own bar on this screen
+            w->setProperty("barHides", m_bar.contains(name) && bar == 0 && media && media->barOn(name));
+        }
         QQuickWindow *w = lines.value(s);
         if (!w) return;
         // On the bar the line is above it whatever is raised last; over windows it is in the layer of the tab.
@@ -240,7 +271,8 @@ public:
         setTop(w, bar > 0 ? bar - w->height() : 0);
         w->setProperty("onBar", bar > 0);
         const QQuickWindow *tab = wins.value(s);
-        w->setProperty("shown", !m_meeting && !m_kwinCover.value(name, false) && !(tab && tab->isVisible()) && !plate);
+        // The tab draws the line itself, in the same place, from its first frame until it has gone back.
+        w->setProperty("shown", !m_meeting && !m_kwinCover.value(name, false) && !(tab && tab->property("out").toBool()) && !plate);
     }
     // Everything that follows from the choice, the bar, the dots, the cover and the tab. Setting what is
     // already set does nothing, so this may be called for every one of them.
@@ -249,26 +281,33 @@ public:
         QStringList out;
         for (auto it = wins.begin(); it != wins.end(); ++it) {
             lineState(it.key());
-            if (it.value()->isVisible() && m_always && m_bar.value(it.key()->name()) == 0) out.append(it.key()->name());
+            if (it.value()->property("out").toBool() && m_bar.contains(it.key()->name()) && m_bar.value(it.key()->name()) == 0) out.append(it.key()->name());
         }
         if (takesPush() != m_toldTakes) { m_toldTakes = !m_toldTakes; tlog("takesPush", {{"on", m_toldTakes}}); emit takesPushChanged(); }
         if (out != m_toldOut) { m_toldOut = out; emit outChanged(); }
     }
-    // Does a push against the top edge open something here? Until the tab with time and battery is
-    // built, that is only the tab of what is playing. While this is false the KWin side leaves the
+    // Does a push against the top edge open something here? While this is false the KWin side leaves the
     // push to a hidden top bar.
-    bool takesPush() const { return m_always && !m_meeting && media && media->live(); }
+    bool takesPush() const { return !m_meeting && !wins.isEmpty(); }
     void setAlways(bool on)
     {
         if (on == m_always) return;
         m_always = on;
         tlog("rest", {{"always", on}});
+        if (!power) {
+            power = new Power(systemBus(), this);
+            connect(power, &Power::lowChanged, this, [this] { tlog("low", {{"on", low()}}); emit lowChanged(); });
+        }
+        power->watch(on);
         for (auto it = wins.begin(); it != wins.end(); ++it) {
             place(it.key(), it.value());
             if (on) addLine(it.key());
             QMetaObject::invokeMethod(it.value(), "endPush");
         }
-        if (!on) for (QQuickWindow *w : std::exchange(lines, {})) { w->destroy(); w->deleteLater(); }
+        if (!on) {
+            for (QQuickWindow *w : std::exchange(lines, {})) { w->destroy(); w->deleteLater(); }
+            for (QScreen *s : wins.keys()) lineState(s);
+        }
         liveAll(!on && media && media->live());
         restChanged();
     }
@@ -276,6 +315,7 @@ public:
     void readRest()
     {
         const QSettings s(restFile(), QSettings::IniFormat);
+        if (const bool clip = s.value(QStringLiteral("HomeClipboard")).toString() == QLatin1String("true"); clip != m_homeClipboard) { m_homeClipboard = clip; emit homeClipboardChanged(); }
         setAlways(s.value(QStringLiteral("Rest")).toString() == QLatin1String("always"));
     }
     void push(const QString &output)
@@ -290,20 +330,25 @@ public:
         if (m_bar.contains(output) && m_bar[output] == bottom) return;
         tlog("bar", {{"output", output}, {"bottom", bottom}});
         m_bar[output] = bottom;
-        if (!m_always) return;
         for (auto it = wins.begin(); it != wins.end(); ++it)
             if (it.key()->name() == output) place(it.key(), it.value());
         restChanged();
     }
-    // The music started or stopped. "always": the line shows it by itself, only a pushed tab has to go.
+    // The music started or stopped. "always": the line shows it by itself, only a pushed tab of the song has to go.
     void mediaLive(bool on)
     {
         if (!m_always) liveAll(on);
-        else if (!on) for (QQuickWindow *w : std::as_const(wins)) QMetaObject::invokeMethod(w, "endPush");
+        else if (!on) for (QQuickWindow *w : std::as_const(wins)) QMetaObject::invokeMethod(w, "musicOver");
         restChanged();
     }
 
-    void pushDpr(QQuickWindow *w) { w->setProperty("dpr", w->effectiveDevicePixelRatio()); }
+    void pushDpr(QQuickWindow *w)
+    {
+        w->setProperty("dpr", w->effectiveDevicePixelRatio());
+        // the first step of a move is one frame of this screen, not of a 60 Hz one
+        const double hz = w->screen() ? w->screen()->refreshRate() : 0;
+        w->setProperty("frameS", hz >= 24 && hz <= 1000 ? 1 / hz : 1 / 60.0);
+    }
     bool eventFilter(QObject *o, QEvent *e) override
     {
         if (e->type() == QEvent::DevicePixelRatioChange)
@@ -382,6 +427,7 @@ public:
     {
         if (on == m_meeting) return;
         m_meeting = on;
+        emit meetingChanged();
         tlog("meeting", {{"on", on}});
         for (auto it = wins.begin(); it != wins.end(); ++it) applyCover(it.key()->name());
     }
@@ -397,6 +443,39 @@ public:
     }
 
 public slots:
+    // Starts a program for a page. Fixed commands by name; nothing from outside is ever part of one.
+    void open(const QString &what)
+    {
+        static const QMap<QString, QStringList> known{
+            {QStringLiteral("settings"), {QStringLiteral("cmd"), QStringLiteral("env"), QStringLiteral("NIZHO_SETTINGS_PAGE=Desktop"), QStringLiteral("nizho-settings-gtk")}},
+            {QStringLiteral("Wi-Fi"), {QStringLiteral("cmd"), QStringLiteral("env"), QStringLiteral("NIZHO_SETTINGS_PAGE=Wi-Fi"), QStringLiteral("nizho-settings-gtk")}},
+            {QStringLiteral("Bluetooth"), {QStringLiteral("cmd"), QStringLiteral("env"), QStringLiteral("NIZHO_SETTINGS_PAGE=Bluetooth"), QStringLiteral("nizho-settings-gtk")}},
+        };
+        const QStringList args = known.value(what);
+        tlog("open", {{"what", what}, {"known", !args.isEmpty()}});
+        if (!args.isEmpty()) QProcess::startDetached(QStringLiteral(CREST_SHELL_RUN), args);
+    }
+    // "Show top bar": this screen's bar stays from now on; "Hide top bar" gives it back the way it hid. The
+    // bar itself does it, from inside plasmashell (plasma-statuspill, BarChoice): Crest only leaves a file
+    // whose name says what is wanted. No desktop script, which can crash plasmashell.
+    void keepBar(QObject *win, bool on)
+    {
+        QScreen *s = wins.key(qobject_cast<QQuickWindow *>(win));
+        if (!s) return;
+        static const QRegularExpression odd(QStringLiteral("[^A-Za-z0-9_.-]"));
+        const QString output = QString(s->name()).replace(odd, QStringLiteral("_"));
+        QDir dir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/nizho-bar"));
+        const QStringList old = dir.entryList({QStringLiteral("screen-*-") + output}, QDir::Files);
+        const qint64 number = barNumber(dir.entryList(QDir::Files), QDateTime::currentMSecsSinceEpoch());
+        const QString name = QStringLiteral("screen-%1-%2-%3").arg(number)
+                                 .arg(on ? QStringLiteral("shown") : QStringLiteral("back"), output);
+        const bool ok = dir.mkpath(QStringLiteral(".")) && QFile(dir.filePath(name)).open(QIODevice::WriteOnly);
+        if (ok)
+            for (const QString &f : old)
+                if (f != name && f.section('-', 3) == output) dir.remove(f);
+        tlog("keepBar", {{"on", on}, {"output", s->name()}, {"ok", ok}});
+    }
+    void outMoved() { restChanged(); }
     void log(const QString &ev, const QVariantMap &m) { tlog(ev, QJsonObject::fromVariantMap(m)); }
     void setMask(QObject *win, const QVariantList &pts, const QString &why)
     {
@@ -452,6 +531,9 @@ public slots:
 signals:
     void reducedChanged();
     void takesPushChanged();
+    void lowChanged();
+    void homeClipboardChanged();
+    void meetingChanged();
     void outChanged();
 };
 
@@ -581,7 +663,7 @@ int main(int argc, char **argv)
         else if (a == "--slow") host.m_slow = qMax(1.0, nx().toDouble());
         else if (a == "--trace") host.m_trace = g_trace = true;
 #ifdef CREST_TEST_HOOKS
-        else if (a == "--test-hooks") testHooks = true;
+        else if (a == "--test-hooks") testHooks = host.m_testBus = true;
 #endif
         else if (a == "--open-when-idle") host.m_idleOpen = nx() != "0";
         else if (a == "--open-on") host.m_openActive = nx() != "primary";
@@ -602,17 +684,54 @@ int main(int argc, char **argv)
     const QString lookDir = host.m_qmlDir + QStringLiteral("/looks/") + host.m_look;
     host.m_frameUrl = QUrl::fromLocalFile(lookDir + QStringLiteral("/Frame.qml")).toString();
     host.m_lineUrl = QUrl::fromLocalFile(lookDir + QStringLiteral("/Line.qml")).toString();
+    qmlRegisterType<Cover>("Crest", 1, 0, "Cover");
+    qmlRegisterType<PathIcon>("Crest", 1, 0, "PathIcon");
     QQmlEngine engine;
     host.engine = &engine;
     Media media;
     host.media = &media;
     engine.addImageProvider(QStringLiteral("media-art"), media.artProvider());
     engine.rootContext()->setContextProperty(QStringLiteral("Media"), &media);
+    Computer computer(host.systemBus());
+    engine.addImageProvider(QStringLiteral("app-icon"), new AppIcon);
+    engine.rootContext()->setContextProperty(QStringLiteral("Computer"), &computer);
+    Clips clips;
+    Projects projects;
+    Shelf shelf;
+    const auto judge = [&] {          // names of files and folders are nobody else's business either
+        const QString why = host.m_meeting ? QStringLiteral("meeting") : media.hiddenWhy();
+        clips.setHidden(why);
+        projects.setHidden(why);
+        shelf.setHidden(why);
+    };
+    QObject::connect(&media, &Media::changed, &clips, judge);
+    QObject::connect(&host, &Host::meetingChanged, &clips, judge);
+    QObject::connect(&host, &Host::homeClipboardChanged, &clips, [&] { clips.setHomeAllowed(host.m_homeClipboard); });
+    judge();
+    engine.addImageProvider(QStringLiteral("clip"), clips.provider());
+    engine.rootContext()->setContextProperty(QStringLiteral("Clips"), &clips);
+    engine.rootContext()->setContextProperty(QStringLiteral("Projects"), &projects);
+    engine.addImageProvider(QStringLiteral("shelf"), shelf.provider());
+    engine.rootContext()->setContextProperty(QStringLiteral("Shelf"), &shelf);
+    Countdown countdown(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/" CREST_APP "/timer.json"));
+    engine.rootContext()->setContextProperty(QStringLiteral("Countdown"), &countdown);
     QQmlComponent lookComp(&engine, QUrl::fromLocalFile(lookDir + QStringLiteral("/Look.qml")));
     QObject *look = lookComp.create();
     if (!look) { jlog("look-error", {{"err", lookComp.errorString()}}); return 1; }
     engine.rootContext()->setContextProperty(QStringLiteral("Look"), look);
     engine.rootContext()->setContextProperty(QStringLiteral("Host"), &host);
+
+    // Reading and compiling a page takes longer than a frame. It is done once, a moment after the start and beside
+    // the main thread, so that opening Crest only has to put the page together.
+    QTimer::singleShot(1000, &host, [&] {
+        const QVariant v = look->property("pages");
+        const QVariantList pages = v.canConvert<QJSValue>() ? v.value<QJSValue>().toVariant().toList() : v.toList();
+        for (const QVariant &page : pages)
+            new QQmlComponent(&engine, QUrl::fromLocalFile(lookDir + QLatin1Char('/') + page.toMap().value(QStringLiteral("file")).toString()), QQmlComponent::Asynchronous, &engine);
+        // Home reads these with Plasma's own modules, each of which is loaded in one go
+        for (const char *reader : {"Battery", "Network", "Bluetooth", "Sound", "Brightness"})
+            new QQmlComponent(&engine, QUrl(Host::menuDir() + QStringLiteral("/backend/%1.qml").arg(QLatin1String(reader))), QQmlComponent::Asynchronous, &engine);
+    });
 
     host.readSystemReduced();
     QFileSystemWatcher watcher;
@@ -690,6 +809,7 @@ int main(int argc, char **argv)
     for (QScreen *s : QGuiApplication::screens()) host.addScreen(s);
     if (bus.interface()) host.setMeeting(bus.interface()->isServiceRegistered(meetingName));
     media.start();
+    host.restChanged();   // TakesPush is true from here on, whatever was chosen for the rest
     QObject::connect(&app, &QGuiApplication::screenAdded, &host, [&](QScreen *s) { tlog("screenAdded", {{"name", s->name()}}); host.addScreen(s); });
     QObject::connect(&app, &QGuiApplication::screenRemoved, &host, [&](QScreen *s) {
         tlog("screenRemoved", {{"name", s->name()}});

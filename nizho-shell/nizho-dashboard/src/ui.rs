@@ -146,7 +146,7 @@ impl SettingRow {
         let class = match st {
             Row::Configured => Some("ok"),
             Row::Attention | Row::Paused | Row::Blocked => Some("warn"),
-            Row::Checking | Row::Unavailable | Row::Stale | Row::Vpn | Row::OffHere | Row::Changed => None,
+            Row::Checking | Row::Unavailable | Row::Stale | Row::Vpn | Row::NoTemporary | Row::OffHere | Row::Changed | Row::Missing => None,
         };
         self.state.set_text(st.words());
         if let Some(c) = class {
@@ -617,7 +617,8 @@ pub fn build(
     }
     let upd_note = label(
         "Switching back to the previous version changes the system only. Files and settings \
-         in your home folder stay as they are now; older copies of personal files are not restored.",
+         in your home folder stay as they are now; older copies of personal files are not restored. \
+         If you changed your sign-in password after the update, the old one is valid again.",
         "dash-note",
     );
     upd_note.set_margin_top(16);
@@ -771,6 +772,13 @@ mod presentation_tests {
     use super::*;
 
     #[test]
+    fn the_firewall_line_names_the_open_port_of_a_transfer() {
+        let line = |open| firewall_words(&DashboardState { transfer_port: open, ..Default::default() });
+        assert_eq!(line(false), nizho_shell_common::FIREWALL_WORDS);
+        assert!(line(true).contains(" while they are on, and one port that Phone Transfer has open now. "), "{}", line(true));
+    }
+
+    #[test]
     #[ignore = "requires a display; run with xvfb-run and --ignored"]
     fn collapsed_sidebar_opens_content_even_when_reselecting_the_same_page() {
         adw::init().expect("GTK display for navigation test");
@@ -790,10 +798,16 @@ mod presentation_tests {
     }
 }
 
+/// The firewall's line, which names the port Phone Transfer has open.
+fn firewall_words(s: &DashboardState) -> String {
+    nizho_shell_common::send_port::rejects(nizho_shell_common::FIREWALL_WORDS, s.transfer_port)
+}
+
 fn apply_privacy(s: &DashboardState, rows: [&SettingRow; 6], summary: &Summary, fresh: &gtk4::Label, tech: &gtk4::Label) {
     let now = now_secs();
     let shown = setting_rows(s, now);
     rows[0].does.set_text(dns_does(s, now));
+    rows[5].does.set_text(&firewall_words(s));
     for (r, st) in rows.into_iter().zip(shown) {
         r.set(st);
     }

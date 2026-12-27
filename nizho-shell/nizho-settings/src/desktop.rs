@@ -33,7 +33,7 @@ pub const AUTOSTARTS: &[Auto] = &[
     Auto {
         file: "nizho-privacy-tray.desktop",
         title: "Privacy notices",
-        subtitle: "Tells you when a privacy setting needs attention, and offers help with a network's sign-in page.",
+        subtitle: "Tells you when a privacy setting needs attention, and offers help with a network\u{2019}s sign-in page.",
         start: &["/usr/bin/nizho-privacy-tray"],
         pattern: "^/usr/bin/nizho-privacy-tray( |$)",
         own_file: Some("[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec=/usr/bin/nizho-privacy-tray\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n"),
@@ -41,7 +41,7 @@ pub const AUTOSTARTS: &[Auto] = &[
     Auto {
         file: "nizho-wheel.desktop",
         title: "Format wheel",
-        subtitle: "The wheel for converting and editing files. Off, it is not running and does not start at sign-in.",
+        subtitle: "For converting and editing files. Off, it does not run or start at sign-in.",
         start: &["nizho-wheel"],
         pattern: "^(/usr/bin/)?nizho-wheel( |$)",
         own_file: None,
@@ -129,8 +129,8 @@ pub fn set(a: &Auto, on: bool) -> bool {
 
 // ── Crest ───────────────────────────────────────────────────────────────────
 
-pub const CREST_TITLE: &str = "Crest";
-pub const CREST_SUBTITLE: &str = "The tab at the top of the screen that shows what is playing.";
+pub const CREST_TITLE: &str = "Show Crest";
+pub const CREST_SUBTITLE: &str = "The tab at the top of the screen. It shows what is playing, and opens to time, clipboard, timer, files, projects, system and privacy.";
 /// Crest is a user service the image turns on for every account. Only this script turns it off
 /// for one account in a way that lasts (it masks the unit), so the switch goes through it.
 pub const CREST_SWITCH: &str = "/usr/libexec/nizho-crest-switch";
@@ -181,11 +181,11 @@ pub struct Script {
 
 pub const SCRIPTS: &[Script] = &[
     Script { id: "nizho-showdesktop", title: "Show desktop that keeps the dock",
-             subtitle: "Meta+D puts every window away and brings them back on the second press, without hiding the dock." },
+             subtitle: "Meta+D puts every window away, not the dock. A second press brings them back." },
     Script { id: "nizho-unstick", title: "Free stuck browsers",
-             subtitle: "When a browser stops answering because its graphics process is stuck, restarts that process and keeps the tabs." },
+             subtitle: "If a browser hangs because its graphics process is stuck, restarts that process and keeps the tabs." },
     Script { id: "nizho-panels", title: "Top bar on new screens",
-             subtitle: "Adds the Nizho top bar to a screen when it is connected." },
+             subtitle: "Adds the Nizho top bar to a screen when you connect it." },
 ];
 
 /// `<id>Enabled` in kwinrc's [Plugins] group, or `default` when it is not set there.
@@ -368,7 +368,7 @@ mod tests {
         assert!(c.contains(&format!("COPY system/nizho-crest-switch {CREST_SWITCH}")));
         let script = std::fs::read_to_string(root.join("system/nizho-crest-switch")).unwrap();
         for word in ["echo on", "echo off", "echo unavailable", " off) ", " on) ", " status)"] { assert!(script.contains(word), "{word}"); }
-        assert_eq!(CREST_SUBTITLE, "The tab at the top of the screen that shows what is playing.");
+        assert_eq!(CREST_SUBTITLE, "The tab at the top of the screen. It shows what is playing, and opens to time, clipboard, timer, files, projects, system and privacy.");
         let features = std::fs::read_to_string(root.join("docs/FEATURES.md")).unwrap();
         assert!(features.contains("- **Crest.**") && features.contains("Settings › Desktop"), "FEATURES says where Crest is turned off");
         assert!(features.contains("the title can stay visible for a\n  moment"), "FEATURES says a title can stay for a moment when a share begins");

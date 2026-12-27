@@ -2,13 +2,14 @@
 //! apps playing on a device, a test sound, and what to do when there is none.
 //! Everything shown comes from the last read of PipeWire (nizho_sound::graph).
 
-use crate::columns::Place;
 use crate::parts::{self, Item, Kind as Button};
-use crate::split::{self, Group, Split};
+use crate::split::{Group, Split};
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, Align, Orientation};
-use nizho_sound::graph::{self, Change, Device, Direction, Graph, Kind, Link, Stream};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use nizho_sound::graph::{self, Change, Device, Direction, Graph, Kind, Link, Plugged, Stream};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -85,35 +86,92 @@ fn device_icon(device: &Device) -> &'static str {
     }
 }
 
-fn item(device: &Device) -> Item {
+fn gone(device: &Device) -> bool {
+    device.plugged == Plugged::No
+}
+
+/// The line under a device in the list.
+fn row_line(device: &Device) -> Option<String> {
+    let muted = device.muted == Some(true);
+    let state = if gone(device) {
+        Some(if device.is_default { "In use, not connected" } else { "Not connected" })
+    } else if device.is_default {
+        Some(if device.direction == Direction::Output { "Sound plays here" } else { "Used by default" })
+    } else {
+        None
+    };
+    match state {
+        Some(state) => Some(if muted { format!("{state}, muted") } else { state.into() }),
+        None if muted => Some("Muted".into()),
+        None => device.volume.map(|v| format!("Volume {}", percent(v))),
+    }
+}
+
+/// `open` has its own button on its page, so its row has none.
+fn item(device: &Device, open: bool) -> Item {
     let mut item = Item::new(&key(device), device_icon(device), &device.name);
-    if device.is_default {
-        item.sub = Some(if device.direction == Direction::Output { "Sound plays here" } else { "Used for recording" }.into());
-        item.strong = true;
+    item.sub = row_line(device);
+    if !device.is_default && !gone(device) && !open {
+        let words = if device.direction == Direction::Output { "Play sound here" } else { "Use this microphone" };
+        item.button = Some(("Use", format!("{words}: {}", device.name)));
     }
     item
 }
 
+/// The heading of the other kind's default device, beside the page's own.
+fn other_title(output: bool) -> &'static str {
+    if output { "Default microphone" } else { "Sound plays on" }
+}
+
 /// The sentence under the device's name.
 fn about(device: &Device) -> &'static str {
-    match (device.direction, device.is_default) {
-        (Direction::Output, true) => "Sound plays here.",
-        (Direction::Output, false) => "Not the device sound plays on by default.",
-        (Direction::Input, true) => "The microphone used by default.",
-        (Direction::Input, false) => "Not the default microphone.",
+    let output = device.direction == Direction::Output;
+    match (device.is_default, gone(device)) {
+        (true, true) if output => "Sound is sent here, but nothing is connected.",
+        (_, true) => "Not connected.",
+        (true, false) if output && device.muted == Some(true) => "Sound plays here. Muted.",
+        (true, false) if output => "Sound plays here.",
+        (false, false) if output => "Not the device sound normally plays on.",
+        (true, false) => "The microphone used by default.",
+        (false, false) => "Not the default microphone.",
     }
+}
+
+/// Nizho's own plain words for a part of this computer ("Built-in speakers", "Microphone")
+/// read as words; a product's name and a numbered screen stay as they are.
+fn generic(device: &Device) -> bool {
+    device.name != device.full && !device.name.starts_with("Screen")
+}
+
+/// The name as it stands inside a heading.
+fn within(device: &Device) -> String {
+    let mut letters = device.name.chars();
+    match letters.next() {
+        Some(first) if generic(device) => first.to_lowercase().chain(letters).collect(),
+        _ => device.name.clone(),
+    }
+}
+
+fn about_title(device: &Device) -> String {
+    format!("About {}{}", if generic(device) { "the " } else { "" }, within(device))
 }
 
 fn percent(volume: f64) -> String {
     format!("{}%", (volume * 100.0).round() as i64)
 }
 
-/// The row to open: the one already open while it is there, else where sound plays.
-fn choose<'a>(graph: &'a Graph, wanted: Option<&str>) -> Option<&'a Device> {
-    let all = || graph.outputs.iter().chain(&graph.inputs);
-    all().find(|d| Some(key(d).as_str()) == wanted)
+/// Every device, those with nothing plugged in too.
+fn every(graph: &Graph) -> impl Iterator<Item = &Device> {
+    graph.outputs.iter().chain(&graph.not_connected).chain(&graph.inputs)
+}
+
+/// The row to open: the one already open while it is in the list, else where sound plays.
+/// `away`: the outputs with nothing plugged in are in the list.
+fn choose<'a>(graph: &'a Graph, wanted: Option<&str>, away: bool) -> Option<&'a Device> {
+    let listed = || graph.outputs.iter().chain(graph.not_connected.iter().filter(move |_| away)).chain(&graph.inputs);
+    listed().find(|d| Some(key(d).as_str()) == wanted)
         .or_else(|| graph.outputs.iter().find(|d| d.is_default))
-        .or_else(|| all().next())
+        .or_else(|| listed().next())
 }
 
 fn other(direction: Direction) -> Direction {
@@ -133,12 +191,6 @@ fn beside<'a>(graph: &'a Graph, device: &Device) -> Option<&'a Device> {
     list.iter().find(|d| d.is_default)
 }
 
-/// Every device of this direction but `not`.
-fn others<'a>(graph: &'a Graph, direction: Direction, not: Option<&Device>) -> Vec<&'a Device> {
-    let list = if direction == Direction::Output { &graph.outputs } else { &graph.inputs };
-    list.iter().filter(|d| Some(&d.node) != not.map(|n| &n.node)).collect()
-}
-
 fn connection(device: &Device) -> Option<&'static str> {
     Some(match device.link? {
         Link::BuiltIn => "Built in",
@@ -149,11 +201,15 @@ fn connection(device: &Device) -> Option<&'static str> {
 }
 
 fn kind_word(device: &Device) -> Option<&'static str> {
-    device.kind_reported.then_some(match device.kind {
+    if !device.kind_reported {
+        return None;
+    }
+    Some(match device.kind {
         Kind::Speakers => "Speakers",
         Kind::Headphones => "Headphones",
         Kind::Headset => "Headset",
-        Kind::Screen => "Screen",
+        // The connection line already says it is a screen.
+        Kind::Screen => return None,
         Kind::Microphone => "Microphone",
     })
 }
@@ -179,21 +235,6 @@ fn known(device: &Device) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The line under another device: "Built in. Volume 40%."
-fn state_line(device: &Device) -> String {
-    let mut said: Vec<String> = Vec::new();
-    if device.is_default {
-        said.push(if device.direction == Direction::Output { "Sound plays here" } else { "In use" }.into());
-    }
-    said.extend(connection(device).map(str::to_owned));
-    match (device.muted, device.volume) {
-        (Some(true), _) => said.push("Muted".into()),
-        (_, Some(volume)) => said.push(format!("Volume {}", percent(volume))),
-        _ => {}
-    }
-    said.iter().map(|s| format!("{s}.")).collect::<Vec<_>>().join(" ")
-}
-
 fn recording(graph: &Graph, device: &Device) -> String {
     let mut apps: Vec<&str> = graph.recordings.iter().filter(|r| r.inputs.contains(&device.node)).map(|r| r.app.as_str()).collect();
     apps.dedup();
@@ -201,7 +242,7 @@ fn recording(graph: &Graph, device: &Device) -> String {
 }
 
 const HEAR_NOTHING: [&str; 3] = [
-    "Check Mute and the volume, for the device and for the app.",
+    "Check Mute and the volume, for this device and for the app.",
     "The list marks the device that sound plays on.",
     "Headphones and speakers can have a volume or mute button of their own.",
 ];
@@ -209,69 +250,71 @@ const HEAR_NOTHING: [&str; 3] = [
 const NOT_HEARD: [&str; 3] = [
     "Check Mute and the volume of the microphone in use.",
     "The app can have its own microphone choice and mute button.",
-    "An app from App Library also needs access to sound. App permissions shows it.",
+    "An app from App Library also needs access to sound. See App permissions.",
 ];
 
-/// Everything about the open device that decides which controls exist. Volumes
-/// are left out: they move under the person's hand without a rebuild.
-fn shape(graph: &Graph, device: &Device, problem: Option<&str>) -> String {
-    let apps: Vec<_> = playing_on(graph, device).iter().map(|s| (s.serial, s.app.clone(), s.muted, s.volume.is_some())).collect();
-    let side = beside(graph, device);
-    let around: Vec<_> = others(graph, device.direction, Some(device)).into_iter().chain(others(graph, other(device.direction), side))
-        .map(|d| (key(d), d.name.clone(), state_line(d))).collect();
-    let facts = |d: &Device| (key(d), d.name.clone(), d.muted, d.volume.is_some(), known(d), recording(graph, d));
-    format!("{}|{:?}|{:?}|{apps:?}|{around:?}|{problem:?}", device.is_default, facts(device), side.map(facts))
+const WAYS: [(&str, &str); 4] = [
+    ("Cable", "Headphones or speakers in the sound socket."),
+    ("Bluetooth", "Pair headphones or a speaker."),
+    ("Screen", "A screen with speakers, on HDMI or DisplayPort."),
+    ("USB", "A USB headset or speaker."),
+];
+
+/// Something asked for that did not work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trouble {
+    Test,
+    Change,
 }
 
-fn ways() -> Vec<parts::Fact> {
-    let way = |icon: &str, name: &str, sub: &str| parts::control(name, Some(sub), &gtk4::Box::new(Orientation::Horizontal, 0)).with_icon(icon);
-    vec![
-        way("headphones", "Cable", "Headphones or speakers in the sound socket."),
-        way("bluetooth", "Bluetooth", "Pair headphones or a speaker."),
-        way("monitor", "Screen", "A screen with speakers, on HDMI or DisplayPort."),
-        way("speaker-high", "USB", "A USB headset or speaker."),
-    ]
+impl Trouble {
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Trouble::Test => ("Couldn’t play the sound", "Check that the device is connected, then press Play a sound again."),
+            Trouble::Change => ("The change may not have worked", "That change could not be confirmed. What you see was read again."),
+        }
+    }
+}
+
+/// How much room the page has: everything in one column, a panel beside it, or two
+/// columns and the panel (a whole screen).
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+enum Room {
+    #[default]
+    One,
+    Panel,
+    Two,
+}
+
+/// The page widths from which there is room for the panel, and for two columns beside it.
+const PANEL_FROM: i32 = 1220;
+const TWO_FROM: i32 = 1520;
+/// The height of the name over the first column, so that its first line is at 84 px.
+const NAME_AREA: i32 = 80;
+
+/// Everything that decides which controls exist. Volumes are left out: they move under
+/// the person's hand without a rebuild.
+fn shape(graph: &Graph, open: &str, problem: Option<Trouble>) -> String {
+    let mut graph = graph.clone();
+    let devices = graph.outputs.iter_mut().chain(&mut graph.not_connected).chain(&mut graph.inputs);
+    devices.for_each(|d| d.volume = d.volume.map(|_| 0.0));
+    graph.streams.iter_mut().for_each(|s| s.volume = s.volume.map(|_| 0.0));
+    format!("{open}|{problem:?}|{graph:?}")
+}
+
+fn stacked(parts: Vec<gtk4::Widget>, gap: i32) -> gtk4::Box {
+    let column = gtk4::Box::new(Orientation::Vertical, gap);
+    parts.iter().for_each(|part| column.append(part));
+    column
 }
 
 // ── the page ────────────────────────────────────────────────────────────────
 
 struct Slider {
-    line: gtk4::Box,
-    grid: gtk4::Grid,
-    title: gtk4::Label,
     scale: gtk4::Scale,
     value: gtk4::Label,
     /// Set while the page itself moves the slider.
     silent: Rc<Cell<bool>>,
-}
-
-impl Slider {
-    /// The name and the number over the slider; in a wide window, all on one line.
-    fn arrange(&self, wide: bool) {
-        let Some(layout) = self.grid.layout_manager() else { return };
-        let put = |widget: &gtk4::Widget, column: i32, row: i32, span: i32| {
-            if let Ok(child) = layout.layout_child(widget).downcast::<gtk4::GridLayoutChild>() {
-                child.set_column(column);
-                child.set_row(row);
-                child.set_column_span(span);
-            }
-        };
-        put(self.value.upcast_ref(), if wide { 2 } else { 1 }, 0, 1);
-        put(self.scale.upcast_ref(), if wide { 1 } else { 0 }, if wide { 0 } else { 1 }, if wide { 1 } else { 2 });
-        // Sliders under each other start at the same place, unless a name needs more.
-        self.title.set_width_chars(if wide { 14 } else { -1 });
-        self.title.set_max_width_chars(if wide { 26 } else { -1 });
-        self.title.set_hexpand(!wide);
-        self.value.set_width_chars(if wide { 5 } else { -1 });
-        self.line.set_height_request(if wide { WIDE_LINE } else { LINE });
-    }
-}
-
-const LINE: i32 = 60;
-const WIDE_LINE: i32 = 48;
-
-fn is_wide(widget: &impl IsA<gtk4::Widget>) -> bool {
-    widget.root().is_some_and(|window| window.has_css_class("wide"))
 }
 
 struct Inner {
@@ -282,8 +325,11 @@ struct Inner {
     selected: RefCell<Option<String>>,
     shown_shape: RefCell<String>,
     shown_list: RefCell<Vec<Item>>,
+    /// The outputs with nothing plugged in are in the list.
+    away: Cell<bool>,
+    room: Cell<Room>,
     sliders: RefCell<HashMap<String, Slider>>,
-    problem: RefCell<Option<String>>,
+    problem: Cell<Option<Trouble>>,
     queue: RefCell<Vec<Request>>,
     busy: Cell<bool>,
     open_bluetooth: RefCell<Box<dyn Fn()>>,
@@ -296,7 +342,7 @@ pub struct Sound {
 
 impl Sound {
     pub fn new(backend: Arc<dyn Backend>) -> Sound {
-        let split = Split::new("Sound", None, None);
+        let split = Split::plain("Sound");
         let root = gtk4::Box::new(Orientation::Vertical, 0);
         let page = Sound {
             inner: Rc::new(Inner {
@@ -307,8 +353,10 @@ impl Sound {
                 selected: RefCell::new(None),
                 shown_shape: RefCell::new(String::new()),
                 shown_list: RefCell::new(Vec::new()),
+                away: Cell::new(false),
+                room: Cell::new(Room::One),
                 sliders: RefCell::new(HashMap::new()),
-                problem: RefCell::new(None),
+                problem: Cell::new(None),
                 queue: RefCell::new(Vec::new()),
                 busy: Cell::new(false),
                 open_bluetooth: RefCell::new(Box::new(|| {
@@ -318,33 +366,53 @@ impl Sound {
         };
         let weak = Rc::downgrade(&page.inner);
         page.inner.split.on_chosen(move |key| {
-            if let Some(inner) = weak.upgrade() {
+            let Some(inner) = weak.upgrade() else { return };
+            if key == "act:toggle" {
+                inner.away.set(!inner.away.get());
+            } else if key.starts_with(parts::ACT) {
+                return;
+            } else {
                 inner.selected.replace(Some(key.to_string()));
-                inner.problem.replace(None);
-                Sound { inner }.render();
+                inner.problem.set(None);
+            }
+            Sound { inner }.render();
+        });
+        let weak = Rc::downgrade(&page.inner);
+        page.inner.split.on_button(move |wanted| {
+            let Some(inner) = weak.upgrade() else { return };
+            let device = inner.graph.borrow().as_ref().and_then(|g| g.as_ref().ok()).and_then(|g| every(g).find(|d| key(d) == wanted).map(|d| (d.direction, d.node.clone())));
+            if let Some((direction, node)) = device {
+                Sound { inner }.ask(Request::Device(direction, node, Change::MakeDefault));
             }
         });
-        page.render();
-        // The window says when it is wide enough for sliders on one line.
+
+        // The page's own width says how much stands side by side.
+        let bin = adw::BreakpointBin::new();
+        bin.set_size_request(360, 200);
+        bin.set_vexpand(true);
+        bin.set_child(Some(page.inner.split.widget()));
+        let from = |width: i32| {
+            let at = adw::Breakpoint::new(adw::BreakpointCondition::parse(&format!("min-width: {width}px")).expect("condition"));
+            bin.add_breakpoint(at.clone());
+            at
+        };
+        let (panel, two) = (from(PANEL_FROM), from(TWO_FROM));
         let weak = Rc::downgrade(&page.inner);
-        let watched: Rc<RefCell<Option<(gtk4::Root, glib::SignalHandlerId)>>> = Rc::default();
-        let left = watched.clone();
-        page.inner.root.connect_map(move |root| {
-            let (Some(inner), Some(window)) = (weak.upgrade(), root.root()) else { return };
-            Sound { inner }.arrange();
+        bin.connect_current_breakpoint_notify(move |bin| {
+            let now = bin.current_breakpoint();
+            let room = if now.as_ref() == Some(&two) { Room::Two } else if now.as_ref() == Some(&panel) { Room::Panel } else { Room::One };
+            // Not while GTK is still handing out the sizes.
             let weak = weak.clone();
-            let handler = window.connect_css_classes_notify(move |_| {
+            glib::idle_add_local_once(move || {
                 if let Some(inner) = weak.upgrade() {
-                    Sound { inner }.arrange();
+                    inner.room.set(room);
+                    inner.split.set_list_width(room == Room::Two);
+                    Sound { inner }.render();
                 }
             });
-            watched.replace(Some((window, handler)));
         });
-        page.inner.root.connect_unmap(move |_| {
-            if let Some((window, handler)) = left.take() {
-                window.disconnect(handler);
-            }
-        });
+        page.inner.root.append(&bin);
+        page.render();
         // Devices are read only while the page is on the screen.
         let weak = Rc::downgrade(&page.inner);
         page.inner.root.connect_map(move |_| {
@@ -371,13 +439,6 @@ impl Sound {
     /// The window folds this with its own columns.
     pub fn split(&self) -> &Split {
         &self.inner.split
-    }
-
-    fn arrange(&self) {
-        let wide = is_wide(&self.inner.root);
-        for slider in self.inner.sliders.borrow().values() {
-            slider.arrange(wide);
-        }
     }
 
     /// What "Open Bluetooth" does; the Settings window shows its own page.
@@ -418,16 +479,13 @@ impl Sound {
             match answer {
                 Some(Ok(graph)) => {
                     if request != Request::Read {
-                        page.inner.problem.replace(None);
+                        page.inner.problem.set(None);
                     }
                     page.show(Ok(graph));
                 }
                 Some(Err(e)) if request == Request::Read => page.show(Err(e)),
                 Some(Err(_)) => {
-                    page.inner.problem.replace(Some(match request {
-                        Request::Test(_) => "Couldn't play the sound.".into(),
-                        _ => "That change could not be confirmed. What you see was read again.".into(),
-                    }));
+                    page.inner.problem.set(Some(if matches!(request, Request::Test(_)) { Trouble::Test } else { Trouble::Change }));
                     page.ask(Request::Read);
                 }
                 None => {}
@@ -445,22 +503,20 @@ impl Sound {
     fn render(&self) {
         let graph = self.inner.graph.borrow().clone();
         match graph {
-            None => self.whole("reading", vec![parts::empty("speaker-high", "Sound", "Reading the sound devices.").upcast()]),
+            None => self.without_devices("reading", None, vec![parts::note("", "Reading the sound devices.").upcast()], Vec::new()),
             Some(Err(_)) => {
-                let body = vec![
-                    parts::empty("warning-circle", "Can't read the sound devices", "The sound service didn't answer. Nothing is shown until it does.").upcast(),
-                    self.look_again(Button::Ink).upcast(),
-                ];
-                self.whole("unreadable", body);
+                let again = self.look_again(Button::Ink);
+                let strip = parts::strip("warning-circle", "Can’t read the sound devices", "The sound service didn’t answer. Nothing is shown until it does.", &[&again]);
+                self.without_devices("unreadable", Some("No devices to show"), vec![strip.upcast(), self.ways(100, None).upcast()], vec![self.related().upcast()]);
             }
-            Some(Ok(graph)) if graph.outputs.is_empty() && graph.inputs.is_empty() => self.none(&graph),
+            Some(Ok(graph)) if every(&graph).next().is_none() => self.none(&graph),
             Some(Ok(graph)) => self.devices(&graph),
         }
     }
 
     fn look_again(&self, kind: Button) -> gtk4::Button {
-        let button = parts::button("Look again", kind, Some("arrows-clockwise"));
-        button.set_halign(Align::Start);
+        let button = parts::button("Look again", kind, None);
+        button.add_css_class("pg");
         button.set_widget_name("k:again");
         let weak = Rc::downgrade(&self.inner);
         button.connect_clicked(move |_| {
@@ -469,26 +525,6 @@ impl Sound {
             }
         });
         button
-    }
-
-    /// A page without the list, rebuilt only when what it says changes.
-    fn whole(&self, what: &str, body: Vec<gtk4::Widget>) {
-        let inner = &self.inner;
-        if inner.shown_shape.borrow().as_str() == what {
-            return;
-        }
-        let focus = parts::focused_name(&inner.root);
-        while let Some(child) = inner.root.first_child() {
-            inner.root.remove(&child);
-        }
-        let view = split::whole_page("Sound", None, &body);
-        view.set_vexpand(true);
-        inner.root.append(&view);
-        inner.shown_shape.replace(what.to_string());
-        inner.sliders.borrow_mut().clear();
-        if let Some(name) = focus {
-            parts::focus_named(inner.root.upcast_ref(), &name);
-        }
     }
 
     fn none(&self, graph: &Graph) {
@@ -501,37 +537,51 @@ impl Sound {
             }
         });
         let again = self.look_again(Button::Quiet);
-        let cards = if graph.cards == 0 { "none".to_string() } else { graph.cards.to_string() };
-        let body = vec![
-            parts::empty("speaker-x", "No sound device found", "Nothing here can play sound.").upcast(),
-            parts::paragraph("Connect headphones or a speaker. They appear here when the computer sees them.", "t-text").upcast(),
-            parts::buttons(&[&bluetooth, &again]),
-            parts::section("Ways to connect", ways().into_iter().chain([parts::fact("Sound cards found", &cards)]).collect()).upcast(),
-        ];
-        self.whole(&format!("none:{cards}"), body);
+        let cards = if graph.cards == 0 { "None".to_string() } else { graph.cards.to_string() };
+        let strip = parts::strip("speaker-x", "No sound device found", "Connect headphones or a speaker. They appear here when the computer sees them.", &[&again, &bluetooth]);
+        self.without_devices(&format!("none:{cards}"), Some("None found"), vec![strip.upcast(), self.ways(158, Some(cards)).upcast()], vec![self.related().upcast()]);
     }
 
-    fn devices(&self, graph: &Graph) {
-        let inner = &self.inner;
-        if inner.split.widget().parent().is_none() {
-            while let Some(child) = inner.root.first_child() {
-                inner.root.remove(&child);
-            }
-            inner.split.widget().set_vexpand(true);
-            inner.root.append(inner.split.widget());
-            inner.shown_shape.replace(String::new());
-            inner.shown_list.borrow_mut().clear();
-        }
+    fn ways(&self, name_width: i32, cards: Option<String>) -> gtk4::Box {
+        let mut list: Vec<(&str, String)> = WAYS.iter().map(|(name, how)| (*name, how.to_string())).collect();
+        list.extend(cards.map(|cards| ("Sound cards found", cards)));
+        parts::facts("Ways to connect", &list, &[], name_width, self.inner.room.get() == Room::Two)
+    }
 
-        let list = |devices: &[Device], none: &str| -> Vec<Item> {
-            if devices.is_empty() {
-                return vec![Item::new(none, "speaker-x", "None found")];
+    fn related(&self) -> gtk4::Box {
+        let wide = self.inner.room.get() == Room::Two;
+        parts::links("Related", vec![
+            parts::go("bluetooth", "Connect or forget headphones", "Bluetooth", "Bluetooth", wide),
+            parts::go("app-window", "What each app can reach", "App permissions", "Privacy/permissions", wide),
+            parts::go("headset", "Before a call", "Meeting mode", "Meeting mode", wide),
+        ])
+    }
+
+    fn list(&self, graph: &Graph, open: Option<&str>, nothing: &str) {
+        let inner = &self.inner;
+        let is_open = |d: &Device| open == Some(key(d).as_str());
+        let items = |devices: &[Device]| devices.iter().map(|d| item(d, is_open(d))).collect::<Vec<_>>();
+        let none = |key: &str, icon| vec![Item::new(key, icon, nothing)];
+        let mut outputs = items(&graph.outputs);
+        // Where sound is sent with nothing connected comes first.
+        if let Some(at) = graph.outputs.iter().position(|d| d.is_default && gone(d)) {
+            outputs[..=at].rotate_right(1);
+        }
+        if every(graph).next().is_none() {
+            outputs = none("act:none-out", "");
+        } else if !graph.not_connected.is_empty() {
+            let away = inner.away.get();
+            let words = format!("{} {} not connected", if away { "Hide" } else { "Show" }, graph.not_connected.len());
+            outputs.push(Item::new("act:toggle", if away { "caret-up" } else { "caret-down" }, &words));
+            if away {
+                outputs.extend(items(&graph.not_connected));
             }
-            devices.iter().map(item).collect()
+        }
+        let inputs = match items(&graph.inputs) {
+            inputs if !inputs.is_empty() => inputs,
+            _ => none("act:none-in", if outputs.first().is_some_and(|o| o.icon.is_empty()) { "" } else { "microphone-slash" }),
         };
-        let (outputs, inputs) = (list(&graph.outputs, "no-output"), list(&graph.inputs, "no-input"));
         let all: Vec<Item> = outputs.iter().chain(&inputs).cloned().collect();
-        let device = choose(graph, inner.selected.borrow().as_deref());
         if *inner.shown_list.borrow() != all {
             inner.split.set_list(vec![
                 Group { heading: Some("Speakers and headphones"), items: outputs },
@@ -539,21 +589,65 @@ impl Sound {
             ]);
             inner.shown_list.replace(all);
         }
-        let Some(device) = device else { return };
-        inner.selected.replace(Some(key(device)));
-        inner.split.mark(&key(device));
+    }
 
-        let problem = inner.problem.borrow().clone();
-        let shape = shape(graph, device, problem.as_deref());
+    /// A page with no device to open: what is so at the top, and what there is to do.
+    fn without_devices(&self, what: &str, nothing: Option<&str>, mut main: Vec<gtk4::Widget>, side: Vec<gtk4::Widget>) {
+        let inner = &self.inner;
+        match nothing {
+            Some(nothing) => self.list(&Graph::default(), None, nothing),
+            None => {
+                inner.split.set_list(Vec::new());
+                inner.shown_list.borrow_mut().clear();
+            }
+        }
+        let room = inner.room.get();
+        let what = format!("{what}|{room:?}");
+        if *inner.shown_shape.borrow() == what {
+            return;
+        }
+        let focus = parts::focused_name(inner.split.widget());
+        inner.sliders.borrow_mut().clear();
+        let body = if room == Room::One {
+            main.extend(side);
+            let body = stacked(main, 26);
+            inner.split.set_page("Sound", None, &body, &[]);
+            body
+        } else {
+            let body = stacked(main, 26);
+            // No name stands over it: the strip starts where the name's lines would.
+            body.set_margin_top(NAME_AREA);
+            let panel = stacked(side, 26);
+            panel.set_visible(true);
+            inner.split.set_page("Sound", None, &body, &[panel.upcast()]);
+            body
+        };
+        inner.shown_shape.replace(what);
+        if let Some(name) = focus {
+            parts::focus_named(body.upcast_ref(), &name);
+        }
+    }
+
+    fn devices(&self, graph: &Graph) {
+        let inner = &self.inner;
+        let device = choose(graph, inner.selected.borrow().as_deref(), inner.away.get());
+        let open = device.map(key);
+        self.list(graph, open.as_deref(), "None found");
+        let Some(device) = device else { return };
+        let open = key(device);
+        inner.selected.replace(Some(open.clone()));
+        inner.split.mark(&open);
+
+        let room = inner.room.get();
+        let problem = inner.problem.get();
+        let shape = format!("{room:?}|{}", shape(graph, &open, problem));
         if *inner.shown_shape.borrow() == shape {
             self.move_sliders(graph, device);
             return;
         }
         let focus = parts::focused_name(inner.split.widget());
         inner.sliders.borrow_mut().clear();
-        let header = parts::name_header(device_icon(device), &device.name, about(device), "ic-hi");
-        let body = self.details(graph, device, problem.as_deref());
-        inner.split.set_columns(&device.name, &header, body);
+        self.details(graph, device, problem);
         inner.shown_shape.replace(shape);
         if let Some(name) = focus {
             let all = inner.split.widget().upcast_ref();
@@ -564,59 +658,163 @@ impl Sound {
         }
     }
 
-    /// The open device on the left with the others of its kind, the device in use for the
-    /// other direction on the right.
-    fn details(&self, graph: &Graph, device: &Device, problem: Option<&str>) -> Vec<(gtk4::Widget, Place)> {
-        let mut main: Vec<gtk4::Widget> = Vec::new();
-        let mut side: Vec<gtk4::Widget> = Vec::new();
-        if let Some(problem) = problem {
-            main.push(parts::paragraph(problem, "t-warn").upcast());
+    /// The name of the open device with its icon and one line about it.
+    fn name_of(device: &Device) -> gtk4::Box {
+        let header = parts::name_header(device_icon(device), &device.name, about(device), "ic-hi");
+        header.set_spacing(12);
+        if let Some(under) = header.last_child().and_then(|text| text.last_child()).and_downcast::<gtk4::Label>() {
+            under.set_css_classes(&["pg-sub"]);
         }
+        header
+    }
+
+    /// The open device with what concerns it, and the device in use for the other direction.
+    fn details(&self, graph: &Graph, device: &Device, problem: Option<Trouble>) {
+        let room = self.inner.room.get();
+        let wide = room == Room::Two;
+        let gap = parts::group_gap(wide);
         let direction = device.direction;
+        let output = direction == Direction::Output;
+        let used = beside(graph, device);
+        let screen = device.link == Some(Link::Screen) || device.kind == Kind::Screen;
+
+        let mut own: Vec<gtk4::Widget> = Vec::new();
         if !device.is_default {
-            main.push(self.use_button(device, Button::Ink, "k:use").upcast());
+            // Filled only where using it would be heard or recorded.
+            let button = self.use_button(device, if gone(device) { Button::Quiet } else { Button::Ink });
+            let top = stacked(vec![button.upcast()], 10);
+            if gone(device) && output && screen {
+                top.append(&parts::note("", "Connect a screen with speakers to hear sound here."));
+            }
+            top.set_margin_bottom(22);
+            own.push(top.upcast());
         }
-        main.push(parts::section("This device", self.levels(graph, device, "")).upcast());
+        let said = if device.is_default && gone(device) && output {
+            // The way on names the first other output that is there.
+            let other = graph.outputs.iter().find(|d| !d.is_default && !gone(d));
+            let next = other.filter(|_| screen).map(|d| format!("Connect the screen again, or press Use beside {} in the list.", d.name));
+            Some(parts::problem("Nothing is plugged in here", next.as_deref()))
+        } else {
+            problem.map(|p| parts::problem(p.words().0, Some(p.words().1)))
+        };
+        if let Some(said) = said {
+            said.set_margin_bottom(18);
+            own.push(said.upcast());
+        }
+        own.push(parts::settings("", self.levels(device, "")).upcast());
         let apps = self.apps(graph, device);
         if !apps.is_empty() {
-            main.push(parts::section("Apps playing here", apps).upcast());
+            let apps = parts::settings("Apps playing here", apps);
+            apps.set_margin_top(gap);
+            own.push(apps.upcast());
         }
-        let list = |direction: Direction, not: Option<&Device>| {
-            let facts: Vec<parts::Fact> = others(graph, direction, not).into_iter().map(|d| self.another(d)).collect();
-            let title = if direction == Direction::Output { "Other speakers" } else { "Other microphones" };
-            (!facts.is_empty()).then(|| parts::section(title, facts).upcast())
-        };
-        main.extend(list(direction, Some(device)));
-        main.push(parts::section("Related", vec![
-            parts::link(Some("bluetooth"), "Connect or forget headphones", None, "Bluetooth", "Bluetooth"),
-            parts::link(Some("app-window"), "What each app can reach", None, "App permissions", "Privacy/permissions"),
-            parts::link(Some("headset"), "Before a call", None, "Meeting mode", "Meeting mode"),
-        ]).upcast());
 
-        let used = beside(graph, device);
-        if let Some(used) = used {
-            let title = if direction == Direction::Output { "Microphone in use" } else { "Sound plays on" };
-            side.push(parts::section(&format!("{title}: {}", used.name), self.levels(graph, used, ":beside")).upcast());
-        }
-        side.extend(list(other(direction), used));
-        for d in [Some(device), used].into_iter().flatten() {
-            let facts: Vec<parts::Fact> = known(d).iter().map(|(key, value)| parts::fact(key, value)).collect();
-            if !facts.is_empty() {
-                side.push(parts::section(&format!("About {}", d.name), facts).upcast());
+        let second = used.map(|used| {
+            let title = other_title(output);
+            parts::settings(&format!("{title}: {}", within(used)), self.levels(used, ":beside"))
+        });
+        let own_help = self.help(direction);
+        // With nothing of the other kind, its place says how to add one.
+        let none_there = if output { graph.inputs.is_empty() } else { graph.outputs.is_empty() };
+        let other_help = match (none_there, output) {
+            (false, _) => self.help(other(direction)),
+            (true, true) => parts::note("No microphone found", "Connect a microphone or a headset. It appears here when the computer sees it."),
+            (true, false) => parts::note("No sound device found", "Connect headphones or a speaker. They appear here when the computer sees them."),
+        };
+        let about = |d: &Device| {
+            let mut known = known(d);
+            let full: Vec<(&str, String)> = known.iter().position(|f| f.0 == "Full name").map(|at| known.remove(at)).into_iter().collect();
+            if d.direction == Direction::Input {
+                known.push(("Apps recording", recording(graph, d)));
+            }
+            parts::facts(&about_title(d), &known, &full, 118, wide)
+        };
+        let about_open = about(device);
+        let about_used = used.map(about);
+        let ways = self.ways(100, None);
+        let related = self.related();
+        let spaced = |w: &gtk4::Widget| w.set_margin_top(gap);
+        let header = Sound::name_of(device);
+        let name = device.name.clone();
+        let abouts: Vec<gtk4::Widget> = std::iter::once(about_open.clone()).chain(about_used.clone()).map(|w| w.upcast()).collect();
+
+        match room {
+            Room::One => {
+                if let Some(second) = &second {
+                    spaced(second.upcast_ref());
+                    own.push(second.clone().upcast());
+                }
+                let at_least = 440;
+                let helps = parts::pair(&own_help, &other_help, at_least);
+                let nothing = gtk4::Box::new(Orientation::Vertical, 0);
+                let abouts = parts::pair(&about_open, about_used.as_ref().unwrap_or(&nothing), at_least);
+                let ends = parts::pair(&related, &ways, at_least);
+                for part in [helps, abouts, ends] {
+                    spaced(part.upcast_ref());
+                    own.push(part.upcast());
+                }
+                self.inner.split.set_page(&name, Some(&header), &stacked(own, 0), &[]);
+            }
+            Room::Panel => {
+                if let Some(second) = &second {
+                    spaced(second.upcast_ref());
+                    own.push(second.clone().upcast());
+                }
+                let helps = parts::pair(&own_help, &other_help, 440);
+                spaced(helps.upcast_ref());
+                own.push(helps.upcast());
+                spaced(ways.upcast_ref());
+                own.push(ways.upcast());
+                let mut panel = abouts;
+                panel.push(related.upcast());
+                self.inner.split.set_page(&name, Some(&header), &stacked(own, 0), &[stacked(panel, gap).upcast()]);
+            }
+            Room::Two => {
+                header.set_height_request(NAME_AREA);
+                spaced(own_help.upcast_ref());
+                own.insert(0, header.upcast());
+                own.push(own_help.upcast());
+                let first = stacked(own, 0);
+                let mut right: Vec<gtk4::Widget> = Vec::new();
+                // Its heading stands over the first column's first line.
+                let top = if second.is_some() { NAME_AREA - 30 } else { NAME_AREA };
+                right.extend(second.map(|s| s.upcast()));
+                right.push(other_help.upcast());
+                right.push(ways.upcast());
+                let right = stacked(right, gap);
+                right.set_margin_top(top);
+                let both = parts::side_by_side(44);
+                both.set_margin_end(4);
+                both.attach(&first, 0, 0, 1, 1);
+                both.attach(&right, 1, 0, 1, 1);
+                let mut panel = abouts;
+                panel.push(related.upcast());
+                let panel = stacked(panel, gap);
+                // Level with the first column's first line.
+                panel.set_margin_top(12);
+                for whole in [both.upcast_ref::<gtk4::Widget>(), panel.upcast_ref()] {
+                    whole.add_css_class(parts::WHOLE_SCREEN);
+                }
+                self.inner.split.set_page(&name, None, &both, &[panel.upcast()]);
             }
         }
+    }
 
-        let help = |direction: Direction| {
-            let (title, lines) = if direction == Direction::Output { ("If you hear nothing", HEAR_NOTHING) } else { ("If others can't hear you", NOT_HEARD) };
-            parts::section(title, lines.iter().map(|t| parts::sentence(t)).collect()).upcast()
-        };
-        main.push(help(direction));
-        side.push(help(other(direction)));
-        // With one device there is room to say how to add another.
-        if graph.outputs.len() < 2 {
-            main.push(parts::section("Ways to connect", ways()).upcast());
+    fn help(&self, direction: Direction) -> gtk4::Box {
+        if direction == Direction::Output {
+            return parts::help("If you hear nothing", &HEAR_NOTHING);
         }
-        main.into_iter().map(|w| (w, Place::First)).chain(side.into_iter().map(|w| (w, Place::Second))).collect()
+        let help = parts::help("If others can’t hear you", &NOT_HEARD);
+        // The last line's page is a link.
+        let last = help.last_child().and_then(|list| list.last_child()).and_then(|line| line.last_child()).and_downcast::<gtk4::Label>();
+        if let Some(words) = last {
+            words.set_markup("An app from App Library also needs access to sound. See <a href=\"Privacy/permissions\">App\u{a0}permissions</a>.");
+            words.connect_activate_link(|words, to| {
+                let _ = words.activate_action("app.show-page", Some(&to.to_variant()));
+                glib::Propagation::Stop
+            });
+        }
+        help
     }
 
     fn act(&self, request: Request) -> impl Fn() + 'static {
@@ -628,46 +826,41 @@ impl Sound {
         }
     }
 
-    fn use_button(&self, device: &Device, kind: Button, name: &str) -> gtk4::Button {
+    fn use_button(&self, device: &Device, kind: Button) -> gtk4::Button {
         let words = if device.direction == Direction::Output { "Play sound here" } else { "Use this microphone" };
         let button = parts::button(words, kind, None);
+        button.add_css_class("pg");
         button.set_halign(Align::Start);
-        button.set_widget_name(name);
+        button.set_widget_name("k:use");
         button.update_property(&[Property::Label(&parts::clean(&format!("{words}: {}", device.name)))]);
         let act = self.act(Request::Device(device.direction, device.node.clone(), Change::MakeDefault));
         button.connect_clicked(move |_| act());
         button
     }
 
-    /// Another device, with the button that makes it the one in use.
-    fn another(&self, device: &Device) -> parts::Fact {
-        let line = state_line(device);
-        let sub = (!line.is_empty()).then_some(line.as_str());
-        let fact = if device.is_default {
-            parts::control(&device.name, sub, &gtk4::Box::new(Orientation::Horizontal, 0))
-        } else {
-            parts::control(&device.name, sub, &self.use_button(device, Button::Quiet, &format!("k:use:{}", key(device))))
-        };
-        fact.with_icon(device_icon(device))
+    /// A row's height without its line.
+    fn row(&self) -> i32 {
+        if self.inner.room.get() == Room::Two { 61 } else { 47 }
     }
 
-    /// Volume, mute, and the test sound or the apps recording. `which` keeps the controls of
+    /// Volume, mute and, for the open output, the test sound. `which` keeps the controls of
     /// the device beside apart from those of the open one.
-    fn levels(&self, graph: &Graph, device: &Device, which: &str) -> Vec<parts::Fact> {
+    fn levels(&self, device: &Device, which: &str) -> Vec<parts::Fact> {
         let (direction, node) = (device.direction, device.node.clone());
         let (icon, off) = if direction == Direction::Output { ("speaker-high", "speaker-x") } else { ("microphone", "microphone-slash") };
-        let mut facts = Vec::new();
+        let mut rows = Vec::new();
         match device.volume {
             Some(volume) => {
                 let weak = Rc::downgrade(&self.inner);
                 let node = node.clone();
-                facts.push(self.slider(&format!("device{which}"), icon, "Volume", volume, &format!("Volume of {}", device.name), None, move |v| {
+                let line = self.slider(&format!("device{which}"), "Volume", 76, volume, &format!("Volume of {}", device.name), move |v| {
                     if let Some(inner) = weak.upgrade() {
                         Sound { inner }.ask(Request::Device(direction, node.clone(), Change::Volume(v)));
                     }
-                }));
+                });
+                rows.push(parts::setting(icon, self.row(), &line));
             }
-            None => facts.push(parts::fact("Volume", "Not reported").with_icon(icon)),
+            None => rows.push(parts::named(icon, self.row(), "Volume", &parts::label("Not reported", "pg-val"))),
         }
         if let Some(muted) = device.muted {
             let switch = parts::switch(&parts::clean(&format!("Mute {}", device.name)), muted);
@@ -679,56 +872,81 @@ impl Sound {
                     Sound { inner }.ask(Request::Device(direction, node.clone(), Change::Mute(s.is_active())));
                 }
             });
-            facts.push(parts::control("Mute", None, &switch).with_icon(off));
+            rows.push(parts::named(off, self.row(), "Mute", &switch));
         }
-        if direction == Direction::Input {
-            facts.push(parts::fact("Apps recording", &recording(graph, device)).with_icon("app-window"));
-        } else if self.inner.backend.can_test() && which.is_empty() {
+        if direction == Direction::Output && which.is_empty() && self.inner.backend.can_test() {
             let play = parts::button("Play a sound", Button::Quiet, None);
+            play.add_css_class("pg");
             play.set_widget_name("k:test");
+            // Nothing would be heard with nothing plugged in.
+            play.set_sensitive(!gone(device));
             let act = self.act(Request::Test(node));
             play.connect_clicked(move |_| act());
-            facts.push(parts::control("Test sound", None, &play).with_icon(device_icon(device)));
+            rows.push(parts::named("music-note", self.row() + if self.row() < 50 { 2 } else { 0 }, "Test sound", &play));
         }
-        facts
+        rows
     }
 
     fn apps(&self, graph: &Graph, device: &Device) -> Vec<parts::Fact> {
-        playing_on(graph, device).iter().map(|stream| {
+        let playing = playing_on(graph, device);
+        // A muted app has its button at the end; the other lines keep its room.
+        let any_muted = playing.iter().any(|s| s.muted == Some(true));
+        playing.iter().map(|stream| {
             let serial = stream.serial;
-            let unmute = (stream.muted == Some(true)).then(|| {
-                let button = parts::icon_button("speaker-x", &parts::clean(&format!("Unmute {}", stream.app)));
-                button.set_widget_name(&format!("k:unmute:{serial}"));
-                let act = self.act(Request::Stream(serial, Change::Mute(false)));
-                button.connect_clicked(move |_| act());
-                button
-            });
-            match stream.volume {
+            let line = match stream.volume {
                 Some(volume) => {
                     let weak = Rc::downgrade(&self.inner);
-                    self.slider(&format!("app:{serial}"), "app-window", &stream.app, volume, &format!("Volume of {}", stream.app), unmute, move |v| {
+                    self.slider(&format!("app:{serial}"), &stream.app, 108, volume, &format!("Volume of {}", stream.app), move |v| {
                         if let Some(inner) = weak.upgrade() {
                             Sound { inner }.ask(Request::Stream(serial, Change::Volume(v)));
                         }
                     })
                 }
-                None => parts::entry("app-window", &stream.app, Some("Volume not reported"), None),
+                None => {
+                    let line = gtk4::Box::new(Orientation::Horizontal, 16);
+                    let name = parts::label(&stream.app, "pg-name");
+                    name.set_hexpand(true);
+                    line.append(&name);
+                    line.append(&parts::label("Volume not reported", "pg-val"));
+                    line
+                }
+            };
+            if any_muted {
+                let slot = gtk4::Box::new(Orientation::Horizontal, 0);
+                slot.set_size_request(84, -1);
+                // The button fills the slot; the slot takes nothing from the slider.
+                slot.set_hexpand(false);
+                if stream.muted == Some(true) {
+                    let button = parts::button("Unmute", Button::Quiet, None);
+                    button.add_css_class("pg");
+                    button.set_hexpand(true);
+                    button.set_halign(Align::End);
+                    button.set_widget_name(&format!("k:unmute:{serial}"));
+                    button.update_property(&[Property::Label(&parts::clean(&format!("Unmute {}", stream.app)))]);
+                    let act = self.act(Request::Stream(serial, Change::Mute(false)));
+                    button.connect_clicked(move |_| act());
+                    slot.append(&button);
+                }
+                line.append(&slot);
             }
+            parts::setting("app-window", self.row(), &line)
         }).collect()
     }
 
-    /// An icon, the name, the number and the slider.
-    #[allow(clippy::too_many_arguments)]
-    fn slider(&self, id: &str, icon: &str, name: &str, volume: f64, spoken: &str, end: Option<gtk4::Button>,
-              changed: impl Fn(f64) + 'static) -> parts::Fact {
+    /// The name, the slider and the number on one line.
+    fn slider(&self, id: &str, name: &str, name_width: i32, volume: f64, spoken: &str, changed: impl Fn(f64) + 'static) -> gtk4::Box {
         let line = gtk4::Box::new(Orientation::Horizontal, 16);
-        line.append(&parts::icon(icon, 20, "ic"));
-        let grid = gtk4::Grid::builder().column_spacing(8).hexpand(true).valign(Align::Center).build();
-        let title = parts::label(name, "t-body");
-        let value = parts::label(&percent(volume), "t-small");
+        let scale_of_text = nizho_shell_common::theme::text_scale();
+        let title = parts::label(name, "pg-name");
+        title.set_width_chars(1);
+        title.set_max_width_chars(1);
+        title.set_size_request((f64::from(name_width) * scale_of_text) as i32, -1);
+        let value = parts::label(&percent(volume), "pg-val");
         value.set_xalign(1.0);
         value.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+        value.set_size_request((40.0 * scale_of_text) as i32, -1);
         let scale = gtk4::Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.01);
+        scale.add_css_class("pg");
         scale.set_value(volume.min(1.0));
         scale.set_draw_value(false);
         scale.set_widget_name(&format!("k:{id}"));
@@ -747,18 +965,11 @@ impl Sound {
             });
         }
         scale.set_hexpand(true);
-        grid.attach(&title, 0, 0, 1, 1);
-        grid.attach(&scale, 0, 1, 2, 1);
-        grid.attach(&value, 1, 0, 1, 1);
-        line.append(&grid);
-        if let Some(end) = end {
-            line.append(&end);
-        }
-        let wide = is_wide(&self.inner.root);
-        let slider = Slider { line: line.clone(), grid, title, scale, value, silent };
-        slider.arrange(wide);
-        self.inner.sliders.borrow_mut().insert(id.to_string(), slider);
-        parts::custom(line, if wide { WIDE_LINE } else { LINE })
+        line.append(&title);
+        line.append(&scale);
+        line.append(&value);
+        self.inner.sliders.borrow_mut().insert(id.to_string(), Slider { scale, value, silent });
+        line
     }
 
     fn move_sliders(&self, graph: &Graph, device: &Device) {
@@ -800,22 +1011,27 @@ mod tests {
         let g = graph::parse(DUMP).unwrap();
         let find = |node: &str| g.outputs.iter().chain(&g.inputs).find(|d| d.node == node).unwrap();
         assert_eq!(known(find("laptop")), [("Connection", "Built in".to_string()), ("Channels", "2, left and right".into())]);
-        assert_eq!(state_line(find("laptop")), "Sound plays here. Built in. Volume 40%.");
+        assert_eq!(row_line(find("laptop")).as_deref(), Some("Sound plays here"));
         // A plain name leaves the full one in the details.
         let mut named = find("laptop").clone();
         named.name = "Built-in speakers".into();
         assert_eq!(known(&named).last(), Some(&("Full name", "Laptop speakers".to_string())));
-        assert!(known(find("bare")).is_empty() && state_line(find("bare")).is_empty());
+        assert!(known(find("bare")).is_empty() && row_line(find("bare")).is_none());
+        // The default microphone is not said to be in use: nothing may be recording.
+        let mut mic = find("mic").clone();
+        mic.is_default = true;
+        assert_eq!(row_line(&mic).as_deref(), Some("Used by default"));
+        assert_eq!(other_title(true), "Default microphone");
         assert_eq!(known(find("mic")), [("Channels", "1, mono".to_string())]);
         assert_eq!(recording(&g, find("mic")), "Sangam Chat");
         assert_eq!(beside(&g, find("bare")).unwrap().node, "mic");
-        assert_eq!(others(&g, Direction::Output, Some(find("laptop"))).len(), 1);
+
     }
 
     #[test]
     fn only_a_volume_under_the_hand_changes_without_a_rebuild() {
         let g = graph::parse(DUMP).unwrap();
-        let of = |g: &Graph| shape(g, g.outputs.iter().find(|d| d.node == "laptop").unwrap(), None);
+        let of = |g: &Graph| shape(g, "out:laptop", None);
         let mut moved = g.clone();
         moved.outputs.iter_mut().find(|d| d.node == "laptop").unwrap().volume = Some(0.9);
         assert_eq!(of(&g), of(&moved));
@@ -824,6 +1040,40 @@ mod tests {
         let mut muted = g.clone();
         muted.inputs[0].muted = Some(true);
         assert_ne!(of(&g), of(&muted));
+    }
+
+    #[test]
+    fn a_device_with_nothing_plugged_in_says_so_and_is_not_offered_in_the_list() {
+        let g = graph::parse(DUMP).unwrap();
+        let mut screen = g.outputs.iter().find(|d| d.node == "bare").unwrap().clone();
+        screen.plugged = Plugged::No;
+        assert_eq!(row_line(&screen).as_deref(), Some("Not connected"));
+        assert_eq!(about(&screen), "Not connected.");
+        assert!(item(&screen, false).button.is_none());
+        screen.is_default = true;
+        assert_eq!(row_line(&screen).as_deref(), Some("In use, not connected"));
+        assert_eq!(about(&screen), "Sound is sent here, but nothing is connected.");
+    }
+
+    #[test]
+    fn another_connected_device_has_use_unless_its_own_page_is_open() {
+        let g = graph::parse(DUMP).unwrap();
+        let bare = g.outputs.iter().find(|d| d.node == "bare").unwrap();
+        assert_eq!(item(bare, false).button.map(|b| b.0), Some("Use"));
+        assert!(item(bare, true).button.is_none());
+        assert!(item(g.outputs.iter().find(|d| d.is_default).unwrap(), false).button.is_none());
+        assert_eq!(about(bare), "Not the device sound normally plays on.");
+    }
+
+    #[test]
+    fn only_nizhos_own_plain_names_are_lowered_inside_a_heading() {
+        let g = graph::parse(DUMP).unwrap();
+        let mut d = g.outputs.iter().find(|d| d.node == "laptop").unwrap().clone();
+        assert_eq!(about_title(&d), "About Laptop speakers");
+        d.name = "Built-in speakers".into();
+        assert_eq!(about_title(&d), "About the built-in speakers");
+        d.name = "Screen 2".into();
+        assert_eq!((within(&d), about_title(&d)), ("Screen 2".into(), "About Screen 2".into()));
     }
 
     #[test]

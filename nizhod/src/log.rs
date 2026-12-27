@@ -60,20 +60,29 @@ fn newly_failed(seen: &mut HashSet<Failure>, failed: &[Failure]) -> Vec<Failure>
 /// Records one event. Never panics and never stops the daemon: a failure is
 /// written to the journal instead (see `newly_failed`).
 pub fn log_event(cat: &str, ev: &str, msg: &str) {
-    log_line(cat, ev, msg, None);
+    log_line(cat, ev, msg, &[]);
 }
 
 /// An event the person is told about in a notice, with the sentences for it.
 pub fn log_notice(cat: &str, ev: &str, msg: &str, say: &str) {
-    log_line(cat, ev, msg, Some(say));
+    log_line(cat, ev, msg, &[("say", say)]);
 }
 
-fn log_line(cat: &str, ev: &str, msg: &str, say: Option<&str>) {
+/// Something Nizho changed back. `tell` is the sentences for the notice and the page of Settings its
+/// button opens; None when the same was told a moment ago.
+pub fn log_put_back(cat: &str, ev: &str, msg: &str, tell: Option<(&str, &str)>) {
+    match tell {
+        Some((say, page)) => log_line(cat, ev, msg, &[("say", say), ("page", page)]),
+        None => log_line(cat, ev, msg, &[]),
+    }
+}
+
+fn log_line(cat: &str, ev: &str, msg: &str, more: &[(&str, &str)]) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let line = format_line(ts, cat, ev, msg, say);
+    let line = format_line(ts, cat, ev, msg, more);
     let mut failures: Vec<(Failure, std::io::Error)> = Vec::new();
     append(Path::new(LOG_DIR), MAX_LOG_BYTES, &line, &mut |f, e| failures.push((f, e)));
 
@@ -87,10 +96,10 @@ fn log_line(cat: &str, ev: &str, msg: &str, say: Option<&str>) {
 }
 
 /// One JSON object per line, as the tray and the dashboard parse it.
-fn format_line(ts: u64, cat: &str, ev: &str, msg: &str, say: Option<&str>) -> String {
-    let say = say.map(|s| format!(",\"say\":\"{}\"", json_escape(s))).unwrap_or_default();
+fn format_line(ts: u64, cat: &str, ev: &str, msg: &str, more: &[(&str, &str)]) -> String {
+    let more: String = more.iter().map(|(k, v)| format!(",\"{k}\":\"{}\"", json_escape(v))).collect();
     format!(
-        "{{\"ts\":{ts},\"cat\":\"{}\",\"ev\":\"{}\",\"msg\":\"{}\"{say}}}\n",
+        "{{\"ts\":{ts},\"cat\":\"{}\",\"ev\":\"{}\",\"msg\":\"{}\"{more}}}\n",
         json_escape(cat),
         json_escape(ev),
         json_escape(msg)
@@ -306,15 +315,16 @@ mod tests {
     #[test]
     fn lines_stay_one_json_object_whatever_the_text_holds() {
         assert_eq!(
-            format_line(7, "dns", "exception", "plain", None),
+            format_line(7, "dns", "exception", "plain", &[]),
             "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"exception\",\"msg\":\"plain\"}\n"
         );
-        let line = format_line(7, "dns", "exception", "Cafe \"Free\" \\ WiFi\nx\u{1}\ty", None);
+        let line = format_line(7, "dns", "exception", "Cafe \"Free\" \\ WiFi\nx\u{1}\ty", &[]);
         assert_eq!(
             line,
             "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"exception\",\"msg\":\"Cafe \\\"Free\\\" \\\\ WiFi\\nx\\u0001\\ty\"}\n"
         );
         assert_eq!(line.matches('\n').count(), 1);
-        assert_eq!(format_line(7, "dns", "choice", "a", Some("b \"c\"")), "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"choice\",\"msg\":\"a\",\"say\":\"b \\\"c\\\"\"}\n");
+        assert_eq!(format_line(7, "firewall", "put-back", "a", &[("say", "b"), ("page", "Advanced")]), "{\"ts\":7,\"cat\":\"firewall\",\"ev\":\"put-back\",\"msg\":\"a\",\"say\":\"b\",\"page\":\"Advanced\"}\n");
+        assert_eq!(format_line(7, "dns", "choice", "a", &[("say", "b \"c\"")]), "{\"ts\":7,\"cat\":\"dns\",\"ev\":\"choice\",\"msg\":\"a\",\"say\":\"b \\\"c\\\"\"}\n");
     }
 }

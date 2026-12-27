@@ -42,11 +42,11 @@ insmod part_gpt
 insmod iso9660
 search --no-floppy --set=root -l '$LABEL'
 
-menuentry 'Install Nizho' --class fedora {
+menuentry 'Start the Nizho installer (asks before it changes a disk)' --class fedora {
   linux /images/pxeboot/vmlinuz $ARGS
   initrd /images/pxeboot/initrd.img
 }
-menuentry 'Install Nizho (basic graphics)' --class fedora {
+menuentry 'Start the Nizho installer with basic graphics (if the screen stays black)' --class fedora {
   linux /images/pxeboot/vmlinuz $ARGS nomodeset
   initrd /images/pxeboot/initrd.img
 }

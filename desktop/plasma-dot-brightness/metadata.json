@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "System Information",
+        "Description": "Screen brightness of the built-in display as a row of dots; arrow keys, scrolling or a click on a dot change it",
+        "Icon": "video-display-brightness",
+        "Id": "org.nizho.dot.brightness",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot brightness",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

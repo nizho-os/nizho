@@ -25,6 +25,9 @@ pub const OFF_CANCELLED: &str = "Permission was not given, so the firewall rule 
 Turn this off again to close it.";
 pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but the firewall rule is closed, so phones on \
 your network cannot reach this computer. Turn this off, then on again to open the rule.";
+/// Closed by somebody while this is on (nizhod/src/enforcers/firewall.rs).
+pub const ON_PORT_CLOSED: &str = "On, but the firewall's ports for it are closed on home networks, so phones there \
+cannot reach this computer. Nizho leaves them closed.";
 pub const ON_CANCELLED: &str = "Permission was not given, so phone linking stays off.";
 pub const UNCHANGED: &str = "Permission was not given, so nothing changed.";
 pub const DAEMON_FAILED: &str = "The firewall rule is open, but KDE Connect did not start. Open the KDE Connect \

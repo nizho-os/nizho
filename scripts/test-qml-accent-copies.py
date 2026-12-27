@@ -45,17 +45,25 @@ for d in DIRS:
         for bad in ("kreadconfig6", "P5Support"):
             check(bad not in t, f"{p} contains {bad}")
 
-# 1b. the privacy indicator's shared text, used by the bar pill and quick settings
-CAPTURE_DIRS = ["desktop/plasma-statuspill", "desktop/plasma-quicksettings"]
+# 1b. the privacy indicator's shared text, used by the bar pill, quick settings and the Dot privacy tile
+CAPTURE_DIRS = ["desktop/plasma-statuspill", "desktop/plasma-quicksettings", "desktop/plasma-dot-privacy"]
 cap = {d: (ROOT / d / "contents/ui/Captures.js") for d in CAPTURE_DIRS}
 for d, p in cap.items():
     check(p.is_file(), f"missing {p}")
 if all(p.is_file() for p in cap.values()):
     check(len({hashlib.sha256(p.read_bytes()).hexdigest() for p in cap.values()}) == 1, "Captures.js copies differ")
 
+# 1c. the thin line of whole pixels, used by the menu and the bar pill
+lines = [ROOT / "desktop/plasma-quicksettings/contents/ui/parts/Hairline.qml", ROOT / "desktop/plasma-statuspill/contents/ui/Hairline.qml"]
+check(all(p.is_file() for p in lines) and len({p.read_bytes() for p in lines}) == 1, "Hairline.qml copies differ")
+grids = [ROOT / d / "contents/ui/PixelGrid.qml" for d in ("desktop/plasma-spaces", "desktop/plasma-launcher")]
+check(all(p.is_file() for p in grids) and len({p.read_bytes() for p in grids}) == 1, "PixelGrid.qml copies differ")
+
 # 2. no leftover readers of the retired file
 for p in (ROOT / "desktop").rglob("*.qml"):
     check("nizho-accent" not in p.read_text(), f"{p} still reads nizho-accent")
+    # On a screen at 125 % this is 2, and only on a real Wayland desktop, so no test without one sees it.
+    check(not any("Screen.devicePixelRatio" in line.split("//")[0] for line in p.read_text().splitlines()), f"{p} must use Window.window.devicePixelRatio")
 
 # 3. colour maths
 CASES = ["77,180,145", "255,0,0", "79,134,255", "255,255,0", "0,0,0", "garbage", "", "300,0,0", "10,20", "239,68,68,255"]

@@ -1,0 +1,21 @@
+[package]
+name = "nizho-send"
+version = "0.1.0"
+edition = "2021"
+
+# "Send to phone": the window. The page the phone opens is nizho-send-page.
+[dependencies]
+nizho-shell-common = { path = "../nizho-shell-common", features = ["adw"] }
+gtk4       = { version = "0.9", features = ["v4_14"] }
+libadwaita = { version = "0.7", features = ["v1_4"] }
+libc = "0.2"
+qrcodegen = "=1.8.0"
+serde_json = "1"
+
+# The Quick Share way, as a second choice in the window (Android phones only). Off by default:
+# without this feature there is no "Other ways" in the window, nothing of that crate is compiled
+# into it, and nizho-send-quick is not built at all. The image build turns it on with one argument.
+nizho-send-quick = { path = "../nizho-send-quick", optional = true }
+
+[features]
+quick-share = ["dep:nizho-send-quick"]

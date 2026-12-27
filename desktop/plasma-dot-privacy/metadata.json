@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "System Information",
+        "Description": "What Nizho can see about privacy right now: which app has the camera or microphone, whether encrypted DNS is on and whether the firewall is on. A value that could not be read says UNKNOWN, never ON.",
+        "Icon": "preferences-system-privacy",
+        "Id": "org.nizho.dot.privacy",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot privacy",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

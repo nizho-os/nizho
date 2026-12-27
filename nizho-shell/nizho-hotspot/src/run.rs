@@ -35,19 +35,6 @@ fn wait_limited(mut child: Child, limit: Duration, kill: impl Fn(u32) -> bool) -
     }
 }
 
-/// How many devices in `iw dev <card> station dump` have passed the password (`authorized: yes`).
-/// A device that only associated does not count: anybody nearby can do that, under any address.
-pub fn count_joined(dump: &[u8]) -> usize {
-    let (mut count, mut in_station, mut counted) = (0, false, false);
-    for line in dump.split(|b| *b == b'\n') {
-        if line.starts_with(b"Station ") { in_station = true; counted = false; continue; }
-        if !in_station || counted || !line.first().is_some_and(|b| b.is_ascii_whitespace()) { continue; }
-        let words: Vec<&[u8]> = line.split(|b| b.is_ascii_whitespace()).filter(|w| !w.is_empty()).collect();
-        if words == [b"authorized:".as_slice(), b"yes".as_slice()] { count += 1; counted = true; }
-    }
-    count
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,17 +67,5 @@ mod tests {
         let started = Instant::now();
         assert_eq!(wait_limited(sh("sleep 6 & echo hi"), Duration::from_millis(300), |_| true), None);
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
-    }
-
-    #[test]
-    fn only_devices_that_passed_the_password_count() {
-        let dump = b"Station 02:00:00:00:00:0a (on wlan0)\n\tinactive time:\t10 ms\n\tauthorized:\tyes\n\tauthenticated:\tyes\n\
-Station 02:00:00:00:00:0b (on wlan0)\n\tauthorized:\tno\n\tauthenticated:\tyes\n\
-Station 02:00:00:00:00:0c (on wlan0)\n\tconnected time:\t5 seconds\n\
-Station 02:00:00:00:00:0d (on wlan0)\n\tauthorized:\tyes\n\tauthorized:\tyes\n";
-        assert_eq!(count_joined(dump), 2);
-        assert_eq!(count_joined(b""), 0);
-        assert_eq!(count_joined(b"\tauthorized:\tyes\n"), 0, "no station line, no device");
-        assert_eq!(count_joined(b"Station x\nauthorized: yes\n\tauthorized:\tyes please\n"), 0);
     }
 }

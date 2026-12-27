@@ -9,6 +9,7 @@
 
 import QtQuick
 import org.kde.kirigami as Kirigami
+import org.nizho.dot
 import "Captures.js" as C
 
 Rectangle {
@@ -20,9 +21,28 @@ Rectangle {
     // Whether the dot holds its place in the row. Kept apart from `visible`, which reads false while the
     // row itself is hidden, so the row could never learn that a dot wants to show.
     property bool held: false
+    // The Dot style (set by nizho-apply-look): the kind's pixel icon in its colour instead of the 8 px dot. The Nizho style is unchanged.
+    property bool iconMode: false
+    // The bar's own status icons are this tall (logical px); the pixel icon is the largest whole-device-pixel size that fits.
+    property real iconTarget: Kirigami.Units.iconSizes.small
+    readonly property color markColour: C.colour(kind, C.lightBar(Kirigami.Theme.textColor))
 
-    width: 8; height: 8; radius: 4   // keep in step with DOT and PITCH in nizho-privacy-dots/src/motion.rs
-    color: C.colour(kind, C.lightBar(Kirigami.Theme.textColor))
+    width: iconMode ? pixelIcon.litW * pixelIcon.unit : 8   // keep 8 in step with DOT and PITCH in nizho-privacy-dots/src/motion.rs
+    height: iconMode ? pixelIcon.litH * pixelIcon.unit : 8
+    radius: iconMode ? 0 : 4
+    color: iconMode ? "transparent" : markColour
+    clip: iconMode
+
+    // The pixel icon; its empty margin is cropped so the row keeps tight spacing.
+    DotIcon {
+        id: pixelIcon
+        visible: dot.iconMode
+        name: dot.kind === "camera" ? "camera" : dot.kind === "microphone" ? "mic" : "monitor"
+        cellDevice: Math.max(1, Math.floor(dot.iconTarget * pixelIcon.dpr / Math.max(1, litH)))
+        fg: dot.markColour
+        x: -litX * unit
+        y: -litY * unit
+    }
     visible: held
     opacity: 0
 

@@ -1,6 +1,5 @@
 import QtQuick
 import QtTest
-import "../qml/Contour.js" as C
 import "../qml/looks/nizho"
 
 // Idle Crest must draw nothing. Flat idle (td 0, p 0) collapses the outline to a line along y = 0;
@@ -17,28 +16,8 @@ TestCase {
 
     Look { id: lk }
 
-    QtObject {
-        id: shell
-        readonly property var look: lk
-        readonly property var geo: lk.geo
-        property real dpr: 1
-        property real td: 0
-        property real p: 0
-        property bool xfOn: false
-        property real mainOpacity: 1
-        property real oldOpacity: 0
-        property bool oldOnTop: false
-        readonly property var outline: C.shape(lk.geo, p, td * (1 - p) + lk.geo.openDepth * p, dpr, 184)
-        readonly property var facePts: toPoints(outline.points)
-        readonly property var edgePts: toPoints(C.inset(outline.points, 1 / dpr))
-        property var oldFace: facePts
-        property var oldEdge: edgePts
-        function toPoints(pts) {
-            var a = []
-            for (var i = 0; i < pts.length; i++) a.push(Qt.point(pts[i].x, pts[i].y))
-            return a
-        }
-    }
+    Player { id: fake }
+    Stand { id: shell; look: lk; media: fake; middle: 184 }
 
     Frame { id: frame; shell: shell; width: 368; height: 34 }
 

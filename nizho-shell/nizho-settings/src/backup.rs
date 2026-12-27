@@ -1,6 +1,7 @@
 //! The Backup page's logic: it runs `nizho-backup` and turns its output into plain words.
 //! Nothing here touches the screen, so it can be tested without one.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -8,19 +9,93 @@ use std::process::{Command, Stdio};
 /// (--keep-daily 7 --keep-weekly 4 --keep-monthly 6); a test reads that file to check.
 pub const KEEP_TEXT: &str = "One a day for the last 7 days, one a week for 4 weeks, one a month for 6 months";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     /// False when the tool gave no answer: nothing is known, so nothing is offered.
     pub readable: bool,
     pub configured: bool,
     pub connected: bool,
     pub text: String,
+    /// When the last backup was saved, as the tool writes it. Only compared, never shown.
+    pub last_ok: String,
+    /// The drive holds something to get back: a finished backup of this computer, or earlier copies.
+    pub has_copies: bool,
+    /// Another backup left its lock on the drive, and nobody renews it.
+    pub lock_left: bool,
+    /// Why the latest backup failed. The tool keeps it until one works.
+    pub problem: Option<Trouble>,
+    /// What the last backup could not read and does not hold.
+    pub unsaved: Option<Unsaved>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Unsaved {
+    pub text: String,
+    /// None when the tool does not know how many.
+    pub count: Option<usize>,
+    /// Name inside the home folder, and why it could not be read. Not all of them if there are very many.
+    pub items: Vec<(String, String)>,
+}
+
+impl Unsaved {
+    /// "Documents/a.txt, Music and 4 more", for the row.
+    pub fn short(&self) -> String {
+        let names: Vec<&str> = self.items.iter().take(2).map(|i| i.0.as_str()).collect();
+        match self.count.unwrap_or(self.items.len()).saturating_sub(names.len()) {
+            0 => names.join(", "),
+            more => format!("{} and {more} more", names.join(", ")),
+        }
+    }
+
+    /// One on each line, for the window.
+    pub fn list(&self) -> String {
+        let mut lines: Vec<String> = self.items.iter().map(|(name, why)| if why.is_empty() { name.clone() } else { format!("{name}: {why}") }).collect();
+        match self.count.unwrap_or(0).saturating_sub(lines.len()) {
+            0 => {}
+            more => lines.push(format!("and {more} more")),
+        }
+        lines.join("\n")
+    }
+}
+
+fn parse_unsaved(v: &serde_json::Value) -> Option<Unsaved> {
+    // A line break or another control character in a name would look like a second name.
+    let word = |w: &serde_json::Value| w.as_str().map(|s| s.replace(char::is_control, "\u{fffd}"));
+    let items = v.get("items")?.as_array()?.iter().filter_map(|i| Some((word(i.get(0)?)?, word(i.get(1)?)?))).collect();
+    Some(Unsaved { text: v.get("text")?.as_str()?.to_string(), count: v.get("count").and_then(|c| c.as_u64()).map(|c| c as usize), items })
 }
 
 impl Status {
     pub fn unknown() -> Self {
-        Status { readable: false, configured: false, connected: false, text: "Couldn't read the backup status.".into() }
+        Status { text: "Couldn't read the backup status.".into(), ..Default::default() }
     }
+}
+
+/// What went wrong: a sentence for the page, and the exact words of the program behind it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Trouble {
+    pub text: String,
+    pub detail: String,
+    /// How the tool ended. Only the two below mean something here.
+    pub code: i32,
+}
+
+/// The chosen folder already holds a backup.
+pub const HOLDS: i32 = 4;
+/// The recovery key is missing or does not open the backup.
+pub const NEED_KEY: i32 = 5;
+
+/// A message about something tried on this page that the tool does not keep, such as another backup
+/// that is running. It stands until the state of the backup is a different one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kept {
+    pub trouble: Trouble,
+    pub seen: Status,
+}
+
+/// What the page explains: the tool's own record first, then what was tried here.
+pub fn trouble<'a>(s: &'a Status, kept: Option<&'a Kept>) -> Option<&'a Trouble> {
+    s.problem.as_ref().or_else(|| kept.filter(|k| k.seen.last_ok == s.last_ok && k.seen.configured == s.configured).map(|k| &k.trouble))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,21 +108,46 @@ fn bin() -> String {
     std::env::var("NIZHO_BACKUP_BIN").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "nizho-backup".into())
 }
 
+/// Where the tool keeps what it knows, as the tool itself finds it.
+pub fn state_folder() -> std::path::PathBuf {
+    gtk4::glib::user_config_dir().join("nizho")
+}
+
+/// The files the tool writes when a backup is set up, waits, starts, fails or ends. Not its lock or the key.
+pub fn is_state_file(name: &str) -> bool {
+    ["backup.json", "backup.problem", "backup.waiting"].iter().any(|own| name.starts_with(own))
+}
+
 /// Runs the tool. On failure returns the tool's own message, without its "nizho-backup: " prefix.
 const MISSING: &str = "Backups are not available on this system.";
 
 fn run(args: &[&str]) -> Result<String, String> {
-    let out = Command::new(bin())
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| MISSING.to_string())?;
+    run_said(args, "").map_err(|t| t.text)
+}
+
+fn run_said(args: &[&str], input: &str) -> Result<String, Trouble> {
+    let missing = |_| Trouble { text: MISSING.into(), ..Default::default() };
+    let mut tool = Command::new(bin()).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(missing)?;
+    if let Some(mut to) = tool.stdin.take() {
+        let _ = to.write_all(input.as_bytes());   // a tool that does not read it has closed it
+    }
+    let out = tool.wait_with_output().map_err(missing)?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let err = String::from_utf8_lossy(&out.stderr);
-    let msg = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("The backup did not finish.");
-    Err(msg.trim().trim_start_matches("nizho-backup:").trim().to_string())
+    Err(Trouble { code: out.status.code().unwrap_or(-1), ..explain(&err) })
+}
+
+/// The tool's last line is its sentence, after "nizho-backup: ". What stands before it are the exact words
+/// of the program behind it. Without a sentence of the tool, nothing is known.
+fn explain(stderr: &str) -> Trouble {
+    let said = stderr.trim();
+    let (detail, last) = said.rsplit_once('\n').unwrap_or(("", said));
+    match last.strip_prefix("nizho-backup: ") {
+        Some(text) => Trouble { text: text.trim().into(), detail: detail.trim().into(), code: 0 },
+        None => Trouble { text: "The backup did not finish. The reason is not known to Nizho.".into(), detail: said.into(), code: 0 },
+    }
 }
 
 /// The status card's large line and, for a backup waiting on a low battery, the line under it.
@@ -69,7 +169,12 @@ pub fn parse_status(json: &str) -> Status {
     if text.is_empty() {
         return Status::unknown();
     }
-    Status { readable: true, configured, connected, text }
+    let word = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let problem = v.get("problem").map(|p| Trouble { text: word(p, "text"), detail: word(p, "detail"), code: 0 }).filter(|p| !p.text.is_empty());
+    let lock_left = v.get("lock_left").and_then(|x| x.as_bool()).unwrap_or(false);
+    // An older tool does not say it: then only its first words tell.
+    let has_copies = v.get("has_copies").and_then(|x| x.as_bool()).unwrap_or_else(|| !text.starts_with("No backup has finished"));
+    Status { readable: true, configured, connected, text, last_ok: word(&v, "last_ok"), has_copies, problem, lock_left, unsaved: v.get("unsaved").and_then(parse_unsaved) }
 }
 
 /// The status card's second line.
@@ -87,9 +192,88 @@ pub fn detail(s: &Status) -> &str {
     }
 }
 
-pub fn status() -> Status {
-    run(&["status", "--json"]).map(|s| parse_status(&s)).unwrap_or_else(|e| Status { readable: false, configured: false, connected: false, text: e })
+/// The first sentence without its full stop, and what follows it.
+fn first_sentence(text: &str) -> (&str, &str) {
+    text.split_once(". ").unwrap_or((text.trim_end_matches('.'), ""))
 }
+
+/// The large line and the line under it.
+pub fn headline(s: &Status) -> (String, String) {
+    let first = first_sentence(&s.text).0.replace("Couldn't", "Couldn’t");
+    let sub = if let Some(waits) = card(s).1 {
+        // Why it waits; what stands after that has a strip of its own.
+        format!("{}.", first_sentence(waits).0.trim_end_matches('.'))
+    } else if !s.readable || !s.configured {
+        detail(s).to_string()
+    } else if first.starts_with("No backup from this computer") {
+        "The drive holds earlier copies.".to_string()
+    } else if first == "No backup has finished yet" && s.connected {
+        format!("{} Press Back up now to make the first one.", detail(s))
+    } else {
+        detail(s).to_string()
+    };
+    (first, sub)
+}
+
+/// One strip on the page. `calm`: nothing went wrong.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub calm: bool,
+    pub title: String,
+    pub text: String,
+}
+
+/// Messages whose first sentence says what happened.
+const TITLED: [&str; 6] = ["Another backup", "Another recovery key", "Part of that backup", "That key", "Backups are set up, but", "The lock was not"];
+
+/// What the page explains: why it did not work or why it cannot, and what was left out.
+pub fn notices(s: &Status, trouble: Option<&Trouble>) -> Vec<Notice> {
+    let strip = |calm: bool, title: &str, text: &str| Notice { calm, title: title.into(), text: text.into() };
+    let mut out = Vec::new();
+    let failed = ["The latest scheduled backup failed", "The latest backup failed"].into_iter().find(|f| s.text.contains(f));
+    match trouble {
+        Some(t) if t.text == "The backup on that drive was not changed." => out.push(strip(true, "Backups are not set up", &t.text)),
+        Some(t) => {
+            let (first, rest) = first_sentence(&t.text);
+            if let Some(failed) = failed.filter(|_| !s.lock_left) {
+                out.push(strip(false, failed, &t.text));
+            } else if s.lock_left || TITLED.iter().any(|start| t.text.starts_with(start)) {
+                out.push(strip(false, first, rest));
+            } else if !s.configured {
+                out.push(strip(false, "Backups could not be set up", &t.text));
+            } else if rest.is_empty() {
+                out.push(strip(false, first, rest));
+            } else {
+                out.push(strip(false, "The latest backup failed", &t.text));
+            }
+        }
+        None if s.configured && !s.connected => out.push(strip(true, "The backup drive is not connected", "Connect it to back up, or to get a file back.")),
+        None => {}
+    }
+    if let Some(u) = s.unsaved.as_ref().filter(|_| s.configured) {
+        out.push(strip(false, "Some files were not saved", &u.text));
+    }
+    out
+}
+
+pub fn status() -> Status {
+    run(&["status", "--json"]).map(|s| parse_status(&s)).unwrap_or_else(|e| Status { text: e, ..Default::default() })
+}
+
+/// Where the backup goes for a chosen drive or folder: a folder of its own, or the chosen one if it is itself a backup.
+pub fn place_for(chosen: &Path) -> std::path::PathBuf {
+    if chosen.join("config").is_file() && chosen.join("keys").is_dir() { chosen.into() } else { chosen.join("nizho-backup") }
+}
+
+/// Goes on with the backup in `folder`. The key goes in on standard input, where no other program sees it.
+/// Without a key the tool tries the one that is still on this computer.
+pub fn open(folder: &Path, key: &str) -> Result<(), Trouble> {
+    run_said(&["open", "--from", &folder.to_string_lossy()], &format!("{}\n", key.trim())).map(|_| ())
+}
+
+/// The tool writes the key into this file before it says anything, so the key is not lost.
+const KEY_NOT_SHOWN: &str = "Backups are set up, but the recovery key could not be shown. Copy the file \
+    .config/nizho/backup.key in your home folder to a place other than this computer.";
 
 /// The recovery key is the indented line after the "Recovery key" line.
 pub fn parse_recovery_key(stdout: &str) -> Option<String> {
@@ -102,15 +286,15 @@ pub fn parse_recovery_key(stdout: &str) -> Option<String> {
     None
 }
 
-pub fn setup(folder: &Path) -> Result<SetupDone, String> {
+pub fn setup(folder: &Path) -> Result<SetupDone, Trouble> {
     let f = folder.to_string_lossy().into_owned();
-    let out = run(&["setup", "--to", &f])?;
-    let key = parse_recovery_key(&out).ok_or("The backup was set up, but the recovery key could not be read. Run \"nizho-backup setup\" help in a terminal.")?;
+    let out = run_said(&["setup", "--to", &f], "")?;
+    let key = parse_recovery_key(&out).ok_or_else(|| Trouble { text: KEY_NOT_SHOWN.into(), ..Default::default() })?;
     Ok(SetupDone { key, folder: f })
 }
 
-pub fn backup_now() -> Result<(), String> {
-    run(&["now"]).map(|_| ())
+pub fn backup_now() -> Result<(), Trouble> {
+    run_said(&["now"], "").map(|_| ())
 }
 
 /// A path inside the home folder, written relative to it, such as Documents/report.odt.
@@ -154,11 +338,23 @@ pub struct Entry {
     pub mtime: String,
 }
 
-/// One saved backup: its id and when it was made, as the tool prints it.
+/// One saved backup: its id, when it was made and whether it is certainly not from this computer as it is set up now.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snap {
     pub id: String,
     pub time: String,
+    pub other: bool,
+}
+
+/// The line in the list of backups.
+pub fn snap_label(s: &Snap, today: (i32, u32, u32)) -> String {
+    let when = friendly_time(&s.time, today);
+    if s.other { format!("{when} (other computer or setup)") } else { when }
+}
+
+/// The newest that is not from elsewhere, or else the newest. The list is newest first.
+pub fn first_choice(snaps: &[Snap]) -> usize {
+    snaps.iter().position(|s| !s.other).unwrap_or(0)
 }
 
 pub fn parse_entries(json: &str) -> Result<Vec<Entry>, String> {
@@ -187,8 +383,16 @@ pub fn parse_snaps(json: &str) -> Result<Vec<Snap>, String> {
     let items = v.as_array().ok_or("The list of backups could not be read.")?;
     Ok(items
         .iter()
-        .filter_map(|s| Some(Snap { id: s.get("id")?.as_str()?.to_string(), time: s.get("time")?.as_str()?.to_string() }))
+        .filter_map(|s| {
+            let other = s.get("other").and_then(|o| o.as_bool()).unwrap_or(false);
+            Some(Snap { id: s.get("id")?.as_str()?.to_string(), time: s.get("time")?.as_str()?.to_string(), other })
+        })
         .collect())
+}
+
+/// Takes away the lock that another backup left. The tool looks once more whether it is still the same one.
+pub fn unlock() -> Result<(), Trouble> {
+    run_said(&["unlock"], "").map(|_| ())
 }
 
 pub fn snapshots() -> Result<Vec<Snap>, String> {
@@ -302,11 +506,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_tools_own_state_files_make_the_page_read_again() {
+        for (name, own) in [("backup.json", true), ("backup.json.tmp", true), ("backup.problem", true), ("backup.waiting", true),
+                            ("backup.lock", false), ("backup.key", false), ("backup.runs", false), ("settings.json", false)] {
+            assert_eq!(is_state_file(name), own, "{name}");
+        }
+    }
+
+    #[test]
     fn status_json_becomes_plain_words() {
         let s = parse_status(r#"{"configured": true, "connected": true, "text": "Last backup: 2 hours ago."}"#);
-        assert_eq!(s, Status { readable: true, configured: true, connected: true, text: "Last backup: 2 hours ago.".into() });
+        assert_eq!(s, Status { readable: true, configured: true, connected: true, text: "Last backup: 2 hours ago.".into(), has_copies: true, ..Default::default() });
         let n = parse_status(r#"{"configured": false, "text": "Backups are not set up."}"#);
         assert!(!n.configured && !n.connected);
+    }
+
+    #[test]
+    fn files_that_were_not_saved_are_named_and_counted() {
+        let s = parse_status(r#"{"configured": true, "text": "Last backup: just now. Some files were not saved.",
+            "unsaved": {"count": 5, "text": "5 files or folders could not be read.", "items": [["a & b", "permission denied"], ["c\nd", ""], ["e", ""]]}}"#);
+        let u = s.unsaved.clone().unwrap();
+        let said = |s: &Status, t: Option<&Trouble>| notices(s, t).into_iter().map(|n| (n.title, n.text)).collect::<Vec<_>>();
+        let left = ("Some files were not saved".to_string(), "5 files or folders could not be read.".to_string());
+        let s = Status { configured: true, connected: true, ..s };
+        assert_eq!(said(&s, None), [left.clone()]);
+        assert_eq!(u.short(), "a & b, c\u{fffd}d and 3 more");
+        assert_eq!(u.list(), "a & b: permission denied\nc\u{fffd}d\ne\nand 2 more");
+        let failed = Trouble { text: "The backup drive is full.".into(), ..Default::default() };
+        assert_eq!(said(&s, Some(&failed)), [("The backup drive is full".to_string(), String::new()), left]);
+        assert_eq!(Unsaved { count: Some(1), items: vec![("a".into(), "".into())], ..u }.short(), "a");
+        assert_eq!(parse_status(r#"{"text": "x"}"#).unsaved, None);
     }
 
     #[test]
@@ -342,18 +571,92 @@ mod tests {
     #[test]
     fn a_failed_run_shows_the_tools_own_message_without_its_prefix() {
         let (_d, _g) = fake("echo 'nizho-backup: The backup drive is not connected: /run/media/x' >&2; exit 1");
-        assert_eq!(backup_now(), Err("The backup drive is not connected: /run/media/x".into()));
+        assert_eq!(backup_now(), Err(Trouble { text: "The backup drive is not connected: /run/media/x".into(), detail: "".into(), code: 1 }));
+    }
+
+    #[test]
+    fn the_exact_words_come_apart_from_the_sentence_and_nothing_is_guessed() {
+        assert_eq!(explain("Fatal: a\nb\nnizho-backup: The backup drive is full.\n"),
+                   Trouble { text: "The backup drive is full.".into(), detail: "Fatal: a\nb".into(), code: 0 });
+        for odd in ["", "Traceback (most recent call last):\nValueError: x", "nizho-backup now: error: unknown option"] {
+            let t = explain(odd);
+            assert_eq!(t.text, "The backup did not finish. The reason is not known to Nizho.");
+            assert_eq!(t.detail, odd);
+        }
+    }
+
+    #[test]
+    fn the_reason_the_tool_kept_is_shown_and_one_from_this_page_only_while_nothing_changed() {
+        let failed = parse_status(r#"{"configured": true, "connected": true, "last_ok": "2026-12-23T10:00:00", "text": "Last backup: 3 days ago. The latest backup failed.",
+            "problem": {"kind": "full", "text": "The backup drive is full.", "detail": "no space left on device"}}"#);
+        let here = Kept { trouble: Trouble { text: "Another backup is already running.".into(), ..Default::default() },
+                          seen: Status { problem: None, ..failed.clone() } };
+        assert_eq!(trouble(&failed, None).unwrap().detail, "no space left on device");
+        assert_eq!(trouble(&failed, Some(&here)).unwrap().text, "The backup drive is full.");
+        assert_eq!(trouble(&here.seen, Some(&here)).unwrap().text, "Another backup is already running.");
+        let worked = Status { last_ok: "2026-12-26T10:00:00".into(), ..here.seen.clone() };
+        assert_eq!(trouble(&worked, Some(&here)), None);
+        assert_eq!(trouble(&worked, None), None);
+        let waits = Status { text: "Waiting for the charger. Battery is at 20 % or less. The latest scheduled backup failed.".into(), ..failed };
+        assert_eq!(headline(&waits), ("Waiting for the charger".into(), "Battery is at 20 % or less.".into()));
+        assert_eq!(notices(&waits, trouble(&waits, None)), [Notice { calm: false, title: "The latest scheduled backup failed".into(), text: "The backup drive is full.".into() }]);
+        assert_eq!(headline(&worked), ("Last backup: 3 days ago".into(), "Encrypted, on the drive you chose.".into()));
+        assert_eq!(notices(&worked, None), []);
+    }
+
+    #[test]
+    fn what_was_tried_here_is_titled_by_what_happened() {
+        let s = |configured: bool, lock_left: bool| Status { readable: true, configured, connected: true, lock_left, text: "Last backup: 2 days ago.".into(), ..Default::default() };
+        let one = |s: &Status, text: &str| {
+            let t = Trouble { text: text.into(), ..Default::default() };
+            let n = notices(s, Some(&t)).remove(0);
+            (n.calm, n.title, n.text)
+        };
+        assert_eq!(one(&s(false, false), "That drive is full."), (false, "Backups could not be set up".into(), "That drive is full.".into()));
+        assert_eq!(one(&s(true, false), "Another backup or restore is already running. Wait until it is finished."),
+                   (false, "Another backup or restore is already running".into(), "Wait until it is finished.".into()));
+        assert_eq!(one(&s(true, true), "Another backup on this drive did not finish. Remove the lock."),
+                   (false, "Another backup on this drive did not finish".into(), "Remove the lock.".into()));
+        assert_eq!(one(&s(false, false), "The backup on that drive was not changed."),
+                   (true, "Backups are not set up".into(), "The backup on that drive was not changed.".into()));
     }
 
     #[test]
     fn a_missing_tool_is_reported_plainly() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("NIZHO_BACKUP_BIN", "/nonexistent/nizho-backup");
-        assert_eq!(backup_now(), Err("Backups are not available on this system.".into()));
+        assert_eq!(backup_now().unwrap_err().text, "Backups are not available on this system.");
         // Nothing is offered that cannot work, and the card says why.
         let s = status();
         assert!(!s.configured && !s.readable);
         assert_eq!(detail(&s), "The nizho-backup program could not be run.");
+    }
+
+    #[test]
+    fn a_refused_setup_keeps_its_sentence_and_the_exact_words() {
+        let (_d, _g) = fake("printf 'write x: no space left on device\\nnizho-backup: That drive is full.\\n' >&2; exit 1");
+        assert_eq!(setup(Path::new("/x")), Err(Trouble { text: "That drive is full.".into(), detail: "write x: no space left on device".into(), code: 1 }));
+    }
+
+    #[test]
+    fn a_backup_from_before_is_opened_with_a_key_that_is_no_argument() {
+        let (d, _g) = fake("d=$(dirname \"$0\"); echo \"$@\" > \"$d/args\"; read -r k; echo \"$k\" > \"$d/key\"; \
+                            [ \"$k\" = KEY-1 ] || { echo 'nizho-backup: That key does not open this backup.' >&2; exit 5; }");
+        let no = open(Path::new("/drive/nizho-backup"), "x").unwrap_err();
+        assert_eq!((no.code, no.text.as_str()), (NEED_KEY, "That key does not open this backup."));
+        assert_eq!(open(Path::new("/drive/nizho-backup"), " KEY-1 \n"), Ok(()));
+        assert_eq!(std::fs::read_to_string(d.path().join("args")).unwrap(), "open --from /drive/nizho-backup\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("key")).unwrap(), "KEY-1\n");
+    }
+
+    #[test]
+    fn a_folder_that_is_a_backup_is_not_given_another_one_inside() {
+        let d = tempdir::Dir::new();
+        assert_eq!(place_for(d.path()), d.path().join("nizho-backup"));
+        std::fs::write(d.path().join("config"), "").unwrap();
+        assert_eq!(place_for(d.path()), d.path().join("nizho-backup"), "a file named config is not a backup");
+        std::fs::create_dir(d.path().join("keys")).unwrap();
+        assert_eq!(place_for(d.path()), d.path());
     }
 
     #[test]
@@ -395,6 +698,16 @@ mod tests {
         let s = parse_snaps(r#"[{"id":"b2","time":"2026-11-09T10:00:00+05:30"},{"id":"a1","time":"2026-11-08T10:00:00+05:30"},{"id":"x"}]"#).unwrap();
         assert_eq!(s.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["b2", "a1"]);
         assert!(parse_snaps("nope").is_err());
+    }
+
+    #[test]
+    fn copies_from_elsewhere_are_named_and_not_chosen_first() {
+        let both = parse_snaps(r#"[{"id":"b","time":"2026-11-09T18:00:00+05:30","other":true},{"id":"a","time":"2026-11-09T09:00:00+05:30","other":false}]"#).unwrap();
+        assert_eq!(first_choice(&both), 1);
+        assert_eq!(first_choice(&both[..1]), 0, "after a new installation there are only those from before");
+        let today = (2026, 11, 9);
+        assert_eq!(snap_label(&both[0], today), format!("{} (other computer or setup)", friendly_time(&both[0].time, today)));
+        assert_eq!(snap_label(&both[1], today), friendly_time(&both[1].time, today));
     }
 
     #[test]

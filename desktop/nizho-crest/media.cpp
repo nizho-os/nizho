@@ -43,14 +43,16 @@ constexpr qint64 MAX_ART_BYTES = 8 << 20;
 // 137). The tile is 404 x 284 px, 1212 x 852 at 300 %, so nothing that is shown is lost.
 constexpr int MAX_ART_SIDE = 3000;
 constexpr int ART_GAP_MS = 1000;               // a new picture at most once a second
-constexpr qint64 MAX_TIME_US = 100LL * 24 * 3600 * 1000000;   // 100 days: places and lengths beyond are cut
-constexpr int MAX_CAPTURES_TEXT = 256 << 10;
+constexpr qint64 MAX_TIME_US = 100LL * 24 * 3600 * 1000000;   // 100 days: places beyond are cut
+constexpr qint64 MAX_LENGTH_US = 24LL * 3600 * 1000000;       // lengths beyond are none
+constexpr int MAX_CAPTURES_TEXT = 256 << 10, MAX_HISTORY_TEXT = 512 << 10;
 // Dots that are there but gave no answer are asked again after 5, 15 and 45 seconds, then no more
 // until they send something. Nothing is asked while they have answered.
 constexpr int DOTS_RETRY_MS[] = {5000, 15000, 45000};
 
 // A player can send any number as a place or a length; adding to one near the largest would overflow.
 qint64 Media::time(qlonglong us) { return qBound<qint64>(0, us, MAX_TIME_US); }
+qint64 Media::lengthOf(qlonglong us) { return us > 0 && us <= MAX_LENGTH_US ? us : 0; }
 static qint64 timeOf(qlonglong us) { return Media::time(us); }
 // A player can have its name on the bus a moment before it answers (Firefox does). What it said then is
 // lost, and it only sends what changes later, so it is asked again this often and then no more.
@@ -168,6 +170,7 @@ void MediaPlayer::apply(const QVariantMap &p)
     flag("CanGoNext", canNext);
     flag("CanPlay", canPlay);
     flag("CanPause", canPause);
+    flag("CanSeek", canSeek);
 
     bool newTrack = false, startedNow = false;
     if (const auto it = p.constFind(QStringLiteral("Metadata"));
@@ -184,9 +187,11 @@ void MediaPlayer::apply(const QVariantMap &p)
             ? idv.value<QDBusObjectPath>().path().left(512) : idv.toString().left(512);
         newTrack = id != trackId || t != title;
         trackId = id;
+        trackIsPath = idv.metaType().id() == qMetaTypeId<QDBusObjectPath>() && id.startsWith(QLatin1Char('/')) && id.size() < 512
+            && id != QLatin1String("/org/mpris/MediaPlayer2/TrackList/NoTrack");
         title = t;
         artist = a;
-        length = timeOf(md.value(QStringLiteral("mpris:length")).toLongLong());
+        length = Media::lengthOf(md.value(QStringLiteral("mpris:length")).toLongLong());
         // kept as text: the path is followed on the image thread, when the picture is asked for
         const QString pic = md.value(QStringLiteral("mpris:artUrl")).toString();
         artUrl = pic.size() <= 4096 ? pic : QString();
@@ -220,10 +225,10 @@ void MediaPlayer::apply(const QVariantMap &p)
 }
 
 // ---- text and pictures from players ----
-QString Media::clean(const QString &s)
+QString Media::clean(const QString &s, int most)
 {
     QString out;
-    for (const QChar c : s.left(MAX_TEXT * 4)) {
+    for (const QChar c : s.left(qsizetype(most) * 4)) {
         const ushort u = c.unicode();
         // marks that turn the rest of the line around or cannot be seen: the same list as plain_text
         // in nizho-shell-common
@@ -232,8 +237,8 @@ QString Media::clean(const QString &s)
         out += c.category() == QChar::Other_Control || u == 0x2028 || u == 0x2029 ? QLatin1Char(' ') : c;
     }
     out = out.simplified();
-    if (out.size() > MAX_TEXT) {
-        out.truncate(MAX_TEXT);
+    if (out.size() > most) {
+        out.truncate(most);
         if (out.back().isHighSurrogate()) out.chop(1);
     }
     return out;
@@ -386,6 +391,7 @@ QString Media::iconName(const QString &entry)
     return plainName(name) ? name : QString();
 }
 
+bool Media::isHidden(const QString &entry) { return fromDesktopFile(entry, "NoDisplay") == QLatin1String("true"); }
 QString Media::appName(const QString &entry) { return clean(fromDesktopFile(entry, "Name")); }
 
 MediaArt::MediaArt() : QQuickImageProvider(QQuickImageProvider::Image, QQmlImageProviderBase::ForceAsynchronousImageLoading) {}
@@ -561,14 +567,51 @@ int Media::kindsFrom(const QString &captures)
     return seen[0] + seen[1] + seen[2];
 }
 
+QVariantMap Media::usesFrom(const QString &history, bool names)
+{
+    if (history.size() > MAX_HISTORY_TEXT) return {};
+    const QJsonObject all = QJsonDocument::fromJson(history.toUtf8()).object();
+    const auto time = [](const QJsonValue &v) { const double t = v.toDouble(-1); return t >= 0 && t < 1e11 ? t : -1; };
+    const double since = time(all.value(QLatin1String("since")));
+    if (since <= 0) return {};
+    QVariantList uses, gaps;
+    for (const QJsonValue &v : all.value(QLatin1String("uses")).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString kind = o.value(QLatin1String("kind")).toString();
+        const double from = time(o.value(QLatin1String("from"))), to = time(o.value(QLatin1String("to")));
+        if ((kind != QLatin1String("camera") && kind != QLatin1String("microphone") && kind != QLatin1String("screen")) || from <= 0 || to < 0 || (to > 0 && to < from)) continue;
+        QVariantMap u{{QStringLiteral("kind"), kind}, {QStringLiteral("from"), from}, {QStringLiteral("to"), to}, {QStringLiteral("name"), QString()}, {QStringLiteral("icon"), QString()}, {QStringLiteral("own"), false}};
+        if (names) {
+            const QString id = o.value(QLatin1String("app_id")).toString(), program = o.value(QLatin1String("path")).toString().section(QLatin1Char('/'), -1);
+            const QString name = clean(o.value(QLatin1String("name")).toString());
+            QString picture = iconName(id);
+            if (picture.isEmpty()) picture = iconName(program);
+            u[QStringLiteral("name")] = !name.isEmpty() ? name : clean(id);
+            u[QStringLiteral("icon")] = picture;
+            u[QStringLiteral("own")] = o.value(QLatin1String("source")).toString() == QLatin1String("app");
+        }
+        uses.append(u);
+    }
+    for (const QJsonValue &v : all.value(QLatin1String("unchecked")).toArray()) {
+        const double from = time(v.toArray().at(0)), to = time(v.toArray().at(1));
+        if (from > 0 && (to == 0 || to >= from)) gaps.append(QVariantMap{{QStringLiteral("from"), from}, {QStringLiteral("to"), to}});
+    }
+    return {{QStringLiteral("since"), since}, {QStringLiteral("uses"), uses}, {QStringLiteral("unchecked"), gaps}};
+}
+
 // Where the dots are drawn and how many. Only for keeping clear of them: what may be named is judge()'s work.
 void Media::heardDots(const QVariantMap &props, bool all)
 {
     const int kinds = dotsKinds;
-    const QStringList middle = dotsMiddle;
+    const QStringList middle = dotsMiddle, bars = dotsBars;
     if (all || props.contains(QStringLiteral("Captures"))) dotsKinds = kindsFrom(props.value(QStringLiteral("Captures")).toString());
     if (all || props.contains(QStringLiteral("Middle"))) dotsMiddle = props.value(QStringLiteral("Middle")).toStringList();
-    if (kinds != dotsKinds || middle != dotsMiddle) emit dotsMoved();
+    if (all || props.contains(QStringLiteral("Bars"))) dotsBars = props.value(QStringLiteral("Bars")).toStringList();
+    if (all || props.contains(QStringLiteral("History"))) {
+        const QString now = props.value(QStringLiteral("History")).toString();
+        if (now != dotsHistory) { dotsHistory = now; emit usesChanged(); }
+    }
+    if (kinds != dotsKinds || middle != dotsMiddle || bars != dotsBars) emit dotsMoved();
 }
 
 QString Media::whyHidden(bool there, bool answered, const QString &state, bool capture)
@@ -595,6 +638,7 @@ void Media::judge()
     if (now == why) return;
     why = now;
     publish();
+    emit usesChanged();   // names come or go
 }
 
 void Media::askDots()
@@ -785,6 +829,7 @@ double Media::length() const { return cur() ? double(cur()->length) : 0; }
 bool Media::hasPosition() const { return cur() && cur()->positionSeen; }
 bool Media::canPrevious() const { return cur() && cur()->canControl && cur()->canPrevious; }
 bool Media::canNext() const { return cur() && cur()->canControl && cur()->canNext; }
+bool Media::canSeek() const { return cur() && cur()->canControl && cur()->canSeek && cur()->length > 0; }
 bool Media::canToggle() const { return cur() && cur()->canControl && (playing() ? cur()->canPause : cur()->canPlay); }
 
 QVariantList Media::players() const
@@ -816,6 +861,21 @@ void Media::call(const char *method)
 void Media::toggle() { if (canToggle()) call("PlayPause"); }
 void Media::previous() { if (canPrevious()) call("Previous"); }
 void Media::next() { if (canNext()) call("Next"); }
+void Media::seek(double to)
+{
+    if (!canSeek() || !(to >= 0)) return;
+    MediaPlayer *p = cur();
+    const qint64 at = qint64(qMin(to, double(p->length)));
+    // SetPosition names the song, so a player that has gone on to the next one ignores it. It needs a proper track id;
+    // without one it is a step from where the song is now.
+    QDBusMessage m = QDBusMessage::createMethodCall(p->service, OBJECT, PLAYER, p->trackIsPath ? QStringLiteral("SetPosition") : QStringLiteral("Seek"));
+    if (p->trackIsPath) m << QVariant::fromValue(QDBusObjectPath(p->trackId)) << qlonglong(at);
+    else m << qlonglong(at - qint64(position()));
+    QDBusConnection::sessionBus().asyncCall(m, 2000);
+    // shown there at once; what the player says (Seeked, or its answer a moment later) counts
+    p->seeked(at);
+    QTimer::singleShot(600, p, [p] { p->askPosition(); });
+}
 
 void Media::select(const QString &service)
 {

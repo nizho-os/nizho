@@ -11,13 +11,14 @@ int main()
 {
     const Screen one{0, 0, 1920}, right{1920, 200, 1280};
     using W = Where;
-    // the place: 300 px in the middle, only the topmost row
+    // the place: 300 px in the middle, the top 3 px
     CHECK(where(one, 960, 0) == W::Edge);
     CHECK(where(one, 810, 0) == W::Edge);
     CHECK(where(one, 1109.5, 0.9) == W::Edge);
     CHECK(where(one, 809.9, 0) == W::Away);
     CHECK(where(one, 1110, 0) == W::Away);
-    CHECK(where(one, 960, 1) == W::Near);
+    CHECK(where(one, 960, 2.9) == W::Edge);   // the top 3 px count
+    CHECK(where(one, 960, 3) == W::Near);
     CHECK(where(one, 960, 7.9) == W::Near);
     CHECK(where(one, 960, 8) == W::Away);
     CHECK(where(one, 960, -0.1) == W::Away);

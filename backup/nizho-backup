@@ -2,15 +2,20 @@
 """nizho-backup: encrypted backups of your files to a drive you choose.
 
     nizho-backup setup --to FOLDER   make an encrypted backup there and print the recovery key once
+    nizho-backup open --from FOLDER  use a backup made before, for example after a new installation; it asks
+                                     for its recovery key and changes nothing in FOLDER
     nizho-backup now                 back up your files now
     nizho-backup now --scheduled     the daily timer's run: it waits while on battery at 20 % or less
-    nizho-backup status [--json]     when the last backup ran, and whether the drive is connected
+    nizho-backup status [--json]     when the last backup ran, whether the drive is connected, and why one failed
+    nizho-backup status --detail     the same, with the exact message of a failed backup and what was not saved
     nizho-backup list                list the saved backups
     nizho-backup snapshots --json    the saved backups as JSON: id and time, newest first
     nizho-backup ls [PATH] [--snapshot ID] [--json]
                                      list what is inside PATH (relative to your home folder) in a backup
     nizho-backup restore PATH --to DIR [--snapshot ID]
                                      put PATH (relative to your home folder) back into DIR
+    nizho-backup unlock              take away the lock of another backup that did not finish; only one that
+                                     "status" calls so, and only when no other computer is using the drive
     nizho-backup tidy                drop old backups: keep 7 daily, 4 weekly, 6 monthly
 
 What it covers: files in your home folder, minus caches and the trash. It does not
@@ -23,15 +28,20 @@ this computer and the key, the backup cannot be opened, so keep a copy of the ke
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import fcntl
+import getpass
+import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 EXCLUDES = [".cache", ".local/share/Trash", ".var/app/*/cache", ".var/app/*/.cache", "*/node_modules", ".thumbnails", ".config/nizho/backup.key"]
 KEEP = ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]
@@ -41,6 +51,131 @@ WAITING_TEXT = f"Waiting for the charger. Battery is at {LOW_PERCENT} % or less.
 
 class Fail(Exception):
     pass
+
+
+class Problem(Fail):
+    """A reason Nizho knows by name (see REASONS), with the exact words of the program behind it."""
+
+    def __init__(self, kind, detail=""):
+        super().__init__(REASONS[kind][0])
+        self.kind, self.detail = kind, detail
+
+
+class ResticFail(Fail):
+    def __init__(self, code, words, stderr=""):
+        last = (words.splitlines() or [""])[-1]
+        super().__init__(f"restic stopped with an error (code {code}). {last}".strip())
+        self.code, self.words, self.stderr = code, words, stderr
+
+
+AGAIN = "Press Back up now to try again."
+HELP = "Show the exact message to someone who can help."
+# What happened, and one next step for Settings. {folder} is the name of the backup folder.
+REASONS = {
+    "full": ("The backup drive is full.",
+             "Delete other files from it, but keep the folder {folder}. Then press Back up now."),
+    "full_stuck": ("The backup drive is so full that older copies cannot be removed either.",
+                   "Delete other files from it, but keep the folder {folder}. Then press Back up now."),
+    "full_tmp": ("This computer has too little temporary space to make the backup.",
+                 "Restart the computer, then press Back up now."),
+    "full_any": ("A disk had no space left: the backup drive or this computer.",
+                 "Free some space on both, then press Back up now."),
+    "missing": ("The backup folder was not found. The backup drive may not be connected.",
+                "Connect the drive, then open this page again."),
+    "readonly": ("The backup drive is read-only, so nothing can be saved on it.",
+                 "Remove the drive safely, connect it again, then press Back up now."),
+    "denied": ("You do not have permission to write to the backup folder.",
+               "Check who may change the folder {folder} on the drive, then press Back up now."),
+    "key": ("The recovery key on this computer does not open this backup.",
+            "Connect the drive you set up for this computer, then press Back up now."),
+    "nokey": ("The recovery key is no longer on this computer.",
+              "Save your copy of the key as .config/nizho/backup.key in your home folder, then press Back up now."),
+    "damaged": ("Part of the saved backup could not be read. It may be damaged.",
+                "Do not delete anything on the drive. " + HELP),
+    "locked": ("A backup may be running on this drive.", "Wait until it is finished, or look here again in 15 minutes."),
+    "norestic": ("The program that makes the backups could not be started.", HELP),
+    "stopped": ("The backup was stopped before it finished.", AGAIN),
+    "unknown": ("The reason is not known to Nizho.", AGAIN + " If it fails again, show the exact message to someone who can help."),
+    "unrecorded": ("The reason was not saved.", AGAIN),
+}
+
+
+# The same reasons while setting up, with one step for Settings. The others mean "unknown" there.
+SETUP_REASONS = {
+    "full": "That drive is full. Delete files from it, then choose it again.",
+    "readonly": "That drive is read-only, so no backup can be saved on it. Choose another drive.",
+    "denied": "You do not have permission to write to that folder. Choose another folder.",
+    "partial": "That folder holds part of a backup, so it was not touched. Choose another folder.",
+    "other": "That folder already holds other files. Choose another folder.",
+    "damaged": "Part of that backup could not be read. It may be damaged. Nothing in it was changed. " + HELP,
+    "norestic": "The program that makes the backups could not be started. " + HELP,
+    "unknown": "Backups could not be set up. The reason is not known to Nizho. Try again. If it fails again, "
+               "show the exact message to someone who can help.",
+}
+
+
+class HoldsBackup(Fail):
+    exit_code = 4  # Settings then asks for the recovery key
+
+
+class NeedKey(Fail):
+    exit_code = 5
+
+
+class SetupProblem(Fail):
+    def __init__(self, kind, detail=""):
+        super().__init__(SETUP_REASONS.get(kind) or SETUP_REASONS["unknown"])
+        self.kind, self.detail = kind, detail
+
+
+def plain(text):
+    """Text from outside for a terminal: a file name can hold line breaks and commands to the terminal."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "\ufffd", text)
+
+
+def reason_text(kind, repo, connected):
+    """The reason and one next step that is possible now."""
+    if kind == "missing" and connected:
+        return "The backup folder was not found when the backup ran. It is there now. Press Back up now."
+    if kind == "locked" and connected and not watched_locks():
+        return "Another program was using this backup. It no longer is. Press Back up now."
+    what, step = REASONS.get(str(kind)) or REASONS["unknown"]
+    if not connected:
+        step = "Connect the backup drive to try again."
+    return f"{what} {step.format(folder=os.path.basename(repo.rstrip('/')) or repo)}"
+
+
+DAMAGED = ("could be damaged", "invalid data returned", "ciphertext verification failed", "repository contains errors",
+           "wrong hash returned", "hash mismatch", "unable to load index", "not found in repository")
+
+
+def locked(code, words):
+    return code == 11 or "repository is already locked" in words
+
+
+def classify(code, words, repo):
+    """Which of REASONS it was. Only what the program said counts; anything else is "unknown"."""
+    low = words.lower()
+    here = [line for line in words.splitlines() if repo in line]  # about the backup drive, not about your files
+    if code < 0:
+        return "stopped"  # a signal: shutdown, or someone ended it
+    if "resolving password failed" in low or "empty password" in low:
+        return "nokey"
+    if code == 12 or "wrong password or no key found" in low:
+        return "key"
+    if any("read-only file system" in line for line in here):
+        return "readonly"
+    if "no space left on device" in low:
+        if any("no space left on device" in line for line in here):
+            return "full"
+        return "full_tmp" if f"write {tempfile.gettempdir()}/" in words else "full_any"
+    if any("permission denied" in line for line in here):
+        return "denied"
+    if any(mark in low for mark in DAMAGED):
+        return "damaged"
+    if locked(code, words):
+        return "locked"
+    return "unknown"
 
 
 def config_dir():
@@ -70,11 +205,91 @@ def load_config():
 
 
 def save_config(cfg):
+    write_private(config_path(), json.dumps(cfg, indent=2))
+
+
+KEY_THERE = ("Another recovery key is already on this computer. It may belong to a backup you still need, so it was not "
+             "touched. Rename the file .config/nizho/backup.key in your home folder, then try again.")
+
+
+def make_key_file(key):
+    try:
+        fd = os.open(key_path(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise Fail(KEY_THERE)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(key + "\n")
+    except BaseException:
+        drop_key_file(key)  # home disk full
+        raise
+
+
+def drop_key_file(key):
+    """Takes back the file made above, never one that someone saved there meanwhile."""
+    with contextlib.suppress(OSError):
+        with open(key_path(), "rb") as f:
+            ours = (key + "\n").encode().startswith(f.read())
+        if ours:
+            os.unlink(key_path())
+
+
+def write_private(path, text):
+    """Replaces PATH in one go; only you can read it (mode 0600)."""
     os.makedirs(config_dir(), mode=0o700, exist_ok=True)
-    tmp = config_path() + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    os.replace(tmp, config_path())
+    fd, tmp = tempfile.mkstemp(prefix=".backup-", dir=config_dir())
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def record_path():
+    """Why the latest backup failed. It can hold names of your files, so it stays out of the system log."""
+    return os.path.join(config_dir(), "backup.problem")
+
+
+def process_start(pid):
+    """When process PID started, or None if there is none. Tells it apart from a later one with its number."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def read_record():
+    """The record, with a backup that was cut off (power, restart, killed) turned into a failed one."""
+    try:
+        with open(record_path()) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(rec, dict):
+        return {}
+    rec = {k: v for k, v in rec.items() if isinstance(v, dict)}
+    run = rec.get("running")
+    if run and (run.get("start") is None or process_start(run.get("pid")) != run["start"]):
+        del rec["running"]
+        rec["failed"] = {"kind": "stopped", "when": run.get("when"), "scheduled": bool(run.get("scheduled"))}
+    return rec
+
+
+def write_record(rec):
+    # A record that cannot be written (home disk full) must not stop the backup itself.
+    with contextlib.suppress(OSError):
+        if rec:
+            write_private(record_path(), json.dumps(rec, indent=2))
+        else:
+            os.unlink(record_path())
+
+
+def now_text():
+    return dt.datetime.now().isoformat(timespec="seconds")
 
 
 def lock_path():
@@ -133,7 +348,7 @@ def exclusive():
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise Busy("Another nizho-backup is already running. Wait for it to finish.")
+            raise Busy("Another backup or restore is already running. Wait until it is finished.")
         yield
     finally:
         os.close(fd)
@@ -142,25 +357,274 @@ def exclusive():
 def restic_bin():
     path = os.environ.get("NIZHO_RESTIC") or shutil.which("restic")
     if not path:
-        raise Fail("restic is not installed, so backups are not available.")
+        raise Problem("norestic", "restic is not installed, so backups are not available.")
     return path
 
 
-def restic_process(cfg, args, capture=False, ok=(0,)):
-    env = dict(os.environ, RESTIC_REPOSITORY=cfg["repo"], RESTIC_PASSWORD_FILE=key_path(), RESTIC_PROGRESS_FPS="0")
+def runs_dir():
+    """One small file for each restic of ours that runs, named after its process number. One that was cut off
+    leaves its file here and its lock on the drive, and so its lock can be told from every other."""
+    return os.path.join(config_dir(), "backup.runs")
+
+
+def boot_id():
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    return ""
+
+
+def started_at():
+    """When this computer was started, by its clock now."""
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def note_run():
+    """Called in the new process, just before it turns into restic: there is no moment without the file."""
+    with contextlib.suppress(Exception):
+        pid = os.getpid()
+        fd = os.open(os.path.join(runs_dir(), str(pid)), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, json.dumps({"pid": pid, "start": process_start(pid), "boot": boot_id(), "machine": machine(),
+                                 "host": os.uname().nodename, "when": dt.datetime.now().timestamp()}).encode())
+        os.close(fd)
+
+
+def run_noted(command, **how):
+    """subprocess.run, with the file above. It goes when restic ended by itself: then restic took its lock away too."""
+    with contextlib.suppress(OSError):
+        os.makedirs(runs_dir(), mode=0o700, exist_ok=True)
+    with subprocess.Popen(command, preexec_fn=note_run, **how) as p:
+        try:
+            out, err = p.communicate()
+        except BaseException:
+            p.kill()
+            raise
+    if p.returncode >= 0:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(runs_dir(), str(p.pid)))
+    return subprocess.CompletedProcess(command, p.returncode, out, err)
+
+
+def unlock_own(cfg, env):
+    """Takes away the locks that a cut-off restic of ours left, and says whether there was one. Never "restic unlock":
+    that also removes the lock of a living restic on another computer with the same name."""
+    cut_off = {}
+    for name in os.listdir(runs_dir()) if os.path.isdir(runs_dir()) else []:
+        try:
+            with open(os.path.join(runs_dir(), name)) as f:
+                run = json.load(f)
+            alive = run["boot"] == boot_id() and process_start(run["pid"]) == run["start"]
+            if run["machine"] == machine() and not alive:
+                cut_off[name] = run
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    if not cut_off:
+        return False
+    locks = os.path.join(cfg["repo"], "locks")
     try:
-        p = subprocess.run([restic_bin()] + args, env=env, text=True, capture_output=capture, stdin=subprocess.DEVNULL)
+        names = [n for n in os.listdir(locks) if re.fullmatch(r"[0-9a-f]{64}", n)]
+    except OSError:
+        return False  # the drive was unplugged
+    found = False
+    for lock in names:
+        p = subprocess.run([restic_bin(), "--no-lock", "cat", "lock", lock], env=env, capture_output=True, stdin=subprocess.DEVNULL)
+        try:
+            held = json.loads(p.stdout)
+            run = cut_off.get(str(held["pid"]))
+            # A day of room: this computer's clock may have been wrong when the lock was made. And a run from before a
+            # restart cannot have renewed anything after it: that is a living one with the same numbers elsewhere.
+            since = dt.datetime.fromisoformat(re.sub(r"\.\d+", "", held["time"]).replace("Z", "+00:00")).timestamp()
+            if run and held["hostname"] == run["host"] and held.get("uid", 0) == os.getuid() and run["when"] - 86400 <= since \
+                    and (run["boot"] == boot_id() or since <= started_at() + 60):
+                os.unlink(os.path.join(locks, lock))
+                found = True
+        except (OSError, ValueError, TypeError, KeyError):
+            return found  # not certain: it stays, and so do our notes
+    for name in cut_off:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(runs_dir(), name))
+    return found
+
+
+# A living restic writes its lock anew, under another name, every 5 minutes (refreshInterval in restic 0.16.4 and
+# 0.19.1). One that still has the same name after twice that time and a little more is not renewed by anybody.
+STILL = 11 * 60
+
+
+def awake():
+    """Seconds this computer was awake since it started. No clock to set, and asleep it could not have seen a renewal."""
+    return time.monotonic()
+
+
+def watch_path():
+    return os.path.join(config_dir(), "backup.lockseen")
+
+
+def watched_locks(cfg=None, start=False):
+    """The locks that stand in the way, each with the moment (see awake) it was first seen here. With CFG they are
+    compared with those on the drive now. The watching starts when a lock stopped something, not before."""
+    try:
+        with open(watch_path()) as f:
+            seen = json.load(f)
+        if seen["boot"] != boot_id() or cfg and seen["repo"] != cfg["repo"]:
+            seen["locks"] = {k: dict(v, first=awake()) for k, v in seen["locks"].items()} if seen["repo"] == (cfg or seen)["repo"] else {}
+            seen["boot"] = boot_id()
+        known = {k: v for k, v in seen["locks"].items() if isinstance(v["first"], (int, float))}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        known = {}
+    if not cfg or not (known or start or os.path.exists(watch_path())):
+        return known
+    try:
+        there = [n for n in os.listdir(os.path.join(cfg["repo"], "locks")) if re.fullmatch(r"[0-9a-f]{64}", n)]
+    except OSError:
+        return known  # the drive is away: nothing new is known
+    known = {n: known.get(n) or {"first": awake(), "time": lock_time(cfg, n)} for n in there}
+    with contextlib.suppress(OSError):
+        if known:
+            write_private(watch_path(), json.dumps({"boot": boot_id(), "repo": cfg["repo"], "locks": known}))
+        else:
+            os.unlink(watch_path())
+    return known
+
+
+def lock_time(cfg, lock):
+    """When it was last renewed, by the clock of the computer that made it, or None."""
+    try:
+        said = json.loads(restic_process(cfg, ["--no-lock", "cat", "lock", lock], capture=True).stdout)["time"]
+        return dt.datetime.fromisoformat(re.sub(r"\.\d+", "", said).replace("Z", "+00:00")).timestamp()
+    except (Fail, ValueError, TypeError, KeyError):
+        return None
+
+
+def left_locks(cfg):
+    """Those that nobody renews."""
+    return {n: v for n, v in watched_locks(cfg).items() if awake() - v["first"] >= STILL}
+
+
+def left_text(left):
+    last = max((v["time"] for v in left.values() if v.get("time")), default=None)
+    when = ""
+    if last and last <= dt.datetime.now().timestamp():
+        t = dt.datetime.fromtimestamp(last)
+        when = f" It last ran on {t.day} {MONTHS[t.month - 1]} at {t:%H:%M}."
+    return (f"Another backup on this drive did not finish.{when} The lock it left can stop new backups. "
+            "If no other computer is using the drive now, remove the lock.")
+
+
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+def cmd_unlock(a):
+    """Only when someone asks for it: takes away the locks that nobody has renewed for STILL seconds."""
+    cfg = need_config()
+    if not drive_connected(cfg):
+        raise Fail("The backup drive is not connected: " + cfg["repo"])
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
+        with open(watch_path()) as f:
+            before = json.load(f)
+        left = {n for n, v in before["locks"].items() if before["boot"] == boot_id() and before["repo"] == cfg["repo"] and awake() - v["first"] >= STILL}
+        for lock in left:
+            try:
+                os.unlink(os.path.join(cfg["repo"], "locks", lock))  # by its name: a renewed one has another
+            except FileNotFoundError:
+                watched_locks(cfg)
+                raise Fail("The other backup is still running or has just finished, so its lock was not removed. "
+                           "Look here again in 15 minutes.")
+        if left:
+            watched_locks(cfg)
+            print("The lock was removed.")
+            return
+    raise Fail("There is no lock that can be removed now. Look here again in 15 minutes.")
+
+
+def machine():
+    """Tells whether settings were carried here from another computer. Only a short sum of the installation's
+    random number is kept, in your own settings; nothing about the hardware."""
+    try:
+        with open(os.environ.get("NIZHO_BACKUP_MACHINE_ID") or "/etc/machine-id") as f:
+            return hashlib.sha256(("nizho-backup " + f.read().strip()).encode()).hexdigest()[:16]
+    except (OSError, ValueError):
+        return ""
+
+
+def known_id(cfg):
+    """The name under which this installation saves its copies, or None before its first one."""
+    known = cfg.get("id")
+    return known if isinstance(known, str) and OWN_ID.fullmatch(known) and cfg.get("machine") == machine() else None
+
+
+def own_id(cfg):
+    """The same, made at random the first time. Two computers can have the same name, and their owners too, so the
+    computer's name does not tell whose copy it is. Settings carried to another computer get a new one there."""
+    if not known_id(cfg):
+        cfg["id"], cfg["machine"] = "nizho-" + secrets.token_hex(8), machine()
+        with contextlib.suppress(OSError):  # home disk full: this copy will then never be tidied away
+            save_config(cfg)
+    return cfg["id"]
+
+
+OWN_ID = re.compile(r"nizho-[0-9a-f]{16}")
+
+
+def restic_process(cfg, args, capture=False, ok=(0,), key=None, unlock=True):
+    env = dict(os.environ, RESTIC_REPOSITORY=cfg["repo"], RESTIC_PASSWORD_FILE=key_path(), RESTIC_PROGRESS_FPS="0")
+    if key:  # tried before it is kept: no file that could be left behind, and other accounts cannot read it here
+        del env["RESTIC_PASSWORD_FILE"]
+        env["RESTIC_PASSWORD"] = key
+    try:
+        # File names and messages need not be UTF-8.
+        p = run_noted([restic_bin()] + args, env=env, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+                      stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
     except OSError as e:
-        raise Fail(f"restic could not be started ({e}).")
+        raise Problem("norestic", f"restic could not be started ({e}).")
+    if p.returncode not in ok and unlock and locked(p.returncode, p.stderr or ""):
+        if unlock_own(cfg, env):
+            return restic_process(cfg, args, capture, ok, key, unlock=False)
+        watched_locks(cfg, start=True)
     if p.returncode not in ok:
-        detail = ((p.stderr or "").strip().splitlines() or [""])[-1] if capture else ""
-        raise Fail(f"restic stopped with an error (code {p.returncode}). {detail}".strip())
+        raise ResticFail(p.returncode, said(p.stderr or ""), p.stderr or "")
     return p
+
+
+def said(stderr):
+    """What restic wrote about errors, as plain lines, each once. With --json it writes some lines as JSON."""
+    lines = []
+    for line in stderr.splitlines():
+        try:
+            m = json.loads(line) if line.startswith("{") else None
+        except ValueError:
+            m = None
+        if isinstance(m, dict):
+            error = m.get("error") if isinstance(m.get("error"), dict) else {}
+            line = m.get("message") or error.get("message") or f"{m.get('item') or 'a file'} could not be read"
+        if line.strip() and line not in lines:
+            lines.append(line)
+    text = "\n".join(lines)
+    return text if len(text) <= 6000 else text[:3000] + "\n[...]\n" + text[-3000:]
 
 
 def run_restic(cfg, args, capture=False):
     p = restic_process(cfg, args, capture)
     return p.stdout if capture else ""
+
+
+def read_restic(cfg, args):
+    """For commands that only read the backup. restic writes a lock first, so that nothing is removed meanwhile.
+    On a drive that is read-only or full it cannot, and nothing could be read back from it any more. Then, and only
+    then, it reads without one. Never use this for a command that writes."""
+    without = [args[0], "--no-lock"] + args[1:]
+    if drive_read_only(cfg["repo"]):
+        return run_restic(cfg, without, capture=True)  # not tried with a lock: restic would try for 15 minutes
+    try:
+        return run_restic(cfg, args, capture=True)
+    except ResticFail as e:
+        if "unable to create lock" in e.words and classify(e.code, e.words, cfg["repo"]) in ("full", "readonly"):
+            return run_restic(cfg, without, capture=True)
+        raise
+
+
+def drive_read_only(folder):
+    return bool(os.statvfs(folder).f_flag & os.ST_RDONLY)
 
 
 def need_config():
@@ -182,36 +646,187 @@ def cmd_setup(a):
     # Compare real paths, so a symlink to a folder in your home does not get around the check.
     rdest, rhome = os.path.realpath(dest), os.path.realpath(home)
     if rdest == rhome or rdest.startswith(rhome + os.sep) and not a.allow_home:
-        raise Fail("The backup folder is inside your home folder, so it would go with your files if the disk fails. "
-                   "Choose a folder on an external drive, or add --allow-home to do it anyway.")
-    if os.path.exists(os.path.join(dest, "config")):
-        raise Fail("That folder already holds a backup. Choose an empty folder.")
-    os.makedirs(dest, exist_ok=True)
+        raise Fail("That folder is inside your home folder. If this disk fails, the backup is lost with your files. "
+                   "Choose a folder on another drive.")
+    if holds_backup(dest):
+        raise HoldsBackup(HOLDS)
+    if holds_part(dest):
+        raise SetupProblem("partial")
     os.makedirs(config_dir(), mode=0o700, exist_ok=True)
     if os.path.lexists(key_path()):
         raise Fail(f"A recovery key file already exists at {key_path()} but no backup is set up. "
                    "It may belong to a backup you still need, so it was not touched. Move it somewhere safe, then try again.")
     key = secrets.token_urlsafe(24)
     cfg = {"repo": dest, "paths": [home], "created": dt.datetime.now().isoformat(timespec="seconds")}
+    make_key_file(key)
     try:
-        fd = os.open(key_path(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(key + "\n")
-        run_restic(cfg, ["init"], capture=True)
-        save_config(cfg)
-    except BaseException:
-        # Any failure or Ctrl+C: never leave a key behind for a backup that was not recorded.
         try:
-            os.unlink(key_path())
-        except OSError:
-            pass
+            new_backup(cfg)
+        except ResticFail as e:
+            raise SetupProblem(classify(e.code, e.words, dest), f"restic stopped with an error (code {e.code}).\n{e.words}".strip())
+        except Problem as e:
+            raise SetupProblem(e.kind, e.detail)
+    except BaseException:
+        # Any failure or Ctrl+C: never leave a key or settings behind for a backup that was not made.
+        drop_key_file(key)
+        with contextlib.suppress(OSError):
+            os.unlink(config_path())  # there was none before, see above
         raise
+    write_record({})
     print("Backups are set up.")
     print(f"Backup folder: {dest}")
     print("Recovery key (write this down or keep a copy somewhere other than this computer):")
     print(f"  {key}")
     print("If this computer is lost and you do not have this key, the backup cannot be opened.")
     print("Run 'nizho-backup now' to make the first backup.")
+
+
+HOLDS = ("That folder already holds a backup, so it was not touched. To use it again, run: "
+         "nizho-backup open --from FOLDER. To start a new one, choose another folder.")
+PARTS = ("data", "index", "locks", "snapshots", "keys", "config")  # "config" last: only then it is a backup
+
+
+def new_backup(cfg):
+    """Makes the backup in a new folder of its own and then moves it into place. What a failed set-up leaves is in that
+    folder only, so nothing that another computer or you put into the chosen one is ever removed or changed."""
+    dest = cfg["repo"]
+    new = make_folder(dest)
+    keys, moved = [], []
+    try:
+        run_restic(dict(cfg, repo=new), ["init"], capture=True)
+        keys = os.listdir(os.path.join(new, "keys"))
+        for part in PARTS:
+            there = os.path.join(dest, part)
+            if part == "config":
+                save_config(cfg)  # first, so that there is never a backup in place that nothing here knows
+            try:
+                if part == "config" and os.path.lexists(there):
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), there)
+                os.rename(os.path.join(new, part), there)  # never over a folder that holds something
+            except OSError as e:
+                if holds_backup(dest):
+                    raise HoldsBackup(HOLDS)
+                in_the_way = e.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR)
+                raise SetupProblem("other" if in_the_way else "unknown", f"{e.strerror}: {there}")
+            moved.append(there)
+    except BaseException:
+        # Only what was moved: our own key file and empty folders.
+        for name in keys if os.path.join(dest, "keys") in moved else []:
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(dest, "keys", name))
+        for there in moved:
+            for inner in os.listdir(there):
+                with contextlib.suppress(OSError):
+                    os.rmdir(os.path.join(there, inner))
+            with contextlib.suppress(OSError):
+                os.rmdir(there)
+        raise
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    os.sync()
+
+
+def holds_part(dest):
+    """Some of the files of a backup: one that lost the others. Never set up over it."""
+    return os.path.lexists(os.path.join(dest, "config")) or any(filled(os.path.join(dest, d)) for d in ("keys", "snapshots"))
+
+
+def holds_backup(dest):
+    return os.path.isfile(os.path.join(dest, "config")) and filled(os.path.join(dest, "keys"))
+
+
+def filled(folder):
+    return os.path.isdir(folder) and bool(os.listdir(folder))
+
+
+def cmd_open(a):
+    """Goes on with a backup that is already there. It is only read here: --no-lock writes nothing to it,
+    and there is no "init", so it cannot be started over."""
+    cfg = load_config()
+    if cfg:
+        raise Fail("Backups are already set up. The backup folder is " + cfg["repo"] + ".")
+    dest = os.path.abspath(os.path.expanduser(a.source))
+    if not holds_backup(dest):
+        raise Fail("That folder does not hold a backup.")
+    # The key comes in on standard input: an argument could be read by every program on this computer.
+    typed = (getpass.getpass("Recovery key: ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+    here = None
+    if os.path.lexists(key_path()):
+        with open(key_path(), errors="replace") as f:
+            here = f.read().strip()
+    key = typed or here
+    if not key:
+        raise NeedKey("The recovery key of that backup is needed.")
+    cfg = {"repo": dest, "paths": [os.path.expanduser("~")], "created": now_text()}
+    try:
+        read_only = ["--no-lock", "--no-cache"]
+        restic_process(cfg, ["cat", "config"] + read_only, capture=True, key=key)
+        saved = json.loads(restic_process(cfg, ["snapshots", "--json", "--tag", "nizho"] + read_only, capture=True, key=key).stdout or "[]") or []
+    except ResticFail as e:
+        kind = classify(e.code, e.words, dest)
+        if kind == "key":
+            raise NeedKey("That key does not open this backup.")
+        raise SetupProblem(kind, f"restic stopped with an error (code {e.code}).\n{e.words}".strip())
+    except Problem as e:
+        raise SetupProblem(e.kind, e.detail)
+    if here is not None and here != key:
+        raise Fail(KEY_THERE)
+    # Whose copies they are is not known here, so none counts as the last backup of this computer.
+    cfg["others"] = len(saved)
+    if here is None:
+        make_key_file(key)
+    try:
+        save_config(cfg)
+        write_record({})
+    except BaseException:
+        if here is None:
+            drop_key_file(key)
+        raise
+    print(f"The backup in {dest} is in use again. It holds {len(saved)} saved " + ("copy." if len(saved) == 1 else "copies."))
+    print("New backups are added to it. The copies that are there stay.")
+
+
+def make_folder(dest):
+    """Makes DEST and a new folder of our own inside it, or says why nothing can be written there."""
+    try:
+        os.makedirs(dest, exist_ok=True)
+        if drive_read_only(dest):
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), dest)
+        return tempfile.mkdtemp(prefix=".nizho-new-", dir=dest)
+    except OSError as e:
+        kind = {errno.ENOSPC: "full", errno.EROFS: "readonly", errno.EACCES: "denied", errno.EPERM: "denied"}.get(e.errno, "unknown")
+        raise SetupProblem(kind, f"{e.strerror or e}: {e.filename or dest}")
+
+
+LISTED = 1000  # names kept of what was not saved; the number is kept in any case
+
+
+def not_saved(stderr, home):
+    """What restic could not read: how many (None if it did not name each), and [path, why] of the first ones."""
+    found, unnamed = {}, False
+    for line in stderr.splitlines():
+        try:
+            m = json.loads(line) if line.startswith("{") else {}
+        except ValueError:
+            continue
+        if m.get("message_type") != "error" or m.get("during") == "scan":
+            continue  # what only the count beforehand could not read is still tried, and named again if it fails
+        path = m.get("item") or ""
+        if not path:
+            unnamed = True
+            continue
+        error = m.get("error") if isinstance(m.get("error"), dict) else {}
+        why = (error.get("message") or "").rsplit(": ", 1)[-1]
+        if not why and isinstance(error.get("Err"), int):
+            why = os.strerror(error["Err"])  # restic 0.16
+        found[os.path.relpath(path, home) if path.startswith(home + os.sep) else path] = why.lower()
+    return {"count": None if unnamed or not found else len(found), "items": [list(x) for x in found.items()][:LISTED]}
+
+
+def not_saved_text(count):
+    if count == 1:
+        return "1 file or folder could not be read, so it is not in this backup. The next backup tries it again."
+    return f"{count or 'Some'} files or folders could not be read, so they are not in this backup. The next backup tries them again."
 
 
 def notify(title, body):
@@ -230,13 +845,29 @@ def notify(title, body):
     return p.returncode == 0
 
 
+LEFT_OUT_TITLE = "Some files were not saved"
+LEFT_OUT_BODY = "The backup was made without them. Open Settings, Backup, to see which."
+
+
+def tell_left_out(told, unsaved, scheduled):
+    """One notification when files are left out that were not told in the last 30 days. Returns what is told now."""
+    today = dt.date.today()
+    since = (today - dt.timedelta(days=30)).isoformat()
+    told = {k: v for k, v in told.items() if isinstance(v, str) and v >= since}
+    now = [path for path, _ in unsaved["items"]] or ["?"]  # restic did not name them
+    if any(path not in told for path in now) and scheduled and not notify(LEFT_OUT_TITLE, LEFT_OUT_BODY):
+        return told
+    told.update(dict.fromkeys(now, today.isoformat()))
+    return dict(list(told.items())[-5 * LISTED:])
+
+
 FAILED_TITLE = "The scheduled backup failed"
-FAILED_BODY = "Your files were not backed up this time. Open Settings, Backup, and back up now to see why."
+FAILED_BODY = "Your files were not backed up this time. Open Settings, Backup, to see why."
 
 
 def note_failure(cfg):
     """A scheduled backup failed: record it, and say so once until a backup works again."""
-    cfg["last_failed"] = dt.datetime.now().isoformat(timespec="seconds")
+    cfg["last_failed"] = now_text()
     if not cfg.get("failure_told") and notify(FAILED_TITLE, FAILED_BODY):
         cfg["failure_told"] = True
     save_config(cfg)
@@ -250,40 +881,113 @@ def cmd_now(a):
             pass
         print(WAITING_TEXT)
         return
-    if not drive_connected(cfg):
-        if a.quiet:
-            return
-        raise Fail("The backup drive is not connected: " + cfg["repo"])
-    args = ["backup", "--tag", "nizho", "--exclude-caches", "--one-file-system"]
-    for e in EXCLUDES:
-        args += ["--exclude", e]
+    if a.quiet and not drive_connected(cfg):
+        return
+    # Written before restic starts, so that a backup cut off by a power loss is told as one.
+    rec = read_record()
+    rec["running"] = {"pid": os.getpid(), "start": process_start(os.getpid()), "when": now_text(), "scheduled": a.quiet}
+    write_record(rec)
+    del rec["running"]
     try:
-        p = restic_process(cfg, args + cfg["paths"], capture=True, ok=(0, 3))
-    except Fail:
+        p = save_or_make_room(cfg)
+    except Problem as e:
         if a.quiet and not drive_connected(cfg):
+            write_record(rec)
             return  # the drive was unplugged during the run: same as "not connected", nothing marked
+        rec["failed"] = {"kind": e.kind, "detail": e.detail, "when": now_text(), "scheduled": a.quiet}
+        write_record(rec)
         if a.quiet:
             note_failure(cfg)
         raise
     # restic code 3 means the backup was saved but some files could not be read (a file that
     # changed or vanished while it was read). The saved backup is real, so it counts.
     partial = p.returncode == 3
-    cfg["last_ok"] = dt.datetime.now().isoformat(timespec="seconds")
+    told, new = rec.get("told") or {}, {}
+    if partial:
+        new["unsaved"] = not_saved(p.stderr, cfg["paths"][0])
+        told = tell_left_out(told, new["unsaved"], a.quiet)
+    write_record(dict(new, told=told) if told else new)
+    cfg["last_ok"] = now_text()
     cfg.pop("last_failed", None)
     cfg.pop("failure_told", None)
     save_config(cfg)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(waiting_path())
     if partial:
-        print("nizho-backup: the backup was saved, but some files could not be read and are not in it.", file=sys.stderr)
+        print("nizho-backup: the backup was saved, but some files could not be read and are not in it. "
+              "To see them: nizho-backup status --detail", file=sys.stderr)
     if not a.quiet:
-        lines = (p.stdout or "").strip().splitlines()
-        print(lines[-1] if lines else "Backup finished.")
+        print("Backup finished.")
+
+
+LITTLE = 100 << 20  # less free space than this, and there is no point in trying first
+
+
+def free_space(folder):
+    try:
+        st = os.statvfs(folder)
+        return st.f_bavail * st.f_frsize
+    except OSError:
+        return 0
+
+
+def save_or_make_room(cfg):
+    """Runs the backup. On a full drive the daily tidying never got its turn, because it follows a backup that worked:
+    here it goes first, by the same rule as always, and then the backup is tried once more."""
+    damaged = (read_record().get("failed") or {}).get("kind") == "damaged"  # then nothing is removed there
+    if drive_connected(cfg) and not damaged and free_space(cfg["repo"]) < LITTLE:
+        with contextlib.suppress(Fail):  # if it is needed, it is told below
+            tidy(cfg, room=True)
+    before = free_space(cfg["repo"])
+    try:
+        return save_files(cfg)
+    except Problem as e:
+        if e.kind != "full":
+            raise
+        try:
+            tidy(cfg, room=True)
+        except ResticFail as stuck:
+            if classify(stuck.code, stuck.words, cfg["repo"]) == "full":
+                raise Problem("full_stuck", f"{e.detail}\n{stuck.words}".strip())
+            raise e
+        except Fail:
+            raise e
+        if free_space(cfg["repo"]) <= before:
+            raise  # nothing was won, and a second try would end the same way
+    try:
+        return save_files(cfg)
+    except Problem as e:
+        if e.kind == "full":  # never on a drive that may be damaged
+            with contextlib.suppress(Fail):
+                clean(cfg)  # what the second try has left
+        raise
+
+
+def save_files(cfg):
+    """Runs restic. Every failure comes back as a Problem."""
+    repo = cfg["repo"]
+    if not drive_connected(cfg):
+        raise Problem("missing", f"There is no backup in {repo}.")
+    # Asked first: restic would try for 15 minutes to write to a read-only drive.
+    if drive_read_only(repo):
+        raise Problem("readonly", f"The disk that holds {repo} is mounted read-only.")
+    args = ["backup", "--host", own_id(cfg), "--json", "--quiet", "--tag", "nizho", "--exclude-caches", "--one-file-system"]
+    for e in EXCLUDES:
+        args += ["--exclude", e]
+    try:
+        p = restic_process(cfg, args + cfg["paths"], capture=True, ok=(0, 3))
+    except ResticFail as e:
+        kind = classify(e.code, e.words, repo) if drive_connected(cfg) else "missing"
+        raise Problem(kind, f"restic stopped with an error (code {e.code}).\n{e.words}".strip())
+    # restic also ends with 3 when it could not read its own older data; that is not about your files.
+    if p.returncode == 3 and classify(3, said(p.stderr), repo) == "damaged":
+        raise Problem("damaged", f"restic stopped with an error (code 3).\n{said(p.stderr)}")
+    return p
 
 
 def snapshots(cfg):
     try:
-        return json.loads(run_restic(cfg, ["snapshots", "--json"], capture=True) or "[]")
+        return json.loads(read_restic(cfg, ["snapshots", "--json"]) or "[]")
     except ValueError:
         raise Fail("restic gave an answer that could not be understood.")
 
@@ -305,17 +1009,23 @@ def ago(ts):
     return f"{s // 86400} days ago"
 
 
+OTHERS = (" The drive also holds copies that Nizho does not remove: from another computer, an earlier installation "
+          "or an earlier version of Nizho.")
+
+
 def cmd_status(a):
     cfg = load_config()
+    left = {}
     if not cfg:
         info = {"configured": False, "text": "Backups are not set up."}
     else:
         connected = drive_connected(cfg)
-        info = {"configured": True, "repo": cfg["repo"], "connected": connected, "last_ok": cfg.get("last_ok")}
+        info = {"configured": True, "repo": cfg["repo"], "connected": connected, "last_ok": cfg.get("last_ok"),
+                "has_copies": bool(cfg.get("last_ok") or cfg.get("others"))}
         if cfg.get("last_ok"):
             info["text"] = "Last backup: " + ago(cfg["last_ok"])
         else:
-            info["text"] = "No backup has finished yet"
+            info["text"] = "No backup from this computer yet. The drive holds earlier copies" if cfg.get("others") else "No backup has finished yet"
         info["waiting"] = os.path.exists(waiting_path()) and low_battery()
         if info["waiting"]:
             info["text"] = WAITING_TEXT[:-1]
@@ -323,12 +1033,38 @@ def cmd_status(a):
             info["text"] += ". The backup drive is not connected."
         else:
             info["text"] += "."
-        if cfg.get("last_failed"):
-            info["text"] += " The latest scheduled backup failed."
+        left = left_locks(cfg) if connected else {}
+        rec = read_record()
+        unsaved = rec.get("unsaved")
+        if unsaved and cfg.get("last_ok"):
+            count = unsaved.get("count") if isinstance(unsaved.get("count"), int) else None
+            items = [x for x in unsaved.get("items") or [] if isinstance(x, list) and len(x) == 2] if isinstance(unsaved.get("items"), list) else []
+            info["unsaved"] = {"count": count, "text": not_saved_text(count), "items": items}
+            if not info["waiting"]:
+                info["text"] += " Some files were not saved."
+        failed = rec.get("failed")
+        if not failed and cfg.get("last_failed"):
+            failed = {"kind": "unrecorded", "scheduled": True}  # an older version wrote only the time
+        if failed:
+            info["text"] += " The latest scheduled backup failed." if failed.get("scheduled") else " The latest backup failed."
+            info["problem"] = {"kind": failed.get("kind"), "text": reason_text(failed.get("kind"), cfg["repo"], connected)
+                               + (OTHERS if failed.get("kind") in ("full", "full_stuck") and cfg.get("others") else ""),
+                               "detail": failed.get("detail") or ""}
+    if left:  # it stops the backup or the tidying, so it comes first
+        info["lock_left"] = True
+        info["problem"] = dict(info.get("problem") or {"detail": ""}, kind="lock_left", text=left_text(left))
     if a.json:
         print(json.dumps(info))
-    else:
-        print(info["text"])
+        return
+    print(info["text"])
+    if "unsaved" in info:
+        print(info["unsaved"]["text"])
+        for path, why in info["unsaved"]["items"] if a.detail else []:
+            print(plain(f"  {path}" + (f": {why}" if why else "")))
+    if "problem" in info:
+        print(info["problem"]["text"])
+        if a.detail and info["problem"]["detail"]:
+            print("\n".join(plain(line) for line in info["problem"]["detail"].split("\n")))
 
 
 def cmd_list(a):
@@ -342,11 +1078,17 @@ def cmd_list(a):
         print(f'{s["short_id"]}  {s["time"][:19].replace("T", " ")}')
 
 
-def pick_snapshot(snaps, wanted):
-    """The newest backup, or the one whose id starts with WANTED."""
+def others_copy(cfg, snap):
+    """True only when it is certain: another computer made it, or this one before backups were set up again."""
+    host = snap.get("hostname") or ""
+    return OWN_ID.fullmatch(host) is not None and host != known_id(cfg)
+
+
+def pick_snapshot(cfg, snaps, wanted):
+    """The newest backup of this installation, or else of all, or the one whose id starts with WANTED."""
     ordered = sorted(snaps, key=lambda x: x["time"])
     if not wanted or wanted == "latest":
-        return ordered[-1]
+        return ([s for s in ordered if not others_copy(cfg, s)] or ordered)[-1]
     hits = [s for s in ordered if s["id"].startswith(wanted) or s.get("short_id") == wanted]
     if len(hits) != 1:
         raise Fail("That backup was not found. Run: nizho-backup list")
@@ -360,8 +1102,9 @@ def snapshot_node_dir(snap, home):
     real = os.path.realpath(home)
     candidates = [real, os.path.normpath(home)]
     mine = next((p for p in paths if p in candidates), None) or next((p for p in paths if os.path.realpath(p) == real), None)
-    if mine is None:
-        return None
+    # After a new installation the account can have another name; a backup of ours holds one home folder.
+    if mine is None and len(paths) == 1 and "nizho" in (snap.get("tags") or []):
+        return paths[0]
     return mine
 
 
@@ -379,7 +1122,7 @@ def list_entries(cfg, snap, rel):
     if base is None:
         raise Fail("This backup does not hold your home folder.")
     target = base if rel == "." else base + "/" + rel
-    out = run_restic(cfg, ["ls", "--json", snap["id"], "--", target], capture=True)
+    out = read_restic(cfg, ["ls", "--json", snap["id"], "--", target])
     self_node, entries = None, []
     for line in out.splitlines():
         try:
@@ -414,7 +1157,7 @@ def cmd_snapshots(a):
         raise Fail("The backup drive is not connected: " + cfg["repo"])
     snaps = sorted(snapshots(cfg), key=lambda x: x["time"], reverse=True)
     if a.json:
-        print(json.dumps([{"id": s["id"], "time": s["time"]} for s in snaps]))
+        print(json.dumps([{"id": s["id"], "time": s["time"], "other": others_copy(cfg, s)} for s in snaps]))
     elif not snaps:
         print("There are no backups yet.")
     else:
@@ -431,7 +1174,7 @@ def cmd_ls(a):
     if not snaps:
         print("[]" if a.json else "There are no backups yet.")
         return
-    entries = list_entries(cfg, pick_snapshot(snaps, a.snapshot), rel)
+    entries = list_entries(cfg, pick_snapshot(cfg, snaps, a.snapshot), rel)
     if a.json:
         print(json.dumps(entries))
     elif not entries:
@@ -439,7 +1182,67 @@ def cmd_ls(a):
     else:
         for e in entries:
             size = "" if e["type"] == "dir" else human_size(e["size"])
-            print(f'{e["type"]:<5} {size:>10}  {e["mtime"][:16].replace("T", " ")}  {e["name"]}' + ("/" if e["type"] == "dir" else ""))
+            print(f'{e["type"]:<5} {size:>10}  {e["mtime"][:16].replace("T", " ")}  {plain(e["name"])}' + ("/" if e["type"] == "dir" else ""))
+
+
+MISSING_LIST = "Missing files.txt"
+# Words about a file that is there with all it holds, where only its owner, rights, times or attributes could not be set.
+ONLY_LOOKS = ("lchown ", "chown ", "chmod ", "lchmod ", "xattr", "failed to restore timestamp", "utimens", "chtimes ")
+
+
+def not_restored(stderr, staging):
+    """What restic could not bring back, as {path in the backup: why}, or None if it did not say so of each."""
+    total = re.findall(r"There were (\d+) errors", stderr)
+    found, lines = {}, 0
+    for line in stderr.splitlines():
+        if not line.startswith("ignoring error for "):
+            continue
+        lines += 1
+        parts = line[len("ignoring error for "):].split(": ")
+        cuts = [(": ".join(parts[:i]), ": ".join(parts[i:])) for i in range(1, len(parts))]
+        # A name can hold ": " too. The longest one that is there is meant; restic makes the file before it fills it.
+        path, why = next(((p, w) for p, w in reversed(cuts) if os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
+        if not path or not path.startswith("/"):
+            return None
+        if not why.startswith(ONLY_LOOKS):
+            found[path] = why
+    return found if total and int(total[-1]) == lines else None
+
+
+def clear(folder):
+    """Removes our own working folder, also when it holds folders without the right to write."""
+    for root, _, _ in os.walk(folder):
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def move_out(src, dest):
+    """Moving a folder to another one needs the right to write in it, for a moment."""
+    st = os.lstat(src)
+    closed = stat.S_ISDIR(st.st_mode) and not st.st_mode & stat.S_IWUSR
+    if closed:
+        os.chmod(src, stat.S_IMODE(st.st_mode) | stat.S_IRWXU)
+    os.rename(src, dest)
+    if closed:
+        os.chmod(dest, stat.S_IMODE(st.st_mode))
+
+
+def incomplete(missing, why, target, some):
+    names = ", ".join(plain(n) for n in missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
+    text = f"Not everything came back. {len(missing)} files or folders are missing: {names}." if some else f"Nothing came back. Missing: {names}."
+    if some and len(missing) == 1:
+        text = f"Not everything came back. 1 file or folder is missing: {names}."
+    if "no space left on device" in why:
+        text += " That disk is full. Choose a folder on another disk."
+    elif any(mark in why for mark in DAMAGED):
+        text += " Part of the backup could not be read. It may be damaged. Do not delete anything on the drive."
+    if some:
+        with contextlib.suppress(OSError):
+            with open(os.path.join(target, MISSING_LIST), "x") as f:
+                f.write("These could not be brought back from the backup:\n\n" + "\n".join(missing) + "\n")
+            text += f' The names are in "{MISSING_LIST}" in that folder.'
+    return Fail(text)
 
 
 def cmd_restore(a):
@@ -467,6 +1270,9 @@ def cmd_restore(a):
                 raise Fail(f"{r} is inside {o}. Choose only one of them.")
     if a.snapshot and not (a.snapshot == "latest" or re.fullmatch(r"[0-9a-fA-F]{4,64}", a.snapshot)):
         raise Fail("The snapshot must be an id from 'nizho-backup list', or left out for the latest.")
+    repo, real = os.path.realpath(cfg["repo"]), os.path.realpath(target)
+    if real == repo or real.startswith(repo + os.sep):
+        raise Fail("That folder is part of the backup. Choose another folder.")
     if os.path.exists(target) and not os.path.isdir(target):
         raise Fail("The restore folder is a file, not a folder. Choose an empty folder.")
     if os.path.exists(target) and os.listdir(target):
@@ -477,33 +1283,47 @@ def cmd_restore(a):
     snaps = snapshots(cfg)
     if not snaps:
         raise Fail("There are no backups yet.")
-    snap = pick_snapshot(snaps, a.snapshot)
+    snap = pick_snapshot(cfg, snaps, a.snapshot)
     base = snapshot_node_dir(snap, home)
     if base is None:
         raise Fail("This backup does not hold your home folder.")
     os.makedirs(target, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".nizho-restore-", dir=target)
-    done = []
+    done, lost = [], {}
     try:
         # Every item in one restic run, so several items land in the one empty folder chosen.
         includes = []
         for rel in rels:
             includes += ["--include", glob_escape(base + "/" + rel)]
-        run_restic(cfg, ["restore", snap["id"], "--target", staging] + includes, capture=True)
-        # All or nothing: if one is missing, nothing is moved and the folder stays empty.
+        try:
+            read_restic(cfg, ["restore", snap["id"], "--target", staging] + includes)
+        except ResticFail as e:
+            lost = not_restored(e.stderr, staging)
+            if lost is None or any(not p.startswith(base + "/") for p in lost):
+                raise
+            for path in lost:
+                # restic leaves such a file in its full size with wrong contents. It must not pass for the real one.
+                if not os.path.isdir(staging + path) or os.path.islink(staging + path):
+                    with contextlib.suppress(OSError):
+                        os.unlink(staging + path)
+        # All or nothing: if one was not in the backup, nothing is moved and the folder stays empty.
         found = {}
         for rel in rels:
-            f = find_restored(staging, rel)
-            if not f:
+            f = staging + base + "/" + rel  # restic keeps the whole path
+            if not os.path.lexists(f):
+                if base + "/" + rel in lost:
+                    continue
                 raise Fail(f"{rel} was not found in that backup.")
             found[rel] = f
-        for rel in rels:
+        for rel in found:
             dest = os.path.join(target, rel)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.move(found[rel], dest)
+            move_out(found[rel], dest)
             done.append(dest)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        clear(staging)
+    if lost:
+        raise incomplete(sorted(os.path.relpath(p, base) for p in lost), " ".join(lost.values()), target, bool(done))
     for dest in done:
         print(f"Restored to {dest}")
     print("Your existing files were not touched. Copy back what you need.")
@@ -514,42 +1334,60 @@ def glob_escape(path):
     return re.sub(r"([\\*?\[\]])", r"\\\1", path)
 
 
-def find_restored(staging, rel):
-    """restic keeps the full original path (on Nizho the home folder is really /var/home/NAME),
-    so look for the item by its path inside the home folder and ignore the prefix."""
-    suffix = os.sep + rel
-    for root, dirs, files in os.walk(staging):
-        for n in dirs + files:
-            p = os.path.join(root, n)
-            if p.endswith(suffix):
-                return p
-    return None
-
-
 def cmd_tidy(a):
     cfg = need_config()
     if a.scheduled and os.path.exists(waiting_path()):
         return  # the daily run did not back up; it tidies when it does
     if not drive_connected(cfg):
+        if a.scheduled:
+            return
         raise Fail("The backup drive is not connected: " + cfg["repo"])
-    run_restic(cfg, ["forget", "--tag", "nizho", "--prune"] + KEEP, capture=True)
+    tidy(cfg)
     print("Old backups removed. Kept 7 daily, 4 weekly and 6 monthly.")
+
+
+def clean(cfg):
+    """Frees what no copy uses, such as the half-written data of a backup that did not fit. "forget --prune" does that
+    only when it also removes a copy. Nothing is packed anew: that would need room itself."""
+    run_restic(cfg, ["prune", "--max-repack-size", "0"], capture=True)
+
+
+def tidy(cfg, room=False):
+    # Only the copies of this installation. All others stay: those of another computer, those from before a new
+    # installation, and those of the version that saved them under the computer's name, which many computers share.
+    run_restic(cfg, ["forget", "--host", own_id(cfg), "--tag", "nizho"] + ([] if room else ["--prune"]) + KEEP, capture=True)
+    if room:
+        clean(cfg)
+    with contextlib.suppress(Fail, OSError):  # only for a sentence in "status"
+        cfg["others"] = sum(x.get("hostname") != cfg["id"] for x in snapshots(cfg))
+        save_config(cfg)
+
+def complain(a, e, text):
+    """Says what went wrong. A run by the timer writes to the system log: no names, folders or restic's words there."""
+    if getattr(a, "quiet", False) or getattr(a, "scheduled", False):
+        kind = f" ({e.kind})" if isinstance(e, Problem) else ""
+        text = f"the daily run of \"{a.cmd}\" failed{kind}."
+    elif getattr(e, "detail", ""):
+        print("\n".join(plain(line) for line in e.detail.split("\n")), file=sys.stderr)
+    print(f"nizho-backup: {text}", file=sys.stderr)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="nizho-backup", description="Encrypted backups of your files.")
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("setup"); s.add_argument("--to", required=True); s.add_argument("--allow-home", action="store_true"); s.set_defaults(f=cmd_setup)
+    s = sub.add_parser("setup"); s.add_argument("--to", required=True); s.add_argument("--allow-home", action="store_true", help="take a folder inside your home folder; a failed disk then takes the backup too"); s.set_defaults(f=cmd_setup)
+    o = sub.add_parser("open"); o.add_argument("--from", required=True, dest="source", metavar="FOLDER"); o.set_defaults(f=cmd_open)
     n = sub.add_parser("now"); n.add_argument("--quiet", action="store_true"); n.add_argument("--scheduled", action="store_true"); n.set_defaults(f=cmd_now)
-    t = sub.add_parser("status"); t.add_argument("--json", action="store_true"); t.set_defaults(f=cmd_status)
+    t = sub.add_parser("status"); t.add_argument("--json", action="store_true"); t.add_argument("--detail", action="store_true"); t.set_defaults(f=cmd_status)
     sub.add_parser("list").set_defaults(f=cmd_list)
     r = sub.add_parser("restore"); r.add_argument("paths", nargs="+", metavar="PATH"); r.add_argument("--to", required=True); r.add_argument("--snapshot"); r.set_defaults(f=cmd_restore)
     q = sub.add_parser("snapshots"); q.add_argument("--json", action="store_true"); q.set_defaults(f=cmd_snapshots)
     l = sub.add_parser("ls"); l.add_argument("path", nargs="?"); l.add_argument("--snapshot"); l.add_argument("--json", action="store_true"); l.set_defaults(f=cmd_ls)
+    sub.add_parser("unlock").set_defaults(f=cmd_unlock)
     y = sub.add_parser("tidy"); y.add_argument("--scheduled", action="store_true"); y.set_defaults(f=cmd_tidy)
     a = p.parse_args(argv)
     try:
-        if a.cmd in ("setup", "now", "tidy", "restore"):
+        if a.cmd in ("setup", "open", "now", "tidy", "restore", "unlock"):
             with exclusive():
                 a.f(a)
         else:
@@ -560,13 +1398,13 @@ def main(argv=None):
         print(f"nizho-backup: {e}", file=sys.stderr)
         return 1
     except Fail as e:
-        print(f"nizho-backup: {e}", file=sys.stderr)
-        return 1
+        complain(a, e, str(e))
+        return getattr(e, "exit_code", 1)
     except KeyboardInterrupt:
         print("nizho-backup: stopped.", file=sys.stderr)
         return 130
     except OSError as e:
-        print(f"nizho-backup: {e.strerror or e}" + (f": {e.filename}" if e.filename else ""), file=sys.stderr)
+        complain(a, e, f"{e.strerror or e}" + (f": {e.filename}" if e.filename else ""))
         return 1
     return 0
 

@@ -4,6 +4,10 @@
 
 #![allow(dead_code)]
 
+// Only the tests of the files below use this one.
+#[cfg(test)]
+#[path = "../src/address.rs"]
+mod address;
 #[path = "../src/activity.rs"]
 mod activity;
 #[path = "../src/columns.rs"]

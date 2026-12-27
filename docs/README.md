@@ -16,6 +16,9 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`TESTING.md`](TESTING.md) | **How we verify** — doctrine, QA harnesses, budgets |
 | [`EVIDENCE.md`](EVIDENCE.md) | **How claims are labelled** — status, test kind, build family |
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
+| [`CONTACTS.md`](CONTACTS.md) | **What this computer contacts**: who is asked, when, what is sent, how to turn it off |
+| [`PORTS.md`](PORTS.md) | **Which ports are open**, and how to open one for a web server or a phone test |
+| [`DESKFLOW.md`](DESKFLOW.md) | **One keyboard and mouse for two computers** with Deskflow (not tried by us yet) |
 | [`NOT-WORKING-YET.md`](NOT-WORKING-YET.md) | **What is missing or not tested** — a plain list |
 | [`PASSWORD-RESET.md`](PASSWORD-RESET.md) | **A forgotten password** — steps not tested yet |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **The signing key** — how it is kept today, and the plan for changing it (not done yet) |

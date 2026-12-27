@@ -5,6 +5,7 @@
 //! blocked-list helper and the device count are closures.
 
 use nizho_hotspot::clock::Clock;
+use nizho_hotspot::devices::Joined;
 use nizho_hotspot::service::{run, Deps, BUS_NAME, PATH};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -16,6 +17,10 @@ use std::time::Duration;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection, Proxy};
+
+#[path = "../examples/made_up.rs"]
+#[allow(dead_code)]
+mod made_up;
 
 // --- a private bus ---------------------------------------------------------------------------
 
@@ -72,6 +77,11 @@ struct World {
     hotspot_at_apply: Vec<bool>,
     sleep_holds: Vec<std::os::fd::OwnedFd>,
     next: u32,
+    wifi_off: bool,
+    /// The cable: None unplugged, else (Driver, Ip4Connectivity).
+    cable: Option<(String, u32)>,
+    /// The name of the Wi-Fi network the card is on, as raw bytes; empty: on none.
+    ssid: Vec<u8>,
 }
 
 type Shared = Arc<Mutex<World>>;
@@ -142,6 +152,9 @@ impl Manager {
         Ok(())
     }
 
+    #[zbus(property)]
+    fn wireless_enabled(&self) -> bool { !self.0.lock().unwrap().wifi_off }
+
     fn activate_connection(&self, settings: OwnedObjectPath, device: OwnedObjectPath, specific: OwnedObjectPath) -> OwnedObjectPath {
         self.0.lock().unwrap().calls.push(format!("ActivateConnection {} {} {}", settings.as_str(), device.as_str(), specific.as_str()));
         OwnedObjectPath::try_from("/org/freedesktop/NetworkManager/ActiveConnection/900").unwrap()
@@ -154,6 +167,15 @@ struct Dev { world: Shared, wifi: bool }
 impl Dev {
     #[zbus(property)]
     fn device_type(&self) -> u32 { if self.wifi && !self.world.lock().unwrap().no_wifi { 2 } else { 1 } }
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        let w = self.world.lock().unwrap();
+        if if self.wifi { !w.ssid.is_empty() } else { w.cable.is_some() } { 100 } else { 30 }
+    }
+    #[zbus(property)]
+    fn driver(&self) -> String { self.world.lock().unwrap().cable.clone().map(|c| c.0).unwrap_or_default() }
+    #[zbus(property)]
+    fn ip4_connectivity(&self) -> u32 { self.world.lock().unwrap().cable.clone().map(|c| c.1).unwrap_or(1) }
     #[zbus(property)]
     fn interface(&self) -> String { if self.wifi { "wlan0".into() } else { "eth0".into() } }
     #[zbus(property)]
@@ -169,6 +191,21 @@ struct Wireless(Shared);
 impl Wireless {
     #[zbus(property)]
     fn wireless_capabilities(&self) -> u32 { if self.0.lock().unwrap().cannot_ap { 0x3f } else { 0x7f } }
+    #[zbus(property)]
+    fn mode(&self) -> u32 { 2 }
+    #[zbus(property)]
+    fn active_access_point(&self) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(if self.0.lock().unwrap().ssid.is_empty() { "/" } else { ACCESS_POINT }).unwrap()
+    }
+}
+
+const ACCESS_POINT: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
+struct Point(Shared);
+
+#[interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+impl Point {
+    #[zbus(property)]
+    fn ssid(&self) -> Vec<u8> { self.0.lock().unwrap().ssid.clone() }
 }
 
 struct Active { world: Shared, path: String, settings: String, kind: String }
@@ -181,6 +218,8 @@ impl Active {
     fn connection(&self) -> OwnedObjectPath { OwnedObjectPath::try_from(self.settings.clone()).unwrap() }
     #[zbus(property, name = "Type")]
     fn kind(&self) -> String { self.kind.clone() }
+    #[zbus(signal, name = "StateChanged")]
+    async fn ended(emitter: &SignalEmitter<'_>, state: u32, reason: u32) -> zbus::Result<()>;
 }
 
 struct Stored(Shared);
@@ -247,7 +286,13 @@ struct Rig {
     client: Connection,
     clock: TestClock,
     devices: Arc<Mutex<Option<usize>>>,
+    /// The root helper: what was asked, and what it answers per verb (exit code, output).
+    asked: Arc<Mutex<Vec<String>>>,
+    answers: Arc<Mutex<HashMap<String, Option<(i32, String)>>>>,
+    helper_takes: Arc<Mutex<Duration>>,
     apply_ok: Arc<Mutex<bool>>,
+    /// Whether the rules are still in the kernel.
+    held: Arc<Mutex<bool>>,
     applies: Arc<AtomicUsize>,
     counted: Arc<Mutex<Vec<String>>>,
     service: Option<tokio::task::JoinHandle<Result<(), nizho_hotspot::Error>>>,
@@ -271,25 +316,38 @@ impl Rig {
         server.at(HOME_WIFI, Active { world: world.clone(), path: HOME_WIFI.into(), settings: "/org/freedesktop/NetworkManager/Settings/3".into(), kind: "802-11-wireless".into() }).await.unwrap();
         server.at("/org/freedesktop/NetworkManager/Settings/3", Stored(world.clone())).await.unwrap();
         server.at("/org/freedesktop/login1", Logind(world.clone())).await.unwrap();
+        server.at(ACCESS_POINT, Point(world.clone())).await.unwrap();
         fake.request_name("org.freedesktop.NetworkManager").await.unwrap();
         fake.request_name("org.freedesktop.login1").await.unwrap();
         let client = bus.connect().await;
         Rig {
             bus, world, fake, client, clock: TestClock(Arc::new(AtomicU64::new(1_000_000))), devices: Arc::new(Mutex::new(Some(0))),
-            apply_ok: Arc::new(Mutex::new(true)), applies: Arc::new(AtomicUsize::new(0)), counted: Default::default(), service: None,
+            apply_ok: Arc::new(Mutex::new(true)), held: Arc::new(Mutex::new(true)), applies: Arc::new(AtomicUsize::new(0)), counted: Default::default(), service: None,
+            asked: Default::default(), answers: Default::default(), helper_takes: Default::default(),
         }
     }
 
     fn config(&self) -> PathBuf { self.bus.dir.join("config/nizho/hotspot.conf") }
+    fn book(&self) -> PathBuf { self.bus.dir.join("config/nizho/hotspot-devices") }
     fn blocked(&self) -> PathBuf { self.bus.dir.join("hotspot-blocked") }
 
     async fn start_service(&mut self) {
         let (session, system) = (self.bus.connect().await, self.bus.connect().await);
         let (devices, ok, applies, counted) = (self.devices.clone(), self.apply_ok.clone(), self.applies.clone(), self.counted.clone());
-        let world = self.world.clone();
+        let (asked, answers, takes) = (self.asked.clone(), self.answers.clone(), self.helper_takes.clone());
+        let (world, held) = (self.world.clone(), self.held.clone());
         let deps = Deps {
             clock: self.clock.clone(),
-            stations: Arc::new(move |iface: &str| { counted.lock().unwrap().push(iface.to_string()); *devices.lock().unwrap() }),
+            joined: Arc::new(move |iface: &str| {
+                counted.lock().unwrap().push(iface.to_string());
+                let n = (*devices.lock().unwrap())?;
+                Some((0..n).map(|i| Joined { address: format!("02:00:00:00:00:{:02x}", i + 1), seconds: 60 * (n - i) as u32 }).collect())
+            }),
+            helper: Arc::new(move |args: &[&str]| {
+                asked.lock().unwrap().push(args.join(" "));
+                std::thread::sleep(*takes.lock().unwrap());
+                answers.lock().unwrap().get(args[0]).cloned().unwrap_or(Some((0, String::new())))
+            }),
             apply: Arc::new(move || {
                 applies.fetch_add(1, Ordering::SeqCst);
                 let mut w = world.lock().unwrap();
@@ -297,7 +355,7 @@ impl Rig {
                 w.hotspot_at_apply.push(up);
                 *ok.lock().unwrap()
             }),
-            config: self.config(), user: "tester".into(), blocked: self.blocked(), exit_after: Duration::from_secs(5),
+            config: self.config(), book: self.book(), user: "tester".into(), blocked: self.blocked(), held: Arc::new(move || *held.lock().unwrap()), exit_after: Duration::from_secs(5),
         };
         self.service = Some(tokio::spawn(run(session, system, deps)));
         for _ in 0..500 {
@@ -319,6 +377,29 @@ impl Rig {
         match &*v { Value::Str(s) => s.to_string(), Value::U32(u) => u.to_string(), other => panic!("{other:?}") }
     }
 
+    fn answer(&self, verb: &str, code: i32, out: &str) { self.answers.lock().unwrap().insert(verb.into(), Some((code, out.into()))); }
+    async fn rows(&self, method: &str) -> Vec<HashMap<String, String>> {
+        let rows: Vec<HashMap<String, OwnedValue>> = self.proxy().await.call(method, &()).await.unwrap();
+        rows.into_iter().map(plain_row).collect()
+    }
+    /// The word of the error a call ends with; "" when it works.
+    async fn error(&self, method: &str, args: &[&str]) -> String {
+        let p = self.proxy().await;
+        let reply = match args {
+            [] => p.call_method(method, &()).await,
+            [a] => p.call_method(method, &(a,)).await,
+            [a, b] => p.call_method(method, &(a, b)).await,
+            _ => unreachable!(),
+        };
+        match reply {
+            Ok(_) => String::new(),
+            Err(zbus::Error::MethodError(name, text, _)) => {
+                assert!(text.is_some_and(|t| t.ends_with('.')), "a sentence comes with it");
+                name.strip_prefix("org.nizho.Hotspot1.Error.").unwrap_or_else(|| panic!("{name}")).to_string()
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
     async fn code(&self) -> zbus::Result<String> { self.proxy().await.call("GetJoinCode", &()).await }
     async fn on(&self) -> zbus::Result<()> { self.proxy().await.call("TurnOn", &()).await }
     async fn off(&self) -> zbus::Result<()> { self.proxy().await.call("TurnOff", &()).await }
@@ -358,6 +439,13 @@ impl Rig {
 
     fn calls(&self) -> Vec<String> { self.world.lock().unwrap().calls.clone() }
     fn hotspot_up(&self) -> bool { self.world.lock().unwrap().active.keys().any(|p| p != HOME_WIFI) }
+}
+
+fn plain_row(row: HashMap<String, OwnedValue>) -> HashMap<String, String> {
+    row.into_iter().map(|(k, v)| (k, match &*v {
+        Value::Str(s) => s.to_string(), Value::Bool(b) => b.to_string(), Value::U32(n) => n.to_string(), Value::U64(n) => n.to_string(),
+        other => panic!("{other:?}"),
+    })).collect()
 }
 
 fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap() }
@@ -557,16 +645,16 @@ fn failures_leave_it_off_and_say_nothing_of_the_password() {
         let e = rig.on().await.unwrap_err();
         let text = format!("{e} {e:?}");
         assert!(!text.contains("s3cret"), "{text}");
-        assert!(text.contains("The network service refused while starting the hotspot"), "{text}");
+        assert!(text.contains("The network service did not start the hotspot (starting the hotspot: "), "{text}");
         assert_eq!(rig.prop("State").await, "off");
         assert!(rig.calls().iter().any(|c| c.starts_with("ActivateConnection /org/freedesktop/NetworkManager/Settings/3 ")), "back to Wi-Fi after a failed start");
         rig.world.lock().unwrap().fail_add = None;
 
         rig.world.lock().unwrap().cannot_ap = true;
-        assert!(rig.on().await.unwrap_err().to_string().contains("This Wi-Fi adapter can't make a hotspot."));
+        assert!(rig.on().await.unwrap_err().to_string().contains("This Wi-Fi card can't make a hotspot."));
         rig.world.lock().unwrap().cannot_ap = false;
         rig.world.lock().unwrap().no_wifi = true;
-        assert!(rig.on().await.unwrap_err().to_string().contains("No Wi-Fi adapter was found."));
+        assert!(rig.on().await.unwrap_err().to_string().contains("This computer has no Wi-Fi card."));
         rig.world.lock().unwrap().no_wifi = false;
         assert!(!rig.hotspot_up());
         assert_eq!(rig.prop("State").await, "off");
@@ -669,6 +757,320 @@ fn l2_requests_do_not_hold_off_the_auto_off() {
             if rig.owner().await && rig.prop("State").await == "on" { rig.on().await.unwrap(); }
         }
         assert!(!rig.hotspot_up(), "off after five minutes with nobody joined, although TurnOn was called every 20 seconds");
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+// --- what the button and the Settings page use ------------------------------------------------
+
+#[test]
+fn devices_and_the_helper_is_only_started_when_something_is_new() {
+    rt().block_on(async {
+        let mut rig = Rig::new("devices").await;
+        rig.start_service().await;
+        assert!(rig.rows("GetDevices").await.is_empty(), "off: none, and no error");
+        rig.on().await.unwrap();
+        assert!(rig.rows("GetDevices").await.is_empty());
+        assert!(rig.asked.lock().unwrap().is_empty(), "nobody joined: the root helper is not started");
+
+        *rig.devices.lock().unwrap() = Some(2);
+        rig.answer("names", 0, "02:00:00:00:00:01\t10.42.0.23\tKurinji-phone\n02:00:00:00:00:02\t10.42.0.31\t\n");
+        let want = |i: usize, ip: &str, name: &str, s: &str| map(&[("address", &format!("02:00:00:00:00:0{i}")), ("ip", ip), ("name", name), ("renamed", "false"), ("seconds", s), ("stopped", "false")]);
+        for _ in 0..5 { assert_eq!(rig.rows("GetDevices").await, [want(1, "10.42.0.23", "Kurinji-phone", "120"), want(2, "10.42.0.31", "", "60")]); }
+        assert_eq!(*rig.asked.lock().unwrap(), ["names"], "five looks, one start of the root helper");
+
+        // A third one that has no address yet: shown at once, asked for again only after some seconds.
+        *rig.devices.lock().unwrap() = Some(3);
+        for _ in 0..5 { assert_eq!(rig.rows("GetDevices").await[2], want(3, "", "", "60")); }
+        assert_eq!(rig.asked.lock().unwrap().len(), 2);
+
+        // The helper failing leaves the list itself right.
+        rig.answer("names", 1, "");
+        *rig.devices.lock().unwrap() = Some(4);
+        assert_eq!(rig.rows("GetDevices").await.len(), 4);
+        *rig.devices.lock().unwrap() = None;
+        assert_eq!(rig.error("GetDevices", &[]).await, "Devices", "could not be read is not the same as none");
+        *rig.devices.lock().unwrap() = Some(200);
+        assert_eq!(rig.rows("GetDevices").await.len(), 64);
+        rig.off().await.unwrap();
+        assert!(rig.rows("GetDevices").await.is_empty());
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+#[test]
+fn block_unblock_and_what_each_answer_means() {
+    rt().block_on(async {
+        let mut rig = Rig::new("block").await;
+        rig.start_service().await;
+        rig.on().await.unwrap();
+        *rig.devices.lock().unwrap() = Some(2);
+        rig.answer("names", 0, "02:00:00:00:00:01\t10.42.0.23\tKurinji-phone\n02:00:00:00:00:02\t10.42.0.31\t\n");
+        rig.rows("GetDevices").await;
+        let word = |method: &'static str, a: &'static str| { let p = rig.proxy(); async move { p.await.call::<_, _, String>(method, &(a,)).await.unwrap() } };
+
+        assert_eq!(word("Block", "02:00:00:00:00:01").await, "gone");
+        std::fs::write(rig.blocked(), "02:00:00:00:00:77\n02:00:00:00:00:01\n").unwrap(); // as the helper does; :77 by another account
+        let blocked = rig.rows("GetBlocked").await;
+        assert_eq!((blocked.len(), blocked[0]["address"].as_str(), blocked[0]["name"].as_str(), blocked[1]["name"].as_str(), blocked[1]["when"].as_str()),
+                   (2, "02:00:00:00:00:01", "Kurinji-phone", "", "0"));
+        assert!(blocked[0]["when"].parse::<u64>().unwrap() > 1_700_000_000);
+        rig.answer("block", 4, "");
+        assert_eq!(word("Block", "02:00:00:00:00:02").await, "traffic-stopped");
+        for (code, out, name) in [(3, "not-on\n", "NotOn"), (3, "not-joined\n", "NotJoined"), (3, "list-full\n", "ListFull"),
+                                  (3, "own-network\n", "OwnNetwork"), (3, "", "BlockFailed"), (1, "", "BlockFailed"), (2, "", "BlockFailed"),
+                                  (126, "", "NotAllowed"), (127, "", "NotAllowed")] {
+            rig.answer("block", code, out);
+            assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, name, "{code} {out:?}");
+        }
+        rig.answers.lock().unwrap().insert("block".into(), None);
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, "BlockFailed", "no answer in time");
+        let before = rig.asked.lock().unwrap().len();
+        for bad in ["", "x; reboot", "01:00:00:00:00:01", "02:00:00:00:00:01 names"] {
+            assert_eq!(rig.error("Block", &[bad]).await, "BadAddress");
+            assert_eq!(rig.error("Unblock", &[bad]).await, "BadAddress");
+        }
+        assert_eq!(rig.asked.lock().unwrap().len(), before, "a text that is no address never reaches the root helper");
+
+        // The user's own name, also for a blocked one; taken away with "".
+        let rename = |a: &'static str, n: &'static str| { let p = rig.proxy(); async move { p.await.call::<_, _, ()>("RenameDevice", &(a, n)).await } };
+        rename("02:00:00:00:00:02", "Amma's tablet").await.unwrap();
+        rename("02:00:00:00:00:01", "அண்ணன்").await.unwrap();
+        let d = rig.rows("GetDevices").await;
+        assert_eq!((d[1]["name"].as_str(), d[1]["renamed"].as_str()), ("Amma's tablet", "true"));
+        assert_eq!(rig.rows("GetBlocked").await[0]["name"], "அண்ணன்");
+        rename("02:00:00:00:00:01", "").await.unwrap();
+        assert_eq!(rig.rows("GetBlocked").await[0]["name"], "Kurinji-phone", "its own name again");
+        assert_eq!(rig.error("RenameDevice", &["02:00:00:00:00:02", "a\tb"]).await, "BadName");
+        assert_eq!(rig.error("RenameDevice", &["02:00:00:00:00:02", &"x".repeat(33)]).await, "BadName");
+        assert_eq!(rig.error("RenameDevice", &["02:00:00:00:00:99", "x"]).await, "NotJoined");
+
+        // Unblocking works with the hotspot off as well.
+        rig.off().await.unwrap();
+        assert_eq!(rig.rows("GetBlocked").await.len(), 2);
+        assert_eq!(word("Unblock", "02:00:00:00:00:01").await, "done");
+        rig.answer("unblock", 4, "");
+        assert_eq!(word("Unblock", "02:00:00:00:00:77").await, "after-restart");
+        rig.answer("unblock", 3, "not-on-list\n");
+        assert_eq!(rig.error("Unblock", &["02:00:00:00:00:77"]).await, "NotBlocked");
+        assert!(!std::fs::read_to_string(rig.book()).unwrap().contains("Kurinji"), "an unblocked device leaves no name behind");
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+#[test]
+fn the_program_stays_while_a_call_is_being_answered() {
+    rt().block_on(async {
+        let mut rig = Rig::new("busy").await;
+        rig.start_service().await;
+        *rig.helper_takes.lock().unwrap() = Duration::from_millis(700);
+        let p = rig.proxy().await;
+        let call = tokio::spawn(async move { p.call::<_, _, String>("Unblock", &("02:00:00:00:00:01",)).await });
+        for _ in 0..200 { if !rig.asked.lock().unwrap().is_empty() { break; } tokio::time::sleep(Duration::from_millis(5)).await; }
+        rig.pass(60).await; // twelve times as long as it waits when nobody asks
+        assert_eq!(call.await.unwrap().unwrap(), "done");
+        assert!(rig.owner().await);
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+#[test]
+fn a_new_name_or_password_starts_the_hotspot_again() {
+    rt().block_on(async {
+        let mut rig = Rig::new("change").await;
+        std::fs::create_dir_all(rig.config().parent().unwrap()).unwrap();
+        std::fs::write(rig.config(), "name=Nizho-4821\npassword=abcd-efgh-jkmn\nauto_off=10\n").unwrap();
+        rig.start_service().await;
+        let get = || async { rig.proxy().await.call::<_, _, String>("GetPassword", &()).await.unwrap() };
+        assert_eq!(get().await, "abcd-efgh-jkmn", "also while off, for the eye button");
+        rig.proxy().await.call::<_, _, ()>("SetName", &("Study room",)).await.unwrap();
+        assert_eq!(rig.prop("Name").await, "Study room");
+        assert!(rig.calls().is_empty(), "off: only saved");
+
+        rig.on().await.unwrap();
+        rig.proxy().await.call::<_, _, ()>("NewPassword", &()).await.unwrap();
+        let new = get().await;
+        assert!(new.len() == 14 && new != "abcd-efgh-jkmn");
+        assert_eq!(rig.prop("State").await, "on");
+        assert_eq!(rig.code().await.unwrap(), format!("WIFI:T:WPA;S:Study room;P:{new};;"), "the code on screen is the new one");
+        {
+            let w = rig.world.lock().unwrap();
+            assert_eq!(w.settings.len(), 2);
+            assert_eq!(w.settings[1]["802-11-wireless-security"]["psk"], format!("s:{new}"));
+            assert_eq!(w.hotspot_at_apply, [true, true], "the blocked list is loaded on the new start too");
+            assert_eq!(w.active.keys().filter(|p| *p != HOME_WIFI).count(), 1, "the old one is down");
+            assert!(!w.calls.iter().any(|c| c.starts_with("ActivateConnection")), "no trip back to Wi-Fi in between");
+        }
+        rig.proxy().await.call::<_, _, ()>("SetPassword", &(new.as_str(),)).await.unwrap();
+        assert_eq!(rig.world.lock().unwrap().settings.len(), 2, "the same password: nobody is thrown off");
+        for bad in ["", "short12", "பாஸ்வேர்டு", &"x".repeat(64), "with\nbreak"] { assert_eq!(rig.error("SetPassword", &[bad]).await, "BadPassword"); }
+        for bad in ["", " x", "a\nb", &"x".repeat(33)] { assert_eq!(rig.error("SetName", &[bad]).await, "BadName"); }
+        assert_eq!(rig.prop("State").await, "on", "a bad value changes nothing");
+
+        rig.off().await.unwrap();
+        assert!(rig.calls().iter().any(|c| c.starts_with("ActivateConnection /org/freedesktop/NetworkManager/Settings/3 ")), "still back to the first Wi-Fi");
+
+        // The start with the new value fails: off, with the reason, and back on Wi-Fi.
+        rig.on().await.unwrap();
+        rig.world.lock().unwrap().fail_add = Some(("x".into(), "psk other-password".into()));
+        assert_eq!(rig.error("SetPassword", &["other-password"]).await, "NetworkService");
+        assert_eq!((rig.prop("State").await, rig.prop("OffReason").await, rig.prop("LastError").await), ("off".into(), "failed".into(), "NetworkService".into()));
+        assert_eq!(get().await, "other-password", "the choice is kept");
+        assert!(!rig.hotspot_up());
+        rig.world.lock().unwrap().fail_add = None;
+        rig.on().await.unwrap();
+        assert_eq!(rig.prop("LastError").await, "");
+        rig.off().await.unwrap();
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+#[test]
+fn an_ending_elsewhere_shows_at_once() {
+    rt().block_on(async {
+        let mut rig = Rig::new("signal").await;
+        rig.start_service().await;
+        rig.on().await.unwrap();
+        // Somebody else's connection changing state is not ours.
+        let other = SignalEmitter::new(&rig.fake, HOME_WIFI).unwrap();
+        Active::ended(&other, 4, 0).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rig.prop("State").await, "on");
+        let path = { let mut w = rig.world.lock().unwrap(); let p = w.active.keys().find(|p| *p != HOME_WIFI).unwrap().clone(); w.active.remove(&p); p };
+        Active::ended(&SignalEmitter::new(&rig.fake, path).unwrap(), 4, 0).await.unwrap();
+        assert!(rig.state_becomes("off").await, "without waiting for the next look, half a minute later");
+        assert_eq!(rig.prop("OffReason").await, "ended");
+
+        rig.on().await.unwrap();
+        { let mut w = rig.world.lock().unwrap(); w.active.retain(|p, _| p == HOME_WIFI); }
+        rig.fake.release_name("org.freedesktop.NetworkManager").await.unwrap();
+        assert!(rig.state_becomes("off").await, "NetworkManager itself went away");
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+#[test]
+fn the_situation_before_turning_on() {
+    rt().block_on(async {
+        let mut rig = Rig::new("situation").await;
+        rig.start_service().await;
+        let ask = || async { plain_row(rig.proxy().await.call::<_, _, HashMap<String, OwnedValue>>("GetSituation", &()).await.unwrap()) };
+        let want = |can: &str, wifi: &str, internet: &str| map(&[("can", can), ("wifi", wifi), ("internet", internet), ("meeting", "false")]);
+        assert_eq!(ask().await, want("yes", "", "none"));
+        rig.world.lock().unwrap().ssid = "Kaveri\u{202e}-5G\n".into();
+        assert_eq!(ask().await, want("yes", "Kaveri-5G", "none"), "a network's name comes from a stranger");
+        for (driver, reached, internet) in [("r8169", 4, "cable"), ("r8169", 0, "cable"), ("r8169", 2, "none"), ("r8169", 1, "none"), ("rndis_host", 4, "phone"), ("ipheth", 4, "phone")] {
+            rig.world.lock().unwrap().cable = Some((driver.into(), reached));
+            assert_eq!(ask().await, want("yes", "Kaveri-5G", internet), "{driver} {reached}");
+        }
+        rig.world.lock().unwrap().cable = None;
+        rig.world.lock().unwrap().wifi_off = true;
+        assert_eq!(ask().await["can"], "wifi-off");
+        assert_eq!(rig.error("TurnOn", &[]).await, "WifiOff");
+        assert_eq!((rig.prop("State").await, rig.prop("LastError").await), ("off".into(), "WifiOff".into()));
+        rig.world.lock().unwrap().cannot_ap = true;
+        assert_eq!(ask().await["can"], "cannot-share", "turning Wi-Fi on would not help this card");
+        rig.world.lock().unwrap().no_wifi = true;
+        assert_eq!(ask().await["can"], "no-card");
+        rig.client.request_name("org.nizho.Meeting1").await.unwrap();
+        assert_eq!(ask().await["meeting"], "true");
+        rig.fake.release_name("org.freedesktop.NetworkManager").await.unwrap();
+        assert_eq!(ask().await["can"], "no-service");
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+/// `stopped` in a device's row: only what this program has seen itself on this hotspot. A page may say that
+/// traffic is stopped only then.
+#[test]
+fn a_device_is_called_stopped_only_when_that_was_seen() {
+    rt().block_on(async {
+        let mut rig = Rig::new("stopped").await;
+        // :01 was blocked earlier, so the list loaded at the start stops it. It is still joined.
+        std::fs::write(rig.blocked(), "02:00:00:00:00:01\n").unwrap();
+        rig.start_service().await;
+        rig.on().await.unwrap();
+        *rig.devices.lock().unwrap() = Some(3);
+        let known = || async { rig.rows("GetDevices").await.into_iter().map(|r| r.get("stopped").cloned().unwrap_or_default()).collect::<Vec<_>>().join(" ") };
+        assert_eq!(known().await, "true false false");
+
+        // The helper wrote the list and then could not load the rule, or did not answer: not known.
+        std::fs::write(rig.blocked(), "02:00:00:00:00:01\n02:00:00:00:00:02\n").unwrap();
+        rig.answer("block", 1, "");
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, "BlockFailed");
+        assert_eq!(known().await, "true false false");
+        rig.answer("block", 4, "");
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, "");
+        assert_eq!(known().await, "true true false");
+        // The rules were not renewed in time: not known. They are loaded again: known again.
+        *rig.held.lock().unwrap() = false;
+        assert_eq!(known().await, "false false false");
+        *rig.held.lock().unwrap() = true;
+        assert_eq!(known().await, "true true false");
+        // Refused: nothing changed. Failed: not known any more.
+        rig.answer("block", 126, "");
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, "NotAllowed");
+        assert_eq!(known().await, "true true false");
+        rig.answer("block", 1, "");
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:02"]).await, "BlockFailed");
+        assert_eq!(known().await, "true false false");
+        assert_eq!(rig.error("Unblock", &["02:00:00:00:00:01"]).await, "");
+        assert_eq!(known().await, "false false false");
+
+        // What was true of one hotspot is not said of the next.
+        rig.answer("block", 4, "");
+        assert_eq!(rig.error("Block", &["02:00:00:00:00:03"]).await, "");
+        assert_eq!(known().await, "false false true");
+        std::fs::write(rig.blocked(), "").unwrap();
+        rig.off().await.unwrap();
+        rig.on().await.unwrap();
+        assert_eq!(known().await, "false false false");
+        rig.off().await.unwrap();
+        rig.pass(10).await;
+        assert!(rig.exited().await);
+    });
+}
+
+/// The made-up service that pages are built against has the same methods and properties as the real one.
+#[test]
+fn the_made_up_service_has_the_same_shape() {
+    rt().block_on(async {
+        let mut rig = Rig::new("shape").await;
+        rig.start_service().await;
+        let read = |xml: String| {
+            let from = xml.find("<interface name=\"org.nizho.Hotspot1\">").unwrap();
+            let mut lines: Vec<String> = xml[from..from + xml[from..].find("</interface>").unwrap()].split("<!--").map(|p| p.split_once("-->").map_or(p, |x| x.1))
+                .collect::<String>().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            lines.sort();
+            lines
+        };
+        let real = zbus::fdo::IntrospectableProxy::builder(&rig.client).destination(BUS_NAME).unwrap().path(PATH).unwrap().build().await.unwrap().introspect().await.unwrap();
+        let other = rig.bus.connect().await;
+        made_up::serve(&other, "devices", "org.nizho.Test.MadeUp").await.unwrap();
+        let fake = zbus::fdo::IntrospectableProxy::builder(&rig.client).destination("org.nizho.Test.MadeUp").unwrap().path(PATH).unwrap().build().await.unwrap().introspect().await.unwrap();
+        assert_eq!(read(fake), read(real));
+
+        // Same keys in the rows, and only words the real service can say.
+        rig.on().await.unwrap();
+        *rig.devices.lock().unwrap() = Some(1);
+        std::fs::write(rig.blocked(), "02:00:00:00:00:77\n").unwrap();
+        let p = Proxy::new(&rig.client, "org.nizho.Test.MadeUp", PATH, "org.nizho.Hotspot1").await.unwrap();
+        for method in ["GetDevices", "GetBlocked"] {
+            let real: Vec<HashMap<String, OwnedValue>> = rig.proxy().await.call(method, &()).await.unwrap();
+            let fake: Vec<HashMap<String, OwnedValue>> = p.call(method, &()).await.unwrap();
+            let shape = |r: &HashMap<String, OwnedValue>| { let mut k: Vec<_> = r.iter().map(|(k, v)| format!("{k}:{}", v.value_signature())).collect(); k.sort(); k };
+            assert!(!fake.is_empty());
+            for row in &fake { assert_eq!(shape(row), shape(&real[0]), "{method}"); }
+        }
+        for name in made_up::SCENARIOS { assert!(made_up::Scenario::named(name).is_some(), "{name}"); }
+        rig.off().await.unwrap();
         rig.pass(10).await;
         assert!(rig.exited().await);
     });

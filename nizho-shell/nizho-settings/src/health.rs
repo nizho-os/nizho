@@ -113,7 +113,7 @@ pub fn version_section(read: &Result<(UpdateStatus, SystemTime), String>) -> gtk
         }
         Err(e) => column.append(&parts::paragraph(&format!("Couldn't read the update status ({e}). Open Updates to check."), "t-warn")),
     }
-    column.append(&parts::paragraph("Switching back to the previous version changes the system only. Files and settings in your home folder stay as they are now; older copies of personal files are not restored.", "t-small"));
+    column.append(&parts::paragraph("Switching back to the previous version changes the system only. Files and settings in your home folder stay as they are now; older copies of personal files are not restored. If you changed your sign-in password after the update, the old one is valid again.", "t-small"));
     column
 }
 

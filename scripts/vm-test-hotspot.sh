@@ -19,6 +19,15 @@
 # real phone shows that it was disconnected, battery, the lid.
 #
 # Takes about 30 minutes: one check waits three minutes and one waits for the five-minute auto-off.
+#
+# First, once per boot, for the pretend cards (this writes to an overlay that a restart throws away):
+#     bootc usr-overlay && dnf install -y "kernel-modules-internal-$(uname -r)" tcpdump
+# SLEEP=1 in front of the command also tries sleep; rtcwake restarted a VM on 24 December instead of waking it.
+#
+# Learned in the run of 24 December, and why some lines look odd:
+#   - "ip netns exec" runs in SELinux's ifconfig_t, which may not start wpa_supplicant: nsenter is used.
+#   - Nizho's nm-shared zone refuses ping on purpose: traffic is a DNS question to this computer.
+#   - pkexec needs the person's own session: systemd-run --user, not sudo -u alone.
 
 set -u
 WHO=${1:-}
@@ -44,10 +53,11 @@ check() { local what=$1; shift; if "$@"; then pass "$what"; else fail "$what"; f
 
 [ "$(id -u)" = 0 ] || { say "run as root inside the test VM"; exit 2; }
 [ -n "$WHO" ] && id "$WHO" >/dev/null 2>&1 || { say "usage: vm-test-hotspot.sh USER [SECOND_USER]"; exit 2; }
+[ "$(getenforce 2>/dev/null)" = Enforcing ] || { say "SELinux is not enforcing: nothing here would count"; exit 2; }
 systemd-detect-virt -q || { say "this is not a virtual machine; refusing to run"; exit 2; }
 WHO_UID=$(id -u "$WHO")
 [ -S "/run/user/$WHO_UID/bus" ] || { say "$WHO has no session bus: sign that account in at the VM's screen first"; exit 2; }
-for tool in iw nft nmcli wpa_supplicant wpa_passphrase busctl tcpdump flock; do command -v $tool >/dev/null || { say "missing: $tool"; exit 2; }; done
+for tool in iw nft nmcli wpa_supplicant wpa_cli wpa_passphrase busctl tcpdump flock nsenter python3; do command -v $tool >/dev/null || { say "missing: $tool"; exit 2; }; done
 
 as() { local u=$1; shift; local id_; id_=$(id -u "$u"); sudo -u "$u" env XDG_RUNTIME_DIR="/run/user/$id_" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$id_/bus" "$@"; }
 as_user() { as "$WHO" "$@"; }
@@ -58,11 +68,26 @@ tables()  { nft list ruleset 2>/dev/null | grep -c 'table netdev nizho_hotspot';
 no_tables() { [ "$(tables)" = 0 ]; }
 in_rules() { nft list table netdev nizho_hotspot 2>/dev/null | grep -q "$1"; }
 watcher() { pgrep -f 'nizho-hotspot-devices watch' >/dev/null; }
-in_ns()   { local ns=$1; shift; ip netns exec "$ns" "$@"; }
+in_ns()   { local ns=$1; shift; nsenter --net="/run/netns/$ns" -- "$@"; }
 joined()  { in_ns "$1" iw dev "$2" link 2>/dev/null | grep -q '^Connected to'; }
-reach()   { in_ns "$1" ping -c 2 -i 0.3 -W 1 -q "$GW" >/dev/null 2>&1; }
+# Traffic with this computer: any answer to a DNS question sent to it counts, also "refused".
+reach()   { in_ns "$1" python3 -I -c '
+import os, socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1)
+for _ in range(3):
+    q = os.urandom(2) + b"\1\0\0\1\0\0\0\0\0\0\5nizho\4test\0\0\1\0\1"
+    try:
+        s.sendto(q, (sys.argv[1], 53))
+        if s.recv(512)[:2] == q[:2]: sys.exit(0)
+    except OSError: pass
+sys.exit(1)' "$GW" >/dev/null 2>&1; }
+# As the person at the screen, inside their own session: what polkit asks for.
+in_session() { as_user systemd-run --user --pipe --wait --quiet --collect "$@"; }
+wpa()     { wpa_cli -p /run/wpa_supplicant -s /run/wpa_supplicant -i $AP "$@" 2>&1; }
+denied()  { wpa deny_acl show | grep -qi "$1"; }
+rules_unit() { systemctl show -p ActiveState --value nizho-hotspot-rules.service; }
 home_works() { nmcli -g GENERAL.CONNECTION device show $AP 2>/dev/null | grep -qx "$HOME_NAME" && ping -I $AP -c 2 -i 0.3 -W 1 -q $R_IP >/dev/null 2>&1; }
-mac_of()  { in_ns "$1" cat "/sys/class/net/$2/address"; }
+mac_of()  { in_ns "$1" ip -o link show dev "$2" | sed -n 's|.* link/ether \([0-9a-f:]*\) .*|\1|p'; }   # not /sys: nsenter leaves the host's
 wait_for() { local n=$1; shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 1; n=$((n-1)); done; return 1; }
 # After an ending: no rule of ours anywhere, and the ordinary Wi-Fi carries traffic again.
 clean_end() { # what, seconds for the rules to go
@@ -108,7 +133,7 @@ for pair in "$A_NS $A_IF" "$B_NS $B_IF" "$R_NS $R_IF"; do
     iw phy "$(cat "/sys/class/net/$2/phy80211/name")" set netns name "$1" || { fail "could not move $2 into $1"; exit 1; }
     in_ns "$1" ip link set lo up; in_ns "$1" ip link set "$2" up
 done
-ip link set hwsim0 up 2>/dev/null && { tcpdump -i hwsim0 -w /run/nzh-hotspot.pcap >/dev/null 2>&1 & DUMP_PID=$!; }
+ip link set hwsim0 up 2>/dev/null && { tcpdump -U -i hwsim0 -w - 2>/dev/null > >(cat > /run/nzh-hotspot.pcap) & DUMP_PID=$!; }
 MAC_A=$(mac_of $A_NS $A_IF); MAC_B=$(mac_of $B_NS $B_IF)
 info "cards" "this computer $AP; device A $A_IF $MAC_A; device B $B_IF $MAC_B; home router $R_IF"
 # The home router: wpa_supplicant as an access point in its own namespace, fixed addresses (no DHCP needed).
@@ -132,21 +157,25 @@ check "its sockets are closed to normal users" sh -c '[ -z "$(find /run/wpa_supp
 GROUP=$(stat -c %G /run/wpa_supplicant); [ "$GROUP" != wheel ] && pass "the folder's group is $GROUP, not wheel" || fail "the folder belongs to the group wheel: administrators could talk to wpa_supplicant"
 systemctl restart wpa_supplicant
 wait_for 60 home_works && pass "ordinary Wi-Fi with traffic after a restart of wpa_supplicant" || fail "no ordinary Wi-Fi after a restart of wpa_supplicant"
-pkill -9 -x wpa_supplicant
+systemctl kill -s KILL wpa_supplicant      # the image's own; the pretend home router has another
 wait_for 90 home_works && pass "ordinary Wi-Fi with traffic after kill -9 of wpa_supplicant" || fail "no ordinary Wi-Fi after kill -9 of wpa_supplicant" "$(systemctl is-active wpa_supplicant) $(journalctl -b -u wpa_supplicant --no-pager | tail -3)"
 
 head_ "The dispatcher script (list 3)"
 L=/usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot
-[ "$(readlink "$L")" = no-wait.d/50-nizho-hotspot ] && [ -x "$L" ] && pass "it is linked from no-wait.d, so no other script waits for it" || fail "the dispatcher script is not a link into no-wait.d" "$(ls -l "$L" 2>&1)"
+[ "$(readlink "$L")" = no-wait.d/50-nizho-hotspot ] && [ -x "$L" ] && pass "it is linked from no-wait.d" || fail "the dispatcher script is not a link into no-wait.d" "$(ls -l "$L" 2>&1)"
 PRE=$(ls /usr/lib/NetworkManager/dispatcher.d/pre-up.d /etc/NetworkManager/dispatcher.d/pre-up.d 2>/dev/null | grep -v ':$' | grep .)
 [ -z "$PRE" ] && pass "no pre-up script exists that would hold a connection back" || info "pre-up scripts (they are waited for, ours is not one of them)" "$PRE"
 nmcli connection down "$HOME_NAME" >/dev/null 2>&1; T0=$(date +%s%N); nmcli connection up "$HOME_NAME" >/dev/null 2>&1; wait_for 40 home_works; NORMAL=$(( ($(date +%s%N)-T0)/1000000 ))
 "$HELPER" apply >/dev/null 2>&1      # makes the lock folder
 ( flock 9; sleep 40 ) 9>/run/nizho-hotspot-devices/lock & HOLD=$!
 sleep 1; nmcli connection down "$HOME_NAME" >/dev/null 2>&1; T0=$(date +%s%N); nmcli connection up "$HOME_NAME" >/dev/null 2>&1; wait_for 40 home_works; HELD=$(( ($(date +%s%N)-T0)/1000000 ))
+# While it waits for the lock, look at what it runs as: the domain wpa_supplicant may answer.
+PID=$(systemctl show -p MainPID --value nizho-hotspot-rules.service)
+LABEL=$(tr -d '\0' < "/proc/$PID/attr/current" 2>/dev/null)
 kill $HOLD 2>/dev/null; HOLD=
-[ "$HELD" -le $((NORMAL + 4000)) ] && pass "with the helper's lock held, ordinary Wi-Fi connects in its normal time" "normal $NORMAL ms, with the lock held $HELD ms" || fail "ordinary Wi-Fi waited for the helper" "normal $NORMAL ms, with the lock held $HELD ms"
-journalctl -b --since "-2min" --no-pager | grep -q 'nizho-hotspot-devices: another change is still running' && pass "and the helper's own message is in the journal" || info "the helper's message was not found in the journal (its error output should be kept)"
+case $LABEL in *:unconfined_t:*) pass "the helper started by the dispatcher runs as $LABEL";; *) fail "the helper started by the dispatcher does not run in unconfined_t: wpa_supplicant's answers will be refused" "label '$LABEL', unit $(rules_unit)";; esac
+[ "$HELD" -le $((NORMAL + 3000)) ] && pass "with the helper's lock held, ordinary Wi-Fi connects in its normal time" "normal $NORMAL ms, with the lock held $HELD ms" || fail "ordinary Wi-Fi waited for the helper" "normal $NORMAL ms, with the lock held $HELD ms"
+wait_for 45 sh -c '[ "$(systemctl show -p ActiveState --value nizho-hotspot-rules.service)" = inactive ]' && pass "the unit is done and did not fail" || fail "nizho-hotspot-rules.service: $(rules_unit)" "$(journalctl -b -u nizho-hotspot-rules --no-pager | tail -3)"
 
 head_ "Start as $WHO, no password prompt (list 4)"
 if id -nG "$WHO" | tr ' ' '\n' | grep -qx wheel; then fail "$WHO is an administrator; this check needs a normal account"; fi
@@ -160,7 +189,7 @@ CODE=$(hotspot GetJoinCode | sed 's/^s "//; s/"$//')
 NAME=$(printf '%s' "$CODE" | sed -n 's/^WIFI:T:WPA;S:\([^;]*\);P:.*$/\1/p'); PSK=$(printf '%s' "$CODE" | sed -n 's/^.*;P:\([^;]*\);;$/\1/p')
 [ -n "$NAME" ] && [ -n "$PSK" ] && pass "join code has a name and a password (not printed here)" || { fail "join code could not be read"; exit 1; }
 check "nothing was written to /etc/NetworkManager/system-connections" sh -c '! grep -rqs "Nizho Hotspot" /etc/NetworkManager/system-connections'
-check "the profile belongs to $WHO" sh -c "nmcli -g connection.permissions connection show 'Nizho Hotspot' | grep -q 'user:$WHO'"
+check "the profile belongs to $WHO" sh -c "nmcli -g connection.permissions connection show 'Nizho Hotspot' | grep -q 'user.*:$WHO'"
 info "firewall zone of $AP" "$(firewall-cmd --get-zone-of-interface=$AP 2>&1)"
 
 head_ "Another account, signed in at the screen (list 5)"
@@ -170,13 +199,13 @@ if [ -n "$SECOND" ] && id "$SECOND" >/dev/null 2>&1 && [ -S "/run/user/$(id -u "
     [ "$SEEN" = 0 ] && pass "$SECOND does not see the profile" || fail "$SECOND sees the profile"
     [ -z "$PW" ] && pass "$SECOND cannot read the hotspot password" || fail "$SECOND read the hotspot password"
     as "$SECOND" busctl --user call org.nizho.Hotspot /org/nizho/Hotspot org.nizho.Hotspot1 GetJoinCode 2>/dev/null | grep -q "$PSK" && fail "$SECOND got the join code from its own session bus" || pass "$SECOND gets no join code"
-    OUT=$(as "$SECOND" pkexec "$HELPER" names 2>&1); RC=$?
+    OUT=$(as "$SECOND" systemd-run --user --pipe --wait --quiet --collect pkexec "$HELPER" names 2>&1); RC=$?
     info "pkexec names as $SECOND (inactive session: expected to be refused)" "exit $RC"
 else skip "no second account signed in at the screen: give its name as the second argument" "sudo -u is not a person at the screen, so it is not tried that way"; fi
 
 head_ "WPA2 only (list 13)"
 SCAN=$(in_ns $A_NS iw dev $A_IF scan 2>/dev/null | awk -v n="$NAME" '/^BSS /{p=0} $0 ~ "SSID: " n "$"{p=1} p')
-if printf '%s' "$SCAN" | grep -q 'Authentication suites: PSK$' && ! printf '%s' "$SCAN" | grep -qi 'SAE\|WPA:'; then pass "the beacon offers RSN with PSK only" "$(printf '%s' "$SCAN" | grep -i 'suites\|ciphers' | tr -s '\t ' ' ' | tr '\n' ';')"; else fail "the beacon is not WPA2 only" "$(printf '%s' "$SCAN" | grep -i 'RSN\|WPA\|suites\|ciphers' | tr '\n' ';')"; fi
+if printf '%s' "$SCAN" | grep -qE 'Authentication suites: PSK( PSK/SHA-256)?$' && ! printf '%s' "$SCAN" | grep -qi 'SAE\|WPA:'; then pass "the beacon offers RSN with PSK only" "$(printf '%s' "$SCAN" | grep -i 'suites\|ciphers' | tr -s '\t ' ' ' | tr '\n' ';')"; else fail "the beacon is not WPA2 only" "$(printf '%s' "$SCAN" | grep -i 'RSN\|WPA\|suites\|ciphers' | tr '\n' ';')"; fi
 
 head_ "Joining, names, wrong password (list 11)"
 client_up $A_NS $A_IF $A_IP "$NAME" "$PSK"
@@ -193,10 +222,10 @@ if [ $SEEN_UNAUTH = 1 ]; then
     [ $LISTED = 0 ] && pass "a device with the wrong password was seen by the kernel as not authorized, and never listed" || fail "a device with the wrong password was listed"
 else skip "the kernel never showed the wrong-password device with 'authorized: no'" "so 'not listed' proves nothing here; a real card may behave differently"; fi
 "$HELPER" block "$MAC_B" >/dev/null 2>&1; RC=$?; [ $RC = 3 ] && pass "and it cannot be blocked (exit 3)" || fail "block of a device that never joined: exit $RC"
-OUT=$(as_user pkexec "$HELPER" names 2>&1) && pass "pkexec as $WHO works without a prompt" || fail "pkexec as $WHO failed" "$OUT"
-as_user pkexec "$HELPER" watch >/dev/null 2>&1; RC=$?
+OUT=$(in_session pkexec "$HELPER" names 2>&1) && pass "pkexec as $WHO works without a prompt" || fail "pkexec as $WHO failed" "$OUT"
+in_session pkexec "$HELPER" watch >/dev/null 2>&1; RC=$?
 [ $RC = 2 ] && pass "pkexec ... watch is refused (list 8)" || fail "pkexec ... watch was not refused: exit $RC"
-check "ssh on this computer is refused from the hotspot" sh -c "! ip netns exec $A_NS timeout 3 bash -c '</dev/tcp/$GW/22' 2>/dev/null"
+check "ssh on this computer is refused from the hotspot" sh -c "! nsenter --net=/run/netns/$A_NS -- timeout 3 bash -c '</dev/tcp/$GW/22' 2>/dev/null"
 client_up $B_NS $B_IF $B_IP "$NAME" "$PSK"
 wait_for 20 joined $B_NS $B_IF && wait_for 10 reach $B_NS && pass "device B joins with the right password" || fail "device B did not join"
 if in_ns $A_NS ping -c 2 -W 1 -q $B_IP >/dev/null 2>&1; then info "device A reaches device B: never claim that devices cannot reach each other"; else info "device A does not reach device B here (no claim without the real-card test)"; fi
@@ -204,9 +233,16 @@ if in_ns $A_NS ping -c 2 -W 1 -q $B_IP >/dev/null 2>&1; then info "device A reac
 head_ "Block (list 6)"
 "$HELPER" block "$MAC_A" 2>/run/nzh-err; RC=$?
 case $RC in 0) pass "block exit 0: device A is gone";; 4) fail "block exit 4: traffic stopped but still joined; the button must say Block internet" "$(cat /run/nzh-err)";; *) fail "block exit $RC" "$(cat /run/nzh-err)";; esac
-check "device A is disconnected" sh -c "! ip netns exec $A_NS iw dev $A_IF link | grep -q '^Connected to'"
+check "device A is disconnected" sh -c "! nsenter --net=/run/netns/$A_NS -- iw dev $A_IF link | grep -q '^Connected to'"
 sleep 15
 joined $A_NS $A_IF && fail "device A joined again while blocked" || pass "device A is refused when it tries again"
+denied "$MAC_A" && pass "wpa_supplicant has the address on its own list" || fail "the address is not on wpa_supplicant's list" "$(wpa deny_acl show | head -3)"
+# The traffic rule alone: let it join again behind the helper's back, and it still gets nothing.
+wpa deny_acl del_mac "$MAC_A" >/dev/null
+if wait_for 40 joined $A_NS $A_IF; then
+    sleep 3; reach $A_NS && fail "the traffic rule does not stop a blocked address that is joined" || pass "joined again without the list, the traffic rule still stops it"
+else skip "device A did not join again, so the traffic rule was not tried by itself"; fi
+"$HELPER" apply 2>/run/nzh-err; RC=$?; [ $RC = 0 ] && denied "$MAC_A" && pass "apply puts it back on the list (exit 0)" || fail "apply: exit $RC" "$(cat /run/nzh-err)"
 reach $A_NS && fail "device A's traffic passes while blocked" || pass "device A's traffic is stopped"
 reach $B_NS && pass "device B is unaffected" || fail "device B lost its connection"
 grep -qx "$MAC_A" "$LIST" && pass "the list holds the address" || fail "the list does not hold the address"
@@ -227,6 +263,23 @@ pkill -f 'nizho-hotspot-devices watch'; sleep 1
 sleep 75
 in_rules "$MAC_A" && pass "and device A is still blocked 75 s later" || fail "device A's block lapsed after another address was unblocked"
 wait_for 30 joined $B_NS $B_IF || info "device B did not rejoin by itself after its unblock"
+
+head_ "The calls of the button and the Settings page, as $WHO (docs/HOTSPOT-DBUS.md)"
+hotspot GetSituation | grep -q '"can" s "yes"' && pass "GetSituation says a hotspot is possible" || fail "GetSituation" "$(hotspot GetSituation)"
+wait_for 30 joined $B_NS $B_IF
+hotspot GetDevices | grep -q "$MAC_B" && pass "GetDevices has device B" || fail "GetDevices" "$(hotspot GetDevices)"
+hotspot GetBlocked | grep -q "$MAC_A" && pass "GetBlocked has device A" || fail "GetBlocked" "$(hotspot GetBlocked)"
+N0=$(journalctl -b --since "-10s" --no-pager | grep -c 'pkexec.*nizho-hotspot-devices'); for _ in 1 2 3 4 5; do hotspot GetDevices >/dev/null; done
+N1=$(journalctl -b --since "-10s" --no-pager | grep -c 'pkexec.*nizho-hotspot-devices'); [ $((N1-N0)) -le 1 ] && pass "five looks at the list start the root helper at most once" || info "the root helper was started $((N1-N0)) times for five looks (a device without an address is asked for again after 5 s)"
+OUT=$(hotspot Block s "$MAC_B"); [ "$OUT" = 's "gone"' ] && ! joined $B_NS $B_IF && pass "Block says gone, and device B is" || fail "Block" "$OUT"
+OUT=$(hotspot Block s "$MAC_B"); printf '%s' "$OUT" | grep -qi 'not connected' && pass "blocking it again says it is not connected any more" || fail "Block of a device that left" "$OUT"
+OUT=$(hotspot Unblock s "$MAC_B"); [ "$OUT" = 's "done"' ] && pass "Unblock says done" || fail "Unblock" "$OUT"
+wait_for 45 joined $B_NS $B_IF && pass "device B is back by itself" || info "device B did not rejoin by itself"
+hotspot NewPassword >/dev/null; NEW=$(hotspot GetPassword | sed 's/^s "//; s/"$//')
+[ "$(state)" = on ] && [ -n "$NEW" ] && [ "$NEW" != "$PSK" ] && pass "NewPassword: the hotspot is on again with another password" || fail "NewPassword: state $(state)"
+sleep 12; joined $B_NS $B_IF && fail "device B is still in with the old password" || pass "device B, with the old password, is out"
+in_rules "$MAC_A" && denied "$MAC_A" && pass "device A is still blocked after that restart" || fail "the block was lost when the password changed"
+PSK=$NEW; client_up $B_NS $B_IF $B_IP "$NAME" "$PSK"; client_up $A_NS $A_IF $A_IP "$NAME" "$PSK"; wait_for 20 joined $B_NS $B_IF
 
 head_ "The watcher is killed (list 8)"
 pkill -9 -f 'nizho-hotspot-devices watch'
@@ -321,6 +374,12 @@ nmcli connection add type wifi ifname $AP con-name nzh-plasma-hotspot autoconnec
 nmcli connection up nzh-plasma-hotspot >/dev/null 2>&1
 if nmcli -g GENERAL.CONNECTION device show $AP | grep -qx nzh-plasma-hotspot; then
     grep -qx "$MAC_A" "$LIST" || fail "set-up: device A's address should still be on the list here"
+    # The case of 24 December: only the dispatcher loads this one. Without wpa_supplicant's answer only the
+    # first address on the list was sent, so three are on it and each is looked for.
+    "$HELPER" apply; cp "$LIST" /run/nzh-list-keep; echo 02:00:00:00:cc:01 >> "$LIST"; echo 02:00:00:00:cc:02 >> "$LIST"
+    nmcli connection down nzh-plasma-hotspot >/dev/null 2>&1; sleep 2; nmcli connection up nzh-plasma-hotspot >/dev/null 2>&1
+    wait_for 15 denied 02:00:00:00:cc:02 && denied 02:00:00:00:cc:01 && denied "$MAC_A" && pass "the dispatcher's helper put all three blocked addresses on wpa_supplicant's list" || fail "wpa_supplicant does not refuse every blocked address on a hotspot started elsewhere" "$(wpa deny_acl show | head -5)" "$(journalctl -b -u nizho-hotspot-rules --no-pager | tail -3)"
+    cp /run/nzh-list-keep "$LIST"
     wait_for 15 in_rules "$MAC_A" && pass "the dispatcher loaded the list on a hotspot our program did not start" || fail "a hotspot started elsewhere has no rule for the blocked address" "$(nft list ruleset | grep -A6 nizho_hotspot | head -8)"
     client_up $A_NS $A_IF $A_IP nzh-other nzh-other-pass; sleep 15
     reach $A_NS && fail "the blocked address has traffic on the other hotspot" || pass "the blocked address is stopped on the other hotspot as well"
@@ -353,7 +412,7 @@ if is_ap; then
 else skip "the Phone Transfer hotspot could not be started for this check"; fi
 
 head_ "Sleep, with an address on the list (laptop list; here only if the VM can sleep)"
-if grep -qw mem /sys/power/state 2>/dev/null && command -v rtcwake >/dev/null; then
+if [ "${SLEEP:-}" = 1 ] && grep -qw mem /sys/power/state 2>/dev/null && command -v rtcwake >/dev/null; then
     hotspot TurnOn >/dev/null
     client_up $A_NS $A_IF $A_IP "$NAME" "$PSK"; wait_for 20 joined $A_NS $A_IF
     "$HELPER" block "$MAC_A" >/dev/null 2>&1
@@ -362,10 +421,14 @@ if grep -qw mem /sys/power/state 2>/dev/null && command -v rtcwake >/dev/null; t
     is_ap && fail "the hotspot is on after waking" || pass "off after sleep, and it stays off"
     clean_end "after sleep" 30
     "$HELPER" unblock "$MAC_A" >/dev/null 2>&1
-else skip "this VM cannot sleep; try the lid on a real laptop"; fi
+else skip "sleep was not tried here (SLEEP=1 tries it); use the lid of a real laptop"; fi
 
 head_ "SELinux (list 14)"
 if command -v ausearch >/dev/null; then
+    # The denial of 24 December, by its own shape, wherever it comes from.
+    N=$(ausearch -m avc -ts $START 2>/dev/null | grep -c 'nizho-hotspot-reply')
+    [ "$N" = 0 ] && pass "wpa_supplicant's answers to the helper were never refused" || fail "wpa_supplicant's answers were refused $N times" "$(ausearch -m avc -ts $START 2>/dev/null | grep nizho-hotspot-reply | tail -2)"
+    [ "$(getenforce)" = Enforcing ] && pass "SELinux is still enforcing" || fail "SELinux is $(getenforce)"
     AVC=$(ausearch -m avc -ts $START 2>/dev/null | grep -i 'wpa_supplicant\|nizho\|nft\|NetworkManager\|dispatcher\|systemd-run\|pkexec' | head -6)
     [ -z "$AVC" ] && pass "no SELinux denials for wpa_supplicant, the reply socket, the dispatcher, nft or systemd-run since the start" || fail "SELinux denials" "$AVC"
 else skip "ausearch is not installed"; fi

@@ -1,0 +1,23 @@
+folder	system-file-manager org.kde.dolphin
+terminal	utilities-terminal
+store	nizho-capsule
+calculator	accessories-calculator
+settings-cog	nizho-settings preferences-system systemsettings
+image	gwenview
+file-text	okular
+chart-line	utilities-system-monitor
+notes	kwrite
+archive	ark
+crop	spectacle
+music	elisa
+clapperboard	dragonplayer
+file	libreoffice-writer
+grid-3x3	libreoffice-calc
+presentation	libreoffice-impress
+wifi	nizho-wifi
+volume-3	nizho-sound
+keyboard	nizho-hotkeys
+lock	nizho-perms
+reload	nizho-update
+hand	nizho-welcome
+trash	user-trash user-trash-full

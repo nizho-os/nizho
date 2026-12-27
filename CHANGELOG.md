@@ -5,6 +5,29 @@
 The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ### Added
+- Ten desktop widgets in Nizho's own look: Clock, analog clock, calendar, world clock, Battery, Power mode,
+  Quick toggles, timer, Media and Privacy. A new account starts with the clock on its desktop, and files on
+  that desktop line up from the right. Nothing changes on the desktop of an account you already have; the
+  widgets are in Plasma's own widget list. Tried in a hidden session on a development computer, not yet in a
+  Nizho image.
+- "Edit widgets" in the desktop's menu, for accounts made with this version: move, resize, add and remove the
+  desktop's widgets on a grid, with the pointer or the keyboard. The places are kept for each screen size.
+  If it does not fit a new Plasma or does not load, the account has Plasma's own desktop. Tried in a hidden session
+  on a development computer, not yet in a Nizho image.
+- Dot style, off unless you choose it in Settings, Appearance: black and white with a signal-orange or Nizho-green
+  mark, the ribbon wallpaper drawn in dots, pixel icons, a dot-matrix clock in the top bar and thirteen widgets of its
+  own. Going back to Nizho brings back your accent, icons, wallpaper and top bar clock and takes only its own
+  widgets away. What was checked where is in `docs/FEATURES.md`; the switch has not yet run on a built image.
+- Phone Transfer sends one file to a phone on the same network, with no app on the phone. The phone scans a
+  code, and you choose on the computer the number that the phone shows. Tested with automated tests on a
+  development computer, not yet tried in a Nizho image.
+- A DNS server you set for a network yourself, with its automatic DNS turned off, is the only one asked there,
+  also when it isn't encrypted. Settings shows it and can go back to Quad9. Tested with stand-ins, not yet tried in
+  a Nizho image.
+- Settings names the ports that another program opened in the firewall, and asks if they stay open. It can't tell
+  which app uses them. Tested with stand-ins, not yet tried in a Nizho image.
+- Crest has pages for Clipboard, Timer, Files, Projects, System and Privacy beside its Home. Tried in hidden
+  sessions on a development computer, not yet tried in a Nizho image.
 - The Updates app says when no automatic check for updates has worked for two weeks, or when the
   checks work but the newest version they found is older than that. Tested with made-up times only.
 - Backup page in Settings and `nizho-backup`: encrypted backups of your files to a
@@ -28,6 +51,11 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   a VM only).
 
 ### Changed
+- When a backup fails, Settings says why, with one next step, until a backup works again. Tested on a development
+  computer, not yet tried in a Nizho image.
+- Nizho no longer looks for AirPlay speakers on the network, so they are not found. Not yet tried in a Nizho image.
+- Fedora's own app source is no longer added on new installations. A computer that already has it keeps it. Not yet
+  tried in a Nizho image.
 - New start menu: the night Ribbon under short names for Nizho, the previous version, Windows and the
   firmware settings. Tried in a virtual machine, not on real computers yet.
 - `docs/RELEASE-VALIDATION.md`, `docs/FIELD-NOTES.md` and `docs/DP2.md` now say

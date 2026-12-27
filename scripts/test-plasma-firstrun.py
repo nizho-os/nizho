@@ -90,7 +90,7 @@ class FirstRun(unittest.TestCase):
         self.assertEqual(self.before_the_look(), [ask, "sleep 0.5"] * 3 + [ask])
 
     def test_it_does_not_wait_for_nizho_panels_for_ever(self):
-        self.assertEqual(self.run_script([(4, STOCK)], panels_for=1000), ["var nizhoLayout = 1;"])
+        self.assertEqual(self.run_script([(4, STOCK)], panels_for=1000), ["var nizhoReshape = true; var nizhoLayout = 1;"])
         self.assertEqual(self.before_the_look().count("sleep 0.5"), 60)
 
     def test_the_session_does_not_wait_for_nizho_panels_to_end(self):
@@ -101,7 +101,7 @@ class FirstRun(unittest.TestCase):
 
     def test_a_desktop_without_the_nizho_bar_gets_the_whole_layout(self):
         sent = self.run_script([(4, STOCK)])
-        self.assertEqual(sent, ["var nizhoLayout = 1;"])
+        self.assertEqual(sent, ["var nizhoReshape = true; var nizhoLayout = 1;"])
 
     def test_a_nizho_desktop_with_only_its_top_bar_is_left_alone(self):
         sent = self.run_script([(3, ["org.nizho.launcher", "org.kde.plasma.digitalclock"])])

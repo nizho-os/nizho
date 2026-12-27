@@ -44,7 +44,7 @@ impl Backends {
 }
 
 /// Pages that fill the right side themselves, with their own header and scrolling.
-pub const WHOLE: [&str; 5] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy"];
+pub const WHOLE: [&str; 7] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy", "Desktop", "General"];
 
 #[derive(Clone)]
 pub struct Shell {
@@ -114,6 +114,12 @@ impl Shell {
         root.connect_destroy(move |_| { let _ = &keep; });
 
         Shell { root, health, last, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
+    }
+
+    /// A whole page that is built by the window.
+    pub fn add(&self, name: &str, page: &impl IsA<gtk4::Widget>) {
+        page.set_vexpand(true);
+        self.root.add_named(page, Some(name));
     }
 
     pub fn widget(&self) -> &gtk4::Stack {
@@ -961,6 +967,7 @@ mod tests {
         assert!(reads <= 10, "{reads} readings");
         assert_eq!(calls(&backend.calls, "snapshot"), ["search"]);
 
+        press_row(&root, "Mullai Buds");
         button(&root, "Disconnect").emit_clicked();
         settle();
         assert_eq!(calls(&backend.calls, "snapshot").last().map(String::as_str), Some("disconnect /org/bluez/hci0/dev_1"));
@@ -976,9 +983,11 @@ mod tests {
         };
         *backend.question.lock().unwrap() = Some(Ask::Confirm("123456".into()));
         choose("Vaanam Speaker");
-        button(&root, "Pair").emit_clicked();
+        named(&root, "k:pair").emit_clicked();
         settle();
-        assert!(words_of(&root).contains("123456"), "{}", words_of(&root));
+        assert!(words_of(&root).contains("123 456"), "{}", words_of(&root));
+        // A name comes from the device: it stands in quotation marks, apart from our own words.
+        assert!(words_of(&root).contains("Pair only if “Vaanam Speaker” shows this number."), "{}", words_of(&root));
         let focus = gtk4::prelude::GtkWindowExt::focus(&window).and_downcast::<gtk4::Button>().expect("a button has the keyboard");
         assert_eq!(focus.widget_name(), "k:cancel");
         button(&root, "They match").emit_clicked();
@@ -988,23 +997,24 @@ mod tests {
         // A PIN: Pair waits for one that can be sent.
         *backend.question.lock().unwrap() = Some(Ask::Pin);
         choose("Study keyboard");
-        button(&root, "Pair").emit_clicked();
+        named(&root, "k:pair").emit_clicked();
         settle();
-        assert!(!button(&root, "Pair").is_sensitive());
+        assert!(!named(&root, "k:yes").is_sensitive());
         let mut all = Vec::new();
         descendants(&root, &mut all);
         let entry = all.into_iter().filter_map(|w| w.downcast::<gtk4::Entry>().ok()).find(|e| e.is_mapped()).expect("entry");
         entry.set_text("0000");
         settle();
-        button(&root, "Pair").emit_clicked();
+        named(&root, "k:yes").emit_clicked();
         settle();
         assert_eq!(backend.answered.lock().unwrap().last().cloned(), Some(Some("0000".into())));
 
         // A failure is said on the device's page.
         *backend.fail.lock().unwrap() = Some("Pairing did not work. Put the device in pairing mode and try again.");
-        button(&root, "Pair").emit_clicked();
+        named(&root, "k:pair").emit_clicked();
         settle();
-        assert!(words_of(&root).contains("Couldn't pair Study keyboard."), "{}", words_of(&root));
+        assert!(words_of(&root).contains("Couldn’t pair “Study keyboard”"), "{}", words_of(&root));
+        assert!(words_of(&root).contains("Pair again"), "{}", words_of(&root));
         *backend.fail.lock().unwrap() = None;
 
         // Connect, forget (asked first) and the switch.
@@ -1024,8 +1034,6 @@ mod tests {
         assert_eq!(asked, ["connect /org/bluez/hci0/dev_2", "forget /org/bluez/hci0/dev_2", "power off"]);
 
         // Leaving stops the search.
-        button_search(&root).emit_clicked();
-        settle();
         backend.calls.lock().unwrap().clear();
         window.set_child(None::<&gtk4::Widget>);
         settle();
@@ -1042,11 +1050,93 @@ mod tests {
         settle();
     }
 
-    fn button_search(root: &gtk4::Widget) -> gtk4::Button {
+    fn row_of(root: &gtk4::Widget, name: &str) -> gtk4::ListBoxRow {
         let mut all = Vec::new();
         descendants(root, &mut all);
-        all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
-            .find(|b| b.tooltip_text().is_some_and(|t| t == "Search for devices")).expect("search")
+        all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+            .find(|r| { let mut out = Vec::new(); shown(r.upcast_ref(), &mut out); out.iter().any(|t| t == name) })
+            .unwrap_or_else(|| panic!("no row {name}: {}", words_of(root)))
+    }
+
+    fn press_row(root: &gtk4::Widget, name: &str) {
+        let row = row_of(root, name);
+        row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+        settle();
+    }
+
+    fn named(root: &gtk4::Widget, name: &str) -> gtk4::Button {
+        let mut all = Vec::new();
+        descendants(root, &mut all);
+        all.into_iter().filter(|w| w.is_mapped() && w.widget_name() == name).find_map(|w| w.downcast::<gtk4::Button>().ok())
+            .unwrap_or_else(|| panic!("no {name}: {}", words_of(root)))
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_bluetooth_panel_opens_only_on_a_click_or_while_pairing() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Bluetooth::new("devices"));
+        let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(backend.clone())));
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        settle();
+        // A connected device does not open the panel by itself.
+        let open = || words_of(&root).contains("00:00:5E:00:53:");
+        assert!(!open(), "{}", words_of(&root));
+        press_row(&root, "Mullai Buds");
+        assert!(open() && words_of(&root).contains("00:00:5E:00:53:01"), "{}", words_of(&root));
+        press_row(&root, "Mullai Buds");
+        assert!(!open(), "a second click closes it: {}", words_of(&root));
+        press_row(&root, "Desk mouse");
+        let mut all = Vec::new();
+        descendants(&root, &mut all);
+        let close = all.into_iter().filter(|w| w.is_mapped()).filter_map(|w| w.downcast::<gtk4::Button>().ok())
+            .find(|b| b.widget_name() == "k:close").expect("a way to close");
+        close.emit_clicked();
+        settle();
+        assert!(!open(), "{}", words_of(&root));
+        // Leaving closes it.
+        press_row(&root, "Desk mouse");
+        window.set_child(None::<&gtk4::Widget>);
+        settle();
+        window.set_child(Some(page.widget()));
+        settle();
+        assert!(!open(), "{}", words_of(&root));
+        // Pair in a nearby row opens it and pairs.
+        *backend.question.lock().unwrap() = Some(nizho_bluetooth::bluez::Ask::Confirm("482913".into()));
+        let row = row_of(&root, "Vaanam Speaker");
+        button(row.upcast_ref(), "Pair").emit_clicked();
+        settle();
+        assert!(words_of(&root).contains("482 913"), "{}", words_of(&root));
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_bluetooth_page_says_the_drawn_sentences_in_each_state() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        for (view, want) in [
+            ("devices", vec!["My devices", "Kind", "Battery", "Nearby", "To add a device", "If a device does not connect", "This computer", "Related", "Name others see"]),
+            ("empty", vec!["No paired devices yet", "No device in view"]),
+            ("off", vec!["Bluetooth is off", "A Bluetooth mouse or keyboard doesn’t work while this is off.", "Turn on Bluetooth", "Without Bluetooth", "Headphones with a cable and a USB mouse or keyboard work as before."]),
+            ("no-adapter", vec!["No Bluetooth adapter found", "This computer has nothing to connect Bluetooth devices with. A USB Bluetooth adapter can add it.", "No devices to show", "Without Bluetooth"]),
+            ("unreadable", vec!["Can’t use Bluetooth", "Bluetooth isn’t running on this computer. Try restarting the computer.", "No devices to show"]),
+        ] {
+            let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(Arc::new(fake_net::Bluetooth::new(view)))));
+            let window = open_window(page.widget());
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            settle();
+            let mut words = Vec::new();
+            shown(page.widget().upcast_ref(), &mut words);
+            for one in want {
+                assert!(words.iter().any(|w| w == one), "{view}: no '{one}' in {words:?}");
+            }
+            assert!(!words.iter().any(|w| w.contains("can be found while")), "{words:?}");
+            window.destroy();
+        }
     }
 
     #[test]

@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "System Information",
+        "Description": "Volume of the default sound output as a dot-matrix number and ten dots; arrow keys, scrolling or a click on a dot change it, M mutes",
+        "Icon": "audio-volume-high",
+        "Id": "org.nizho.dot.volume",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot volume",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

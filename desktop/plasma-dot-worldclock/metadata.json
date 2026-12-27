@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "The time in two cities of your choice, side by side, with the day difference from your own date. Starts with this computer's time zone and UTC. Works offline.",
+        "Icon": "preferences-system-time",
+        "Id": "org.nizho.dot.worldclock",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot world clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

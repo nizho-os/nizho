@@ -10,6 +10,7 @@ QtObject {
     function addAndActivateConnection(d, s, password) { calls.push(["join", s, password === undefined ? "" : password]) }
     function deactivateConnection(c, d) { calls.push(["disconnect", c]) }
     function removeConnection(c) { calls.push(["forget", c]) }
-    function requestWifiCode(c, ssid, type) { wifiCodeReceived("WIFI:S:" + ssid + ";;", ssid) }
+    property bool slow: false               // the code comes later, sent by the test
+    function requestWifiCode(c, ssid, type) { if (!slow) wifiCodeReceived("WIFI:S:" + ssid + ";;", ssid) }
     function enableAirplaneMode(on) { calls.push(["airplane", on]) }
 }

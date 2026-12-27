@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "A clock face with hour and minute hands",
+        "Icon": "nizho-widget-analog",
+        "Id": "org.nizho.widget.analog",
+        "License": "GPL-3.0-or-later",
+        "Name": "Ribbon analog clock",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

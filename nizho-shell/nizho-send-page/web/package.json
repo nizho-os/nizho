@@ -1,0 +1,13 @@
+{
+  "name": "nizho-send-page-web",
+  "private": true,
+  "description": "Pinned libraries for the Send to phone page script. Built by build.sh; nothing here is installed in the image.",
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

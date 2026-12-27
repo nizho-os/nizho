@@ -75,7 +75,7 @@ elif me == "nft":
     if os.environ.get("FAKE_NFT_SLEEP"):
         open(os.path.join(d, "nft-started"), "w").close()
         time.sleep(float(os.environ["FAKE_NFT_SLEEP"]))
-    if os.environ.get("FAKE_FAIL") == "nft-load":
+    if os.environ.get("FAKE_FAIL") == "nft-load" or os.path.exists(os.path.join(d, "nft-fails")):
         sys.exit(1)
     for table in ("nizho_hotspot", "nizho_hotspot_first"):
         if f"delete table netdev {table}\n" in text:
@@ -357,7 +357,7 @@ class Names(Base):
     def test_no_hotspot(self):
         self.hotspot_off()
         r = self.helper("names")
-        self.assertEqual((r.returncode, r.stdout), (3, ""))
+        self.assertEqual((r.returncode, r.stdout), (3, "not-on\n"))
 
 
 class FindingTheCard(Base):
@@ -842,6 +842,58 @@ class GuardianFixes(Base):
         first = loads()
         self.assertTrue(self.wait_for(lambda: loads() >= first + 3), "the watcher loads the list again and again")
 
+    # H3: a renewal that fails is not passed over in silence.
+    def held(self):
+        """Seconds the note still gives the loaded rules; None without a note."""
+        f = self.root / "run/nizho-hotspot-held"
+        if not f.exists():
+            return None
+        self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o644, "the service of the signed-in person reads it")
+        self.assertRegex(f.read_text(), r"\A[0-9]+\n\Z")
+        return int(f.read_text()) - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+    def test_h3_the_note_says_how_long_the_rules_live(self):
+        self.control()
+        self.assertIsNone(self.held())
+        self.assertEqual(self.helper("block", A).returncode, 0)
+        self.assertTrue(50 < self.held() <= 55, self.held())
+        self.helper("unblock", A)
+        self.assertIsNone(self.held(), "nothing is stopped any more")
+        self.helper("block", B)
+        self.hotspot_off()
+        self.assertTrue(self.wait_for(lambda: self.held() is None), "the hotspot has gone")
+
+    def test_h3_a_block_whose_rule_failed_leaves_no_note(self):
+        self.control()
+        self.assertEqual(self.helper("block", A, FAKE_FAIL="nft-load").returncode, 1)
+        self.assertIsNone(self.held())
+
+    def test_h3_renewals_that_fail_run_out_and_are_tried_again(self):
+        self.control()
+        self.assertEqual(self.helper("block", A, NIZHO_HOTSPOT_RULE_SECONDS="8").returncode, 0)
+        time.sleep(3.5)
+        self.assertGreater(self.held(), 0, "renewed again and again")
+        (self.dir / "nft-fails").touch()
+        self.assertTrue(self.wait_for(lambda: self.held() <= 0, 6), "nobody may call its traffic stopped any more")
+        self.assertEqual(len(self.watchers()), 1, "the watcher stays")
+        (self.dir / "nft-fails").unlink()
+        self.assertTrue(self.wait_for(lambda: self.held() > 0), "loaded again")
+
+    def test_h3_a_failed_renewal_is_tried_again_before_the_next_round(self):
+        self.control()
+        self.assertEqual(self.helper("block", A, NIZHO_HOTSPOT_WATCH_EVERY="2000").returncode, 0)
+        self.stop_watchers()
+        (self.dir / "nft-fails").touch()
+        loads = lambda: (self.dir / "nft-log").read_text().count(f"elements = {{ {A} }}")
+        before = loads()
+        watcher = subprocess.Popen([sys.executable, "-I", str(HELPER), "watch"], env=self.env(NIZHO_HOTSPOT_WATCH_EVERY="2000"),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(self.wait_for(lambda: loads() >= before + 2, 8), "tried again within seconds")
+        finally:
+            watcher.kill()
+            watcher.wait()
+
     # M4: nobody can hold the lock through an unread pipe, and the helper ends by itself.
     def full_pipe(self):
         r, w = os.pipe()
@@ -1068,14 +1120,80 @@ class ThirdReview(Base):
         self.assertIn("--property=RestartSec=2", line)
         self.assertTrue(line.endswith(f"{HELPER} watch"))
 
-    def test_dispatcher_runs_without_holding_others_up_and_keeps_its_errors(self):
+    def test_dispatcher_only_asks_for_the_unit(self):
         script = (REPO / "system/NetworkManager/50-nizho-hotspot").read_text()
-        self.assertIn("exec /usr/libexec/nizho-hotspot-devices apply >/dev/null\n", script)
-        self.assertNotIn("2>&1", script, "what the helper says on failure goes to the journal")
+        code = [l for l in script.splitlines() if l and not l.startswith("#")]
+        self.assertEqual(code[-1], "exec /usr/bin/systemctl --no-block restart nizho-hotspot-rules.service",
+                         "the helper is not run from the script: other connections would wait for it")
+        self.assertFalse([l for l in code if "nizho-hotspot-devices" in l])
         containerfile = (REPO / "Containerfile").read_text()
-        if "50-nizho-hotspot" in containerfile:  # the image wiring is a patch of its own
-            self.assertIn("COPY system/NetworkManager/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot", containerfile)
-            self.assertIn("ln -s no-wait.d/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot", containerfile)
+        for line in ("COPY system/NetworkManager/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot",
+                     "COPY system/systemd/nizho-hotspot-rules.service /usr/lib/systemd/system/nizho-hotspot-rules.service",
+                     "ln -s no-wait.d/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/50-nizho-hotspot"):
+            self.assertIn(line, containerfile)
+
+    def test_unit_runs_the_helper_where_wpa_supplicant_may_answer_it(self):
+        unit = (REPO / "system/systemd/nizho-hotspot-rules.service").read_text()
+        lines = [l for l in unit.splitlines() if l and not l.startswith("#")]
+        self.assertEqual(lines, [
+            "[Unit]", "Description=Nizho hotspot rules for blocked devices", "StartLimitIntervalSec=0",
+            "[Service]", "Type=oneshot", "SELinuxContext=-system_u:system_r:unconfined_t:s0",
+            "ExecStart=/usr/libexec/nizho-hotspot-devices apply", "SuccessExitStatus=4", "TimeoutStartSec=40"],
+            "no [Install] (never at boot), and nothing that hides a failure")
+
+    def test_nothing_here_weakens_selinux(self):
+        for name in ("Containerfile", "system/nizho-hotspot-devices", "system/systemd/nizho-hotspot-rules.service",
+                     "system/NetworkManager/50-nizho-hotspot"):
+            code = "\n".join(l for l in (REPO / name).read_text().splitlines() if not l.lstrip().startswith("#"))
+            for word in ("setenforce", "semodule", "semanage permissive", "audit2allow", "SELINUX=permissive", "SELINUX=disabled"):
+                self.assertNotIn(word, code, name)
+
+    def test_apply_stopped_at_any_point_is_repaired_by_the_next_one(self):
+        """The unit is restarted by each event, so a running apply may be ended in the middle."""
+        for step in ("locked", "before-rules", "traffic-stopped"):
+            with self.subTest(step=step):
+                self.list.write_text(f"{A}\n")
+                r = self.helper("apply", NIZHO_HOTSPOT_DIE_AT=step)
+                self.assertEqual(r.returncode, -signal.SIGKILL)
+                self.assertEqual(self.blocked(), [A], "the list is never touched")
+                c = self.control()
+                self.assertEqual(self.helper("apply").returncode, 0)
+                self.assertIn(A, self.table())
+                self.assertEqual(c.denied, {A})
+                c.close()
+                self.sockets.remove(c)
+                c.path.unlink()
+
+
+class ReasonWords(Base):
+    """org.nizho.Hotspot tells a refusal's reason by one word on standard output, not by the sentence."""
+
+    def word(self, *args, **extra):
+        r = self.helper(*args, **extra)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("nothing was changed", r.stderr)
+        return r.stdout
+
+    def test_each_refusal_has_its_word(self):
+        self.control()
+        self.assertEqual(self.word("block", "02:00:00:00:00:99"), "not-joined\n")
+        self.assertEqual(self.word("unblock", A), "not-on-list\n")
+        (self.root / "proc/net/arp").write_text(
+            "IP address       HW type     Flags       HW address            Mask     Device\n"
+            f"192.168.1.1      0x1         0x2         {B}     *        eth0\n")
+        self.assertEqual(self.word("block", B), "own-network\n")
+        self.list.write_text("".join(f"02:00:00:00:02:{i:02x}\n" for i in range(64)))
+        self.assertEqual(self.word("block", A), "list-full\n")
+        self.hotspot_off()
+        self.assertEqual(self.word("block", A), "not-on\n")
+        self.assertEqual(self.word("names"), "not-on\n")
+
+    def test_no_word_for_anything_else(self):
+        self.control()
+        self.assertEqual(self.helper("block", A).stdout, "")
+        self.assertEqual(self.helper("unblock", A).stdout, "")
+        self.assertEqual(self.helper("block", B, FAKE_FAIL="nmcli").stdout, "")
+        self.assertEqual(self.helper("block", "nonsense").stdout, "")
 
 
 class Policy(unittest.TestCase):

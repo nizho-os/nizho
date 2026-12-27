@@ -5,6 +5,8 @@ use zbus::{message::Header, zvariant::Value, Connection};
 
 pub const ENFORCE: &str = "org.nizho.nizhod.enforce";
 pub const PUT_BACK: &str = "org.nizho.nizhod.put-back";
+pub const FORGET: &str = "org.nizho.nizhod.forget";
+pub const PORTS: &str = "org.nizho.nizhod.ports";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
@@ -184,6 +186,31 @@ mod tests {
     }
 
     struct FakeEnforcer(Arc<AtomicU64>);
+    struct FakeFirewall(Arc<AtomicU64>);
+    #[async_trait::async_trait]
+    impl crate::enforcers::AsyncEnforcer for FakeFirewall {
+        fn name(&self) -> &'static str { "firewall" }
+        async fn enforce(&self) -> Result<(), crate::error::NizhodError> { Ok(()) }
+        async fn update_state(&self, state: &crate::state::SharedState) {
+            let entry = |scope: &str, more: &[(&'static str, String)]| crate::record::Entry { id: "firewall", scope: scope.into(), label: String::new(), default: "closed".into(),
+                in_use: "open".into(), chosen: false, state: crate::record::Is::Attention, more: more.iter().cloned().collect() };
+            let mut s = state.write().await;
+            s.firewall = true;
+            s.settings = vec![entry("8080/tcp away", &[]), entry("22/tcp", &[("for", "Remote login".into())])];
+        }
+        async fn keep_open(&self, _: &[String]) -> Result<(), crate::error::NizhodError> {
+            self.0.fetch_add(100_000, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn close_ports(&self) -> Result<(), crate::error::NizhodError> {
+            self.0.fetch_add(10_000, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn open_ports(&self) -> Result<(), crate::error::NizhodError> {
+            self.0.fetch_add(1_000_000, Ordering::SeqCst);
+            Ok(())
+        }
+    }
     #[async_trait::async_trait]
     impl crate::enforcers::AsyncEnforcer for FakeEnforcer {
         fn name(&self) -> &'static str {
@@ -198,6 +225,10 @@ mod tests {
         }
         async fn put_back(&self) -> Result<(), crate::error::NizhodError> {
             self.0.fetch_add(100, Ordering::SeqCst);
+            Ok(())
+        }
+        async fn use_again(&self) -> Result<(), crate::error::NizhodError> {
+            self.0.fetch_add(1000, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -307,7 +338,7 @@ mod tests {
                 "/org/nizho/nizhod",
                 super::super::NizhodIface {
                     state,
-                    enforcers: Arc::new(vec![Box::new(FakeEnforcer(mutations.clone()))]),
+                    enforcers: Arc::new(vec![Box::new(FakeEnforcer(mutations.clone())), Box::new(FakeFirewall(mutations.clone()))]),
                     enforcement_lock: Arc::new(tokio::sync::Mutex::new(())),
                     authorization_lock: tokio::sync::Mutex::new(()),
                     recheck: Arc::new(tokio::sync::Notify::new()),
@@ -365,9 +396,46 @@ mod tests {
         proxy.call::<_, _, ()>("PutBack", &("hostname",)).await.unwrap();
         assert_eq!(mutations.load(Ordering::SeqCst), 101);
         assert_eq!(replies.lock().unwrap().calls[3].1, PUT_BACK);
+        proxy.call::<_, _, ()>("UseAgain", &("hostname",)).await.unwrap();
+        // The name was an administrator's choice; the others belong to the person at the computer.
+        proxy.call::<_, _, ()>("Forget", &("hostname", "")).await.unwrap();
+        proxy.call::<_, _, ()>("Forget", &("dns", "wlan0")).await.unwrap();
+        replies.lock().unwrap().allow = false;
+        for of in [("hostname", ""), ("dns", "wlan0")] { assert!(proxy.call::<_, _, ()>("Forget", &of).await.is_err()); }
+        replies.lock().unwrap().allow = true;
+        assert_eq!(mutations.load(Ordering::SeqCst), 1101);
+        assert_eq!(replies.lock().unwrap().calls[4..].iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), [PUT_BACK, PUT_BACK, FORGET, PUT_BACK, FORGET]);
+        // Closing a port asks for a permission of its own.
+        replies.lock().unwrap().allow = false;
+        assert!(proxy.call::<_, _, ()>("ClosePorts", &()).await.is_err());
+        assert_eq!(mutations.load(Ordering::SeqCst), 1101);
+        replies.lock().unwrap().allow = true;
+        proxy.call::<_, _, ()>("ClosePorts", &()).await.unwrap();
+        assert_eq!(mutations.load(Ordering::SeqCst), 11_101);
+        assert!(replies.lock().unwrap().calls[9..].iter().all(|c| c.1 == PORTS));
+        // Only a port that is shown and asked about can be kept open, and nobody is asked for another.
+        let asked = replies.lock().unwrap().calls.len();
+        for no in [vec![], vec!["22/tcp"], vec!["8080/tcp away", "1/tcp away"]] { assert!(proxy.call::<_, _, ()>("KeepOpen", &(no,)).await.is_err()); }
+        assert_eq!(replies.lock().unwrap().calls.len(), asked);
+        replies.lock().unwrap().allow = false;
+        assert!(proxy.call::<_, _, ()>("KeepOpen", &(vec!["8080/tcp away"],)).await.is_err());
+        assert_eq!(mutations.load(Ordering::SeqCst), 11_101);
+        replies.lock().unwrap().allow = true;
+        proxy.call::<_, _, ()>("KeepOpen", &(vec!["8080/tcp away"],)).await.unwrap();
+        assert_eq!((mutations.load(Ordering::SeqCst), replies.lock().unwrap().calls.last().unwrap().1.as_str()), (111_101, PORTS));
+        // Opening one again asks each time too.
+        replies.lock().unwrap().allow = false;
+        assert!(proxy.call::<_, _, ()>("OpenPorts", &()).await.is_err());
+        assert_eq!(mutations.load(Ordering::SeqCst), 111_101);
+        replies.lock().unwrap().allow = true;
+        proxy.call::<_, _, ()>("OpenPorts", &()).await.unwrap();
+        assert_eq!((mutations.load(Ordering::SeqCst), replies.lock().unwrap().calls.last().unwrap().1.as_str()), (1_111_101, PORTS));
+        mutations.store(101, Ordering::SeqCst);
         let policy = include_str!("../../org.nizho.nizhod.policy");
-        for action in [ENFORCE, PUT_BACK] { assert!(policy.contains(&format!("<action id=\"{action}\">"))); }
-        assert_eq!(policy.matches("<allow_active>auth_admin</allow_active>").count(), 2, "asked every time");
+        for action in [ENFORCE, PUT_BACK, FORGET, PORTS] { assert!(policy.contains(&format!("<action id=\"{action}\">"))); }
+        assert_eq!(policy.matches("<allow_active>auth_admin</allow_active>").count(), 3, "asked every time");
+        // "Keep open" changes no port, so the question does not say so.
+        assert!(policy.contains("<message>Administrator authentication is required to decide which open ports stay open.</message>") && !policy.contains("change which ports"));
         replies.lock().unwrap().delay = Duration::from_millis(100);
         assert!(check_sender(
             &server,

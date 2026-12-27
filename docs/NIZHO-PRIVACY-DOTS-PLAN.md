@@ -84,6 +84,16 @@ settings.
   every 10 s until a read succeeds. Unit-tested (`state.rs`); not yet read
   from a running session with `busctl`, and the retry has not been seen with a
   real failing `pw-dump`. The two bar widgets do not read `State` yet.
+- `History` (s, read): who captured what earlier, for the Privacy page of
+  Crest: `{"since", "uses": [{kind, name, source, path, app_id, from, to}],
+  "unchecked": [[from, to]]}` in unix seconds, `to` 0 while it lasts. It is
+  kept in the memory of this program only, for at most 24 hours and 300 uses,
+  and is gone after a sign-out or restart of the dots. `since` is the time from
+  which everything is known, except for the times in `unchecked`: a read that
+  failed, or the computer was asleep (noticed at the next read, so up to a
+  minute late). `PropertiesChanged` names it without its text. Any program of
+  the same user can read it on the session bus, as it can `Captures`; the
+  sandboxed Firefox has no session bus. Unit-tested (`history.rs`).
 - `RunScreen` (s, read): the connector that plays the run animation, or an empty
   string.
 - `RunInMs` (u, read): 320 times the slow-motion factor.

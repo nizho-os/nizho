@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "System Information",
+        "Description": "Four switches in one tile: Wi-Fi, Do Not Disturb, Night Light and a mute for the default microphone (other microphones are not muted). A switch that is not available shows only a faint icon.",
+        "Icon": "configure-toolbars",
+        "Id": "org.nizho.dot.toggles",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot toggles",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

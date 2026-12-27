@@ -5,23 +5,11 @@ import "../qml/Contour.js" as C
 TestCase {
     name: "Contour"
     readonly property var look: ({
-        tabHalfW: 150, tideDepth: 32, tideShoulder: 34, tideCorner: 12,
-        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15
+        tabHalfW: 150, tideDepth: 32, tideShoulder: 34, tideCorner: 22, tideCornerR: 15,
+        tideHill: 6, tideHillAt: 22, tideHillW: 36,
+        openHalfW: 460, openDepth: 352, openShoulder: 14, openCorner: 26, hillMax: 15, hillFrom: 0.72
     })
     readonly property var dprs: [1, 1.25, 1.5]
-
-    // distance from point q to the polyline pts
-    function distToLine(q, pts) {
-        var best = 1e9
-        for (var i = 0; i + 1 < pts.length; i++) {
-            var a = pts[i], b = pts[i + 1], dx = b.x - a.x, dy = b.y - a.y
-            var l2 = dx * dx + dy * dy, t = l2 > 0 ? ((q.x - a.x) * dx + (q.y - a.y) * dy) / l2 : 0
-            t = Math.max(0, Math.min(1, t))
-            var ex = a.x + t * dx - q.x, ey = a.y + t * dy - q.y
-            best = Math.min(best, Math.sqrt(ex * ex + ey * ey))
-        }
-        return best
-    }
 
     function test_constant_point_count() {
         for (var di = 0; di < dprs.length; di++) {
@@ -32,35 +20,21 @@ TestCase {
         }
     }
 
-    function test_p0_matches_tide_within_half_device_pixel() {
-        var worst = 0
-        for (var di = 0; di < dprs.length; di++) {
-            var dpr = dprs[di]
-            for (var d = 12; d <= 32.01; d += 4) {
-                var t = C.tide(look.tabHalfW, d, look.tideShoulder, dpr, 500, true).points
-                var s = C.shape(look, 0, d, dpr, 500, true).points
-                for (var i = 0; i < t.length; i++) worst = Math.max(worst, distToLine(t[i], s) * dpr)
-                for (var j = 0; j < s.length; j++) worst = Math.max(worst, distToLine(s[j], t) * dpr)
-            }
-        }
-        console.log("max gap shape(p=0) vs tide, device px: " + worst.toFixed(4))
-        verify(worst <= 0.5, "gap " + worst)
-    }
-
-    // Fixed reference points, worked out by hand from the construction (not from tide()). cx = 500.
+    // Fixed reference points, worked out by hand from the construction. cx = 500.
     // Index map: 0 start (right shoulder foot), 12 right shoulder join (xr, sy), 13 right wall end (xr, bottom - r),
     // 25 bottom-right corner end (xr - r, bottom), 29 end of the straight lower edge, 61 bottom-left corner start
     // (xl + r, bottom + hill), 73 left wall start (xl, bottom - r + hill at the wall), 74 left shoulder join
     // (xl, sy), 86 left shoulder foot (xl - sh, 0).
     // Walls, feet and depth are snapped to whole device pixels: round(v * dpr) / dpr. Curve points are not.
-    // p = 0, d = 32: xl 350, xr 650, sh 34, r 12, sy 16.
+    // p = 0, d = 32: xl 350, xr 650; right: shoulder 14, r 15; left: shoulder 34, the hill's top (6 px) at 350 + 22, the S
+    // has its middle at half of 38.
     // p = 1, d = 352: xl 40, xr 960, sh 14, r 26, sy 14, hill H = 15 * bell(15 / 52) = 12.78 at x = 66.
     readonly property var idx: [0, 12, 13, 25, 61, 73, 74, 86]
     readonly property real hillAt66: 15 * C.bell(15 / 52)
     readonly property real hillAt40: 15 * C.bell(41 / 52)
     readonly property var ref: ({
-        "0@1":    [[684, 0], [650, 16], [650, 20], [638, 32], [362, 32], [350, 20], [350, 16], [316, 0]],
-        "0@1.25": [[684, 0], [650.4, 16], [650.4, 20], [638.4, 32], [362.4, 32], [350.4, 20], [350.4, 16], [316, 0]],
+        "0@1":    [[664, 0], [650, 14], [650, 17], [635, 32], [372, 38], [350, 19], [350, 19], [316, 0]],
+        "0@1.25": [[664, 0], [650.4, 14], [650.4, 17], [635.4, 32], [372.4, 38], [350.4, 19], [350.4, 19], [316, 0]],
         "1@1":    [[974, 0], [960, 14], [960, 326], [934, 352], [66, 352 + hillAt66], [40, 326 + hillAt40], [40, 14], [26, 0]],
         "1@1.25": [[974.4, 0], [960, 14], [960, 326], [934, 352], [66, 352 + hillAt66], [40, 326 + hillAt40], [40, 14], [26.4, 0]]
     })
@@ -161,7 +135,7 @@ TestCase {
         }
         for (var s = 0; s < scales.length; s++) {
             var g = C.fit(b, scales[s])
-            compare(g.compact.w, 368); compare(g.compact.h, 36); compare(g.open.w, 948); compare(g.open.h, 372)
+            compare(g.compact.w, 368); compare(g.compact.h, 40); compare(g.open.w, 948); compare(g.open.h, 372)
         }
     }
 
@@ -191,7 +165,7 @@ TestCase {
     function test_corner_and_hill_are_one_curve() {
         var sharp = 0, back = 0
         for (var di = 0; di < dprs.length; di++)
-            for (var p = 0.2; p <= 1.001; p += 0.2)
+            for (var p = 0; p <= 1.001; p += 0.1)
                 for (var at = 44; at <= 876; at += 4) {
                     var list = turns(C.shape(look, p, 32 + 320 * p, dprs[di], 500, false, at).points)
                     for (var i = 0; i < list.length; i++) {
@@ -220,12 +194,38 @@ TestCase {
     function test_bounds() {
         var b = C.bounds(look)
         compare(b.compact.w, 368)
-        compare(b.compact.h, 34)
+        compare(b.compact.h, 40)
         compare(b.open.w, 948)
         compare(b.open.h, 369)
     }
 
-    function test_flat_tide_has_no_points() {
-        compare(C.tide(150, 0, 34, 1, 500).points.length, 0)
+    // The tab as it comes out: never deeper than asked for, its left side comes down in one S without a kink, and the
+    // outline never crosses itself.
+    function test_the_tab() {
+        for (var d = 1; d <= 35; d++) {
+            var pts = C.shape(look, 0, d, 2, 500).points
+            for (var i = 1; i < pts.length; i++) verify(pts[i].x <= pts[i - 1].x + 1e-9 || i > 61, "from right to left, d " + d + " point " + i)
+            verify(C.shape(look, 0, d, 2, 500).bottom <= d + 6 * Math.min(1, d / 32) + 1e-9)
+            for (i = 62; i < pts.length; i++) verify(pts[i].y <= pts[i - 1].y + 1e-9, "the left side only rises, d " + d + " point " + i)
+        }
+        compare(C.shape(look, 0, 0, 2, 500).bottom, 0)
+    }
+    // On its way to the panel's plain wall the left side has no corner in it, wherever it is.
+    function test_the_left_side_on_its_way() {
+        var worst = 0
+        for (var p = 0; p <= 0.2; p += 0.005) {
+            var pts = C.shape(look, p, 32 + 320 * p, 2, 500).points
+            for (var i = 62; i < 84; i++) {
+                // steps shorter than half a pixel have no direction anyone could see
+                var b = pts[i], j = i - 1, l = i + 1
+                while (Math.hypot(b.x - pts[j].x, b.y - pts[j].y) < 0.5) j--
+                while (l < 86 && Math.hypot(pts[l].x - b.x, pts[l].y - b.y) < 0.5) l++
+                var a = pts[j], c = pts[l]
+                var t = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(b.y - a.y, b.x - a.x)
+                t = Math.abs(((t * 180 / Math.PI) + 540) % 360 - 180)
+                worst = Math.max(worst, t)
+            }
+        }
+        verify(worst <= 20, "sharpest step of the left side: " + worst)
     }
 }

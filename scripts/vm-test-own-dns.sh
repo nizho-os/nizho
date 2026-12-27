@@ -13,15 +13,17 @@
 # without encryption that answers example.com with 0.0.0.0 (a blocked name) and every other
 # name with 10.66.66.66, and that takes "delay MILLISECONDS" and "dns on|off" in a UDP packet
 # on port 47003 of the host (10.0.2.2 from here). PEER= and PEER_CTL= name others.
+# The part "two" also needs dnsmasq in the VM.
 #
 # Parts, each can be started on its own by name; without a name all but the reboot ones run
-# (about 15 minutes):
+# (about 18 minutes):
 #   typed     a server typed in: asked at once and alone, over a restart too            3 min
 #   own       allowed: 50 made-up names, all at the own server, none at 9.9.9.9         2 min
 #   blocked   a name the own server blocks, 50 times at 0, 20 and 100 ms delay          2 min
 #   stopped   the own server stops answering and comes back                             3 min
 #   move      from there to a network that was not allowed, and back                    2 min
-#   two       a second network, not allowed, beside it                                  2 min
+#   two       a second network, not allowed, beside it: the one that carries the
+#             traffic decides which server is asked                                     5 min
 #   split     a VPN for its own domain only beside it, and who can read what            1 min
 #   vpn       a VPN for all names beside a typed server: only the VPN's is asked        2 min
 #   restarts  nizhod, the resolver and NetworkManager's settings in the middle          2 min
@@ -41,6 +43,8 @@ CAP=/run/nzh-own-cap.txt
 SAVED=/var/tmp/nzh-own-saved
 OTHER='nzh own: other'          # a second connection for the same cable, not allowed
 SECOND=nzh0                     # a second network beside it
+FAR=nzh-own-far                 # the router of that network, in a network namespace
+FAR_PID=/run/nzh-own-far.pid
 SPLIT=nzhwg0                    # a VPN for its own domain
 FIELDS='connection.dns-over-tls ipv4.dns ipv4.dns-search ipv4.ignore-auto-dns ipv6.dns ipv6.dns-search ipv6.ignore-auto-dns'
 PASSN=0; FAILN=0; SKIPN=0
@@ -103,13 +107,32 @@ typed_in()   {
 }
 allowed()    { typed_in no; within 100 only_own || fail "$1: the own server is the only one asked before the part (status $(status))"; }
 
+# A second network as a stranger's one is: a cable to a router that gives out an address, the way out
+# and a DNS server by DHCP. A server typed into the connection would count as the person's choice, and
+# without a way out the resolver does not use the network. The cable stays the way for all traffic.
+second_up()  {
+    second_gone
+    ip netns add "$FAR" && ip link add "$SECOND" type veth peer name nzh1 netns "$FAR" || return 1
+    ip -n "$FAR" addr add 10.77.0.1/24 dev nzh1 && ip -n "$FAR" link set nzh1 up || return 1
+    ip netns exec "$FAR" dnsmasq --conf-file=/dev/null --pid-file="$FAR_PID" --interface=nzh1 --bind-interfaces --no-resolv --no-hosts \
+        --address=/#/10.77.0.9 --dhcp-range=10.77.0.10,10.77.0.20,1h --dhcp-option=6,10.77.0.1 --dhcp-leasefile=/run/nzh-own-far.leases || return 1
+    nmcli device set "$SECOND" managed yes
+    nmcli connection add type ethernet ifname "$SECOND" con-name "$SECOND" autoconnect no ipv4.method auto ipv4.route-metric 500 ipv6.method disabled >/dev/null &&
+        nmcli connection up "$SECOND" >/dev/null 2>&1
+}
+second_gone() {
+    nmcli connection delete "$SECOND" >/dev/null 2>&1
+    [ -s "$FAR_PID" ] && kill "$(cat "$FAR_PID")" 2>/dev/null
+    ip link delete "$SECOND" 2>/dev/null; ip netns delete "$FAR" 2>/dev/null; rm -f "$FAR_PID" /run/nzh-own-far.leases
+}
+
 CAP_PID=; KEEP=
 cleanup() {
     [ -n "$CAP_PID" ] && kill "$CAP_PID" "$(cat "$CAP.pid" 2>/dev/null)" 2>/dev/null
     rm -f "$CAP" "$CAP.pid"
     peer dns on; peer delay 0
     [ -n "$KEEP" ] && return 0
-    nmcli connection delete "$SECOND" "$SPLIT" >/dev/null 2>&1; ip link delete "$SECOND" 2>/dev/null
+    nmcli connection delete "$SPLIT" >/dev/null 2>&1; second_gone
     restore_cable
     nmcli connection delete "$OTHER" >/dev/null 2>&1
 }
@@ -238,14 +261,33 @@ part_move() {
 }
 
 part_two() {
+    local gw; gw=$(ip -4 route show default dev "$CABLE" | sed -n 's/.* via \([^ ]*\).*/\1/p' | head -1)
     begin two; allowed two
-    nmcli connection add type dummy ifname "$SECOND" con-name "$SECOND" autoconnect no ipv4.method manual ipv4.addresses 10.77.0.2/24 ipv4.dns 10.77.0.1 ipv6.method disabled >/dev/null
-    nmcli connection up "$SECOND" >/dev/null 2>&1 || { skip "two: the second network could not be made"; return; }
-    if within 100 global_all; then pass "two 1 with a network that was not allowed the usual server is asked again, after $TOOK s"; else fail "two 1 the usual server is asked again" "$(resolvectl status "$SECOND" | tr -s ' ' | tr '\n' ';')"; fi
-    if within 100 entry_is "$CABLE" usual yes; then pass "two 2 nizhod says that both are asked ($(entry "$CABLE" in_use))"; else fail "two 2 nizhod says that both are asked ($(entry "$CABLE" in_use))"; fi
-    check "two 3 not called Encrypted ($(status))" [ "$(status)" != Encrypted ]
-    nmcli connection down "$SECOND" >/dev/null 2>&1; nmcli connection delete "$SECOND" >/dev/null 2>&1
-    if within 100 only_own; then pass "two 4 that network is gone: only the own server again, after $TOOK s"; else fail "two 4 only the own server again" "status $(status)"; fi
+    command -v dnsmasq >/dev/null || { skip "two: dnsmasq is not installed"; return; }
+    # The cable carries the traffic: its way out comes first.
+    second_up || { second_gone; skip "two: the second network could not be made"; return; }
+    if within 100 entry_is "$CABLE" decides yes; then pass "two 1 nizhod says that the cable carries the traffic, after $TOOK s"; else fail "two 1 nizhod says that the cable carries the traffic ($(entry "$CABLE" decides))"; fi
+    within 15 only_own; capture made_up 10
+    packet_check "two 2 nothing to 9.9.9.9 ($USUAL packets), 10 names at $PEER ($(names_asked))" [ "$USUAL:$(names_asked)" = 0:10 ]
+    # Now the second one does. It leads nowhere, so the usual server and the script's own packets
+    # keep their way over the cable.
+    if [ -z "$gw" ] || ! nmcli device modify "$CABLE" +ipv4.routes "9.9.9.9/32 $gw" +ipv4.routes "$MARK/32 $gw" >/dev/null 2>&1; then
+        skip "two 3 to 6: no gateway on the cable"; second_gone; return
+    fi
+    nmcli connection modify "$SECOND" ipv4.route-metric 50 && nmcli connection up "$SECOND" >/dev/null 2>&1
+    # shellcheck disable=SC2317  # called by name, through "within"
+    second_decides() { entry_is "$CABLE" decides no && entry_is "$CABLE" here_own '' && global_all; }
+    if within 100 second_decides; then pass "two 3 the second one carries the traffic and the usual server is asked, after $TOOK s ($(status))"; else fail "two 3 the usual server is asked (decides $(entry "$CABLE" decides), at the own server: $(entry "$CABLE" here_own), $(status))"; fi
+    capture made_up 10
+    packet_check "two 4 nothing to the own server ($OWN packets), the usual one is asked ($USUAL packets)" [ "$OWN:$((USUAL > 0))" = 0:1 ]
+    # Back to the cable, with the second one still there.
+    nmcli connection modify "$SECOND" ipv4.route-metric 5000 && nmcli connection up "$SECOND" >/dev/null 2>&1
+    if within 100 only_own; then pass "two 5 the cable carries the traffic again: only the own server, after $TOOK s"; else fail "two 5 only the own server again (decides $(entry "$CABLE" decides), $(status))"; fi
+    capture made_up 10
+    packet_check "two 6 nothing to 9.9.9.9 ($USUAL packets), 10 names at $PEER ($(names_asked))" [ "$USUAL:$(names_asked)" = 0:10 ]
+    second_gone
+    if within 100 only_own; then pass "two 7 that network is gone: only the own server, after $TOOK s"; else fail "two 7 only the own server" "status $(status)"; fi
+    nmcli connection up uuid "$CABLE_UUID" >/dev/null 2>&1; no_drift two
 }
 
 part_split() {

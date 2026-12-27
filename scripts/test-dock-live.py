@@ -83,7 +83,7 @@ class Live(unittest.TestCase):
         (lib / "dock").write_text(DOCK)
         # what nizho-apply-look calls besides, so that nothing of the real desktop is asked
         for name, body in (("plasma-apply-colorscheme", ""), ("plasma-apply-desktoptheme", ""), ("plasma-apply-wallpaperimage", ""),
-                           ("dbus-send", 'echo "   boolean true"')):
+                           ("dbus-send", 'echo "   boolean true nizho-ok"')):
             (r / "bin" / name).write_text(f"#!/bin/sh\n{body}\nexit 0\n")
         (lib / "nizho-wallpaper").write_text("#!/bin/sh\nexit 0\n")
         for f in [lib / "dock", lib / "nizho-wallpaper", *(r / "bin").iterdir()]:

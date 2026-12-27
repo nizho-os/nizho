@@ -16,6 +16,8 @@
 #   nizho-wallpaper lock follow PICTURE       the desktop's picture changed: the same, if it follows the desktop
 #   nizho-wallpaper lock own file:///PATH     show this picture from now on
 #   nizho-wallpaper reveal [on|off]           the Ribbon opening after a start (no argument: print it)
+#   nizho-wallpaper apply-image PATH          set a picture or wallpaper package, only on desktops that
+#                                             still hold a Nizho wallpaper (or none)
 #   nizho-wallpaper --print-js ...            print the Plasma script, send nothing
 #
 # Privacy: the dynamic wallpaper needs a place on Earth to work out sunrise and
@@ -46,7 +48,7 @@ if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
 usage() {
-    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark" >&2
+    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark | apply-image PATH" >&2
     exit 2
 }
 
@@ -375,7 +377,7 @@ apply_js() {
         "if(!mine){" \
         "var img='';" \
         "if(p==='org.kde.image'){d.currentConfigGroup=$gi;var v=d.readConfig('Image');img=(v===undefined||v===null)?'':String(v);" \
-        "mine=(img===''||img.indexOf('/usr/share/nizho/wallpapers/default')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Dark')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Light')>=0);}" \
+        "mine=(img===''||img.indexOf('/usr/share/nizho/wallpapers/default')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Dark')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Light')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Dot-')>=0);}" \
         "else if(p==='com.github.zzag.dynamic'){d.currentConfigGroup=$gd;var w=d.readConfig('Image');img=(w===undefined||w===null)?'':String(w);" \
         "mine=$dynmine;}}" \
         "if(mine){$set}}"
@@ -450,7 +452,7 @@ cmd_prepare() {
 }
 
 cmd_apply() {
-    local force=0 look custom pkg js c lat="" lon="" slat slon sent=0
+    local force=0 look custom pkg js c lat="" lon="" slat slon sent=0 was_dot=0
     if [ "${1:-}" = "--force" ]; then force=1; shift; fi
     look=${1:-}
     case "$look" in light|dark) ;; *) usage ;; esac
@@ -462,7 +464,7 @@ cmd_apply() {
     if [ "$force" = 0 ]; then
         custom=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
         case "$custom" in
-            ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-Light*|/usr/share/wallpapers/Nizho-Dark*) ;;
+            ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-Light*|/usr/share/wallpapers/Nizho-Dark*|/usr/share/wallpapers/Nizho-Dot-*) ;;
             *) exit 0 ;;
         esac
     fi
@@ -483,7 +485,10 @@ cmd_apply() {
         js=$(apply_js "$force" dynamic "" "$lat" "$lon")
         if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
         wait_bus || exit 0
+        # Coming back from the Dot style: the lock screen follows the desktop to the Ribbon again.
+        case "$(desktop_picture)" in */usr/share/wallpapers/Nizho-Dot-*) was_dot=1 ;; esac
         if send_js_retry "$js"; then
+            [ "$was_dot" = 0 ] || lock_apply ribbon
             # A non-forced apply leaves desktops that were already dynamic alone, so it must not
             # move the stamp that tells location which values are ours; set it only if absent.
             if [ -n "$lat" ] && { [ "$force" = 1 ] || [ ! -s "$STAMP" ]; }; then write_stamp "$lat" "$lon"; fi
@@ -540,6 +545,28 @@ cmd_place() {
     exit $?
 }
 
+# A picture the look sets (the Dot wallpapers). Same ownership test as apply: a desktop whose wallpaper the
+# user picked in Plasma's own dialog is left alone. PATH is an absolute path of plain characters only, because
+# it goes into the Plasma script.
+cmd_apply_image() {
+    local path=${1:-} js was
+    [ $# -eq 1 ] || usage
+    [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] || usage
+    js=$(apply_js 0 image "file://$path" "" "")
+    if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
+    wait_bus || exit 0
+    # Read before Plasma saves the change: a desktop on Nizho's own picture gets the new one, and so does a
+    # lock screen that follows the desktop.
+    was=$(desktop_picture)
+    if send_js_retry "$js"; then
+        case "$was" in
+            ribbon|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Light*|*/usr/share/wallpapers/Nizho-Dark*|*/usr/share/wallpapers/Nizho-Dot-*)
+                lock_apply "file://$path" ;;
+        esac
+    fi
+    exit 0
+}
+
 case "${1:-}" in
     coords) [ $# -eq 1 ] || usage; coords || exit 1 ;;
     place) shift; cmd_place "$@" ;;
@@ -548,5 +575,6 @@ case "${1:-}" in
     apply) shift; cmd_apply "$@" ;;
     lock) shift; cmd_lock "$@" || exit 1 ;;
     reveal) shift; cmd_reveal "$@" ;;
+    apply-image) shift; cmd_apply_image "$@" ;;
     *) usage ;;
 esac

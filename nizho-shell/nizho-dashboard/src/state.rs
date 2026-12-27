@@ -45,6 +45,8 @@ pub struct DashboardState {
     pub phone_link_at_home: bool,
     /// Remote login is allowed on home networks: a scoped exception the user chose.
     pub remote_login_at_home: bool,
+    /// Phone Transfer has its one port open.
+    pub transfer_port: bool,
     pub sandbox_status: SandboxStatus,
     pub browser_sandbox: BrowserSandbox,
     /// What nizhod says about each setting's value and place (nizhod/src/record.rs), one text map each.
@@ -65,6 +67,7 @@ impl Default for DashboardState {
             firewall: false,
             phone_link_at_home: false,
             remote_login_at_home: false,
+            transfer_port: false,
             sandbox_status: SandboxStatus::Unknown("…".into()),
             browser_sandbox: BrowserSandbox::Unknown("…".into()),
             settings: Vec::new(),

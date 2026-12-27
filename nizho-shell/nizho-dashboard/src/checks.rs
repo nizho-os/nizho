@@ -47,7 +47,7 @@ pub fn ago(secs: u64) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Row { Checking, Configured, Changed, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
+pub enum Row { Checking, Configured, Changed, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn, NoTemporary, Missing }
 
 impl Row {
     /// The words for the state.
@@ -67,6 +67,10 @@ impl Row {
             Row::Blocked => "Needs attention",
             // Neither in place nor a fault: the VPN the user turned on answers the lookups.
             Row::Vpn => "Using the VPN's DNS",
+            // Set up, but not in effect here.
+            Row::NoTemporary => "No temporary address",
+            // Nizho's own setting is used, until the person says whether theirs is wanted again.
+            Row::Missing => "Your choice is missing",
         }
     }
 
@@ -74,7 +78,8 @@ impl Row {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Row::Vpn => Some(VPN_DNS_NOTE),
-            Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. Other networks still require encryption."),
+            Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. While that network carries the traffic, its server also gets the names used over a second network."),
+            Row::Missing => Some("It was there before Nizho went to another version. Settings, Privacy asks if you want it again."),
             Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."),
             Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
             _ => None,
@@ -100,8 +105,8 @@ pub fn exceptions_note(phone: bool, remote: bool) -> Option<&'static str> {
 /// not confirmed, and an old answer may have changed: on or off is said only while it is confirmed.
 pub fn home_words(on: bool, firewall: Row) -> &'static str {
     match (firewall, on) {
-        (Row::Configured, true) => "On",
-        (Row::Configured, false) => "Off",
+        (Row::Configured | Row::Changed, true) => "On",
+        (Row::Configured | Row::Changed, false) => "Off",
         _ => "Not confirmed",
     }
 }
@@ -118,9 +123,11 @@ pub fn summary_title(states: &[Row]) -> String {
     let in_place = states.iter().filter(|s| **s == Row::Configured).count();
     let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::Paused | Row::Blocked)).count();
     let changed = states.iter().filter(|s| matches!(s, Row::Changed | Row::OffHere)).count();
-    if attention + changed == 0 { return format!("{in_place} of {n} settings in place"); }
+    let decide = states.iter().filter(|s| **s == Row::Missing).count();
+    if attention + changed + decide == 0 { return format!("{in_place} of {n} settings in place"); }
     let mut words = format!("{in_place} of {n} in place");
     if changed > 0 { words += &format!(", {changed} changed"); }
+    if decide > 0 { words += &format!(", {decide} to decide"); }
     match attention {
         0 => {}
         1 => words += ", 1 needs attention",
@@ -145,9 +152,9 @@ pub fn dns_row(status: &DnsStatus) -> Row {
 }
 
 /// The same with what nizhod says about the network's own server: one the person chose is a change
-/// and no fault, and one that does not answer, or is asked beside a VPN's, needs them. Without that record the status decides.
+/// and no fault, and one that does not answer, or is asked beside another's, needs them. Without that record the status decides.
 fn dns_state(s: &DashboardState) -> Row {
-    if crate::dns::dns_own_silent(s) || crate::dns::dns_own_beside_vpn(s) { Row::Blocked } else if crate::dns::dns_changed(s) { Row::Changed } else { dns_row(&s.dns_status) }
+    if crate::dns::dns_own_silent(s) || crate::dns::dns_own_beside_vpn(s) || crate::dns::dns_unsure(s) { Row::Blocked } else if crate::dns::dns_changed(s) { Row::Changed } else { dns_row(&s.dns_status) }
 }
 
 /// The computer's name when the person gave it one, and the one it had: (name, default, the default
@@ -158,9 +165,73 @@ pub fn own_name(s: &DashboardState) -> Option<(&str, &str, bool)> {
     Some((text("in_use")?, text("default")?, text("setup") == Some("yes")))
 }
 
+/// Where the person turned temporary IPv6 addresses off: a network each, or the whole computer.
+pub fn ipv6_choices(s: &DashboardState) -> Vec<&std::collections::HashMap<String, String>> {
+    s.settings.iter().filter(|e| e.get("id").is_some_and(|v| v == "ipv6") && e.get("chosen").is_some_and(|v| v == "yes")).collect()
+}
+
+/// The cards that have an IPv6 address and no temporary one, although nobody turned them off.
+pub fn ipv6_missing(s: &DashboardState) -> Vec<&std::collections::HashMap<String, String>> {
+    s.settings.iter().filter(|e| e.get("id").is_some_and(|v| v == "ipv6") && e.get("in_use").is_some_and(|v| v == "none")).collect()
+}
+
+/// A choice for this setting that is missing after Nizho went back a version: what it was, as nizhod
+/// keeps it (nizhod/src/record.rs), and the card of its network, empty for the whole computer.
+pub fn missing_choice<'a>(s: &'a DashboardState, id: &str) -> Option<(&'a str, &'a str)> {
+    if !s.available { return None; }
+    s.settings.iter().filter(|e| e.get("id").is_some_and(|v| v == id))
+        .find_map(|e| Some((e.get("missing")?.as_str(), e.get("dev").map(String::as_str).unwrap_or_default())))
+}
+
+/// The open ports that somebody else opened (nizhod/src/enforcers/firewall.rs): the ones of Phone linking
+/// and Remote login away from home while their switch, named in "for", is on; and every other one.
+pub fn open_ports(s: &DashboardState) -> Vec<&std::collections::HashMap<String, String>> {
+    s.settings.iter().filter(|e| s.available && e.get("id").is_some_and(|v| v == "firewall") && !is_shut(e)).collect()
+}
+
+/// A port of Phone linking or Remote login on home networks is there only when somebody closed it, now or
+/// from the next restart, while its switch is on.
+fn is_shut(e: &std::collections::HashMap<String, String>) -> bool {
+    e.get("id").is_some_and(|v| v == "firewall") && e.contains_key("for") && e.get("zones").is_some_and(|v| v == "home")
+}
+
+/// Those closed ports. nizhod leaves them closed.
+pub fn shut_ports(s: &DashboardState) -> Vec<&std::collections::HashMap<String, String>> {
+    s.settings.iter().filter(|e| s.available && is_shut(e)).collect()
+}
+
+/// Whether the port of this switch is closed now on home networks while it is on.
+pub fn port_is_shut(s: &DashboardState, switch: &str) -> bool {
+    shut_ports(s).iter().any(|e| e.get("for").is_some_and(|v| v == switch) && e.get("in_use").is_some_and(|v| v == "closed"))
+}
+
+/// `home_words` for the switch with this name, which can be on while its port is closed.
+pub fn home_port_words(s: &DashboardState, switch: &str, on: bool, firewall: Row) -> &'static str {
+    match home_words(on, firewall) {
+        "Off" if port_is_shut(s, switch) => "On, port closed",
+        words => words,
+    }
+}
+
+/// The firewall's row for what is on at home: known also while only such a port keeps it from being confirmed.
+pub fn home_row(s: &DashboardState, row: Row) -> Row {
+    let rest = |e: &std::collections::HashMap<String, String>| e.get("rest").is_some_and(|v| v == "closed");
+    if row == Row::Attention && open_ports(s).into_iter().any(rest) { Row::Changed } else { row }
+}
+
 /// The six settings in the order they are listed: DNS, network address, computer
-/// name, IPv6, sandboxed browser, firewall. An old check confirms nothing.
+/// name, IPv6, sandboxed browser, firewall. An old check confirms nothing. While a choice of the
+/// person's own is missing, the setting is not shown as in place or changed: there is something to decide.
 pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
+    let mut rows = checked_rows(s, now);
+    for (i, id) in [(0, "dns"), (2, "hostname"), (3, "ipv6")] {
+        if matches!(rows[i], Row::Configured | Row::Changed | Row::OffHere | Row::Vpn | Row::NoTemporary) && missing_choice(s, id).is_some() { rows[i] = Row::Missing; }
+    }
+    rows
+}
+
+/// The same without what is missing: how each setting is now, for its own page.
+pub fn checked_rows(s: &DashboardState, now: u64) -> [Row; 6] {
     if !s.available {
         return [Row::Unavailable; 6];
     }
@@ -171,8 +242,15 @@ pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
     };
     // A name of the person's own is a change and no fault.
     let name_state = if s.hostname_privacy && own_name(s).is_some() { Row::Changed } else { b(s.hostname_privacy) };
+    let ipv6_state = match b(s.ipv6_privacy) {
+        Row::Configured if !ipv6_choices(s).is_empty() => Row::Changed,
+        Row::Configured if !ipv6_missing(s).is_empty() => Row::NoTemporary,
+        st => st,
+    };
+    // Ports the person kept open, or closed.
+    let firewall = if s.firewall && (!shut_ports(s).is_empty() || open_ports(s).iter().any(|e| e.get("chosen").is_some_and(|v| v == "yes"))) { Row::Changed } else { b(s.firewall) };
     let stale = !s.check_is_fresh_at(now);
-    [dns_state(s), b(s.mac_randomization), name_state, b(s.ipv6_privacy), sandbox, b(s.firewall)]
+    [dns_state(s), b(s.mac_randomization), name_state, ipv6_state, sandbox, firewall]
         .map(|st| if stale && st != Row::Checking { Row::Stale } else { st })
 }
 
@@ -212,6 +290,8 @@ mod tests {
         // A choice of the person's own is counted as one, and hides nothing that needs them.
         assert_eq!(summary_title(&[Configured, Configured, Changed, Configured, Configured, Configured]), "5 of 6 in place, 1 changed");
         assert_eq!(summary_title(&[Changed, Changed, Attention, Configured, Configured, Configured]), "3 of 6 in place, 2 changed, 1 needs attention");
+        assert_eq!(summary_title(&[Configured, Configured, Missing, Configured, Configured, Configured]), "5 of 6 in place, 1 to decide");
+        assert_eq!(summary_title(&[Missing, Changed, Missing, Attention, Configured, Configured]), "2 of 6 in place, 1 changed, 2 to decide, 1 needs attention");
         assert_eq!(summary_title(&[Unavailable; 6]), "Can't check right now");
         assert_eq!(exceptions_note(false, false), None);
         assert_eq!(exceptions_note(true, false), Some("phone link on at home"));

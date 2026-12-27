@@ -6,6 +6,7 @@
 import QtQuick
 import QtQuick.Templates as T
 import org.kde.kirigami as Kirigami
+import "../MenuText.js" as M
 
 Item {
     id: row
@@ -62,7 +63,8 @@ Item {
         Label {
             y: 10
             width: parent.width - amount.width - 12
-            text: row.title
+            text: M.plain(row.title)
+            clip: true
             font.weight: Font.Medium
             color: row.t.hi
         }
@@ -87,7 +89,7 @@ Item {
             stepSize: row.step
             live: true
             focusPolicy: Qt.StrongFocus
-            Accessible.name: row.title
+            Accessible.name: M.plain(row.title)
             onMoved: row.moved(Math.round(slider.value))
             // Kept in step with the system, except while the pointer is holding the knob.
             Binding on value {

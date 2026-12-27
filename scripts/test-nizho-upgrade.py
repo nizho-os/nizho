@@ -777,7 +777,8 @@ print(seen)
         sent = [l for l in self.runs() if l.startswith("gdbus ")]
         self.assertEqual(len(sent), 1, sent)
         self.assertIn(" nizho-update Nizho went back to the version it had before The version built on 21 December 2026 did not finish "
-                      "starting. It will not be downloaded again unless you ask for it in Updates. [] {} 0", sent[0])
+                      "starting. It will not be downloaded again unless you ask for it in Updates. If you changed your sign-in "
+                      "password after the update, the old one is valid again. [] {} 0", sent[0])
 
     def test_nothing_is_said_while_the_failed_version_runs(self):
         # Chosen in the start menu before anyone was told: "went back" would not be true at this moment.
@@ -830,6 +831,22 @@ print(seen)
             self.assertNotIn("not start properly", (ROOT / path).read_text(), path)
         held = SCRIPT.read_text().split('HELD = "')[1].split('"')[0]
         self.assertIn(f'HELD: &str = "{held}"', (ROOT / "nizho-shell/nizho-update/src/operation.rs").read_text())
+
+    def test_every_place_that_tells_of_going_back_names_the_password(self):
+        # Each version keeps its own /etc, and with it the password it had.
+        said = "If you changed your sign-in password after the update, the old one is valid again."
+        for path in ("nizho-shell/nizho-update/src/main.rs", "nizho-shell/nizho-dashboard/src/ui.rs",
+                     "nizho-shell/nizho-settings/src/health.rs"):
+            words = re.sub(r"\\\n\s*", "", (ROOT / path).read_text())   # a Rust string goes on after a backslash
+            self.assertEqual(words.count(said), 1, path)
+        self.assertIn("the old one is valid again after going back.", (ROOT / "docs/RECOVERY.md").read_text())
+        self.fail_update()
+        self.run_helper("notice")
+        self.start("two")
+        (self.dir / "state/record.json").write_text(json.dumps({"again": {"digest": NEW, "version": "44.2", "built": None}}))
+        self.run_helper("notice")
+        sent = [l for l in self.runs() if l.startswith("gdbus ")]
+        self.assertEqual([l.count(said) for l in sent], [1, 1], sent)
 
     def test_nothing_is_said_without_a_failure(self):
         self.run_helper("notice")

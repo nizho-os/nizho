@@ -20,7 +20,6 @@ pub const NEW_ESP_LABEL: &str = "nizho-esp";
 pub const BOOT_SIZE: u64 = 2 * GIB;
 pub const ESP_SIZE: u64 = 600 * MIB;
 pub const PLAN_DIR: &str = "/run/nizho-install";
-pub const DEFS_DIR: &str = "/run/nizho-install/repart";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -93,13 +92,22 @@ pub struct Plan {
     pub esp_choice: Option<EspChoice>,
     /// The name bootupd gives the firmware boot entry (from the image's /etc/system-release).
     pub entry_label: String,
-    /// Firmware entries with that name, which bootupd deletes before adding its own.
+    /// BitLocker on a Windows that stays and can be started afterwards.
+    #[serde(default)]
+    pub lock: disk::Lock,
+    /// Firmware entries with that name that bootupd deletes before adding its own.
     pub replaces_entries: Vec<(String, String)>,
     pub warnings: Vec<String>,
     pub review: Vec<String>,
     /// What Nizho looks like in Windows' Disk Management (free mode); shown after the install.
     #[serde(default)]
     pub windows_view: String,
+    /// The start menu gets a Windows entry. A plan of an older installer has none.
+    #[serde(default)]
+    pub windows_in_menu: bool,
+    /// What the person has to know about a Windows on another disk.
+    #[serde(default)]
+    pub windows_note: Option<String>,
     /// Firmware boot entries before the install (`efibootmgr -v`), to check afterwards that
     /// none was lost.
     #[serde(default)]
@@ -129,7 +137,7 @@ pub fn has_tpm2() -> bool {
 }
 
 /// What to do about legacy BIOS mode (the plan's refusal and the laptop check).
-pub const TO_UEFI: &str = "In the firmware settings, turn off Legacy or CSM boot and start this stick again in UEFI mode. A Windows installed in legacy mode stops starting after that change, so check first (in Windows: System Information, BIOS Mode).";
+pub const TO_UEFI: &str = "In the BIOS settings, turn off Legacy or CSM boot and start this stick again in UEFI mode. A Windows installed in legacy mode stops starting after that change, so check first (in Windows: System Information, BIOS Mode).";
 /// Ends a refusal about the planned change itself.
 const PLAN_NEXT: &str = "Nothing was written. Go back and pick another option or disk.";
 /// Ends a refusal about the image the installer carries.
@@ -163,6 +171,31 @@ pub enum EspChoice {
 /// named `vendor` (case-insensitive) is already on it; otherwise a new partition is made if the
 /// largest free area can hold the install plus that partition; otherwise the install is refused.
 /// Callers check the table type first: only GPT disks are allowed next to another system.
+/// The numbers of the "Make room in Windows first" page, all from the planner's own minimum.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// What Nizho needs, in GB as Windows counts them.
+    pub min_gb: u64,
+    /// What to type into Windows' Shrink Volume, in MB: enough also when Nizho needs its own EFI partition.
+    pub shrink_mb: u64,
+    /// The free space that leaves at least, in GB.
+    pub after_gb: u64,
+}
+
+pub const ROOM: Room = Room {
+    min_gb: MIN_FREE / GIB,
+    shrink_mb: ((MIN_FREE + NEW_ESP_SIZE) / MIB).div_ceil(1000) * 1000,
+    after_gb: (MIN_FREE + NEW_ESP_SIZE).div_ceil(GIB),
+};
+
+/// `ROOM` for a disk with Windows that could take Nizho beside it if Windows gave up some space.
+pub fn room_needed(d: &Disk) -> Option<Room> {
+    let gap = d.largest_gap().map(|g| g.size).unwrap_or(0);
+    // Only a disk Windows starts from has a C: to shrink: a data disk (D:) is NTFS too.
+    let windows = d.has_windows && d.esps.iter().any(|e| e.has_windows_boot) && !d.in_use && d.size_bytes >= MIN_FREE && d.table.as_deref() == Some("gpt");
+    (windows && (gap < MIN_FREE || choose_esp(&d.esps, gap, "").is_err())).then_some(ROOM)
+}
+
 pub fn choose_esp(esps: &[EspInfo], largest_gap: u64, vendor: &str) -> Result<EspChoice, String> {
     let cand = disk::pick_esp(esps);
     if let Some(e) = cand {
@@ -239,7 +272,9 @@ pub fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
     if mode != Mode::Erase {
         return None;
     }
-    if d.has_windows {
+    if d.has_windows && !d.esps.iter().any(|e| e.has_windows_boot) {
+        Some("Windows files are on this disk. Erasing deletes them.".into())
+    } else if d.has_windows {
         Some("Windows is on this disk. Erasing deletes Windows and all of its files.".into())
     } else if !d.partitions.is_empty() || d.fs.as_deref().is_some_and(|f| !f.is_empty()) {
         Some("Everything on this disk is deleted.".into())
@@ -269,7 +304,7 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
         }
         Mode::Free => {
             if d.table.as_deref() != Some("gpt") {
-                return Err("Nizho installs next to another system only on disks with a GPT partition table. To keep what is on this disk, pick another disk, or back it up and convert it to GPT first (Microsoft's tool for the Windows disk is MBR2GPT).".into());
+                return Err("This disk is set up the old way (MBR), and Nizho can't share it. To keep what is on it, pick another disk. Or back it up and convert it to GPT in Windows (Microsoft's tool is MBR2GPT).".into());
             }
             let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
             choose_esp(&d.esps, largest, vendor)?;
@@ -305,7 +340,7 @@ pub fn validate(mode: Mode, rows: &[Row], kept: &[Partition], sector: u64, esp: 
     for r in &created {
         if r.activity != "create" {
             return Err(format!(
-                "An existing partition ({}) has the same type as an Nizho partition, so repart would reuse it instead of creating a new one. This usually means another Linux system is on the disk.",
+                "A partition of another Linux or of an earlier Nizho is on this disk ({}), and the installer can't tell it apart from its own.",
                 r.node.clone().unwrap_or_default()
             ));
         }
@@ -444,7 +479,7 @@ pub fn reclaim_note(d: &Disk, gap: &Gap) -> String {
             "If you remove Nizho later, Windows can give this space back to the {size} partition before it (Disk Management, Extend Volume)."
         ),
         Some(Before::Other { kind, .. }) => format!(
-            "Windows cannot give this space back to its drive with Extend Volume, because {kind} sits between them. This was already so before Nizho."
+            "If you remove Nizho later, Windows can't add this space to its drive again, because {kind} sits between them. You can make a separate drive in it. This was already so before Nizho."
         ),
     }
 }
@@ -578,19 +613,59 @@ pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspCho
     Ok(files)
 }
 
-fn write_definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
-    let files = definitions(mode, encrypt, root_min, esp, parts)?;
-    let _ = std::fs::remove_dir_all(DEFS_DIR);
-    std::fs::create_dir_all(DEFS_DIR).map_err(|e| e.to_string())?;
-    for (name, body) in files {
-        std::fs::write(format!("{DEFS_DIR}/{name}"), body).map_err(|e| e.to_string())?;
+/// A folder for the partition definitions of one run, of `plan` or of `apply`: made new under a
+/// name nobody else has, for root only (0700), as mkdtemp does. It goes when the run is over.
+/// No other process writes into it, so what repart reads is what this run wrote.
+pub struct OwnDir(std::path::PathBuf);
+
+impl OwnDir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for OwnDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn own_dir_in(base: &std::path::Path) -> Result<OwnDir, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    for _ in 0..16 {
+        let mut name = [0u8; 8];
+        std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut name)).map_err(|e| format!("could not read /dev/urandom: {e}"))?;
+        let dir = base.join(format!("repart-{}", name.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        // Fails when the name is taken: a folder somebody else made is never used.
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(OwnDir(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not make a folder for the partition definitions: {e}")),
+        }
+    }
+    Err("could not make a folder for the partition definitions.".into())
+}
+
+fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
+    for (name, body) in definitions(mode, encrypt, root_min, esp, parts)? {
+        std::fs::write(dir.join(name), body).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
+/// The definitions of a plan, written again from the plan itself into a folder of their own.
+/// `apply` uses only these, for its dry run and for the real run.
+pub fn definitions_of(p: &Plan, base: &std::path::Path) -> Result<OwnDir, String> {
+    let dir = own_dir_in(base)?;
+    let parts: Vec<Partition> = p.disk.partitions.iter().map(|x| x.part.clone()).collect();
+    write_definitions(dir.path(), p.mode, p.encrypt, root_min_for(p.mode, &p.disk, p.esp_choice.as_ref()), p.esp_choice.as_ref(), &parts)?;
+    Ok(dir)
+}
+
 /// Runs repart's dry run and returns its rows. Shared by `plan` and by `apply`'s re-check.
-pub fn dry_run(disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
-    let defs = format!("--definitions={DEFS_DIR}");
+pub fn dry_run(defs: &std::path::Path, disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
+    let defs = format!("--definitions={}", defs.display());
     let empty = format!("--empty={empty_arg}");
     let o = run::capture("systemd-repart", &["--dry-run=yes", "--discard=no", "--seed=random", &defs, &empty, "--json=short", "--no-pager", disk])?;
     let rows: Vec<Row> = serde_json::from_str(o.stdout.trim()).map_err(|_| {
@@ -676,8 +751,9 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let image_err = |e: String| Refusal(format!("The installer image could not be read: {e} {IMAGE_NEXT}"));
     let disks = disk::probe().map_err(|e| Refusal(format!("{e}. Nothing was written. Restart the computer and try again.")))?;
     let d = disks
-        .into_iter()
+        .iter()
         .find(|d| d.path == req.disk)
+        .cloned()
         .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to. If it was unplugged, plug it in, then go back and read the disks again.", req.disk)))?;
     let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(image_err)? } else { String::new() };
     check_mode(&d, req.mode, &vendor).map_err(r)?;
@@ -686,15 +762,22 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };
     let root_min = root_min_for(req.mode, &d, esp_choice.as_ref());
     let parts: Vec<Partition> = d.partitions.iter().map(|p| p.part.clone()).collect();
-    write_definitions(req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
+    // This plan's own folder: another plan that runs at the same time has another one.
+    let defs = own_dir_in(std::path::Path::new(PLAN_DIR)).map_err(plan_err)?;
+    write_definitions(defs.path(), req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
     let empty_arg = req.mode.empty_arg();
-    let rows = dry_run(&d.path, empty_arg).map_err(plan_err)?;
+    let rows = dry_run(defs.path(), &d.path, empty_arg).map_err(plan_err)?;
+    drop(defs);
     let kept: Vec<Partition> = match req.mode {
         Mode::Free => d.partitions.iter().map(|p| p.part.clone()).collect(),
         _ => Vec::new(),
     };
     let sector = 512;
-    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(plan_err)?;
+    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(|e| {
+        // What repart would do is for the log; a person can only pick another disk.
+        run::log(&format!("plan refused: {e}"));
+        plan_err(if e.starts_with("repart") { "Nizho could not plan this disk without touching something that is there, so it stopped.".into() } else { e })
+    })?;
 
     let entry_label = entry_label(&req.image).map_err(image_err)?;
     let efi_out = run::stdout("efibootmgr", &["-v"]).unwrap_or_default();
@@ -711,19 +794,27 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let mut warnings = Vec::new();
     warnings.extend(erase_warning(&d, req.mode));
     if !d.bitlocker.is_empty() && req.mode == Mode::Free {
-        warnings.push("Windows uses BitLocker on this disk. Save the BitLocker recovery key before installing: Windows may ask for it once after Nizho is installed. It may also ask for it when Windows is started from the Nizho menu rather than the computer's own boot menu.".into());
+        warnings.push("Windows locks this disk with BitLocker. Have the BitLocker recovery key written down before you install: Windows can ask for it when it starts, perhaps more than once, above all from the Nizho menu. If Windows asks and you don't have it, you can't open Windows or its files.".into());
     }
+    let others: Vec<&Disk> = disks.iter().filter(|o| o.path != d.path).collect();
+    if let Some(o) = others.iter().find(|o| starts_windows(o) && !o.bitlocker.is_empty()) {
+        warnings.push(format!("Windows on {} uses BitLocker. Have the BitLocker recovery key written down before you install: Windows can ask for it when it is started from the Nizho menu.", disk_words(o)));
+    }
+    warnings.extend(other_lock_warning(&others));
     if !d.other_linux.is_empty() && req.mode == Mode::Free {
         warnings.push("Another Linux system is on this disk. It is left as it is.".into());
     }
-    if !replaces.is_empty() {
-        warnings.push("The firmware boot entry of an earlier Nizho install will be replaced.".into());
-    }
+    let (replaces, note) = earlier_entries(replaces, matches!(esp_choice, Some(EspChoice::New { .. })), &firmware_before, &others);
+    warnings.extend(note);
+    warnings.extend(not_connected(&replaces, &firmware_before, run::stdout("lsblk", PARTITION_IDS).ok().as_deref()));
     if !req.encrypt {
         warnings.push("Encryption is off: anyone with this computer or its disk can read your files.".into());
     }
 
-    let review = review_for(&d, req.mode, req.encrypt, &rows, esp_choice.as_ref());
+    let lock = stays_lock(&d, req.mode, &others);
+    let (windows_in_menu, windows_note) = windows_menu(&d, req.mode, &others);
+    let mut review = review_for(&d, req.mode, req.encrypt, &rows, esp_choice.as_ref());
+    review.extend(windows_note.clone());
     let windows_view = match (req.mode, d.largest_gap()) {
         (Mode::Free, Some(g)) => {
             let mut created: Vec<&Row> = rows.iter().filter(|r| r.file.is_some() && r.activity == "create").collect();
@@ -751,14 +842,75 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         rows,
         kept,
         entry_label,
+        lock,
         replaces_entries: replaces,
         warnings,
         review,
         windows_view,
+        windows_in_menu,
+        windows_note,
         firmware_before,
         boot_order_before,
         efi_vendor: vendor,
     })
+}
+
+/// "Samsung SSD 980, 465.8 GB"
+fn disk_words(d: &Disk) -> String {
+    let name = d.model.as_deref().filter(|m| !m.is_empty()).unwrap_or(&d.path);
+    format!("{name}, {}", gb(d.size_bytes))
+}
+
+/// A disk that stays in the computer and whose EFI partition holds Windows' boot manager: what the
+/// menu entry looks for.
+fn starts_windows(d: &Disk) -> bool {
+    stays(d) && d.esps.iter().any(|e| e.has_windows_boot)
+}
+
+fn stays(d: &Disk) -> bool {
+    !d.in_use && !d.removable && d.transport.as_deref() != Some("usb")
+}
+
+/// A disk that stays and is locked with BitLocker although Windows' start files are on another
+/// disk. Pure.
+fn other_lock_warning(others: &[&Disk]) -> Option<String> {
+    let o = others.iter().find(|o| stays(o) && !starts_windows(o) && o.lock == disk::Lock::Yes)?;
+    Some(format!("Another disk ({}) is locked with BitLocker. Have its recovery key written down before you install.", disk_words(o)))
+}
+
+/// What is known about BitLocker on the Windows installs that are still there afterwards: this
+/// disk's when Nizho goes beside it, and Windows on another disk inside the computer. Pure.
+pub fn stays_lock(d: &Disk, mode: Mode, others: &[&Disk]) -> disk::Lock {
+    let here = (mode == Mode::Free && d.has_windows).then_some(d.lock);
+    let locks: Vec<disk::Lock> = others.iter().filter(|o| stays(o) && (starts_windows(o) || o.lock == disk::Lock::Yes)).map(|o| o.lock).chain(here).collect();
+    [disk::Lock::Yes, disk::Lock::Unread].into_iter().find(|l| locks.contains(l)).unwrap_or_default()
+}
+
+/// Whether the start menu gets a Windows entry, and what to say about a Windows on another disk.
+/// The other disks are only read. Pure.
+pub fn windows_menu(d: &Disk, mode: Mode, others: &[&Disk]) -> (bool, Option<String>) {
+    const BOOT_MENU: &str = "the computer's own boot menu; the key for it differs by maker";
+    let here = mode == Mode::Free && d.has_windows;
+    let mut found: Vec<String> = others.iter().filter(|o| starts_windows(o)).map(|o| disk_words(o)).collect();
+    if mode == Mode::Free && d.esps.iter().any(|e| e.has_windows_boot) {
+        found.insert(0, disk_words(d));
+        if found.len() == 1 {
+            return (true, None);
+        }
+    }
+    match found.as_slice() {
+        [] => {
+            let unsure = others.iter().find(|o| stays(o) && o.has_windows);
+            (here, unsure.map(|o| {
+                format!("Another disk ({}) holds Windows files, but nothing there that the Nizho menu can start. If Windows is on it, start it from {BOOT_MENU}.", disk_words(o))
+            }))
+        }
+        [one] => (true, Some(format!("Windows starts from another disk ({one}). That disk is not changed, and Windows is added to the menu Nizho shows at start-up."))),
+        more => (true, Some(format!(
+            "Windows starts from more than one disk ({}). The Nizho menu has one Windows entry and starts one of them. Start the other from {BOOT_MENU}.",
+            more.join("; ")
+        ))),
+    }
 }
 
 /// The review lines, in order: the disk, the EFI partition (free mode), what stays, what is
@@ -773,7 +925,10 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
             for p in &d.partitions {
                 let what = match p.part.ptype.to_ascii_uppercase().as_str() {
                     disk::ESP if matches!(esp, Some(EspChoice::New { .. })) => "EFI system partition",
-                    disk::ESP => "EFI system partition, shared: Nizho adds about 8 MB",
+                    disk::ESP => {
+                        review.push(format!("Uses the small start partition that is there ({}, {}) too, and adds about 8 MB. {}The spare start file (EFI\\BOOT\\BOOTX64.EFI) can become Nizho's.", p.part.node, gb(p.part.size * sector), if d.has_windows { "Windows' own start files are left alone. " } else { "" }));
+                        continue;
+                    }
                     disk::MS_RESERVED => "Microsoft reserved",
                     disk::MS_RECOVERY => "Windows recovery",
                     disk::MS_BASIC_DATA if p.fs.as_deref() == Some("BitLocker") => "Windows data, BitLocker",
@@ -810,9 +965,117 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
     review
 }
 
+/// The entry of this install among all with its name: by the id of the EFI partition, and if several
+/// start from there, the one the firmware tries first. Pure.
+pub fn our_entry<'a>(entries: &'a [BootEntry], order: Option<&str>, entry_label: &str, esp_partuuid: &str) -> Option<&'a BootEntry> {
+    let order: Vec<&str> = order.unwrap_or("").split(',').map(str::trim).collect();
+    entries
+        .iter()
+        .filter(|e| e.label == entry_label && e.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(esp_partuuid)))
+        .min_by_key(|e| order.iter().position(|n| *n == e.num).unwrap_or(usize::MAX))
+}
+
+/// What happens to entries an earlier Nizho left, and what to say about it. With an EFI partition of
+/// its own the installer only adds an entry. Otherwise bootupd deletes every entry with the name
+/// before it adds one, also that of a Nizho on another disk, which the installer then puts back. Pure.
+fn earlier_entries(named: Vec<(String, String)>, own_esp: bool, before: &[BootEntry], others: &[&Disk]) -> (Vec<(String, String)>, Option<String>) {
+    if named.is_empty() {
+        return (named, None);
+    }
+    if own_esp {
+        return (Vec::new(), Some("An earlier Nizho install has a start option with the same name. It stays, so the computer's boot menu shows Nizho twice.".into()));
+    }
+    let elsewhere = before.iter().filter(|e| named.iter().any(|(n, _)| *n == e.num)).any(|e| {
+        others.iter().flat_map(|d| &d.partitions).any(|p| matches!((&p.part.uuid, &e.partuuid), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b)))
+    });
+    let more = if elsewhere { " After the install, that of the Nizho on your other disk is put back behind the new one, so the computer's boot menu shows Nizho twice. If that fails, the last page says so. The other disk is not changed." } else { "" };
+    (named, Some(format!("The start option of an earlier Nizho install will be replaced.{more}")))
+}
+
+/// An entry that was deleted, and where its partition is now.
+pub struct Lost {
+    pub entry: BootEntry,
+    pub disk: String,
+    pub part: String,
+}
+
+/// The entries bootupd deleted that start from a disk other than the one just installed to.
+/// `lsblk` is the output of `lsblk -rpno PATH,PKNAME,PARTN,PARTUUID`. Pure.
+pub fn lost_entries(before: &[BootEntry], after: &[BootEntry], replaced: &[(String, String)], lsblk: &str, installed_to: &str) -> Vec<Lost> {
+    let mut lost: Vec<Lost> = before
+        .iter()
+        .filter(|b| replaced.iter().any(|(n, _)| *n == b.num) && b.path.is_some() && !after.iter().any(|a| same_target(a, b)))
+        .filter_map(|b| {
+            let [_, disk, part, _] = lsblk
+                .lines()
+                .filter_map(|l| <[&str; 4]>::try_from(l.split_whitespace().collect::<Vec<_>>()).ok())
+                .find(|r| b.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(r[3])))?;
+            (disk != installed_to).then(|| Lost { entry: b.clone(), disk: disk.into(), part: part.into() })
+        })
+        .collect();
+    // Two identical old entries are one start option: it is made again once.
+    let mut seen: Vec<BootEntry> = Vec::new();
+    lost.retain(|l| !seen.iter().any(|s| same_target(s, &l.entry)) && { seen.push(l.entry.clone()); true });
+    lost
+}
+
+/// `lsblk` with every partition that is connected now: its disk, number and id.
+pub const PARTITION_IDS: &[&str] = &["-rpno", "PATH,PKNAME,PARTN,PARTUUID"];
+
+/// bootupd also deletes the entry of a Nizho whose disk is not connected, and then there is nothing to make it
+/// again from. Said before the install; nothing when the connected partitions (`lsblk`) are not known. Pure.
+fn not_connected(replaced: &[(String, String)], before: &[BootEntry], lsblk: Option<&str>) -> Option<String> {
+    let lsblk = lsblk?;
+    let mut away: Vec<&BootEntry> = Vec::new();
+    for e in before.iter().filter(|e| e.path.is_some() && replaced.iter().any(|(n, _)| *n == e.num)) {
+        let Some(id) = &e.partuuid else { continue };
+        let here = lsblk.lines().any(|l| l.split_whitespace().last().is_some_and(|i| i.eq_ignore_ascii_case(id)));
+        if !here && !away.iter().any(|a| same_target(a, e)) {
+            away.push(e);
+        }
+    }
+    match away.len() {
+        0 => None,
+        1 => Some("The start option of an earlier Nizho install can't be put back after this install, because no connected disk has the partition it starts from. If that Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.".into()),
+        n => Some(format!("{n} start options of earlier Nizho installs can't be put back after this install, because no connected disk has the partitions they start from. If such a Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.")),
+    }
+}
+
+pub fn same_target(a: &BootEntry, b: &BootEntry) -> bool {
+    a.label == b.label
+        && a.partuuid == b.partuuid
+        && a.path.as_deref().map(str::to_ascii_lowercase) == b.path.as_deref().map(str::to_ascii_lowercase)
+}
+
+/// The number of `entry` in the list as it is now. Pure.
+pub fn number_now(now: &[BootEntry], entry: &BootEntry) -> Option<String> {
+    now.iter().find(|a| same_target(a, entry)).map(|a| a.num.clone())
+}
+
+/// The start order with `ours` first, or last when the install did not finish, and every entry that was put back (old number, new number) in
+/// front of what it was in front of before. None when there is nothing to write. Pure.
+pub fn order_with(now: Option<&str>, before: Option<&str>, ours: Option<&str>, finished: bool, put_back: &[(String, String)]) -> Option<String> {
+    let split = |o: &str| o.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect::<Vec<_>>();
+    let (mut order, before) = (split(now?), split(before?));
+    let mut changed = false;
+    for (old, new) in put_back {
+        // Two old numbers of one start option have one new number, which is in the order once.
+        let Some(at) = before.iter().position(|n| n == old).filter(|_| !order.contains(new)) else { continue };
+        let place = before[at + 1..].iter().filter(|n| Some(n.as_str()) != ours).find_map(|n| order.iter().position(|o| o == n));
+        order.insert(place.unwrap_or(order.len()), new.clone());
+        changed = true;
+    }
+    if let Some(ours) = ours {
+        order.retain(|n| n != ours);
+        order.insert(if finished { 0 } else { order.len() }, ours.to_string());
+    }
+    changed.then(|| order.join(","))
+}
+
 /// Checks the firmware boot entries after an install: every entry that was there before (and was
-/// not meant to be replaced) is still there, pointing at the same place; and there is exactly one
-/// entry named `entry_label`, on the EFI partition Nizho installed its loader to. Entries are
+/// not meant to be replaced) is still there, pointing at the same place; and there is an entry
+/// named `entry_label` on the EFI partition Nizho installed its loader to. Others with that name
+/// may be there too: a Nizho installed earlier, for example on another disk. Entries are
 /// matched by label, partition and path, not by number: firmware may renumber. Returns a log line.
 pub fn firmware_check(
     before: &[BootEntry],
@@ -822,27 +1085,22 @@ pub fn firmware_check(
     entry_label: &str,
     esp_partuuid: &str,
 ) -> Result<String, String> {
-    let same = |a: &BootEntry, b: &BootEntry| {
-        a.label == b.label
-            && a.partuuid == b.partuuid
-            && a.path.as_deref().map(str::to_ascii_lowercase) == b.path.as_deref().map(str::to_ascii_lowercase)
-    };
     let mut kept = 0;
     for b in before.iter().filter(|b| !replaced.iter().any(|(n, _)| *n == b.num)) {
-        if !after.iter().any(|a| same(a, b)) {
+        if !after.iter().any(|a| same_target(a, b)) {
             return Err(format!("The firmware boot entry \"{}\" (Boot{}) is missing after the install.", b.label, b.num));
         }
         kept += 1;
     }
-    let ours: Vec<&BootEntry> = after.iter().filter(|a| a.label == entry_label).collect();
-    let [ours] = ours.as_slice() else {
-        return Err(format!("Expected one firmware boot entry named \"{entry_label}\", found {}.", ours.len()));
-    };
-    if ours.partuuid.as_deref() != Some(&esp_partuuid.to_ascii_lowercase()) {
-        return Err(format!("The firmware boot entry \"{entry_label}\" does not start from the EFI partition Nizho installed to."));
+    if !after.iter().any(|a| a.label == entry_label) {
+        return Err(format!("There is no firmware boot entry named \"{entry_label}\"."));
     }
+    let Some(ours) = our_entry(after, after_order, entry_label, esp_partuuid) else {
+        return Err(format!("No firmware boot entry \"{entry_label}\" starts from the EFI partition Nizho installed to."));
+    };
+    let twins = after.iter().filter(|a| a.label == entry_label).count() - 1;
     Ok(format!(
-        "firmware: {kept} earlier entries kept, \"{entry_label}\" is Boot{}; BootOrder {}",
+        "firmware: {kept} earlier entries kept, \"{entry_label}\" is Boot{} ({twins} more with this name); BootOrder {}",
         ours.num,
         after_order.unwrap_or("(not shown)")
     ))
@@ -972,6 +1230,11 @@ mod tests {
         d.fs = Some("mac".into());
         assert_eq!(erase_warning(&d, Mode::Erase).as_deref(), Some("Everything on this disk is deleted."));
         assert_eq!(erase_warning(&d, Mode::Empty), None);
+        // A disk of files from Windows is not Windows.
+        d.has_windows = true;
+        assert!(erase_warning(&d, Mode::Erase).unwrap().starts_with("Windows is on this disk"));
+        d.esps.clear();
+        assert_eq!(erase_warning(&d, Mode::Erase).as_deref(), Some("Windows files are on this disk. Erasing deletes them."));
     }
 
     #[test]
@@ -1096,6 +1359,34 @@ mod tests {
     }
     fn parts(layout: &str) -> Vec<Partition> {
         disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().partitions
+    }
+
+    #[test]
+    fn a_second_plan_in_between_does_not_change_the_first_ones_definitions() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("nizho-defs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = |d: &OwnDir| std::fs::read_to_string(d.path().join("20-root.conf")).unwrap();
+        // The confirmed plan: erase, encrypted.
+        let first = own_dir_in(&base).unwrap();
+        write_definitions(first.path(), Mode::Erase, true, 111, None, &[]).unwrap();
+        let confirmed = root(&first);
+        assert!(confirmed.contains("Encrypt=key-file") && confirmed.contains("SizeMinBytes=111"));
+        // Another plan runs before the first one is carried out: not encrypted, another size.
+        let second = own_dir_in(&base).unwrap();
+        write_definitions(second.path(), Mode::Empty, false, 222, None, &[]).unwrap();
+        assert_ne!(first.path(), second.path(), "two runs share one folder");
+        assert_eq!(root(&first), confirmed, "the second plan changed the first one's definitions");
+        assert!(root(&second).contains("Encrypt=off"));
+        for d in [&first, &second] {
+            assert_eq!(std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // Each folder goes with its run, and only that one.
+        let gone = second.path().to_path_buf();
+        drop(second);
+        assert!(!gone.exists() && first.path().is_dir());
+        drop(first);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1352,7 +1643,7 @@ mod tests {
         let d = disk_with("two-esp", Some("ntfs"));
         assert_eq!(
             reclaim_note(&d, d.largest_gap().unwrap()),
-            "Windows cannot give this space back to its drive with Extend Volume, because an EFI system partition sits between them. This was already so before Nizho."
+            "If you remove Nizho later, Windows can't add this space to its drive again, because an EFI system partition sits between them. You can make a separate drive in it. This was already so before Nizho."
         );
         let mut d = disk_with("hp100", Some("ntfs"));
         d.partitions[2].part.ptype = disk::MS_RECOVERY.into();
@@ -1401,6 +1692,8 @@ mod tests {
         assert_eq!(r[1], "EFI partition: shared with Windows (/dev/vda1, 253 MB free); Nizho adds about 8 MB.");
         assert!(r.iter().any(|l| l.starts_with("Creates ")));
         // placeholders are kept rows, not created ones
+        assert!(r.iter().any(|l| l.contains("adds about 8 MB") && !l.starts_with("Keeps")), "{r:?}");
+        assert!(!r.iter().any(|l| l.contains("adds about 8 MB") && l.ends_with(": not changed")));
         let r = review_for(&disk_with("hp100", Some("ntfs")), Mode::Free, true, &layout_rows("hp100"), Some(&new));
         assert_eq!(r.iter().filter(|l| l.starts_with("Creates ")).count(), 3);
         assert!(r.iter().any(|l| l.contains("EFI system partition for Nizho")));
@@ -1436,11 +1729,132 @@ mod tests {
         assert!(e.contains("Windows Boot Manager"), "{e}");
         // a separate ESP was made, but our entry still points at Windows' one
         assert!(firmware_check(&before, &after, None, &[], "Nizho", OURS).is_err());
-        // two entries of ours
-        let mut two = after.clone();
-        two.push(be("0006", "Nizho", Some(WIN), None));
-        assert!(firmware_check(&before, &two, None, &[], "Nizho", WIN).is_err());
         assert!(firmware_check(&before, &before, None, &[], "Nizho", WIN).is_err());
+    }
+
+    #[test]
+    fn windows_on_another_disk_is_found_and_said() {
+        let win: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        assert!(win.esps[0].has_windows_boot && !win.removable);
+        let mut other = win.clone();
+        (other.path, other.model) = ("/dev/nvme1n1".into(), Some("Second SSD".into()));
+        let mut blank = blank_disk();
+        blank.esps.clear();
+        // Windows on the disk Nizho goes to: as before.
+        assert_eq!(windows_menu(&win, Mode::Free, &[&blank]), (true, None));
+        // No Windows anywhere, and Windows only on the disk that is erased.
+        assert_eq!(windows_menu(&blank, Mode::Empty, &[]), (false, None));
+        assert_eq!(windows_menu(&win, Mode::Erase, &[&blank]), (false, None));
+        // On another disk, whatever happens to this one.
+        for (d, mode) in [(&blank, Mode::Empty), (&win, Mode::Erase)] {
+            let (menu, note) = windows_menu(d, mode, &[&other]);
+            let note = note.unwrap();
+            assert!(menu && note.contains("another disk (Second SSD, ") && note.contains("is not changed"), "{note}");
+        }
+        // On both.
+        let (menu, note) = windows_menu(&win, Mode::Free, &[&other]);
+        assert!(menu && note.unwrap().contains("more than one disk"));
+        // Windows files without a boot manager (an old install, or a disk of files): no promise.
+        let mut files = other.clone();
+        files.esps.clear();
+        let (menu, note) = windows_menu(&blank, Mode::Empty, &[&files]);
+        assert!(!menu && note.unwrap().contains("nothing there that the Nizho menu can start"));
+        // A stick is taken out again.
+        let mut usb = other.clone();
+        usb.transport = Some("usb".into());
+        assert_eq!(windows_menu(&blank, Mode::Empty, &[&usb]), (false, None));
+    }
+
+    #[test]
+    fn a_second_nizho_entry_is_not_a_fault() {
+        let shim = Some("\\EFI\\fedora\\shimx64.efi");
+        // An earlier Nizho on another disk; this install made its own EFI partition and entry.
+        let mut before = fw_before();
+        before.push(be("0009", "Nizho", Some(WIN), shim));
+        let mut after = before.clone();
+        after.push(be("0004", "Nizho", Some(OURS), shim));
+        let line = firmware_check(&before, &after, Some("0004,0009"), &[], "Nizho", OURS).unwrap();
+        assert!(line.contains("\"Nizho\" is Boot0004") && line.contains("4 earlier entries kept"), "{line}");
+        // The earlier one is still not allowed to go, and one of this disk has to be there.
+        let gone: Vec<BootEntry> = after.iter().filter(|e| e.num != "0009").cloned().collect();
+        assert!(firmware_check(&before, &gone, None, &[], "Nizho", OURS).is_err());
+        assert!(firmware_check(&before, &before, None, &[], "Nizho", OURS).is_err());
+        // Two of this disk: the one the firmware tries first.
+        after.push(be("0002", "Nizho", Some(OURS), shim));
+        assert_eq!(our_entry(&after, Some("0002,0004,0009"), "Nizho", OURS).unwrap().num, "0002");
+        assert_eq!(our_entry(&after, Some("0004,0009"), "Nizho", OURS).unwrap().num, "0004");
+        assert_eq!(our_entry(&after, None, "Nizho", &OURS.to_ascii_uppercase()).unwrap().num, "0004");
+    }
+
+    #[test]
+    fn what_happens_to_an_earlier_entry_is_said() {
+        let win: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        let id = win.partitions[0].part.uuid.clone().unwrap();
+        let named = vec![("0009".to_string(), "Nizho".to_string())];
+        let before = [be("0009", "Nizho", Some(&id.to_ascii_lowercase()), None)];
+        assert_eq!(earlier_entries(vec![], false, &before, &[&win]), (vec![], None));
+        let (gone, note) = earlier_entries(named.clone(), true, &before, &[&win]);
+        assert!(gone.is_empty() && note.unwrap().contains("It stays"));
+        let (gone, note) = earlier_entries(named.clone(), false, &before, &[&win]);
+        assert!(gone == named && note.unwrap().contains("put back behind the new one"));
+        assert_eq!(earlier_entries(named, false, &before, &[]).1.unwrap(), "The start option of an earlier Nizho install will be replaced.");
+    }
+
+    const FAR: &str = "0f2b1a7c-0000-4000-8000-00000000beef";
+    const LSBLK: &str = "/dev/sdb  \n/dev/sdb2 /dev/sdb 2 0F2B1A7C-0000-4000-8000-00000000BEEF\n/dev/vda1 /dev/vda 1 11111111-1111-1111-1111-111111111111\n";
+
+    #[test]
+    fn only_the_deleted_entry_of_another_disk_is_put_back() {
+        let shim = Some("\\EFI\\fedora\\shimx64.efi");
+        let far = be("0003", "Nizho", Some(FAR), shim);
+        let replaced = vec![("0003".to_string(), "Nizho".to_string())];
+        let lost = |before: &[BootEntry], after: &[BootEntry], replaced: &[(String, String)], disk: &str| {
+            lost_entries(before, after, replaced, LSBLK, disk).into_iter().map(|l| (l.entry.num, l.disk, l.part)).collect::<Vec<_>>()
+        };
+        assert_eq!(lost(&[far.clone()], &[], &replaced, "/dev/vda"), [("0003".to_string(), "/dev/sdb".to_string(), "2".to_string())]);
+        // It is still there, it was not one to replace, it is of the disk just installed to, or its partition is gone.
+        assert!(lost(&[far.clone()], &[far.clone()], &replaced, "/dev/vda").is_empty());
+        assert!(lost(&[far.clone()], &[], &[], "/dev/vda").is_empty());
+        assert!(lost(&[far.clone()], &[], &replaced, "/dev/sdb").is_empty());
+        assert!(lost(&[be("0003", "Nizho", Some("dead"), shim)], &[], &replaced, "/dev/vda").is_empty());
+        assert!(lost(&[be("0003", "Nizho", Some(FAR), None)], &[], &replaced, "/dev/vda").is_empty());
+    }
+
+    /// Its entry is deleted too, and nothing can put it back.
+    #[test]
+    fn an_entry_of_a_disk_that_is_not_connected_is_said() {
+        let path = Some("\\EFI\\fedora\\shimx64.efi");
+        let named = |n: &[&str]| n.iter().map(|n| (n.to_string(), "Nizho".to_string())).collect::<Vec<_>>();
+        let (away, here) = (be("0003", "Nizho", Some("dead"), path), be("0005", "Nizho", Some(FAR), path));
+        let one = not_connected(&named(&["0003", "0005"]), &[away.clone(), here.clone()], Some(LSBLK)).unwrap();
+        assert_eq!(one, "The start option of an earlier Nizho install can't be put back after this install, because no connected disk has the partition it starts from. If that Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.");
+        // The same entry twice is one Nizho.
+        let twice = BootEntry { num: "0007".into(), ..away.clone() };
+        assert_eq!(not_connected(&named(&["0003", "0007"]), &[away.clone(), twice], Some(LSBLK)).as_deref(), Some(one.as_str()));
+        let two = not_connected(&named(&["0003", "0006"]), &[away.clone(), be("0006", "Nizho", Some("beef"), path)], Some(LSBLK)).unwrap();
+        assert!(two.starts_with("2 start options of earlier Nizho installs can't be put back after this install, because no connected disk has the partitions they start from. If such a Nizho"), "{two}");
+        // It is connected, the entry is not of a disk, the partitions could not be read, or it is not deleted.
+        assert_eq!(not_connected(&named(&["0005"]), &[here], Some(LSBLK)), None);
+        assert_eq!(not_connected(&named(&["0003"]), &[be("0003", "Nizho", None, path)], Some(LSBLK)), None);
+        assert_eq!(not_connected(&named(&["0003"]), &[away.clone()], None), None);
+        assert_eq!(not_connected(&[], &[away], Some(LSBLK)), None);
+    }
+
+    #[test]
+    fn the_new_entry_is_first_and_the_others_keep_their_order() {
+        let put = [("0003".to_string(), "0007".to_string())];
+        // Before: old Nizho, Windows, stick. The old one goes back to its place, behind the new one.
+        assert_eq!(order_with(Some("0004,0000,0001"), Some("0003,0000,0001"), Some("0004"), true, &put).as_deref(), Some("0004,0007,0000,0001"));
+        assert_eq!(order_with(Some("0000,0004,0001"), Some("0000,0003,0001"), Some("0004"), true, &put).as_deref(), Some("0004,0000,0007,0001"));
+        assert_eq!(order_with(Some("0004,0000"), Some("0000,0003"), Some("0004"), true, &put).as_deref(), Some("0004,0000,0007"));
+        // Not finished: every system that was there is where it was, and the new one is last.
+        assert_eq!(order_with(Some("0004,0000,0001"), Some("0003,0000,0001"), Some("0004"), false, &put).as_deref(), Some("0007,0000,0001,0004"));
+        assert_eq!(order_with(Some("0004,0000"), Some("0000,0003"), Some("0004"), false, &put).as_deref(), Some("0000,0007,0004"));
+        // The new entry got the old number: that number says nothing about the place any more.
+        assert_eq!(order_with(Some("0003,0000"), Some("0003,0000"), Some("0003"), true, &put).as_deref(), Some("0003,0007,0000"));
+        // It was not in the order before: it is not put into it. No order known: none is written.
+        assert_eq!(order_with(Some("0004,0000"), Some("0000"), Some("0004"), true, &put), None);
+        assert_eq!(order_with(None, Some("0003,0000"), Some("0004"), true, &put), None);
     }
 
     #[test]
@@ -1522,10 +1936,13 @@ mod tests {
             esp_node: None,
             esp_choice: Some(new),
             entry_label: "Nizho".into(),
+            lock: Default::default(),
             replaces_entries: Vec::new(),
             warnings: vec![],
             review,
             windows_view: view,
+            windows_in_menu: true,
+            windows_note: None,
             firmware_before: Vec::new(),
             boot_order_before: None,
             efi_vendor: "fedora".into(),
@@ -1533,5 +1950,76 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(format!("{out}/plan.json"), serde_json::to_string_pretty(&plan).unwrap()).unwrap();
         std::fs::write(format!("{out}/probe.json"), serde_json::to_string_pretty(&vec![d]).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_numbers_for_making_room_come_from_the_minimum() {
+        assert_eq!(ROOM, Room { min_gb: 40, shrink_mb: 42000, after_gb: 41 });
+        // What the page asks for is enough for the planner even with an EFI partition of its own.
+        assert!(ROOM.shrink_mb * MIB >= MIN_FREE + NEW_ESP_SIZE);
+        assert!(matches!(choose_esp(&[], ROOM.shrink_mb * MIB, "fedora"), Ok(EspChoice::New { .. })));
+    }
+
+    #[test]
+    fn room_is_asked_for_only_where_windows_leaves_too_little() {
+        let base: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        let with = |gap: u64| {
+            let mut d = base.clone();
+            d.gaps = vec![Gap { offset: MIB, size: gap }];
+            d.size_bytes = d.size_bytes.max(500 * GIB);
+            room_needed(&d)
+        };
+        assert_eq!(with(0), Some(ROOM));
+        assert_eq!(with(MIN_FREE - MIB), Some(ROOM));
+        assert_eq!(with(MIN_FREE), None, "the ESP can be shared");
+        let mut d = base.clone();
+        d.gaps.clear();
+        d.has_windows = false;
+        assert_eq!(room_needed(&d), None);
+        d.has_windows = true;
+        d.table = Some("dos".into());
+        assert_eq!(room_needed(&d), None, "an MBR disk is not helped by shrinking");
+        // A data disk (D:) with no Windows start files: there is no C: on it to shrink.
+        let mut data = base.clone();
+        data.gaps.clear();
+        assert_eq!(room_needed(&data), Some(ROOM));
+        data.esps.iter_mut().for_each(|e| e.has_windows_boot = false);
+        assert_eq!(room_needed(&data), None);
+        data.esps.clear();
+        assert_eq!(room_needed(&data), None);
+    }
+
+    #[test]
+    fn what_is_known_about_bitlocker() {
+        let part = |fs: Option<&str>, ptype: &str| disk::PartInfo {
+            part: Partition { node: "/dev/x3".into(), start: 0, size: 1, ptype: ptype.into(), uuid: None, name: None },
+            fs: fs.map(String::from),
+            fs_label: None,
+        };
+        let found = vec!["/dev/x3".to_string()];
+        assert_eq!(disk::windows_lock(&[part(Some("BitLocker"), disk::MS_BASIC_DATA)], &found), disk::Lock::Yes);
+        assert_eq!(disk::windows_lock(&[part(Some("ntfs"), disk::MS_BASIC_DATA), part(None, disk::MS_RESERVED)], &[]), disk::Lock::No);
+        assert_eq!(disk::windows_lock(&[part(None, disk::MS_BASIC_DATA)], &[]), disk::Lock::Unread);
+    }
+
+    #[test]
+    fn bitlocker_counts_only_for_a_windows_that_stays() {
+        let mut win: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        for lock in [disk::Lock::Yes, disk::Lock::Unread, disk::Lock::No] {
+            win.lock = lock;
+            assert_eq!(stays_lock(&win, Mode::Free, &[]), lock);
+            assert_eq!(stays_lock(&win, Mode::Erase, &[]), disk::Lock::No, "that Windows is erased");
+            let target = Disk { path: "/dev/x".into(), lock: disk::Lock::No, has_windows: false, esps: vec![], ..win.clone() };
+            assert_eq!(stays_lock(&target, Mode::Erase, &[&win]), lock, "Windows on the other disk stays");
+        }
+        // The start files on the disk Nizho takes, a locked C: on a second disk.
+        let data = Disk { path: "/dev/y".into(), esps: vec![], lock: disk::Lock::Yes, ..win.clone() };
+        let target = Disk { path: "/dev/x".into(), lock: disk::Lock::No, has_windows: false, ..win.clone() };
+        assert_eq!(stays_lock(&target, Mode::Erase, &[&data]), disk::Lock::Yes);
+        let stick = Disk { transport: Some("usb".into()), ..data.clone() };
+        assert_eq!(stays_lock(&target, Mode::Erase, &[&stick]), disk::Lock::No, "a USB disk does not stay");
+        let said = other_lock_warning(&[&win, &data]).unwrap();
+        assert!(said.starts_with("Another disk (") && said.ends_with(") is locked with BitLocker. Have its recovery key written down before you install."), "{said}");
+        assert_eq!(other_lock_warning(&[&win, &stick]), None, "the disk with the start files has its own warning");
     }
 }

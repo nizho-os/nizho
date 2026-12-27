@@ -110,11 +110,13 @@ Item {
                   : absent ? i18n("No adapter found")
                   : !home.net.canSwitch ? i18n("Off by a switch")
                   : !home.net.wifiOn ? i18n("Off")
-                  : home.net.wifiName !== "" ? home.net.wifiName : i18n("Not connected")
+                  : home.net.sharing ? i18n("Hotspot")
+                  : home.net.wifiName !== "" ? M.plain(home.net.wifiName) || i18n("Unnamed network") : i18n("Not connected")
             on: home.cable ? home.net.wired : !absent && home.net.wifiOn
-            // Without a Wi-Fi card the tile only opens the page: it never cuts the cable connection.
-            whole: home.cable
-            checkable: !home.cable
+            // Without a Wi-Fi card the tile only opens the page: it never cuts the cable connection. The same while
+            // the card makes the hotspot, which turning Wi-Fi off would end.
+            whole: home.cable || !absent && home.net.sharing
+            checkable: !whole
             dim: !home.cable && (absent || !home.net.canSwitch)
             arrow: home.cable || !dim
             arrowLabel: i18n("Wi-Fi networks")

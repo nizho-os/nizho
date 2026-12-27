@@ -30,6 +30,8 @@
 use std::ffi::CString;
 mod battery;
 mod screen;
+mod sleepfail;
+mod wake;
 mod watch;
 
 use std::collections::HashMap;
@@ -588,6 +590,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let system = Connection::system().await.map_err(|e| tracing::warn!("no system bus: {e}")).ok();
     let backend = Real { session: conn.clone(), system: system.clone(), profile: Mutex::new(None) };
     tokio::spawn(watch::run(conn.clone(), system.clone(), screen_rx));
+    if let Some(sys) = &system {
+        tokio::spawn(wake::run(sys.clone()));
+        tokio::spawn(sleepfail::run(conn.clone(), sys.clone()));
+    }
 
     // Watch the battery. Without UPower (a desktop) only the manual switch can turn the saver on.
     let mut ticks: Vec<Ticks> = Vec::new();

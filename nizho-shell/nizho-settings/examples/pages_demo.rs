@@ -6,6 +6,10 @@
 
 #![allow(dead_code)]
 
+// Only the tests of the files below use this one.
+#[cfg(test)]
+#[path = "../src/address.rs"]
+mod address;
 #[path = "../src/activity.rs"]
 mod activity;
 #[path = "../src/columns.rs"]
@@ -36,6 +40,20 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::sync::Arc;
+
+fn named(within: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+    if within.widget_name() == name {
+        return Some(within.clone());
+    }
+    let mut child = within.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = named(&widget, name) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
 
 fn build(app: &adw::Application) {
     nizho_shell_common::theme::follow_look();
@@ -96,6 +114,23 @@ fn build(app: &adw::Application) {
     } else {
         let page = sound::Sound::new(Arc::new(fake::Sound::new(&env("DEMO_VIEW", "devices"))));
         let (widget, split) = (page.widget().clone(), page.split().widget().clone());
+        // DEMO_OPEN is a row of the list ("out:alsa.hdmi1", "act:toggle"), DEMO_ACT a control to press.
+        let (rows, open, act) = (page.split().clone(), open.clone(), env("DEMO_ACT", ""));
+        let body = widget.clone();
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(900), move || {
+            for row in open.split(',').filter(|r| !r.is_empty()) {
+                rows.open(row);
+            }
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                if let Some(at) = named(body.upcast_ref(), &act) {
+                    if let Some(switch) = at.downcast_ref::<gtk4::Switch>() {
+                        switch.set_active(!switch.is_active());
+                    } else if let Some(button) = at.downcast_ref::<gtk4::Button>() {
+                        button.emit_clicked();
+                    }
+                }
+            });
+        });
         std::mem::forget(page);
         ("Sound", widget.upcast(), Some(split))
     };
@@ -115,6 +150,9 @@ fn build(app: &adw::Application) {
         narrowest.add_setter(split, "collapsed", Some(&true.to_value()));
     }
     window.add_breakpoint(narrowest);
+    // The links are live only where the application answers.
+    let go = gtk4::gio::SimpleAction::new("show-page", Some(gtk4::glib::VariantTy::STRING));
+    app.add_action(&go);
     window.present();
 
     // At the narrowest width the list is the first view; anything opened shows the details.

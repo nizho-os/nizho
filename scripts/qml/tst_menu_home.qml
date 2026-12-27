@@ -83,7 +83,7 @@ TestCase {
         compare(at(home, named(home, "clipboard")), [224, 282, 200, 44])
         compare(at(home, named(home, "battery")), [16, 339, 270, 40])
         var lines = []
-        walk(home, function (c) { if (c.width === 408 && c.height > 0 && c.height <= 1.5) lines.push(c.mapToItem(home, 0, 0).y) })
+        walk(home, function (c) { if (c instanceof P.Line) lines.push(c.mapToItem(home, 0, 0).y) })
         compare(lines, [152, 273, 334])
     }
 
@@ -93,7 +93,7 @@ TestCase {
             // The frame's drawing is in device pixels and scaled back down, so its own size says nothing.
             if (c.width <= 0 || String(c).indexOf("Shape") >= 0) return
             var p = c.mapToItem(home, 0, 0)
-            verify(p.x >= -0.5 && p.x + c.width <= home.width + 0.5 && p.y >= -0.5 && p.y + c.height <= home.height + 0.5,
+            verify(p.x >= -0.5 && p.x + c.width * c.scale <= home.width + 0.5 && p.y >= -0.5 && p.y + c.height * c.scale <= home.height + 0.5,
                    c + " leaves the menu: " + p.x + "," + p.y + " " + c.width + "x" + c.height)
         })
     }

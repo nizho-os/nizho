@@ -1,0 +1,3 @@
+module Nizho.Ribbon
+TaskIcon 1.0 TaskIcon.qml
+singleton Host 1.0 Host.qml

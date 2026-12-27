@@ -1,0 +1,23 @@
+# Nizho: the login script of the first start. tty1 runs the setup full screen, and the text setup when that can't start.
+if [ "$(tty)" = /dev/tty1 ] && [ ! -e /var/lib/nizho-firstboot-done ]; then
+  printf "\033[2J\033[H\033[?25l"
+  export GSK_RENDERER=cairo GDK_BACKEND=wayland
+  # cage reads its keyboard once, when it starts. So when another one is chosen, the setup writes its name here and closes,
+  # and comes back typing with it: the password is typed as it will be typed at every sign-in.
+  if . /usr/share/nizho/keyboard-env.sh; then
+    nizho_keyboard_of_start
+    [ -n "$XDG_RUNTIME_DIR" ] && export NIZHO_SETUP_KEYBOARD_FILE="$XDG_RUNTIME_DIR/nizho-setup-keyboard"
+    rm -f "$NIZHO_SETUP_KEYBOARD_FILE" "$NIZHO_SETUP_KEYBOARD_FILE.now"
+  fi
+  while :; do
+    if ! cage -- /usr/bin/nizho-oobe >>"$HOME/nizho-oobe.log" 2>&1; then
+      printf "\033[?25h"
+      sudo -n /usr/libexec/nizho-firstboot
+      break
+    fi
+    [ -s "$NIZHO_SETUP_KEYBOARD_FILE" ] || break
+    # Moved, so only a new choice starts the setup once more.
+    mv -f "$NIZHO_SETUP_KEYBOARD_FILE" "$NIZHO_SETUP_KEYBOARD_FILE.now" || break
+    nizho_keyboard "$(head -n 1 "$NIZHO_SETUP_KEYBOARD_FILE.now")"
+  done
+fi

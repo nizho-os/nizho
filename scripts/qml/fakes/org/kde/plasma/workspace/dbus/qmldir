@@ -1,4 +1,7 @@
 module org.kde.plasma.workspace.dbus
 Properties 1.0 Properties.qml
+singleton SessionBus 1.0 SessionBus.qml
 singleton BusType 1.0 BusType.qml
+singleton AccessPoints 1.0 AccessPoints.qml
 DBusServiceWatcher 1.0 DBusServiceWatcher.qml
+SignalWatcher 1.0 SignalWatcher.qml

@@ -65,7 +65,7 @@ reds are darker than in Dark so they stay readable on white.
 | 6 | Loading placeholders |
 | 10 | Cards |
 | 999 | Pills, toggles, status dots, primary buttons |
-| 24 | Plasma panels (Nizho Plasma style, `desktop/plasma-style/`) |
+| 16 | Plasma panels (Nizho Plasma style, `desktop/plasma-style/`) |
 
 ## 5. Shadows
 

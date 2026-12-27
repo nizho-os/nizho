@@ -5,6 +5,17 @@ function spring(vel, key, value, target, k, ratio, dt) {
     vel[key] += (k * (target - value) - 2 * ratio * Math.sqrt(k) * vel[key]) * dt
     return value + vel[key] * dt
 }
+// The exact answer of a spring without overshoot (damping ratio 1), so an uneven pair of frames (0.5 ms, then
+// 15 ms) ends at the same place and speed as two even ones. `seconds` is the look's duration: half of the way
+// is done after 0.27 of it, 90 % after 0.62.
+function calm(vel, key, value, target, seconds, dt) {
+    var w = 2 * Math.PI / seconds, a = value - target, b = (vel[key] || 0) + w * a, e = Math.exp(-w * dt)
+    vel[key] = (b - w * (a + b * dt)) * e
+    return target + (a + b * dt) * e
+}
+// 0 up to a, 1 from b on, smooth between. Everything that shows or hides on the way is a ramp of a spring's
+// value, never of a clock, so a move can turn round anywhere.
+function ramp(v, a, b) { var t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t) }
 
 // ---- timed tweens (the "measure" timing kind) ----
 // Curves map progress x (0..1) to eased progress (0..1).

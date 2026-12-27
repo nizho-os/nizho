@@ -11,6 +11,8 @@ inline constexpr int HoldMs = 150;
 // How close to the top the pointer must be before Plasma's own reveal edge is looked at again. KWin
 // starts to look at an edge a third of an inch away (cornerOffset()).
 inline constexpr double NearPx = 64;
+// The strip at the very top that counts as against the edge.
+inline constexpr double EdgePx = 3;
 // Until the pointer is this far from the edge, it is still the same visit. KWin's own edges push the
 // pointer back by a pixel, and a hand is never quite still.
 inline constexpr double AwayPx = 8;
@@ -26,14 +28,14 @@ inline bool nearTop(const Screen &s, double y)
 
 enum class Where { Away, Near, Edge };
 
-// Edge is the topmost row of pixels in the middle of the screen, Near what lies just below it.
+// Edge is the top 3 px in the middle of the screen, Near what lies just below them.
 inline Where where(const Screen &s, double x, double y)
 {
     const double middle = s.x + s.width / 2;
     if (y < s.y || y >= s.y + AwayPx || x < middle - HalfWidth || x >= middle + HalfWidth) {
         return Where::Away;
     }
-    return y < s.y + 1 ? Where::Edge : Where::Near;
+    return y < s.y + EdgePx ? Where::Edge : Where::Near;
 }
 
 // Follows one pointer. moved() says what to do with the one timer there is: it runs only while the

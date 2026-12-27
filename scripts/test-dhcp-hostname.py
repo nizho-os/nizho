@@ -90,7 +90,7 @@ class NoNameInDhcp(unittest.TestCase):
         for phrase in ("not to send the computer's name", "IPv4 and IPv6", "every saved network and every new one",
                        "cannot find it by name", "still gets it", "network card's address", "often others on the same network",
                        "On IPv4 it also carries an identifier made from that address",
-                       "a capture in a booted image has not been made yet"):
+                       "showed no name in the IPv4 request", "For IPv6 no capture has been checked for the name"):
             self.assertIn(phrase, text)
         for word in ("anonymous", "cannot be tracked", "cannot be identified", "untraceable", "secure"):
             self.assertNotIn(word, text.lower())

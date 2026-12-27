@@ -271,6 +271,19 @@ const LANGUAGES: &[(&str, &str, &str)] = &[
     ("简体中文 (Chinese)", "zh_CN.UTF-8", "cn"),
 ];
 
+/// The line under the lists of the language page.
+const LANGUAGE_NOTE: &str = "You type with this keyboard from the next page on; for that the screen can go dark for a moment. The language applies from your first sign-in. How much of the desktop is translated depends on it. You can change both later in Settings.";
+/// For a layout that is not in the image's compared list, also when that list is empty.
+fn other_keyboard_note(first: &str) -> String {
+    format!("Your name and password are typed with {first}, not with this keyboard. The sign-in, the lock screen and the desktop have both: press Alt and Shift together to switch. You can change this later in Settings.")
+}
+
+/// What the language page says about the chosen keyboard: whether the name and password are typed with it. `first` is
+/// the name of the one this window types with (`now`).
+fn keyboard_note(compared: &str, chosen: &str, now: &str, first: &str) -> String {
+    if chosen == now || keymap_of(compared, chosen).is_some() { LANGUAGE_NOTE.into() } else { other_keyboard_note(first) }
+}
+
 /// Typing next to the normal keyboard, as (what the list shows, the helper's name for it, what to know).
 const TYPING: &[(&str, &str, &str)] = &[
     ("Nothing else", "", ""),
@@ -305,7 +318,16 @@ fn valid_locale(l: &str) -> bool {
 
 /// A keyboard layout code as the helper accepts it: two to eight lower-case letters.
 fn valid_layout(k: &str) -> bool {
-    (2..=8).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_lowercase())
+    let (layout, variant) = split_code(k);
+    (2..=8).contains(&layout.len())
+        && layout.bytes().all(|b| b.is_ascii_lowercase())
+        && variant.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && (!k.contains('(') || !variant.is_empty())
+}
+
+/// "de" is ("de", ""), "us(dvorak)" is ("us", "dvorak"): the way XKB writes a layout with its variant.
+fn split_code(code: &str) -> (&str, &str) {
+    code.strip_suffix(')').and_then(|c| c.split_once('(')).unwrap_or((code, ""))
 }
 
 /// The layouts in the system's own list (the `! layout` section of evdev.lst), as (code, name), sorted by name.
@@ -322,6 +344,51 @@ fn parse_layouts(lst: &str) -> Vec<(String, String)> {
     }
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// The keyboard from the installer, when the list has it. The list has no variants, so one is put into it.
+fn installed_layout(set: &str, compared: &str, layouts: &mut Vec<(String, String)>) -> Option<String> {
+    if !split_code(set).1.is_empty() {
+        layouts.insert(0, (set.into(), compared_row(compared, set)?[3].into()));
+    }
+    layouts.iter().any(|(c, _)| c == set).then(|| set.to_string())
+}
+
+/// What the sign-in and the desktop get. A keyboard this window did not type with comes second, behind the one the
+/// name and password were typed with: one without Latin letters, or one the window could not start again with.
+fn keyboards_to_set(chosen: &str, first: &str) -> String {
+    if chosen == first { chosen.into() } else { format!("{first},{chosen}") }
+}
+
+fn compared_row<'a>(list: &'a str, code: &str) -> Option<Vec<&'a str>> {
+    list.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|r| r.len() == 6 && (r[1], r[2]) == split_code(code))
+}
+
+/// The console keymap of a layout the setup can type with, from the image's compared list (system/nizho-keyboards).
+/// None for a layout without Latin letters: the username and most passwords can't be typed with it.
+fn keymap_of(list: &str, layout: &str) -> Option<String> {
+    compared_row(list, layout).map(|r| r[0].to_string())
+}
+
+/// The choices so far, for the setup that starts again with another keyboard (system/nizho-setup-profile). The first
+/// line is the keymap. The password is not among them.
+fn keep_choices(keymap: &str, choices: &[(&str, String)]) -> String {
+    let mut out = format!("{keymap}\n");
+    for (k, v) in choices {
+        out.push_str(&format!("{k}={}\n", v.replace('\n', " ")));
+    }
+    out
+}
+
+fn kept_choices(text: &str) -> std::collections::HashMap<String, String> {
+    text.lines().skip(1).filter_map(|l| l.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// The keyboard this window types with.
+fn typing_with() -> String {
+    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let layout = set("XKB_DEFAULT_LAYOUT").unwrap_or_else(|| "us".into());
+    match set("XKB_DEFAULT_VARIANT") { Some(v) => format!("{layout}({v})"), None => layout }
 }
 
 fn load_layouts() -> Vec<(String, String)> {
@@ -353,7 +420,7 @@ window, stack, .oobe-root, .oobe-page {{ background-color: {bg}; color: {fg}; }}
 .oobe-mono {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 12px; color: {faint}; }}
 
 .oobe-brand {{ font-size: 14px; font-weight: 600; color: {fg}; }}
-.oobe-step {{ font-size: 13px; color: {muted}; }}
+.oobe-step {{ font-size: 13px; color: {fg}; }}
 
 .oobe-title {{ font-family: 'Noto Serif', serif; font-size: 44px; font-weight: 500; color: {fg}; }}
 .oobe-sub {{ font-size: 17px; color: {muted}; }}
@@ -690,7 +757,7 @@ fn build_ui(app: &adw::Application) {
 
     // ── closing: "hello <name>" ───────────────────────────────────────────
     let (bye_row, bye_lbl) = typed_line();
-    let bye_sub = gtk4::Label::new(Some("Restarting into your desktop…"));
+    let bye_sub = gtk4::Label::new(Some("Restarting. If you chose a disk PIN or passphrase, type it once more."));
     bye_sub.add_css_class("oobe-hint");
     bye_sub.add_css_class("oobe-fade");
     let bye_box = gtk4::Box::new(gtk4::Orientation::Vertical, 40);
@@ -849,7 +916,7 @@ fn build_ui(app: &adw::Application) {
     pass_body.append(&label("At least 8 characters.", "oobe-note"));
     pages.add_named(
         &page(&label("Choose a password", "oobe-title"),
-              &label("You'll use it to sign in and to approve system changes.", "oobe-sub"), &pass_body),
+              &label("You'll use it to sign in and to approve system changes. This is not your disk PIN.", "oobe-sub"), &pass_body),
         Some("password"),
     );
 
@@ -1043,7 +1110,12 @@ fn build_ui(app: &adw::Application) {
     let lang_drop = gtk4::DropDown::from_strings(&lang_labels);
     lang_drop.add_css_class("oobe-field");
     a11y::name_drop_down(&lang_drop, "Language");
-    let layouts = Rc::new(load_layouts());
+    let compared = Rc::new(std::fs::read_to_string(std::env::var("NIZHO_KEYBOARDS").unwrap_or_else(|_| "/usr/share/nizho/keyboards.tsv".into())).unwrap_or_default());
+    // The keyboard chosen in the installer: this window types with it (system/nizho-keyboard-env.sh), so the password
+    // is typed with it too. A language then does not suggest another one.
+    let mut layouts = load_layouts();
+    let chosen = std::env::var("XKB_DEFAULT_LAYOUT").ok().and_then(|_| installed_layout(&typing_with(), &compared, &mut layouts));
+    let layouts = Rc::new(layouts);
     let layout_labels: Vec<String> = layouts.iter().map(|(c, n)| format!("{n} ({c})")).collect();
     let layout_refs: Vec<&str> = layout_labels.iter().map(|s| s.as_str()).collect();
     let kb_drop = gtk4::DropDown::from_strings(&layout_refs);
@@ -1057,7 +1129,7 @@ fn build_ui(app: &adw::Application) {
         let (kb_drop, layouts) = (kb_drop.clone(), layouts.clone());
         Rc::new(move |code: &str| if let Some(i) = layouts.iter().position(|(c, _)| c == code) { kb_drop.set_selected(i as u32); })
     };
-    pick_layout("us");
+    pick_layout(chosen.as_deref().unwrap_or("us"));
     let typing_labels: Vec<&str> = TYPING.iter().map(|t| t.0).collect();
     let typing_drop = gtk4::DropDown::from_strings(&typing_labels);
     typing_drop.add_css_class("oobe-field");
@@ -1066,12 +1138,21 @@ fn build_ui(app: &adw::Application) {
         let pick = pick_layout.clone();
         let typing_drop = typing_drop.clone();
         lang_drop.connect_selected_notify(move |d| if let Some(l) = LANGUAGES.get(d.selected() as usize) {
-            pick(l.2);
+            if chosen.is_none() { pick(l.2); }
             typing_drop.set_selected(typing_for(l.1));
         });
     }
     // One note at a time, so the page fits a 768 pixel high screen.
-    let lang_note = label("These apply from your first sign-in. You can change the language and layout later in Settings. How much of the desktop is translated depends on the language.", "oobe-note");
+    let lang_note = label(LANGUAGE_NOTE, "oobe-note");
+    {
+        let first = layouts.iter().find(|(c, _)| *c == typing_with()).map(|(_, n)| n.clone()).unwrap_or_else(typing_with);
+        let (note, layouts, compared) = (lang_note.clone(), layouts.clone(), compared.clone());
+        let say = move |d: &gtk4::DropDown| if let Some((code, _)) = layouts.get(d.selected() as usize) {
+            note.set_text(&keyboard_note(&compared, code, &typing_with(), &first));
+        };
+        say(&kb_drop);
+        kb_drop.connect_selected_notify(say);
+    }
     let typing_hint = label("", "oobe-note");
     typing_hint.set_visible(false);
     {
@@ -1095,6 +1176,18 @@ fn build_ui(app: &adw::Application) {
         let (d, layouts) = (kb_drop.clone(), layouts.clone());
         Rc::new(move || layouts.get(d.selected() as usize).map(|l| l.0.clone()).unwrap_or_else(|| "us".to_string()))
     };
+    // A password typed with one keyboard may not be the same keys on another.
+    let retype = Rc::new(Cell::new(false));
+    {
+        let (pass, conf, retype) = (pass_entry.clone(), conf_entry.clone(), retype.clone());
+        kb_drop.connect_selected_notify(move |_| {
+            if !pass.text().is_empty() || !conf.text().is_empty() {
+                pass.set_text("");
+                conf.set_text("");
+                retype.set(true);
+            }
+        });
+    }
     let lang_body = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     let row_label = |text: &str| { let l = label(text, "oobe-row-title"); l.set_margin_top(10); l };
     lang_body.append(&label("Language", "oobe-row-title"));
@@ -1207,7 +1300,7 @@ fn build_ui(app: &adw::Application) {
         b.set_child(Some(&col));
         b
     };
-    let phone_no = phone_choice("No", "KDE Connect's ports stay closed.");
+    let phone_no = phone_choice("No", "Phones can't connect to this computer with KDE Connect.");
     let phone_yes = phone_choice("Yes, link my phone", "Phones on networks you mark as home can connect to this computer.");
     phone_yes.set_group(Some(&phone_no));
     phone_no.set_active(true);
@@ -1337,7 +1430,7 @@ fn build_ui(app: &adw::Application) {
     root.add_named(&frame, Some("setup"));
 
     // ── navigation ────────────────────────────────────────────────────────
-    const ORDER: &[&str] = &["look", "accent", "name", "password", "computer", "zone", "language", "signin", "phone", "privacy", "wheel", "working"];
+    const ORDER: &[&str] = &["look", "accent", "language", "name", "password", "computer", "zone", "signin", "phone", "privacy", "wheel", "working"];
     let cur = Rc::new(Cell::new(0usize));
 
     // Privacy rows: Checking… while nizhod is asked (it may still be starting),
@@ -1352,7 +1445,10 @@ fn build_ui(app: &adw::Application) {
             }
             // Each line says what the setting does; only the status column says
             // whether it is in place. "Configured" is not a promise of protection.
+            let firewall = firewall_words(nizho_shell_common::send_port::is_open());
             for ((t, s), st) in PRIVACY_LINES.into_iter().zip(states) {
+                // The firewall is the one line that changes: a port Phone Transfer has open is named.
+                let s = if t == "Firewall" { firewall.as_str() } else { s };
                 let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
                 let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
                 dot.add_css_class("oobe-dot");
@@ -1462,11 +1558,13 @@ fn build_ui(app: &adw::Application) {
         let (phone_no, host_keep, host_own, ask, auto) = (phone_no.clone(), host_keep.clone(), host_own.clone(), ask.clone(), auto.clone());
         let (zone_drop, zone_refresh) = (zone_drop.clone(), zone_refresh.clone());
         let (accent_green, accent_blue) = (accent_green.clone(), accent_blue.clone());
+        let (retype, lang_drop) = (retype.clone(), lang_drop.clone());
         Rc::new(move |i: usize| {
             let from = cur.get();
             cur.set(i);
             let name = ORDER[i];
-            err.set_visible(false);
+            err.set_visible(name == "password" && retype.get());
+            if err.is_visible() { err.set_text("The keyboard changed, so type your password again."); }
             let busy = name == "working";
             step_lbl.set_visible(!busy);
             step_lbl.set_text(&format!("Step {} of {}", i + 1, ORDER.len() - 1));
@@ -1569,7 +1667,8 @@ fn build_ui(app: &adw::Application) {
             (name_entry.clone(), pass_entry.clone(), conf_entry.clone(), ask.clone(), dark.clone(), host_name.clone());
         let zone_name = zone_name.clone();
         let (language_value, keyboard_value, typing_value) = (language_value.clone(), keyboard_value.clone(), typing_value.clone());
-        let accent_name = accent_name.clone();
+        let (accent_name, retype, app) = (accent_name.clone(), retype.clone(), app.clone());
+        let (host_own, host_entry) = (host_own.clone(), host_entry.clone());
         let phone_wanted = phone_wanted.clone();
         let (vara_cb, git_cb, commit_name, commit_email) =
             (vara_cb.clone(), git_cb.clone(), commit_name.clone(), commit_email.clone());
@@ -1580,7 +1679,7 @@ fn build_ui(app: &adw::Application) {
             "look" => show(1),
             "accent" => show(2),
             "name" => {
-                if valid_username(&name_entry.text()) { show(3) } else {
+                if valid_username(&name_entry.text()) { show(4) } else {
                     fail("Start with a lowercase letter, then use letters, numbers, _ or -.");
                 }
             }
@@ -1588,18 +1687,38 @@ fn build_ui(app: &adw::Application) {
                 let (p, c) = (pass_entry.text().to_string(), conf_entry.text().to_string());
                 if p.chars().count() < 8 { fail("Use at least 8 characters.") }
                 else if p != c { fail("The passwords don't match.") }
-                else { show(4) }
+                else { retype.set(false); show(5) }
             }
             "computer" => {
-                if valid_hostname(&host_name()) { show(5) } else {
+                if valid_hostname(&host_name()) { show(6) } else {
                     fail("Start with a lowercase letter, then use letters, numbers or hyphens, up to 30 characters.");
                 }
             }
             "zone" => {
-                if valid_zone(&zone_name()) { show(6) } else { fail("Choose a time zone from the list.") }
+                if valid_zone(&zone_name()) { show(7) } else { fail("Choose a time zone from the list.") }
             }
             "language" => {
-                if valid_locale(&language_value()) && valid_layout(&keyboard_value()) { show(7) } else { fail("Choose a language and a keyboard layout from the lists.") }
+                let layout = keyboard_value();
+                if !valid_locale(&language_value()) || !valid_layout(&layout) {
+                    fail("Choose a language and a keyboard layout from the lists.");
+                    return;
+                }
+                // Another keyboard than this window types with: start again with it before anything is typed.
+                let keymap = keymap_of(&compared, &layout);
+                let file = std::env::var("NIZHO_SETUP_KEYBOARD_FILE").ok().filter(|f| !f.is_empty() && !preview);
+                if let (Some(keymap), Some(file), true) = (keymap, file, typing_with() != layout) {
+                    let text = keep_choices(&keymap, &[
+                        ("layout", layout), ("language", language_value()), ("typing", typing_value().into()),
+                        ("dark", dark.get().to_string()), ("accent", accent_name().into()), ("name", name_entry.text().into()),
+                        ("own-host", host_own.is_active().to_string()), ("host", host_entry.text().into()), ("zone", zone_name()),
+                        ("retype", retype.get().to_string()),
+                    ]);
+                    if std::fs::write(file, text).is_ok() {
+                        app.quit();
+                        return;
+                    }
+                }
+                show(3)
             }
             "signin" => {
                 if !(vara_cb.is_active() || git_cb.is_active()) {
@@ -1620,7 +1739,8 @@ fn build_ui(app: &adw::Application) {
                 show(11);
                 let host = host_name();
                 let zone = zone_name();
-                let (locale, keyboard, typing) = (language_value(), keyboard_value(), typing_value());
+                let (locale, typing) = (language_value(), typing_value());
+                let keyboard = keyboards_to_set(&keyboard_value(), &typing_with());
                 let accent = accent_name();
                 let phone = phone_wanted();
                 let user = name_entry.text().to_string();
@@ -1646,7 +1766,7 @@ fn build_ui(app: &adw::Application) {
                         Err(e) => {
                             busy.set(false);
                             show(10);
-                            fail(&format!("Couldn't create the account: {e}"));
+                            fail(&format!("Your account could not be made. Keep the same name and choose Finish setup again. If it fails again, photograph this: {e}"));
                         }
                     }
                 });
@@ -1733,7 +1853,38 @@ fn build_ui(app: &adw::Application) {
         })
     };
 
+    // Started again for another keyboard: the choices are there, and the next page follows.
+    let kept = std::env::var("NIZHO_SETUP_KEYBOARD_FILE").ok().filter(|f| !f.is_empty() && preview.is_none()).and_then(|f| {
+        let f = format!("{f}.now");
+        let text = std::fs::read_to_string(&f).ok()?;
+        let _ = std::fs::remove_file(&f);
+        Some(kept_choices(&text))
+    });
+    if let Some(kept) = &kept {
+        let get = |k: &str| kept.get(k).map(String::as_str).unwrap_or("");
+        if get("dark") == "false" { light_tile.set_active(true) } else { dark_tile.set_active(true) }
+        if get("accent") == "blue" { accent_blue.set_active(true) }
+        if let Some(i) = LANGUAGES.iter().position(|l| l.1 == get("language")) { lang_drop.set_selected(i as u32) }
+        if let Some(i) = TYPING.iter().position(|t| t.1 == get("typing")) { typing_drop.set_selected(i as u32) }
+        if let Some(i) = zones.iter().position(|z| z == get("zone")) { zone_drop.set_selected(i as u32) }
+        name_entry.set_text(get("name"));
+        host_entry.set_text(get("host"));
+        if get("own-host") == "true" { host_own.set_active(true) }
+        retype.set(get("retype") == "true");
+        begin();
+        if typing_with() == get("layout") {
+            pick_layout(get("layout"));
+            show(3);
+        } else {
+            // The list stays on the keyboard this window has, so that the sign-in gets the one the password is typed with.
+            pick_layout(&typing_with());
+            show(2);
+            fail("This keyboard could not be set. Choose another one.");
+        }
+    }
+
     match preview.as_deref() {
+        None if kept.is_some() => {}
         None | Some("hello") => {
             root.set_visible_child_name("hello");
             let hint = hint.clone();
@@ -1794,6 +1945,21 @@ fn build_ui(app: &adw::Application) {
             }
             app.quit();
         });
+    }
+}
+
+/// The firewall's line, which names the port Phone Transfer has open.
+fn firewall_words(transfer_port: bool) -> String {
+    nizho_shell_common::send_port::rejects(nizho_shell_common::FIREWALL_WORDS, transfer_port)
+}
+
+#[cfg(test)]
+mod firewall_tests {
+    #[test]
+    fn the_firewall_line_names_the_open_port_of_a_transfer() {
+        assert_eq!(super::firewall_words(false), nizho_shell_common::FIREWALL_WORDS);
+        let open = super::firewall_words(true);
+        assert!(open.contains(" while they are on, and one port that Phone Transfer has open now. "), "{open}");
     }
 }
 
@@ -1936,6 +2102,53 @@ mod language_tests {
     }
 
     #[test]
+    fn the_keyboard_of_the_installer_is_kept_when_the_list_has_it() {
+        let mut l = super::parse_layouts(LST);
+        assert_eq!(super::installed_layout("de", COMPARED, &mut l).as_deref(), Some("de"));
+        for none in ["", "xx", "de(zz)"] { assert_eq!(super::installed_layout(none, COMPARED, &mut l), None); }
+        assert_eq!(l.len(), 3);
+        // A variant, which the list does not have, is put into it.
+        assert_eq!(super::installed_layout("de(nodeadkeys)", COMPARED, &mut l).as_deref(), Some("de(nodeadkeys)"));
+        assert_eq!(l[0], ("de(nodeadkeys)".into(), "German (no dead keys)".into()));
+    }
+
+    const COMPARED: &str = "us\tus\t\tEnglish (US)\t<>\t\nde-nodeadkeys\tde\tnodeadkeys\tGerman (no dead keys)\t\t\nde\tde\t\tGerman\t\t\n";
+
+    #[test]
+    fn a_keyboard_without_latin_letters_comes_behind_the_one_that_types_the_password() {
+        let set = super::keyboards_to_set;
+        assert_eq!(set("ru", "us"), "us,ru");
+        assert_eq!(set("ru", "de(nodeadkeys)"), "de(nodeadkeys),ru");
+        // A Latin one the window could not start again with: the password was typed with the first, so it stays first.
+        assert_eq!((set("de", "us"), set("de(nodeadkeys)", "de(nodeadkeys)")), ("us,de".into(), "de(nodeadkeys)".into()));
+        assert!(super::other_keyboard_note("English (US)").contains("Alt and Shift"));
+        assert!(super::valid_layout("us(dvorak-intl)") && !super::valid_layout("us()") && !super::valid_layout("us(a;b)"));
+    }
+
+    #[test]
+    fn the_language_page_names_the_keyboard_the_password_is_typed_with() {
+        let note = |list: &str, chosen: &str, now: &str| super::keyboard_note(list, chosen, now, "English (US)");
+        let other = super::other_keyboard_note("English (US)");
+        assert_eq!((note(COMPARED, "de", "us"), note(COMPARED, "ru", "us")), (super::LANGUAGE_NOTE.to_string(), other.clone()));
+        // An image without the compared list can't start this window again with another keyboard.
+        assert_eq!((note("", "de", "us"), note("", "ru", "us")), (other.clone(), other));
+        // The one this window has already.
+        assert_eq!(note("", "us", "us"), super::LANGUAGE_NOTE);
+        assert_eq!(note(COMPARED, "us", "us"), super::LANGUAGE_NOTE);
+    }
+
+    #[test]
+    fn the_setup_starts_again_with_a_keyboard_it_can_type_with() {
+        assert_eq!(super::keymap_of(COMPARED, "de").as_deref(), Some("de"));
+        assert_eq!(super::keymap_of(COMPARED, "de(nodeadkeys)").as_deref(), Some("de-nodeadkeys"));
+        assert_eq!(super::keymap_of(COMPARED, "ru"), None);
+        let text = super::keep_choices("de", &[("layout", "de".into()), ("host", "a=b\nc".into())]);
+        assert_eq!(text.lines().next(), Some("de"));
+        let kept = super::kept_choices(&text);
+        assert_eq!((kept["layout"].as_str(), kept["host"].as_str(), kept.len()), ("de", "a=b c", 2));
+    }
+
+    #[test]
     fn locale_and_layout_names_follow_the_helper_rule() {
         for ok in ["en_US.UTF-8", "ta_IN.UTF-8", "fil_PH.UTF-8"] { assert!(super::valid_locale(ok), "{ok}"); }
         for bad in ["", "en_US", "EN_us.UTF-8", "en_US.UTF-8;reboot", "../x", "C", "en_US.UTF-8 "] { assert!(!super::valid_locale(bad), "{bad}"); }
@@ -2001,5 +2214,108 @@ mod phone_tests {
 If you say yes, phones can connect only on networks you mark as home. \
 On other networks the ports stay closed, but other devices there can still see that this computer runs KDE Connect. \
 You mark your home network, or change this, in Settings, Wi-Fi.");
+    }
+}
+
+#[cfg(test)]
+mod keyboard_page_tests {
+    use super::*;
+
+    fn wait(ms: u64) {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    /// Every widget of a type that is on screen.
+    fn on_screen<T: IsA<gtk4::Widget>>(w: &gtk4::Widget, out: &mut Vec<T>) {
+        if let Some(t) = w.downcast_ref::<T>().filter(|t| t.as_ref().is_mapped()) { out.push(t.clone()) }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            on_screen(&c, out);
+            child = c.next_sibling();
+        }
+    }
+
+    struct Setup(gtk4::Widget);
+    impl Setup {
+        fn start(app: &adw::Application) -> Setup {
+            for w in app.windows() { w.destroy() }
+            build_ui(app);
+            wait(300);
+            Setup(app.windows()[0].clone().upcast())
+        }
+        fn all<T: IsA<gtk4::Widget>>(&self) -> Vec<T> { let mut v = Vec::new(); on_screen(&self.0, &mut v); v }
+        fn says(&self, text: &str) -> bool { self.all::<gtk4::Label>().iter().any(|l| l.text() == text) }
+        fn press(&self, name: &str) {
+            self.all::<gtk4::Button>().iter().find(|b| b.label().as_deref() == Some(name)).expect(name).emit_clicked();
+            wait(700);
+        }
+        fn fields(&self) -> Vec<gtk4::PasswordEntry> { self.all() }
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_keyboard_comes_first_and_a_change_empties_the_password() {
+        let dir = std::env::temp_dir().join(format!("nizho-setup-keyboard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (list, file, now) = (dir.join("list"), dir.join("asked"), dir.join("asked.now"));
+        std::fs::write(&list, "us\tus\t\tEnglish (US)\t<>\t\nfr\tfr\t\tFrench\t\tshift\n").unwrap();
+        std::env::set_var("NIZHO_KEYBOARDS", &list);
+        std::env::set_var("NIZHO_SETUP_KEYBOARD_FILE", &file);
+        std::env::set_var("XKB_DEFAULT_LAYOUT", "fr");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gtk4::gio::Cancellable::NONE).expect("GTK display");
+        let choices = |layout: &str, retype: &str| keep_choices(layout, &[
+            ("layout", layout.into()), ("language", "fr_FR.UTF-8".into()), ("dark", "false".into()), ("name", "ann".into()), ("retype", retype.into())]);
+
+        // Started again for French: the next page is the name, step 4, with what was typed there.
+        std::fs::write(&now, choices("fr", "false")).unwrap();
+        let s = Setup::start(&app);
+        assert!(s.says("Step 4 of 11") && !now.exists());
+        assert!(s.all::<gtk4::Entry>().iter().any(|e| e.text() == "ann"));
+        s.press("Continue");
+        assert!(s.says("Step 5 of 11") && !s.says("The keyboard changed, so type your password again."));
+        for f in s.fields() { f.set_text("azerty99") }
+
+        // Back to the keyboard page, another layout: the password is empty and the reason is said.
+        s.press("Back");
+        s.press("Back");
+        assert!(s.says("Language and keyboard") && s.says("Step 3 of 11"));
+        let keyboard = s.all::<gtk4::DropDown>()[1].clone();
+        let french = keyboard.selected();
+        keyboard.set_selected(if french == 0 { 1 } else { 0 });
+        keyboard.set_selected(french);
+        s.press("Continue");
+        assert!(!file.exists(), "this window types French already");
+        s.press("Continue");
+        assert!(s.says("The keyboard changed, so type your password again."));
+        assert!(s.fields().len() == 2 && s.fields().iter().all(|f| f.text().is_empty()));
+
+        // From a US window to French: it asks to be started again, without the password in the file.
+        std::env::set_var("XKB_DEFAULT_LAYOUT", "us");
+        std::fs::write(&now, choices("us", "true")).unwrap();
+        let s = Setup::start(&app);
+        s.press("Continue");
+        assert!(s.says("The keyboard changed, so type your password again."), "also after the restart");
+        for f in s.fields() { f.set_text("secret-words") }
+        s.press("Back");
+        s.press("Back");
+        s.all::<gtk4::DropDown>()[1].set_selected(french);
+        s.press("Continue");
+        let asked = std::fs::read_to_string(&file).unwrap();
+        assert!(asked.starts_with("fr\nlayout=fr\n") && asked.contains("name=ann\n") && asked.contains("retype=true\n"), "{asked}");
+        assert!(!asked.contains("secret"));
+
+        // It could not be set: the page says so and does not ask again by itself.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&now, choices("fr", "false")).unwrap();
+        let s = Setup::start(&app);
+        assert!(s.says("Step 3 of 11") && s.says("This keyboard could not be set. Choose another one."));
+        s.press("Continue");
+        assert!(s.says("Step 4 of 11") && !file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

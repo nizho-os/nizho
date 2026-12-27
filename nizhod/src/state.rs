@@ -45,7 +45,10 @@ impl NizhodState {
                 self.hostname_privacy = false;
                 self.settings.retain(|e| e.id != "hostname");
             }
-            "ipv6" => self.ipv6_privacy = false,
+            "ipv6" => {
+                self.ipv6_privacy = false;
+                self.settings.retain(|e| e.id != "ipv6");
+            }
             "firewall" => {
                 self.firewall = false;
                 self.phone_link_at_home = false;

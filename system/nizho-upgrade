@@ -91,8 +91,10 @@ BUSY = "nizho-upgrade: this is already running"
 READY = "nizho-upgrade: downloaded, now getting it ready"
 
 NOTICE_TITLE = "Nizho went back to the version it had before"
-NOTICE_BODY = "{which} did not finish starting. It will not be downloaded again unless you ask for it in Updates."
-NOTICE_AGAIN = "{which} did not finish starting. It is downloaded once more if it is still the newest version."
+# Each version keeps its own /etc, and with it the password it had.
+OLD_PASSWORD = " If you changed your sign-in password after the update, the old one is valid again."
+NOTICE_BODY = "{which} did not finish starting. It will not be downloaded again unless you ask for it in Updates." + OLD_PASSWORD
+NOTICE_AGAIN = "{which} did not finish starting. It is downloaded once more if it is still the newest version." + OLD_PASSWORD
 
 
 def has_layered_packages(status):

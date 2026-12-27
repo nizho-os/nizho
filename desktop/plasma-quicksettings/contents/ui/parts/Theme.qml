@@ -22,6 +22,7 @@ QtObject {
     readonly property color okInk: dark ? "#07080e" : "#ffffff"
     readonly property color track: dark ? "#4a4e57" : "#c9d0d9"
     readonly property color warn: dark ? "#fbbf5c" : "#b45309"
+    readonly property color bad: dark ? "#ff8074" : "#b42318"     // something that did not work
     readonly property color btn: dark ? "#363a42" : "#e9ecf0"
     readonly property color disc: dark ? "#3b3f48" : "#dfe3e9"    // a tile's round icon when off
     readonly property color knob: dark ? "#f1f1f1" : "#ffffff"

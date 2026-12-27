@@ -1,5 +1,5 @@
 /*
-    Nizho Spaces: the virtual desktops as a hairline ridge. A click on a peak
+    Spaces: the virtual desktops as a hairline ridge. A click on a peak
     switches to that desktop. With a single desktop there is nothing to
     switch, so the widget hides itself.
 
@@ -22,6 +22,7 @@ PlasmoidItem {
                                               : PlasmaCore.Types.HiddenStatus
 
     TaskManager.VirtualDesktopInfo { id: vdi }
+    Go { id: go }
 
     fullRepresentation: Ridge {
         id: ridge
@@ -33,7 +34,7 @@ PlasmoidItem {
         lineColor: Qt.alpha(Kirigami.Theme.textColor, 0.7)
         // Light bar text means a dark bar, where the accent itself shows; a light bar takes the darker one.
         markColor: 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b > 0.5 ? acc.accent : acc.accentText
-        onActivated: function (index) { vdi.requestActivate(vdi.desktopIds[index]) }
+        onActivated: function (index) { go.to(index) }
         Layout.minimumWidth: implicitWidth
         Layout.preferredWidth: implicitWidth
     }

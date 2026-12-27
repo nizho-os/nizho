@@ -1,28 +1,38 @@
 //! nizho-hotspot: started by the session bus for org.nizho.Hotspot; exits when the hotspot is off.
 
-use nizho_hotspot::clock::BootClock;
-use nizho_hotspot::run::{count_joined, run_limited};
+use nizho_hotspot::clock::{BootClock, Clock};
+use nizho_hotspot::devices::{parse_joined, rules_held, Joined};
+use nizho_hotspot::run::run_limited;
 use nizho_hotspot::service::{run, Deps};
 use std::sync::Arc;
 use std::time::Duration;
 
 const HELPER: &str = "/usr/libexec/nizho-hotspot-devices";
 const BLOCKED: &str = "/etc/nizho/hotspot-blocked";
+const HELD: &str = "/run/nizho-hotspot-held";
 /// The helper ends itself after 30 seconds; this is a little more.
 const HELPER_LIMIT: Duration = Duration::from_secs(35);
 
 /// Devices that passed the password on that card, from the kernel's list (no root needed to read it).
-fn stations(interface: &str) -> Option<usize> {
+fn joined(interface: &str) -> Option<Vec<Joined>> {
     let plain = !interface.is_empty() && interface.len() <= 15
         && interface.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) && !interface.starts_with(['-', '.']);
     if !plain { return None; }
     let (code, out) = run_limited("/usr/sbin/iw", &["dev", interface, "station", "dump"], true, Duration::from_secs(10))?;
-    (code == 0).then(|| count_joined(&out))
+    (code == 0).then(|| parse_joined(&out))
 }
 
 /// 0: done. 4: the traffic rules are loaded and the deny list is not; still a start.
 fn apply() -> bool {
     matches!(run_limited("/usr/bin/pkexec", &[HELPER, "apply"], false, HELPER_LIMIT), Some((0, _)) | Some((4, _)))
+}
+
+/// `names`, `block MAC` or `unblock MAC`, and what it printed.
+fn helper(args: &[&str]) -> Option<(i32, String)> {
+    let mut all = vec![HELPER];
+    all.extend(args);
+    let (code, out) = run_limited("/usr/bin/pkexec", &all, true, HELPER_LIMIT)?;
+    Some((code, String::from_utf8_lossy(&out).into_owned()))
 }
 
 /// The login name of this account, from the account database (never from the environment).
@@ -65,8 +75,9 @@ fn main() -> std::process::ExitCode {
         let session = zbus::Connection::session().await.map_err(|_| nizho_hotspot::Error::Bus("the session bus"))?;
         let system = zbus::Connection::system().await.map_err(|_| nizho_hotspot::Error::Bus("the system bus"))?;
         run(session, system, Deps {
-            clock: BootClock, stations: Arc::new(stations), apply: Arc::new(apply), config, user,
-            blocked: BLOCKED.into(), exit_after: Duration::from_secs(5),
+            clock: BootClock, joined: Arc::new(joined), helper: Arc::new(helper), apply: Arc::new(apply),
+            book: config.with_file_name("hotspot-devices"), config, user,
+            blocked: BLOCKED.into(), held: Arc::new(|| rules_held(HELD.as_ref(), BootClock.now())), exit_after: Duration::from_secs(5),
         }).await
     });
     match result {

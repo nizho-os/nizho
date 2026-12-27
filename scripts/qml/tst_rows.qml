@@ -57,11 +57,20 @@ TestCase {
         var name = { id: "hostname", chosen: "yes", in_use: "asha-laptop" }
         compare(state("hostname", true, [name]), "Changed from default")
         compare(state("hostname", true, [{ id: "hostname", chosen: "no" }]), Rows.CONFIGURED)
+        // A port that was kept open, and one that is still asked about.
+        compare(state("firewall", true, [{ id: "firewall", chosen: "yes" }]), "Changed from default")
+        compare(state("firewall", false, [{ id: "firewall", chosen: "no" }]), Rows.ATTENTION)
         // No usable name, or a service that does not say.
         compare(state("hostname", false, [name]), Rows.ATTENTION)
         compare(state("hostname", undefined, [name]), Rows.UNAVAILABLE)
         compare(state("hostname", true, undefined), Rows.CONFIGURED)
         compare(state("firewall", true, [name]), Rows.CONFIGURED)
+        compare(state("ipv6", true, [name, { id: "ipv6", chosen: "yes", dev: "wlan0" }]), "Changed from default")
+        compare(state("ipv6", true, [{ id: "ipv6", chosen: "no", in_use: "on" }]), Rows.CONFIGURED)
+        // Set up, but this network has given no temporary address.
+        compare(state("ipv6", true, [{ id: "ipv6", chosen: "no", in_use: "none", dev: "wlan0" }]), "No temporary address")
+        compare(state("ipv6", true, [{ id: "ipv6", chosen: "no", in_use: "none" }, { id: "ipv6", chosen: "yes" }]), "Changed from default")
+        compare(state("ipv6", false, [{ id: "ipv6", chosen: "yes" }]), Rows.ATTENTION)
         compare(state("dns", "Encrypted", [dns({ encrypted: "yes" })]), "Changed from default")
         compare(state("dns", "ForcedPlaintext", [dns({})]), "Changed, not encrypted")
         compare(state("dns", "ForcedPlaintext", [dns({ here: "allowed" }), dns({ encrypted: "yes" })]), "Changed, not encrypted")
@@ -74,9 +83,29 @@ TestCase {
         compare(state("dns", "ForcedPlaintext", []), "Changed, not encrypted")
         compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", test: "answered" }]), "Changed, not encrypted")
         compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", test: "failed" }]), Rows.ATTENTION)
+        // Two networks: more than one server is asked, or nobody can tell which one is to be.
+        compare(state("dns", "ForcedPlaintext", [dns({ beside_network: "yes" })]), Rows.ATTENTION)
+        compare(state("dns", "Encrypted", [dns({ here_own: "", decides: "unknown" })]), Rows.ATTENTION)
+        compare(state("dns", "Encrypted", [dns({ here_own: "", decides: "no" })]), Rows.CONFIGURED)
         // Asked beside a VPN that brings its own DNS server.
         compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", beside_vpn: "yes" }]), Rows.ATTENTION)
     }
+    function test_a_missing_choice_is_to_be_decided_and_no_fault() {
+        var gone = { id: "hostname", chosen: "no", in_use: "nizho", missing: "asha-laptop" }
+        compare(state("hostname", true, [gone]), "Your choice is missing")
+        compare(state("hostname", false, [gone]), Rows.ATTENTION)
+        compare(state("dns", "Encrypted", [gone]), Rows.CONFIGURED)
+        compare(state("dns", "Encrypted", [{ id: "dns", chosen: "no", missing: "allowed" }]), Rows.MISSING)
+        var st = all(Rows.CONFIGURED)
+        st[2] = Rows.MISSING
+        compare(Rows.level(st), "changed")
+        compare(Rows.words(st), "5 of 6 in place, 1 to decide")
+        compare(Rows.singleOut(st), "")
+        st[0] = Rows.MISSING; st[3] = Rows.CHANGED; st[5] = Rows.ATTENTION
+        compare(Rows.words(st), "2 of 6 in place, 1 changed, 2 to decide, 1 needs attention")
+        compare(Rows.singleOut(st), "Firewall")
+    }
+
     function test_changed_is_counted_apart() {
         var st = all(Rows.CONFIGURED)
         compare(Rows.level(st), "ok")

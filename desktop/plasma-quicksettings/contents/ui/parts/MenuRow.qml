@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import "../MenuText.js" as M
 
 Press {
     id: row
@@ -24,8 +25,8 @@ Press {
         x: 50
         anchors.verticalCenter: parent.verticalCenter
         width: parent.width - x - 48
-        Label { width: parent.width; text: row.title; font.weight: Font.Medium; color: row.t.hi }
-        Label { width: parent.width; visible: row.detail !== ""; text: row.detail; px: 12; color: row.t.lo }
+        Label { width: parent.width; text: M.plain(row.title); font.weight: Font.Medium; color: row.t.hi }
+        Label { width: parent.width; visible: row.detail !== ""; text: M.plain(row.detail); px: 12; color: row.t.lo }
     }
     Icon { x: parent.width - 30; anchors.verticalCenter: parent.verticalCenter; name: row.arrow; size: 16; color: row.t.lo }
     FocusRing { t: row.t; visible: row.visualFocus }

@@ -29,7 +29,8 @@ class SleepAgain(unittest.TestCase):
     def run_it(self, lid, up=1000):
         (self.dir / "uptime").write_text(f"{up}.12 5.0\n")
         env = {"PATH": f"{self.dir}:/usr/bin:/bin", "LID": lid, "CALLS": str(self.dir / "calls"), "NIZHO_SLEEP_WAIT": "0",
-               "NIZHO_SLEEP_COUNT": str(self.dir / "count"), "NIZHO_UPTIME": str(self.dir / "uptime")}
+               "NIZHO_SLEEP_COUNT": str(self.dir / "count"), "NIZHO_UPTIME": str(self.dir / "uptime"),
+               "NIZHO_SLEEP_FAILED": str(self.dir / "failed")}
         return subprocess.run(["sh", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=10)
 
     def calls(self):
@@ -54,6 +55,23 @@ class SleepAgain(unittest.TestCase):
         self.assertEqual(len(self.calls()), 3)
         self.run_it("true", 1301)
         self.assertEqual(len(self.calls()), 4)
+
+    def test_giving_up_leaves_a_mark_for_the_desktop_to_tell_the_person(self):
+        """nizho-priority shows one notification for it at the next use of the desktop (sleepfail.rs)."""
+        failed = self.dir / "failed"
+        for up in (1000, 1020, 1040):
+            self.run_it("true", up)
+            self.assertFalse(failed.exists(), "still trying")
+        self.assertIn("staying awake", self.run_it("true", 1060).stdout)
+        self.assertEqual(failed.read_text(), "1060\n")
+        self.assertEqual(failed.stat().st_mode & 0o777, 0o644)
+        # With the lid open nothing failed in a closed lid: no new mark.
+        failed.unlink()
+        self.run_it("false", 1070)
+        self.assertFalse(failed.exists())
+        text = (ROOT / "nizho-shell/nizho-priority/src/sleepfail.rs").read_text()
+        self.assertIn('"/run/nizho-sleep-failed"', text)
+        self.assertIn('"This computer could not go to sleep and stayed on while the lid was closed."', text)
 
     def test_a_broken_count_starts_over(self):
         (self.dir / "count").write_text("x y\n")

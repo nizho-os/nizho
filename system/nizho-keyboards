@@ -1,0 +1,180 @@
+#!/usr/bin/python3 -I
+"""Nizho: the keyboards that type the same letters in the installer and at the disk PIN question.
+
+    nizho-keyboards > /usr/share/nizho/keyboards.tsv      (the image build does this)
+
+The disk PIN is typed twice in a computer's life by two different programs. In the installer cage uses an XKB layout.
+At the start the kernel's console uses a kbd keymap, named on the kernel command line. If the two disagree about one
+key, the PIN is right in the installer and wrong at every start. So this compares them key by key, plain, with Shift
+and with AltGr, and lists only the keyboards on which every plain letter, every digit, the space and the dash agree.
+
+One line per keyboard, columns separated by tabs:
+    console keymap, XKB layout, XKB variant, name, signs not to use, "shift" if the digits need the Shift key
+"Signs not to use" are ASCII signs that come out differently on some key, or come only from a dead key: the console and
+the desktop combine those by different tables.
+
+The names come from xkeyboard-config's own list. kbd's xkb/ keymaps are named after the XKB layout they were made from.
+loadkeys is asked for a keymap by its name, as systemd-vconsole-setup does at the start, so it is the same file.
+Not looked at: Caps Lock, the number pad, and keyboards that send other key codes.
+"""
+import ctypes
+import os
+import re
+import string
+import subprocess
+import sys
+
+KBD = "/usr/lib/kbd/keymaps/xkb"
+RULES = "/usr/share/X11/xkb/rules/evdev.lst"
+# The build stops when one of these is missing: then something in kbd or xkeyboard-config has changed.
+NEEDED = ("us", "gb", "de", "fr", "es", "it", "pt", "br", "ch", "be", "se", "no", "dk", "fi", "pl", "cz", "tr")
+LETTERS = string.ascii_letters + string.digits + " -"          # the dash is in the recovery key
+# Linux key codes of the keys that type something: the main block, without the number pad.
+KEYS = [*range(2, 14), *range(16, 28), *range(30, 42), 43, *range(44, 54), 57, 86, 89, 124]
+SHIFT, ALTGR = 42, 100
+LEVELS = {0: (), 1: (SHIFT,), 2: (ALTGR,), 3: (SHIFT, ALTGR)}      # the console's own numbers for these tables
+# What a dead key followed by the space bar gives.
+DEAD = {0xfe50: "`", 0xfe51: "'", 0xfe52: "^", 0xfe53: "~", 0xfe57: '"'}
+
+
+def names(rules):
+    """{(layout, variant): name} from evdev.lst."""
+    out, section = {}, ""
+    for line in rules.splitlines():
+        if line.startswith("! "):
+            section = line[2:].strip()
+            continue
+        code, _, rest = line.strip().partition(" ")
+        rest = rest.strip()
+        if section == "layout" and rest:
+            out[code, ""] = rest
+        elif section == "variant" and ":" in rest:
+            layout, _, name = rest.partition(":")
+            out[layout.strip(), code] = name.strip()
+    return out
+
+
+def split_name(keymap, known):
+    """The XKB layout and variant a keymap of kbd's xkb/ folder was made from, or None."""
+    if (keymap, "") in known:
+        return keymap, ""
+    for i, sign in enumerate(keymap):
+        if sign == "-" and (keymap[:i], keymap[i + 1:]) in known:
+            return keymap[:i], keymap[i + 1:]
+    return None
+
+
+def parse_bkeymap(data):
+    """{(level, key): character, or None} from `loadkeys -u -b`."""
+    if not data.startswith(b"bkeymap"):
+        return None
+    tables, at = {}, 7 + 256
+    for number in range(256):
+        if data[7 + number]:
+            tables[number] = [int.from_bytes(data[at + 2 * k:at + 2 * k + 2], "little") for k in range(128)]
+            at += 256
+    out = {}
+    for level in LEVELS:
+        for key in KEYS:
+            value = tables[level][key] if level in tables else 0
+            kind, low = value >> 8, value & 0xff
+            if kind in (0, 11):                 # KT_LATIN, KT_LETTER
+                out[level, key] = chr(low) if low else None
+            elif 0x10 <= kind:                  # Unicode, kept as value ^ 0xf000
+                out[level, key] = chr(value ^ 0xf000)
+            else:                               # dead keys and everything that types nothing
+                out[level, key] = None
+    return out
+
+
+def console(keymap):
+    result = subprocess.run(["loadkeys", "-u", "-b", keymap], capture_output=True, stdin=subprocess.DEVNULL)
+    return parse_bkeymap(result.stdout) if result.returncode == 0 else None
+
+
+class RuleNames(ctypes.Structure):
+    _fields_ = [(k, ctypes.c_char_p) for k in ("rules", "model", "layout", "variant", "options")]
+
+
+def desktop_reader():
+    """A function (layout, variant) -> {(level, key): character, ("dead", sign) or None}, as cage reads the keys."""
+    lib = ctypes.CDLL("libxkbcommon.so.0")
+    pointer = ctypes.c_void_p
+    for function, result, arguments in (
+            ("xkb_context_new", pointer, [ctypes.c_int]),
+            ("xkb_context_set_log_level", None, [pointer, ctypes.c_int]),
+            ("xkb_keymap_new_from_names", pointer, [pointer, pointer, ctypes.c_int]),
+            ("xkb_keymap_unref", None, [pointer]),
+            ("xkb_state_new", pointer, [pointer]),
+            ("xkb_state_unref", None, [pointer]),
+            ("xkb_state_update_key", ctypes.c_int, [pointer, ctypes.c_uint32, ctypes.c_int]),
+            ("xkb_state_key_get_one_sym", ctypes.c_uint32, [pointer, ctypes.c_uint32]),
+            ("xkb_keysym_to_utf32", ctypes.c_uint32, [ctypes.c_uint32])):
+        getattr(lib, function).restype = result
+        getattr(lib, function).argtypes = arguments
+    context = lib.xkb_context_new(0)
+    lib.xkb_context_set_log_level(context, 0)
+
+    def read(layout, variant):
+        # No rules, model or options: cage passes none either, so libxkbcommon's own defaults are used.
+        wanted = RuleNames(None, None, layout.encode(), variant.encode(), None)
+        keymap = lib.xkb_keymap_new_from_names(context, ctypes.byref(wanted), 0)
+        if not keymap:
+            return None
+        out = {}
+        for level, held in LEVELS.items():
+            state = lib.xkb_state_new(keymap)
+            for key in held:
+                lib.xkb_state_update_key(state, key + 8, 1)
+            for key in KEYS:
+                sym = lib.xkb_state_key_get_one_sym(state, key + 8)
+                code = lib.xkb_keysym_to_utf32(sym)
+                out[level, key] = ("dead", DEAD.get(sym, "")) if 0xfe50 <= sym <= 0xfe93 else chr(code) if code else None
+            lib.xkb_state_unref(state)
+        lib.xkb_keymap_unref(keymap)
+        return out
+    return read
+
+
+def compare(desktop, start):
+    """(signs not to use, whether digits need Shift), or None if the keyboard can't be offered."""
+    unsafe, typed = set(), {}
+    for (level, key), sign in desktop.items():
+        if isinstance(sign, tuple):
+            unsafe.update(sign[1])
+        elif sign and " " <= sign <= "~":
+            typed.setdefault(sign, set()).add(level)
+            if start[level, key] != sign:
+                unsafe.add(sign)
+    if any(c not in typed or c in unsafe for c in LETTERS):
+        return None
+    return "".join(sorted(unsafe)), all(0 not in typed[d] for d in string.digits)
+
+
+def rows(keymaps, known, start_of, desktop_of):
+    for keymap in keymaps:
+        parts = split_name(keymap, known)
+        if not parts:
+            continue
+        start, desktop = start_of(keymap), desktop_of(*parts)
+        verdict = compare(desktop, start) if start and desktop else None
+        if verdict:
+            yield keymap, *parts, known[parts], verdict[0], "shift" if verdict[1] else ""
+
+
+def main():
+    with open(RULES, encoding="utf-8") as f:
+        known = names(f.read())
+    keymaps = sorted(re.sub(r"\.map(\.gz)?$", "", n) for n in os.listdir(KBD))
+    found = sorted(rows(keymaps, known, console, desktop_reader()), key=lambda row: row[3].casefold())
+    missing = [n for n in NEEDED if n not in [row[0] for row in found]]
+    if missing:
+        print(f"nizho-keyboards: no keyboard could be verified for: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    for row in found:
+        print("\t".join(row))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

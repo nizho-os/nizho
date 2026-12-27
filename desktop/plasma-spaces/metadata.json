@@ -7,11 +7,11 @@
             }
         ],
         "Category": "Windows and Tasks",
-        "Description": "Virtual desktops as a hairline ridge: one peak per desktop, a ring and dot on the current one",
+        "Description": "Your spaces (virtual desktops) as a thin line with one peak each. Click a peak to go there.",
         "Icon": "view-grid",
         "Id": "org.nizho.spaces",
         "License": "GPL-3.0-or-later",
-        "Name": "Nizho Spaces",
+        "Name": "Spaces",
         "Website": "https://github.com/nizho-os/nizho"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

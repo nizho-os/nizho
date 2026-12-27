@@ -28,7 +28,7 @@ Press {
         !net ? "" : net.wired ? i18n("Cable connected")
             : !net.hasWifi ? (net.hasWired ? i18n("Cable not connected") : i18n("No network adapter found"))
             : !net.wifiOn ? i18n("Wi-Fi off")
-            : net.wifiName === "" ? i18n("Wi-Fi not connected") : i18n("Wi-Fi: %1", net.wifiName),
+            : net.wifiName === "" ? i18n("Wi-Fi not connected") : i18n("Wi-Fi: %1", M.plain(net.wifiName) || i18n("Unnamed network")),
         !sound || !sound.hasOutput ? i18n("No sound output") : sound.muted ? i18n("Sound muted") : i18n("Volume %1%", sound.percent),
         !hasBattery ? "" : battery.charging ? i18n("Battery %1%, charging", battery.percent) : i18n("Battery %1%", battery.percent),
         caps ? i18n("Caps Lock on") : "",

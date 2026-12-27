@@ -723,12 +723,20 @@ Window {
     }
 
     // The way that needs no dragging: the files come with the click, so the options are there at once.
-    Text { textFormat: Text.PlainText;
+    Rectangle {
+        objectName: "otherWay"
         visible: win.placed && win.formats.length === 0 && win.files.length === 0
         opacity: ring.opacity
-        x: Math.max(8, Math.min(win.width - width - 8, win.cx - width / 2)); y: win.cy + win.outerR + 12 + 34 + 10
-        color: win.muted; font.pixelSize: 12
-        text: win.edit ? "Or right-click a file (or press the Menu key) and choose Edit with the edit wheel"
-                       : "Or right-click a file (or press the Menu key) and choose Convert with the format wheel"
+        x: Math.max(8, Math.min(win.width - width - 8, win.cx - width / 2)); y: win.cy + win.outerR + 12 + 34 + 6
+        width: otherWay.implicitWidth + 28; height: 34; radius: 17
+        antialiasing: true
+        color: win.surface; border.color: win.rim
+        Text { textFormat: Text.PlainText;
+            id: otherWay
+            anchors.centerIn: parent
+            color: win.idleInk; font.pixelSize: 12
+            text: win.edit ? "Or right-click a file (or press the Menu key) and choose Edit with the edit wheel"
+                           : "Or right-click a file (or press the Menu key) and choose Convert with the format wheel"
+        }
     }
 }

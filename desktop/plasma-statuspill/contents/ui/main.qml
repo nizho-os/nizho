@@ -28,6 +28,8 @@ PlasmoidItem {
 
     // The user's accent for the focus ring, re-read when the popup opens or the pill gains focus.
     Accent { id: acc }
+    // Whether this bar hides, as chosen in Settings or with Crest's "Show top bar".
+    BarChoice {}
     onExpandedChanged: if (expanded) acc.refresh()
     preferredRepresentation: compactRepresentation
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
@@ -72,7 +74,8 @@ PlasmoidItem {
     }
     // The mark of a changed setting: a hollow ring in a softer text colour.
     readonly property color ring: Qt.alpha(Kirigami.Theme.textColor, 0.65)
-    readonly property real ringWidth: Math.round(1.5 * Screen.devicePixelRatio) / Screen.devicePixelRatio
+    readonly property real ringWidth: Math.round(1.5 * dpr) / dpr
+    readonly property real dpr: root.Window.window ? root.Window.window.devicePixelRatio : 1   // not the screen's, see Hairline.qml
     readonly property color dot: level === "ok" ? Kirigami.Theme.positiveTextColor : level === "partial" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
 
     // nizhod's settings, read over D-Bus (no process is started). nizhod sends no change signals, so a timer asks again.
@@ -119,6 +122,8 @@ PlasmoidItem {
     // plasmashell 6.8): Plasma keeps it at 1 ms. Treat 0 or 1 as reduced motion.
     readonly property bool reduceMotion: Kirigami.Units.longDuration <= 1
     readonly property string runScreen: capWatch.registered ? String(capProps.properties.RunScreen || "") : ""
+    // Dot style: the marks are pixel icons, so the run animation (which lands on an 8 px dot) is off.
+    readonly property bool dotStyle: Plasmoid.configuration.dotStyle === true
     readonly property int runInMs: Number(capProps.properties.RunInMs) || 320
 
     // Every program a widget starts goes through this helper: apps get a systemd unit of their own and print
@@ -149,9 +154,11 @@ PlasmoidItem {
 
         Item {   // the pill itself: only this part opens the panel
             id: capsule
+            // A 36px bar leaves a widget 22px: the pill keeps its 28 and stands past that, as far above as below.
+            y: Math.round((pill.height - height) / 2)
             width: pill.capsuleW; height: pill.h
             Rectangle {
-                anchors.centerIn: parent; width: parent.width; height: Math.min(parent.height - 4, Kirigami.Units.gridUnit * 1.9); radius: height / 2
+                anchors.centerIn: parent; width: parent.width; height: Math.min(Math.max(28, parent.height - 4), Kirigami.Units.gridUnit * 1.9); radius: height / 2
                 color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.36)
                 border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
                 Row {
@@ -167,7 +174,7 @@ PlasmoidItem {
         // Where the dot row ends, told to nizho-privacy-dots so the run animation lands on it. The pill's right
         // edge stays put while it grows (a spacer sits left of the search box), so repeats are just skipped.
         property bool anchorOk: false   // the detector accepted our last anchor
-        readonly property bool runsHere: anchorOk && !root.reduceMotion && root.runScreen !== "" && root.runScreen === Screen.name
+        readonly property bool runsHere: anchorOk && !root.reduceMotion && !root.dotStyle && root.runScreen !== "" && root.runScreen === Screen.name
         property string lastAnchor: ""
         property string anchoredScreen: ""
         function clearAnchor(screen) {
@@ -180,7 +187,7 @@ PlasmoidItem {
             const w = pill.Window.window
             if (!capWatch.registered || !w) return
             const p = pill.mapToItem(null, pill.width, pill.height / 2)
-            const a = A.args(Screen.name, p.x, p.y, w.width, w.height, !root.reduceMotion)
+            const a = A.args(Screen.name, p.x, p.y, w.width, w.height, !root.reduceMotion && !root.dotStyle)
             const k = A.key(a)
             if (a === null || k === lastAnchor) return
             lastAnchor = k
@@ -214,7 +221,7 @@ PlasmoidItem {
             readonly property bool anyVisible: camDot.held || micDot.held || scrDot.held
             readonly property real fullW: pill.gap + 1 + pill.gap + row.implicitWidth
             readonly property real targetW: anyVisible ? fullW : 0
-            x: capsule.width; height: pill.h
+            x: capsule.width; y: capsule.y; height: pill.h
             width: widthSpring.value
             visible: anyVisible
             clip: true
@@ -233,16 +240,16 @@ PlasmoidItem {
             }
             Accessible.role: Accessible.StaticText
             Accessible.name: tip
-            Rectangle {
-                x: pill.gap; width: 1; height: Kirigami.Units.gridUnit * 0.9; anchors.verticalCenter: parent.verticalCenter
+            Hairline {
+                x: pill.gap; upright: true; height: Kirigami.Units.gridUnit * 0.9; anchors.verticalCenter: parent.verticalCenter
                 color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.25)
             }
             Row {
                 id: row
                 x: pill.gap + 1 + pill.gap; spacing: 5; anchors.verticalCenter: parent.verticalCenter
-                CaptureDot { id: camDot; kind: "camera"; shown: root.captureKinds.indexOf("camera") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
-                CaptureDot { id: micDot; kind: "microphone"; shown: root.captureKinds.indexOf("microphone") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
-                CaptureDot { id: scrDot; kind: "screen"; shown: root.captureKinds.indexOf("screen") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
+                CaptureDot { id: camDot; kind: "camera"; iconMode: root.dotStyle; shown: root.captureKinds.indexOf("camera") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
+                CaptureDot { id: micDot; kind: "microphone"; iconMode: root.dotStyle; shown: root.captureKinds.indexOf("microphone") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
+                CaptureDot { id: scrDot; kind: "screen"; iconMode: root.dotStyle; shown: root.captureKinds.indexOf("screen") >= 0; runsHere: pill.runsHere; runInMs: root.runInMs }
             }
         }
     }
@@ -288,8 +295,8 @@ PlasmoidItem {
                     Layout.fillWidth: true
                     implicitHeight: Math.round(Kirigami.Units.smallSpacing * 1.5)
                     radius: height / 2
-                    border { width: R.isChanged(modelData) ? root.ringWidth : 0; color: root.ring; pixelAligned: false }
-                    color: R.isChanged(modelData) ? "transparent" : modelData === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
+                    border { width: R.hasRing(modelData) ? root.ringWidth : 0; color: root.ring; pixelAligned: false }
+                    color: R.hasRing(modelData) ? "transparent" : modelData === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
                          : modelData === R.ATTENTION || modelData === R.NOT_SET ? Kirigami.Theme.neutralTextColor
                          : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
                 }
@@ -332,14 +339,14 @@ PlasmoidItem {
                             implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth
                         }
                         Rectangle {
-                            visible: R.isChanged(root.states[index])
+                            visible: R.hasRing(root.states[index])
                             implicitWidth: Math.round(Kirigami.Units.iconSizes.small * 0.6); implicitHeight: implicitWidth; radius: width / 2
                             color: "transparent"
                             border { width: root.ringWidth; color: root.ring; pixelAligned: false }
                         }
                         Text {
                             text: root.states[index]
-                            color: root.states[index] === R.CONFIGURED || R.isChanged(root.states[index]) ? Kirigami.Theme.textColor : root.colorFor(root.states[index])
+                            color: root.states[index] === R.CONFIGURED || R.hasRing(root.states[index]) ? Kirigami.Theme.textColor : root.colorFor(root.states[index])
                             font: Kirigami.Theme.smallFont
                         }
                     }

@@ -26,10 +26,21 @@ FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS shell-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel gtk4-layer-shell-devel libadwaita-devel rust cargo gcc pkgconf-pkg-config
 COPY nizho-shell/ /build/
 WORKDIR /build
-RUN cargo build --locked --release
+# Quick Share in the "Send to phone" window: 0 leaves it out, and the window has only the browser page. image.yml
+# sets 1 for test/** branches. What only that way needs goes into /quick, which is empty without it.
+ARG NIZHO_QUICK_SHARE=0
+RUN mkdir -p /quick/usr/libexec && \
+    case "$NIZHO_QUICK_SHARE" in \
+      0) cargo build --locked --release ;; \
+      1) cargo build --locked --release --workspace --features nizho-send/quick-share && \
+         install -m 755 target/release/nizho-send-quick /quick/usr/libexec/ && \
+         install -D -m 644 -t /quick/usr/share/licenses/nizho-send-quick/ \
+           nizho-send-quick/NOTICE.md nizho-send-quick/THIRD-PARTY-LICENSES.txt ;; \
+      *) echo "NIZHO_QUICK_SHARE must be 0 or 1" >&2; exit 1 ;; \
+    esac
 
 # App Library (binary nizho-capsule) is its own public repository, built from an exact commit.
-# The commit is on main and has no tag; source-ref there is for people only.
+# The commit has no tag; source-ref there names its branch and is for people only.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS applib-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q gtk4-devel libadwaita-devel rust cargo gcc git pkgconf-pkg-config
 COPY integrations/app-library/source-revision /integration/source-revision
@@ -90,8 +101,8 @@ RUN cmake -S /build -B /build/out -DCMAKE_BUILD_TYPE=Release -DNIZHO_MOTION_DIR=
 # The edit window (convert/edit): crop, black out, annotate, background, trim, split, beep.
 COPY convert/edit/ /build-edit/
 RUN cmake -S /build-edit -B /build-edit/out -DCMAKE_BUILD_TYPE=Release -DNIZHO_MOTION_DIR=/build-motion && cmake --build /build-edit/out -j"$(nproc)"
-# Pastes what was picked in the clipboard history, Meta + V (desktop/clipboard/).
-COPY desktop/clipboard/nizho-paste.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
+# Pastes what was picked in the clipboard history, Meta + V; and the copied picture for Crest (desktop/clipboard/).
+COPY desktop/clipboard/nizho-paste.c desktop/clipboard/nizho-copied.c desktop/clipboard/build.sh desktop/clipboard/patch-popup.sh /build-paste/
 RUN sh /build-paste/build.sh /build-paste/nizho-paste
 # Crest, the tab at the top edge of each screen (desktop/nizho-crest). QML is read from /usr/share/nizho-crest/qml at run time.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q qt6-qtsvg-devel
@@ -129,6 +140,15 @@ RUN git clone --quiet --depth 1 --branch "$VARA_TAG" https://github.com/thulasir
     cd /src && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VARA_TAG#v}" -o /out/vara ./cmd/vara && \
     cp -r /src/web /out/hub && rm -f /out/hub/README.md
 
+# The Dot style's icons: rounded monochrome tiles (desktop/nizho-icons-dot/make-dot-icons.py) from vendored pixelarticons
+# glyphs (MIT), as two icon themes. Only python3 is needed. No Firefox/Mozilla name and no symlink may appear.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS dot-icons-builder
+RUN dnf install -y -q --setopt=retries=25 python3
+COPY desktop/nizho-icons-dot/ /src/
+RUN python3 -I /src/make-dot-icons.py /src/glyphs /src/icons.tsv /out && \
+    test -f /out/Nizho-Dot/scalable/apps/nizho-settings.svg && test -f /out/Nizho-Dot-Dark/scalable/apps/nizho-settings.svg && \
+    ! find /out \( -iname '*firefox*' -o -iname 'org.mozilla*' \) | grep -q . && [ -z "$(find /out -type l)" ]
+
 # Staging stages for the small, often-edited files and the built binaries,
 # laid out at their final paths. Each COPY into the 11 GB bootc image costs
 # about a minute and a half (the layer diff walks the whole image), so the
@@ -155,7 +175,20 @@ RUN python3 /src/make-assets.py /src /out && \
        /out/lineL.png /out/lineR.png /out/o0.png /out/s0.png /out/s27.png /out/a152.png && \
     ! grep -q '@FRAMES@' /out/nizho.script
 
+# The Dot style's wallpapers: the two ribbons drawn as round dots (desktop/wallpapers/make-dot.py), one picture per
+# screen shape, as KDE wallpaper packages. Only Pillow is needed. Each package must hold exactly 8 jpg and no symlink.
+FROM docker.io/library/fedora:${FEDORA_VERSION} AS dot-wallpaper-builder
+RUN dnf install -y -q --setopt=retries=25 python3-pillow
+COPY desktop/wallpapers/make-dot.py /src/make-dot.py
+RUN for look in Light Dark; do \
+      l=$(echo $look | tr A-Z a-z); d=/out/Nizho-Dot-$look; \
+      python3 -I /src/make-dot.py $d/contents/images $l && \
+      printf '{"KPlugin":{"Id":"Nizho-Dot-%s","Name":"Nizho Dot %s","License":"GPL-3.0-or-later","Authors":[{"Name":"Nizho"}]}}\n' "$look" "$look" > $d/metadata.json && \
+      [ "$(find $d/contents/images -maxdepth 1 -name '*.jpg' | wc -l)" = 8 ] && [ -z "$(find $d -type l)" ] || { echo "wallpaper package Nizho-Dot-$look: want exactly 8 jpg and no symlink" >&2; exit 1; }; \
+    done
+
 FROM scratch AS files
+COPY --from=dot-wallpaper-builder /out/ /usr/share/wallpapers/
 COPY --from=archon-builder /archon/target/release/archon /usr/bin/archon
 COPY --from=archon-builder /service/target/release/nizho-archon-service /usr/libexec/nizho-archon-service
 COPY archon-service/archon-service.service /usr/lib/systemd/system/archon-service.service
@@ -185,6 +218,9 @@ COPY system/nizho-phone-link /usr/libexec/nizho-phone-link
 COPY system/polkit/org.nizho.phone-link.policy /usr/share/polkit-1/actions/org.nizho.phone-link.policy
 COPY system/nizho-home-network /usr/libexec/nizho-home-network
 COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org.nizho.home-network.policy
+# Phone Transfer: opens one port on the firewall for the file being sent (nizho-shell/nizho-send).
+COPY system/nizho-send-port /usr/libexec/nizho-send-port
+COPY system/polkit/org.nizho.send-port.policy /usr/share/polkit-1/actions/org.nizho.send-port.policy
 COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
 # What is typed at start: the disk PIN alone or a password too (Settings), and how the disk is opened (setup, Settings).
@@ -192,13 +228,14 @@ COPY system/nizho-sign-in /usr/libexec/nizho-sign-in
 COPY system/polkit/org.nizho.sign-in.policy /usr/share/polkit-1/actions/org.nizho.sign-in.policy
 COPY system/systemd/nizho-disk-unlock.service /usr/lib/systemd/system/nizho-disk-unlock.service
 # Hotspot: the root helper that lists devices and stops an address, its polkit action, the session-bus
-# file that starts /usr/bin/nizho-hotspot on demand, and the dispatcher script that runs the helper
-# when a Wi-Fi card goes up or down (in no-wait.d, linked below, so no other script waits for it).
-# No Settings page and no menu entry use them yet.
+# file that starts /usr/bin/nizho-hotspot on demand, and the dispatcher script (in no-wait.d, linked
+# below) with the unit it starts, which runs the helper when a Wi-Fi card goes up or down.
+# Nothing on screen offers it yet (hotspotOffered in the menu's main.qml).
 COPY system/nizho-hotspot-devices /usr/libexec/nizho-hotspot-devices
 COPY system/polkit/org.nizho.hotspot-devices.policy /usr/share/polkit-1/actions/org.nizho.hotspot-devices.policy
 COPY system/dbus-1-org.nizho.Hotspot.service /usr/share/dbus-1/services/org.nizho.Hotspot.service
 COPY system/NetworkManager/50-nizho-hotspot /usr/lib/NetworkManager/dispatcher.d/no-wait.d/50-nizho-hotspot
+COPY system/systemd/nizho-hotspot-rules.service /usr/lib/systemd/system/nizho-hotspot-rules.service
 COPY system/NetworkManager/60-nizho-home /usr/lib/NetworkManager/dispatcher.d/no-wait.d/60-nizho-home
 COPY system/NetworkManager/70-nizho-recheck /usr/lib/NetworkManager/dispatcher.d/no-wait.d/70-nizho-recheck
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
@@ -251,6 +288,7 @@ COPY desktop/nizho-crest/kwin-script /usr/share/kwin/scripts/nizho-crest-cover
 COPY desktop/nizho-crest/org.nizho.crest.desktop /usr/share/applications/org.nizho.crest.desktop
 COPY system/systemd/nizho-crest.service /usr/lib/systemd/user/nizho-crest.service
 COPY system/nizho-crest-switch /usr/libexec/nizho-crest-switch
+COPY system/nizho-crest-timer /usr/libexec/nizho-crest-timer
 # Opening a Windows program (.exe, .msi): hands it to Bottles if installed, else explains (system/nizho-windows-app).
 COPY system/nizho-windows-app /usr/libexec/nizho-windows-app
 # The developer container: compilers and languages in one distrobox container (system/nizho-dev).
@@ -394,6 +432,7 @@ COPY convert/nizho-edit-pdf-merge.desktop /usr/share/kio/servicemenus/nizho-edit
 COPY convert/nizho-edit-media.desktop /usr/share/kio/servicemenus/nizho-edit-media.desktop
 COPY convert/nizho-edit-video.desktop /usr/share/kio/servicemenus/nizho-edit-video.desktop
 COPY convert/nizho-edit-media-join.desktop /usr/share/kio/servicemenus/nizho-edit-media-join.desktop
+COPY desktop/servicemenus/nizho-send-phone.desktop /usr/share/kio/servicemenus/nizho-send-phone.desktop
 COPY convert/org.nizho.edit.desktop /usr/share/applications/org.nizho.edit.desktop
 COPY convert/org.nizho.wheel.desktop /usr/share/applications/org.nizho.wheel.desktop
 COPY desktop/clipboard/org.nizho.paste.desktop /usr/share/applications/org.nizho.paste.desktop
@@ -422,10 +461,19 @@ COPY system/firefox-policies.json /usr/lib64/firefox/distribution/policies.json
 COPY system/firefox-autoconfig.js /usr/lib64/firefox/defaults/pref/nizho-autoconfig.js
 COPY system/firefox-nizho.cfg /usr/lib64/firefox/nizho.cfg
 COPY system/pipewire-firefox-names.conf /usr/share/pipewire/pipewire-pulse.conf.d/50-nizho-firefox-names.conf
+COPY system/pipewire-no-airplay.conf /usr/share/pipewire/pipewire.conf.d/60-nizho-no-airplay.conf
+COPY desktop/fonts/doto/Doto.ttf /usr/share/fonts/nizho-doto/Doto.ttf
+COPY desktop/fonts/doto/NizhoDot.ttf /usr/share/fonts/nizho-doto/NizhoDot.ttf
+COPY desktop/fonts/doto/OFL.txt /usr/share/licenses/nizho-doto/OFL.txt
+COPY desktop/fonts/departure-mono/DepartureMono-Regular.otf /usr/share/fonts/nizho-departure-mono/DepartureMono-Regular.otf
+COPY desktop/fonts/departure-mono/OFL.txt /usr/share/licenses/nizho-departure-mono/OFL.txt
 
 FROM scratch AS bins
 COPY --from=builder /build/target/x86_64-unknown-linux-musl/release/nizhod /usr/bin/nizhod
 COPY --from=builder /nizho-pulse/target/x86_64-unknown-linux-musl/release/nizho-pulsed /usr/bin/nizho-pulsed
+COPY --from=shell-builder /build/target/release/nizho-send /usr/bin/nizho-send
+COPY --from=shell-builder /build/target/release/nizho-send-page /usr/libexec/nizho-send-page
+COPY --from=shell-builder /quick/ /
 COPY --from=shell-builder /build/target/release/nizho-update    /usr/bin/nizho-update
 COPY --from=shell-builder /build/target/release/nizho-hotkeys   /usr/bin/nizho-hotkeys
 COPY --from=applib-builder /applib/target/release/nizho-capsule /usr/bin/nizho-capsule
@@ -443,7 +491,7 @@ COPY nizho-install/org.nizho.install.policy /usr/share/polkit-1/actions/org.nizh
 COPY --from=wheel-builder /build/out/nizho-wheel /usr/bin/nizho-wheel
 COPY --from=ribbon-builder /build-ribbon/out/nizho-ribbon-dock /usr/bin/nizho-ribbon-dock
 COPY --from=wheel-builder /build-edit/out/nizho-edit /usr/bin/nizho-edit
-COPY --from=wheel-builder /build-paste/nizho-paste /usr/libexec/nizho-paste
+COPY --from=wheel-builder /build-paste/nizho-paste /build-paste/nizho-copied /usr/libexec/
 COPY --from=wheel-builder /build-crest/out/nizho-crest /usr/bin/nizho-crest
 COPY --from=vara-builder /out/vara /usr/bin/vara
 COPY --from=vara-builder /out/hub /usr/share/vara/hub
@@ -570,10 +618,9 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
     mkdir -p /etc/systemd/system/getty@tty1.service.d && \
     printf '[Unit]\nConditionPathExists=!/var/lib/nizho-firstboot-done\n[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin nizhosetup --skip-login --noissue --nohostname --nohints --noclear %%I $TERM\n' \
       > /etc/systemd/system/getty@tty1.service.d/nizhosetup-autologin.conf && \
-    printf 'if [ "$(tty)" = /dev/tty1 ] && [ ! -e /var/lib/nizho-firstboot-done ]; then\n  printf "\\033[2J\\033[H\\033[?25l"\n  export GSK_RENDERER=cairo GDK_BACKEND=wayland\n  cage -- /usr/bin/nizho-oobe >"$HOME/nizho-oobe.log" 2>&1 || { printf "\\033[?25h"; sudo -n /usr/libexec/nizho-firstboot; }\nfi\n' \
-      > /home/nizhosetup/.bash_profile && \
     touch /home/nizhosetup/.hushlogin && \
-    chown nizhosetup:nizhosetup /home/nizhosetup/.bash_profile /home/nizhosetup/.hushlogin
+    chown nizhosetup:nizhosetup /home/nizhosetup/.hushlogin
+COPY --chown=nizhosetup:nizhosetup --chmod=644 system/nizho-setup-profile /home/nizhosetup/.bash_profile
 
 # Nizho default wallpapers. The green desktop defaults are the emerald ribbon pictures (desktop/wallpapers/ribbon-*.png),
 # one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). The blue ones and the login and
@@ -605,11 +652,14 @@ COPY desktop/Nizho.colors /usr/share/color-schemes/Nizho.colors
 COPY desktop/NizhoLight.colors /usr/share/color-schemes/NizhoLight.colors
 COPY desktop/NizhoBlue.colors /usr/share/color-schemes/NizhoBlue.colors
 COPY desktop/NizhoLightBlue.colors /usr/share/color-schemes/NizhoLightBlue.colors
+COPY desktop/NizhoDot.colors /usr/share/color-schemes/NizhoDot.colors
+COPY desktop/NizhoDotLight.colors /usr/share/color-schemes/NizhoDotLight.colors
 # The curated accent list: one file read by nizho-apply-look, nizho-oobe-apply and (compiled in) the Rust shell.
 COPY nizho-shell/nizho-shell-common/accents.list /usr/share/nizho/accents.list
 # Settings sidebar icons: Phosphor (MIT) regular weight, installed as GTK symbolic icons so they follow the text colour.
 COPY nizho-shell/nizho-settings/icons/hicolor/ /usr/share/icons/hicolor/
 COPY nizho-shell/nizho-settings/icons/PHOSPHOR-LICENSE.txt /usr/share/licenses/nizho-phosphor/LICENSE.txt
+COPY nizho-shell/nizho-send-page/THIRD-PARTY-LICENSES.txt /usr/share/licenses/nizho-send-page/THIRD-PARTY-LICENSES.txt
 RUN gtk-update-icon-cache -q -f /usr/share/icons/hicolor 2>/dev/null || true
 
 # Design-system defaults for every new user (read from /etc/skel on account
@@ -807,10 +857,14 @@ RUN printf '[Mouse]\ncursorTheme=NizhoCursor\n' > /etc/skel/.config/kcminputrc
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y --setopt=retries=25 tpm2-tools tpm2-tss && \
     printf 'add_dracutmodules+=" tpm2-tss "\n' > /usr/lib/dracut/dracut.conf.d/50-nizho-tpm2.conf
 
+# The disk PIN is typed in this first part of the start, with the keyboard the installer put on the kernel command line.
+COPY scripts/test-start-keyboard.sh /tmp/test-start-keyboard.sh
 RUN plymouth-set-default-theme nizho && \
     mkdir -p /var/roothome && \
     KVER=$(ls /usr/lib/modules | head -1) && \
     dracut --force --no-hostonly /usr/lib/modules/$KVER/initramfs.img $KVER && \
+    lsinitrd /usr/lib/modules/$KVER/initramfs.img > /tmp/start-files && \
+    sh /tmp/test-start-keyboard.sh /tmp/start-files && rm /tmp/start-files /tmp/test-start-keyboard.sh && \
     rmdir /var/roothome && \
     mkdir -p /usr/lib/bootc/kargs.d && \
     printf 'kargs = ["rhgb", "quiet", "plymouth.ignore-serial-consoles"]\n' > /usr/lib/bootc/kargs.d/10-nizho-splash.toml
@@ -849,6 +903,14 @@ RUN systemctl mask plasma-setup.service
 # setup screen types its "hello world" in.
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y jetbrains-mono-fonts
 
+# Geist and Geist Mono for the Dot style. The packages' fontconfig files make Geist the preferred
+# sans-serif/monospace system-wide, so they are removed here: Dot uses Geist only where it names it.
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y vercel-geist-fonts vercel-geist-mono-fonts && \
+    rm -f /etc/fonts/conf.d/63-vercel-geist.conf /etc/fonts/conf.d/63-vercel-geist-mono.conf && \
+    fc-list : family | grep -qx 'Geist Mono' && fc-list : family | grep -qx 'Geist' && \
+    ! fc-match -f '%{family}' sans-serif | grep -q '^Geist' && \
+    ! fc-match -f '%{family}' monospace | grep -q '^Geist'
+
 # Nizho Light icons: the same Nizho app icons, falling back to Breeze's
 # light-background set instead of breeze-dark, so tray and launcher glyphs stay
 # visible on the light look. nizho-plasma-firstrun switches to it for Light.
@@ -863,6 +925,11 @@ RUN cp -a /usr/share/icons/Nizho /usr/share/icons/Nizho-Light && \
            -e 's/^Comment=.*/Comment=Nizho icon theme for the light look/' \
            /usr/share/icons/Nizho-Light/index.theme && \
     { gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Light 2>/dev/null || true; }
+
+# The Dot style's icon themes (Nizho-Dot light, Nizho-Dot-Dark), kept out of hicolor. The pixelarticons MIT licence text ships with them.
+COPY --from=dot-icons-builder /out/ /usr/share/icons/
+COPY desktop/nizho-icons-dot/glyphs/LICENSE /usr/share/licenses/nizho-icons-dot/PIXELARTICONS-LICENSE.txt
+RUN gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot && gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot-Dark
 
 # Update status for unprivileged apps (bootc status needs root): written to
 # /run/nizho/bootc-status.json at boot, every hour, and when deployments change.
@@ -927,6 +994,10 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 
 # Setup helper and first-login script (here so editing them is a cheap rebuild).
 COPY system/nizho-oobe-apply /usr/libexec/nizho-oobe-apply
+# The keyboards that type the same in the installer and at the disk PIN question. The build stops if a common one does not.
+COPY system/nizho-keyboards /usr/libexec/nizho-keyboards
+COPY system/nizho-keyboard-env.sh /usr/share/nizho/keyboard-env.sh
+RUN python3 -I /usr/libexec/nizho-keyboards > /usr/share/nizho/keyboards.tsv
 # Tamil and Hindi typing: the helper setup runs, and the Tamil by-sound table for m17n.
 COPY system/nizho-typing /usr/bin/nizho-typing
 COPY system/plasma-env/nizho-typing.sh /etc/xdg/plasma-workspace/env/nizho-typing.sh
@@ -950,11 +1021,72 @@ COPY desktop/plasma-quicksettings /usr/share/plasma/plasmoids/org.nizho.quickset
 # if a name it uses is gone, instead of shipping blank values.
 COPY scripts/check-plasma-api.py /tmp/check-plasma-api.py
 RUN python3 -I /tmp/check-plasma-api.py --qml-dir /usr/lib64/qt6/qml \
-      --backend /usr/share/plasma/plasmoids/org.nizho.quicksettings/contents/ui/backend && \
-    rm /tmp/check-plasma-api.py
+      --backend /usr/share/plasma/plasmoids/org.nizho.quicksettings/contents/ui/backend
 COPY desktop/plasma-spaces /usr/share/plasma/plasmoids/org.nizho.spaces
+# Desktop widgets: the shared data layer, the Ribbon look, and one package per widget.
+COPY desktop/plasma-widgets-common/BatteryData.qml desktop/plasma-widgets-common/BatteryMath.js desktop/plasma-widgets-common/BluetoothData.qml desktop/plasma-widgets-common/CaptureSource.qml desktop/plasma-widgets-common/ClockData.qml desktop/plasma-widgets-common/DesktopMath.js desktop/plasma-widgets-common/DesktopState.qml desktop/plasma-widgets-common/DndData.qml desktop/plasma-widgets-common/MediaData.qml desktop/plasma-widgets-common/MediaMath.js desktop/plasma-widgets-common/NightLightData.qml desktop/plasma-widgets-common/PowerData.qml desktop/plasma-widgets-common/PowerMath.js desktop/plasma-widgets-common/PrivacyData.qml desktop/plasma-widgets-common/PrivacyMath.js desktop/plasma-widgets-common/RunCommand.qml desktop/plasma-widgets-common/TimeMath.js desktop/plasma-widgets-common/TimerAlert.qml desktop/plasma-widgets-common/TimerData.qml desktop/plasma-widgets-common/TimerMath.js desktop/plasma-widgets-common/ToggleState.qml desktop/plasma-widgets-common/WidgetScene.qml desktop/plasma-widgets-common/WifiData.qml desktop/plasma-widgets-common/ZoneData.qml desktop/plasma-widgets-common/ZoneMath.js desktop/plasma-widgets-common/Zones.qml desktop/plasma-widgets-common/qmldir /usr/lib64/qt6/qml/org/nizho/widgets/
+COPY desktop/plasma-ribbon-common/AnalogView.qml desktop/plasma-ribbon-common/Bar.qml desktop/plasma-ribbon-common/BatteryView.qml desktop/plasma-ribbon-common/Blank.qml desktop/plasma-ribbon-common/Btn.qml desktop/plasma-ribbon-common/CalendarView.qml desktop/plasma-ribbon-common/Card.qml desktop/plasma-ribbon-common/ClockView.qml desktop/plasma-ribbon-common/Cover.qml desktop/plasma-ribbon-common/Dial.js desktop/plasma-ribbon-common/Icon.qml desktop/plasma-ribbon-common/Icons.js desktop/plasma-ribbon-common/Label.qml desktop/plasma-ribbon-common/MediaView.qml desktop/plasma-ribbon-common/Pill.qml desktop/plasma-ribbon-common/PowerView.qml desktop/plasma-ribbon-common/PrivacyDot.qml desktop/plasma-ribbon-common/PrivacyView.qml desktop/plasma-ribbon-common/Ribbon.js desktop/plasma-ribbon-common/Suffix.qml desktop/plasma-ribbon-common/TimerView.qml desktop/plasma-ribbon-common/TogglesView.qml desktop/plasma-ribbon-common/Words.js desktop/plasma-ribbon-common/WorldView.qml desktop/plasma-ribbon-common/qmldir /usr/lib64/qt6/qml/org/nizho/ribbon/
+COPY desktop/plasma-widget-clock /usr/share/plasma/plasmoids/org.nizho.widget.clock
+COPY desktop/plasma-widget-analog /usr/share/plasma/plasmoids/org.nizho.widget.analog
+COPY desktop/plasma-widget-calendar /usr/share/plasma/plasmoids/org.nizho.widget.calendar
+COPY desktop/plasma-widget-world /usr/share/plasma/plasmoids/org.nizho.widget.world
+COPY desktop/plasma-widget-battery /usr/share/plasma/plasmoids/org.nizho.widget.battery
+COPY desktop/plasma-widget-power /usr/share/plasma/plasmoids/org.nizho.widget.power
+COPY desktop/plasma-widget-toggles /usr/share/plasma/plasmoids/org.nizho.widget.toggles
+COPY desktop/plasma-widget-timer /usr/share/plasma/plasmoids/org.nizho.widget.timer
+COPY desktop/plasma-widget-media /usr/share/plasma/plasmoids/org.nizho.widget.media
+COPY desktop/plasma-widget-privacy /usr/share/plasma/plasmoids/org.nizho.widget.privacy
+# The same check for what the widgets read.
+RUN python3 -I /tmp/check-plasma-api.py --qml-dir /usr/lib64/qt6/qml --backend /usr/lib64/qt6/qml/org/nizho/widgets && \
+    rm /tmp/check-plasma-api.py
 # The widgets start programs through nizho-shell-run, which needs these three.
 RUN test -x /usr/bin/kstart && test -x /usr/bin/timeout && test -x /usr/bin/bash
+# "Edit widgets": Plasma's desktop with our edit mode, beside Plasma's own (the script says how, and what to do when
+# Plasma changes). New accounts get a link to it; without it, or when it does not load, they have Plasma's desktop.
+RUN --mount=type=bind,source=desktop/plasma-desktop-edit,target=/tmp/desktop-edit \
+    python3 -I /tmp/desktop-edit/install-desktop-edit /usr/share/plasma/plasmoids/org.kde.desktopcontainment \
+      /tmp/desktop-edit /usr/share/nizho/plasma-desktop/org.kde.desktopcontainment && \
+    mkdir -p /etc/skel/.local/share/plasma/plasmoids && \
+    ln -s /usr/share/nizho/plasma-desktop/org.kde.desktopcontainment /etc/skel/.local/share/plasma/plasmoids/org.kde.desktopcontainment
+COPY desktop/plasma-desktop-edit/nizho-desktop-guard /usr/libexec/nizho-desktop-guard
+COPY desktop/plasma-desktop-edit/nizho-desktop-guard.service /usr/lib/systemd/user/nizho-desktop-guard.service
+COPY desktop/plasma-desktop-edit/nizho-desktop-again.service /usr/lib/systemd/user/nizho-desktop-again.service
+RUN chmod 755 /usr/libexec/nizho-desktop-guard && systemctl --global enable nizho-desktop-guard.service nizho-desktop-again.service
+# The Dot style's widgets.
+COPY desktop/plasma-dotclock /usr/share/plasma/plasmoids/org.nizho.dotclock
+COPY desktop/plasma-dot-battery /usr/share/plasma/plasmoids/org.nizho.dot.battery
+COPY desktop/plasma-dot-powermode /usr/share/plasma/plasmoids/org.nizho.dot.powermode
+COPY desktop/plasma-dot-analogclock /usr/share/plasma/plasmoids/org.nizho.dot.analogclock
+COPY desktop/plasma-dot-date /usr/share/plasma/plasmoids/org.nizho.dot.date
+COPY desktop/plasma-dot-worldclock /usr/share/plasma/plasmoids/org.nizho.dot.worldclock
+COPY desktop/plasma-dot-brightness /usr/share/plasma/plasmoids/org.nizho.dot.brightness
+COPY desktop/plasma-dot-volume /usr/share/plasma/plasmoids/org.nizho.dot.volume
+COPY desktop/plasma-dot-wifi /usr/share/plasma/plasmoids/org.nizho.dot.wifi
+COPY desktop/plasma-dot-toggles /usr/share/plasma/plasmoids/org.nizho.dot.toggles
+COPY desktop/plasma-dot-timer /usr/share/plasma/plasmoids/org.nizho.dot.timer
+COPY desktop/plasma-dot-privacy /usr/share/plasma/plasmoids/org.nizho.dot.privacy
+COPY desktop/plasma-dot-media /usr/share/plasma/plasmoids/org.nizho.dot.media
+# Shared Dot widget components (QML module org.nizho.dot); DotGlyphs.js holds the pixelarticons glyph cells.
+COPY desktop/plasma-dot-common/qmldir desktop/plasma-dot-common/Dot.js desktop/plasma-dot-common/DotTile.qml desktop/plasma-dot-common/DotPill.qml desktop/plasma-dot-common/DotSquare.qml desktop/plasma-dot-common/DotCircle.qml desktop/plasma-dot-common/DotIcon.qml desktop/plasma-dot-common/DotNumber.qml desktop/plasma-dot-common/DotNumberFit.qml desktop/plasma-dot-common/DotFrame.qml desktop/plasma-dot-common/DotBar.qml desktop/plasma-dot-common/DotCells.qml desktop/plasma-dot-common/DotLevels.qml desktop/plasma-dot-common/DotMinute.qml desktop/plasma-dot-common/DotLabel.qml desktop/plasma-dot-common/DotGlyphs.js desktop/plasma-dot-common/DotFont.js /usr/lib64/qt6/qml/org/nizho/dot/
+COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PIXELARTICONS-LICENSE.txt
+# The Dot widgets import private Plasma QML modules. Fail the build, naming the module (and the type or member), if
+# an update drops one. QMLTYPES lines are "<module path> <Type> <member>...", checked against the module's .qmltypes.
+RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports \
+    --mount=type=bind,source=desktop/plasma-dot-common/QMLTYPES,target=/tmp/dot-qmltypes \
+    set -e; \
+    while IFS= read -r m; do \
+      [ -n "$m" ] || continue; \
+      [ -f "/usr/lib64/qt6/qml/$m/qmldir" ] || { echo "Dot widgets: QML module $m is missing (no /usr/lib64/qt6/qml/$m/qmldir)" >&2; exit 1; }; \
+    done < /tmp/dot-imports; \
+    while read -r path type members; do \
+      [ -n "$path" ] || continue; \
+      cat /usr/lib64/qt6/qml/$path/*.qmltypes 2>/dev/null | grep -qF "name: \"$type\"" || { echo "Dot widgets: $path has no type $type" >&2; exit 1; }; \
+      for member in $members; do \
+        cat /usr/lib64/qt6/qml/$path/*.qmltypes | grep -qF "name: \"$member\"" || { echo "Dot widgets: $path $type has no member $member" >&2; exit 1; }; \
+        echo "Dot widgets: $path $type $member ok"; \
+      done; \
+    done < /tmp/dot-qmltypes; \
+    [ -f /usr/share/dbus-1/services/org.kde.kscreen.osdService.service ] || { echo "Dot widgets: D-Bus service org.kde.kscreen.osdService is missing" >&2; exit 1; }
 # Apps pinned in the launcher for a new account. Fedora's kde-settings pins
 # Kontact and KWrite through its own kicker-extra-favoritesrc; /etc/xdg comes
 # first in XDG_CONFIG_DIRS, so this list is the one Plasma reads.
@@ -1109,7 +1241,7 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --se
 #    the hardware clock as local time like Windows; otherwise Nizho shows a time
 #    5 h 30 min off. Changes how Linux reads the clock only, never Windows.
 #  - Nizho Plasma styles (nizho-dark/-light): Breeze's colours with Nizho
-#    panels (24px corners, 1px border, soft shadow) and popups (corners cut at
+#    panels (16px corners, 1px border, soft shadow) and popups (corners cut at
 #    45 degrees; plasma-style/). Plasma takes every other element from its
 #    default style.
 # Runtime library for the privacy dots overlay, and the dock (Crystal Dock with
@@ -1180,6 +1312,24 @@ RUN dnf remove -y -q $(rpm -q --qf '%{NAME}\n' PackageKit-command-not-found imse
 RUN dnf remove -y -q --no-autoremove plasma-discover-packagekit plasma-discover-offline-updates && \
     ! rpm -q plasma-discover-packagekit plasma-discover-offline-updates >/dev/null && \
     rpm -q plasma-discover plasma-discover-flatpak fwupd >/dev/null
+# No daily fetch of the DNS root key: unbound-anchor.timer (Fedora; it comes with unbound-libs, which the IPsec
+# VPN part needs) asks the usual DNS server first and, when that gives no signed answer, the root servers directly,
+# past the DNS server that was chosen. unbound itself is not in the image. The programs that can read the key
+# (IPsec VPN, gnutls) find it in the image, and it changes with a system update. Fedora's preset turns the timer
+# on, so ours says off.
+RUN test -f /usr/lib/systemd/system/unbound-anchor.timer && test -s /etc/unbound/dnssec-root.key && \
+    printf 'disable unbound-anchor.timer\n' > /usr/lib/systemd/system-preset/10-nizho-no-root-key-fetch.preset && \
+    systemctl disable unbound-anchor.timer && \
+    ! systemctl is-enabled -q unbound-anchor.timer
+# Apps come from Flathub only: App Library, the first-apps window and the app updates use it for each account.
+# Fedora's service adds registry.fedoraproject.org as a second source for everybody at the first start, and
+# Discover then asks it too. Off here, so new installations do not get it. It runs once per installation, so a
+# computer that already has that source keeps it, with the apps from it. To add it:
+# sudo systemctl start flatpak-add-fedora-repos.service
+RUN test -f /usr/lib/systemd/system/flatpak-add-fedora-repos.service && \
+    printf 'disable flatpak-add-fedora-repos.service\n' > /usr/lib/systemd/system-preset/10-nizho-no-fedora-flatpaks.preset && \
+    systemctl disable flatpak-add-fedora-repos.service && \
+    ! systemctl is-enabled -q flatpak-add-fedora-repos.service
 # Firmware lists are not shared with other computers on the network: fwupd's helper for that (passim) would
 # announce this computer, which avahi refuses here, so it failed at every firmware check.
 RUN mkdir -p /etc/fwupd && touch /etc/fwupd/fwupd.conf && \
@@ -1224,6 +1374,7 @@ RUN chmod 755 /usr/libexec/nizho-hotspot-devices /usr/lib/NetworkManager/dispatc
     grep -q '^OTHER_ARGS="[^"]*"$' /etc/sysconfig/wpa_supplicant && \
     sed -i 's|^OTHER_ARGS="\([^"]*\)"$|OTHER_ARGS="\1 -O /run/wpa_supplicant"|' /etc/sysconfig/wpa_supplicant && \
     grep -q '^OTHER_ARGS=".* -O /run/wpa_supplicant"$' /etc/sysconfig/wpa_supplicant
+RUN fc-cache -s /usr/share/fonts/nizho-doto /usr/share/fonts/nizho-departure-mono && fc-list : family | grep -qx 'Departure Mono'
 # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
 # (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.
@@ -1301,8 +1452,9 @@ RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
       grep -qx 'disable-publishing=yes' /etc/avahi/avahi-daemon.conf; \
     else echo 'avahi is not in this image; nothing to set'; fi
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
+    rpm -q bubblewrap iproute firewalld >/dev/null && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-sign-in /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-send-port /usr/libexec/nizho-remote-login /usr/libexec/nizho-sign-in /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch /usr/libexec/nizho-crest-timer && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
@@ -1338,6 +1490,13 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
     systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-disk-unlock.service nizho-from-arkaos.service nizho-from-arkaos-users.service
+
+# The sound system does not ask networks for AirPlay speakers. Our file says so (system/pipewire-no-airplay.conf);
+# the build stops when Fedora's file no longer looks at that setting, or when another file starts the search.
+RUN test -s /usr/share/pipewire/pipewire.conf.d/60-nizho-no-airplay.conf && \
+    for f in $(grep -RlF raop-discover /usr/share/pipewire/pipewire.conf /usr/share/pipewire/pipewire.conf.d); do \
+        test "${f##*/}" = 50-raop.conf && grep -qF 'condition = [ { module.raop = !false } ]' "$f" || exit 1; \
+    done
 
 # The brlapi package made a braille key while it was installed, the same for everyone who gets this image. Each computer
 # makes its own at its first start (system/nizho-braille-key). Keep this after the last package; the last step checks.
@@ -1376,7 +1535,8 @@ RUN chmod 755 /usr/bin/nizhod /usr/bin/nizho-pulsed /usr/bin/nizho-oobe \
       /usr/bin/nizho-hotkeys /usr/bin/nizho-capsule /usr/bin/nizho-perms \
       /usr/bin/nizho-settings-gtk /usr/bin/nizho-welcome /usr/bin/nizho-sound \
       /usr/bin/nizho-bluetooth /usr/bin/nizho-privacy-tray /usr/bin/nizho-privacy-dots /usr/bin/nizho-priority /usr/bin/nizho-meeting /usr/bin/nizho-hotspot /usr/bin/nizho-crest /usr/bin/nizho-ribbon-dock \
-      /usr/libexec/nizho-install /usr/bin/nizho-install-ui
+      /usr/libexec/nizho-install /usr/bin/nizho-install-ui \
+      /usr/bin/nizho-send /usr/libexec/nizho-send-page
 
 # The gestures plugin and Crest's at the top edge (desktop/kwin-gestures/, desktop/kwin-crest-edge/). KWin
 # ignores or crashes on a plugin built for another release, so the build stops if this image's kwin is not

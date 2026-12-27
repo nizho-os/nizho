@@ -2,6 +2,8 @@
 Name=Nizho
 Comment=Nizho app icons, drawn as one family
 Inherits=breeze-dark
+# Line icons (the current-color-scheme ones) take the text colour of the colour scheme, as Breeze's do.
+FollowsColorScheme=true
 Directories=small/apps,scalable/apps,scalable/actions,places/16,places/22,places/24,scalable/places
 
 # Simpler drawings, without folds and shadows, for sizes where fine detail blurs.

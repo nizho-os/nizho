@@ -15,7 +15,7 @@ It is off by default, and when on it works only on networks you marked as home (
 
 1. The firewall zone `nizho-home` gets the firewalld service `kdeconnect`, in the running firewall and
    in the saved configuration. `nizho-home` is the zone of networks marked as home; every other network
-   is in the zone `nizho`, which never gets the service. firewalld defines that service as TCP and UDP ports 1714 to 1764
+   is in the zone `nizho`, where Settings never adds the service. firewalld defines that service as TCP and UDP ports 1714 to 1764
    (https://github.com/firewalld/firewalld/blob/main/config/services/kdeconnect.xml).
 2. The file `/etc/nizho/phone-link` is created and contains the word `on`.
 3. Settings starts the KDE Connect daemon (`kdeconnectd`) in your session. The helper
@@ -25,10 +25,9 @@ It is off by default, and when on it works only on networks you marked as home (
 The rule applies to the home zone only. Turning the link off removes the rule and the file and stops
 the daemon.
 
-Nizho's privacy daemon (`nizhod`) reads the setting file about every minute and checks the firewall when firewalld reports a change and at least every 10 minutes. It removes the rule from `nizho` always, removes
-it from `nizho-home` when the file is missing, and adds it back to `nizho-home` when the file says `on`.
-A machine that had the rule in `nizho` from an older Nizho gets it moved to `nizho-home` on the first
-check.
+Nizho's privacy daemon (`nizhod`) reads the setting file about every minute and checks the firewall when firewalld reports a change and at least every 10 minutes. While the switch is off, it removes
+the rule from both zones and tells you. While the switch is on, it changes nothing: a rule in `nizho` that somebody added stays, and
+a rule missing in `nizho-home` stays missing. Nizho tells you once, and Settings can close or open it.
 
 ## Ports, from KDE's source
 
@@ -95,15 +94,15 @@ The phone app is a separate program. Update it from F-Droid or the Play Store.
 ## Public Wi-Fi
 
 Networks you did not mark as home, such as a café, an airport or work Wi-Fi, are in the zone `nizho`.
-There the KDE Connect ports stay closed while the link is on, so other people on that network cannot
-connect or ask to pair. The attack in CVE-2025-66270 needs the attacker to send packets to your
-computer, and those packets are rejected on such networks.
+There Settings does not open the KDE Connect ports, also while the link is on, so other people on that network cannot
+connect or ask to pair, unless somebody opened the ports there with another program. The attack in CVE-2025-66270 needs the attacker to send packets to your
+computer, and those packets are rejected while the ports are closed.
 
 The computer also stays quiet there: a firewalld policy, `nizho-away-quiet`, drops the discovery
 packets KDE Connect sends to UDP port 1716 on networks in the zone `nizho`. Not covered: KDE
 Connect 26.08, the version in the image, also announces itself by mDNS (port 5353), and that is not
 blocked. KDE Connect has no setting to turn its mDNS off, and dropping port 5353 would also stop
-finding printers and other local devices on those networks. While the link is on, devices on any
+every other program from asking those networks for local devices. While the link is on, devices on any
 network can therefore see that this computer runs KDE Connect, though they cannot connect to it.
 
 On a home network everyone on it can reach the ports. Mark a network as home only if you trust
@@ -134,7 +133,7 @@ In a VM booted from a built image (2026-11-13, image `candidate-0500b2b`), one w
 - Turning the link on in Settings showed the warning, asked for the administrator password, put
   `kdeconnect` in `nizho-home` only and started KDE Connect.
 - nizhod moved a `kdeconnect` rule put into `nizho` by hand to `nizho-home`, and removed it from
-  `nizho-home` when the file `/etc/nizho/phone-link` was missing.
+  `nizho-home` when the file `/etc/nizho/phone-link` was missing. (This version does it only while the switch is off.)
 - Captured on the network interface: on the home network KDE Connect's broadcast to UDP 1716 went out;
   on the same connection unmarked, it did not. Its mDNS announcement went out in both cases.
 - The top-bar pill and quick-settings tile showed the new wording.

@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "Date and Time",
+        "Description": "Today's date and this month",
+        "Icon": "nizho-widget-calendar",
+        "Id": "org.nizho.widget.calendar",
+        "License": "GPL-3.0-or-later",
+        "Name": "Ribbon calendar",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

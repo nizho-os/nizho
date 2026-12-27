@@ -173,6 +173,88 @@ fn the_password_shows_only_when_asked_and_goes_with_the_page() {
     window.destroy();
 }
 
+/// The words on screen, without the tooltips.
+fn shown_words(widget: &gtk4::Widget, out: &mut String) {
+    if !widget.is_visible() || !widget.is_child_visible() {
+        return;
+    }
+    if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
+        out.push_str(&label.text());
+        out.push('\n');
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        shown_words(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn the_sound_page_says_the_drawn_sentences_in_each_state() {
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    let says = |view: &str, rows: &[&str], wanted: &[&str], not: &[&str]| {
+        let page = sound::Sound::new(Arc::new(fake::Sound::new(view)));
+        let window = gtk4::Window::builder().default_width(960).default_height(700).child(page.widget()).build();
+        window.present();
+        settle();
+        for row in rows {
+            page.split().open(row);
+            settle();
+        }
+        let mut words = String::new();
+        shown_words(page.widget().upcast_ref(), &mut words);
+        for line in wanted {
+            assert!(words.lines().any(|l| l == *line), "{view}: no '{line}' in\n{words}");
+        }
+        for line in not {
+            assert!(!words.lines().any(|l| l == *line), "{view}: '{line}' in\n{words}");
+        }
+        window.destroy();
+    };
+    says("speaker", &[], &["Sound plays here.", "Show 3 not connected", "Default microphone: built-in microphone", "About the built-in speakers",
+                           "Apps recording", "None seen", "If others can’t hear you", "Ways to connect", "Before a call"],
+         &["Screen 1", "Use", "Other speakers"]);
+    says("speaker", &["act:toggle", "out:alsa.hdmi1"],
+         &["Hide 3 not connected", "Screen 1", "Not connected.", "Play sound here", "Connect a screen with speakers to hear sound here.", "About Screen 1"], &["Use"]);
+    says("gone", &[], &["In use, not connected", "Sound is sent here, but nothing is connected.", "Nothing is plugged in here",
+                        "Connect the screen again, or press Use beside Built-in speakers in the list.", "Show 2 not connected", "Use"], &[]);
+    says("buds", &[], &["Mullai Buds", "Volume 40%", "Use"], &["Not the device sound normally plays on."]);
+    says("buds", &["out:bluez_output.buds"], &["Not the device sound normally plays on.", "Play sound here", "About Mullai Buds"], &["Use"]);
+    says("mic", &["in:alsa.mic"], &["Microphone", "Not connected, muted", "Use this microphone", "Sound plays on: built-in speakers", "About the microphone"], &[]);
+    says("muted", &[], &["Sound plays here, muted", "Sound plays here. Muted.", "Apps playing here", "Sangam Chat", "Unmute"], &[]);
+    says("silent", &[], &["Not reported"], &[]);
+    says("quiet", &[], &["None found", "No microphone found", "Connect a microphone or a headset. It appears here when the computer sees it."],
+         &["Default microphone: built-in microphone"]);
+    says("none", &[], &["None found", "No sound device found", "Look again", "Open Bluetooth", "Sound cards found", "Before a call"], &[]);
+    says("unreadable", &[], &["No devices to show", "Can’t read the sound devices", "The sound service didn’t answer. Nothing is shown until it does.", "Look again"], &[]);
+}
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn the_sound_page_asks_for_no_impossible_size() {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    gtk4::glib::log_set_writer_func(move |_, fields| {
+        if fields.iter().any(|f| f.value_str().is_some_and(|v| v.contains("measure"))) {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        gtk4::glib::LogWriterOutput::Handled
+    });
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    for width in [940, 1180, 1680] {
+        let page = sound::Sound::new(Arc::new(fake::Sound::new("speaker")));
+        page.widget().set_size_request(width, 900);
+        let window = gtk4::Window::builder().child(page.widget()).build();
+        window.present();
+        settle();
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0, "GTK warned at {width}");
+        window.destroy();
+    }
+}
+
 #[test]
 #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
 fn the_pages_are_walked_by_keyboard_in_reading_order() {
@@ -192,20 +274,27 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     let sound = sound::Sound::new(Arc::new(fake::Sound::new("devices")));
     let window = open(sound.widget().upcast_ref());
     let stops = walk(&window);
-    let order = [position(&stops, "GtkListBoxRow", "Mullai Buds"), position(&stops, "GtkScale", "Volume"),
+    // The list, the open device from the top, the other direction, the links.
+    let order = [position(&stops, "GtkListBoxRow", "Mullai Buds"), position(&stops, "GtkScale", "Volume | 64%"),
                  position(&stops, "GtkSwitch", "Mute"), position(&stops, "GtkButton", "Play a sound"),
-                 position(&stops, "GtkScale", "Firefox"), position(&stops, "GtkButton", "Play sound here"),
-                 position(&stops, "GtkListBoxRow", "Before a call"), position(&stops, "GtkButton", "Use this microphone")];
+                 position(&stops, "GtkScale", "Firefox"), position(&stops, "GtkScale", "Volume | 80%"),
+                 position(&stops, "GtkListBoxRow", "Before a call")];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} {stops:#?}");
     assert!(stops.iter().all(|s| !s.1.is_empty()), "{stops:#?}");
     // Walking past a row by keyboard does not mark it as the open one.
     assert_eq!(only_highlight(sound.widget()), ["out:buds"]);
+    // "Use" in the list: the arrows reach its row, Tab goes on to its button.
+    let row: gtk4::Widget = find(sound.widget().upcast_ref(), "Laptop speakers").expect("row");
+    assert!(row.grab_focus());
+    window.child_focus(gtk4::DirectionType::TabForward);
+    let at = gtk4::prelude::GtkWindowExt::focus(&window).expect("focus");
+    assert_eq!((at.type_().name(), words(&at).as_str()), ("GtkButton", "Use"));
     window.destroy();
 
     let none = sound::Sound::new(Arc::new(fake::Sound::new("none")));
     let window = open(none.widget().upcast_ref());
     let stops = walk(&window);
-    assert!(position(&stops, "GtkButton", "Open Bluetooth") < position(&stops, "GtkButton", "Look again"));
+    assert!(position(&stops, "GtkButton", "Look again") < position(&stops, "GtkButton", "Open Bluetooth"));
     window.destroy();
 
     let page = privacy::Privacy::new(Arc::new(fake::Privacy::new("attention")));
@@ -242,4 +331,81 @@ fn the_pages_are_walked_by_keyboard_in_reading_order() {
     settle();
     assert_eq!(gtk4::prelude::GtkWindowExt::focus(&window), before);
     window.destroy();
+}
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn a_page_title_stands_on_one_line_with_what_is_under_it() {
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    nizho_shell_common::theme::follow_look();
+    for width in [900, 1400] {
+        let row = gtk4::Label::builder().label("Under").xalign(0.0).build();
+        let page = split::whole_page("Over", None, &[row.clone().upcast()]);
+        // Asked for by the page itself: the test screen is narrower than the wide page.
+        page.set_size_request(width, 500);
+        let window = gtk4::Window::builder().default_width(width).default_height(500).child(&page).build();
+        window.present();
+        settle();
+        let title: gtk4::Label = titled(page.upcast_ref(), "Over").expect("title");
+        let x = |w: &gtk4::Label| w.compute_bounds(&page).expect("bounds").x();
+        assert_eq!(x(&title), x(&row), "at {width}");
+        window.destroy();
+    }
+}
+
+fn titled(widget: &gtk4::Widget, words: &str) -> Option<gtk4::Label> {
+    if let Some(label) = widget.downcast_ref::<gtk4::Label>().filter(|l| l.text() == words) {
+        return Some(label.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = titled(&c, words) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn a_wrapped_sentence_does_not_leave_one_word_on_its_own() {
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    for text in ["The list marks the device that sound plays on.", "Headphones or speakers in the sound socket."] {
+        let layout = parts::paragraph(text, "pg-help").layout().copy();
+        for width in 130..420 {
+            layout.set_width(width * gtk4::pango::SCALE);
+            if layout.line_count() < 2 {
+                continue;
+            }
+            let last = layout.line_readonly(layout.line_count() - 1).expect("last line");
+            let from = last.start_index() as usize;
+            assert!(text[from..].trim().contains(' '), "{:?} alone at {width}", &text[from..]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn the_name_of_a_button_is_not_broken_over_two_lines() {
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    for (text, name) in [
+        ("Check that the device is connected, then press Play a sound again.", "Play a sound"),
+        ("Wait until it stands under Nearby, or press Search again.", "Search again"),
+        ("The backup drive is full. Delete other files from it, but keep the folder nizho-backup. Then press Back up now.", "Back up now"),
+        ("One a day for the last 7 days, one a week for 4 weeks, one a month for 6 months", "4 weeks"),
+    ] {
+        let layout = parts::paragraph(text, "pg-lo").layout().copy();
+        let at = text.find(name).expect("the name");
+        for width in 130..900 {
+            layout.set_width(width * gtk4::pango::SCALE);
+            for line in 1..layout.line_count() {
+                let from = layout.line_readonly(line).expect("line").start_index() as usize;
+                assert!(from <= at || from >= at + name.len(), "{name:?} is broken at {width}");
+            }
+        }
+    }
 }

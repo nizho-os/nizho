@@ -14,7 +14,25 @@
   </action>
   <action id="org.nizho.nizhod.put-back">
     <description>Undo a changed setting</description>
-    <message>Administrator authentication is required to change this computer's name back.</message>
+    <message>Administrator authentication is required to change this computer's name.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.nizho.nizhod.forget">
+    <description>Do not make a missing choice again</description>
+    <message>Authentication is required to answer a question about this computer's settings.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+  <action id="org.nizho.nizhod.ports">
+    <description>Decide which open ports stay open</description>
+    <message>Administrator authentication is required to decide which open ports stay open.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

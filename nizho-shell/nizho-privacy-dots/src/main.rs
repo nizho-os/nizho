@@ -1,6 +1,6 @@
 //! nizho-privacy-dots: the detector behind the top bar's capture dots. It works
 //! out which programs are using the microphone, camera or screen, publishes
-//! that on the session bus (the `Captures` and `State` properties and
+//! that on the session bus (the `Captures`, `State` and `History` properties and
 //! `SetAnchor` of org.nizho.PrivacyIndicator), and plays a short run animation on one screen
 //! when a dot starts or stops.
 //!
@@ -15,11 +15,14 @@
 //! only when that fails too does the list go and `State` become "unknown".
 //! In that second the list is the one from the last complete read.
 //!
+//! `History` is who captured what earlier (history.rs): in this program's memory only, at most a day.
+//!
 //! What it can honestly say, and what it cannot, is in
 //! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "name given by the app" come
 //! from the app itself; the dot is reliable either way, because it appears only
 //! when an active capture stream exists.
 
+mod history;
 mod motion;
 mod state;
 
@@ -49,6 +52,10 @@ const QUICK_RETRY: Duration = Duration::from_secs(1);
 // A burst of events (for example volume changes during a call) cannot delay a read longer than this.
 const MAX_WAIT: Duration = Duration::from_secs(1);
 
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
 fn exe_of(pid: u32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
 }
@@ -62,9 +69,16 @@ fn snapshot() -> Option<Vec<Use>> {
     Some(find_uses(&dump, &exe_of))
 }
 
+/// What the watching thread tells the main loop.
+enum News {
+    Read(Reading),
+    /// The computer slept from, to (unix seconds; the time of the first look after it, so at most a minute late).
+    Slept(u64, u64),
+}
+
 /// Watch the graph on background threads; send a fresh list of captures whenever it may have changed.
 /// `wake` is written to after each send so the main loop sleeps until there is news.
-fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
+fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
     let (ev_tx, ev_rx) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut backoff = Duration::from_secs(3);
@@ -104,6 +118,7 @@ fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
         // Startup counts as an event, as before: the first read happens straight away.
         let mut pending: Option<(Instant, Instant)> = Some((Instant::now() - DEBOUNCE, Instant::now()));
         let mut last_sent: Option<Reading> = None;
+        let (began, mut sleep) = (Instant::now(), history::Sleep::new());
         let mut refresh = SAFETY_REFRESH;
         // The last read failed and the quick retry has not been used up yet.
         let mut retried = false;
@@ -129,6 +144,13 @@ fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
             last_run = Instant::now();
             let started = Instant::now();
             let result = snapshot();
+            if let Some(secs) = history::uptime().and_then(|up| sleep.slept(began.elapsed().as_secs_f64(), up)) {
+                let now = unix_now();
+                if tx.send(News::Slept(now.saturating_sub(secs), now)).is_err() {
+                    return;
+                }
+                let _ = wake.write_all(&[1]);
+            }
             if debug {
                 count += 1;
                 eprintln!("snapshot #{count} took {:?}", started.elapsed());
@@ -143,7 +165,7 @@ fn watch(tx: mpsc::Sender<Reading>, mut wake: UnixStream) {
                 // A second failed read is sent on as "unknown": the list from before is not kept.
                 Step::Send(reading) => {
                     last_sent = Some(reading.clone());
-                    if tx.send(reading).is_err() {
+                    if tx.send(News::Read(reading)).is_err() {
                         return;
                     }
                     let _ = wake.write_all(&[1]);
@@ -161,6 +183,9 @@ const INTROSPECTION_XML: &str = r#"
   <interface name="org.nizho.PrivacyIndicator">
     <property name="Captures" type="s" access="read"/>
     <property name="State" type="s" access="read"/>
+    <property name="History" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="invalidates"/>
+    </property>
     <property name="RunScreen" type="s" access="read"/>
     <property name="RunInMs" type="u" access="read"/>
     <property name="Bars" type="as" access="read"/>
@@ -430,6 +455,7 @@ fn publish_start(shared: &SharedRef) -> Published {
                 .property(move |_, _, _, _, prop| match prop {
                     "Captures" => json_get.borrow().json.to_variant(),
                     "State" => json_get.borrow().state.to_variant(),
+                    "History" => json_get.borrow().history.json().to_variant(),
                     "RunScreen" => shared_get.borrow().run_screen.to_variant(),
                     "RunInMs" => (motion::RUN_IN_MS * shared_get.borrow().slowmo).to_variant(),
                     "Bars" => shared_get.borrow().told[0].to_variant(),
@@ -467,6 +493,14 @@ fn emit_changed(conn: &ConnRef, prop: &str, value: glib::Variant) {
     }
 }
 
+/// Say that `History` is another now. Its text is not sent along: only the page that shows it asks for it.
+fn history_changed(conn: &ConnRef) {
+    if let Some(conn) = conn.borrow().as_ref() {
+        let params = (BUS_IFACE.to_string(), HashMap::<String, glib::Variant>::new(), vec!["History".to_string()]).to_variant();
+        let _ = conn.emit_signal(None, BUS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", Some(&params));
+    }
+}
+
 /// Announce `Bars` (which = 0) or `Middle` (1) when it changed.
 fn tell(s: &mut Shared, which: usize, mut now: Vec<String>) {
     now.sort();
@@ -483,8 +517,7 @@ fn tell_bars(s: &mut Shared) {
 
 /// Take a reading onto the bus; announce `Captures` and `State` only when they changed.
 fn publish(p: &mut Published, reading: &Reading) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (captures_changed, state_changed) = p.board.borrow_mut().apply(reading, now);
+    let (captures_changed, state_changed) = p.board.borrow_mut().apply(reading, unix_now());
     let (text, state) = {
         let b = p.board.borrow();
         (b.json.clone(), b.state)
@@ -495,6 +528,9 @@ fn publish(p: &mut Published, reading: &Reading) {
     }
     if captures_changed {
         emit_changed(&p.conn, "Captures", text.to_variant());
+    }
+    if state_changed || captures_changed {
+        history_changed(&p.conn);
     }
 }
 
@@ -562,13 +598,21 @@ fn update_corners(shared: &SharedRef) {
         }
         for kind in &kinds {
             let kind = *kind;
+            let ring = motion::corner_ring(dot_style());
             let dot = gtk4::DrawingArea::new();
-            dot.set_content_width(motion::DOT as i32);
-            dot.set_content_height(motion::DOT as i32);
+            dot.set_content_width((motion::DOT + 2.0 * ring) as i32);
+            dot.set_content_height((motion::DOT + 2.0 * ring) as i32);
             dot.set_draw_func(move |_, cr, w, h| {
+                let (cx, cy, outer) = (w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0);
+                if ring > 0.0 {
+                    let (rr, rg, rb) = motion::CORNER_RING_COLOUR;
+                    cr.set_source_rgb(rr, rg, rb);
+                    cr.arc(cx, cy, outer, 0.0, std::f64::consts::TAU);
+                    let _ = cr.fill();
+                }
                 let (r, g, b) = motion::rgb(kind, light_scheme());
                 cr.set_source_rgb(r, g, b);
-                cr.arc(w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0, 0.0, std::f64::consts::TAU);
+                cr.arc(cx, cy, outer - ring, 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             });
             c.row.append(&dot);
@@ -812,6 +856,14 @@ fn light_scheme() -> bool {
     kdeglobals_path().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| motion::light_text(&t))
 }
 
+/// Whether the saved style is Dot (~/.config/nizho-style).
+fn dot_style() -> bool {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    dir.and_then(|d| std::fs::read_to_string(d.join("nizho-style")).ok()).is_some_and(|t| motion::dot_style(&t))
+}
+
 /// Where each run's dot is at `now_us`; finished runs are dropped. Sets the start time of new runs.
 fn step(anim: &mut Anim, shared: &Shared, width: f64, now_us: i64) {
     let Some(anchor) = shared.anchors.get(&shared.run_screen).cloned() else {
@@ -946,7 +998,7 @@ fn build(app: &gtk4::Application) {
         }
     });
 
-    let (tx, rx) = mpsc::channel::<Reading>();
+    let (tx, rx) = mpsc::channel::<News>();
     // The worker writes a byte here after each send; the main loop sleeps on it instead of a timer.
     let (wake_rx, wake_tx) = UnixStream::pair().expect("socketpair");
     let _ = wake_rx.set_nonblocking(true);
@@ -1017,7 +1069,15 @@ fn build(app: &gtk4::Application) {
                 Err(_) => break,
             }
         }
-        while let Ok(reading) = rx.try_recv() {
+        while let Ok(news) = rx.try_recv() {
+            let reading = match news {
+                News::Read(reading) => reading,
+                News::Slept(from, to) => {
+                    published.board.borrow_mut().history.slept(from, to);
+                    history_changed(&published.conn);
+                    continue;
+                }
+            };
             publish(&mut published, &reading);
             // Unknown shows no dots: a dot is only drawn for a capture a read has found.
             let uses = match reading {

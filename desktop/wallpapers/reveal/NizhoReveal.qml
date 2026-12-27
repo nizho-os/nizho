@@ -57,7 +57,8 @@ Item {
         property real fade: 0.8 * reveal.length     // the darkening clears slowly, with the movement
         property real outward: reveal.timing.outward
         property vector4d crop: reveal.crop
-        property real pixel: 1 / Math.max(1, height * Screen.devicePixelRatio)
+        // The window's scale: the screen's is a whole number on Wayland (2 on a screen at 125 %).
+        property real pixel: 1 / Math.max(1, height * (Window.window ? Window.window.devicePixelRatio : 1))
         property real dim: reveal.dim
 
         fragmentShader: Qt.resolvedUrl("reveal.frag.qsb")

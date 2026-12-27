@@ -183,7 +183,7 @@ Portals and other access paths are separate, so a switch here is not a complete
 picture of what an app can reach.
 
 **`nizhod` checks settings.** It tries to apply MAC randomization, strict
-DNS-over-TLS, a generic hostname, IPv6 temporary addresses and the Nizho
+DNS-over-TLS, a generic hostname where none was given, IPv6 temporary addresses and the Nizho
 firewall zone, then checks them again: most of them about every minute, the
 firewall when it changes and at least every 10 minutes. A per-network DNS
 exception is shown as an exception, never as encrypted. Checks can fail, and a
@@ -307,6 +307,9 @@ a compositor prototype.
 | [Backup](docs/BACKUP.md) · [Import](docs/IMPORT.md) | the file backup and file import tools, with limits |
 | [Will my app run?](docs/APP-COMPATIBILITY.md) | what the read-only system means for your apps |
 | [Threat model](docs/THREAT-MODEL.md) | what Nizho does and does not protect against |
+| [What this computer contacts](docs/CONTACTS.md) | who is asked, when, what is sent, how to turn it off |
+| [Ports](docs/PORTS.md) | what other computers can reach, and how to open a port for your web server |
+| [One keyboard for two computers](docs/DESKFLOW.md) | how to set up Deskflow, and what does not work (not tried by us yet) |
 | [Design System](desktop/nizho-design-system/README.md) | tokens, typography, motion, components |
 | [Release Notes](docs/RELEASE-NOTES-DP1.md) | what DP1 has, what is known to be incomplete |
 

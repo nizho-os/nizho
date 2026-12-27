@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "System Information",
+        "Description": "Whether Wi-Fi is on and connected, as NetworkManager reports it. The network name is hidden unless you turn it on in the settings.",
+        "Icon": "network-wireless",
+        "Id": "org.nizho.dot.wifi",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot Wi-Fi",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

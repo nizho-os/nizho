@@ -26,6 +26,19 @@ Item {
     property string phone: "unknown"
     property var captures: []
     property var clock: null
+    property var hotspot: null              // backend/Hotspot.qml
+    property bool hotspotOffered: true      // whether it can be turned on from here (main.qml)
+    // One that is on always shows, whoever turned it on, and can be turned off here.
+    readonly property var hotspotShown: hotspot && (hotspotOffered || hotspot.present) ? hotspot : null
+    onHotspotShownChanged: {
+        if (hotspotShown || !holder.item) return
+        // It is off and not offered: its pages go, and the row goes, perhaps with the keyboard in it.
+        if (parents[page]) load("wifi")
+        else if (page === "wifi") {
+            var way = holder.item.opener("hotspot")
+            if (way && way.activeFocus) holder.item.backButton.forceActiveFocus(way.visualFocus ? Qt.TabFocusReason : Qt.MouseFocusReason)
+        }
+    }
     property bool animate: true
     property bool showPercent: false
 
@@ -45,7 +58,10 @@ Item {
                                     sound: "pages/SoundPage.qml",
                                     battery: "pages/BatteryPage.qml",
                                     display: "pages/DisplayPage.qml", notifications: "pages/NotificationsPage.qml",
-                                    clipboard: "pages/ClipboardPage.qml" })
+                                    clipboard: "pages/ClipboardPage.qml",
+                                    hotspot: "pages/HotspotPage.qml", hotspotdevices: "pages/HotspotDevicesPage.qml" })
+    // Where Back goes from a page that another page opened.
+    readonly property var parents: ({ hotspot: "wifi", hotspotdevices: "hotspot" })
 
     implicitWidth: 440
     implicitHeight: page !== "" && holder.item ? holder.item.implicitHeight : home.implicitHeight
@@ -53,13 +69,17 @@ Item {
     height: implicitHeight
     clip: true
 
-    function open(name) {
-        var file = pages[name]
+    function open(name, extra) {
         // The focus ring shows only to someone who came here with the keyboard.
-        var from = home.opener(name)
+        var from = page === "" ? home.opener(name) : holder.item && holder.item.opener ? holder.item.opener(name) : null
         keyboard = !!from && from.visualFocus === true
+        load(name, extra)
+    }
+    function load(name, extra) {
+        var given = { t: menu.t }
+        if (parents[name] || name === "wifi") given.hotspot = menu.hotspotShown
         shown = name
-        holder.setSource(file, { t: menu.t })
+        holder.setSource(pages[name], Object.assign(given, extra))
         page = name
         if (holder.item) holder.item.backButton.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason)
     }
@@ -71,9 +91,18 @@ Item {
         menu.forceActiveFocus()
         home.firstControl().forceActiveFocus(byKeyboard ? Qt.TabFocusReason : Qt.MouseFocusReason)
     }
-    // Back to the first view, with the keyboard on what opened the page.
+    // Back to the first view, with the keyboard on what opened the page. A page that shows something of its own
+    // over its first view goes back to that first.
     function back() {
+        if (page !== "" && holder.item && holder.item.stepBack && holder.item.stepBack()) return
         var from = page
+        if (parents[from]) {
+            // The page it came from takes this one's place, with the keyboard on what had opened it.
+            load(parents[from])
+            var way = holder.item ? holder.item.opener(from) : null
+            if (way && way.visible) way.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason)
+            return
+        }
         page = ""
         var item = home.opener(from)
         if (item) item.forceActiveFocus(keyboard ? Qt.TabFocusReason : Qt.MouseFocusReason)
@@ -141,11 +170,16 @@ Item {
     Binding { target: holder.item; when: !!holder.item && holder.item.hasOwnProperty("notes"); property: "notes"; value: menu.notes }
     Binding { target: holder.item; when: !!holder.item && holder.item.hasOwnProperty("clips"); property: "clips"; value: menu.clips }
     Binding { target: holder.item; when: !!holder.item && holder.item.hasOwnProperty("quiet"); property: "quiet"; value: menu.quiet }
+    Binding { target: holder.item; when: !!holder.item && menu.page === "wifi"; property: "hotspot"; value: menu.hotspotShown; restoreMode: Binding.RestoreNone }
     Connections {
         target: holder.item
         ignoreUnknownSignals: true
         function onPercentWanted(on) { menu.percentWanted(on) }
         function onBack() { menu.back() }
-        function onRequested(what) { menu.requested(what) }
+        function onRequested(what) {
+            if (what === "share") menu.load("wifi", { shareWanted: true })
+            else if (menu.pages[what] !== undefined) menu.open(what)
+            else menu.requested(what)
+        }
     }
 }

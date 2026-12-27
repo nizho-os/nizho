@@ -323,4 +323,24 @@ TestCase {
         q.settings.notificationsInhibitedByApplication = true
         compare(q.on, true)
     }
+    function test_a_timed_do_not_disturb_ends_by_itself() {
+        var at = 1000000000000
+        var q = createTemporaryObject(quietC, this, { clock: function () { return at } })
+        at += 86400000
+        q.settings.notificationsInhibitedUntil = new Date(at + 3600000)
+        compare(q.on, true)
+        compare(q.forever, false)
+        verify(q.expiry.running && q.expiry.interval <= 60000, q.expiry.interval)
+        at += 3599950
+        q.expiry.triggered()
+        compare(q.on, true)
+        at += 60
+        tryCompare(q, "on", false, 2000)
+        verify(!q.expiry.running)
+        q.settings.notificationsInhibitedUntil = new Date(at + 3650 * 86400000)
+        compare(q.forever, true)
+        verify(q.expiry.interval > 86400000 && q.expiry.interval <= 2147483647, q.expiry.interval)
+        q.expiry.triggered()
+        verify(q.on && q.expiry.running)
+    }
 }

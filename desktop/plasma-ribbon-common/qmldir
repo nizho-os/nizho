@@ -1,0 +1,25 @@
+module org.nizho.ribbon
+Ribbon 1.0 Ribbon.js
+Words 1.0 Words.js
+Icons 1.0 Icons.js
+Dial 1.0 Dial.js
+Card 1.0 Card.qml
+Label 1.0 Label.qml
+Icon 1.0 Icon.qml
+Bar 1.0 Bar.qml
+Suffix 1.0 Suffix.qml
+Blank 1.0 Blank.qml
+ClockView 1.0 ClockView.qml
+AnalogView 1.0 AnalogView.qml
+CalendarView 1.0 CalendarView.qml
+WorldView 1.0 WorldView.qml
+BatteryView 1.0 BatteryView.qml
+PowerView 1.0 PowerView.qml
+Btn 1.0 Btn.qml
+Pill 1.0 Pill.qml
+Cover 1.0 Cover.qml
+PrivacyDot 1.0 PrivacyDot.qml
+TogglesView 1.0 TogglesView.qml
+TimerView 1.0 TimerView.qml
+MediaView 1.0 MediaView.qml
+PrivacyView 1.0 PrivacyView.qml

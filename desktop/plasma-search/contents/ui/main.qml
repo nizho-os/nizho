@@ -36,11 +36,13 @@ PlasmoidItem {
         Accessible.role: Accessible.Button; Accessible.name: i18n("Search")
         Keys.onReturnPressed: root.open(); Keys.onSpacePressed: root.open()
         Rectangle {
-            anchors.centerIn: parent; width: Math.min(parent.width, parent.height) - 4; height: width; radius: width / 2
+            id: circle
+            // A 36px bar leaves a widget 22px: the circle keeps its 28 and stands past that, as far above as below.
+            anchors.centerIn: parent; width: Math.max(28, Math.min(parent.width, parent.height) - 4); height: width; radius: width / 2
             color: ma.containsMouse || btn.activeFocus ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
             border.color: btn.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
             Kirigami.Icon { anchors.centerIn: parent; width: parent.width * 0.55; height: width; source: "edit-find"; color: Kirigami.Theme.textColor; isMask: true }
         }
-        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.open() }
+        MouseArea { id: ma; anchors.centerIn: parent; width: parent.width; height: Math.max(parent.height, circle.height); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.open() }
     }
 }

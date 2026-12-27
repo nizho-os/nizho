@@ -472,6 +472,16 @@ class Workflows(unittest.TestCase):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             self.assertNotRegex(path.read_text(), r"(?m)^  (pull_request_target|issue_comment|issues|workflow_run):", path.name)
 
+    def test_every_try_to_split_the_image_names_an_earlier_build(self):
+        step = workflow("image.yml").split("- name: Split into small layers")[1].split("- name: ")[0]
+        self.assertIn('--previous-build="docker://$IMAGE:$1"', step)
+        calls = [line.strip() for line in step.splitlines() if line.strip().startswith("split ")]
+        self.assertEqual(calls, ['split "$BEFORE" || {', "split no-earlier-build"])
+        # No build ever gets that tag: nothing is copied to it.
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            self.assertNotRegex(path.read_text(), r"copy .*no-earlier-build", path.name)
+        self.assertIsNone(rel.parse_version("no-earlier-build"))
+
     def test_the_image_name_is_the_same_everywhere(self):
         self.assertIn(f"IMAGE: {rel.IMAGE}\n", workflow("image.yml"))
 

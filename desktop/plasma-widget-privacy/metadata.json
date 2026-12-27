@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Camera, microphone and screen use",
+        "Icon": "nizho-widget-privacy",
+        "Id": "org.nizho.widget.privacy",
+        "License": "GPL-3.0-or-later",
+        "Name": "Privacy",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

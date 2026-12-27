@@ -420,12 +420,15 @@ pub fn accent_tokens(rgb: Rgb, dark: bool) -> String {
     )
 }
 
-pub fn kdeglobals_path() -> Option<std::path::PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+fn config_dir() -> Option<std::path::PathBuf> {
+    Some(match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(d) => std::path::PathBuf::from(d),
         None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config"),
-    };
-    Some(base.join("kdeglobals"))
+    })
+}
+
+pub fn kdeglobals_path() -> Option<std::path::PathBuf> {
+    Some(config_dir()?.join("kdeglobals"))
 }
 
 /// Pick the accent from kdeglobals texts: the user's AccentColor, then a
@@ -456,10 +459,11 @@ pub fn resolve_accent() -> Rgb {
     pick_accent(user.as_deref(), &system).unwrap_or(BRAND_GREEN)
 }
 
-/// Does a directory-monitor event concern kdeglobals? For renames the new
-/// name arrives as the "other" file.
+/// Does a directory-monitor event concern kdeglobals or the saved style (`nizho-style`)? For renames the
+/// new name arrives as the "other" file.
 pub fn event_touches_kdeglobals(file: Option<&str>, other: Option<&str>) -> bool {
-    file == Some("kdeglobals") || other == Some("kdeglobals")
+    let ours = |n: Option<&str>| n == Some("kdeglobals") || n == Some("nizho-style");
+    ours(file) || ours(other)
 }
 
 /// Trailing-edge debounce on a caller-supplied millisecond clock.
@@ -501,6 +505,198 @@ pub fn install_adw() {
 #[cfg(feature = "gtk")]
 fn stylesheet_base_dark(accent: &Rgb) -> String {
     format!("{PALETTE_DARK}{}{TOKENS}", accent_tokens(*accent, true))
+}
+
+
+// ── The Dot style: grey, hairlines, dot-matrix type, one signal-orange mark ──────────
+// Chosen with `nizho-apply-look --style dot` (saved in ~/.config/nizho-style). It has no accent:
+// every accent token is ink, and the only colour is `mark` (signal orange or Nizho green, see [`Mark`]), on the
+// selected-row bar and focus marks.
+// Palette from arka-design-system's dot mock: bg, surface, sunk, ink, ink2, ink3 and the line.
+
+/// Dot palette, Dark look. Same token names as [`PALETTE_DARK`], so every app keeps working.
+pub const DOT_PALETTE_DARK: &str = "
+@define-color bg_base    #0a0a0a;
+@define-color bg_raised  #141414;
+@define-color bg_overlay #141414;
+@define-color bg_sunken  #1e1e1e;
+@define-color border_sub  rgba(255,255,255,0.14);
+@define-color border_ui   rgba(255,255,255,0.14);
+@define-color border_emph #6a6a67;
+@define-color text_hi    #f2f2f0;
+@define-color text_lo    #a4a4a0;
+@define-color text_muted #6a6a67;
+@define-color ok         #f2f2f0;
+@define-color seg_on     #1e1e1e;
+@define-color bg_side    #1e1e1e;
+@define-color bg_field   #1e1e1e;
+@define-color field_edge #6a6a67;
+@define-color row_hover  rgba(242,242,240,0.04);
+@define-color row_sel    rgba(242,242,240,0.075);
+@define-color secondary  #a4a4a0;
+@define-color danger     #ff6b66;
+@define-color warn       #a4a4a0;
+@define-color info       #a4a4a0;
+@define-color accent     #f2f2f0;
+@define-color accent_dim #a4a4a0;
+@define-color accent_color       #f2f2f0;
+@define-color accent_bg_color    #f2f2f0;
+@define-color accent_fg_color    #0a0a0a;
+@define-color window_bg_color    #0a0a0a;
+@define-color window_fg_color    #f2f2f0;
+@define-color view_bg_color      #141414;
+@define-color view_fg_color      #f2f2f0;
+@define-color headerbar_bg_color #0a0a0a;
+@define-color headerbar_fg_color #f2f2f0;
+@define-color sidebar_bg_color   #1e1e1e;
+@define-color sidebar_fg_color   #f2f2f0;
+@define-color card_bg_color      #141414;
+@define-color card_fg_color      #f2f2f0;
+@define-color dialog_bg_color    #141414;
+@define-color popover_bg_color   #141414;
+@define-color popover_fg_color   #f2f2f0;
+@define-color destructive_color  #ff6b66;
+@define-color destructive_bg_color #c8161e;
+@define-color destructive_fg_color #ffffff;
+@define-color borders            rgba(255,255,255,0.14);
+";
+
+/// Dot palette, Light look.
+pub const DOT_PALETTE_LIGHT: &str = "
+@define-color bg_base    #eeeeec;
+@define-color bg_raised  #f7f7f5;
+@define-color bg_overlay #f7f7f5;
+@define-color bg_sunken  #e6e6e3;
+@define-color border_sub  rgba(0,0,0,0.14);
+@define-color border_ui   rgba(0,0,0,0.14);
+@define-color border_emph #9a9a97;
+@define-color text_hi    #111111;
+@define-color text_lo    #5c5c5a;
+@define-color text_muted #9a9a97;
+@define-color ok         #111111;
+@define-color seg_on     #f7f7f5;
+@define-color bg_side    #e6e6e3;
+@define-color bg_field   #e6e6e3;
+@define-color field_edge #5c5c5a;
+@define-color row_hover  rgba(0,0,0,0.035);
+@define-color row_sel    rgba(0,0,0,0.065);
+@define-color secondary  #5c5c5a;
+@define-color danger     #b3141c;
+@define-color warn       #5c5c5a;
+@define-color info       #5c5c5a;
+@define-color accent     #111111;
+@define-color accent_dim #5c5c5a;
+@define-color accent_color       #111111;
+@define-color accent_bg_color    #111111;
+@define-color accent_fg_color    #eeeeec;
+@define-color window_bg_color    #eeeeec;
+@define-color window_fg_color    #111111;
+@define-color view_bg_color      #f7f7f5;
+@define-color view_fg_color      #111111;
+@define-color headerbar_bg_color #eeeeec;
+@define-color headerbar_fg_color #111111;
+@define-color sidebar_bg_color   #e6e6e3;
+@define-color sidebar_fg_color   #111111;
+@define-color card_bg_color      #f7f7f5;
+@define-color card_fg_color      #111111;
+@define-color dialog_bg_color    #f7f7f5;
+@define-color popover_bg_color   #f7f7f5;
+@define-color popover_fg_color   #111111;
+@define-color destructive_color  #b3141c;
+@define-color destructive_bg_color #b3141c;
+@define-color destructive_fg_color #ffffff;
+@define-color borders            rgba(0,0,0,0.14);
+";
+
+/// What the Dot style changes on top of [`TOKENS`]: dot-matrix type for titles, Geist for text and Geist Mono
+/// for `.mono` (named on windows, popovers and dialogs only, never `*`, so titles and the setup apps keep their
+/// fonts), hairline borders, and the one
+/// signal-orange mark (the selected-row bar in the Settings sidebar, and keyboard focus there). The selectors are longer
+/// than the apps' own, so these win whatever order the providers load in.
+pub const DOT_TOKENS: &str = "
+/* ── Dot style ───────────────────────────────────────── */
+window, popover, dialog { font-family: \"Geist\", \"Inter\", sans-serif; }
+.mono { font-family: \"Geist Mono\", \"JetBrains Mono\", monospace; }
+.nizho-title { font-family: \"Nizho Dot\", \"Doto\", monospace; font-size: 30px; font-weight: 400; }
+.card { border: 1px solid @border_ui; border-radius: 6px; box-shadow: none; }
+.row-flat { border-bottom: 1px solid @border_ui; }
+list.boxed-list { border-top: 1px solid @border_ui; border-bottom: 1px solid @border_ui; }
+list.boxed-list > row { border-bottom: 1px solid @border_ui; }
+";
+
+/// The two styles of Nizho's own apps. Nizho is the default; Dot is grey with dot-matrix type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Nizho,
+    Dot,
+}
+
+/// The style from the environment value and the saved file text: `NIZHO_STYLE` wins when set, else the text of
+/// `~/.config/nizho-style`. "dot" means Dot, anything else Nizho.
+fn style_from(env: Option<&str>, saved: Option<&str>) -> Style {
+    match env.or(saved).map(str::trim) {
+        Some("dot") => Style::Dot,
+        _ => Style::Nizho,
+    }
+}
+
+/// The style to use now. Needs no GTK.
+pub fn current_style() -> Style {
+    let env = std::env::var("NIZHO_STYLE").ok().filter(|v| !v.is_empty());
+    let saved = config_dir().and_then(|d| std::fs::read_to_string(d.join("nizho-style")).ok());
+    style_from(env.as_deref(), saved.as_deref())
+}
+
+/// The Dot style's one colour, chosen in Settings (`~/.config/nizho/dot-accent`): signal orange (default) or
+/// Nizho green. Used for small marks (the selected-row bar, keyboard focus), so on a Light look it is the darker
+/// shade that keeps 3:1 against the light surface; fills and the Dark look use the fill colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Orange,
+    Green,
+}
+
+/// The mark from the environment value (`NIZHO_DOT_ACCENT`) and the saved file text: "green" means Nizho green,
+/// anything else signal orange.
+fn mark_from(env: Option<&str>, saved: Option<&str>) -> Mark {
+    match env.or(saved).map(str::trim) {
+        Some("green") => Mark::Green,
+        _ => Mark::Orange,
+    }
+}
+
+/// The mark to use now. Needs no GTK.
+pub fn current_mark() -> Mark {
+    let env = std::env::var("NIZHO_DOT_ACCENT").ok().filter(|v| !v.is_empty());
+    let saved = config_dir().and_then(|d| std::fs::read_to_string(d.join("nizho").join("dot-accent")).ok());
+    mark_from(env.as_deref(), saved.as_deref())
+}
+
+/// The mark colour for a look: Orange #C2410C on Light and #F05A24 on Dark; Green #1F7A5C on Light and #4DB491 on Dark.
+pub fn mark_hex(mark: Mark, dark: bool) -> &'static str {
+    match (mark, dark) {
+        (Mark::Orange, false) => "#C2410C",
+        (Mark::Orange, true) => "#F05A24",
+        (Mark::Green, false) => "#1F7A5C",
+        (Mark::Green, true) => "#4DB491",
+    }
+}
+
+/// The stylesheet for a style and look, with the Dot style's mark in signal orange. Nizho is exactly
+/// [`stylesheet`]. Dot has its own palette and ignores the accent.
+pub fn stylesheet_for(style: Style, dark: bool, accent: Rgb) -> String {
+    stylesheet_for_mark(style, dark, accent, Mark::Orange)
+}
+
+/// [`stylesheet_for`] with the Dot style's chosen mark (ignored by the Nizho style).
+pub fn stylesheet_for_mark(style: Style, dark: bool, accent: Rgb, mark: Mark) -> String {
+    match style {
+        Style::Nizho => stylesheet(dark, accent),
+        Style::Dot => {
+            let palette = if dark { DOT_PALETTE_DARK } else { DOT_PALETTE_LIGHT };
+            format!("{palette}@define-color mark {};\n{TOKENS}{DOT_TOKENS}", mark_hex(mark, dark))
+        }
+    }
 }
 
 /// The full stylesheet for one look: libadwaita overrides, palette, accent
@@ -557,6 +753,22 @@ fn install(css: &str, priority: u32) {
     }
 }
 
+/// Dot rules that must beat an app's own stylesheet (apps add theirs at APPLICATION priority, above the shared
+/// theme): page titles in dots, names in the text font, the mark on the selected sidebar row and its focus ring, and
+/// a switch knob that shows on the light track of Dark. follow_look() loads them into a second provider just above
+/// APPLICATION; empty for the Nizho style.
+pub fn dot_overrides(style: Style) -> &'static str {
+    match style {
+        Style::Nizho => "",
+        Style::Dot => "list.nizho-nav > row:selected .side-bar { background-color: @mark; }\n\
+                       list.nizho-nav > row:focus-visible { outline: 2px solid @mark; outline-offset: -2px; }\n\
+                       .t-list-title { font-family: \"Nizho Dot\", \"Doto\", monospace; font-size: 26px; font-weight: 400; }\n\
+                       .t-name, .t-big { font-family: \"Geist\", \"Inter\", sans-serif; }\n\
+                       switch:checked > slider { background-color: @accent_fg_color; }\n\
+                       .kbd { font-family: \"Geist Mono\", \"JetBrains Mono\", monospace; }\n",
+    }
+}
+
 /// Follow the desktop's Light or Dark look (chosen in setup, changeable in
 /// Settings) and repaint live when it changes. Call once from an adwaita app's
 /// activate handler, instead of forcing dark. NIZHO_LOOK=light|dark overrides
@@ -574,14 +786,19 @@ pub fn follow_look() {
     crate::motion::apply();
     // One provider for the whole app; every reload goes through it.
     let provider = gtk4::CssProvider::new();
-    provider.load_from_data(&sizes_follow_font(&stylesheet(manager.is_dark(), resolve_accent())));
+    provider.load_from_data(&sizes_follow_font(&stylesheet_for_mark(current_style(), manager.is_dark(), resolve_accent(), current_mark())));
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION - 1);
+    let overrides = gtk4::CssProvider::new();
+    overrides.load_from_data(&sizes_follow_font(dot_overrides(current_style())));
+    gtk4::style_context_add_provider_for_display(&display, &overrides, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     {
         let provider = provider.clone();
-        manager.connect_dark_notify(move |m| provider.load_from_data(&sizes_follow_font(&stylesheet(m.is_dark(), resolve_accent()))));
+        manager.connect_dark_notify(move |m| provider.load_from_data(&sizes_follow_font(&stylesheet_for_mark(current_style(), m.is_dark(), resolve_accent(), current_mark()))));
     }
     watch_kdeglobals(move || {
-        provider.load_from_data(&sizes_follow_font(&stylesheet(adw::StyleManager::default().is_dark(), resolve_accent())));
+        let style = current_style();
+        provider.load_from_data(&sizes_follow_font(&stylesheet_for_mark(style, adw::StyleManager::default().is_dark(), resolve_accent(), current_mark())));
+        overrides.load_from_data(&sizes_follow_font(dot_overrides(style)));
         crate::motion::apply();
     });
 }
@@ -932,6 +1149,130 @@ mod tests {
         assert!(!event_touches_kdeglobals(Some("kdeglobals.WP4521"), None)); // temp file churn
         assert!(!event_touches_kdeglobals(Some("kdeglobals.lock"), None));
         assert!(!event_touches_kdeglobals(Some("kwinrc"), Some("kwinrc.bak")));
+    }
+
+    #[test]
+    fn the_style_file_also_triggers_a_reload() {
+        assert!(event_touches_kdeglobals(Some("nizho-style"), None));
+        assert!(event_touches_kdeglobals(Some("nizho-style.tmp"), Some("nizho-style")));
+        assert!(!event_touches_kdeglobals(Some("nizho-look"), None));
+    }
+
+    #[test]
+    fn nizho_style_is_exactly_the_old_stylesheet() {
+        for dark in [true, false] {
+            for accent in [BRAND_GREEN, (233, 58, 88)] {
+                assert_eq!(stylesheet_for(Style::Nizho, dark, accent), stylesheet(dark, accent));
+            }
+        }
+    }
+
+    #[test]
+    fn dot_style_has_no_accent() {
+        for dark in [true, false] {
+            let base = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
+            assert_eq!(base, stylesheet_for(Style::Dot, dark, (233, 58, 88)));
+            let lower = base.to_lowercase();
+            for (name, rgb) in listed_accents() {
+                assert!(!lower.contains(&hex(rgb)), "{name} in the Dot stylesheet");
+            }
+            assert!(!lower.contains("#4db491") && !lower.contains("#3ddc97") && !lower.contains("#1f7a5c"));
+        }
+    }
+
+    #[test]
+    fn the_mark_follows_the_choice_and_is_the_only_colour_that_does() {
+        assert_eq!(mark_from(None, None), Mark::Orange);
+        assert_eq!(mark_from(None, Some("green\n")), Mark::Green);
+        assert_eq!(mark_from(None, Some("orange\n")), Mark::Orange);
+        assert_eq!(mark_from(None, Some("Green")), Mark::Orange);
+        assert_eq!(mark_from(Some("green"), Some("orange")), Mark::Green, "the environment wins");
+        assert_eq!(mark_hex(Mark::Orange, false), "#C2410C");
+        assert_eq!(mark_hex(Mark::Orange, true), "#F05A24");
+        assert_eq!(mark_hex(Mark::Green, false), "#1F7A5C");
+        assert_eq!(mark_hex(Mark::Green, true), "#4DB491");
+        for dark in [true, false] {
+            let orange = stylesheet_for_mark(Style::Dot, dark, BRAND_GREEN, Mark::Orange);
+            let green = stylesheet_for_mark(Style::Dot, dark, BRAND_GREEN, Mark::Green);
+            assert_eq!(orange, stylesheet_for(Style::Dot, dark, BRAND_GREEN));
+            // The two sheets differ in exactly the mark line.
+            let diff: Vec<(&str, &str)> = orange.lines().zip(green.lines()).filter(|(a, b)| a != b).collect();
+            assert_eq!(diff.len(), 1, "{diff:?}");
+            assert!(diff[0].0.starts_with("@define-color mark ") && diff[0].1.starts_with("@define-color mark "));
+            assert!(diff[0].1.contains(mark_hex(Mark::Green, dark)));
+            assert_eq!(orange.lines().count(), green.lines().count());
+            // Nizho's own accent colour appears in the green sheet only in that line.
+            let lower = green.to_lowercase();
+            assert_eq!(lower.matches(&mark_hex(Mark::Green, dark).to_lowercase()).count(), 1);
+            // The Nizho style ignores the mark.
+            assert_eq!(stylesheet_for_mark(Style::Nizho, dark, BRAND_GREEN, Mark::Green), stylesheet(dark, BRAND_GREEN));
+        }
+    }
+
+    #[test]
+    fn mark_only_marks_the_selected_bar_and_focus() {
+        for dark in [true, false] {
+            let css = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
+            let mark_lines: Vec<&str> = css.lines().filter(|l| l.contains(mark_hex(Mark::Orange, dark))).collect();
+            assert_eq!(mark_lines.len(), 1, "{mark_lines:?}");
+            assert!(mark_lines[0].contains("@define-color mark"));
+            // The rules that use it sit in dot_overrides(), above the apps' own stylesheets.
+            assert!(!css.lines().any(|l| l.contains("@mark") && !l.contains("@define-color")));
+            let users: Vec<&str> = dot_overrides(Style::Dot).lines().filter(|l| l.contains("@mark")).collect();
+            assert_eq!(users.len(), 2, "{users:?}");
+            assert!(users.iter().all(|l| l.contains("list.nizho-nav")));
+            assert_eq!(dot_overrides(Style::Nizho), "");
+            // Errors and destructive buttons keep a red of their own, so they still stand out.
+            let danger = css.lines().find(|l| l.starts_with("@define-color danger")).unwrap();
+            assert!(danger.contains("#ff6b66") || danger.contains("#b3141c"), "{danger}");
+        }
+    }
+
+    #[test]
+    fn dot_names_geist_and_nizho_does_not() {
+        for dark in [true, false] {
+            let dot = stylesheet_for(Style::Dot, dark, BRAND_GREEN);
+            assert!(dot.contains("\"Geist\"") && dot.contains("\"Geist Mono\""));
+            assert!(dot.contains(".nizho-title { font-family: \"Nizho Dot\""));
+            assert!(!dot.lines().any(|l| l.trim_start().starts_with("* ")));
+            let nizho = stylesheet_for(Style::Nizho, dark, BRAND_GREEN);
+            assert!(!nizho.contains("Geist"));
+        }
+        assert!(dot_overrides(Style::Dot).contains(".kbd { font-family: \"Geist Mono\""));
+        assert!(dot_overrides(Style::Dot).contains("switch:checked > slider { background-color: @accent_fg_color; }"));
+    }
+
+    #[test]
+    fn dot_type_is_dot_matrix_and_every_nizho_token_name_is_defined() {
+        let css = stylesheet_for(Style::Dot, true, BRAND_GREEN);
+        assert!(css.contains("font-family: \"Nizho Dot\", \"Doto\", monospace"));
+        let defined = |css: &str, name: &str| css.contains(&format!("@define-color {name} "));
+        let nizho = stylesheet(true, BRAND_GREEN);
+        for line in nizho.lines().filter(|l| l.starts_with("@define-color ")) {
+            let name = line.split_whitespace().nth(1).unwrap();
+            assert!(defined(&css, name), "{name} missing from the Dot palette");
+        }
+        // The edge of a text field needs 3:1 against the side bar it stands on.
+        for palette in [PALETTE_DARK, PALETTE_LIGHT, DOT_PALETTE_DARK, DOT_PALETTE_LIGHT] {
+            let color = |name: &str| parse_hex(palette.lines().find(|l| l.contains(&format!("-color {name} "))).unwrap().split_whitespace().last().unwrap().trim_end_matches(';')).unwrap();
+            assert!(contrast(color("field_edge"), color("bg_side")) >= 3.0);
+        }
+    }
+
+    #[test]
+    fn env_picks_the_style() {
+        assert_eq!(style_from(None, None), Style::Nizho);
+        assert_eq!(style_from(None, Some("dot\n")), Style::Dot);
+        assert_eq!(style_from(None, Some("nizho\n")), Style::Nizho);
+        assert_eq!(style_from(None, Some("garbage")), Style::Nizho);
+        assert_eq!(style_from(Some("nizho"), Some("dot")), Style::Nizho);
+        assert_eq!(style_from(Some("dot"), Some("nizho")), Style::Dot);
+        // The one test that sets NIZHO_STYLE, so parallel tests cannot race on it.
+        std::env::set_var("NIZHO_STYLE", "dot");
+        assert_eq!(current_style(), Style::Dot);
+        std::env::set_var("NIZHO_STYLE", "nizho");
+        assert_eq!(current_style(), Style::Nizho);
+        std::env::remove_var("NIZHO_STYLE");
     }
 
     #[test]

@@ -25,7 +25,7 @@ Only one previous version is kept.
 | The system (`/usr`: programs and libraries that come with Nizho) | Returns to the previous version. |
 | Your files (`/home`) | Not touched. Nothing is restored and nothing is removed. |
 | Other data in `/var` (Flatpak apps and their data, logs) | Not touched. |
-| System settings in `/etc` | Each version has its own copy. You get the previous version's copy as it was when you last used that version. Settings you changed after the update stay with the newer version. That includes the choice of how Nizho starts (Settings › General): look at it again after going back. |
+| System settings in `/etc` | Each version has its own copy. You get the previous version's copy as it was when you last used that version. Settings you changed after the update stay with the newer version. That includes the choice of how Nizho starts (Settings › General): look at it again after going back. It also includes your sign-in password: if you changed it after the update, the old one is valid again after going back. An update installed after that keeps the password of the version you are running, and the newer password is lost. |
 
 Going back is not a backup. It does not bring back a deleted file. It does not undo what a newer
 app did to its own data, so an older app may fail to read data that a newer one rewrote. For your
@@ -33,8 +33,10 @@ files, use [BACKUP.md](BACKUP.md).
 
 The `/etc` row comes from the ostree and bootc documentation
 ([ostree deployments](https://ostreedev.github.io/ostree/deployment/),
-[bootc filesystem](https://bootc-dev.github.io/bootc/filesystem.html)). Nizho has tested two
-files in `/home` and `/var` across a rollback in a VM, and has not tested `/etc`.
+[bootc filesystem](https://bootc-dev.github.io/bootc/filesystem.html),
+[bootc rollback](https://bootc-dev.github.io/bootc/man/bootc-rollback.8.html)). Nizho has tested two
+files in `/home` and `/var` across a rollback in a VM. In a VM on 27 December 2026, a file added to
+`/etc` after an update was missing after going back, and a password changed after the update was refused.
 
 ## How Nizho decides a boot is bad
 
@@ -168,8 +170,10 @@ lines with `true` turn both on again. If it does not help, start the previous ve
 
 Not tried in a VM or on a laptop yet. Only the setting for the gestures was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
 
-**Nothing starts at all.** Start from the Nizho USB stick. Reinstalling erases the disk. Restore
-your files from your backup ([BACKUP.md](BACKUP.md)).
+**Nothing starts at all.** Start from the Nizho USB stick and install again. Next to Windows, first delete
+the old Nizho partitions ([REMOVE-FROM-WINDOWS.md](REMOVE-FROM-WINDOWS.md)). The steps there delete only
+Nizho's partitions. Back up your Windows files first. "Erase this disk"
+deletes everything on it. Your Nizho files are gone either way: restore them from your backup ([BACKUP.md](BACKUP.md)).
 
 **Updates says this computer is not set to receive Nizho updates.** The computer follows an image
 that gets no updates, for example because the last step of the installer failed. The message shows

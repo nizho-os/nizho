@@ -89,8 +89,12 @@ jobs:
           persist-credentials: false
 
       - name: Build
+        # Quick Share in Phone Transfer is only in the images of test branches (Containerfile, NIZHO_QUICK_SHARE).
         run: |
+          quick=0
+          case "$GITHUB_REF" in refs/heads/test/*) quick=1 ;; esac
           sudo podman build --pull=newer \
+            --build-arg NIZHO_QUICK_SHARE="$quick" \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t localhost/nizho:build .
@@ -132,12 +136,14 @@ jobs:
               -v /var/lib/containers:/var/lib/containers \
               quay.io/fedora/fedora-bootc:44 \
               rpm-ostree compose build-chunked-oci --bootc --format-version=1 --max-layers=128 \
-                --from=localhost/nizho:build "$@" \
+                --from=localhost/nizho:build --previous-build="docker://$IMAGE:$1" \
                 --output=oci:/var/lib/containers/chunked
           }
-          split --previous-build="docker://$IMAGE:$BEFORE" || {
+          # Without --previous-build the tool looks for an earlier image in the empty output folder
+          # and stops, so the second try names a tag that no build ever gets.
+          split "$BEFORE" || {
             echo "::warning::could not start from $IMAGE:$BEFORE; this update will be a large one"
-            split
+            split no-earlier-build
           }
           sudo podman rmi localhost/nizho:build
           sudo skopeo inspect oci:/var/lib/containers/chunked --format '{{len .Layers}} layers'

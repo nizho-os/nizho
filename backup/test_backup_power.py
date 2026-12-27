@@ -54,7 +54,7 @@ class Power(unittest.TestCase):
     def ran(self):
         try:
             with open(self.log) as f:
-                return f.read().split()
+                return [x for x in f.read().split() if x != "snapshots"]  # tidying also counts the copies
         except FileNotFoundError:
             return []
 

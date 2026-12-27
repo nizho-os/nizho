@@ -1,0 +1,12 @@
+[Unit]
+Description=Try the desktop with Edit widgets once more
+PartOf=graphical-session.target
+Before=plasma-plasmashell.service
+ConditionPathExists=%S/nizho/desktop-did-not-load
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-desktop-guard again
+
+[Install]
+WantedBy=plasma-workspace.target

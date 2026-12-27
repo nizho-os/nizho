@@ -3,6 +3,7 @@
 //! stills (design-sources/system-apps-22dec). Icons are Phosphor (MIT, see
 //! icons/PHOSPHOR-LICENSE.txt); colours are the tokens of nizho-shell-common.
 
+use crate::columns::{Columns, Place, Rule};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, pango, Align, Orientation};
 
@@ -40,6 +41,8 @@ button.sq:focus-visible { outline: 2px solid @accent_color; outline-offset: 0; }
 button.quiet:hover { background: @row_hover; }
 button.ink { background: @text_hi; color: @bg_base; }
 button.ink:hover { background: alpha(@text_hi, 0.86); }
+/* libadwaita draws what is switched off at 50 %: 3.5:1 on white, too faint to read Join and what was typed. */
+.b-page button.ink, .b-page preferencesgroup { --disabled-opacity: 60%; }
 flowbox.b-buttons > flowboxchild { padding: 0; }
 button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
 switch { background: mix(@text_muted, @bg_base, 0.15); }
@@ -75,6 +78,34 @@ popover.pick .rule { background: @border_ui; min-height: 1px; }
 .b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
 .b-page button.b-open:hover { background: @bg_overlay; }
 .b-page button.b-open:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+.pg-h     { font-size: 13px; font-weight: 600; color: @text_lo; line-height: 18px; }
+.pg-whole .pg-h { margin-bottom: 4px; }
+.pg-head-end { margin-top: -7px; }
+.pg-whole .pg-head-end .pg-h { margin-bottom: 0; }
+.pg-name  { font-size: 14px; font-weight: 500; color: @text_hi; line-height: 20px; }
+.pg-text  { font-size: 14px; color: @text_hi; line-height: 20px; }
+.pg-lo    { font-size: 14px; color: @text_lo; line-height: 20px; }
+.pg-help  { font-size: 14px; color: @text_lo; line-height: 21px; }
+.pg-help link { color: @text_hi; text-decoration-color: @field_edge; }
+.pg-sub   { font-size: 13px; color: @text_lo; line-height: 18px; }
+.pg-bold  { font-size: 14px; font-weight: 600; color: @text_hi; line-height: 20px; }
+.pg-val   { font-size: 14px; color: @text_lo; font-feature-settings: 'tnum'; }
+.pg-dot   { min-width: 4px; min-height: 4px; border-radius: 2px; background: @field_edge; }
+.pg-strip { background: @bg_raised; border-radius: 10px; padding: 14px 16px; }
+.pg-mono { font-family: monospace; font-size: 13px; background: @bg_raised; border-radius: 8px; padding: 12px 16px; }
+.pg-panel { background: @bg_raised; }
+.pg-up    { margin-top: -4px; }
+list.pg-go { background: transparent; }
+list.pg-go > row { background: transparent; padding: 0; border-radius: 8px; }
+list.pg-go > row:hover { background: @row_hover; }
+list.pg-go > row:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
+.wide list.lines.pg-set > row, list.lines.pg-set > row { min-height: 0; }
+checkbutton.pg radio:not(:checked) { box-shadow: inset 0 0 0 2px @field_edge; }
+button.b.quiet.pg { box-shadow: inset 0 0 0 1px @field_edge; }
+button.b.pg:disabled { opacity: 0.45; }
+.b-page scale.pg { padding: 0; }
+.b-page scale.pg slider { border-color: @field_edge; min-width: 16px; min-height: 16px; }
+.pg-list row .pg-sub, .pg-list .pg-name { font-variant-numeric: normal; }
 ";
 
 /// Adds the pages' stylesheet; call once, after the app's look is being followed.
@@ -124,7 +155,39 @@ pub fn paragraph(text: &str, class: &str) -> gtk4::Label {
         .wrap_mode(pango::WrapMode::WordChar)
         .build();
     label.add_css_class(class);
+    keep_together(&label);
     label
+}
+
+/// Names of buttons, and a number with what it counts: they stand on one line in a sentence.
+const WHOLE: [&str; 6] = [
+    "Back up now",
+    "Play a sound",
+    "Search again",
+    "7 days",
+    "4 weeks",
+    "6 months",
+];
+
+/// No line break inside the words of WHOLE, and no single word alone on the last line: no break
+/// between the last two, when they are short enough to stand together anywhere.
+fn keep_together(label: &gtk4::Label) {
+    let text = label.text();
+    let mut spans: Vec<(usize, usize)> = WHOLE.iter().flat_map(|name| text.match_indices(name)).map(|(at, name)| (at, at + name.len())).collect();
+    let mut spaces = text.trim_end().rmatch_indices(' ').map(|(at, _)| at);
+    if let (Some(_), Some(before)) = (spaces.next(), spaces.next()) {
+        if text.len() - (before + 1) <= 20 {
+            spans.push((before + 1, text.len()));
+        }
+    }
+    let list = pango::AttrList::new();
+    for (from, to) in &spans {
+        let mut whole = pango::AttrInt::new_allow_breaks(false);
+        whole.set_start_index(*from as u32);
+        whole.set_end_index(*to as u32);
+        list.insert(whole);
+    }
+    label.set_attributes(Some(&list).filter(|_| !spans.is_empty()));
 }
 
 pub fn heading(text: &str, class: &str) -> gtk4::Label {
@@ -182,7 +245,12 @@ pub struct Item {
     pub icon_says: Option<&'static str>,
     /// The thing in use now: its icon is drawn in the text colour.
     pub strong: bool,
+    /// A button at the end: its words, and what a screen reader says for it.
+    pub button: Option<(&'static str, String)>,
 }
+
+/// A row whose key starts with this does something and is never the open one.
+pub const ACT: &str = "act:";
 
 impl Item {
     pub fn new(key: &str, icon: &'static str, name: &str) -> Self {
@@ -204,19 +272,27 @@ impl Item {
     pub fn row(&self) -> gtk4::ListBoxRow {
         let line = gtk4::Box::new(Orientation::Horizontal, 12);
         margins(&line, 0, 12, 0, 12);
-        line.set_height_request(if self.sub.is_some() { 56 } else { 44 });
-        line.append(&icon(self.icon, 20, if self.strong { "ic-hi" } else { "ic" }));
+        let act = self.key.starts_with(ACT);
+        line.set_height_request(if self.key == "act:toggle" { 36 } else if act { 56 } else if self.sub.is_some() { 56 } else { 44 });
+        // A row without an icon is a plain word ("None found").
+        if !self.icon.is_empty() {
+            line.append(&icon(self.icon, if act { 18 } else { 20 }, if self.strong { "ic-hi" } else { "ic" }));
+        }
         let text = gtk4::Box::new(Orientation::Vertical, 1);
         text.set_valign(Align::Center);
-        let name = label(&self.name, "t-body");
+        let name = label(&self.name, if self.key == "act:toggle" { "pg-sub" } else if act { "pg-lo" } else { "t-body" });
         flexible(&name);
         large_text_wraps(&name);
         text.append(&name);
         if let Some(sub) = &self.sub {
-            let sub = label(sub, "t-small");
+            let sub = label(sub, "pg-sub");
             flexible(&sub);
             large_text_wraps(&sub);
             text.append(&sub);
+        }
+        // The 18 px sign of the row that shows more: its words start under the names.
+        if self.key == "act:toggle" {
+            text.set_margin_start(2);
         }
         line.append(&text);
         if let Some(end) = &self.end {
@@ -226,12 +302,25 @@ impl Item {
                 word.set_ellipsize(pango::EllipsizeMode::None);
             }
         }
+        if let Some((words, spoken)) = &self.button {
+            let button = button(words, Kind::Quiet, None);
+            button.add_css_class("pg");
+            button.set_widget_name(&format!("{KEEP}use:{}", self.key));
+            button.update_property(&[Property::Label(&clean(spoken))]);
+            line.append(&button);
+        }
         if let Some((mark, _)) = self.mark {
             line.append(&icon(mark, 16, if mark == "warning-circle" { "ic-warn" } else { "ic" }));
         }
         let row = gtk4::ListBoxRow::new();
         row.set_child(Some(&line));
         row.set_widget_name(&self.key);
+        row.set_selectable(!act);
+        // "None found" does nothing and is no stop.
+        if act && self.key != "act:toggle" {
+            row.set_activatable(false);
+            row.set_focusable(false);
+        }
         row.set_tooltip_text(Some(&clean(&self.name)));
         row.update_property(&[Property::Label(&self.spoken())]);
         row
@@ -355,18 +444,33 @@ pub struct Fact {
     run: Option<Box<dyn Fn()>>,
 }
 
-impl Fact {
-    /// The same line with an icon before it, in step with the lines `link` makes.
-    pub fn with_icon(self, name: &str) -> Fact {
-        self.line.set_spacing(16);
-        self.line.prepend(&icon(name, 20, "ic"));
-        self
-    }
-}
-
 /// A line the page lays out itself (a slider under its name).
 pub fn custom(line: gtk4::Box, height: i32) -> Fact {
     Fact { line, height, to: None, run: None }
+}
+
+/// A line that does something when it is chosen, such as opening another program; `key` names it
+/// for the keyboard and `spoken` is read out for it.
+pub fn row_opens(line: gtk4::Box, height: i32, key: &str, spoken: &str, run: impl Fn() + 'static) -> Fact {
+    Fact { line, height, to: Some((key.to_string(), clean(spoken))), run: Some(Box::new(run)) }
+}
+
+/// A setting of the page rules: its name, one line about it, and what stands at its right edge.
+/// Returns the line and the words, so that something can be said under them.
+pub fn words_and_end(title: &str, sub: &str, end: Option<&gtk4::Widget>) -> (gtk4::Box, gtk4::Box) {
+    let line = gtk4::Box::new(Orientation::Horizontal, 24);
+    margins(&line, 9, 0, 9, 0);
+    let words = stack(0);
+    words.set_hexpand(true);
+    words.set_valign(Align::Center);
+    words.append(&paragraph(title, "pg-name"));
+    words.append(&paragraph(sub, "pg-sub"));
+    line.append(&words);
+    if let Some(end) = end {
+        end.set_valign(Align::Center);
+        line.append(end);
+    }
+    (line, words)
 }
 
 /// A line with a value that can only be read.
@@ -605,6 +709,240 @@ pub fn empty(icon_name: &str, title: &str, text: &str) -> gtk4::Box {
     line
 }
 
+// ── the page rules of 26 December ───────────────────────────────────────────
+// What each thing on a page looks like: a setting has lines, a fact a grey name, help is grey
+// text with dots, a link has an arrow and no lines, a problem has a sign.
+
+/// A short heading over a group.
+pub fn group_title(text: &str) -> gtk4::Label {
+    let label = paragraph(text, "pg-h");
+    label.set_accessible_role(gtk4::AccessibleRole::Heading);
+    label
+}
+
+/// Equal columns side by side. A grid, because a box measures its columns wrongly here: it takes the
+/// height one needs at its narrowest, so the page scrolls into empty space, or asks for the width
+/// of another at a height it does not fit in. GTK warns of both.
+pub fn side_by_side(between: i32) -> gtk4::Grid {
+    gtk4::Grid::builder().column_homogeneous(true).column_spacing(between).build()
+}
+
+/// The space between two groups of a page, and the class a page on a whole screen carries: a heading
+/// stands a little further from its group there.
+pub fn group_gap(whole: bool) -> i32 {
+    if whole { 44 } else { 26 }
+}
+pub const WHOLE_SCREEN: &str = "pg-whole";
+
+fn stack(spacing: i32) -> gtk4::Box {
+    gtk4::Box::new(Orientation::Vertical, spacing)
+}
+
+fn headed(title: &str, spacing: i32) -> gtk4::Box {
+    let group = stack(spacing);
+    if !title.is_empty() {
+        group.append(&group_title(title));
+    }
+    group
+}
+
+/// One setting: an icon, what it is, and what belongs to it. `height` is the row without its line.
+pub fn setting(icon_name: &str, height: i32, content: &impl IsA<gtk4::Widget>) -> Fact {
+    let line = gtk4::Box::new(Orientation::Horizontal, 24);
+    line.append(&icon(icon_name, 20, "ic"));
+    content.set_hexpand(true);
+    content.set_valign(Align::Center);
+    line.append(content);
+    custom(line, height)
+}
+
+/// A setting whose words are only its name, with a control or a value at the right edge.
+pub fn named(icon_name: &str, height: i32, name: &str, end: &impl IsA<gtk4::Widget>) -> Fact {
+    let content = gtk4::Box::new(Orientation::Horizontal, 16);
+    let name = paragraph(name, "pg-name");
+    name.set_hexpand(true);
+    content.append(&name);
+    end.set_valign(Align::Center);
+    content.append(end);
+    setting(icon_name, height, &content)
+}
+
+/// Rows that open something, under one heading, without lines: the look of `links`.
+pub fn settings_plain(title: &str, rows: Vec<Fact>) -> gtk4::Box {
+    let group = settings(title, rows);
+    if let Some(list) = group.last_child() {
+        list.set_css_classes(&["pg-go"]);
+    }
+    group
+}
+
+/// Settings under one heading, with lines above and below each.
+pub fn settings(title: &str, rows: Vec<Fact>) -> gtk4::Box {
+    let group = section(title, rows);
+    if let Some(head) = group.first_child().and_downcast::<gtk4::Label>().filter(|_| !title.is_empty()) {
+        head.set_css_classes(&["pg-h"]);
+        head.set_ellipsize(pango::EllipsizeMode::None);
+        head.set_wrap(true);
+    }
+    if let Some(list) = group.last_child() {
+        list.add_css_class("pg-set");
+    }
+    group
+}
+
+/// Facts that can only be read: a grey name and its value beside it, `name_width` px in. A long
+/// value stands under its name and takes the whole width.
+pub fn facts(title: &str, list: &[(&str, String)], long: &[(&str, String)], name_width: i32, wide: bool) -> gtk4::Box {
+    let group = headed(title, 8);
+    let gap = if wide { 18 } else { 8 };
+    let grid = gtk4::Grid::builder().column_spacing(10).row_spacing(gap).build();
+    for (row, (name, value)) in list.iter().enumerate() {
+        let name = paragraph(name, "pg-lo");
+        name.set_size_request(name_width, -1);
+        name.set_valign(Align::Start);
+        let value = paragraph(value, "pg-text");
+        value.set_hexpand(true);
+        grid.attach(&name, 0, row as i32, 1, 1);
+        grid.attach(&value, 1, row as i32, 1, 1);
+    }
+    if !list.is_empty() {
+        group.append(&grid);
+    }
+    for (name, value) in long {
+        let pair = stack(0);
+        pair.set_margin_top(if wide { 8 } else { 0 });
+        pair.append(&paragraph(name, "pg-lo"));
+        pair.append(&paragraph(value, "pg-text"));
+        group.append(&pair);
+    }
+    group
+}
+
+/// About 62 letters on a line at most, broken where a line is full and not to even the lines out.
+fn readable(label: &gtk4::Label) {
+    label.set_max_width_chars(62);
+    label.set_natural_wrap_mode(gtk4::NaturalWrapMode::None);
+    label.set_hexpand(true);
+}
+
+/// Grey text without lines: a heading, then sentences with a dot each.
+pub fn help(title: &str, lines: &[&str]) -> gtk4::Box {
+    let group = headed(title, 8);
+    let list = stack(6);
+    for text in lines {
+        let line = gtk4::Box::new(Orientation::Horizontal, 9);
+        let dot = gtk4::Box::new(Orientation::Vertical, 0);
+        dot.add_css_class("pg-dot");
+        dot.set_valign(Align::Start);
+        dot.set_margin_top(9);
+        dot.set_margin_start(1);
+        line.append(&dot);
+        let words = paragraph(text, "pg-help");
+        readable(&words);
+        line.append(&words);
+        list.append(&line);
+    }
+    group.append(&list);
+    group
+}
+
+/// A heading and one paragraph of help.
+pub fn note(title: &str, text: &str) -> gtk4::Box {
+    let group = headed(title, 8);
+    let words = paragraph(text, "pg-help");
+    readable(&words);
+    group.append(&words);
+    group
+}
+
+/// A link to another page: icon, name, the page's name under it, an arrow. No lines.
+pub fn go(icon_name: &str, name: &str, page: &str, to: &str, wide: bool) -> (gtk4::Box, String, String) {
+    let line = gtk4::Box::new(Orientation::Horizontal, 12);
+    let space = if wide { 14 } else { 8 };
+    margins(&line, space, 0, space, 0);
+    let first = icon(icon_name, 18, "ic");
+    first.set_valign(Align::Start);
+    first.set_margin_top(1);
+    line.append(&first);
+    let text = stack(1);
+    text.set_hexpand(true);
+    text.append(&paragraph(name, "pg-text"));
+    text.append(&paragraph(page, "pg-sub"));
+    line.append(&text);
+    let arrow = icon("caret-right", 16, "ic");
+    arrow.set_valign(Align::Start);
+    arrow.set_margin_top(2);
+    line.append(&arrow);
+    (line, to.to_string(), clean(&format!("{name}, {page}")))
+}
+
+/// Links under one heading; each opens its page.
+pub fn links(title: &str, rows: Vec<(gtk4::Box, String, String)>) -> gtk4::Box {
+    let group = headed(title, 8);
+    let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).build();
+    list.add_css_class("pg-go");
+    list.update_property(&[Property::Label(title)]);
+    for (line, to, spoken) in rows {
+        let row = gtk4::ListBoxRow::builder().selectable(false).child(&line).build();
+        row.set_action_name(Some("app.show-page"));
+        row.set_action_target_value(Some(&to.to_variant()));
+        row.update_property(&[Property::Label(&spoken)]);
+        row.set_widget_name(&format!("{KEEP}{to}"));
+        list.append(&row);
+    }
+    group.append(&list);
+    group
+}
+
+/// Two columns of text, `at_least` px together; narrower, one under the other.
+pub fn pair(left: &impl IsA<gtk4::Widget>, right: &impl IsA<gtk4::Widget>, at_least: i32) -> Columns {
+    let scale = nizho_shell_common::theme::text_scale();
+    let columns = Columns::new(Rule::pair((f64::from(at_least) * scale) as i32));
+    columns.add(left, Place::First);
+    columns.add(right, Place::Second);
+    columns
+}
+
+fn sign(icon_name: &str) -> gtk4::Image {
+    let sign = icon(icon_name, 20, "ic-warn");
+    sign.set_valign(Align::Start);
+    sign
+}
+
+fn said(title: &str, text: Option<&str>) -> gtk4::Box {
+    let words = stack(2);
+    words.set_hexpand(true);
+    words.set_valign(Align::Center);
+    words.append(&paragraph(title, "pg-bold"));
+    if let Some(text) = text {
+        let text = paragraph(text, "pg-lo");
+        readable(&text);
+        words.append(&text);
+    }
+    words
+}
+
+/// Something that did not work, over the settings it concerns: a sign, what, and one next step.
+pub fn problem(title: &str, text: Option<&str>) -> gtk4::Box {
+    let line = gtk4::Box::new(Orientation::Horizontal, 10);
+    line.append(&sign("warning-circle"));
+    line.append(&said(title, text));
+    line
+}
+
+/// A state of the whole page: one strip with its buttons, and the page stays under it.
+pub fn strip(icon_name: &str, title: &str, text: &str, buttons: &[&gtk4::Button]) -> gtk4::Box {
+    let strip = gtk4::Box::new(Orientation::Horizontal, 12);
+    strip.add_css_class("pg-strip");
+    strip.append(&sign(icon_name));
+    strip.append(&said(title, Some(text).filter(|t| !t.is_empty())));
+    for button in buttons {
+        button.set_valign(Align::Center);
+        strip.append(*button);
+    }
+    strip
+}
+
 // ── focus across a rebuild ──────────────────────────────────────────────────
 
 /// Widgets a page may rebuild under the keyboard carry a name starting with this.
@@ -654,12 +992,30 @@ mod tests {
         assert_eq!(item.spoken(), "Banyan-5G, Connected, strong signal, Saved, has a password");
     }
 
+    /// Join before there is a password, and the form while it connects.
+    #[test]
+    fn what_is_switched_off_can_still_be_read() {
+        use nizho_shell_common::theme::{contrast, parse_hex, PALETTE_DARK, PALETTE_LIGHT};
+        let at: f64 = CSS.split_once("--disabled-opacity: ").and_then(|(_, r)| r.split_once('%'))
+            .map_or(0.5, |(n, _)| n.parse::<f64>().expect("a number") / 100.0);
+        for palette in [PALETTE_DARK, PALETTE_LIGHT] {
+            let colour = |name: &str| {
+                let line = palette.lines().find(|l| l.split_whitespace().nth(1) == Some(name)).expect(name);
+                parse_hex(line.split_whitespace().nth(2).expect(name).trim_end_matches(';')).expect(name)
+            };
+            let (ink, ground) = (colour("text_hi"), colour("bg_base"));
+            let mix = |a: u8, b: u8| (a as f64 * at + b as f64 * (1.0 - at)).round() as u8;
+            let faded = (mix(ink.0, ground.0), mix(ink.1, ground.1), mix(ink.2, ground.2));
+            assert!(contrast(faded, ground) >= 4.5, "{:.2}", contrast(faded, ground));
+        }
+    }
+
     #[test]
     fn every_icon_these_pages_name_is_shipped() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor/scalable/actions");
         for n in ["wifi-high", "wifi-medium", "wifi-low", "lock-simple", "broadcast", "plus", "qr-code", "check", "caret-right",
                   "dots-three", "wifi-slash", "wifi-x", "computer-tower", "device-mobile", "warning-circle", "bluetooth",
-                  "speaker-high", "arrows-clockwise", "speaker-x", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
+                  "speaker-high", "music-note", "arrow-square-out", "book-open", "chat-circle", "heartbeat", "palette", "devices", "hand-swipe-right", "arrows-clockwise", "speaker-x", "caret-up", "microphone-slash", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
                   "browser", "wall", "app-window", "caret-left", "keyboard", "copy", "eye", "eye-slash", "headphones", "headset", "microphone", "monitor", "shield-check", "caret-down", "hand-swipe-right"] {
             assert!(dir.join(format!("nizho-{n}-symbolic.svg")).is_file(), "{n}");
         }

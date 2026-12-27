@@ -48,8 +48,8 @@ pub fn dns_server_label() -> String {
 /// What it means to allow it, said before the button.
 fn allow_cost(net: &Net) -> String {
     let name = &net.name;
-    let mut words = format!("If you allow unencrypted DNS on \u{201c}{name}\u{201d}, names are looked up only at that network's own server while no \
-        other network or VPN is in use. The network can then see which sites you look up and can change the answers. \
+    let mut words = format!("If you allow unencrypted DNS on \u{201c}{name}\u{201d}, names are looked up only at that network's own server, also \
+        those used over a second network, as long as \u{201c}{name}\u{201d} carries the traffic and no VPN with its own DNS is on. The network can then see which sites you look up and can change the answers. \
         Nizho looks up example.org there about once a minute to see whether the server answers.");
     match net.open {
         Some(true) => words += &format!(" \u{201c}{name}\u{201d} has no password, so anyone can set up a network with the same name. \
@@ -117,6 +117,25 @@ pub fn dns_own_beside_vpn(s: &DashboardState) -> bool {
     own_networks(s, &Nets::default()).iter().any(|e| get(e, "beside_vpn") == "yes")
 }
 
+/// Whether, with several networks in use, more than one server is asked although one is to be, or
+/// nizhod cannot tell which network carries the traffic.
+pub fn dns_unsure(s: &DashboardState) -> bool {
+    s.available && matches!(s.dns_status, DnsStatus::ForcedPlaintext | DnsStatus::Encrypted)
+        && dns_entries(s).any(|e| !get(e, "here").is_empty() && (get(e, "beside_network") == "yes" || get(e, "decides") == "unknown"))
+}
+
+/// What becomes of a choice for a network that does not carry the traffic.
+fn dns_waiting_words(s: &DashboardState, nets: &Nets) -> Option<String> {
+    let e = dns_entries(s).find(|e| matches!(get(e, "here"), "typed" | "allowed") && matches!(get(e, "decides"), "no" | "unknown") && get(e, "here_own").is_empty())?;
+    let (default, name) = (get(e, "default"), nets.quoted(e));
+    let its = if get(e, "here") == "typed" { format!("server set for {name}") } else { format!("server of {name}") };
+    if get(e, "decides") == "unknown" {
+        return Some(format!("Nizho could not tell which network carries the traffic, so names are looked up at {default} and not at the {its}."));
+    }
+    let main = nets.quoted(dns_entries(s).find(|e| get(e, "decides") == "yes")?);
+    Some(format!("{main} carries the traffic, so names are looked up at {default}, encrypted, also those used over {name}. The {its} is asked when that network carries the traffic."))
+}
+
 /// The server that is asked instead of Nizho's, for a short line. None when Nizho's is.
 pub fn dns_own_server(s: &DashboardState) -> Option<String> {
     own_networks(s, &Nets::default()).first().map(|e| listed(get(e, "here_own")))
@@ -163,8 +182,13 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
     if let Some(e) = own_networks(s, nets).into_iter().find(|e| get(e, "beside_vpn") == "yes") {
         return Some(format!("A VPN is on and brings its own DNS server, but names are looked up at {} too, not encrypted.", listed(get(e, "here_own"))));
     }
+    let own = own_networks(s, nets);
+    if own.is_empty() {
+        if let Some(words) = dns_waiting_words(s, nets) { return Some(words); }
+    }
     let mut words = Vec::new();
-    for e in dns_entries(s).filter(|e| get(e, "typed_used") == "no") {
+    // One that waits for its network to carry the traffic is no fault, and has its own words above.
+    for e in dns_entries(s).filter(|e| get(e, "typed_used") == "no" && !(get(e, "here") == "typed" && get(e, "decides") == "no")) {
         // With two networks "this network" would not say which one.
         let place = if nets.list.len() > 1 { nets.quoted(e) } else { "this network".into() };
         let automatic = get(e, "automatic") == "yes";
@@ -178,7 +202,6 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
             words.push("Automatic DNS is still on there. To use only your server, choose \u{201c}Automatic (Only addresses)\u{201d} in that network's settings.".into());
         }
     }
-    let own = own_networks(s, nets);
     let Some(first) = own.first() else {
         let usual = dns_entries(s).next().filter(|e| get(e, "usual") == "yes" && get(e, "other") == "no");
         if let Some(e) = usual.filter(|_| !words.is_empty()) { words.push(format!("Names are looked up at {}.", get(e, "default"))); }
@@ -208,7 +231,12 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
         ([net], true) => format!("The lookups at the server of {net} are not encrypted, so that network can see which sites you look up."),
         (nets, _) => format!("The lookups at the servers of {} are not encrypted, so those networks can see which sites you look up.", nets.join(" and ")),
     });
-    if !usual {
+    if get(first, "beside_network") == "yes" {
+        words.push("Only one of them should be asked, but Nizho could not make sure of that.".into());
+    } else if get(first, "decides") == "yes" {
+        let others: Vec<String> = dns_entries(s).filter(|e| get(e, "decides") == "no").map(|e| nets.quoted(e)).collect();
+        words.push(format!("Names used over {} go to this server too, except names of that network's own domain, if it has one.", others.join(" and ")));
+    } else if !usual {
         // Only nizhod knows whether another connection, such as a VPN for its own domain, answers too.
         if get(first, "alone") != "yes" { words.push("Another connection, such as a VPN, may look up names of its own.".into()); }
         words.push(format!("Other networks use {default}, encrypted."));
@@ -359,7 +387,7 @@ impl Nets {
     }
 
     /// How a sentence calls the network of an entry: by its name, once it is read.
-    fn quoted(&self, e: &Entry) -> String {
+    pub fn quoted(&self, e: &Entry) -> String {
         self.list.iter().find(|n| n.dev == get(e, "dev")).map_or("this network".into(), |n| format!("\u{201c}{}\u{201d}", n.name))
     }
 }
@@ -448,6 +476,79 @@ fn resume_encrypted_dns_with(dev: &str, mut run: impl FnMut(&[&str]) -> bool) ->
     }
 }
 
+/// Goes back to Nizho's temporary IPv6 addresses on one network: its own setting is taken out, and the
+/// running connection follows without connecting again.
+pub fn use_temporary_addresses(net: &Net) -> Result<(), String> {
+    use_temporary_addresses_with(net, |args| {
+        std::process::Command::new("nmcli").args(args)
+            .status().map(|s| s.success()).unwrap_or(false)
+    })
+}
+
+fn use_temporary_addresses_with(net: &Net, mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
+    if !run(&["connection", "modify", "uuid", &net.uuid, "ipv6.ip6-privacy", "-1"]) {
+        return Err("Could not save the setting, so nothing was changed.".into());
+    }
+    if !run(&["device", "reapply", &net.dev]) {
+        return Err("The setting was saved. It applies the next time this network connects.".into());
+    }
+    Ok(())
+}
+
+/// What a missing choice of a network was, the words for the question, and what to do about it.
+/// `had` is nizhod's text (nizhod/src/record.rs).
+pub struct Again { pub question: String, pub yes: String, pub no: String }
+
+/// The IPv4 and the IPv6 servers of a typed choice, and whether they were asked over TLS.
+fn typed_again(had: &str) -> Option<(&str, &str, bool)> {
+    let mut parts = had.strip_prefix("typed ")?.split(' ');
+    Some((parts.next()?, parts.next()?, parts.next()? == "tls"))
+}
+
+pub fn again_words(had: &str, net: &Net, server: &str) -> Option<Again> {
+    let name = &net.name;
+    let lost = "is not set now.";
+    let ask = "Do you want it again?";
+    if let Some((four, six, tls)) = typed_again(had) {
+        let all: Vec<&str> = [four, six].iter().flat_map(|l| l.split(',')).filter(|s| !s.is_empty()).collect();
+        let shown = listed(&all.iter().map(|s| s.split_once('#').map_or(*s, |(_, n)| n)).collect::<Vec<_>>().join(", "));
+        let plain = if tls { String::new() } else { format!(" Lookups there are not encrypted, so that network can see which sites you look up. It also gets the names used over a second network while \u{201c}{name}\u{201d} carries the traffic.") };
+        return Some(Again { question: format!("The DNS server {shown} that was set for \u{201c}{name}\u{201d} before {lost}{plain} {ask}"), yes: format!("Use {shown} again"), no: format!("Keep {server}") });
+    }
+    let (what, yes, no) = match had {
+        "allowed" => return Some(Again { question: format!("Unencrypted DNS that was allowed on \u{201c}{name}\u{201d} before is not allowed now. {} Do you want to allow it again?", allow_cost(net)), yes: "Allow again".into(), no: format!("Keep {server}") }),
+        "off" => ("turned temporary IPv6 addresses off", "Turn off again", "Keep them on"),
+        "not preferred" => ("made temporary IPv6 addresses not preferred", "Set it again", "Keep them preferred"),
+        _ => return None,
+    };
+    Some(Again { question: format!("The setting that {what} on \u{201c}{name}\u{201d} before {lost} {ask}"), yes: yes.into(), no: no.into() })
+}
+
+/// Makes it again in the network's saved settings.
+pub fn choose_again(had: &str, net: &Net) -> Result<(), String> {
+    if had == "allowed" { return set_dns_exception(net, true); }
+    choose_again_with(had, net, |args| {
+        std::process::Command::new("nmcli").args(args)
+            .status().map(|s| s.success()).unwrap_or(false)
+    })
+}
+
+fn choose_again_with(had: &str, net: &Net, mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
+    let mut args = vec!["connection", "modify", "uuid", &net.uuid];
+    if let Some((four, six, tls)) = typed_again(had) {
+        // Never less than before: a server that was asked over TLS is asked so again.
+        if tls { args.extend(["connection.dns-over-tls", "yes"]); }
+        for (servers, dns, ignore) in [(four, "ipv4.dns", "ipv4.ignore-auto-dns"), (six, "ipv6.dns", "ipv6.ignore-auto-dns")] {
+            args.extend([dns, servers, ignore, "yes"]);
+        }
+    } else {
+        args.extend(["ipv6.ip6-privacy", match had { "off" => "0", "not preferred" => "1", _ => return Err("This choice cannot be made again here.".into()) }]);
+    }
+    if !run(&args) { return Err("Could not save the setting, so nothing was changed.".into()); }
+    if !run(&["connection", "up", "uuid", &net.uuid]) { return Err("The setting was saved. It applies the next time this network connects.".into()); }
+    Ok(())
+}
+
 /// Allow (or stop allowing) unencrypted DNS on one connection. NetworkManager
 /// asks for permission itself; nizhod keeps every other network strict.
 pub fn set_dns_exception(net: &Net, allow: bool) -> Result<(), String> {
@@ -496,6 +597,38 @@ mod dns_resume_tests {
         assert_eq!(unescape_nmcli("Cafe\\: Free"), "Cafe: Free");
         assert_eq!(unescape_nmcli("a\\\\b"), "a\\b");
         assert_eq!(unescape_nmcli("plain"), "plain");
+    }
+
+    #[test]
+    fn a_missing_choice_is_made_again_as_it_was() {
+        let net = super::Net { dev: "wlan0".into(), name: "Home".into(), uuid: "u1".into(), ..Default::default() };
+        let calls = |had: &str| { let mut calls = Vec::new(); let _ = super::choose_again_with(had, &net, |a| { calls.push(a.join(" ")); true }); calls };
+        assert_eq!(calls("typed 10.0.2.53#dns.example.net,10.0.2.54#dns.example.net  tls"),
+            ["connection modify uuid u1 connection.dns-over-tls yes ipv4.dns 10.0.2.53#dns.example.net,10.0.2.54#dns.example.net ipv4.ignore-auto-dns yes ipv6.dns  ipv6.ignore-auto-dns yes", "connection up uuid u1"]);
+        assert_eq!(calls("typed 192.168.1.5  plain")[0], "connection modify uuid u1 ipv4.dns 192.168.1.5 ipv4.ignore-auto-dns yes ipv6.dns  ipv6.ignore-auto-dns yes");
+        assert_eq!(calls("off"), ["connection modify uuid u1 ipv6.ip6-privacy 0", "connection up uuid u1"]);
+        assert!(calls("something else").is_empty());
+        let words = |had: &str| super::again_words(had, &net, "dns.quad9.net").map(|a| (a.question, a.yes, a.no));
+        assert_eq!(words("typed 192.168.1.5  plain").unwrap(), ("The DNS server 192.168.1.5 that was set for \u{201c}Home\u{201d} before is not set now. Lookups there are not encrypted, so that network can see which sites you look up. It also gets the names used over a second network while \u{201c}Home\u{201d} carries the traffic. Do you want it again?".into(), "Use 192.168.1.5 again".into(), "Keep dns.quad9.net".into()));
+        assert!(!words("typed  fd00::53 tls").unwrap().0.contains("not encrypted"));
+        // What it costs is said before it is allowed again.
+        let allowed = words("allowed").unwrap().0;
+        assert!(allowed.starts_with("Unencrypted DNS that was allowed on \u{201c}Home\u{201d} before is not allowed now. If you allow") && allowed.contains("can change the answers") && allowed.ends_with(" Do you want to allow it again?"), "{allowed}");
+        assert_eq!(words("off").unwrap().0, "The setting that turned temporary IPv6 addresses off on \u{201c}Home\u{201d} before is not set now. Do you want it again?");
+        assert!(words("x").is_none());
+    }
+
+    #[test]
+    fn temporary_addresses_come_back_without_connecting_again() {
+        let net = super::Net { dev: "wlan0".into(), uuid: "u1".into(), ..Default::default() };
+        let run = |fails: usize| {
+            let mut calls = Vec::new();
+            let result = super::use_temporary_addresses_with(&net, |a| { calls.push(a.join(" ")); calls.len() != fails });
+            (calls, result)
+        };
+        assert_eq!(run(0), (vec!["connection modify uuid u1 ipv6.ip6-privacy -1".into(), "device reapply wlan0".into()], Ok(())));
+        assert!(run(1).0.len() == 1 && run(1).1.unwrap_err().contains("nothing was changed"));
+        assert!(run(2).1.unwrap_err().contains("was saved"));
     }
 
     #[test]
@@ -630,6 +763,34 @@ mod dns_status_tests {
     }
 
     #[test]
+    fn with_two_networks_the_one_that_carries_the_traffic_is_named() {
+        let mut nets = home();
+        nets.list.push(Net { dev: "wlan0".into(), name: "Cafe".into(), uuid: "u2".into(), main: false, open: Some(false) });
+        let cafe = |more: &[(&str, &str)]| set(set(entry("", "", "", "no"), &[("dev", "wlan0")]), more);
+        let page = |status: DnsStatus, e: Vec<Entry>| dns_server_words(&with(status, e), &nets).unwrap_or_default();
+        let row = |status: DnsStatus, e: Vec<Entry>| crate::checks::setting_rows(&DashboardState { last_check: 100, ..with(status, e) }, 110)[0];
+        use crate::checks::Row;
+        // The one with a server of its own.
+        let own = set(entry("typed", "10.0.2.53", "no", "no"), &[("alone", "no"), ("decides", "yes")]);
+        assert_eq!(page(ForcedPlaintext, vec![own.clone(), cafe(&[("decides", "no")])]), "Names are looked up at 10.0.2.53, the server set for \u{201c}Home\u{201d}. \
+            These lookups are not encrypted, so that network can see which sites you look up. \
+            Names used over \u{201c}Cafe\u{201d} go to this server too, except names of that network's own domain, if it has one.");
+        // The other one: Nizho's server, and what becomes of the typed one.
+        let waits = set(entry("typed", "", "", "yes"), &[("typed", "10.0.2.53"), ("typed_used", "no"), ("typed_unused", "10.0.2.53"), ("decides", "no")]);
+        let e = vec![waits.clone(), set(cafe(&[("decides", "yes")]), &[("usual", "yes")])];
+        assert_eq!(page(Encrypted, e.clone()), "\u{201c}Cafe\u{201d} carries the traffic, so names are looked up at dns.quad9.net, encrypted, also those used over \u{201c}Home\u{201d}. \
+            The server set for \u{201c}Home\u{201d} is asked when that network carries the traffic.");
+        assert_eq!(row(Encrypted, e), Row::Configured);
+        // Both are asked although one is to be, or nobody can tell which one: it needs the person.
+        let both = vec![set(own, &[("usual", "yes"), ("beside_network", "yes")]), cafe(&[])];
+        assert!(page(ForcedPlaintext, both.clone()).ends_with("Only one of them should be asked, but Nizho could not make sure of that."), "{}", page(ForcedPlaintext, both.clone()));
+        assert_eq!(row(ForcedPlaintext, both), Row::Blocked);
+        let unknown = vec![set(waits, &[("decides", "unknown")]), cafe(&[("decides", "unknown")])];
+        assert_eq!(page(Encrypted, unknown.clone()), "Nizho could not tell which network carries the traffic, so names are looked up at dns.quad9.net and not at the server set for \u{201c}Home\u{201d}.");
+        assert_eq!(row(Encrypted, unknown), Row::Blocked);
+    }
+
+    #[test]
     fn of_several_typed_servers_only_the_unused_ones_are_named_as_unused() {
         let e = set(unused("10.0.2.54", "10.0.2.53"), &[("typed", "10.0.2.54, 10.0.2.53")]);
         assert!(say(ForcedPlaintext, e).unwrap().starts_with("A DNS server is set for this network (10.0.2.54), but it is not used. Names are looked up at 10.0.2.53, the server set for"));
@@ -705,7 +866,7 @@ mod dns_status_tests {
         assert_eq!(dns_box_mode(&DnsStatus::PausedForSignIn), Some(DnsMode::Resume));
         assert_eq!(dns_box_mode(&DnsStatus::ForcedPlaintext), Some(DnsMode::Restore));
         assert_eq!(dns_box_note(&DnsStatus::ServerUnreachable, DnsMode::Allow, &cafe, "dns.quad9.net"),
-            "Encrypted DNS is set up, but lookups to its server (dns.quad9.net) fail on this network, so website names don't load. The network may block encrypted DNS. If you allow unencrypted DNS on \u{201c}Cafe\u{201d}, names are looked up only at that network's own server while no other network or VPN is in use. The network can then see which sites you look up and can change the answers. Nizho looks up example.org there about once a minute to see whether the server answers.");
+            "Encrypted DNS is set up, but lookups to its server (dns.quad9.net) fail on this network, so website names don't load. The network may block encrypted DNS. If you allow unencrypted DNS on \u{201c}Cafe\u{201d}, names are looked up only at that network's own server, also those used over a second network, as long as \u{201c}Cafe\u{201d} carries the traffic and no VPN with its own DNS is on. The network can then see which sites you look up and can change the answers. Nizho looks up example.org there about once a minute to see whether the server answers.");
         // A Wi-Fi without a password is told apart by its name only.
         let open = Net { open: Some(true), ..cafe.clone() };
         for status in [DnsStatus::ServerUnreachable, DnsStatus::Offline] {
@@ -720,7 +881,7 @@ mod dns_status_tests {
         assert_eq!(dns_box_button(DnsMode::Allow, &cafe, "x"), "Allow on this network only");
         assert_eq!(dns_box_button(DnsMode::Restore, &cafe, "dns.quad9.net"), "Use dns.quad9.net on \u{201c}Cafe\u{201d}");
         assert_eq!(dns_box_note(&DnsStatus::Offline, DnsMode::Allow, &cafe, ""),
-            "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. If you allow unencrypted DNS on \u{201c}Cafe\u{201d}, names are looked up only at that network's own server while no other network or VPN is in use. The network can then see which sites you look up and can change the answers. Nizho looks up example.org there about once a minute to see whether the server answers.");
+            "Website names don't load on this network. It may have no internet access, need a sign-in page, or block the DNS server. If you allow unencrypted DNS on \u{201c}Cafe\u{201d}, names are looked up only at that network's own server, also those used over a second network, as long as \u{201c}Cafe\u{201d} carries the traffic and no VPN with its own DNS is on. The network can then see which sites you look up and can change the answers. Nizho looks up example.org there about once a minute to see whether the server answers.");
     }
 
     #[test]

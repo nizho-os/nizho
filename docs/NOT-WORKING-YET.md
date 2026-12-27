@@ -11,6 +11,9 @@ not. This list is not complete.
   before the encrypted part, so people nearby can read it. Your password is not sent that way.
 - **`.deb` and AppImage files.** Nizho does not install them.
 - **Importing from Windows or macOS** has no window; it is the `nizho-import` command.
+- **AirPlay speakers** are not found; Nizho does not look for them.
+- **Printers on the network** are not found by themselves: the firewall turns the answers away. Seen in a
+  virtual machine on 27 December 2026 with a pretend printer.
 - **Shrinking Windows** to make room is not done by the installer.
 - **The NVIDIA driver and CUDA** are not included.
 - **Hibernate** is turned off by the kernel lockdown setting.
@@ -26,7 +29,8 @@ not. This list is not complete.
 - Opening other apps from Firefox, for example returning to an app after signing in in the browser. Tried on
   a development computer with a stand-in desktop, not with a real app.
 - Password managers talking to the browser, and Microsoft 365 in the browser.
-- Hotel or college sign-in pages on Wi-Fi.
+- Hotel or college sign-in pages on Wi-Fi. With a DNS server of your own set for that network, its
+  sign-in page may not open.
 - College or office Wi-Fi that asks for a user name. The Wi-Fi page in Settings has the fields for it.
 - The developer container (`nizho-dev`) on a running Nizho.
 - The start menu with pictures on real computers. It was tried in a virtual machine.

@@ -7,8 +7,8 @@ use std::path::Path;
 pub const HELP_URL: &str = "https://github.com/nizho-os/nizho/tree/main/docs";
 pub const ISSUES_URL: &str = "https://github.com/nizho-os/nizho/issues/new";
 
-pub const HELP_TITLE: &str = "Help";
-pub const HELP_SUBTITLE: &str = "Opens Nizho's guides on GitHub in your browser.";
+pub const HELP_TITLE: &str = "Nizho\u{2019}s guides";
+pub const HELP_SUBTITLE: &str = "On GitHub, in your browser.";
 pub const REPORT_TITLE: &str = "Report a problem";
 pub const REPORT_SUBTITLE: &str = "Shows what would be sent before anything leaves this computer.";
 pub const REPORT_INTRO: &str = "Open in browser fills in a new issue on Nizho's GitHub page with the text below. \

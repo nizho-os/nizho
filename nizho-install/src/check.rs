@@ -20,7 +20,7 @@ const VENDOR: &str = "fedora";
 /// machine reports less than 4 GiB, because firmware and graphics keep some).
 const LOW_MEMORY_KIB: u64 = 3200 * 1024;
 
-const SWITCH_STORAGE: &str = "In the firmware settings, change the storage mode from RAID, Intel RST or VMD to AHCI, then start this stick again. If Windows is on this laptop, first find the laptop maker's steps for making that change (Windows can stop starting after it) and save the BitLocker recovery key.";
+const SWITCH_STORAGE: &str = "In the BIOS settings, change the storage mode from RAID, Intel RST or VMD to AHCI, then start this stick again. If Windows is on this laptop, first find the laptop maker's steps for making that change (Windows can stop starting after it) and save the BitLocker recovery key.";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -257,9 +257,9 @@ fn internal(d: &Disk) -> bool {
 
 fn boot_items(f: &Facts) -> [Item; 2] {
     let mode = match f.uefi {
-        Some(true) => item("boot-mode", "Boot mode", Status::Fine, "This system was started in UEFI mode.", ""),
-        Some(false) => item("boot-mode", "Boot mode", Status::Action, "This system was started in legacy BIOS mode. Nizho installs only in UEFI mode.", plan::TO_UEFI),
-        None => item("boot-mode", "Boot mode", Status::Unknown, "The firmware information could not be read.", "Look in the firmware settings: Nizho installs only when started in UEFI mode."),
+        Some(true) => item("boot-mode", "Boot mode", Status::Fine, "This stick was started in UEFI mode, which Nizho needs.", ""),
+        Some(false) => item("boot-mode", "Boot mode", Status::Action, "This stick was started in legacy BIOS mode. Nizho installs only in UEFI mode.", plan::TO_UEFI),
+        None => item("boot-mode", "Boot mode", Status::Unknown, "The firmware information could not be read.", "Look in the BIOS settings: Nizho installs only when started in UEFI mode."),
     };
     let secure = match (f.uefi, f.secure_boot) {
         (Some(true), Some(true)) => item("secure-boot", "Secure Boot", Status::Fine, "Secure Boot is on, and this system started with it on.", ""),
@@ -270,7 +270,7 @@ fn boot_items(f: &Facts) -> [Item; 2] {
             "Secure Boot is off. The installer does not need it.",
             "If you want it on, turn it on and start this stick again before installing: that shows whether the stick starts that way, and unlocking with the TPM chip is tied to this setting.",
         ),
-        _ => item("secure-boot", "Secure Boot", Status::Unknown, "The Secure Boot state could not be read.", "Look for it in the firmware settings."),
+        _ => item("secure-boot", "Secure Boot", Status::Unknown, "The Secure Boot state could not be read.", "Look for it in the BIOS settings."),
     };
     [mode, secure]
 }
@@ -301,7 +301,7 @@ fn storage_item(f: &Facts) -> Item {
             T,
             Status::Action,
             format!("No internal disk is visible.{why}"),
-            format!("Check that the firmware settings list the disk. {SWITCH_STORAGE}"),
+            format!("Check that the BIOS settings list the disk. {SWITCH_STORAGE}"),
         );
     }
     if disks.iter().any(|d| d.fs.as_deref().is_some_and(|t| t.ends_with("_raid_member"))) {
@@ -329,7 +329,7 @@ fn storage_item(f: &Facts) -> Item {
                 r.driver.as_deref().unwrap_or("unknown"),
                 visible(seen)
             ),
-            "If a disk you expect is not listed here, change the storage mode to AHCI in the firmware settings, after reading the laptop maker's steps for doing that with Windows installed.",
+            "If a disk you expect is not listed here, change the storage mode to AHCI in the BIOS settings, after reading the laptop maker's steps for doing that with Windows installed.",
         ),
         None => item(id, T, Status::Fine, format!("{}. No RAID or Intel VMD storage controller was found.", visible(seen)), ""),
     }
@@ -381,7 +381,7 @@ fn disk_item(d: &Disk) -> Option<Item> {
             item(id, title, Status::Fine, format!("{what} Largest free area {}; installing next to what is there needs {}.", gb(largest), gb(need)), "")
         }
         // The refusal carries the free and the needed sizes.
-        Err(why) => item(id, title, Status::Action, format!("{what} Nizho cannot be installed next to what is there."), why),
+        Err(why) => item(id, title, Status::Action, format!("{what} Nizho can't be installed next to what is there yet."), why),
     })
 }
 
@@ -394,13 +394,13 @@ fn bitlocker_item(f: &Facts) -> Item {
             id,
             T,
             Status::Action,
-            format!("BitLocker is on {}.", found.join(", ")),
-            "Save the BitLocker recovery key before installing or changing firmware settings. On many home laptops it is in the Microsoft account Windows uses (account.microsoft.com/devices/recoverykey).",
+            format!("Windows locks its disk with BitLocker ({}).", found.join(", ")),
+            "Write down the BitLocker recovery key before you install or change BIOS settings. On many home laptops it is in the Microsoft account Windows uses (account.microsoft.com/devices/recoverykey). You can go on when you have the key.",
         );
     }
     let hidden = f.pci.iter().flatten().any(|p| p.remapped_nvme > 0);
     if hidden || !f.disks.iter().flatten().any(internal) {
-        return item(id, T, Status::Unknown, "The internal disk could not be read, so BitLocker could not be looked for.", "If Windows is on this laptop, save its BitLocker recovery key before changing firmware settings.");
+        return item(id, T, Status::Unknown, "The internal disk could not be read, so BitLocker could not be looked for.", "If Windows is on this laptop, save its BitLocker recovery key before changing BIOS settings.");
     }
     item(id, T, Status::Fine, "No BitLocker partition was found on the disks listed here.", "")
 }
@@ -431,7 +431,7 @@ fn network_items(f: &Facts) -> Vec<Item> {
         ));
     }
     if out.is_empty() {
-        out.push(item("network", "Network adapters", Status::Unknown, "No network adapter was found.", "If the laptop has one, check that it is not turned off in the firmware settings."));
+        out.push(item("network", "Network adapters", Status::Unknown, "No network adapter was found.", "If the laptop has one, check that it is not turned off in the BIOS settings."));
     }
     out
 }
@@ -454,7 +454,7 @@ fn graphics_items(f: &Facts) -> Vec<Item> {
                     "Graphics",
                     Status::Action,
                     format!("{}: no driver is in use for it.", p.label()),
-                    "If the firmware settings offer a graphics mode, try the other one and run the check again. External screens wired to this card may not work.",
+                    "If the BIOS settings offer a graphics mode, try the other one and run the check again. External screens wired to this card may not work.",
                 ),
             }
         })
@@ -488,7 +488,7 @@ fn memory_item(f: &Facts) -> Item {
         Some(k) => {
             let have = format!("{:.1} GB usable.", k as f64 / (1024.0 * 1024.0));
             if k < LOW_MEMORY_KIB {
-                item(id, T, Status::Action, format!("{have} This is less than the 4 GB Fedora, which Nizho is built on, recommends."), "Add memory if the laptop allows it. Without that, expect it to be slow.")
+                item(id, T, Status::Action, format!("{have} 4 GB or more is recommended."), "Add memory if the laptop allows it. Without that, expect it to be slow.")
             } else {
                 item(id, T, Status::Fine, format!("{have} Nizho has no measured minimum of its own; Fedora recommends 4 GB."), "")
             }
@@ -577,7 +577,7 @@ mod tests {
         d.bitlocker = vec!["/dev/vdb3".into()];
         let r = evaluate(&full(vec![d]));
         assert!(get(&r, "disk:").detail.starts_with("MBR partition table"));
-        assert!(get(&r, "disk:").action.contains("GPT"));
+        assert!(get(&r, "disk:").action.contains("the old way (MBR)"));
         let b = get(&r, "bitlocker");
         assert_eq!(b.status, Status::Action);
         assert!(b.detail.contains("/dev/vdb3") && b.action.contains("recovery key"));

@@ -81,7 +81,7 @@ class Recheck(unittest.TestCase):
         for allow in (a for p in policies if p.get("context") == "default" for a in p.findall("allow")):
             if allow.get("send_destination") and allow.get("send_interface") in (None, "org.nizho.nizhod"):
                 # polkit asks for an administrator password for each of these.
-                self.assertIn(allow.get("send_member"), ("EnforceAll", "PutBack"))
+                self.assertIn(allow.get("send_member"), ("EnforceAll", "PutBack", "UseAgain", "Forget", "ClosePorts", "OpenPorts", "KeepOpen"))
 
     def test_the_image_installs_it(self):
         build = (ROOT / "Containerfile").read_text()

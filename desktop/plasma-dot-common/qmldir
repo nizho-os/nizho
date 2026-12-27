@@ -1,0 +1,17 @@
+module org.nizho.dot
+Dot 1.0 Dot.js
+DotTile 1.0 DotTile.qml
+DotFrame 1.0 DotFrame.qml
+DotPill 1.0 DotPill.qml
+DotSquare 1.0 DotSquare.qml
+DotCircle 1.0 DotCircle.qml
+DotIcon 1.0 DotIcon.qml
+DotCells 1.0 DotCells.qml
+DotNumber 1.0 DotNumber.qml
+DotBar 1.0 DotBar.qml
+DotLevels 1.0 DotLevels.qml
+DotMinute 1.0 DotMinute.qml
+DotGlyphs 1.0 DotGlyphs.js
+DotLabel 1.0 DotLabel.qml
+DotFont 1.0 DotFont.js
+DotNumberFit 1.0 DotNumberFit.qml

@@ -63,6 +63,10 @@ window, stack, .oobe-root, .oobe-page {{ background-color: {bg}; color: {fg}; }}
 .oobe-title {{ font-family: 'Noto Serif', serif; font-size: 44px; font-weight: 500; color: {fg}; }}
 .oobe-sub {{ font-size: 17px; color: {muted}; }}
 .oobe-note {{ font-size: 14px; color: {faint}; }}
+scrollbar.oobe-bar, scrollbar.oobe-bar trough {{ background: none; border: none; box-shadow: none; padding: 0; margin: 0; }}
+scrollbar.oobe-bar slider {{ min-width: 6px; min-height: 40px; margin: 0; border: none; border-radius: 3px; background-color: {fieldline}; }}
+scrollbar.oobe-bar slider:hover, scrollbar.oobe-bar slider:active {{ background-color: {fg}; }}
+separator.oobe-more {{ min-height: 1px; background: none; background-color: {line}; }}
 .oobe-err {{ font-size: 14px; color: {err}; }}
 .oobe-tstep {{ font-size: 17px; color: {faint}; }}
 .oobe-tstep.now {{ color: {fg}; font-weight: 600; }}
@@ -94,7 +98,7 @@ button.oobe-primary {{
   min-height: 50px; padding: 0 30px; font-size: 16px; font-weight: 600;
 }}
 button.oobe-primary:hover {{ background-color: {phover}; }}
-button.oobe-primary:disabled {{ background-color: {off}; color: {pfg}; }}
+button.oobe-primary:disabled {{ background-color: {off}; color: {pfg}; opacity: 1; filter: none; }}
 button.oobe-primary.ai-danger {{ background-color: {errbg}; color: #ffffff; }}
 button.oobe-primary.ai-danger:hover {{ background-color: {errhover}; }}
 button.oobe-back {{
@@ -111,6 +115,14 @@ checkbutton.oobe-tool check {{
   min-width: 18px; min-height: 18px; box-shadow: none; color: {pfg};
 }}
 checkbutton.oobe-tool check:checked {{ background-color: {fg}; border-color: {fg}; }}
+
+/* The ticks that Continue waits for: a 21px box, 10px before the words. */
+checkbutton.ai-tick {{ padding: 0; border-spacing: 0; color: {fg}; font-size: 16px; }}
+checkbutton.ai-tick check {{
+  background: none; background-color: {bg}; border: 1.5px solid {faint}; border-radius: 4px;
+  min-width: 18px; min-height: 18px; margin: 0 10px 0 0; padding: 0; box-shadow: none; color: {pfg};
+}}
+checkbutton.ai-tick check:checked {{ background-color: {fg}; border-color: {fg}; }}
 
 /* Install choices: one card per option, the chosen one outlined in the text colour. */
 button.ai-card {{
@@ -139,6 +151,16 @@ button.ai-card label.ai-card-title {{ font-size: 17px; font-weight: 600; color: 
 .ai-dot.erase {{ background-color: {err}; }}
 .ai-dot.warn {{ background-color: {warn}; }}
 .ai-dot.wait {{ background-color: transparent; border: 1.5px solid {fieldline}; min-width: 7px; min-height: 7px; }}
+.ai-dot.win {{ background-color: {fieldline}; }}
+.ai-dot.fg {{ background-color: {fg}; }}
+.ai-step-no {{ font-size: 16px; font-weight: 600; color: {muted}; font-feature-settings: \"tnum\"; }}
+.ai-step-head {{ font-size: 16px; font-weight: 600; color: {fg}; }}
+.ai-key-line {{ font-size: 14px; color: {fg}; }}
+.ai-msg {{ background-color: {hover}; border-radius: 10px; padding: 14px 18px; }}
+button.ai-details {{ background: none; border: none; box-shadow: none; min-height: 0; padding: 0 4px; border-radius: 4px; font-size: 14px; font-weight: 400; color: {muted}; }}
+button.ai-details:checked {{ color: {fg}; }}
+button.ai-details:focus-visible {{ outline: 2px solid {faint}; outline-offset: 2px; }}
+.ai-now {{ font-size: 15px; color: {muted}; }}
 .ai-time {{ font-size: 15px; color: {faint}; font-feature-settings: \"tnum\"; }}
 .ai-message {{ font-size: 13px; color: {fg}; background-color: {hover}; border-radius: 10px; padding: 14px 18px; }}
 .ai-disk {{ font-size: 19px; font-weight: 600; color: {fg}; }}
@@ -155,8 +177,8 @@ list.ai-list.separators > row:not(:last-child) {{ border-bottom: 1px solid {line
 .ai-first:focus-visible {{ outline: none; }}
 .ai-key {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 20px; color: {fg}; background-color: {hover}; border-radius: 10px; padding: 16px 20px; letter-spacing: 1px; }}
 .ai-log {{ font-family: 'JetBrains Mono', 'Noto Sans Mono', monospace; font-size: 12px; color: {faint}; }}
-expander.ai-adv title {{ font-size: 15px; color: {muted}; min-height: 32px; padding: 4px 0; }}
-expander.ai-adv arrow {{ color: {muted}; }}
+expander-widget.ai-adv title, expander-widget.ai-erase title {{ font-size: 15px; color: {fg}; min-height: 32px; padding: 4px 0; }}
+expander-widget.ai-adv expander, expander-widget.ai-erase expander {{ color: {muted}; margin-right: 6px; }}
 spinner {{ color: {muted}; }}
 progressbar trough {{ background-color: {line}; min-height: 4px; border-radius: 2px; }}
 progressbar progress {{ background-color: {fg}; min-height: 4px; border-radius: 2px; }}

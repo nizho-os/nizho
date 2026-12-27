@@ -8,6 +8,10 @@ program ends. So no widget may hand it a program directly: apps go through
 helper against a fake kstart; the second half reads every QML file under desktop/ and fails
 when one starts a program the old way.
 
+The desktop widgets share one starter (RunCommand.qml); widget_faults() below reads every file for it.
+What this cannot see: a starter reached without writing its name, for example through a list of an
+item's children, and what a command does once it runs. Both need a person to read the change.
+
     python3 -I scripts/test-shell-run.py
 """
 import os
@@ -130,6 +134,51 @@ def strip_comments(text):
 MODE = re.compile(r'^(app [A-Za-z0-9._-]+$|cmd \S|read [0-9]+ \S)')
 
 
+LITERAL = r'"(?:[^"\\]|\\.)*"'
+# The one command put together from parts: Night light's two fixed ones. The parts are read below.
+NIGHT = ("NightLightData.qml", """"read 10 sh -c '" + (target ? onCommand : offCommand) + " && " + applyCommand + "'\"""")
+
+
+def widget_faults(name, src):
+    """What is wrong with the way a file starts programs through RunCommand.qml. src: QML or JavaScript."""
+    src = strip_comments(src)
+    if name.endswith("/RunCommand.qml"):
+        return []
+    faults = []
+    # Written `RunCommand { id: runner`, as an item of its own: not kept in a property, not under another name.
+    for m in re.finditer(r"\bRunCommand\b", src):
+        before = re.sub(r"[A-Za-z_]\w*\.$", "", src[:m.start()])
+        last = before.rstrip()[-1:]
+        own = last not in list(":=(,[?&|+") if "\n" in before[len(before.rstrip()):] else last in list("{};")
+        if not own or not re.match(r"RunCommand\s*\{\s*id:\s*runner\b", src[m.start():]):
+            faults.append("write it as an item of its own that begins with `id: runner`: " + src[m.start() - 30:m.end() + 30])
+    # The old name: a file with an item of its own that is called runner (nizho-dock) is read by the tests above.
+    if "RunCommand" not in src and re.search(r"\bid:\s*runner\b", src):
+        return faults
+    for m in re.finditer(r"\brunner\b", src):
+        rest = src[m.end():]
+        if re.search(r"\bid:\s*$", src[:m.start()]):
+            continue
+        call = re.match(r"\.run\(\s*", rest)
+        if not call:
+            faults.append("runner may only be used as runner.run(...): " + src[m.start() - 30:m.end() + 30])
+            continue
+        rest = rest[call.end():]
+        text = re.match(LITERAL + r"(?=\s*[,)])", rest)
+        if text:
+            if not re.match(MODE, text.group(0).strip('"')):
+                faults.append("must start with app, cmd or read <seconds>: " + text.group(0))
+        elif not (name.endswith("/" + NIGHT[0]) and re.match(re.escape(NIGHT[1]) + r"\s*,", rest)):
+            faults.append("the command must be one fixed text, with nothing joined to it: " + rest[:70])
+    if name.endswith("/" + NIGHT[0]):
+        src = src.replace(NIGHT[1], "")
+        for part in ("onCommand", "offCommand", "applyCommand"):
+            if len(re.findall(r"\b" + part + r"\s*[:=]", src)) != 1 or not re.search(
+                    r"readonly property string " + part + r":\s*" + LITERAL + r"(\s*\+\s*" + LITERAL + r")*\s*\n\s*(readonly|function)\b", src):
+                faults.append(part + " must be fixed text")
+    return faults
+
+
 class WidgetsTest(unittest.TestCase):
     def files(self):
         found = [p for p in sorted((ROOT / "desktop").rglob("*.qml")) if 'engine: "executable"' in p.read_text()]
@@ -176,10 +225,62 @@ class WidgetsTest(unittest.TestCase):
                 self.fail(f"{name}: run()/launch() called with something other than a literal ({call}...)")
         self.assertGreater(calls, 15)
 
+    def test_the_desktop_widgets_run_fixed_commands_only(self):
+        # They start programs through the shared RunCommand.qml, so these files have no engine of their own.
+        self.assertIn("RunCommand.qml", {p.name for p in self.files()})
+        calls = 0
+        for path in sorted(p for ext in ("*.qml", "*.js") for p in (ROOT / "desktop").rglob(ext)):
+            src = path.read_text()
+            self.assertEqual(widget_faults(str(path.relative_to(ROOT)), src), [], path.relative_to(ROOT))
+            calls += len(re.findall(r"\brunner\.run\(", strip_comments(src)))
+        self.assertGreaterEqual(calls, 2)
+
+    def test_planted_faults_are_found(self):
+        fine = """Item {
+    Widgets.RunCommand { id: runner }
+    onManage: runner.run("app org.nizho.perms", function () {})
+}"""
+        self.assertEqual(widget_faults("desktop/w/main.qml", fine), [])
+        item = "Widgets.RunCommand { id: runner }"
+        call = 'runner.run("app org.nizho.perms", function () {})'
+        planted = {
+            "another name": (item, "Widgets.RunCommand { id: other }"),
+            "id not first": (item, "Widgets.RunCommand { visible: false; id: other }"),
+            "no id": (item, "Widgets.RunCommand { }"),
+            "kept in a property": (item, "property var starter: Widgets.RunCommand { }"),
+            "kept in a property, with the id": (item, "property var starter: Widgets.RunCommand { id: runner }"),
+            "kept in a property on the next line": (item, "property var starter:\n        Widgets.RunCommand { id: runner }"),
+            "made at run time": (item, item + '\n    Component.onCompleted: Qt.createComponent("RunCommand.qml").createObject(this).run("rm x")'),
+            "called through another name": (call, "{ var r = runner; r.run(media.title) }"),
+            "given away": (call, "start(runner)"),
+            "called by its text": (call, 'runner["run"]("sh -c x")'),
+            "called later": (call, "[media.title].forEach(runner.run)"),
+            "no mode": (call, 'runner.run("nizho-perms", null)'),
+            "not a text": (call, "runner.run(media.title, null)"),
+            "a song title joined to it": (call, 'runner.run("read 5 sh -c \\"echo " + media.title + "\\"", null)'),
+            "a song title in a template": (call, "runner.run(`read 5 echo ${media.title}`, null)"),
+            "a text changed on the way": (call, 'runner.run("read 5 echo %1".arg(media.title), null)'),
+        }
+        for what, (old, new) in planted.items():
+            with self.subTest(what):
+                self.assertIn(old, fine)
+                self.assertNotEqual(widget_faults("desktop/w/main.qml", fine.replace(old, new)), [])
+        # Night light joins its own fixed texts: only those, only there.
+        path = "desktop/plasma-widgets-common/NightLightData.qml"
+        night = (ROOT / path).read_text()
+        self.assertEqual(widget_faults(path, night), [])
+        self.assertNotEqual(widget_faults("desktop/w/main.qml", night), [])
+        for old, new in ((' + applyCommand + "\'"', ' + media.title + "\'"'), ('--key Active false"', '--key Active " + media.title'),
+                         ("readonly property string offCommand", "property string offCommand"),
+                         ("var target = !night.actual", "var target = !night.actual; onCommand = media.title")):
+            with self.subTest(new):
+                self.assertIn(old, night)
+                self.assertNotEqual(widget_faults(path, night.replace(old, new)), [])
+
     def test_no_app_is_started_by_its_program_name(self):
         apps = sorted(p.name for p in (ROOT / "nizho-shell").iterdir() if p.is_dir() and p.name.startswith("nizho-"))
         apps += ["nizho-settings-gtk"]
-        for path in self.files():
+        for path in sorted((ROOT / "desktop").rglob("*.qml")):
             src = strip_comments(path.read_text())
             for text in re.findall(r'"((?:app|cmd|read [0-9]+) (?:[^"\\]|\\.)*)"', src):
                 words = text.split()

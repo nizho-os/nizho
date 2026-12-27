@@ -1,18 +1,21 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use nizho_shell_common::send_port::{is_rule as is_send_rule, Opening, SendPort};
 use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::error::NizhodError;
+use crate::record::{Entry, Is, Store};
 use crate::state::SharedState;
 use super::AsyncEnforcer;
 
 /// The Nizho zone (shipped in /usr/lib/firewalld/zones/nizho.xml): rejects
 /// unsolicited incoming connections; replies to the computer's own
 /// connections are still allowed. Every network the user has not marked as
-/// home uses it, so it never holds an exception.
+/// home uses it. Its one exception is the port of a Phone Transfer that is running.
 const ZONE: &str = "nizho";
 
 /// The zone of networks the user marked as home (NetworkManager sets
@@ -24,6 +27,10 @@ const HOME: &str = "nizho-home";
 /// Nizho ships its own definition (system/firewalld/nm-shared.xml): DHCP and DNS only.
 const SHARED: &str = "nm-shared";
 
+/// Where firewalld saves a zone once something changed it. Without the file there the zone is as
+/// shipped, so it has no saved rich rule to look for.
+const SAVED_ZONES: &str = "/etc/firewalld/zones";
+
 /// An incoming opening the user can allow, on home networks only.
 struct Exception {
     /// firewalld's service name.
@@ -32,12 +39,11 @@ struct Exception {
     ports: &'static [&'static str],
     /// Holds the word "on" while the user allows it (written by the helper).
     flag: PathBuf,
-    /// Event text when the rule is found while the setting is off.
-    found_while_off: &'static str,
-    /// Event text when the rule is found and the setting could not be read.
-    found_unreadable: &'static str,
-    /// Event text when the rule is found on networks that are not home.
-    found_away: &'static str,
+    /// What it is for, the name of its switch in Settings, and the page and address where that is.
+    what: &'static str,
+    switch: &'static str,
+    page: &'static str,
+    address: &'static str,
 }
 
 /// firewalld's own service for KDE Connect: 1714-1764 tcp and udp.
@@ -47,7 +53,8 @@ const KDECONNECT_PORTS: &[&str] = &["1714-1764/tcp", "1714-1764/udp"];
 const SSH: &str = "ssh";
 const SSH_PORTS: &[&str] = &["22/tcp"];
 
-type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+/// (category, event, text, what the person is told and the page of Settings the notice opens)
+type EventLog = Arc<dyn Fn(&str, &str, &str, Option<(&str, &str)>) + Send + Sync>;
 
 /// The full firewall-cmd check runs when firewalld reports a change and at least this often.
 pub const FULL_CHECK_EVERY: Duration = Duration::from_secs(600);
@@ -62,14 +69,17 @@ struct Found {
     answered: bool,
     /// The answers themselves, when they show something no repair can fix (`AsyncEnforcer::finding`).
     seen: Option<String>,
+    /// Nothing but the ports in `left` keeps it from being confirmed.
+    rest: bool,
 }
 
-/// The last full check: when it ran, what it found, and which exceptions the flag files allowed then.
+/// The last full check: when it ran, what it found, and what the flag files and Phone Transfer allowed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LastCheck {
     at: Instant,
     found: Found,
     allowed: Option<Vec<&'static str>>,
+    opening: Option<Opening>,
 }
 
 /// Does this minute's observation need the full firewall-cmd check? Yes when firewalld reported a
@@ -83,10 +93,62 @@ fn needs_full_check(last: Option<&LastCheck>, now: Instant, changed: bool,
     }
 }
 
+/// Whether "1716/tcp" or "1714-1720/tcp" lies in "1714-1764/tcp".
+fn within(port: &str, range: &str) -> bool {
+    matches!((read_port(port), read_port(range)), (Some(p), Some(r)) if p.2 == r.2 && r.0 <= p.0 && p.0 <= p.1 && p.1 <= r.1)
+}
+
+/// (1714, 1764, "tcp") for "1714-1764/tcp".
+fn read_port(text: &str) -> Option<(u16, u16, &str)> {
+    let (ports, kind) = text.split_once('/')?;
+    let (from, to) = ports.split_once('-').unwrap_or((ports, ports));
+    Some((from.parse().ok()?, to.parse().ok()?, kind))
+}
+
+/// Whether "20-25/tcp" holds at least one port of "22/tcp".
+fn holds(range: &str, port: &str) -> bool {
+    matches!((read_port(range), read_port(port)), (Some(r), Some(p)) if p.2 == r.2 && r.0 <= r.1 && p.0 <= p.1 && r.0 <= p.1 && p.0 <= r.1)
+}
+
 /// Whether --list-services or --list-all names this service.
 fn lists_service(answer: &str, service: &str) -> bool {
     let list = answer.lines().find_map(|l| l.trim().strip_prefix("services:")).unwrap_or(answer);
     list.split_whitespace().any(|s| s == service)
+}
+
+/// The open ports --list-all names, as "8080/tcp".
+fn ports_in(answer: &str) -> impl Iterator<Item = &str> {
+    answer.lines().find_map(|l| l.trim().strip_prefix("ports:")).unwrap_or("").split_whitespace()
+}
+
+/// A --list-all answer with one more service.
+fn with_service(answer: &str, service: &str) -> String {
+    answer.lines().map(|l| if l.trim().starts_with("services:") { format!("{l} {service}\n") } else { format!("{l}\n") }).collect()
+}
+
+/// The answers `check` collected (in its order) as they would be without these ports, and with the ones
+/// that are closed although their switch is on.
+fn without<'a>(answers: &[String], ports: impl Iterator<Item = &'a Left>) -> Vec<String> {
+    let mut out = answers.to_vec();
+    for l in ports {
+        let out_of = |text: &str, field: &str| text.lines().map(|line| match line.trim().strip_prefix(field) {
+            Some(list) => format!("  {field} {}\n", list.split_whitespace().filter(|w| *w != l.name).collect::<Vec<_>>().join(" ")),
+            None => format!("{line}\n"),
+        }).collect::<String>();
+        let field = if l.name.contains('/') { "ports:" } else { "services:" };
+        if l.shut() {
+            // As if it were open there.
+            if !lists_service(&out[2], &l.name) { out[2] = with_service(&out[2], &l.name); }
+            if !lists_service(&out[8], &l.name) { out[8] = format!("{} {}", out[8].trim_end(), l.name); }
+            continue;
+        }
+        if l.zones.contains("away") {
+            out[1] = out_of(&out[1], field);
+            out[7] = out[7].split_whitespace().filter(|w| *w != l.name).collect::<Vec<_>>().join(" ");
+        }
+        if l.zones.contains("home") { out[2] = out_of(&out[2], field); }
+    }
+    out
 }
 
 /// firewall-cmd's answers with the words of each line sorted: firewalld keeps some lists as sets.
@@ -102,6 +164,8 @@ pub struct FirewallEnforcer {
     firewall_cmd: String,
     systemctl: String,
     exceptions: Vec<Exception>,
+    send_port: SendPort,
+    saved_zones: PathBuf,
     log: EventLog,
     /// Set when firewalld reported a change; the next observation runs the full check.
     changed: Arc<AtomicBool>,
@@ -110,6 +174,57 @@ pub struct FirewallEnforcer {
     /// True while the watcher is subscribed to firewalld's signals.
     watching: Arc<AtomicBool>,
     unwatched_every: Duration,
+    /// The ports of an exception the last check found open by their number where they may not be.
+    by_hand: Mutex<Vec<ByHand>>,
+    /// The same where their switch is on, on networks that are not marked as home: left open and shown.
+    left: Mutex<Vec<Left>>,
+    record: Store,
+    /// This start of the computer: a port that closes with it is kept for as long.
+    boot: String,
+    /// How long firewalld gets to stop or start by itself before it is looked at again.
+    look_again: Duration,
+    /// The exceptions Nizho itself closed, their switch being off, and when: a switch that is turned on
+    /// opens the port first and says "on" a moment later, and a check can come in between.
+    closed_here: Mutex<HashMap<&'static str, Instant>>,
+    /// What was told, and when: a program that opens a port again and again makes one notice.
+    told: Mutex<HashMap<String, Instant>>,
+}
+
+/// A port of an exception, opened by its number and not as the service: (exception, zone, "22/tcp").
+type ByHand = (usize, &'static str, String);
+
+/// A port somebody else opened, so it is left open, shown and told once: the one of an exception on
+/// networks not marked as home while its switch is on, or any other. With `of` and "home" it is the other way
+/// round: the port of a switch that is on, closed on home networks by somebody else. It is left closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Left {
+    /// The exception it belongs to.
+    of: Option<usize>,
+    /// "22/tcp", or the exception's service.
+    name: String,
+    /// On networks not marked as home, on home networks, or on both.
+    zones: &'static str,
+    /// The person said that this one stays open.
+    kept: bool,
+    /// In the rules in use, and in the saved ones.
+    now: bool,
+    saved: bool,
+}
+
+impl Left {
+    /// Closed on home networks, now or from the next restart, although its switch is on.
+    fn shut(&self) -> bool { self.of.is_some() && self.zones == "home" }
+
+    fn scope(&self) -> String { if self.shut() { format!("{} home", self.name) } else if self.of.is_some() { self.name.clone() } else { format!("{} {}", self.name, self.zones) } }
+}
+
+/// "Port 8080 (TCP)" for "8080/tcp".
+fn port_name(port: &str) -> String {
+    let (range, kind) = port.split_once('/').unwrap_or((port, ""));
+    match range.split_once('-') {
+        Some((from, to)) => format!("Ports {from} to {to} ({})", kind.to_uppercase()),
+        None => format!("Port {range} ({})", kind.to_uppercase()),
+    }
 }
 
 /// What a flag file says. Only the word `on` (surrounding whitespace
@@ -131,7 +246,7 @@ fn read_flag(path: &Path) -> Flag {
 impl FirewallEnforcer {
     pub fn new(cfg: &Config) -> Self {
         Self::with_parts("firewall-cmd", &cfg.phone_link.state_path, &cfg.remote_login.state_path,
-                         Arc::new(crate::log::log_event))
+                         Arc::new(crate::log::log_put_back))
     }
 
     fn with_parts(firewall_cmd: &str, phone_flag: &str, ssh_flag: &str, log: EventLog) -> Self {
@@ -140,22 +255,28 @@ impl FirewallEnforcer {
                 service: KDECONNECT,
                 ports: KDECONNECT_PORTS,
                 flag: phone_flag.into(),
-                found_while_off: "A rule opening KDE Connect ports was found while phone linking is off, so it was removed",
-                found_unreadable: "A rule opening KDE Connect ports was found and the phone linking setting could not be read, so it was removed",
-                found_away: "A rule opening KDE Connect ports was found on networks that are not marked as home, so it was removed",
+                what: "phone linking",
+                switch: "Phone linking",
+                page: "Devices",
+                address: "Devices/phone",
             },
             Exception {
                 service: SSH,
                 ports: SSH_PORTS,
                 flag: ssh_flag.into(),
-                found_while_off: "A rule opening the remote login port was found while remote login is off, so it was removed",
-                found_unreadable: "A rule opening the remote login port was found and the remote login setting could not be read, so it was removed",
-                found_away: "A rule opening the remote login port was found on networks that are not marked as home, so it was removed",
+                what: "remote login",
+                switch: "Remote login",
+                page: "Advanced",
+                address: "Advanced",
             },
         ];
-        Self { firewall_cmd: firewall_cmd.into(), systemctl: "systemctl".into(), exceptions, log,
+        let send_port = SendPort::default();
+        Self { firewall_cmd: firewall_cmd.into(), systemctl: "systemctl".into(), exceptions, send_port,
+               saved_zones: SAVED_ZONES.into(), log,
                changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
-               watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY }
+               watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY,
+               by_hand: Mutex::default(), left: Mutex::default(), record: crate::record::store(),
+               boot: std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default().trim().into(), look_again: Duration::from_millis(500), closed_here: Mutex::default(), told: Mutex::default() }
     }
 
     /// The flag the firewalld watcher sets to say "check now".
@@ -182,52 +303,226 @@ impl FirewallEnforcer {
         Ok(self.fw(&args).await?.split_whitespace().map(str::to_owned).collect())
     }
 
-    /// Removes a service from a zone (runtime and permanent). True if it was there.
-    async fn remove_from(&self, zone: &str, service: &str) -> Result<bool, NizhodError> {
+    /// Removes a service from a zone, in use first, then saved. `done` is set as soon as one is out, also
+    /// when the next command fails.
+    async fn remove_from(&self, zone: &str, service: &str, done: &mut bool) -> Result<(), NizhodError> {
         let z = format!("--zone={zone}");
         let remove = format!("--remove-service={service}");
-        let runtime = self.zone_services(zone, false).await?.iter().any(|s| s == service);
-        let permanent = self.zone_services(zone, true).await?.iter().any(|s| s == service);
-        if permanent { self.fw(&["--permanent", &z, &remove]).await?; }
-        if runtime { self.fw(&[&z, &remove]).await?; }
-        Ok(runtime || permanent)
+        if self.zone_services(zone, false).await?.iter().any(|s| s == service) {
+            self.fw(&[&z, &remove]).await?;
+            *done = true;
+        }
+        if self.zone_services(zone, true).await?.iter().any(|s| s == service) {
+            self.fw(&["--permanent", &z, &remove]).await?;
+            *done = true;
+        }
+        Ok(())
     }
 
-    /// Makes each exception match its flag: present in the home zone (runtime
-    /// and permanent) while on, absent otherwise, and never in the default
-    /// zone. A rule found where the flag does not allow it is drift (for
-    /// example added by hand with firewall-cmd, or left by an older Nizho that
-    /// opened phone linking on every network) and is removed with a plain event.
+    /// Ports of a zone opened by their number, runtime or permanent configuration.
+    async fn zone_ports(&self, zone: &str, permanent: bool) -> Result<Vec<String>, NizhodError> {
+        let z = format!("--zone={zone}");
+        let mut args = vec![z.as_str(), "--list-ports"];
+        if permanent { args.insert(0, "--permanent"); }
+        Ok(self.fw(&args).await?.split_whitespace().map(str::to_owned).collect())
+    }
+
+    /// Closes a port opened by its number, in use and saved. `done` as above.
+    async fn close_port(&self, zone: &str, port: &str, done: &mut bool) -> Result<(), NizhodError> {
+        let (z, remove) = (format!("--zone={zone}"), format!("--remove-port={port}"));
+        self.fw(&[&z, &remove]).await?;
+        *done = true;
+        if self.zone_ports(zone, true).await?.iter().any(|p| p == port) { self.fw(&["--permanent", &z, &remove]).await?; }
+        Ok(())
+    }
+
+    /// Writes down what Nizho changed back, and tells the person: the same at most every ten minutes.
+    fn put_back(&self, msg: &str, say: &str, page: &str) {
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        let again = told.get(msg).is_some_and(|at| at.elapsed() < crate::reconcile::RETRY_EVERY);
+        if !again { told.insert(msg.to_string(), Instant::now()); }
+        (self.log)("firewall", "put-back", msg, (!again).then_some((say, page)));
+    }
+
+    /// Whether Nizho itself closed this one a moment ago, before its switch said "on". Checked again at
+    /// least every minute.
+    fn closed_here(&self, service: &str) -> bool {
+        self.closed_here.lock().unwrap_or_else(|e| e.into_inner()).get(service).is_some_and(|at| at.elapsed() < Duration::from_secs(300))
+    }
+
+    /// Opens the exceptions whose switch is on on home networks, in use and saved, where they are not.
+    async fn open_at_home(&self, x: &Exception, done: &mut bool) -> Result<(), NizhodError> {
+        let (home, add) = (format!("--zone={HOME}"), format!("--add-service={}", x.service));
+        if !self.zone_services(HOME, true).await?.iter().any(|s| s == x.service) {
+            self.fw(&["--permanent", &home, &add]).await?;
+            *done = true;
+        }
+        if !self.zone_services(HOME, false).await?.iter().any(|s| s == x.service) {
+            self.fw(&[&home, &add]).await?;
+            *done = true;
+        }
+        Ok(())
+    }
+
+    /// Makes each exception that is off absent from both zones. While its flag is on nothing is opened
+    /// here: Settings opened it, and one that is closed now was closed by somebody (`left_open` shows
+    /// it). A rule found while the flag is off is drift (for example added by hand with
+    /// firewall-cmd) and is removed and told. The same for its ports opened by
+    /// number, which the check has listed. While the flag is on, a rule in the
+    /// default zone is somebody's own and stays: `left_open` shows it.
     async fn enforce_exceptions(&self) -> Result<(), NizhodError> {
-        for x in &self.exceptions {
-            if self.remove_from(ZONE, x.service).await? {
-                (self.log)("firewall", "drift", x.found_away);
-            }
+        let by_hand = std::mem::take(&mut *self.by_hand.lock().unwrap_or_else(|e| e.into_inner()));
+        for (i, x) in self.exceptions.iter().enumerate() {
             let flag = read_flag(&x.flag);
             if flag == Flag::On {
-                let home = format!("--zone={HOME}");
-                let add = format!("--add-service={}", x.service);
-                if !self.zone_services(HOME, true).await?.iter().any(|s| s == x.service) {
-                    self.fw(&["--permanent", &home, &add]).await?;
+                if self.closed_here(x.service) { self.open_at_home(x, &mut false).await?; }
+                continue;
+            }
+            let mut done = false;
+            let result: Result<(), NizhodError> = async {
+                for zone in [ZONE, HOME] { self.remove_from(zone, x.service, &mut done).await?; }
+                for (_, zone, port) in by_hand.iter().filter(|b| b.0 == i) { self.close_port(zone, port, &mut done).await?; }
+                Ok(())
+            }.await;
+            // Told as soon as one is closed, also when a later command failed.
+            if done {
+                self.closed_here.lock().unwrap_or_else(|e| e.into_inner()).insert(x.service, Instant::now());
+                let why = if flag == Flag::Unreadable { format!("and the setting for {} could not be read", x.what) } else { format!("while {} is off", x.switch) };
+                self.put_back(&format!("The port for {} was open {why}, so Nizho closed it", x.what),
+                    &format!("The port for {} was open {why}. Nizho closed it. The switch is in Settings, under {}.", x.what, x.page), x.address);
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    /// Removes Phone Transfer rules the state file does not allow (left by a killed helper, or copied
+    /// into the saved configuration, which is never allowed). No other rich rule is touched.
+    async fn remove_send_leftovers(&self) -> Result<(), NizhodError> {
+        // The lists run at the same time: one after another they can outlast the time enforce is given.
+        let mut lists = Vec::new();
+        for zone in [ZONE, HOME, SHARED] {
+            lists.push((zone, false));
+            if self.saved_zones.join(format!("{zone}.xml")).exists() { lists.push((zone, true)); }
+        }
+        let listed = futures_util::future::join_all(lists.into_iter().map(|(zone, permanent)| async move {
+            let z = format!("--zone={zone}");
+            let mut list = vec![z.as_str(), "--list-rich-rules"];
+            if permanent { list.insert(0, "--permanent"); }
+            (zone, permanent, self.fw(&list).await)
+        }))
+        .await;
+        let mut logged = false;
+        for (zone, permanent, rules) in listed {
+            let z = format!("--zone={zone}");
+            let rules = match rules {
+                Ok(rules) => rules,
+                // NetworkManager's zone may not be there; ours must be.
+                Err(_) if zone == SHARED => continue,
+                Err(e) => return Err(e),
+            };
+            for rule in rules.lines().map(str::trim).filter(|r| is_send_rule(r)) {
+                // Read just before removing: a transfer may have started since the listing.
+                if !permanent && self.send_port.read().is_some_and(|o| o.zone == zone && o.rule() == rule) {
+                    continue;
                 }
-                if !self.zone_services(HOME, false).await?.iter().any(|s| s == x.service) {
-                    self.fw(&[&home, &add]).await?;
+                let remove = format!("--remove-rich-rule={rule}");
+                let mut args = vec![z.as_str(), remove.as_str()];
+                if permanent { args.insert(0, "--permanent"); }
+                self.fw(&args).await?;
+                if !logged {
+                    (self.log)("firewall", "drift", "A rule left open by Phone Transfer was found, so it was removed", None);
+                    logged = true;
                 }
-            } else if self.remove_from(HOME, x.service).await? {
-                let msg = if flag == Flag::Unreadable { x.found_unreadable } else { x.found_while_off };
-                (self.log)("firewall", "drift", msg);
             }
         }
         Ok(())
     }
 
+    /// Whether the saved rules of one of our zones hold a Phone Transfer rule, which is never allowed.
+    /// firewall-cmd is asked only when the zone's saved file could hold one, so this usually costs nothing.
+    async fn send_rule_is_saved(&self) -> Result<bool, NizhodError> {
+        for zone in [ZONE, HOME, SHARED] {
+            match std::fs::read_to_string(self.saved_zones.join(format!("{zone}.xml"))) {
+                Ok(text) if !text.contains("<destination ") => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => {}
+            }
+            let rules = self.fw(&["--permanent", &format!("--zone={zone}"), "--list-rich-rules"]).await?;
+            if rules.lines().any(|l| is_send_rule(l.trim())) { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    /// Whether a rule Phone Transfer no longer needs is in use: `enforce` removes those. `answers` are those
+    /// of `check_against`, without the rule of a transfer that is running.
+    async fn send_rule_is_left(&self, answers: &[String], opening: Option<&Opening>) -> bool {
+        let [zones, now, home_now, ..] = answers else { return false };
+        if [now, home_now].iter().any(|a| a.lines().any(|l| is_send_rule(l.trim()))) { return true; }
+        if !zone_is_active(zones, SHARED) { return false; }
+        let running = opening.filter(|o| o.zone == SHARED).map(Opening::rule);
+        self.fw(&[&format!("--zone={SHARED}"), "--list-rich-rules"]).await
+            .is_ok_and(|rules| rules.lines().map(str::trim).any(|l| is_send_rule(l) && Some(l) != running.as_deref()))
+    }
+
+    /// What systemd says about firewalld: whether it runs, and the word for it.
+    async fn firewalld(&self) -> Result<(bool, String), NizhodError> {
+        let state = crate::command::run_any_exit(&self.systemctl, &["is-active", "firewalld"], Duration::from_secs(5)).await?;
+        Ok((state.status.success(), String::from_utf8_lossy(&state.stdout).trim().to_string()))
+    }
+
+    /// An open port as Settings shows it.
+    fn entry(&self, l: &Left, rest: bool, at_home: &[&str]) -> Entry {
+        let x = l.of.map(|i| &self.exceptions[i]);
+        let yes = |on: bool| if on { "yes" } else { "no" }.to_string();
+        let mut more: std::collections::BTreeMap<&'static str, String> = [("origin", "outside".into()), ("saved", yes(l.saved)), ("zones", l.zones.into()), ("port", l.scope()),
+            ("ports", x.filter(|_| !l.name.contains('/')).map_or(l.name.clone(), |x| x.ports.join(" "))),
+            // What a message about it is told for (record.rs): "saved", or this start of the computer.
+            ("until", self.keeps(l)),
+            // Whether everything else is closed as it should be.
+            ("rest", if rest { "closed" } else { "unknown" }.into())].into();
+        if let Some(x) = x { more.insert("for", x.switch.into()); }
+        // A wider range is left open (opened_by_number), so the page says which switch it reaches: one that is
+        // off, "Remote login=22/tcp", or, away from home, one that is on for home networks, "Remote login@22/tcp".
+        let covers: Vec<String> = self.exceptions.iter().filter(|_| l.of.is_none())
+            .filter_map(|x| if !at_home.contains(&x.service) { Some((x, '=')) } else if l.zones.contains("away") { Some((x, '@')) } else { None })
+            .flat_map(|(x, how)| x.ports.iter().filter(|p| holds(&l.name, p)).map(move |p| format!("{}{how}{p}", x.switch))).collect();
+        if !covers.is_empty() { more.insert("covers", covers.join(", ")); }
+        Entry {
+            id: "firewall", scope: l.scope(), label: x.map_or_else(|| port_name(&l.name), |x| x.what.into()), default: if l.shut() { "open" } else { "closed" }.into(), in_use: if l.now { "open" } else { "closed" }.into(),
+            chosen: l.kept, state: if l.kept { Is::Changed } else { Is::Attention }, more,
+        }
+    }
+
     async fn enforce_zone(&self) -> Result<(), NizhodError> {
-        if crate::command::run(&self.systemctl, &["is-active", "--quiet", "firewalld"]).await.is_err() {
+        let (mut running, mut word) = self.firewalld().await?;
+        if word == "deactivating" {
+            // A restart, or somebody is stopping it: which one shows a moment later. In a restart it is
+            // inactive for an instant too, so it is looked at once more then.
+            let mut looks = 10;
+            while word == "deactivating" && looks > 0 {
+                tokio::time::sleep(self.look_again).await;
+                (running, word) = self.firewalld().await?;
+                looks -= 1;
+            }
+            if !running {
+                tokio::time::sleep(self.look_again).await;
+                (running, word) = self.firewalld().await?;
+            }
+        }
+        if !running {
             crate::command::run(&self.systemctl, &["start", "firewalld"]).await?;
+            // On its way up by itself: nobody has to be told.
+            if word != "activating" {
+                self.put_back("The firewall was not running, so Nizho started it", "The firewall was not running. Nizho started it again.", "Privacy/firewall");
+            }
         }
         let out = self.fw(&["--get-default-zone"]).await?;
         if out.trim() != ZONE {
             self.fw(&["--set-default-zone", ZONE]).await?;
+            let was = super::dns::shown(out.trim());
+            self.put_back(&format!("The firewall's default zone was \u{201c}{was}\u{201d}, so Nizho changed it back"),
+                &format!("The firewall's main setting, its default zone, was \u{201c}{was}\u{201d}. Nizho changed it back to \u{201c}{ZONE}\u{201d}."), "Privacy/firewall");
         }
         // Interfaces the user moved to another zone are left alone; they show
         // up as "Needs attention" instead of being silently changed back.
@@ -249,8 +544,9 @@ impl FirewallEnforcer {
     }
 
     /// While a network is shared, devices on it may reach DHCP and DNS here and nothing else,
-    /// both now and after a firewalld reload.
-    async fn shared_is_narrow(&self) -> Result<bool, NizhodError> {
+    /// both now and after a firewalld reload. A running transfer's rule is left out of the rules in use, never
+    /// of the saved ones.
+    async fn shared_is_narrow(&self, opening: Option<&Opening>) -> Result<bool, NizhodError> {
         let zone = format!("--zone={SHARED}");
         let now = [zone.as_str(), "--list-all"];
         let saved = ["--permanent", zone.as_str(), "--list-all"];
@@ -260,11 +556,30 @@ impl FirewallEnforcer {
             self.fw(&["--info-service=dhcp"]),
             self.fw(&["--info-service=dns"]),
         )?;
+        let now = match opening {
+            Some(o) if o.zone == SHARED => without_rich_rule(&now, &o.rule()),
+            _ => now,
+        };
         Ok(shared_zone_is_narrow(&now) && shared_zone_is_narrow(&saved)
             && service_is_narrow(&dhcp, &["67/udp"]) && service_is_narrow(&dns, &["53/tcp", "53/udp"]))
     }
 
-    async fn check(&self) -> Found {
+    /// What was found, and the Phone Transfer opening it was judged against.
+    async fn check(&self) -> (Found, Option<Opening>) {
+        let before = self.send_port.read();
+        let found = self.check_against(before.as_ref()).await;
+        if !found.confirmed {
+            // The helper writes the file before it opens the port and removes it after closing, so a
+            // failure with a changed file may only be a transfer starting or ending mid-check.
+            let after = self.send_port.read();
+            if after != before {
+                return (self.check_against(after.as_ref()).await, after);
+            }
+        }
+        (found, before)
+    }
+
+    async fn check_against(&self, opening: Option<&Opening>) -> Found {
         let allowed = self.allowed_at_home();
         // Check runtime rules, not just the zones' names: firewall-config and
         // other applications can add exceptions without changing the names.
@@ -282,14 +597,41 @@ impl FirewallEnforcer {
             self.fw(&["--permanent", "--zone=nizho", "--list-services"]),
             self.fw(&home_saved),
         ).into();
-        let all: Result<Vec<String>, NizhodError> = answers.into_iter().collect();
-        let judged = match (&allowed, &all) {
-            (_, Err(_)) => None,
-            (None, Ok(_)) => Some(false),
-            (Some(allowed), Ok(all)) => self.judge(allowed, all).await.ok(),
+        let mut all: Result<Vec<String>, NizhodError> = answers.into_iter().collect();
+        // The rule of a running transfer is allowed in its own zone; without it the answers read as before.
+        if let (Ok(all), Some(o)) = (&mut all, opening) {
+            for (answer, zone) in [(1, ZONE), (2, HOME)] {
+                if o.zone == zone { all[answer] = without_rich_rule(&all[answer], &o.rule()); }
+            }
+        }
+        if let Ok(answers) = &mut all {
+            if let Err(e) = self.count_numbers(allowed.as_deref().unwrap_or_default(), answers).await { all = Err(e); }
+        }
+        let (all, left) = match all {
+            Ok(all) => match self.left_open(allowed.as_deref().unwrap_or_default(), &all).await { Ok(left) => (Ok(all), left), Err(e) => (Err(e), Vec::new()) },
+            Err(e) => (Err(e), Vec::new()),
+        };
+        *self.left.lock().unwrap_or_else(|e| e.into_inner()) = left.clone();
+        let by_hand = match &all { Ok(all) => self.opened_by_number(allowed.as_deref().unwrap_or_default(), &all[1], &all[2]), Err(_) => Vec::new() };
+        let closes = !by_hand.is_empty();
+        *self.by_hand.lock().unwrap_or_else(|e| e.into_inner()) = by_hand;
+        let saved_rule = self.send_rule_is_saved().await;
+        let judged = match (&allowed, &all, &saved_rule) {
+            (_, Err(_), _) | (_, _, Err(_)) => None,
+            (None, Ok(_), _) | (_, Ok(_), Ok(true)) => Some(false),
+            // What the person kept open counts as they want it.
+            (Some(allowed), Ok(all), _) => self.judge(allowed, &without(all, left.iter().filter(|l| l.kept)), opening).await.ok()
+                // A port that only waits for the restart is in no answer.
+                .map(|good| good && !left.iter().any(|l| !l.now && !l.kept && l.name.contains('/'))),
+        };
+        let rest = match (&allowed, &all, &saved_rule) {
+            (Some(allowed), Ok(all), Ok(false)) if judged == Some(false) && !left.is_empty() => self.judge(allowed, &without(all, left.iter()), opening).await.unwrap_or(false),
+            _ => judged == Some(true),
         };
         let seen = match &all {
-            Ok(all) if judged == Some(false) && !self.can_be_repaired(allowed.as_deref().unwrap_or_default(), all) => {
+            Ok(all) if judged == Some(false) && !matches!(saved_rule, Ok(true))
+                && !closes && !self.can_be_repaired(allowed.as_deref().unwrap_or_default(), all)
+                && !self.send_rule_is_left(all, opening).await => {
                 // Differs after every start of firewalld, so a restart is a reason to repair again.
                 let id = crate::command::run(&self.systemctl, &["show", "--property=InvocationID", "--value", "firewalld"]).await;
                 let id = id.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into_owned());
@@ -298,23 +640,107 @@ impl FirewallEnforcer {
             // Also when an answer is missing: firewalld may be stopped, and enforce() starts it.
             _ => None,
         };
-        Found { confirmed: judged == Some(true), answered: judged.is_some(), seen }
+        Found { confirmed: judged == Some(true), answered: judged.is_some(), seen, rest }
     }
 
-    /// Whether the answers `check` collected (in its order) show something `enforce` puts right: another
-    /// default zone, or one of the exceptions where it does not belong or missing where it does.
+    /// An exception whose ports are all open by their number on home networks is open there, whatever the
+    /// name says. `answers` is what `check` collected.
+    async fn count_numbers(&self, allowed: &[&str], answers: &mut [String]) -> Result<(), NizhodError> {
+        for x in self.exceptions.iter().filter(|x| allowed.contains(&x.service)) {
+            let all_in = |ports: &[&str]| x.ports.iter().all(|r| ports.iter().any(|p| within(r, p)));
+            if !lists_service(&answers[2], x.service) && all_in(&ports_in(&answers[2]).collect::<Vec<_>>()) { answers[2] = with_service(&answers[2], x.service); }
+            if !lists_service(&answers[8], x.service) {
+                let saved = self.zone_ports(HOME, true).await?;
+                if all_in(&saved.iter().map(String::as_str).collect::<Vec<_>>()) { answers[8] = format!("{} {}", answers[8].trim_end(), x.service); }
+            }
+        }
+        Ok(())
+    }
+
+    /// What somebody opened and Nizho leaves: of the exceptions with their switch on, on networks not marked
+    /// as home, by name or number; and every other port, by number, on both kinds of network. And what somebody
+    /// closed: an exception with its switch on that is not open on home networks.
+    async fn left_open(&self, allowed: &[&str], answers: &[String]) -> Result<Vec<Left>, NizhodError> {
+        let mut out = Vec::new();
+        for (of, x) in self.exceptions.iter().enumerate().filter(|(_, x)| allowed.contains(&x.service)) {
+            let (now, saved) = (lists_service(&answers[1], x.service), lists_service(&answers[7], x.service));
+            if now || saved { out.push(Left { of: Some(of), name: x.service.into(), zones: "away", kept: false, now, saved }); }
+            let (now, saved) = (lists_service(&answers[2], x.service), lists_service(&answers[8], x.service));
+            if now && saved { self.closed_here.lock().unwrap_or_else(|e| e.into_inner()).remove(x.service); }
+            // Closed is less than the switch allows, so it is no fault of the firewall.
+            else if !self.closed_here(x.service) { out.push(Left { of: Some(of), name: x.service.into(), zones: "home", kept: true, now, saved }); }
+            for port in ports_in(&answers[1]).filter(|p| x.ports.iter().any(|r| within(p, r))) {
+                out.push(Left { of: Some(of), name: port.into(), zones: "away", kept: false, now: true, saved: false });
+            }
+        }
+        let of = |port: &str| self.exceptions.iter().find(|x| x.ports.iter().any(|r| within(port, r)));
+        for port in ports_in(&answers[1]).filter(|p| of(p).is_none()) {
+            out.push(Left { of: None, name: port.into(), zones: "away", kept: false, now: true, saved: false });
+        }
+        for port in ports_in(&answers[2]).filter(|p| of(p).is_none_or(|x| allowed.contains(&x.service))) {
+            match out.iter_mut().find(|l| l.of.is_none() && l.name == port) {
+                Some(l) => l.zones = "away home",
+                None => out.push(Left { of: None, name: port.into(), zones: "home", kept: false, now: true, saved: false }),
+            }
+        }
+        // The saved ports: whether an open one stays, and the ones that are not open yet and open with the restart.
+        for (zone, word) in [(ZONE, "away"), (HOME, "home")] {
+            let saved = self.zone_ports(zone, true).await?;
+            for l in out.iter_mut().filter(|l| l.zones.contains(word)) { l.saved |= saved.contains(&l.name); }
+            for port in &saved {
+                if out.iter().any(|l| l.name == *port && l.zones.contains(word)) { continue; }
+                let x = self.exceptions.iter().position(|x| x.ports.iter().any(|r| within(port, r)));
+                match (x, out.iter_mut().find(|l| l.of.is_none() && l.name == *port && !l.now)) {
+                    // The port of a switch that is off opens with the restart and is closed then.
+                    (Some(x), _) if !allowed.contains(&self.exceptions[x].service) => (),
+                    // At home the switch that is on opens it anyway.
+                    (Some(_), _) if word == "home" => (),
+                    (Some(x), _) => out.push(Left { of: Some(x), name: port.clone(), zones: "away", kept: false, now: false, saved: true }),
+                    (None, Some(l)) => l.zones = "away home",
+                    (None, None) => out.push(Left { of: None, name: port.clone(), zones: if word == "away" { "away" } else { "home" }, kept: false, now: false, saved: true }),
+                }
+            }
+        }
+        let kept = self.record.kept_ports();
+        for l in out.iter_mut().filter(|l| l.of.is_none()) { l.kept = kept.get(&l.scope()).is_some_and(|k| *k == self.keeps(l)); }
+        // A saved port that is closed now, and one of an earlier start of the computer, are asked about again.
+        self.record.forget_ports(|scope, how| if how == "saved" { !out.iter().any(|l| l.scope() == scope && l.saved) } else { how != self.boot });
+        Ok(out)
+    }
+
+    /// How long a port that is kept now stays kept: as long as it is saved, or until the restart.
+    fn keeps(&self, l: &Left) -> String { if l.saved { "saved".into() } else { self.boot.clone() } }
+
+    /// The exceptions' ports that are open by their number in the rules in use while their switch is off.
+    /// A wider range is somebody's own and is left open.
+    fn opened_by_number(&self, allowed: &[&str], away: &str, home: &str) -> Vec<ByHand> {
+        let mut out = Vec::new();
+        for (zone, answer) in [(ZONE, away), (HOME, home)] {
+            for port in ports_in(answer) {
+                let of = self.exceptions.iter().position(|x| x.ports.iter().any(|p| within(port, p)));
+                if let Some(i) = of.filter(|i| !allowed.contains(&self.exceptions[*i].service)) {
+                    out.push((i, zone, port.to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the answers `check_against` collected (in its order) show something `enforce` puts right: another
+    /// default zone, or one of the exceptions open while its switch is off, or closed by Nizho itself just
+    /// before its switch was on.
     fn can_be_repaired(&self, allowed: &[&str], answers: &[String]) -> bool {
         let [zones, now, home_now, _, _, _, _, saved, home_saved] = answers else { return true };
         let other_default = zones.lines().any(|l| l.ends_with(" (default)") && l != "nizho (default)");
         other_default || self.exceptions.iter().any(|x| {
             let home = allowed.contains(&x.service);
-            [(now, false), (saved, false), (home_now, home), (home_saved, home)].into_iter()
-                .any(|(answer, wanted)| lists_service(answer, x.service) != wanted)
+            if home { return self.closed_here(x.service) && [home_now, home_saved].into_iter().any(|answer| !lists_service(answer, x.service)); }
+            [home_now, home_saved, now, saved].into_iter().any(|answer| lists_service(answer, x.service))
         })
     }
 
-    /// Whether the answers `check` collected (in its order) leave only what is allowed open.
-    async fn judge(&self, allowed: &[&str], answers: &[String]) -> Result<bool, NizhodError> {
+    /// Whether the answers `check_against` collected (in its order) leave only what is allowed open.
+    async fn judge(&self, allowed: &[&str], answers: &[String], opening: Option<&Opening>) -> Result<bool, NizhodError> {
         let [z, r, rh, d, t, p, h, perm, perm_home] = answers else { return Ok(false) };
         // firewalld always lists the default zone, marked, also when no network is in it.
         let base = z.lines().any(|l| l == "nizho (default)")
@@ -326,7 +752,7 @@ impl FirewallEnforcer {
             && !has_inbound_policy(p)
             && dhcp_service_is_narrow(h);
         if !base { return Ok(false); }
-        if zone_is_active(z, SHARED) && !self.shared_is_narrow().await? { return Ok(false); }
+        if zone_is_active(z, SHARED) && !self.shared_is_narrow(opening).await? { return Ok(false); }
         // The saved (permanent) rules must agree too, or a firewalld reload
         // would change what is open.
         for x in &self.exceptions {
@@ -350,35 +776,92 @@ impl AsyncEnforcer for FirewallEnforcer {
         // We are about to change the firewall: the check that follows must be a full one.
         self.changed.store(true, Ordering::SeqCst);
         self.enforce_zone().await?;
-        self.enforce_exceptions().await
+        self.enforce_exceptions().await?;
+        self.remove_send_leftovers().await
+    }
+
+    /// Closes the ports of Phone linking and Remote login on networks that are not marked as home, because
+    /// the person asked for it. At home their switches decide.
+    async fn close_ports(&self) -> Result<(), NizhodError> {
+        self.changed.store(true, Ordering::SeqCst);
+        for x in &self.exceptions {
+            let mut done = false;
+            let result: Result<(), NizhodError> = async {
+                self.remove_from(ZONE, x.service, &mut done).await?;
+                let (now, saved) = (self.zone_ports(ZONE, false).await?, self.zone_ports(ZONE, true).await?);
+                for port in now.iter().filter(|p| x.ports.iter().any(|r| within(p, r))) { self.close_port(ZONE, port, &mut done).await?; }
+                for port in saved.iter().filter(|p| !now.contains(p) && x.ports.iter().any(|r| within(p, r))) {
+                    self.fw(&["--permanent", &format!("--zone={ZONE}"), &format!("--remove-port={port}")]).await?;
+                    done = true;
+                }
+                Ok(())
+            }.await;
+            if done { (self.log)("firewall", "closed", &format!("The port for {} was closed on networks that are not marked as home", x.what), None); }
+            result?;
+        }
+        Ok(())
+    }
+
+    /// Opens the ports of Phone linking and Remote login on home networks again, because the person asked for
+    /// it, and only where their switch is on.
+    async fn open_ports(&self) -> Result<(), NizhodError> {
+        self.changed.store(true, Ordering::SeqCst);
+        for x in self.exceptions.iter().filter(|x| read_flag(&x.flag) == Flag::On) {
+            let mut done = false;
+            let result = self.open_at_home(x, &mut done).await;
+            if done { (self.log)("firewall", "opened", &format!("The port for {} was opened on home networks", x.what), None); }
+            result?;
+        }
+        Ok(())
+    }
+
+    async fn keep_open(&self, ports: &[String]) -> Result<(), NizhodError> {
+        let left = self.left.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mine: Vec<&Left> = left.iter().filter(|l| l.of.is_none() && ports.contains(&l.scope())).collect();
+        if mine.is_empty() || ports.iter().any(|p| !mine.iter().any(|l| l.scope() == *p)) { return Err(NizhodError::Enforce("no such open port".into())); }
+        self.record.keep_ports(mine.iter().map(|l| (l.scope(), self.keeps(l))).collect());
+        self.changed.store(true, Ordering::SeqCst);
+        for l in mine { (self.log)("firewall", "kept", &format!("{} kept open", port_name(&l.name)), None); }
+        Ok(())
     }
 
     async fn update_state(&self, state: &SharedState) {
-        // The flag files are read every time (cheap). The firewall-cmd checks run only when needed.
+        // The flag files and Phone Transfer's state file are read every time (cheap). The firewall-cmd checks run only when needed.
         let allowed_now = self.allowed_at_home();
+        let opening_now = self.send_port.read();
         let changed = self.changed.swap(false, Ordering::SeqCst);
         let now = Instant::now();
         // Taken out while the check runs: one that is cut off leaves no older result to rely on.
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).take();
         let last = match last {
-            Some(l) if !needs_full_check(Some(&l), now, changed, &allowed_now, self.check_every()) => l,
-            _ => LastCheck { found: self.check().await, at: Instant::now(), allowed: allowed_now.clone() },
+            Some(l) if l.opening == opening_now
+                && !needs_full_check(Some(&l), now, changed, &allowed_now, self.check_every()) => l,
+            _ => {
+                let (found, opening) = self.check().await;
+                LastCheck { found, at: Instant::now(), allowed: allowed_now.clone(), opening }
+            }
         };
-        let on = last.found.confirmed;
+        let (on, rest) = (last.found.confirmed, last.found.rest);
+        // A check without an answer knows of no port.
+        let left = if last.found.answered { self.left.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() };
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
         let at_home = allowed_now.unwrap_or_default();
+        let open = |service: &str| at_home.contains(&service) && !left.iter().any(|l| l.shut() && !l.now && l.name == service);
         let mut s = state.write().await;
         s.firewall = on;
-        s.phone_link_at_home = on && at_home.contains(&KDECONNECT);
-        s.remote_login_at_home = on && at_home.contains(&SSH);
+        s.settings.retain(|e| e.id != "firewall");
+        s.settings.extend(left.iter().map(|l| self.entry(l, rest, &at_home)));
+        // Whether the port is open there, known also while some other port is open.
+        s.phone_link_at_home = rest && open(KDECONNECT);
+        s.remote_login_at_home = rest && open(SSH);
     }
 
     fn finding(&self) -> Option<String> {
         self.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.found.seen.clone()
     }
 
-    /// `judge` asks for a running firewalld, our default zone, and each exception right in both zones, in
-    /// the rules in use and in the saved ones.
+    /// `judge` asks for a running firewalld, our default zone, each exception right in both zones, in the
+    /// rules in use and in the saved ones, and no rule left behind by Phone Transfer in either.
     fn check_covers_repair(&self) -> bool { true }
 }
 
@@ -396,6 +879,12 @@ fn only_zones_active(text: &str, ours: &[&str]) -> bool {
 
 fn zone_is_active(text: &str, zone: &str) -> bool {
     text.lines().any(|l| !l.starts_with(char::is_whitespace) && l.split_whitespace().next() == Some(zone))
+}
+
+/// The zone listing without `rule`, when it is the line right after "rich rules: ". Any other rich
+/// rule, or a second copy, stays and keeps the zone unconfirmed.
+fn without_rich_rule(text: &str, rule: &str) -> String {
+    text.replacen(&format!("rich rules: \n\t{rule}\n"), "rich rules: \n", 1)
 }
 
 // The shared zone passes traffic on (target ACCEPT), so what keeps this computer closed is its
@@ -661,6 +1150,8 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
         struct Fixture {
             dir: PathBuf,
             events: Arc<Mutex<Vec<String>>>,
+            /// What the person is told, with the page of the switch.
+            told: Arc<Mutex<Vec<String>>>,
             enforcer: FirewallEnforcer,
             _serial: std::sync::MutexGuard<'static, ()>,
         }
@@ -677,7 +1168,7 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
                 std::fs::create_dir_all(&dir).unwrap();
                 for (file, text) in [("nizho-runtime", runtime), ("nizho-permanent", permanent),
                                      ("nizho-home-runtime", home_runtime), ("nizho-home-permanent", home_permanent),
-                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO), ("invocation", "first\n"),
+                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO), ("invocation", "first\n"), ("uptime", "1000.57 4000.00\n"),
                                      ("active-zones", "nizho (default)\n  interfaces: wlp2s0\n")] {
                     std::fs::write(dir.join(file), text).unwrap();
                 }
@@ -687,7 +1178,9 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
 d='{dir}'
 case "${{0##*/}} $*" in
   "systemctl show "*) cat "$d/invocation"; exit 0 ;;
-  "systemctl is-active "*) [ ! -e "$d/stopped" ]; exit $? ;;
+  "systemctl is-active "*) # "words" holds what it says next, one word for each time it is asked
+    if [ -s "$d/words" ]; then w=$(head -n 1 "$d/words"); sed -i 1d "$d/words"; echo "$w"; [ "$w" = active ]; exit $?; fi
+    [ ! -e "$d/stopped" ]; exit $? ;;
   "systemctl start "*) echo start >> "$d/starts"
     case "$(cat "$d/stopped")" in fails) exit 1 ;; dies) exit 0 ;; esac
     rm "$d/stopped"; exit 0 ;;
@@ -695,22 +1188,33 @@ esac
 echo "$*" >> "$d/calls"
 [ ! -e "$d/down" ] || exit 252
 case "$(cat "$d/stopped" 2>/dev/null) $*" in
-  "fails "*) exit 252 ;;
+  "fails "*|"off "*) exit 252 ;;
   # it lives as long as the repair lasts: what only a check asks gets no answer
   "dies "*--get-active-zones*|"dies "*--list-all*|"dies "*--direct*|"dies "*--info-service*) exit 252 ;;
 esac
 [ ! -e "$d/slow" ] || sleep 2
+case "$*" in *--permanent*--remove-*) [ ! -e "$d/saved-stuck" ] || exit 1 ;; esac
 zone=nizho; kind=runtime
 for a in "$@"; do
   case "$a" in --permanent) kind=permanent ;; --zone=*) zone=${{a#--zone=}} ;; esac
 done
 list="$d/$zone-$kind"
+# A test can act in the middle of a check or a sweep: $d/<name> is run once.
+hook() {{ if [ -f "$d/$1" ]; then mv "$d/$1" "$d/$1.run"; . "$d/$1.run"; fi; }}
 case "$*" in
-  *--get-default-zone*) echo nizho ;;
+  *--get-default-zone*) cat "$d/default" 2>/dev/null || echo nizho ;;
+  *--set-default-zone*) rm "$d/default"; printf 'nizho (default)\n  interfaces: wlp2s0\n' > "$d/active-zones" ;;
+  *--permanent*--list-ports*) cat "$d/$zone-saved-ports" 2>/dev/null || : ;;
+  *--list-ports*) cat "$d/$zone-ports" 2>/dev/null || : ;;
+  *--remove-port=*) f="$d/$zone-ports"; [ $kind = runtime ] || f="$d/$zone-saved-ports"
+    for a in "$@"; do case "$a" in --remove-port=*) tr ' ' '\n' < "$f" | grep -vx "${{a#--remove-port=}}" | tr '\n' ' ' > "$f.new"; mv "$f.new" "$f" ;; esac; done ;;
   *--get-active-zones*) cat "$d/active-zones" ;;
   *--list-services*) cat "$list" ;;
   *--list-all-policies*) cat '{policies}' ;;
-  *--list-all*) printf '%s (active)\n  target: %%%%REJECT%%%%\n  services: dhcpv6-client %s\n  ports: %s\n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n' "$zone" "$(tr "\n" " " < "$d/$zone-runtime")" "$(cat "$d/$zone-ports" 2>/dev/null)" ;;
+  *--list-rich-rules*) if [ -f "$d/slow-lists" ]; then echo begin >> "$d/overlap"; sleep 0.5; echo end >> "$d/overlap"; fi; cat "$list-rich" 2>/dev/null; hook on-list-rich-$zone ;;
+  *--remove-rich-rule=*) for a in "$@"; do case "$a" in --remove-rich-rule=*) grep -vxF -e "${{a#--remove-rich-rule=}}" "$list-rich" > "$list-rich.new"; mv "$list-rich.new" "$list-rich" ;; esac; done ;;
+  *--zone=nm-shared*--list-all*) printf 'nm-shared (active)\n  target: ACCEPT\n  services: dhcp dns\n  ports: \n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n'; sed 's/^/\t/' "$list-rich" 2>/dev/null; printf '\trule priority="32767" reject\n' ;;
+  *--list-all*) hook before-list-$zone; printf '%s (active)\n  target: %%%%REJECT%%%%\n  services: dhcpv6-client %s\n  ports: %s\n  protocols: \n  source-ports: \n  forward-ports: \n  rich rules: \n' "$zone" "$(tr "\n" " " < "$d/$zone-runtime" 2>/dev/null)" "$(cat "$d/$zone-ports" 2>/dev/null)"; sed 's/^/\t/' "$d/$zone-runtime-rich" 2>/dev/null; hook after-list-$zone ;;
   *--direct*) ;;
   *--info-service=dhcpv6-client*) printf 'dhcpv6-client\n  ports: 546/udp\n  protocols: \n  source-ports: \n  helpers: \n  destination: ipv6:fe80::/64\n  includes: \n' ;;
   *--info-service=*) s=${{1#--info-service=}}; cat "$d/$s-info" ;;
@@ -732,18 +1236,31 @@ esac
                 std::os::unix::fs::symlink(&cmd, dir.join("systemctl")).unwrap();
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let sink = events.clone();
-                let log: EventLog = Arc::new(move |cat, ev, msg| sink.lock().unwrap().push(format!("{cat}/{ev}: {msg}")));
+                let told = Arc::new(Mutex::new(Vec::new()));
+                let said = told.clone();
+                let log: EventLog = Arc::new(move |cat, ev, msg, tell| {
+                    sink.lock().unwrap().push(format!("{cat}/{ev}: {msg}"));
+                    if let Some((say, page)) = tell { said.lock().unwrap().push(format!("{say} [{page}]")); }
+                });
                 let mut enforcer = FirewallEnforcer::with_parts(cmd.to_str().unwrap(), dir.join("phone-link").to_str().unwrap(),
                                                             dir.join("remote-login").to_str().unwrap(), log);
+                enforcer.record = Store::at(&dir.join("record.toml"));
+                enforcer.boot = "boot-1".into();
+                enforcer.look_again = Duration::from_millis(1);
                 enforcer.systemctl = dir.join("systemctl").to_str().unwrap().into();
-                Self { dir, events, enforcer, _serial: serial }
+                let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&dir).unwrap());
+                enforcer.send_port = SendPort { state: dir.join("send-port"), owner, uptime: dir.join("uptime") };
+                std::fs::create_dir(dir.join("zones")).unwrap();
+                enforcer.saved_zones = dir.join("zones");
+                Self { dir, events, told, enforcer, _serial: serial }
             }
             fn flag(&self, content: &str) { std::fs::write(self.dir.join("phone-link"), content).unwrap(); }
             fn ssh_flag(&self, content: &str) { std::fs::write(self.dir.join("remote-login"), content).unwrap(); }
             fn list(&self, which: &str) -> Vec<String> {
                 std::fs::read_to_string(self.dir.join(which)).unwrap().split_whitespace().map(str::to_owned).collect()
             }
-            async fn confirmed(&self) -> bool { self.enforcer.check().await.confirmed }
+            async fn confirmed(&self) -> bool { self.enforcer.check().await.0.confirmed }
+            fn told(&self) -> Vec<String> { self.told.lock().unwrap().clone() }
             fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
         }
         impl Drop for Fixture { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
@@ -759,25 +1276,80 @@ esac
         }
 
         #[tokio::test]
-        async fn flag_on_and_service_missing_is_not_confirmed_and_is_added_at_home_only() {
-            let f = Fixture::new("on-missing", "", "");
-            f.flag("on");
-            assert!(!f.confirmed().await);
-            f.enforcer.enforce_exceptions().await.unwrap();
-            assert_eq!(f.list("nizho-home-runtime"), ["kdeconnect"]);
-            assert_eq!(f.list("nizho-home-permanent"), ["kdeconnect"]);
-            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
-            assert!(f.confirmed().await);
+        async fn a_port_closed_at_home_while_its_switch_is_on_stays_closed_and_opens_only_when_asked() {
+            // In use, saved: closed in both, in use only, saved only.
+            for (tag, now, saved) in [("shut", "", ""), ("shut-now", "", "ssh\n"), ("shut-saved", "ssh\n", "")] {
+                let mut f = Fixture::zones(tag, "", "", "ssh\nkdeconnect\n", "ssh\nkdeconnect\n");
+                f.flag("on");
+                f.ssh_flag("on");
+                let d = Daemon::start(&mut f).await;
+                assert!(d.healthy().await && shown(&d).await.is_empty());
+                let put = |file: &str, ssh: &str| std::fs::write(f.dir.join(file), format!("kdeconnect\n{ssh}")).unwrap();
+                put("nizho-home-runtime", now);
+                put("nizho-home-permanent", saved);
+                d.signal().await;
+                for _ in 0..12 { d.minute().await; }
+                assert_eq!((f.list("nizho-home-runtime").len(), f.list("nizho-home-permanent").len()), (1 + now.len() / 4, 1 + saved.len() / 4), "{tag}: not opened by itself");
+                let word = |on: &str| if on.is_empty() { "closed" } else { "open" };
+                assert_eq!(shown(&d).await, [["ssh home", word(now), if saved.is_empty() { "no" } else { "yes" }, "Remote login", "22/tcp"].map(String::from)], "{tag}");
+                {
+                    let s = d.state.read().await;
+                    let e = &s.settings[0];
+                    assert_eq!((e.map()["default"].as_str(), e.map()["chosen"].as_str(), e.map()["zones"].as_str(), e.label.as_str()), ("open", "yes", "home", "remote login"));
+                    // Closed is no fault of the firewall, and the other switch is not touched by it.
+                    assert_eq!((s.firewall, s.phone_link_at_home, s.remote_login_at_home), (true, true, !now.is_empty()), "{tag}");
+                }
+                assert!(f.events().is_empty(), "{tag}: {:?}", f.events());
+                // Asked for: open at home, now and saved, and nowhere else.
+                d.enforcers[0].open_ports().await.unwrap();
+                d.signal().await;
+                assert_eq!((f.list("nizho-home-runtime"), f.list("nizho-home-permanent")), (vec!["kdeconnect".to_string(), "ssh".into()], vec!["kdeconnect".to_string(), "ssh".into()]));
+                assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
+                assert!(shown(&d).await.is_empty() && d.healthy().await && d.state.read().await.remote_login_at_home);
+                assert_eq!(f.events(), ["firewall/opened: The port for remote login was opened on home networks"]);
+                assert!(f.told().is_empty());
+            }
         }
 
         #[tokio::test]
-        async fn flag_on_with_only_the_saved_rule_missing_is_repaired() {
-            let f = Fixture::new("on-runtime-only", "kdeconnect\n", "");
-            f.flag("on");
-            assert!(!f.confirmed().await);
-            f.enforcer.enforce_exceptions().await.unwrap();
-            assert_eq!(f.list("nizho-home-permanent"), ["kdeconnect"]);
-            assert_eq!(f.list("nizho-home-runtime"), ["kdeconnect"], "not added twice");
+        async fn asked_to_open_ports_only_those_of_a_switch_that_is_on_open() {
+            let f = Fixture::new("open-off", "", "");
+            std::fs::create_dir(f.dir.join("phone-link")).unwrap();
+            f.enforcer.open_ports().await.unwrap();
+            assert!(f.list("nizho-home-runtime").is_empty() && f.list("nizho-home-permanent").is_empty() && f.events().is_empty());
+            f.ssh_flag("on");
+            f.enforcer.open_ports().await.unwrap();
+            assert_eq!((f.list("nizho-home-runtime"), f.list("nizho-home-permanent")), (vec!["ssh".to_string()], vec!["ssh".to_string()]));
+        }
+
+        #[tokio::test]
+        async fn a_port_open_at_home_by_its_number_is_not_said_to_be_closed() {
+            let mut f = Fixture::new("by-number-home", "", "");
+            f.ssh_flag("on");
+            for file in ["nizho-home-ports", "nizho-home-saved-ports"] { std::fs::write(f.dir.join(file), "22/tcp").unwrap(); }
+            let d = Daemon::start(&mut f).await;
+            assert_eq!(shown(&d).await.iter().map(|e| e[0].as_str()).collect::<Vec<_>>(), ["22/tcp home"], "the port, as one somebody opened");
+            assert!(d.state.read().await.remote_login_at_home);
+        }
+
+        #[tokio::test]
+        async fn a_port_nizho_closed_while_the_switch_was_being_turned_on_is_opened_again() {
+            // The helper opens the port and writes "on" a moment later; a check came in between.
+            let mut f = Fixture::new("between", "", "");
+            let d = Daemon::start(&mut f).await;
+            for file in ["nizho-home-runtime", "nizho-home-permanent"] { std::fs::write(f.dir.join(file), "ssh\n").unwrap(); }
+            d.signal().await;
+            assert!(f.list("nizho-home-runtime").is_empty());
+            f.ssh_flag("on");
+            d.minute().await;
+            assert_eq!((f.list("nizho-home-runtime"), f.list("nizho-home-permanent")), (vec!["ssh".to_string()], vec!["ssh".to_string()]));
+            assert!(d.healthy().await && shown(&d).await.is_empty());
+            // From then on it is somebody else who closes it.
+            for file in ["nizho-home-runtime", "nizho-home-permanent"] { std::fs::write(f.dir.join(file), "").unwrap(); }
+            d.signal().await;
+            d.minute().await;
+            assert!(f.list("nizho-home-runtime").is_empty());
+            assert_eq!(shown(&d).await.len(), 1);
         }
 
         #[tokio::test]
@@ -796,7 +1368,7 @@ esac
             f.enforcer.enforce_exceptions().await.unwrap();
             assert!(f.list("nizho-home-runtime").is_empty());
             assert!(f.list("nizho-home-permanent").is_empty());
-            assert_eq!(f.events(), ["firewall/drift: A rule opening KDE Connect ports was found while phone linking is off, so it was removed"]);
+            assert_eq!(f.events(), ["firewall/put-back: The port for phone linking was open while Phone linking is off, so Nizho closed it"]);
             assert!(f.confirmed().await);
         }
 
@@ -860,17 +1432,156 @@ esac
         // ---- home networks only ----
 
         #[tokio::test]
-        async fn an_exception_in_the_default_zone_is_never_confirmed_even_while_on() {
-            // What an older Nizho left behind: phone linking on, rule in zone nizho (every network).
-            let f = Fixture::zones("away", "kdeconnect\n", "kdeconnect\n", "", "");
+        async fn a_service_opened_away_from_home_while_its_switch_is_on_is_left_open_and_never_confirmed() {
+            // Opened by somebody, or left behind by an older Nizho, which opened it on every network.
+            let f = Fixture::zones("away", "kdeconnect\n", "kdeconnect\n", "kdeconnect\n", "kdeconnect\n");
             f.flag("on");
             assert!(!f.confirmed().await);
             f.enforcer.enforce_exceptions().await.unwrap();
-            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty(), "moved off other networks");
-            assert_eq!(f.list("nizho-home-runtime"), ["kdeconnect"], "and kept for home networks");
-            assert_eq!(f.list("nizho-home-permanent"), ["kdeconnect"]);
-            assert_eq!(f.events(), ["firewall/drift: A rule opening KDE Connect ports was found on networks that are not marked as home, so it was removed"]);
+            assert_eq!((f.list("nizho-runtime"), f.list("nizho-permanent")), (vec!["kdeconnect".into()], vec!["kdeconnect".into()]));
+            assert!(!f.confirmed().await && f.events().is_empty());
+            // Asked for: closed there, and kept at home.
+            f.enforcer.close_ports().await.unwrap();
+            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
+            assert_eq!(f.list("nizho-home-runtime"), ["kdeconnect"]);
+            assert_eq!(f.events(), ["firewall/closed: The port for phone linking was closed on networks that are not marked as home"]);
             assert!(f.confirmed().await);
+        }
+
+        /// The published entries: (what, in use, saved, whose switch, its ports).
+        async fn shown(d: &Daemon) -> Vec<[String; 5]> {
+            d.state.read().await.settings.iter().map(|e| { let m = e.map(); ["port", "in_use", "saved", "for", "ports"].map(|k| m.get(k).cloned().unwrap_or_default()) }).collect()
+        }
+
+        #[tokio::test]
+        async fn a_port_away_from_home_while_its_switch_is_on_is_shown_and_closed_only_when_asked() {
+            let mut f = Fixture::zones("left", "", "", "ssh\n", "ssh\n");
+            f.ssh_flag("on");
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await && shown(&d).await.is_empty());
+            std::fs::write(f.dir.join("nizho-ports"), "22/tcp 8080/tcp 1716/udp").unwrap();
+            d.signal().await;
+            assert!(!d.healthy().await);
+            assert_eq!(f.list("nizho-ports"), ["22/tcp", "8080/tcp"], "phone linking is off, so its port is closed");
+            assert_eq!(shown(&d).await, [["22/tcp", "open", "no", "Remote login", "22/tcp"], ["8080/tcp away", "open", "no", "", "8080/tcp"]].map(|e| e.map(String::from)));
+            std::fs::write(f.dir.join("nizho-saved-ports"), "22/tcp").unwrap();
+            f.enforcer.changed.store(true, Ordering::SeqCst);
+            d.signal().await;
+            assert_eq!(shown(&d).await[0][2], "yes");
+            // No answer: nothing is known, so nothing is shown.
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            d.signal().await;
+            assert!(shown(&d).await.is_empty());
+            std::fs::remove_file(f.dir.join("down")).unwrap();
+            std::fs::write(f.dir.join("nizho-runtime"), "ssh\n").unwrap();
+            d.signal().await;
+            assert_eq!(shown(&d).await.len(), 3);
+            d.enforcers[0].close_ports().await.unwrap();
+            assert_eq!((f.list("nizho-ports"), f.list("nizho-runtime").len(), f.list("nizho-saved-ports").len()), (vec!["8080/tcp".to_string()], 0, 0), "nobody asked about 8080");
+            d.signal().await;
+            assert_eq!(shown(&d).await.iter().map(|e| e[0].as_str()).collect::<Vec<_>>(), ["8080/tcp away"]);
+            assert_eq!(f.list("nizho-home-runtime"), ["ssh"]);
+        }
+
+        #[tokio::test]
+        async fn another_open_port_is_named_and_counts_as_chosen_once_it_is_kept() {
+            let f = Fixture::zones("keep", "", "", "ssh\n", "ssh\n");
+            f.ssh_flag("on");
+            let put = |file: &str, text: &str| std::fs::write(f.dir.join(file), text).unwrap();
+            put("nizho-ports", "8080/tcp");
+            // An enforcer of its own for the test, the same files.
+            let start = |boot: &str| {
+                let (cmd, dir) = (f.dir.join("firewall-cmd"), &f.dir);
+                let mut e = FirewallEnforcer::with_parts(cmd.to_str().unwrap(), dir.join("phone-link").to_str().unwrap(), dir.join("remote-login").to_str().unwrap(), f.enforcer.log.clone());
+                (e.systemctl, e.record, e.boot) = (dir.join("systemctl").to_str().unwrap().into(), Store::at(&dir.join("record.toml")), boot.into());
+                e
+            };
+            let look = async |e: &FirewallEnforcer| {
+                let state: SharedState = Arc::new(tokio::sync::RwLock::new(Default::default()));
+                e.changed.store(true, Ordering::SeqCst);
+                e.update_state(&state).await;
+                let s = state.read().await;
+                (s.firewall, s.remote_login_at_home, s.settings.iter().map(|e| format!("{} {} {} {}", e.scope, e.more["saved"], e.more["rest"], if e.chosen { "kept" } else { "asks" })).collect::<Vec<_>>())
+            };
+            let e = start("boot-1");
+            let until = async |e: &FirewallEnforcer| { let state: SharedState = Arc::new(tokio::sync::RwLock::new(Default::default())); e.changed.store(true, Ordering::SeqCst); e.update_state(&state).await; let s = state.read().await; s.settings[0].more.get("until").cloned() };
+            assert_eq!(until(&e).await.as_deref(), Some("boot-1"), "what the message is told for: this start of the computer");
+            assert_eq!(look(&e).await, (false, true, vec!["8080/tcp away no closed asks".into()]), "and the switches are known all the same");
+            // Only what is shown can be kept, and nothing of a switch.
+            for no in [vec![], vec!["8081/tcp away"], vec!["8080/tcp"], vec!["8080/tcp away", "22/tcp"]] {
+                assert!(e.keep_open(&no.iter().map(|p| p.to_string()).collect::<Vec<_>>()).await.is_err(), "{no:?}");
+            }
+            assert!(f.events().is_empty());
+            e.keep_open(&["8080/tcp away".into()]).await.unwrap();
+            assert_eq!(f.events(), ["firewall/kept: Port 8080 (TCP) kept open"]);
+            assert_eq!(look(&e).await, (true, true, vec!["8080/tcp away no closed kept".into()]));
+            assert_eq!(f.list("nizho-ports"), ["8080/tcp"]);
+            // nizhod started again: still kept. The computer started again: asked again.
+            assert!(look(&start("boot-1")).await.0);
+            // Another port, or the same one on home networks too, is another question.
+            put("nizho-ports", "8080/tcp 9000/udp");
+            assert_eq!(look(&e).await, (false, true, vec!["8080/tcp away no closed kept".into(), "9000/udp away no closed asks".into()]));
+            put("nizho-ports", "8080/tcp");
+            put("nizho-home-ports", "8080/tcp 22/tcp");
+            assert_eq!(look(&e).await, (false, true, vec!["8080/tcp away home no closed asks".into(), "22/tcp home no closed asks".into()]));
+            put("nizho-home-ports", "");
+            assert!(look(&e).await.0);
+            // It is saved now, so it no longer closes with the restart.
+            put("nizho-saved-ports", "8080/tcp");
+            assert_eq!(look(&e).await.2, ["8080/tcp away yes closed asks"]);
+            assert_eq!(until(&e).await.as_deref(), Some("saved"));
+            e.keep_open(&["8080/tcp away".into()]).await.unwrap();
+            let e = start("boot-2");
+            assert_eq!(look(&e).await, (true, true, vec!["8080/tcp away yes closed kept".into()]), "also after a restart");
+            // Closed by somebody and opened again later: asked again.
+            for file in ["nizho-ports", "nizho-saved-ports"] { put(file, ""); }
+            assert!(look(&e).await.0);
+            for file in ["nizho-ports", "nizho-saved-ports"] { put(file, "8080/tcp"); }
+            assert!(!look(&e).await.0);
+            // Anything else that is wrong is not covered by it.
+            e.keep_open(&["8080/tcp away".into()]).await.unwrap();
+            assert!(look(&e).await.0);
+            put("nizho-runtime", "http\n");
+            assert_eq!(look(&e).await, (false, false, vec!["8080/tcp away yes unknown kept".into()]));
+            put("nizho-runtime", "");
+            put("nizho-saved-ports", "");
+            let e = start("boot-3");
+            look(&e).await;
+            e.keep_open(&["8080/tcp away".into()]).await.unwrap();
+            assert!(look(&e).await.0 && !look(&start("boot-4")).await.0, "kept until the restart");
+        }
+
+        #[tokio::test]
+        async fn a_port_that_is_only_saved_is_shown_before_the_restart_opens_it() {
+            let mut f = Fixture::zones("saved-only", "", "", "ssh\n", "ssh\n");
+            f.ssh_flag("on");
+            let dir = f.dir.clone();
+            let put = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await && shown(&d).await.is_empty());
+            // Saved with --permanent and no reload: nothing is open yet, and the restart opens it.
+            put("nizho-saved-ports", "8080/tcp");
+            put("nizho-home-saved-ports", "9000/udp 8080/tcp");
+            d.signal().await;
+            let other = |port: &str, now: &str| [port.to_string(), now.into(), "yes".into(), String::new(), port.split(' ').next().unwrap().into()];
+            assert_eq!((d.healthy().await, shown(&d).await), (false, vec![other("8080/tcp away home", "closed"), other("9000/udp home", "closed")]));
+            assert!(d.state.read().await.remote_login_at_home, "the rest is known all the same");
+            // It can be kept, and stays kept when the restart has opened it.
+            d.enforcers[0].keep_open(&["8080/tcp away home".into(), "9000/udp home".into()]).await.unwrap();
+            d.signal().await;
+            assert!(d.healthy().await);
+            put("nizho-ports", "8080/tcp");
+            put("nizho-home-ports", "9000/udp 8080/tcp");
+            d.signal().await;
+            assert_eq!((d.healthy().await, shown(&d).await), (true, vec![other("8080/tcp away home", "open"), other("9000/udp home", "open")]));
+            // The port of a switch that is on, saved for networks that are not marked as home.
+            for file in ["nizho-ports", "nizho-home-ports", "nizho-home-saved-ports"] { put(file, ""); }
+            put("nizho-saved-ports", "22/tcp");
+            d.signal().await;
+            assert_eq!((d.healthy().await, shown(&d).await), (false, vec![["22/tcp".to_string(), "closed".into(), "yes".into(), "Remote login".into(), "22/tcp".into()]]));
+            d.enforcers[0].close_ports().await.unwrap();
+            d.signal().await;
+            assert!(d.healthy().await && f.list("nizho-saved-ports").is_empty());
         }
 
         #[tokio::test]
@@ -881,8 +1592,8 @@ esac
         }
 
         #[tokio::test]
-        async fn remote_login_opens_ssh_at_home_only_and_closes_it_when_off() {
-            let f = Fixture::new("ssh-on", "", "");
+        async fn remote_login_has_ssh_at_home_only_and_it_is_closed_when_off() {
+            let f = Fixture::new("ssh-on", "ssh\n", "ssh\n");
             f.ssh_flag("on");
             f.enforcer.enforce_exceptions().await.unwrap();
             assert_eq!(f.list("nizho-home-runtime"), ["ssh"]);
@@ -893,13 +1604,13 @@ esac
             assert!(!f.confirmed().await);
             f.enforcer.enforce_exceptions().await.unwrap();
             assert!(f.list("nizho-home-runtime").is_empty());
-            assert_eq!(f.events(), ["firewall/drift: A rule opening the remote login port was found while remote login is off, so it was removed"]);
+            assert_eq!(f.events(), ["firewall/put-back: The port for remote login was open while Remote login is off, so Nizho closed it"]);
             assert!(f.confirmed().await);
         }
 
         #[tokio::test]
         async fn both_exceptions_on_together() {
-            let f = Fixture::new("both", "", "");
+            let f = Fixture::new("both", "ssh\nkdeconnect\n", "ssh\nkdeconnect\n");
             f.flag("on");
             f.ssh_flag("on");
             f.enforcer.enforce_exceptions().await.unwrap();
@@ -912,11 +1623,13 @@ esac
         }
 
         #[tokio::test]
-        async fn ssh_in_the_default_zone_is_removed_even_while_remote_login_is_on() {
+        async fn ssh_in_the_default_zone_is_closed_there_when_asked_while_remote_login_is_on() {
             let f = Fixture::zones("ssh-away", "ssh\n", "ssh\n", "ssh\n", "ssh\n");
             f.ssh_flag("on");
             assert!(!f.confirmed().await);
             f.enforcer.enforce_exceptions().await.unwrap();
+            assert_eq!(f.list("nizho-runtime"), ["ssh"]);
+            f.enforcer.close_ports().await.unwrap();
             assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
             assert_eq!(f.list("nizho-home-runtime"), ["ssh"]);
             assert!(f.confirmed().await);
@@ -924,11 +1637,12 @@ esac
 
         #[tokio::test]
         async fn state_says_which_exceptions_are_on_only_when_confirmed() {
-            let f = Fixture::new("state", "", "");
+            let f = Fixture::zones("state", "http\n", "", "kdeconnect\n", "kdeconnect\n");
             f.flag("on");
             let state: SharedState = Default::default();
             f.enforcer.update_state(&state).await;
             assert!(!state.read().await.phone_link_at_home, "not confirmed yet");
+            std::fs::write(f.dir.join("nizho-runtime"), "").unwrap();
             f.enforcer.enforce().await.unwrap();
             f.enforcer.update_state(&state).await;
             let s = state.read().await;
@@ -995,7 +1709,7 @@ esac
         }
 
         fn last(at: Instant, answered: bool) -> LastCheck {
-            LastCheck { at, found: Found { confirmed: answered, answered, seen: None }, allowed: Some(vec![]) }
+            LastCheck { at, found: Found { confirmed: answered, answered, seen: None, rest: answered }, allowed: Some(vec![]), opening: None }
         }
 
         #[tokio::test(start_paused = true)]
@@ -1012,7 +1726,7 @@ esac
 
         #[tokio::test]
         async fn a_changed_flag_file_or_a_failed_check_is_looked_at_again_at_once() {
-            let f = Fixture::new("flagchange", "", "");
+            let f = Fixture::zones("flagchange", "http\n", "", "", "");
             let state: SharedState = Default::default();
             f.enforcer.update_state(&state).await;
             let first = calls(&f);
@@ -1020,7 +1734,7 @@ esac
             f.flag("on");
             f.enforcer.update_state(&state).await;
             assert!(calls(&f) > first);
-            assert!(!state.read().await.firewall, "service not open yet, so not confirmed");
+            assert!(!state.read().await.firewall, "something else is open, so not confirmed");
             // An answer that is not a confirmation stands until something changes.
             let before = calls(&f);
             f.enforcer.update_state(&state).await;
@@ -1059,7 +1773,7 @@ esac
 
         impl Daemon {
             async fn start(f: &mut Fixture) -> Self {
-                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _| {}));
+                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _, _| {}));
                 let e = std::mem::replace(&mut f.enforcer, idle);
                 e.watching_flag().store(true, Ordering::SeqCst);
                 let d = Self { changed: e.changed_flag(), enforcers: vec![Box::new(e)], state: Default::default() };
@@ -1089,21 +1803,22 @@ esac
 
         #[tokio::test]
         async fn a_firewall_no_repair_can_fix_is_repaired_every_ten_minutes_and_stays_unconfirmed() {
-            for (what, file, text) in [("a port", "nizho-ports", "8080/tcp"),
-                                       ("a foreign zone", "active-zones", "nizho (default)\n  interfaces: wlp2s0\ndocker\n  interfaces: docker0\n")] {
+            // Each check asks eleven things: two of them are the saved ports of the two zones.
+            for (what, file, text, starts) in [("a port", "nizho-ports", "8080/tcp", 34),
+                                               ("a foreign zone", "active-zones", "nizho (default)\n  interfaces: wlp2s0\ndocker\n  interfaces: docker0\n", 34)] {
                 let mut f = Fixture::new("stuck", "", "");
                 let good = std::fs::read_to_string(f.dir.join(file)).unwrap_or_default();
                 std::fs::write(f.dir.join(file), text).unwrap();
                 let d = Daemon::start(&mut f).await;
                 assert!(!d.healthy().await);
-                assert_eq!((repairs(&f), calls(&f)), (1, 27), "{what}: check, repair, check");
+                assert_eq!((repairs(&f), calls(&f)), (1, starts), "{what}: check, repair, check");
                 for minute in 1..=60 {
                     d.minute().await;
                     assert!(!d.healthy().await, "{what}: needs attention the whole time");
                     assert_eq!(repairs(&f), 1 + minute / 10, "{what}, minute {minute}");
                 }
-                // Two checks and a repair every ten minutes; every minute it was 27 x 60 = 1620.
-                assert_eq!(calls(&f) - 27, 6 * 27, "{what}: firewall-cmd starts in an hour");
+                // Two checks and a repair every ten minutes; every minute it was about 60 times as many.
+                assert_eq!(calls(&f) - starts, 6 * starts, "{what}: firewall-cmd starts in an hour");
 
                 std::fs::write(f.dir.join(file), good).unwrap();
                 d.signal().await;
@@ -1122,7 +1837,7 @@ esac
             ] {
                 let mut f = Fixture::zones("at-start", "", saved, "", saved_home);
                 if let Some(z) = zones { std::fs::write(f.dir.join("active-zones"), z).unwrap(); }
-                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _| {}));
+                let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _, _| {}));
                 let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(std::mem::replace(&mut f.enforcer, idle))];
                 let state: SharedState = Default::default();
                 let failed = crate::reconcile::reconcile_at_start(&es, &state).await;
@@ -1130,7 +1845,101 @@ esac
                 assert!(f.list("nizho-permanent").is_empty() && f.list("nizho-home-permanent").is_empty(), "{what}");
                 assert_eq!(failed.is_empty(), zones.is_none(), "{what}");
                 assert_eq!(state.read().await.firewall, zones.is_none(), "{what}");
-                if wanted == 0 { assert_eq!(calls(&f), 9, "one check; check, repair, check were 27"); }
+                if wanted == 0 { assert_eq!(calls(&f), 11, "one check; check, repair, check were 34"); }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_port_opened_by_hand_while_its_switch_is_off_is_closed_and_the_switch_is_named() {
+            let ssh = "The port for remote login was open while Remote login is off. Nizho closed it. The switch is in Settings, under Advanced. [Advanced]";
+            let phone = "The port for phone linking was open while Phone linking is off. Nizho closed it. The switch is in Settings, under Devices. [Devices/phone]";
+            for (zone, ports, said) in [("nizho", "22/tcp", ssh), ("nizho-home", "22/tcp", ssh), ("nizho", "1716/udp", phone), ("nizho-home", "1714-1764/tcp", phone)] {
+                let mut f = Fixture::new("by-hand", "", "");
+                let d = Daemon::start(&mut f).await;
+                for file in ["ports", "saved-ports"] { std::fs::write(f.dir.join(format!("{zone}-{file}")), ports).unwrap(); }
+                d.signal().await;
+                assert!(d.healthy().await, "{zone} {ports}");
+                for file in ["ports", "saved-ports"] { assert!(f.list(&format!("{zone}-{file}")).is_empty(), "{zone} {ports} {file}"); }
+                assert_eq!(f.told(), [said]);
+            }
+            // Told as soon as it is closed, also when a later command fails.
+            let mut f = Fixture::new("by-hand-stuck", "", "");
+            for file in ["nizho-ports", "nizho-saved-ports", "saved-stuck"] { std::fs::write(f.dir.join(file), "22/tcp").unwrap(); }
+            let d = Daemon::start(&mut f).await;
+            assert!(f.list("nizho-ports").is_empty() && f.list("nizho-saved-ports") == ["22/tcp"]);
+            assert_eq!(f.told(), [ssh]);
+            drop(d);
+            drop(f);
+            // Any other port is the person's own, also a range that only holds one of these.
+            for port in ["8080/tcp", "22/udp", "1-65535/tcp", "1700-1720/tcp"] {
+                let mut f = Fixture::new("by-hand-other", "", "");
+                std::fs::write(f.dir.join("nizho-ports"), port).unwrap();
+                let d = Daemon::start(&mut f).await;
+                assert!(!d.healthy().await && f.list("nizho-ports") == [port] && f.told().is_empty(), "{port}");
+            }
+            // A range that holds the port of a switch that is off stays open too, and the entry says which switch.
+            for (zone, port, flag, covers) in [("nizho", "20-25/tcp", "off", Some("Remote login=22/tcp")), ("nizho-home", "1-65535/tcp", "off", Some("Phone linking=1714-1764/tcp, Remote login=22/tcp")),
+                ("nizho", "1700-1720/udp", "off", Some("Phone linking=1714-1764/udp")), ("nizho", "20-25/tcp", "on", Some("Remote login@22/tcp")), ("nizho-home", "20-25/tcp", "on", None), ("nizho", "8080/tcp", "off", None), ("nizho", "20-25/udp", "off", None)] {
+                let mut f = Fixture::new("by-hand-wide", "", "");
+                f.ssh_flag(flag);
+                if flag == "on" { for file in ["nizho-home-runtime", "nizho-home-permanent"] { std::fs::write(f.dir.join(file), "ssh\n").unwrap(); } }
+                std::fs::write(f.dir.join(format!("{zone}-ports")), port).unwrap();
+                let d = Daemon::start(&mut f).await;
+                assert_eq!(f.list(&format!("{zone}-ports")), [port]);
+                assert_eq!(d.state.read().await.settings.iter().map(|e| e.more.get("covers").map(String::as_str)).collect::<Vec<_>>(), [covers], "{zone} {port} {flag}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_firewall_that_was_stopped_or_changed_is_put_back_and_told() {
+            let mut f = Fixture::new("told", "", "");
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await && f.told().is_empty());
+            let stop = |text: &str| { std::fs::write(f.dir.join("stopped"), text).unwrap(); };
+            stop("off");
+            d.signal().await;
+            assert!(d.healthy().await);
+            let started = "The firewall was not running. Nizho started it again. [Privacy/firewall]";
+            assert_eq!(f.told(), [started]);
+            // The same within ten minutes is in the log and not told again.
+            stop("off");
+            d.signal().await;
+            assert_eq!((f.told().len(), f.events().iter().filter(|e| e.contains("not running")).count()), (1, 2));
+            std::fs::write(f.dir.join("default"), "public\n").unwrap();
+            std::fs::write(f.dir.join("active-zones"), "public (default)\n  interfaces: wlp2s0\n").unwrap();
+            d.signal().await;
+            assert!(d.healthy().await);
+            assert_eq!(f.told()[1..], ["The firewall's main setting, its default zone, was \u{201c}public\u{201d}. Nizho changed it back to \u{201c}nizho\u{201d}. [Privacy/firewall]"]);
+            drop(d);
+            drop(f);
+            // It cannot be started: nothing is called done.
+            let mut f = Fixture::new("told-not", "", "");
+            let d = Daemon::start(&mut f).await;
+            std::fs::write(f.dir.join("stopped"), "fails").unwrap();
+            d.signal().await;
+            assert!(!d.healthy().await && f.told().is_empty());
+            drop(d);
+            drop(f);
+            // Started, and the next command gets no answer: that it was started is told all the same.
+            let mut f = Fixture::new("told-dies", "", "");
+            let d = Daemon::start(&mut f).await;
+            std::fs::write(f.dir.join("stopped"), "off").unwrap();
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            d.signal().await;
+            assert!(!d.healthy().await && f.told() == [started]);
+        }
+
+        #[tokio::test]
+        async fn a_restart_of_the_firewall_is_not_told_and_a_stop_seen_half_way_is() {
+            // What systemd says at each look, and whether the person is told.
+            for (words, told) in [("deactivating deactivating active", 0), ("deactivating inactive active", 0), ("deactivating inactive activating", 0), ("activating", 0),
+                                  ("deactivating inactive inactive", 1), ("deactivating failed failed", 1), ("inactive", 1), ("failed", 1)] {
+                let f = Fixture::new("half-way", "", "");
+                std::fs::write(f.dir.join("words"), words.replace(' ', "\n") + "\n").unwrap();
+                std::fs::write(f.dir.join("stopped"), "off").unwrap();
+                f.enforcer.enforce_zone().await.ok();
+                assert_eq!(f.told().len(), told, "{words}");
+                assert_eq!(f.dir.join("starts").exists(), !words.ends_with(" active"), "{words}");
             }
         }
 
@@ -1242,6 +2051,7 @@ esac
             std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
             let d = Daemon::start(&mut f).await;
             assert_eq!(repairs(&f), 1);
+            for file in ["nizho-home-runtime", "nizho-home-permanent"] { std::fs::write(f.dir.join(file), "kdeconnect\n").unwrap(); }
             f.flag("on");
             d.minute().await;
             assert_eq!(repairs(&f), 2, "the flag file changed");
@@ -1297,6 +2107,390 @@ esac
             assert!(needs_full_check(Some(&l), now + ten, false, &Some(vec![]), ten));
             assert!(!needs_full_check(Some(&l), now + ten - Duration::from_secs(1), false, &Some(vec![]), ten));
             assert!(needs_full_check(Some(&last(now, false)), now, false, &Some(vec![]), ten));
+        }
+
+        // ---- Phone Transfer ----
+
+        const OPEN_NOTICE: &str = "firewall/drift: A rule left open by Phone Transfer was found, so it was removed";
+        const RICH: &str = r#"rule family="ipv4" destination address="192.168.1.20" port port="42167" protocol="tcp" accept"#;
+
+        fn write_file(path: &Path, text: &str, mode: u32) {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        }
+        fn helper() -> String {
+            let pid = u64::from(std::process::id());
+            format!("{pid} {}", nizho_shell_common::send_port::started(pid).unwrap())
+        }
+        impl Fixture {
+            /// The fake's uptime is 1000. This test stands in for the helper that runs.
+            fn state_file(&self, line: &str) { write_file(&self.dir.join("send-port"), &format!("{line} {}\n", helper()), 0o644); }
+            fn open_in(&self, zone: &str) { self.state_file(&format!("{zone} 192.168.1.20 42167 2800")); }
+            fn saved(&self, zone: &str) { std::fs::write(self.dir.join(format!("zones/{zone}.xml")), "").unwrap(); }
+            /// A saved list comes with the zone's saved file, as firewalld has it.
+            fn rich(&self, which: &str, rules: &[&str]) {
+                if let Some(zone) = which.strip_suffix("-permanent") { self.saved(zone); }
+                let text: String = rules.iter().map(|r| format!("{r}\n")).collect();
+                std::fs::write(self.dir.join(format!("{which}-rich")), text).unwrap();
+            }
+            fn rich_left(&self, which: &str) -> Vec<String> {
+                std::fs::read_to_string(self.dir.join(format!("{which}-rich"))).unwrap_or_default().lines().map(str::to_owned).collect()
+            }
+            fn uptime(&self, seconds: u64) { std::fs::write(self.dir.join("uptime"), format!("{seconds}.99 1.00\n")).unwrap(); }
+            fn hook(&self, name: &str, script: &str) { std::fs::write(self.dir.join(name), script).unwrap(); }
+            /// Shell that writes a valid state file for zone nizho.
+            fn open_script(&self) -> String {
+                let d = self.dir.display();
+                format!("echo 'nizho 192.168.1.20 42167 2800 {}' > '{d}/send-port'; chmod 644 '{d}/send-port'\n", helper())
+            }
+            async fn sweep(&self) { self.enforcer.enforce_exceptions().await.unwrap(); self.enforcer.remove_send_leftovers().await.unwrap(); }
+        }
+
+        #[tokio::test]
+        async fn an_open_transfer_is_confirmed_with_and_without_its_rule() {
+            for zone in ["nizho", "nizho-home"] {
+                let f = Fixture::new("send-valid", "", "");
+                f.open_in(zone);
+                assert!(f.confirmed().await, "allowed, not required");
+                f.rich(&format!("{zone}-runtime"), &[RICH]);
+                assert!(f.confirmed().await, "{zone}");
+                f.sweep().await;
+                assert_eq!(f.rich_left(&format!("{zone}-runtime")), [RICH]);
+                assert!(f.events().is_empty());
+            }
+            let f = Fixture::new("send-hotspot", "", "");
+            f.open_in("nm-shared");
+            f.rich("nm-shared-runtime", &[RICH]);
+            f.sweep().await;
+            assert_eq!(f.rich_left("nm-shared-runtime"), [RICH]);
+            assert!(f.events().is_empty());
+        }
+
+        /// While a Quick Share code is shown the phone answers to the mDNS group.
+        #[tokio::test]
+        async fn the_group_for_quick_share_is_allowed_at_home_while_its_helper_runs() {
+            const GROUP: &str = r#"rule family="ipv4" destination address="224.0.0.251" port port="5353" protocol="udp" accept"#;
+            let f = Fixture::new("send-group", "", "");
+            f.state_file("nizho-home 224.0.0.251 5353 1660");
+            f.rich("nizho-home-runtime", &[GROUP]);
+            assert!(f.confirmed().await);
+            f.sweep().await;
+            assert_eq!(f.rich_left("nizho-home-runtime"), [GROUP]);
+            assert!(f.events().is_empty());
+
+            f.rich("nizho-home-runtime", &[&GROUP.replace("udp", "tcp")]);
+            assert!(!f.confirmed().await, "only UDP");
+            f.rich("nizho-home-runtime", &[]);
+            f.rich("nizho-runtime", &[GROUP]);
+            f.rich("nizho-permanent", &[GROUP]);
+            assert!(!f.confirmed().await, "only at home, and never saved");
+            f.sweep().await;
+            assert!(f.rich_left("nizho-runtime").is_empty() && f.rich_left("nizho-permanent").is_empty());
+
+            f.rich("nizho-home-runtime", &[GROUP]);
+            std::fs::remove_file(f.dir.join("send-port")).unwrap();
+            assert!(!f.confirmed().await, "left behind");
+            f.sweep().await;
+            assert!(f.rich_left("nizho-home-runtime").is_empty());
+            assert!(f.confirmed().await);
+        }
+
+        #[tokio::test]
+        async fn any_other_rich_rule_is_unconfirmed() {
+            let f = Fixture::new("send-mismatch", "", "");
+            f.open_in("nizho");
+            for rules in [
+                vec![RICH.replace("42167", "42168")],
+                vec![RICH.replace("192.168.1.20", "192.168.1.21")],
+                vec![RICH.replace("tcp", "udp")],
+                vec![RICH.replace("destination", r#"source address="10.0.0.1" destination"#)],
+                vec![RICH.replace(" accept", " log accept")],
+                vec![RICH.to_string(), RICH.to_string()],
+                vec![RICH.to_string(), r#"rule family="ipv4" port port="22" protocol="tcp" accept"#.to_string()],
+                vec![r#"rule family="ipv4" port port="22" protocol="tcp" accept"#.to_string(), RICH.to_string()],
+            ] {
+                f.rich("nizho-runtime", &rules.iter().map(String::as_str).collect::<Vec<_>>());
+                assert!(!f.confirmed().await, "{rules:?}");
+            }
+            f.rich("nizho-runtime", &[]);
+            f.rich("nizho-home-runtime", &[RICH]);
+            assert!(!f.confirmed().await, "the file names the other zone");
+        }
+
+        #[tokio::test]
+        async fn a_forged_state_file_counts_as_no_file() {
+            let mut f = Fixture::new("send-forged", "", "");
+            let path = f.dir.join("send-port");
+            let h = helper();
+            let good = &format!("nizho 192.168.1.20 42167 2800 {h}");
+            f.rich("nizho-runtime", &[RICH]);
+            f.state_file("nizho 192.168.1.20 42167 2800");
+            assert!(f.confirmed().await);
+
+            f.enforcer.send_port.owner += 1;
+            assert!(!f.confirmed().await, "wrong owner");
+            f.enforcer.send_port.owner -= 1;
+            for mode in [0o664, 0o646] {
+                write_file(&path, &format!("{good}\n"), mode);
+                assert!(!f.confirmed().await, "{mode:o}");
+            }
+            std::fs::remove_file(&path).unwrap();
+            write_file(&f.dir.join("elsewhere"), &format!("{good}\n"), 0o644);
+            std::os::unix::fs::symlink(f.dir.join("elsewhere"), &path).unwrap();
+            assert!(!f.confirmed().await, "symlink");
+            std::fs::remove_file(&path).unwrap();
+            assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+            assert_eq!(f.enforcer.send_port.read(), None, "FIFO, and no hang");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(!f.confirmed().await, "directory");
+            std::fs::remove_dir(&path).unwrap();
+
+            for text in [
+                format!("{good}{}\n", " ".repeat(200)),
+                format!("{good}\n{good}\n"),
+                format!("{good}\n\n"),
+                good.to_string(),
+                "nizho 192.168.1.20 42167 2800\n".into(),
+                format!("{good} x\n"),
+                format!("{good} \n"),
+                format!("nizho  192.168.1.20 42167 2800 {h}\n"),
+                format!("nizho\t192.168.1.20 42167 2800 {h}\n"),
+                format!("nizho 192.168.01.20 42167 2800 {h}\n"),
+                format!("nizho 192.168.1.20 042167 2800 {h}\n"),
+                format!("nizho 192.168.1.20 +42167 2800 {h}\n"),
+                format!("nizho 192.168.1.20 42167 02800 {h}\n"),
+                format!("nizho 192.168.1.20 22 2800 {h}\n"),
+                format!("nizho 192.168.1.20 61000 2800 {h}\n"),
+                format!("nizho 0.1.2.3 42167 2800 {h}\n"),
+                format!("nizho 127.0.0.1 42167 2800 {h}\n"),
+                format!("nizho 224.0.0.1 42167 2800 {h}\n"),
+                format!("public 192.168.1.20 42167 2800 {h}\n"),
+                format!("nizho 192.168.1.20 42167 2806 {h}\n"),
+                format!("nizho 192.168.1.20 42167 99999999999999999999 {h}\n"),
+            ] {
+                write_file(&path, &text, 0o644);
+                assert_eq!(f.enforcer.send_port.read(), None, "{text:?}");
+            }
+            f.state_file("nizho 192.168.1.20 42167 2805");
+            assert!(f.confirmed().await, "END may be up to 1805 s ahead");
+        }
+
+        /// Killed, or its removal failed and it took the file away: nobody closes the port any more.
+        #[tokio::test]
+        async fn a_dead_helpers_port_is_a_leftover_at_the_next_look() {
+            let f = Fixture::new("send-dead", "", "");
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            let mut helper = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+            let pid = u64::from(helper.id());
+            let since = nizho_shell_common::send_port::started(pid).unwrap();
+            write_file(&f.dir.join("send-port"), &format!("nizho 192.168.1.20 42167 2800 {pid} {since}\n"), 0o644);
+            f.rich("nizho-runtime", &[RICH]);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            helper.kill().unwrap();
+            helper.wait().unwrap();
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall, "not called right while nobody closes it");
+            f.sweep().await;
+            assert!(f.rich_left("nizho-runtime").is_empty());
+            assert_eq!(f.events(), [OPEN_NOTICE]);
+        }
+
+        #[tokio::test]
+        async fn an_expired_opening_is_refused_then_removed_and_logged_once() {
+            let f = Fixture::new("send-expired", "", "");
+            f.open_in("nizho");
+            f.rich("nizho-runtime", &[RICH]);
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            let state: SharedState = Default::default();
+            f.uptime(2814);
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall, "END+14");
+            f.uptime(2815);
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall, "expiry alone triggers a full check");
+            f.sweep().await;
+            f.sweep().await;
+            assert!(f.rich_left("nizho-runtime").is_empty());
+            assert_eq!(f.events(), [OPEN_NOTICE]);
+            assert!(f.confirmed().await);
+        }
+
+        #[tokio::test]
+        async fn leftovers_are_removed_from_every_zone_and_other_rules_stay() {
+            let f = Fixture::new("send-leftover", "", "");
+            let other = r#"rule family="ipv4" port port="22" protocol="tcp" accept"#;
+            let privileged = RICH.replace("42167", "22");
+            let kept = [other, privileged.as_str()];
+            let all = ["nizho-runtime", "nizho-permanent", "nizho-home-runtime", "nizho-home-permanent",
+                       "nm-shared-runtime", "nm-shared-permanent"];
+            for which in all { f.rich(which, &[kept[0], RICH, kept[1]]); }
+            f.sweep().await;
+            for which in all { assert_eq!(f.rich_left(which), kept, "{which}"); }
+            assert_eq!(f.events(), [OPEN_NOTICE], "once per sweep");
+            assert!(!f.confirmed().await, "another rich rule stays unconfirmed");
+        }
+
+        #[tokio::test]
+        async fn the_lists_run_at_the_same_time() {
+            let f = Fixture::new("send-overlap", "", "");
+            for zone in ["nizho", "nizho-home", "nm-shared"] { f.saved(zone); }
+            std::fs::write(f.dir.join("slow-lists"), "").unwrap();
+            f.enforcer.remove_send_leftovers().await.unwrap();
+            let seen = std::fs::read_to_string(f.dir.join("overlap")).unwrap();
+            let seen: Vec<&str> = seen.lines().collect();
+            assert_eq!(seen[..6], ["begin"; 6], "all six started before the first one ended");
+            assert_eq!(seen.len(), 12);
+        }
+
+        #[tokio::test]
+        async fn a_saved_list_is_asked_for_only_when_the_zone_was_saved() {
+            let f = Fixture::new("send-unsaved", "", "");
+            f.enforcer.remove_send_leftovers().await.unwrap();
+            let log = || std::fs::read_to_string(f.dir.join("calls")).unwrap();
+            assert_eq!(log().lines().count(), 3, "{}", log());
+            assert!(!log().contains("--permanent"), "{}", log());
+            f.rich("nizho-home-permanent", &[RICH]);
+            f.enforcer.remove_send_leftovers().await.unwrap();
+            assert!(f.rich_left("nizho-home-permanent").is_empty());
+            assert_eq!(log().lines().filter(|l| l.starts_with("--permanent") && l.ends_with("--list-rich-rules")).count(), 1);
+            assert_eq!(f.events(), [OPEN_NOTICE]);
+        }
+
+        #[tokio::test]
+        async fn a_saved_copy_is_removed_even_during_a_transfer() {
+            let f = Fixture::new("send-saved", "", "");
+            f.open_in("nizho");
+            f.rich("nizho-runtime", &[RICH]);
+            f.rich("nizho-permanent", &[RICH]);
+            f.sweep().await;
+            assert_eq!(f.rich_left("nizho-runtime"), [RICH]);
+            assert!(f.rich_left("nizho-permanent").is_empty());
+            assert_eq!(f.events(), [OPEN_NOTICE]);
+        }
+
+        #[tokio::test]
+        async fn a_transfer_starting_mid_check_is_not_drift() {
+            let f = Fixture::new("send-opening", "", "");
+            f.hook("before-list-nizho", &format!("{}echo '{RICH}' > '{}/nizho-runtime-rich'\n", f.open_script(), f.dir.display()));
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            assert!(f.dir.join("before-list-nizho.run").exists());
+            assert_eq!(calls(&f), 22, "checked once more");
+        }
+
+        #[tokio::test]
+        async fn a_transfer_ending_mid_check_is_not_drift() {
+            // After the listing showed the rule, and before it.
+            for hook in ["after-list-nizho", "before-list-nizho"] {
+                let f = Fixture::new("send-closing", "", "");
+                f.open_in("nizho");
+                f.rich("nizho-runtime", &[RICH]);
+                let d = f.dir.display().to_string();
+                f.hook(hook, &format!(": > '{d}/nizho-runtime-rich'; rm '{d}/send-port'\n"));
+                let state: SharedState = Default::default();
+                f.enforcer.update_state(&state).await;
+                assert!(state.read().await.firewall, "{hook}");
+                assert!(!f.dir.join("send-port").exists());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_file_that_appears_just_before_removal_saves_the_rule() {
+            let f = Fixture::new("send-saved-late", "", "");
+            f.rich("nizho-runtime", &[RICH]);
+            f.hook("on-list-rich-nizho", &f.open_script());
+            f.sweep().await;
+            assert_eq!(f.rich_left("nizho-runtime"), [RICH]);
+            assert!(f.events().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_transfer_adds_no_calls_and_opening_or_closing_checks_again() {
+            let f = Fixture::new("send-calls", "", "");
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), 11, "the calls of a check, the same without a transfer");
+            f.open_in("nizho");
+            f.rich("nizho-runtime", &[RICH]);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), 22);
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), 22, "quiet while nothing changes");
+            f.rich("nizho-runtime", &[]);
+            std::fs::remove_file(f.dir.join("send-port")).unwrap();
+            f.enforcer.update_state(&state).await;
+            assert_eq!(calls(&f), 33);
+            assert!(state.read().await.firewall);
+        }
+
+        #[test]
+        fn the_shipped_send_port_file_is_roots_in_run() {
+            let e = FirewallEnforcer::new(&Config::default());
+            assert_eq!(e.send_port.state, PathBuf::from("/run/nizho/send-port"));
+            assert_eq!(e.saved_zones, PathBuf::from("/etc/firewalld/zones"));
+            assert_eq!((e.send_port.owner, e.send_port.uptime), (0, PathBuf::from("/proc/uptime")));
+        }
+
+        #[tokio::test]
+        async fn a_leftover_is_repaired_in_the_same_round_also_while_another_repair_waits() {
+            let mut f = Fixture::new("send-round", "", "");
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            let d = Daemon::start(&mut f).await;
+            assert!(!d.healthy().await);
+            for (which, xml) in [("nizho-runtime", false), ("nizho-home-runtime", false), ("nizho-permanent", true), ("nm-shared-permanent", true)] {
+                f.rich(which, &[RICH]);
+                if xml { std::fs::write(f.dir.join(format!("zones/{}.xml", which.trim_end_matches("-permanent"))), "<destination address=\"192.168.1.20\"/>").unwrap(); }
+                d.signal().await;
+                assert!(f.rich_left(which).is_empty(), "{which}");
+            }
+            // A transfer that starts and ends is no reason to try the port again.
+            let before = repairs(&f);
+            f.open_in("nizho");
+            f.rich("nizho-runtime", &[RICH]);
+            d.signal().await;
+            std::fs::remove_file(f.dir.join("send-port")).unwrap();
+            f.rich("nizho-runtime", &[]);
+            d.signal().await;
+            assert_eq!(repairs(&f), before);
+        }
+
+        #[tokio::test]
+        async fn a_saved_copy_alone_is_unconfirmed_and_found_at_start() {
+            let mut f = Fixture::new("send-saved-start", "", "");
+            f.rich("nizho-permanent", &[RICH]);
+            std::fs::write(f.dir.join("zones/nizho.xml"), "<destination address=\"192.168.1.20\"/>").unwrap();
+            assert!(!f.confirmed().await);
+            let idle = FirewallEnforcer::with_parts("false", "", "", Arc::new(|_, _, _, _| {}));
+            let es: Vec<Box<dyn AsyncEnforcer>> = vec![Box::new(std::mem::replace(&mut f.enforcer, idle))];
+            let state: SharedState = Default::default();
+            assert!(crate::reconcile::reconcile_at_start(&es, &state).await.is_empty());
+            assert!(f.rich_left("nizho-permanent").is_empty() && state.read().await.firewall);
+            assert_eq!(f.events(), [OPEN_NOTICE]);
+        }
+
+        #[tokio::test]
+        async fn a_transfer_on_the_shared_network_is_confirmed_and_its_leftover_is_removed() {
+            let mut f = Fixture::new("send-shared", "", "");
+            std::fs::write(f.dir.join("active-zones"), "nizho (default)\n  interfaces: enp1s0\nnm-shared\n  interfaces: wlan0\n").unwrap();
+            for (service, ports) in [("dhcp", "67/udp"), ("dns", "53/tcp 53/udp")] {
+                std::fs::write(f.dir.join(format!("{service}-info")), SSH_INFO.replace("22/tcp", ports)).unwrap();
+            }
+            assert!(f.confirmed().await);
+            f.open_in("nm-shared");
+            f.rich("nm-shared-runtime", &[RICH]);
+            assert!(f.confirmed().await, "the rule of the running transfer");
+            f.rich("nm-shared-runtime", &[&RICH.replace("42167", "42168")]);
+            assert!(!f.confirmed().await, "another port");
+            std::fs::remove_file(f.dir.join("send-port")).unwrap();
+            f.rich("nm-shared-runtime", &[RICH]);
+            assert!(!f.confirmed().await, "left behind");
+            let d = Daemon::start(&mut f).await;
+            assert!(f.rich_left("nm-shared-runtime").is_empty() && d.healthy().await);
         }
     }
 }

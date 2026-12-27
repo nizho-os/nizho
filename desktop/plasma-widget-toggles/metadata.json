@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Wi-Fi, Bluetooth, Do Not Disturb and Night light",
+        "Icon": "nizho-widget-toggles",
+        "Id": "org.nizho.widget.toggles",
+        "License": "GPL-3.0-or-later",
+        "Name": "Quick toggles",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

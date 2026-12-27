@@ -9,7 +9,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, gio, glib, pango, Align, Orientation};
 use libadwaita as adw;
 use nizho_dashboard::activity::{category_label, LogEvent};
-use nizho_dashboard::checks::{self, clock_text, exceptions_note, home_words, now_secs, setting_rows, summary_title, Row};
+use nizho_dashboard::checks::{self, clock_text, exceptions_note, now_secs, setting_rows, summary_title, Row};
 use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 use nizho_shell_common::BrowserSandbox;
 use nizho_update::status::{next_step, Failed, NextStep, UpdateStatus};
@@ -131,6 +131,8 @@ pub struct Alert {
     pub sub: String,
     pub button: &'static str,
     pub act: Act,
+    /// A question for the person, and nothing wrong.
+    pub decide: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +144,7 @@ pub struct Setting {
     /// The value in use, or what is wrong. Empty when neither can be said.
     pub value: String,
     pub in_place: bool,
-    /// Said under the name when it is a choice of the person's own.
+    /// Said under the name when it is a choice of the person's own, or one is missing.
     pub changed: Option<&'static str>,
     pub attention: bool,
 }
@@ -252,12 +254,14 @@ fn settings(known: &Known, rows: [Row; 6], now: u64) -> Vec<Setting> {
                 BrowserSandbox::Ephemeral => Some("New profile each time".into()),
                 _ => None,
             },
+            // Not "rejected" about a port that was kept open: the page says which one.
+            "firewall" if row == Row::Changed => None,
             "firewall" => Some(exceptions_note(state.phone_link_at_home, state.remote_login_at_home).map_or_else(|| "Incoming connections rejected".into(), capital)),
             _ => None,
         });
         let in_place = row == Row::Configured;
-        let changed = (row == Row::Changed).then(|| match &known.state {
-            Some(state) if key == "dns" => nizho_dashboard::dns::dns_changed_words(state),
+        let changed = matches!(row, Row::Changed | Row::Missing).then(|| match &known.state {
+            Some(state) if key == "dns" && row == Row::Changed => nizho_dashboard::dns::dns_changed_words(state),
             _ => row.words(),
         });
         let value: String = if in_place || changed.is_some() { value.unwrap_or_default() } else { row.words().into() };
@@ -277,6 +281,9 @@ fn happened(event: &LogEvent) -> String {
     match (event.cat.as_str(), event.ev.as_str()) {
         (_, "recovered") => "Setting confirmed again",
         (_, "drift") => "Setting not confirmed",
+        (_, "put-back") => "Nizho put it back",
+        (_, "closed") => "Closed a port away from home",
+        (_, "opened") => "Opened a port on home networks",
         (_, "paused") => "Paused for a sign-in page",
         (_, "paused-ended") => "No longer paused",
         (_, "exception") => "Unencrypted DNS allowed",
@@ -300,8 +307,8 @@ fn changes(known: &Known, now: u64) -> Vec<Change> {
     }).take(4).collect()
 }
 
-/// Phone linking or remote login. After an old check: when that was, since it may have changed.
-fn home_value(on: bool, firewall: Row, last_check: u64, now: u64) -> String {
+/// Phone linking or remote login, as `words`. After an old check: when that was, since it may have changed.
+fn home_value(words: &str, firewall: Row, last_check: u64, now: u64) -> String {
     let day = |t: u64| glib::DateTime::from_unix_local(t as i64).ok();
     match (firewall, day(last_check), day(now)) {
         (Row::Stale, Some(at), Some(today)) if (1..=now).contains(&last_check) => {
@@ -312,7 +319,7 @@ fn home_value(on: bool, firewall: Row, last_check: u64, now: u64) -> String {
                 date => format!("Not checked since {date}, {time}"),
             }
         }
-        _ => home_words(on, firewall).into(),
+        _ => words.into(),
     }
 }
 
@@ -472,28 +479,45 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
         [i] => {
             let name = privacy::SETTINGS[i].1;
             let (sub, button, act) = match rows[i] {
+                // Saved, and not open before the restart (nizhod/src/enforcers/firewall.rs).
+                Row::Attention if i == 5 && known.state.as_ref().is_some_and(|s| !checks::open_ports(s).is_empty() && checks::open_ports(s).iter().all(|e| e.get("in_use").is_some_and(|v| v == "closed"))) =>
+                    ("A port is set to open after the next restart, and no switch in Settings set that.", "Open", Act::Open("Privacy/firewall")),
+                Row::Attention if i == 5 && known.state.as_ref().is_some_and(|s| !checks::open_ports(s).is_empty()) =>
+                    ("A port is open that no switch in Settings opened.", "Open", Act::Open("Privacy/firewall")),
                 Row::Attention => ("Nizho could not confirm it. Asks for an administrator password.", "Re-apply settings", Act::Reapply),
                 Row::Paused => ("Paused on this network so its sign-in page can load.", "Open", Act::Open("Privacy/dns")),
                 _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_beside_vpn) =>
                     ("A VPN is on, but this network's own DNS server is asked too.", "Open", Act::Open("Privacy/dns")),
+                _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_unsure) =>
+                    ("Nizho could not make sure that only one DNS server is asked.", "Open", Act::Open("Privacy/dns")),
                 _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_silent) =>
                     ("The DNS server used on this network did not answer Nizho's last test lookup.", "Open", Act::Open("Privacy/dns")),
                 _ => ("The encrypted DNS server can't be reached from this network.", "Open", Act::Open("Privacy/dns")),
             };
-            out.push(Alert { icon: "shield-warning", title: format!("{name} needs attention"), short: name.into(), sub: sub.into(), button, act });
+            out.push(Alert { icon: "shield-warning", title: format!("{name} needs attention"), short: name.into(), sub: sub.into(), button, act, decide: false });
         }
         _ => {
             let title = format!("{} privacy settings need attention", bad.len());
             out.push(Alert {
                 icon: "shield-warning", short: title.clone(), title,
                 sub: bad.iter().map(|i| privacy::SETTINGS[*i].1).collect::<Vec<_>>().join(", "),
-                button: "Open", act: Act::Open("Privacy"),
+                button: "Open", act: Act::Open("Privacy"), decide: false,
             });
         }
     }
     if let Some(r) = known.health.as_ref().filter(|r| r.available && matches!(r.health.as_str(), "WARN" | "CRIT")) {
         let words = parts::clean(&r.summary);
-        out.push(Alert { icon: "heartbeat", short: words.clone(), title: words, sub: String::new(), button: "Open", act: Act::Open("Overview/health") });
+        out.push(Alert { icon: "heartbeat", short: words.clone(), title: words, sub: String::new(), button: "Open", act: Act::Open("Overview/health"), decide: false });
+    }
+    let missing: Vec<usize> = (0..6).filter(|i| rows[*i] == Row::Missing).collect();
+    if let Some(first) = missing.first() {
+        let names = missing.iter().map(|i| privacy::SETTINGS[*i].1).collect::<Vec<_>>().join(", ");
+        let title = if missing.len() == 1 { "A choice of yours is missing".to_string() } else { format!("{} choices of yours are missing", missing.len()) };
+        out.push(Alert {
+            icon: privacy::SETTINGS[*first].4, short: title.clone(), title,
+            sub: format!("{names}: Nizho's own setting is used until you decide."), button: "Open",
+            act: Act::Open(if missing.len() == 1 { privacy_address(privacy::SETTINGS[*first].0) } else { "Privacy" }), decide: true,
+        });
     }
     if let Some((free, size)) = known.computer.space.filter(|s| s.0 < LITTLE_SPACE) {
         let (free, _, size) = more::gigabytes(free, size);
@@ -504,6 +528,7 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
             sub: format!("{free} GB free of {size} GB. The next update needs room to download."),
             button: "Open Files",
             act: Act::Files,
+            decide: false,
         });
     }
     if let Some(Ok((status, _))) = &known.computer.updates {
@@ -514,10 +539,22 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
                 let what = status.staged.as_ref().map(version).unwrap_or_else(|| "The update".into());
                 ("An update waits for a restart", format!("{what} takes over after a restart. You are asked first."))
             };
-            out.push(Alert { icon: "arrows-clockwise", title: title.into(), short: title.into(), sub, button: "Restart now", act: Act::Restart });
+            out.push(Alert { icon: "arrows-clockwise", title: title.into(), short: title.into(), sub, button: "Restart now", act: Act::Restart, decide: false });
         }
     }
     out
+}
+
+/// Above that list: what needs attention, and what only the person can say.
+fn alerts_title(attention: usize, decide: usize) -> String {
+    match (attention, decide) {
+        (0, 1) => "1 thing to decide".into(),
+        (0, d) => format!("{d} things to decide"),
+        (1, 0) => "1 thing needs attention".into(),
+        (n, 0) => format!("{n} things need attention"),
+        (1, d) => format!("1 thing needs attention, {d} to decide"),
+        (n, d) => format!("{n} things need attention, {d} to decide"),
+    }
 }
 
 fn rows(state: Option<&DashboardState>, now: u64) -> [Row; 6] {
@@ -527,7 +564,7 @@ fn rows(state: Option<&DashboardState>, now: u64) -> [Row; 6] {
 /// What the side bar shows of this. Nothing that was not read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AtTheSide {
-    /// The lines of the attention list.
+    /// The lines of the attention list, without a question for the person.
     pub attention: usize,
     /// The charge, on the Battery row.
     pub battery: Option<String>,
@@ -538,7 +575,7 @@ pub struct AtTheSide {
 fn at_the_side(known: &Known, now: u64) -> AtTheSide {
     let installed = known.computer.updates.as_ref().and_then(|u| u.as_ref().ok()).and_then(|(status, _)| status.installed.version.as_ref());
     AtTheSide {
-        attention: alerts(known, rows(known.state.as_ref(), now)).len(),
+        attention: alerts(known, rows(known.state.as_ref(), now)).iter().filter(|a| !a.decide).count(),
         battery: known.computer.battery.as_ref().and_then(|b| b.percent).map(|p| format!("{p:.0}%")),
         version: installed.map(|v| format!("Nizho {}", parts::clean(v))),
     }
@@ -555,7 +592,8 @@ pub fn model(known: &Known, now: u64) -> Model {
     Model {
         alerts: alerts(known, rows),
         // The tick is only for six settings that were just confirmed, in place or as the person set them.
-        head_icon: if rows.iter().all(|r| matches!(r, Row::Configured | Row::Changed | Row::OffHere)) { "shield-check" } else { "shield-warning" },
+        head_icon: if rows.iter().all(|r| matches!(r, Row::Configured | Row::Changed | Row::OffHere)) { "shield-check" }
+            else if rows.contains(&Row::Missing) && !rows.iter().any(|r| needs_attention(*r)) { "ring" } else { "shield-warning" },
         head: summary_title(&rows),
         checked: match &known.state {
             Some(state) => checks::checked_text(state, now),
@@ -563,7 +601,7 @@ pub fn model(known: &Known, now: u64) -> Model {
         },
         settings: settings(known, rows, now),
         changes: changes(known, now),
-        home: known.state.as_ref().filter(|s| s.available).map(|s| [s.phone_link_at_home, s.remote_login_at_home].map(|on| home_value(on, rows[5], s.last_check, now))),
+        home: known.state.as_ref().filter(|s| s.available).map(|s| [("Phone linking", s.phone_link_at_home), ("Remote login", s.remote_login_at_home)].map(|(switch, on)| home_value(checks::home_port_words(s, switch, on, checks::home_row(s, rows[5])), rows[5], s.last_check, now))),
         parts,
         said: known.said.clone(),
     }
@@ -658,7 +696,7 @@ impl Overview {
             gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
         let heading = parts::list_title("Overview", None);
-        heading.set_margin_start(6);
+        heading.set_margin_start(12);
         // The stills' strip is 80 px: this and the header bar's own 6 px above and below.
         heading.set_height_request(68);
         let left_bar = adw::HeaderBar::new();
@@ -998,9 +1036,9 @@ impl Overview {
     fn build_alerts(&self, model: &Model, shape: Shape, narrow: bool) {
         let left = &self.inner.left;
         let head = gtk4::Box::new(Orientation::Horizontal, 16);
-        head.append(&parts::icon("warning-circle", 28, "ic-warn"));
-        let n = model.alerts.len();
-        let title = heading(&if n == 1 { "1 thing needs attention".to_string() } else { format!("{n} things need attention") }, "ov-h26");
+        let decide = model.alerts.iter().filter(|a| a.decide).count();
+        head.append(&if decide == model.alerts.len() { parts::icon("ring", 28, "ic") } else { parts::icon("warning-circle", 28, "ic-warn") });
+        let title = heading(&alerts_title(model.alerts.len() - decide, decide), "ov-h26");
         head.append(&title);
         head.set_margin_bottom(16);
         left.append(&head);
@@ -1484,6 +1522,14 @@ mod tests {
         assert!(home(3 * 86_400, false)[1].contains(" January 2027, "), "{:?}", home(3 * 86_400, false));
         // A clock that was set back tells no time.
         assert_eq!(home(-600, false)[1], "Not confirmed");
+        // On, and somebody closed its port.
+        let mut k = known(148_000_000_000);
+        let s = k.state.as_mut().unwrap();
+        (s.firewall, s.last_check) = (true, NOW - 12);
+        s.settings = vec![[("id", "firewall"), ("for", "Remote login"), ("zones", "home"), ("in_use", "closed"), ("chosen", "yes")].map(|(k, v)| (k.to_string(), v.to_string())).into()];
+        let m = model(&k, NOW);
+        assert_eq!((m.home.unwrap()[1].as_str(), m.alerts.iter().any(|a| a.title.contains("Firewall"))), ("On, port closed", false));
+        assert_eq!(m.settings.iter().find(|s| s.key == "firewall").and_then(|s| s.changed), Some("Changed from default"));
     }
 
     #[test]
@@ -1545,12 +1591,53 @@ mod tests {
         assert_eq!((m.alerts[0].title.as_str(), m.alerts[0].sub.as_str(), m.alerts[0].act), ("Encrypted DNS needs attention", "The DNS server used on this network did not answer Nizho's last test lookup.", Act::Open("Privacy/dns")));
         k.state.as_mut().unwrap().settings[0].insert("beside_vpn".into(), "yes".into());
         assert_eq!(model(&k, NOW).alerts[0].sub, "A VPN is on, but this network's own DNS server is asked too.");
+        let first = &mut k.state.as_mut().unwrap().settings[0];
+        first.remove("beside_vpn");
+        first.insert("beside_network".into(), "yes".into());
+        assert_eq!(model(&k, NOW).alerts[0].sub, "Nizho could not make sure that only one DNS server is asked.");
+    }
+
+    #[test]
+    fn a_port_that_was_kept_is_a_change_and_one_that_was_not_is_an_alert() {
+        let mut k = known(148_000_000_000);
+        let port = |kept: &str| -> Vec<std::collections::HashMap<String, String>> { vec![[("id", "firewall"), ("in_use", "open"), ("port", "8080/tcp away"), ("ports", "8080/tcp"), ("chosen", kept), ("rest", "closed")].map(|(k, v)| (k.to_string(), v.to_string())).into()] };
+        (k.state.as_mut().unwrap().firewall, k.state.as_mut().unwrap().settings) = (false, port("no"));
+        let m = model(&k, NOW);
+        assert_eq!((m.alerts[0].title.as_str(), m.alerts[0].sub.as_str(), m.alerts[0].act), ("Firewall needs attention", "A port is open that no switch in Settings opened.", Act::Open("Privacy/firewall")));
+        assert_eq!(m.home.unwrap()[1], "Off");
+        // Saved, and not open before the restart.
+        let mut waits = port("no");
+        waits[0].insert("in_use".into(), "closed".into());
+        k.state.as_mut().unwrap().settings = waits;
+        assert_eq!(model(&k, NOW).alerts[0].sub, "A port is set to open after the next restart, and no switch in Settings set that.");
+        (k.state.as_mut().unwrap().firewall, k.state.as_mut().unwrap().settings) = (true, port("yes"));
+        let m = model(&k, NOW);
+        assert!(m.alerts.is_empty() && m.settings[5].value.is_empty());
+        assert_eq!((m.head.as_str(), m.settings[5].changed), ("5 of 6 in place, 1 changed", Some("Changed from default")));
+    }
+
+    #[test]
+    fn a_missing_choice_is_a_question_and_no_alarm() {
+        let mut k = known(148_000_000_000);
+        k.state.as_mut().unwrap().settings = vec![[("id", "hostname"), ("in_use", "nizho"), ("missing", "asha-laptop")].map(|(k, v)| (k.to_string(), v.to_string())).into()];
+        let m = model(&k, NOW);
+        assert_eq!((m.head_icon, m.head.as_str(), m.alerts.len(), at_the_side(&k, NOW).attention), ("ring", "5 of 6 in place, 1 to decide", 1, 0));
+        let a = &m.alerts[0];
+        assert_eq!((a.title.as_str(), a.sub.as_str(), a.button, a.act, a.decide), ("A choice of yours is missing", "Computer name: Nizho's own setting is used until you decide.", "Open", Act::Open("Privacy/hostname"), true));
+        assert_eq!((m.settings[2].changed, m.settings[2].in_place, m.settings[2].attention), (Some("Your choice is missing"), false, false));
+        // Not confirmed as well: one alert, about that.
+        k.state.as_mut().unwrap().hostname_privacy = false;
+        let m = model(&k, NOW);
+        assert_eq!((m.head_icon, m.head.as_str(), m.alerts.len(), m.alerts[0].decide), ("shield-warning", "5 of 6 in place, 1 needs attention", 1, false));
+        assert_eq!([(0, 1), (0, 2), (1, 0), (3, 0), (1, 1), (2, 1)].map(|(n, d)| alerts_title(n, d)),
+            ["1 thing to decide", "2 things to decide", "1 thing needs attention", "3 things need attention", "1 thing needs attention, 1 to decide", "2 things need attention, 1 to decide"]);
     }
 
     #[test]
     fn the_log_is_said_in_short_words() {
         let event = |cat: &str, ev: &str| LogEvent { ts: NOW - 60, cat: cat.into(), ev: ev.into(), msg: "as logged".into() };
         assert_eq!(happened(&event("mac", "recovered")), "Setting confirmed again");
+        assert_eq!(happened(&event("firewall", "put-back")), "Nizho put it back");
         assert_eq!(happened(&event("system", "started")), "Privacy service started");
         assert_eq!(happened(&event("system", "ready")), "as logged");
     }
@@ -1558,7 +1645,7 @@ mod tests {
     #[test]
     fn every_icon_this_page_names_is_shipped() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor/scalable/actions");
-        for n in ["house", "heartbeat", "hard-drive", "shield-warning", "arrow-square-out", "shield-check", "battery-high"] {
+        for n in ["house", "heartbeat", "hard-drive", "shield-warning", "arrow-square-out", "shield-check", "battery-high", "ring"] {
             assert!(dir.join(format!("nizho-{n}-symbolic.svg")).is_file(), "{n}");
         }
     }

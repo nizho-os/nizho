@@ -133,6 +133,7 @@ async fn read_enforcement(p: &NizhodProxy<'_>) -> Option<Enforcement> {
         hostname,
         ipv6,
         firewall,
+        transfer_port: nizho_shell_common::send_port::is_open(),
         browser_ok,
         browser_detail: if browser_ok {
             "Of your files Firefox sees only Downloads, its own folder and files you have picked in the file dialog".to_string()
@@ -184,14 +185,36 @@ fn urgency_for(_n: &Notification) -> u8 { 1 }
 /// How long the popup stays up, in milliseconds. Never 0 or -1 (those mean "no expiry" or "server default").
 fn expire_ms_for(n: &Notification) -> i32 { if n.critical { 10_000 } else { 8_000 } }
 
-async fn send_notification(p: &NotificationsProxy<'_>, n: &Notification) {
+/// The button of the last notice that has one: the notice's id and the page of Settings it opens.
+type OpenPage = std::sync::Arc<std::sync::Mutex<Option<(u32, String)>>>;
+const ACTION_OPEN: &str = "open";
+
+/// Opens the page when that button is pressed.
+async fn open_pages(ses: zbus::Connection, open: OpenPage) {
+    use futures_util::StreamExt;
+    let Ok(np) = NotificationsProxy::new(&ses).await else { return };
+    let Ok(mut actions) = np.receive_action_invoked().await else { return };
+    while let Some(signal) = actions.next().await {
+        let Ok(args) = signal.args() else { continue };
+        let page = open.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(id, _)| *id == args.id && args.action_key == ACTION_OPEN);
+        if let Some((_, page)) = page {
+            let _ = tokio::process::Command::new("nizho-settings").args(["--page", &page]).spawn();
+        }
+    }
+}
+
+async fn send_notification(p: &NotificationsProxy<'_>, n: &Notification, open: &OpenPage) {
     let mut hints = std::collections::HashMap::new();
     let urgency = urgency_for(n);
     hints.insert("urgency", zbus::zvariant::Value::U8(urgency));
     let icon = if n.critical { "security-low" } else { "security-medium" };
-    let _ = p
-        .notify("Nizho Privacy", 0, icon, &n.summary, &privacy::as_text(&n.body), &[], hints, expire_ms_for(n))
+    let actions: &[&str] = if n.page.is_some() { &[ACTION_OPEN, "Open Settings"] } else { &[] };
+    let sent = p
+        .notify("Nizho Privacy", 0, icon, &n.summary, &privacy::as_text(&n.body), actions, hints, expire_ms_for(n))
         .await;
+    if let (Ok(id), Some(page)) = (sent, &n.page) {
+        *open.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, page.clone()));
+    }
 }
 
 
@@ -482,6 +505,9 @@ async fn main() {
         None => None,
     };
 
+    let open = OpenPage::default();
+    if let Some(ses) = ses.clone() { tokio::spawn(open_pages(ses, open.clone())); }
+
     if let (Some(ses), Ok(sys)) = (ses.clone(), zbus::Connection::system().await) {
         tokio::spawn(portal_watch(sys, ses));
     }
@@ -498,7 +524,7 @@ async fn main() {
         let (next, events) = snapshot(t).await;
 
         if let (Some(np), Some((n, last))) = (&notifier_proxy, choice_notice(&events, told, t)) {
-            send_notification(np, &n).await;
+            send_notification(np, &n, &open).await;
             told = last;
             if let Some(file) = &told_file {
                 let _ = file.parent().map(std::fs::create_dir_all);
@@ -509,7 +535,7 @@ async fn main() {
         // Notify (only when nizhod is reachable — otherwise state is unknown, not "down").
         if next.nizhod_up {
             if let (Some(np), Some(n)) = (&notifier_proxy, notifier.evaluate(&events, &next.enf, t)) {
-                send_notification(np, &n).await;
+                send_notification(np, &n, &open).await;
             }
         }
 
@@ -524,7 +550,7 @@ mod tests {
     fn critical_privacy_notice_is_normal_urgency_and_expires() {
         // KDE never expires a critical popup (it sat over App Library for 19 minutes on the Nokia).
         for critical in [true, false] {
-            let n = Notification { summary: String::new(), body: String::new(), critical };
+            let n = Notification { summary: String::new(), body: String::new(), critical, page: None };
             assert_eq!(urgency_for(&n), 1, "never critical urgency");
             let ms = expire_ms_for(&n);
             assert!((1_000..=15_000).contains(&ms), "has a real expiry, got {ms}");

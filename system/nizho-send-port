@@ -1,0 +1,274 @@
+#!/bin/sh
+# nizho-send-port IFACE ADDRESS PORT: open one TCP port for one "Send to phone" transfer.
+# Runs as root only (through pkexec; see org.nizho.send-port.policy, which asks for no password). The caller
+# holds stdin open: the port stays open until stdin ends, the caller stops listening on it, the address, the
+# zone or the rule changes, or thirty minutes pass. The code on the screen ends after ten minutes; the rest is
+# for a download that is still running then. It prints "open" once the rule is in place.
+#
+# With 224.0.0.251 and 5353 it opens the group address on which a phone that scanned a Quick Share code answers:
+# UDP, only in the zone of networks marked as home, and for eleven minutes at most. This computer's own address
+# stays closed. An image without Quick Share refuses it.
+#
+# The rule is runtime only, in the zone the interface is already in, with firewalld's own timeout as the
+# backstop if this program is killed. /run/nizho/send-port holds "ZONE ADDRESS PORT END PID STARTED" (END in
+# seconds of uptime, STARTED from /proc/PID/stat) for as long as this program runs: written before the rule is
+# added, removed after it. nizhod removes a rule that no file of a running helper names, so the file also goes
+# when the rule could not be removed. One opening at a time (flock); the next run cleans up after a killed one.
+#
+# Exit codes: 0 closed, 1 failed, 2 refused, 3 already in use, 77 not root.
+#
+# Tests: NIZHO_SEND_PORT_TEST=1 allows running unprivileged and honours NIZHO_SEND_PORT_RUN,
+# NIZHO_SEND_PORT_QUICK, NIZHO_FIREWALL_CMD, NIZHO_SS, NIZHO_IP and NIZHO_UPTIME. Without that variable all are ignored.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+unset IFS
+umask 022
+
+RUN=/run/nizho
+QUICK=/usr/libexec/nizho-send-quick
+FW=firewall-cmd
+SS=ss
+IP=ip
+UPTIME=/proc/uptime
+
+# The test variables are ignored when run as root.
+if [ "${NIZHO_SEND_PORT_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
+    RUN=${NIZHO_SEND_PORT_RUN:-$RUN}
+    QUICK=${NIZHO_SEND_PORT_QUICK:-$QUICK}
+    FW=${NIZHO_FIREWALL_CMD:-$FW}
+    SS=${NIZHO_SS:-$SS}
+    IP=${NIZHO_IP:-$IP}
+    UPTIME=${NIZHO_UPTIME:-$UPTIME}
+elif [ "$(id -u)" != 0 ]; then
+    echo "nizho-send-port: must run as root (use pkexec)" >&2
+    exit 77
+fi
+
+STATE=$RUN/send-port
+LOCK=$RUN/send-port.lock
+
+die() { echo "nizho-send-port: $*" >&2; exit 1; }
+refuse() { echo "nizho-send-port: refused: $*" >&2; exit 2; }
+
+# Strict dotted quad of a unicast address: no leading zeros, not 0.x, loopback, multicast or above.
+valid_address() {
+    case $1 in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+    old_ifs=${IFS- }
+    IFS=.
+    # Only digits and dots are left, so splitting cannot glob.
+    # shellcheck disable=SC2086
+    set -- $1
+    unset IFS
+    [ "$old_ifs" = " " ] || IFS=$old_ifs
+    [ $# = 4 ] || return 1
+    for octet; do
+        case $octet in 0?*) return 1 ;; esac
+        [ "$octet" -le 255 ] || return 1
+    done
+    [ "$1" -ge 1 ] && [ "$1" -ne 127 ] && [ "$1" -le 223 ]
+}
+
+valid_port() {
+    case $1 in ''|*[!0-9]*|0*) return 1 ;; esac
+    [ "$1" -ge 32768 ] && [ "$1" -le 60999 ]
+}
+
+# The mDNS group (RFC 6762), the only address that is not this computer's own.
+is_group() { [ "$1 $2" = "224.0.0.251 5353" ]; }
+
+valid_zone() {
+    case $1 in nizho|nizho-home|nm-shared) return 0 ;; esac
+    return 1
+}
+
+# could_be_ours ZONE ADDRESS PORT: this program can have opened it.
+could_be_ours() {
+    if is_group "$2" "$3"; then [ "$1" = nizho-home ]; else valid_zone "$1" && valid_address "$2" && valid_port "$3"; fi
+}
+
+# Every command started below closes fd 9, so no child can keep the lock.
+
+# The caller, and nobody else, listens on ADDRESS:PORT bound to IFACE. Only fields 4 and 6 are read: the line
+# ends with a cgroup path the user can influence. ss prints no uid field at all for root's sockets.
+listening() {
+    if is_group "$ADDRESS" "$PORT"; then sockets=-Hlune; else sockets=-Hltne; fi
+    "$SS" $sockets 2>/dev/null 9>&- |
+        awk -v at="$ADDRESS%$IFACE:$PORT" -v uid="uid:$PKEXEC_UID" \
+            '$4 == at { n++; if ($6 == uid) mine++ } END { exit !(n == 1 && mine == 1) }' 9>&-
+}
+
+# rule ZONE ADDRESS PORT add|remove|query
+rule() {
+    if is_group "$2" "$3"; then protocol=udp; else protocol=tcp; fi
+    text="rule family=\"ipv4\" destination address=\"$2\" port port=\"$3\" protocol=\"$protocol\" accept"
+    case $4 in
+        add) "$FW" --zone="$1" --add-rich-rule="$text" --timeout="$LONGEST" >/dev/null 2>&1 9>&- ;;
+        remove) "$FW" --zone="$1" --remove-rich-rule="$text" >/dev/null 2>&1 9>&- ;;
+        query) "$FW" --zone="$1" --query-rich-rule="$text" 2>/dev/null 9>&- ;;
+    esac
+}
+
+# gone ZONE ADDRESS PORT: the firewall says that the rule is not there. A crashed firewall-cmd also exits 1, so
+# the word is required too.
+gone() {
+    answer=$(rule "$1" "$2" "$3" query)
+    [ $? = 1 ] && [ "$answer" = no ]
+}
+
+# Removes the rule, then the state file. firewall-cmd reports success for some removals that did nothing, so only
+# a query counts. Without that answer the file goes all the same: the rule may still be there, and nothing must
+# vouch for it.
+close_rule() {
+    rule "$1" "$2" "$3" remove
+    gone "$1" "$2" "$3"
+    closed=$?
+    rm -f "$STATE" 9>&-
+    return $closed
+}
+
+has_address() {
+    ! is_group "$ADDRESS" "$PORT" || return 0
+    "$IP" -o -4 addr show dev "$IFACE" 2>/dev/null 9>&- |
+        awk -v want="$ADDRESS" '$3 == "inet" { split($4, a, "/"); if (a[1] == want) found = 1 } END { exit !found }' 9>&-
+}
+
+# The port is still what was asked for. A firewall that does not answer is asked again in the next round.
+silent=0
+unchanged() {
+    listening && has_address || return 1
+    zone=$("$FW" --get-zone-of-interface="$IFACE" 2>/dev/null 9>&-)
+    case $? in
+        0) [ "$zone" = "$ZONE" ] || return 1 ;;
+        2) return 1 ;;  # in no zone
+        *) silent=$((silent + 1)); [ $silent -lt 2 ]; return ;;
+    esac
+    answer=$(rule "$ZONE" "$ADDRESS" "$PORT" query)
+    case $?$answer in
+        0*) silent=0 ;;
+        1no) return 1 ;;
+        *) silent=$((silent + 1)); [ $silent -lt 2 ] ;;
+    esac
+}
+
+# When a process started, in clock ticks since the computer did: the 22nd field, counted from after the name.
+started() {
+    read -r stat <"/proc/$1/stat" || return 1
+    # shellcheck disable=SC2086
+    set -- ${stat##*) }
+    echo "${20}"
+}
+
+now() {
+    read -r up _ < "$UPTIME" || return 1
+    up=${up%%.*}
+    case $up in ''|*[!0-9]*) return 1 ;; esac
+    echo "$up"
+}
+
+[ $# = 3 ] || { echo "usage: nizho-send-port IFACE ADDRESS PORT" >&2; exit 2; }
+IFACE=$1
+ADDRESS=$2
+PORT=$3
+
+case ${PKEXEC_UID:-} in ''|*[!0-9]*|0*) refuse "no unprivileged caller (use pkexec)" ;; esac
+case $IFACE in ''|*[!A-Za-z0-9._-]*|????????????????*) refuse "not an interface name" ;; esac
+[ "$IFACE" != lo ] || refuse "not on the loopback interface"
+LONGEST=1800
+if is_group "$ADDRESS" "$PORT"; then
+    LONGEST=660
+    [ -x "$QUICK" ] || refuse "this image has no Quick Share"
+else
+    valid_address "$ADDRESS" || refuse "not a usable IPv4 address"
+    has_address || refuse "that address is not on that interface"
+    valid_port "$PORT" || refuse "the port must be from 32768 to 60999"
+fi
+ZONE=$("$FW" --get-zone-of-interface="$IFACE" 2>/dev/null) || refuse "the firewall gave no zone for that interface"
+valid_zone "$ZONE" || refuse "not a zone Send to phone may open"
+if is_group "$ADDRESS" "$PORT" && [ "$ZONE" != nizho-home ]; then
+    refuse "phones are listened for only on networks marked as home"
+fi
+listening || refuse "the caller is not listening on that port"
+
+# The lock file is private: flock works through a read-only descriptor, so anyone who could open it could
+# block every transfer.
+if ! { mkdir -p "$RUN" && chmod 755 "$RUN" && (umask 077; : >>"$LOCK") && chmod 600 "$LOCK"; }; then
+    die "could not prepare $RUN"
+fi
+exec 9>>"$LOCK"
+flock -n -E 3 9
+case $? in
+    0) ;;
+    3) echo "nizho-send-port: a port is already open for another transfer" >&2; exit 3 ;;
+    *) die "could not lock $LOCK" ;;
+esac
+
+# Left over from a run that was killed, or whose removal failed.
+if [ -e "$STATE" ] || [ -L "$STATE" ]; then
+    z='' a='' p='' e='' i='' s='' extra=''
+    if [ -f "$STATE" ] && [ ! -L "$STATE" ]; then
+        read -r z a p e i s extra < "$STATE"
+    fi
+    case $e$i in *[!0-9]*) e='' ;; esac
+    case $s in ''|*[!0-9]*) e='' ;; esac
+    if [ -n "$e" ] && [ -n "$i" ] && [ -z "$extra" ] && could_be_ours "$z" "$a" "$p" &&
+        [ "$(cat "$STATE" 9>&-)" = "$z $a $p $e $i $s" ]; then
+        close_rule "$z" "$a" "$p" || die "an earlier rule could not be removed (is firewalld running?)"
+    else
+        echo "nizho-send-port: discarding an unreadable $STATE" >&2
+        rm -f "$STATE" 9>&- || die "could not remove $STATE"
+    fi
+fi
+
+added=0
+child=''
+# shellcheck disable=SC2317  # run by the EXIT trap
+finish() {
+    status=$?
+    trap '' HUP INT QUIT TERM
+    [ -z "$child" ] || kill "$child" 2>/dev/null
+    if [ "$added" = 1 ]; then
+        if ! close_rule "$ZONE" "$ADDRESS" "$PORT"; then
+            echo "nizho-send-port: the firewall rule could not be removed; Nizho's next check or firewalld's timeout will" >&2
+            status=1
+        fi
+    fi
+    exit "$status"
+}
+# A closed stdout or stderr must not kill the shell before it has closed the port.
+trap '' PIPE
+trap 'exit 0' HUP INT QUIT TERM
+trap finish EXIT
+
+start=$(now 9>&-) || die "could not read the uptime"
+END=$((start + LONGEST))
+STARTED=$(started $$ 9>&-) || die "could not read /proc"
+# From here on finish removes the rule and the file, also when a signal arrives while the rule is being added.
+added=1
+tmp=$(mktemp "$RUN/.send-port.XXXXXX" 9>&-) || die "could not write $STATE"
+if ! { printf '%s %s %s %s %s %s\n' "$ZONE" "$ADDRESS" "$PORT" "$END" $$ "$STARTED" >"$tmp" &&
+       chmod 644 "$tmp" 9>&- && mv -f "$tmp" "$STATE" 9>&-; }; then
+    rm -f "$tmp" 9>&-
+    die "could not write $STATE"
+fi
+
+rule "$ZONE" "$ADDRESS" "$PORT" add || die "could not open the port (is firewalld running?)"
+echo open || exit 1
+
+# A background job gets /dev/null as stdin in sh, so hand it the pipe on fd 3.
+exec 3<&0 </dev/null
+while :; do
+    t=$(now 9>&-) || exit 1
+    left=$((END - 5 - t))
+    [ "$left" -gt 0 ] || break
+    [ "$left" -lt 10 ] || left=10
+    timeout "$left" cat <&3 >/dev/null 9>&- &
+    child=$!
+    wait "$child"
+    rc=$?
+    child=''
+    [ $rc = 124 ] || break
+    unchanged || break
+done
+exit 0

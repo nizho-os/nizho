@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Nizho"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Battery charge and time left, as Plasma's battery reports them",
+        "Icon": "nizho-widget-battery",
+        "Id": "org.nizho.widget.battery",
+        "License": "GPL-3.0-or-later",
+        "Name": "Battery",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -23,6 +23,9 @@ ExecStart=/usr/bin/nizho-crest --idle hidden
 # libraries counted). More than twice that means something is wrong: the service is stopped, and
 # started again by the rule above.
 MemoryMax=256M
+# The tools that read a project or make a small picture run in here too, each with a limit of its own.
+# If one is too much for this machine it alone ends, not Crest.
+OOMPolicy=continue
 # Crest uses no portal. Qt registers the app with the host portal twice on one bus connection and
 # prints "Failed to register with host portal ... already associated with an application ID" at every
 # start; opting out of the portal removes the registration (and the warning).

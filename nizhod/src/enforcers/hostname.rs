@@ -40,8 +40,13 @@ impl HostnameEnforcer {
     }
 
     /// Sets the name in the file and the one in use now. The pretty name is the person's.
+    async fn set(&self, name: &str) -> Result<(), NizhodError> {
+        crate::command::run(&self.tool, &["set-hostname", "--static", "--transient", name]).await?;
+        Ok(())
+    }
+
     async fn set_default(&self) -> Result<(), NizhodError> {
-        crate::command::run(&self.tool, &["set-hostname", "--static", "--transient", &self.default]).await?;
+        self.set(&self.default).await?;
         self.record.set_name(&self.default);
         Ok(())
     }
@@ -92,6 +97,13 @@ impl AsyncEnforcer for HostnameEnforcer {
         Ok(())
     }
 
+    async fn use_again(&self) -> Result<(), NizhodError> {
+        match self.record.missing("hostname").filter(|n| is_host_name(n) && !is_localhost(n)) {
+            Some(name) => self.set(&name).await,
+            None => Err(NizhodError::Enforce("no name to use again".into())),
+        }
+    }
+
     // check_covers_repair stays false: the check reads /etc/hostname, not the name in use now.
 
     /// enforce() sets everything the check reads: if that is wrong again, somebody else changed it.
@@ -109,13 +121,11 @@ mod tests {
 
     impl Computer {
         fn new(tag: &str, name: Option<&str>) -> Self {
-            use std::os::unix::fs::PermissionsExt;
             let dir = std::env::temp_dir().join(format!("nizhod-hostname-test-{}-{tag}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let tool = dir.join("hostnamectl");
-            std::fs::write(&tool, format!("#!/bin/sh\necho \"$*\" >> '{0}/calls'\necho \"$4\" > '{0}/hostname'\n", dir.display())).unwrap();
-            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            crate::command::write_program(&tool, &format!("#!/bin/sh\necho \"$*\" >> '{0}/calls'\necho \"$4\" > '{0}/hostname'\n", dir.display()));
             let c = Computer { dir, state: Arc::new(tokio::sync::RwLock::new(NizhodState::default())) };
             if let Some(name) = name { c.write(name); }
             c

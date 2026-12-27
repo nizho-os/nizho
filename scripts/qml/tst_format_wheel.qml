@@ -224,6 +224,29 @@ TestCase {
     }
 
     // "Smaller" on the edit wheel asks how much first, then converts (it is not an edit window).
+    function findIn(item, name) {
+        for (const c of item.children) {
+            if (c.objectName === name) return c
+            const f = findIn(c, name)
+            if (f) return f
+        }
+        return null
+    }
+    // It lay across the file names in Files without anything behind it.
+    function test_the_other_way_can_be_read_over_any_window() {
+        for (const edit of [false, true]) {
+            picker.open([], edit)
+            picker.placed = false
+            picker.place(400, 300)
+            const line = findIn(picker.contentItem, "otherWay")
+            verify(line && line.visible)
+            compare(line.color, picker.surface)
+            const words = line.children[0]
+            verify(words.x >= 8 && words.y >= 4 && words.x + words.width <= line.width - 8 && words.y + words.height <= line.height - 4)
+        }
+        picker.open(["file:///tmp/example.png"], false)
+        verify(!findIn(picker.contentItem, "otherWay").visible)
+    }
     function test_edit_smaller_asks_the_level_then_converts() {
         picker.open(["file:///tmp/clip.mp4"], true)
         picker.pick(1, picker.files)

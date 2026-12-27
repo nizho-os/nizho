@@ -1,0 +1,49 @@
+--- a/contents/ui/main.qml
++++ b/contents/ui/main.qml
+@@ -308,10 +308,13 @@
+             minimumItemWidth: Kirigami.Units.gridUnit * 3
+             minimumItemHeight: minimumItemWidth
+ 
+-            cellWidth: Kirigami.Units.iconSizes.small
++            // Nizho: half of Plasma's cell, so the widgets' grid (16 px from the corner, 176 px apart) falls on it.
++            cellWidth: Kirigami.Units.iconSizes.small / 2
+             cellHeight: cellWidth
+-            defaultItemWidth: cellWidth * 6
+-            defaultItemHeight: cellHeight * 6
++            defaultItemWidth: cellWidth * 12
++            defaultItemHeight: cellHeight * 12
++            // Nizho: true while edit mode carries a widget with the pointer.
++            property bool carrying: false
+ 
+             eventManagerToFilter: (folderViewLayer.item as FolderViewLayer)?.view.view ?? null
+ 
+@@ -377,8 +380,8 @@
+                     }
+                 }
+ 
+-                ShortDropBehavior on x { }
+-                ShortDropBehavior on y { }
++                ShortDropBehavior on x { enabled: !appletsLayout.carrying }
++                ShortDropBehavior on y { enabled: !appletsLayout.carrying }
+             }
+ 
+             placeHolder: ContainmentLayoutManager.PlaceHolder {}
+@@ -443,6 +446,18 @@
+             }
+         }
+ 
++        // Nizho: the desktop's own edit mode, in files of ours beside this one.
++        Loader {
++            anchors.fill: parent
++            z: 1
++            active: root.isContainment
++            source: "nizho/EditWidgets.qml"
++            onLoaded: {
++                item.desktop = root;
++                item.appletsLayout = appletsLayout;
++            }
++        }
++
+         PlasmaCore.Action {
+             id: configAction
+             text: i18nc("@action:inmenu opens config dialog", "Desktop and Wallpaper")

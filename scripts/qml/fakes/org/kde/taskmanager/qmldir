@@ -1,0 +1,3 @@
+module org.kde.taskmanager
+TasksModel 1.0 TasksModel.qml
+VirtualDesktopInfo 1.0 VirtualDesktopInfo.qml

@@ -3,6 +3,12 @@
 if [ "$(tty)" = /dev/tty1 ]; then
   printf "\033[2J\033[H\033[?25l"
   export GSK_RENDERER=cairo GDK_BACKEND=wayland
+  # cage reads its keyboard once, when it starts. So when another one is chosen, the installer writes its name here and
+  # closes, and comes back typing with it: the PIN is typed as it will be typed at every start.
+  if [ -n "$XDG_RUNTIME_DIR" ] && . /usr/share/nizho/keyboard-env.sh; then
+    export NIZHO_INSTALL_KEYBOARD_FILE="$XDG_RUNTIME_DIR/nizho-install-keyboard"
+    rm -f "$NIZHO_INSTALL_KEYBOARD_FILE"
+  fi
   fails=0
   while [ "$fails" -lt 3 ]; do
     if cage -- /usr/bin/nizho-install-ui >>"$HOME/nizho-install-ui.log" 2>&1; then
@@ -10,8 +16,12 @@ if [ "$(tty)" = /dev/tty1 ]; then
     else
       fails=$((fails + 1))
     fi
-    sleep 1
+    if [ -s "$NIZHO_INSTALL_KEYBOARD_FILE" ]; then
+      nizho_keyboard "$(cat "$NIZHO_INSTALL_KEYBOARD_FILE")"
+    else
+      sleep 1
+    fi
   done
   printf "\033[?25h"
-  echo "Nizho Install could not start. Its log is $HOME/nizho-install-ui.log"
+  echo "The installer could not start. If an install had already begun, wait 15 minutes first, then start the stick again. Hold the power button until the computer turns off. To start the computer as before, take the stick out first. To try again, start the stick and choose the line with basic graphics."
 fi

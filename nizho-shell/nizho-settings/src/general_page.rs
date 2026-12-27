@@ -1,0 +1,174 @@
+//! The General page: language, accounts, how the computer starts, and screen and power; this
+//! computer and help beside them.
+
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use gtk4::Orientation;
+
+use crate::paged::{Content, Mode, Paged};
+use crate::parts::{self, Kind};
+
+/// A row that opens one of the system's own pages.
+#[derive(Clone)]
+pub struct Open {
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub run: Rc<dyn Fn()>,
+}
+
+pub struct General {
+    pub language: Vec<Open>,
+    pub accounts: Vec<Open>,
+    pub screen: Vec<Open>,
+    /// The group "When this computer starts", built when the page is.
+    pub starts: Rc<dyn Fn() -> gtk4::Widget>,
+    /// What is known of this computer; a value that cannot be read has no line. The name is first.
+    pub facts: Vec<(&'static str, String)>,
+    pub guides: Rc<dyn Fn()>,
+    pub report: Rc<dyn Fn()>,
+}
+
+/// What "Copy details" puts on the clipboard: every line except the name.
+pub fn details(facts: &[(&str, String)]) -> String {
+    facts.iter().filter(|(k, _)| *k != "Name").map(|(k, v)| format!("{k}: {v}\n")).collect()
+}
+
+fn group(title: &str, rows: &[Open], height: i32) -> Option<gtk4::Widget> {
+    let rows: Vec<_> = rows.iter().map(|open| {
+        let out = parts::icon("arrow-square-out", 18, "ic");
+        let (line, _) = parts::words_and_end(open.title, open.subtitle, Some(out.upcast_ref()));
+        let run = open.run.clone();
+        parts::row_opens(line, height, open.title, &format!("{}, {}", open.title, open.subtitle), move || run())
+    }).collect();
+    (!rows.is_empty()).then(|| parts::settings(title, rows).upcast())
+}
+
+fn computer(facts: &[(&'static str, String)], wide: bool) -> gtk4::Widget {
+    let group = gtk4::Box::new(Orientation::Vertical, 8);
+    let head = gtk4::Box::new(Orientation::Horizontal, 12);
+    let title = parts::group_title("This computer");
+    title.set_hexpand(true);
+    head.append(&title);
+    // The button is taller than the heading: the strip moves up, so the words stay on one line
+    // with the heading beside them.
+    head.add_css_class("pg-head-end");
+    let copy = parts::button("Copy details", Kind::Quiet, None);
+    copy.add_css_class("pg");
+    copy.set_widget_name(&format!("{}copy", parts::KEEP));
+    let text = details(facts);
+    copy.connect_clicked(move |copy| {
+        copy.clipboard().set_text(&text);
+        if let Some(label) = copy.child().and_then(|line| line.last_child()).and_downcast::<gtk4::Label>() {
+            label.set_text("Copied");
+        }
+        copy.update_property(&[gtk4::accessible::Property::Label("Copied")]);
+    });
+    head.append(&copy);
+    group.append(&head);
+    group.append(&parts::paragraph("Copies all lines here except the name.", "pg-sub"));
+    let list = parts::facts("", facts, &[], 98, wide);
+    list.set_margin_top(2);
+    group.append(&list);
+    let health = parts::go("heartbeat", "Health", "Processor, memory and temperature, as the health service last sampled them.", "General/health", wide);
+    let health = parts::links("", vec![health]);
+    health.set_margin_top(4);
+    group.append(&health);
+    group.upcast()
+}
+
+/// Help: both open something outside Settings.
+fn help(guides: &Rc<dyn Fn()>, report: &Rc<dyn Fn()>, wide: bool) -> gtk4::Widget {
+    let rows = [("book-open", crate::help::HELP_TITLE, crate::help::HELP_SUBTITLE, guides), ("chat-circle", crate::help::REPORT_TITLE, crate::help::REPORT_SUBTITLE, report)];
+    let facts = rows.into_iter().map(|(icon, name, sub, run)| {
+        let line = gtk4::Box::new(Orientation::Horizontal, 12);
+        let space = if wide { 14 } else { 8 };
+        line.set_margin_top(space);
+        line.set_margin_bottom(space);
+        let first = parts::icon(icon, 18, "ic");
+        first.set_valign(gtk4::Align::Start);
+        first.set_margin_top(1);
+        line.append(&first);
+        let words = gtk4::Box::new(Orientation::Vertical, 1);
+        words.set_hexpand(true);
+        words.append(&parts::paragraph(name, "pg-text"));
+        words.append(&parts::paragraph(sub, "pg-sub"));
+        line.append(&words);
+        let out = parts::icon("arrow-square-out", 16, "ic");
+        out.set_valign(gtk4::Align::Start);
+        line.append(&out);
+        let run = run.clone();
+        parts::row_opens(line, 0, name, &format!("{name}, {sub}"), move || run())
+    }).collect();
+    parts::settings_plain("Help", facts).upcast()
+}
+
+pub fn page(state: General) -> Paged {
+    Paged::new("General", move |mode| {
+        let wide = mode == Mode::Full;
+        let height = if wide { 56 } else { 38 };
+        let mut main: Vec<gtk4::Widget> = group("Language and time", &state.language, height).into_iter().collect();
+        main.extend(group("Accounts and apps", &state.accounts, height));
+        main.push((state.starts)());
+        main.extend(group("Screen and power", &state.screen, height));
+        let computer = computer(&state.facts, wide);
+        let help = help(&state.guides, &state.report, wide);
+        let panel = if wide { vec![vec![computer], vec![help]] } else { vec![vec![computer, help]] };
+        Content { main: vec![main], panel, full_width: 768 }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copied_details_leave_the_name_out() {
+        let text = details(&[("Name", "kurinji".to_string()), ("Model", "Example Book 14".to_string()), ("Kernel", "7.1".to_string())]);
+        assert_eq!(text, "Model: Example Book 14\nKernel: 7.1\n");
+    }
+
+    fn top_of(within: &gtk4::Widget, words: &str) -> Option<f32> {
+        fn label(widget: &gtk4::Widget, words: &str) -> Option<gtk4::Label> {
+            if let Some(found) = widget.downcast_ref::<gtk4::Label>().filter(|l| l.is_mapped() && l.text() == words) {
+                return Some(found.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(found) = label(&c, words) {
+                    return Some(found);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        // Where the words are drawn: a label taller than its line draws it in the middle.
+        let label = label(within, words)?;
+        label.compute_point(within, &gtk4::graphene::Point::zero()).map(|p| p.y() + label.layout_offsets().1 as f32)
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_two_first_headings_stand_on_one_line() {
+        libadwaita::init().expect("GTK display");
+        parts::install_css();
+        let open = Open { title: "Language and region", subtitle: "The language of the desktop.", run: Rc::new(|| {}) };
+        let state = General {
+            language: vec![open], accounts: vec![], screen: vec![],
+            starts: Rc::new(|| gtk4::Box::new(Orientation::Vertical, 0).upcast()),
+            facts: vec![("Name", "kurinji".to_string())],
+            guides: Rc::new(|| {}), report: Rc::new(|| {}),
+        };
+        let page = page(state);
+        let window = gtk4::Window::builder().default_width(1200).default_height(840).child(page.widget()).build();
+        window.present();
+        let context = gtk4::glib::MainContext::default();
+        for _ in 0..300 {
+            context.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        assert_eq!(top_of(&root, "This computer"), top_of(&root, "Language and time"));
+        window.destroy();
+    }
+}

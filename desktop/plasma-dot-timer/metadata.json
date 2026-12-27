@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [{ "Name": "Nizho" }],
+        "Category": "Date and Time",
+        "Description": "A focus timer: set minutes with the arrows, the scroll wheel or Up and Down, start, pause and resume. Shows when it ends and sends a notification when it is done. It keeps the time it ends at, so sleep or a restart of the desktop does not change it.",
+        "Icon": "chronometer",
+        "Id": "org.nizho.dot.timer",
+        "License": "GPL-3.0-or-later",
+        "Name": "Dot focus timer",
+        "Website": "https://github.com/nizho-os/nizho"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
