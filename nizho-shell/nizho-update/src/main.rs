@@ -40,8 +40,10 @@ fn build_ui(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Updates")
-        .default_width(620)
-        .default_height(640)
+        .default_width(640)
+        .default_height(680)
+        // One size: a bigger window would only be empty. A small screen still makes it smaller.
+        .resizable(false)
         .build();
 
     let label = |t: &str, c: &str| {

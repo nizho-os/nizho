@@ -115,6 +115,8 @@ fn build_ui(app: &adw::Application) {
         .title("Welcome to Nizho")
         .default_width(620)
         .default_height(660)
+        // One size: a bigger window would only be empty. A small screen still makes it smaller.
+        .resizable(false)
         .build();
 
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
