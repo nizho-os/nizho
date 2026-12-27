@@ -11,6 +11,7 @@ It has not been tried on real hardware.
 | Meta + / | Open this list | Pressed |
 | Meta + Alt + C | Format wheel: drag a file onto a format to convert it | Pressed (the wheel opens and waits for a file) |
 | Meta + Alt + E | Edit wheel: drag a file onto crop, rotate and more | Pressed (the wheel opens and waits for a file) |
+| Meta + Alt + D | Move the keyboard to the dock. Only with the Ribbon Dock (Settings › Appearance › Dock), and not in the list inside Nizho | Not pressed yet |
 | Meta | Open the app launcher | Pressed |
 | Alt + F1 | Open the app launcher | Pressed |
 | Ctrl + Alt + T | Open a terminal | Pressed |
