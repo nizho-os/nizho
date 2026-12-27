@@ -9,7 +9,7 @@ const APP_ID: &str = "org.nizho.hotkeys";
 /// registered by an Nizho component, so this sheet never lists a key that doesn't work. Keys
 /// that could not be checked (Alt + Space for KRunner, Print for Spectacle, Meta + E) are left out
 /// on purpose. Ctrl + Alt + T was pressed for real in a VM on 2026-11-01 and opened a terminal. Meta is the Windows / Super key. Change the KDE ones in
-/// System Settings > Keyboard > Shortcuts.
+/// System Settings > Keyboard > Shortcuts. " or " stands between two keys that do the same.
 const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ("Nizho", &[
         ("Meta + Alt + C", "Format wheel: convert the selected file"),
@@ -17,8 +17,7 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
         ("Meta + /",       "Show this page"),
     ]),
     ("Find things", &[
-        ("Meta",           "Open the app launcher"),
-        ("Alt + F1",       "Open the app launcher"),
+        ("Meta or Alt + F1", "Open the app launcher"),
         ("Ctrl + Alt + T", "Open a terminal"),
     ]),
     ("Windows", &[
@@ -49,6 +48,53 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ]),
 ];
 
+/// How the page is shared out from a window width on: that width, the side margin (as on the wide
+/// pages of Settings) and which sections stand in each column. Two columns never get wider than 900.
+type Layout = (i32, i32, &'static [&'static [usize]]);
+const NARROW: Layout = (0, 28, &[&[0, 1, 2, 3, 4, 5, 6]]);
+const WIDE: [Layout; 3] = [
+    (1181, 40, &[&[0, 1, 2], &[3, 4, 5, 6]]),
+    (1680, 56, &[&[0, 1, 2], &[3, 4, 5, 6]]),
+    (1961, 56, &[&[0, 1], &[2, 3], &[4, 5, 6]]),
+];
+/// The space between two columns, and the widest one column is.
+const BETWEEN: i32 = 48;
+const COLUMN: i32 = 900;
+
+const ARROWS: [(&str, &str); 4] =
+    [("\u{2190}", "Left arrow"), ("\u{2192}", "Right arrow"), ("\u{2191}", "Up arrow"), ("\u{2193}", "Down arrow")];
+
+/// What a screen reader says for a cap: the arrows by name.
+fn spoken(key: &str) -> String {
+    ARROWS.iter().fold(key.to_string(), |text, (sign, name)| text.replace(sign, name))
+}
+
+/// What a cap shows. The font draws arrows smaller than letters: a quarter larger, in a line as high as before.
+fn drawn(key: &str) -> String {
+    ARROWS.iter().fold(glib::markup_escape_text(key).to_string(), |text, (sign, _)| {
+        text.replace(sign, &format!("<span size=\"125%\" line_height=\"0.8\">{sign}</span>"))
+    })
+}
+
+/// The keys of one row: a cap for each way to do it.
+fn keys(text: &str) -> gtk4::Box {
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    line.set_valign(gtk4::Align::Center);
+    for (i, key) in text.split(" or ").enumerate() {
+        if i > 0 {
+            let or = gtk4::Label::new(Some("or"));
+            or.add_css_class("dim-label");
+            line.append(&or);
+        }
+        let cap = gtk4::Label::new(None);
+        cap.set_markup(&drawn(key));
+        cap.add_css_class("kbd");
+        cap.update_property(&[gtk4::accessible::Property::Label(&spoken(key))]);
+        line.append(&cap);
+    }
+    line
+}
+
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
     nizho_shell_common::app::activate_once(&app, build_ui);
@@ -64,6 +110,8 @@ fn build_ui(app: &adw::Application) {
         .title("Keyboard Shortcuts")
         .default_width(560)
         .default_height(640)
+        .width_request(360)
+        .height_request(240)
         .build();
 
     let provider = gtk4::CssProvider::new();
@@ -79,8 +127,6 @@ fn build_ui(app: &adw::Application) {
     hb.set_show_title(false);
 
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    content.set_margin_start(28);
-    content.set_margin_end(28);
     content.set_margin_top(20);
     content.set_margin_bottom(28);
     let title = gtk4::Label::new(Some("Keyboard shortcuts"));
@@ -93,6 +139,11 @@ fn build_ui(app: &adw::Application) {
     content.append(&title);
     content.append(&sub);
 
+    let columns = gtk4::Box::new(gtk4::Orientation::Horizontal, BETWEEN);
+    columns.set_homogeneous(true);
+    content.append(&columns);
+    let mut groups = Vec::new();
+
     for (section, binds) in HOTKEYS {
         let group = adw::PreferencesGroup::new();
         group.set_title(section);
@@ -100,19 +151,48 @@ fn build_ui(app: &adw::Application) {
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
             row.set_title(desc);
-            let key_lbl = gtk4::Label::new(Some(key));
-            key_lbl.add_css_class("kbd");
-            key_lbl.set_valign(gtk4::Align::Center);
-            row.add_suffix(&key_lbl);
+            row.add_suffix(&keys(key));
             group.add(&row);
         }
-        content.append(&group);
+        groups.push(group);
+    }
+
+    let clamp = adw::Clamp::builder().child(&content).build();
+    let lay_out = {
+        let (content, clamp) = (content.clone(), clamp.clone());
+        std::rc::Rc::new(move |(_, margin, sides): Layout| {
+            while let Some(child) = columns.first_child() {
+                let side: gtk4::Box = child.downcast().expect("the columns are boxes, made below");
+                while let Some(group) = side.first_child() { side.remove(&group); }
+                columns.remove(&side);
+            }
+            for side in sides {
+                let column = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+                for i in *side { column.append(&groups[*i]); }
+                columns.append(&column);
+            }
+            content.set_margin_start(margin);
+            content.set_margin_end(margin);
+            let n = sides.len() as i32;
+            let most = if n == 1 { 640 } else { n * COLUMN + (n - 1) * BETWEEN + 2 * margin };
+            clamp.set_maximum_size(most);
+            clamp.set_tightening_threshold(most);
+        })
+    };
+    lay_out(NARROW);
+    for layout in WIDE {
+        let wide = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MinWidth, layout.0.into(), adw::LengthUnit::Px));
+        let (on, off) = (lay_out.clone(), lay_out.clone());
+        wide.connect_apply(move |_| on(layout));
+        wide.connect_unapply(move |_| off(NARROW));
+        window.add_breakpoint(wide);
     }
 
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&content)
+        .child(&clamp)
         .build();
 
     let toolbar = adw::ToolbarView::new();
@@ -131,4 +211,30 @@ fn build_ui(app: &adw::Application) {
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_section_stands_once_in_each_layout_and_in_order() {
+        for (from, _, sides) in WIDE.into_iter().chain([NARROW]) {
+            let all: Vec<usize> = sides.iter().flat_map(|s| s.iter().copied()).collect();
+            assert_eq!(all, (0..HOTKEYS.len()).collect::<Vec<_>>(), "from {from}");
+        }
+    }
+
+    #[test]
+    fn two_columns_are_never_wider_than_900() {
+        let (last, margin, sides) = (WIDE[2].0 - 1, WIDE[1].1, WIDE[1].2.len() as i32);
+        assert_eq!((last - 2 * margin - (sides - 1) * BETWEEN) / sides, COLUMN);
+    }
+
+    #[test]
+    fn arrows_are_said_by_name() {
+        assert_eq!(spoken("Meta + \u{2190} / \u{2192}"), "Meta + Left arrow / Right arrow");
+        assert_eq!(spoken("Meta + \u{2191} / \u{2193}"), "Meta + Up arrow / Down arrow");
+        assert_eq!(spoken("Alt + F4"), "Alt + F4");
+    }
 }
