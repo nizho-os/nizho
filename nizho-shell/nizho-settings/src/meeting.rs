@@ -232,6 +232,9 @@ pub fn page() -> gtk4::Widget {
     actions.append(&save);
     actions.append(&result);
     b.append(&actions);
+    for section in crate::more::meeting() {
+        b.append(&section);
+    }
 
     let ui = Rc::new(Ui {
         switch,

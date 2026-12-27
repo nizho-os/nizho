@@ -54,7 +54,8 @@ button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accen
 .t-big   { font-family: 'Noto Serif', serif; font-size: 46px; font-weight: 600; color: @text_hi; }
 .key-line { min-width: 16px; min-height: 2px; background: @accent_color; border-radius: 1px; }
 .key-band { min-width: 12px; min-height: 12px; background: alpha(@accent_color, 0.14); border-radius: 2px; }
-.flush row > box.header { margin-left: -2px; margin-right: -2px; }
+.wide .flush row > box.header { margin-left: -2px; margin-right: -2px; }
+.wide .flush row.activatable:hover { box-shadow: -8px 0 0 @row_hover, 8px 0 0 @row_hover; }
 .t-num   { font-size: 32px; font-weight: 700; letter-spacing: 2px; color: @text_hi; }
 .t-lead  { font-size: 17px; font-weight: 700; color: @text_hi; }
 .b-page button.b-open { background: none; border: none; box-shadow: none; padding: 6px 4px; border-radius: 8px; font-weight: normal; }
@@ -335,10 +336,20 @@ pub fn custom(line: gtk4::Box, height: i32) -> Fact {
 
 /// A line with a value that can only be read.
 pub fn fact(key: &str, value: &str) -> Fact {
+    valued(key, value, 20)
+}
+
+/// The same for commands, paths and names, which read badly in two lines; for the wider
+/// columns of the ordinary pages.
+pub fn long_fact(key: &str, value: &str) -> Fact {
+    valued(key, value, 34)
+}
+
+fn valued(key: &str, value: &str, whole: usize) -> Fact {
     let shown = label(value, "t-dim");
     shown.set_xalign(1.0);
     // A short value stays on one line; a long one wraps without squeezing the name.
-    shown.set_width_chars((value.chars().count() + 2).min(20) as i32);
+    shown.set_width_chars((value.chars().count() + 2).min(whole) as i32);
     shown.set_max_width_chars(36);
     shown.set_wrap(true);
     shown.set_wrap_mode(pango::WrapMode::WordChar);

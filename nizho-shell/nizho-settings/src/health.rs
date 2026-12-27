@@ -1,6 +1,7 @@
 //! General, Health: the health service's last sample, read only; and the four
 //! version lines that move to Updates. An estimate is always called one.
 
+use crate::columns::Place;
 use crate::parts;
 use crate::split;
 use gtk4::glib;
@@ -137,11 +138,12 @@ pub struct Health {
 }
 
 impl Health {
-    pub fn new(backend: Arc<dyn Backend>) -> Health {
+    /// `after`: sections that stand after the readings.
+    pub fn new(backend: Arc<dyn Backend>, after: Vec<(gtk4::Widget, Place)>) -> Health {
         let root = gtk4::Box::new(Orientation::Vertical, 0);
         let body = gtk4::Box::new(Orientation::Vertical, 22);
         let back = parts::icon_button("caret-left", "Back to General");
-        let view = split::sub_page("Health", &back, &[body.clone().upcast()]);
+        let view = split::sub_page("Health", &back, &std::iter::once((body.clone().upcast(), Place::First)).chain(after).collect::<Vec<_>>());
         view.set_vexpand(true);
         root.append(&view);
         let page = Health {

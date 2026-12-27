@@ -118,14 +118,14 @@ fn build(app: &adw::Application) {
         split.mark("here");
         let share = share::Share::new(Arc::new(fake::Share));
         let title = format!("Share {}", network.name);
-        split.set_details(&title, &parts::name_header("qr-code", &title, "Connected.", "ic-hi"), &[share.widget().clone().upcast()]);
+        split.set_columns(&title, &parts::name_header("qr-code", &title, "Connected.", "ic-hi"), [(share.widget().clone().upcast(), columns::Place::Any)]);
         share.open(network);
         std::mem::forget(share);
         let widget = split.widget().clone();
         std::mem::forget(split);
         ("Wi-Fi", 0, widget.clone().upcast(), Some(widget))
     } else if env("DEMO_PAGE", "sound") == "health" {
-        let page = health::Health::new(Arc::new(fake::Health::new(&env("DEMO_VIEW", "good"))));
+        let page = health::Health::new(Arc::new(fake::Health::new(&env("DEMO_VIEW", "good"))), Vec::new());
         let widget = page.widget().clone();
         std::mem::forget(page);
         ("General", 11, widget.upcast(), None)

@@ -23,6 +23,7 @@ mod help;
 mod home;
 mod lock_row;
 mod meeting;
+mod more;
 mod parts;
 mod permissions;
 mod phone;
@@ -626,6 +627,12 @@ fn page_general() -> gtk4::Widget {
         .unwrap_or_else(|| "nizho".into());
     host_row.set_subtitle(hostname.trim());
     about_group.add(&host_row);
+    for (name, value) in more::hardware() {
+        let row = adw::ActionRow::new();
+        row.set_title(name);
+        row.set_subtitle(&glib::markup_escape_text(&value));
+        about_group.add(&row);
+    }
 
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
     let language = plasma_group("Language and time", general::LANGUAGE_AND_TIME, &dirs);
@@ -1204,6 +1211,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&motion_group);
     b.append(&night_group);
     b.append(&dock_group);
+    add_all(&b, more::appearance());
     b.upcast()
 }
 
@@ -1384,6 +1392,7 @@ fn page_desktop() -> gtk4::Widget {
         }
         b.append(&helpers);
     }
+    add_all(&b, more::desktop());
     b.upcast()
 }
 
@@ -1392,7 +1401,6 @@ fn page_battery() -> gtk4::Widget {
     let b = page_with("Charging limit, battery saver and this battery's own readings.", columns::PAGE.shared(680, 832, 56));
     // Its lines stand among the ones of parts.rs, so they look the same.
     b.add_css_class("b-page");
-    b.add_css_class("flush");
     let now = battery_now(&b);
     let group = adw::PreferencesGroup::new();
     group.set_title("Charging and saving");
@@ -1715,6 +1723,7 @@ fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
         b.append(&g);
     }
     b.append(&phone_group(window));
+    add_all(&b, more::devices());
     b.upcast()
 }
 
@@ -1925,6 +1934,7 @@ fn page_updates() -> gtk4::Widget {
         });
         versions.set_child(Some(&health::version_section(&read)));
     });
+    add_all(&b, more::updates());
     b.upcast()
 }
 
@@ -2175,6 +2185,7 @@ fn page_backup(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&limits);
     // Read again when the page is shown: a waiting backup may have run since.
     b.connect_map(move |_| refresh());
+    add_all(&b, more::backup());
     b.upcast()
 }
 
@@ -2381,6 +2392,7 @@ fn page_developer() -> gtk4::Widget {
     b.append(&devtools::group());
     b.append(&id_group);
     b.append(&hub_group);
+    add_all(&b, more::developer());
     b.upcast()
 }
 
@@ -2439,6 +2451,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     b.append(&group);
     b.append(&logs_group);
+    add_all(&b, more::advanced());
     b.upcast()
 }
 
@@ -2555,6 +2568,8 @@ fn page_box(sub: &str) -> columns::Columns {
 
 fn page_with(sub: &str, rule: columns::Rule) -> columns::Columns {
     let b = columns::Columns::new(rule);
+    // In a wide window the rows stand on the same edge as the lines of parts.rs.
+    b.add_css_class("flush");
     b.set_margin_top(14);
     b.set_margin_bottom(24);
     // The title stands in the window's header, as on every other page.
@@ -2564,6 +2579,12 @@ fn page_with(sub: &str, rule: columns::Rule) -> columns::Columns {
     about.set_wrap(true);
     b.add(&about, columns::Place::Across);
     b
+}
+
+fn add_all(page: &columns::Columns, sections: Vec<gtk4::Box>) {
+    for section in &sections {
+        page.append(section);
+    }
 }
 
 fn run_in_terminal(cmd: &str) {

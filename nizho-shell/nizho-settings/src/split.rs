@@ -307,11 +307,12 @@ pub fn title_bar(title: &str) -> (Strip, gtk4::Label) {
 pub fn whole_page(title: &str, main_switch: Option<&gtk4::Switch>, body: &[gtk4::Widget]) -> adw::ToolbarView {
     let heading = parts::list_title(title, main_switch);
     heading.set_margin_start(6);
-    page_under(&strip(&heading, PAGE, 18).0, body)
+    let body: Vec<_> = body.iter().map(|part| (part.clone(), Place::Any)).collect();
+    page_under(&strip(&heading, PAGE, 18).0, &body)
 }
 
 /// A page inside another one: its one back arrow stands in the header.
-pub fn sub_page(title: &str, back: &gtk4::Button, body: &[gtk4::Widget]) -> adw::ToolbarView {
+pub fn sub_page(title: &str, back: &gtk4::Button, body: &[(gtk4::Widget, Place)]) -> adw::ToolbarView {
     let heading = parts::list_title(title, None);
     heading.prepend(back);
     let (strip, bar) = strip(&heading, PAGE, 12);
@@ -320,12 +321,12 @@ pub fn sub_page(title: &str, back: &gtk4::Button, body: &[gtk4::Widget]) -> adw:
     page_under(&strip, body)
 }
 
-fn page_under(bar: &Strip, body: &[gtk4::Widget]) -> adw::ToolbarView {
+fn page_under(bar: &Strip, body: &[(gtk4::Widget, Place)]) -> adw::ToolbarView {
     let column = Columns::new(PAGE);
     column.set_margin_top(14);
     column.set_margin_bottom(24);
-    for widget in body {
-        column.append(widget);
+    for (widget, place) in body {
+        column.add(widget, *place);
     }
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)

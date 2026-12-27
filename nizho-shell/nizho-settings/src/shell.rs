@@ -73,7 +73,7 @@ impl Shell {
         let privacy = privacy::Privacy::new(backends.privacy);
         root.add_named(privacy.widget(), Some("Privacy"));
 
-        let health = health::Health::new(backends.health);
+        let health = health::Health::new(backends.health, crate::more::health());
         let to_general = back.clone();
         health.on_back(move || to_general("General"));
         root.add_named(health.widget(), Some("Health"));
@@ -85,7 +85,7 @@ impl Shell {
         let column = gtk4::Box::new(Orientation::Vertical, 22);
         column.append(&share_head);
         column.append(share.widget());
-        let view = split::sub_page("Share Wi-Fi", &button, &[column.upcast()]);
+        let view = split::sub_page("Share Wi-Fi", &button, &[(column.upcast(), crate::columns::Place::Any)]);
         view.set_vexpand(true);
         root.add_named(&view, Some("Share"));
 
