@@ -259,15 +259,13 @@ mod tests {
 
     #[test]
     fn the_real_address_choice_goes_to_the_right_setting_and_back() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("nizho-address-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("nmcli");
-        std::fs::write(&fake, "#!/bin/sh\nd=$(dirname \"$0\")\n\
+        crate::backup::stand_in(&fake, "#!/bin/sh\nd=$(dirname \"$0\")\n\
             case \"$1 $2\" in\n\"-g \"*) cat \"$d/value\" 2>/dev/null; true ;;\n\
             \"connection modify\") [ \"$4\" = bad ] && exit 1; printf '%s\\n' \"$5\" >> \"$d/props\"; printf '%s' \"$6\" > \"$d/value\" ;;\n\
-            *) exit 2 ;;\nesac\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+            *) exit 2 ;;\nesac\n");
         // The only test that sets this variable.
         std::env::set_var("NIZHO_NMCLI", &fake);
         assert_eq!(address("u", "wifi"), Some(Address::MadeUp));

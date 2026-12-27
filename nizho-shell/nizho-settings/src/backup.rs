@@ -261,10 +261,18 @@ pub fn friendly_size(n: u64) -> String {
     unreachable!()
 }
 
+/// For the tests: a script that stands in for a program. Another program writes it. Were it written
+/// here, a program that another test starts at that moment could still hold it open for writing, and
+/// Linux does not start such a file ("Text file busy").
+#[cfg(test)]
+pub fn stand_in(path: &Path, text: &str) {
+    let done = Command::new("sh").args(["-c", r#"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh"]).arg(path).arg(text).status();
+    assert!(done.unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     // The tests below point NIZHO_BACKUP_BIN at a stand-in script, so they cannot run side by side.
@@ -274,8 +282,7 @@ mod tests {
         let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempdir::Dir::new();
         let p = d.path().join("nizho-backup");
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in(&p, &format!("#!/bin/sh\n{script}\n"));
         std::env::set_var("NIZHO_BACKUP_BIN", &p);
         (d, g)
     }

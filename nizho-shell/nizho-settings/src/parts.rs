@@ -44,6 +44,7 @@ flowbox.b-buttons > flowboxchild { padding: 0; }
 button.b:focus-visible, .b-page switch:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
 switch { background: mix(@text_muted, @bg_base, 0.15); }
 switch:checked { background: @accent; }
+radio:checked { background: @accent; color: @bg_base; }
 switch:disabled { filter: none; opacity: 0.45; }
 .b-page scale { padding: 4px 0 0 0; min-height: 20px; }
 .b-page scale trough { min-height: 4px; background: @border_emph; border-radius: 2px; }

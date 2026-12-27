@@ -67,6 +67,19 @@ exactly that: we haven't tried it.
   unlock prompt shows the disk's internal name, every restart of an encrypted
   computer (rollback retries included) needs the passphrase, and the 6.7 GB ISO
   is not published. Not tested on real hardware.
+- **How Nizho starts.** On a disk opened with a PIN (TPM chip and PIN) or a passphrase, setup
+  suggests "Only my disk PIN" (or passphrase): you type it when the computer starts and your
+  desktop opens. Anyone who knows it reaches the desktop, and so does anyone with the disk's
+  recovery key. The other choice asks for your password as well. On a disk that is not
+  encrypted, that the chip opens without a PIN, or that Nizho cannot read, setup suggests
+  asking for the password. Settings › General › How Nizho starts shows the present choice and
+  changes it with an administrator's password. One account at most is signed in this way, and
+  after Log out the login screen appears. Locking the screen and waking from sleep ask for
+  the password unless you change that in Plasma's screen locking settings.
+  With this choice KDE Wallet is not opened for you: the first app that saves a password in it
+  asks you to make a wallet password, and later asks for it once after each start. A wallet
+  password left empty is not asked for, but then any copy of the wallet file can be read
+  without one. Tested with stand-in files and unit tests only, not yet in a VM or on hardware.
 - **Signed updates from ghcr.io.** GitHub Actions builds the image on pushes to
   `main` that touch more than docs, the website, assets or Markdown files, and
   once a week. It splits the image into
@@ -80,7 +93,12 @@ exactly that: we haven't tried it.
 - **Updates never restart the computer on their own.** They download in the
   background. The Updates app shows the installed version, any downloaded
   update, whether a restart is needed and whether a previous version is
-  available. You choose when to restart.
+  available. You choose when to restart. Checking and downloading ask no password of the
+  person signed in at the computer; going back to the previous version, and downloading a
+  version that did not start properly, ask for an administrator's password. While such a
+  version is held back and Nizho cannot find out which version is offered, nothing is
+  downloaded; the next daily run tries again. With packages added to the system image a
+  version is not held back. The policy is checked in CI, not yet in a VM.
 - **Automatic rollback after a bad update (greenboot, with two fixes).** After
   you restart into a new version, start-up checks run. If the version fails
   them, or fails before the desktop starts, the computer restarts and, after

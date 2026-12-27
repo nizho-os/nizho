@@ -32,6 +32,7 @@ mod restore_browser;
 mod screen_rate;
 mod share;
 mod shell;
+mod sign_in;
 mod sound;
 mod split;
 mod sun_place;
@@ -582,7 +583,7 @@ fn page_general() -> gtk4::Widget {
     group.set_title("Login");
 
     let al_row = adw::ActionRow::new();
-    al_row.set_title("Login screen and automatic sign-in");
+    al_row.set_title("Login screen");
     al_row.set_subtitle("Opens Plasma's login screen settings. Changing them asks for an administrator password.");
     al_row.set_activatable(true);
     al_row.add_suffix(&parts::chevron());
@@ -629,6 +630,7 @@ fn page_general() -> gtk4::Widget {
     let language = plasma_group("Language and time", general::LANGUAGE_AND_TIME, &dirs);
     b.append(&language);
     b.append(&plasma_group("Accounts and apps", general::ACCOUNTS_AND_APPS, &dirs));
+    b.append(&sign_in::group());
     b.append(&plasma_group("Power", general::POWER, &dirs));
     b.append(&group);
     b.append(&help_group());

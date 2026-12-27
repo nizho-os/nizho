@@ -140,7 +140,6 @@ pub fn apply(
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
 
     // Some tests point NIZHO_PHONE_HELPER and NIZHO_PHONE_STATE at stand-ins, so they cannot run side by side.
@@ -161,8 +160,7 @@ mod tests {
 
     fn fake(d: &Dir, script: &str) {
         let p = d.0.join("nizho-phone-link");
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::backup::stand_in(&p, &format!("#!/bin/sh\n{script}\n"));
         std::env::set_var("NIZHO_PHONE_HELPER", &p);
     }
 

@@ -20,7 +20,7 @@ these steps do not get around it, and without it the files cannot be opened.
        sync
        /usr/sbin/reboot -f
 
-5. Sign in with the new password.
+5. Sign in with the new password. If your desktop opens without asking for one, lock the screen (Meta+L) to try it.
 
 Your saved-password wallet (KWallet) still has the old password. If you do not remember it, what is saved in
 the wallet cannot be read, and you have to make a new wallet.

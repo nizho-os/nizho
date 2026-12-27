@@ -64,7 +64,7 @@ desktop/sddm-theme-nizho/       — login screen (QML)
 desktop/desktop-files/           — launcher entries for the nizho apps
 nizho-layout.js           — Plasma scripting: top panel + floating dock layout
 nizho-plasma-firstrun     — first-login one-shot: wallpaper, scheme, layout
-nizho-firstboot         — first-boot TUI: user creation, autologin choice
+nizho-firstboot         — first-boot TUI: user creation, how Nizho starts
 ```
 
 ## How nizhod works

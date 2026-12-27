@@ -340,6 +340,24 @@ encrypted. Updates are signed and unsigned images are refused; the start-up chai
 is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
 
+On an encrypted disk setup suggests signing in without the password after the disk
+is opened. Then the disk's PIN, passphrase or recovery key is all that stands between
+a person with the computer and the desktop, its files and the signed-in accounts in
+its apps. That person still needs the password to unlock a locked screen and to make
+changes that ask for an administrator. People who share a computer, or its PIN,
+should choose the PIN and then the password. A disk that the TPM chip opens alone
+does not count: nothing is typed, so the password stays the suggestion.
+KDE Wallet has no password to open itself with in this case. Nizho does not make a
+wallet with an empty password and does not reuse the PIN for it.
+
+A program running as the person signed in at the computer can start an update check
+or a download without a password. It can do so again and again and can switch the
+network off, so it can delay updates, but it cannot freeze a running one: that runs in
+a system service. If that person chose to go back and has not restarted yet, a download
+can put the newest version in place of that choice; the daily timer can do the same. The
+program cannot choose what is downloaded, turn off the signature check or go back to an
+older version that way. A downloaded version is used after the next restart.
+
 Build inputs trust Fedora, upstream tools and container registries. Rust
 lockfiles do not pin every package or image. Release work must include reviewed
 image digests, provenance, dependency advisories and upgrade/recovery tests.
