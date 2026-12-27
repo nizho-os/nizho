@@ -29,6 +29,8 @@ list.b-nav > row:focus-visible { outline: 2px solid @accent_color; outline-offse
 list.lines { background: transparent; border-top: 1px solid @border_ui; border-bottom: 1px solid @border_ui; }
 list.lines > row { background: transparent; padding: 0; border-bottom: 1px solid @border_ui; }
 list.lines > row:last-child { border-bottom: none; }
+list.lines > row.go:hover { background: @row_hover; box-shadow: -8px 0 0 @row_hover, 8px 0 0 @row_hover; }
+list.lines > row.go:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
 .wide list.lines > row { min-height: 48px; }
 button.b { min-height: 32px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 600; }
 button.quiet { background: transparent; box-shadow: inset 0 0 0 1px @border_emph; }
@@ -305,11 +307,13 @@ pub fn buttons(list: &[&gtk4::Button]) -> gtk4::Widget {
 pub struct Fact {
     line: gtk4::Box,
     height: i32,
+    /// A line that opens another page: its address, and what is read out for it.
+    to: Option<(String, String)>,
 }
 
 /// A line the page lays out itself (a slider under its name).
 pub fn custom(line: gtk4::Box, height: i32) -> Fact {
-    Fact { line, height }
+    Fact { line, height, to: None }
 }
 
 /// A line with a value that can only be read.
@@ -343,7 +347,7 @@ pub fn control(key: &str, sub: Option<&str>, widget: &impl IsA<gtk4::Widget>) ->
     line.append(&text);
     widget.set_valign(Align::Center);
     line.append(widget);
-    Fact { line, height: if sub.is_some() { 56 } else { 44 } }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None }
 }
 
 /// A line with an icon and two lines of text: "Cable, Wired connection 1".
@@ -363,11 +367,38 @@ pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::
     if let Some(end) = end {
         line.append(end);
     }
-    Fact { line, height: if sub.is_some() { 56 } else { 44 } }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None }
 }
 
-/// A headed group of lines. The lines themselves are not stops for Tab; the
-/// switches and buttons in them are.
+/// A line that opens another page of Settings (`to`, see address.rs), with what that page
+/// would say first at its end. `sub` is the caller's own label, so that it can be kept current.
+pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, value: &str, to: &str) -> Fact {
+    let end = gtk4::Box::new(Orientation::Horizontal, 12);
+    end.set_valign(Align::Center);
+    if !value.is_empty() {
+        let value = label(value, "t-dim");
+        value.set_ellipsize(pango::EllipsizeMode::None);
+        end.append(&value);
+    }
+    end.append(&icon("caret-right", 16, "ic"));
+    let line = gtk4::Box::new(Orientation::Horizontal, if icon_name.is_some() { 16 } else { 12 });
+    if let Some(name) = icon_name {
+        line.append(&icon(name, 20, "ic"));
+    }
+    let text = gtk4::Box::new(Orientation::Vertical, 1);
+    text.set_valign(Align::Center);
+    text.set_hexpand(true);
+    text.append(&paragraph(name, "t-body"));
+    if let Some(sub) = sub {
+        margins(&text, 6, 0, 6, 0);
+        text.append(sub);
+    }
+    line.append(&text);
+    line.append(&end);
+    let spoken = if value.is_empty() { clean(name) } else { clean(&format!("{name}, {value}")) };
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: Some((to.into(), spoken)) }
+}
+
 /// A name over its value, with a control at the end (the Share page).
 pub fn entry_line(key: &str, value: &gtk4::Label, end: &gtk4::Button) -> Fact {
     let line = gtk4::Box::new(Orientation::Horizontal, 12);
@@ -388,10 +419,20 @@ pub fn entry_words(key: &str, value: &str, end: &gtk4::Button) -> Fact {
     entry_line(key, &value, end)
 }
 
+/// A headed group of lines. The lines themselves are not stops for Tab, except those
+/// that open another page; the switches and buttons in them are.
 pub fn section(title: &str, facts: Vec<Fact>) -> gtk4::Box {
+    explained(title, None, facts)
+}
+
+/// The same with a sentence under the heading.
+pub fn explained(title: &str, text: Option<&str>, facts: Vec<Fact>) -> gtk4::Box {
     let group = gtk4::Box::new(Orientation::Vertical, 8);
     if !title.is_empty() {
         group.append(&heading(title, "t-head"));
+    }
+    if let Some(text) = text {
+        group.append(&paragraph(text, "t-dim"));
     }
     let list = gtk4::ListBox::builder().selection_mode(gtk4::SelectionMode::None).build();
     list.add_css_class("lines");
@@ -401,6 +442,15 @@ pub fn section(title: &str, facts: Vec<Fact>) -> gtk4::Box {
     for fact in facts {
         fact.line.set_height_request(fact.height);
         let row = gtk4::ListBoxRow::builder().activatable(false).selectable(false).focusable(false).child(&fact.line).build();
+        if let Some((to, spoken)) = fact.to {
+            row.set_activatable(true);
+            row.set_focusable(true);
+            row.add_css_class("go");
+            row.set_action_name(Some("app.show-page"));
+            row.set_action_target_value(Some(&to.to_variant()));
+            row.update_property(&[Property::Label(&spoken)]);
+            row.set_widget_name(&format!("{KEEP}{to}"));
+        }
         list.append(&row);
     }
     group.append(&list);

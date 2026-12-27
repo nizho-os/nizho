@@ -18,6 +18,7 @@ const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
 
 /// How long a new connection may take before we call it unanswered. NetworkManager itself stops
 /// after 25 s without a link and 45 s without an address; ours must not run out before that.
@@ -68,6 +69,34 @@ pub struct Listing {
     pub wifi_off: bool,
     /// The network in use wants a sign-in on a web page first.
     pub portal: bool,
+}
+
+/// The connection in use, as NetworkManager and the card report it. What they do not
+/// report is None.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Link {
+    /// MHz.
+    pub frequency: Option<u32>,
+    /// kbit/s: the speed the card and the access point agreed on, not the internet's.
+    pub bitrate: Option<u32>,
+    /// The hardware address the network sees, and the one built into the card.
+    pub used_address: Option<String>,
+    pub card_address: Option<String>,
+    /// The name programs use for the card: "wlan0".
+    pub interface: Option<String>,
+    pub ipv4: Option<String>,
+    pub router: Option<String>,
+}
+
+/// The band and the channel of a frequency in MHz (IEEE 802.11 channel numbers).
+pub fn channel(mhz: u32) -> Option<(&'static str, u32)> {
+    match mhz {
+        2484 => Some(("2.4 GHz", 14)),
+        2412..=2472 => Some(("2.4 GHz", (mhz - 2407) / 5)),
+        5160..=5895 => Some(("5 GHz", (mhz - 5000) / 5)),
+        5955..=7115 => Some(("6 GHz", (mhz - 5950) / 5)),
+        _ => None,
+    }
 }
 
 /// One row per name and kind of security: the access point in use, else the strongest. In use
@@ -346,6 +375,33 @@ impl Nm {
             if kind == 2 { return Ok(Some(path.as_str().into())); }
         }
         Ok(None)
+    }
+
+    /// Details of the Wi-Fi connection in use. None when there is none.
+    pub fn link(&self) -> Option<Link> {
+        let conn = self.connection().ok()?;
+        let path = Self::wifi_device(&conn).ok()??;
+        let wireless = Self::proxy(&conn, &path, WIRELESS).ok()?;
+        let point: OwnedObjectPath = wireless.get_property("ActiveAccessPoint").ok()?;
+        if point.as_str() == "/" { return None; }
+        let text = |s: String| (!s.is_empty()).then_some(s);
+        let number = |n: u32| (n > 0).then_some(n);
+        let mut link = Link {
+            frequency: Self::proxy(&conn, point.as_str(), AP).ok()?.get_property("Frequency").ok().and_then(number),
+            bitrate: wireless.get_property("Bitrate").ok().and_then(number),
+            used_address: wireless.get_property("HwAddress").ok().and_then(text),
+            card_address: wireless.get_property("PermHwAddress").ok().and_then(text),
+            ..Link::default()
+        };
+        let device = Self::proxy(&conn, &path, DEVICE).ok()?;
+        link.interface = device.get_property("Interface").ok().and_then(text);
+        let config = device.get_property::<OwnedObjectPath>("Ip4Config").ok().filter(|p| p.as_str() != "/");
+        if let Some(ip) = config.and_then(|p| Self::proxy(&conn, p.as_str(), IP4).ok()) {
+            let all: Vec<HashMap<String, OwnedValue>> = ip.get_property("AddressData").unwrap_or_default();
+            link.ipv4 = all.first().and_then(|a| <&str>::try_from(a.get("address")?).ok().map(str::to_owned));
+            link.router = ip.get_property("Gateway").ok().and_then(text);
+        }
+        Some(link)
     }
 
     /// Saved Wi-Fi profiles (not hotspots): name bytes and object path.

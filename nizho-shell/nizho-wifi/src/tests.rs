@@ -384,6 +384,22 @@ impl FakeDevice {
     fn device_type(&self) -> u32 { 2 }
     #[zbus(property)]
     fn active_connection(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/ActiveConnection/1")).unwrap().into() }
+    #[zbus(property)]
+    fn interface(&self) -> String { "wlan0".into() }
+    #[zbus(property, name = "Ip4Config")]
+    fn ip4(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/IP4Config/1")).unwrap().into() }
+}
+
+struct FakeIp;
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager.IP4Config")]
+impl FakeIp {
+    #[zbus(property)]
+    fn address_data(&self) -> Vec<HashMap<String, OwnedValue>> {
+        vec![HashMap::from([("address".to_string(), Value::from("192.0.2.24").try_to_owned().unwrap()), ("prefix".to_string(), Value::from(24u32).try_to_owned().unwrap())])]
+    }
+    #[zbus(property)]
+    fn gateway(&self) -> String { String::new() }
 }
 
 struct FakeWireless(i64);
@@ -394,6 +410,10 @@ impl FakeWireless {
     fn last_scan(&self) -> i64 { self.0 }
     #[zbus(property)]
     fn active_access_point(&self) -> OwnedObjectPath { ap_path(2) }
+    #[zbus(property)]
+    fn bitrate(&self) -> u32 { 433300 }
+    #[zbus(property)]
+    fn hw_address(&self) -> String { "02:00:00:00:00:01".into() }
     fn request_scan(&mut self, _options: HashMap<String, OwnedValue>) { self.0 += 1; }
     fn get_all_access_points(&self) -> Vec<OwnedObjectPath> { (0..APS.len()).map(ap_path).collect() }
 }
@@ -412,6 +432,8 @@ impl FakeAp {
     fn rsn_flags(&self) -> u32 { APS[self.0].2 }
     #[zbus(property)]
     fn strength(&self) -> u8 { APS[self.0].3 }
+    #[zbus(property)]
+    fn frequency(&self) -> u32 { 5220 }
 }
 
 fn fake_nm(bus: &PrivateBus, world: &Shared) -> zbus::blocking::Connection {
@@ -419,9 +441,30 @@ fn fake_nm(bus: &PrivateBus, world: &Shared) -> zbus::blocking::Connection {
         .serve_at(NM_PATH, FakeManager(world.clone())).unwrap()
         .serve_at(SETTINGS_PATH, FakeSettings(world.clone())).unwrap()
         .serve_at(DEV, FakeDevice).unwrap()
-        .serve_at(DEV, FakeWireless(1)).unwrap();
+        .serve_at(DEV, FakeWireless(1)).unwrap()
+        .serve_at(format!("{NM_PATH}/IP4Config/1"), FakeIp).unwrap();
     for i in 0..APS.len() { b = b.serve_at(ap_path(i), FakeAp(i)).unwrap(); }
     b.name(NM).unwrap().build().unwrap()
+}
+
+#[test]
+fn a_frequency_becomes_its_band_and_channel() {
+    assert_eq!([2412, 2437, 2484, 5180, 5220, 5745, 5955].map(channel), [
+        Some(("2.4 GHz", 1)), Some(("2.4 GHz", 6)), Some(("2.4 GHz", 14)), Some(("5 GHz", 36)), Some(("5 GHz", 44)), Some(("5 GHz", 149)), Some(("6 GHz", 1)),
+    ]);
+    assert_eq!(channel(0), None);
+}
+
+#[test]
+fn the_link_holds_what_is_reported_and_nothing_else() {
+    let bus = PrivateBus::new("link");
+    let _fake = fake_nm(&bus, &Default::default());
+    let link = Nm::on(&bus.address).link().unwrap();
+    assert_eq!((link.frequency, link.bitrate, link.ipv4.as_deref()), (Some(5220), Some(433300), Some("192.0.2.24")));
+    assert_eq!(link.used_address.as_deref(), Some("02:00:00:00:00:01"));
+    assert_eq!(link.interface.as_deref(), Some("wlan0"));
+    // The fake reports no router and no built-in address.
+    assert_eq!((link.router, link.card_address), (None, None));
 }
 
 #[test]

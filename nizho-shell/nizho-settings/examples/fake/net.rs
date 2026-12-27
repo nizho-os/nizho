@@ -5,12 +5,23 @@ use crate::bluetooth::{Backend as BluetoothBackend, Ops};
 use crate::home::Address;
 use crate::wifi::{Backend as WifiBackend, Read, Saved};
 use nizho_bluetooth::bluez::{Adapter, Ask, Device, Paired, Request, Snapshot};
-use nizho_wifi::nm::{Listing, Network, Outcome, Secret, Security};
+use nizho_dashboard::state::{DashboardState, StateUpdate};
+use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_wifi::nm::{Link, Listing, Network, Outcome, Secret, Security};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// What was asked of a stand-in, in order.
 pub type Calls = Arc<Mutex<Vec<String>>>;
+
+/// A privacy service that just found everything in place.
+pub fn state() -> DashboardState {
+    DashboardState {
+        available: true, dns_status: DnsStatus::Encrypted, mac_randomization: true, hostname_privacy: true,
+        ipv6_privacy: true, firewall: true, sandbox_status: SandboxStatus::Active, browser_sandbox: BrowserSandbox::Persistent,
+        last_check: nizho_dashboard::checks::now_secs().saturating_sub(12), phone_link_at_home: true, ..Default::default()
+    }
+}
 
 pub struct Wifi {
     view: String,
@@ -50,6 +61,10 @@ impl Wifi {
                 saved("4", "Old Library", false, false, false),
             ]),
             ids: HashMap::from([("/p/1".into(), "1".into()), ("/p/2".into(), "2".into())]),
+            link: (!off).then(|| Link {
+                frequency: Some(5220), bitrate: Some(433300), used_address: Some("6E:41:0B:9C:52:D7".into()),
+                card_address: Some("00:00:5E:00:53:01".into()), interface: Some("wlan0".into()), ipv4: Some("192.0.2.24".into()), router: Some("192.0.2.1".into()),
+            }),
         }
     }
 
@@ -95,6 +110,9 @@ impl WifiBackend for Wifi {
     fn open_sign_in(&self) -> bool {
         self.note("sign in".into());
         false
+    }
+    fn watch(&self, to: std::sync::mpsc::Sender<StateUpdate>) {
+        let _ = to.send(StateUpdate::Full(Box::new(state())));
     }
 }
 
