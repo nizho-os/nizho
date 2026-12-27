@@ -1,7 +1,7 @@
 {
     "KPlugin": {
         "Name": "Nizho touchpad gestures",
-        "Description": "Three fingers up opens the Overview, three fingers down shows the desktop and keeps the dock.",
+        "Description": "Three fingers up opens the Overview, three fingers down closes it, or shows the desktop and keeps the dock.",
         "EnabledByDefault": true,
         "License": "GPL-2.0-or-later",
         "Category": "Accessibility"

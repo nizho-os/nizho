@@ -43,7 +43,7 @@ Edit with the edit wheel.
 | Gesture | What it does | Whose | Checked |
 |---|---|---|---|
 | Three fingers up | Overview of all windows and spaces | Nizho's KWin plugin | Not tried yet (needs a VM run with `scripts/vm/touchpad-swipe.py`, then hardware) |
-| Three fingers down | Show the desktop | Nizho's KWin plugin | Not tried yet |
+| Three fingers down | Close the overview if it is open, otherwise show the desktop | Nizho's KWin plugin | Not tried yet |
 | Three fingers left or right | Switch spaces | Plasma's own | Not checked by us |
 | Four-finger gestures | Whatever Plasma sets | Plasma's own | Not checked by us |
 

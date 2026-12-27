@@ -15,6 +15,7 @@
 
 #include <string_view>
 
+#include <effect/effecthandler.h>
 #include <input.h>
 #include <input_event.h>
 #include <input_event_spy.h>
@@ -95,8 +96,17 @@ private:
     {
         const auto *manager = KWin::VirtualDesktopManager::self();
         const int gridHeight = manager ? manager->grid().height() : 1;
-        const Action action = NizhoGestures::decide(fingers, direction, gridHeight, m_enabled);
+        const QString overview = QStringLiteral("overview");
+        const bool overviewOpen = KWin::effects && KWin::effects->isEffectActive(overview);
+        const Action action = NizhoGestures::decide(fingers, direction, gridHeight, m_enabled, overviewOpen);
         if (action == Action::None) {
+            return;
+        }
+        if (action == Action::CloseOverview) {
+            // Not the "Overview" shortcut: that one toggles, so it would switch from the grid to
+            // the overview, or open the overview again while it is still closing.
+            const bool closed = QMetaObject::invokeMethod(KWin::effects->findEffect(overview), "deactivate");
+            qCInfo(NIZHO_GESTURES) << "three fingers down -> close the overview" << (closed ? "" : "failed");
             return;
         }
         const QString name = QString::fromLatin1(NizhoGestures::shortcutName(action));
