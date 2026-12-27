@@ -468,6 +468,22 @@ fn the_link_holds_what_is_reported_and_nothing_else() {
 }
 
 #[test]
+fn only_connections_set_to_no_are_allowed_to_skip_encryption() {
+    let bus = PrivateBus::new("dns");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let value = |v: Value| v.try_to_owned().unwrap();
+    for (i, (name, tls)) in [("Default", None), ("Cafe", Some(0)), ("Strict", Some(2))].into_iter().enumerate() {
+        let mut connection = HashMap::from([("id".to_string(), value(Value::from(name)))]);
+        if let Some(tls) = tls { connection.insert("dns-over-tls".into(), value(Value::from(tls))); }
+        let path = format!("{SETTINGS_PATH}/{i}");
+        world.lock().unwrap().profiles.push((path.clone(), HashMap::from([("connection".to_string(), connection)])));
+        _fake.object_server().at(path.as_str(), FakeProfile(world.clone(), path.clone())).unwrap();
+    }
+    assert_eq!(Nm::on(&bus.address).unencrypted_dns(), Some(vec!["Cafe".to_string()]));
+}
+
+#[test]
 fn listing_joining_saving_and_forgetting_against_a_fake() {
     let bus = PrivateBus::new("nm");
     let world: Shared = Default::default();

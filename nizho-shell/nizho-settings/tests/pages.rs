@@ -5,6 +5,9 @@
 
 #[path = "../src/activity.rs"]
 mod activity;
+#[path = "../src/address.rs"]
+#[allow(dead_code)]
+mod address;
 #[path = "../src/columns.rs"]
 mod columns;
 #[path = "../src/health.rs"]

@@ -122,7 +122,7 @@ impl PrivacyBackend for Privacy {
     }
     fn values(&self, key: &str) -> Vec<(String, String)> {
         let lines: &[(&str, &str)] = match key {
-            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Kaveri-5G")],
+            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Kaveri-5G"), ("Networks allowed to use unencrypted DNS", "None")],
             "mac" => &[("Wi-Fi, address in use", "02:00:5E:10:20:30"), ("Wi-Fi, the card's own", "00:00:5E:00:53:01")],
             "hostname" => &[("Saved name", "nizho"), ("Name in use", "nizho")],
             "ipv6" => &[("New connections", "Temporary address preferred"), ("Wi-Fi (wlan0)", "Temporary address preferred")],

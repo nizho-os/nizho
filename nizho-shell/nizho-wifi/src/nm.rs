@@ -418,6 +418,23 @@ impl Nm {
         }).collect())
     }
 
+    /// The saved connections whose own setting allows unencrypted DNS (`connection.dns-over-tls`
+    /// is "no", which is what the privacy service counts as an exception). None when unread.
+    pub fn unencrypted_dns(&self) -> Option<Vec<String>> {
+        let conn = self.connection().ok()?;
+        let list: Vec<OwnedObjectPath> = Self::proxy(&conn, SETTINGS_PATH, SETTINGS).ok()?.call("ListConnections", &()).ok()?;
+        let mut out = Vec::new();
+        for path in list {
+            let all: HashMap<String, HashMap<String, OwnedValue>> =
+                Self::proxy(&conn, path.as_str(), PROFILE).ok()?.call("GetSettings", &()).ok()?;
+            let Some(connection) = all.get("connection") else { continue };
+            if connection.get("dns-over-tls").and_then(|v| i32::try_from(v).ok()) == Some(0) {
+                out.extend(connection.get("id").and_then(|v| <&str>::try_from(v).ok()).map(str::to_owned));
+            }
+        }
+        Some(out)
+    }
+
     /// The networks in range. None when this computer has no Wi-Fi adapter.
     pub fn list(&self) -> zbus::Result<Option<Listing>> {
         let conn = self.connection()?;

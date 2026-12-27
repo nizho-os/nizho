@@ -32,6 +32,7 @@ list.lines > row:last-child { border-bottom: none; }
 list.lines > row.go:hover { background: @row_hover; box-shadow: -8px 0 0 @row_hover, 8px 0 0 @row_hover; }
 list.lines > row.go:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
 .wide list.lines > row { min-height: 48px; }
+.wide list.lines > row.sentence { min-height: 40px; }
 button.b { min-height: 32px; padding: 0 16px; border-radius: 999px; font-size: 13px; font-weight: 600; }
 button.quiet { background: transparent; box-shadow: inset 0 0 0 1px @border_emph; }
 button.sq { min-width: 32px; min-height: 32px; padding: 0; border-radius: 8px; }
@@ -78,6 +79,9 @@ pub fn icon(name: &str, size: i32, class: &str) -> gtk4::Image {
 }
 
 pub use nizho_shell_common::plain_text as clean;
+
+/// The height of a line that is only a sentence.
+const SENTENCE: i32 = 40;
 
 /// One line of text, cut with an ellipsis when there is no room.
 pub fn label(text: &str, class: &str) -> gtk4::Label {
@@ -322,12 +326,22 @@ pub fn fact(key: &str, value: &str) -> Fact {
     shown.set_xalign(1.0);
     // A short value stays on one line; a long one wraps without squeezing the name.
     shown.set_width_chars((value.chars().count() + 2).min(20) as i32);
-    shown.set_max_width_chars(28);
+    shown.set_max_width_chars(36);
     shown.set_wrap(true);
     shown.set_wrap_mode(pango::WrapMode::WordChar);
     shown.set_ellipsize(pango::EllipsizeMode::None);
     shown.set_justify(gtk4::Justification::Right);
     control(key, None, &shown)
+}
+
+/// A line that is only a sentence.
+pub fn sentence(text: &str) -> Fact {
+    let line = gtk4::Box::new(Orientation::Horizontal, 0);
+    let text = paragraph(text, "t-text");
+    text.set_hexpand(true);
+    margins(&text, 8, 0, 8, 0);
+    line.append(&text);
+    Fact { line, height: SENTENCE, to: None }
 }
 
 /// A line with something on the right: a switch, a level, a button.
@@ -442,6 +456,9 @@ pub fn explained(title: &str, text: Option<&str>, facts: Vec<Fact>) -> gtk4::Box
     for fact in facts {
         fact.line.set_height_request(fact.height);
         let row = gtk4::ListBoxRow::builder().activatable(false).selectable(false).focusable(false).child(&fact.line).build();
+        if fact.height == SENTENCE {
+            row.add_css_class("sentence");
+        }
         if let Some((to, spoken)) = fact.to {
             row.set_activatable(true);
             row.set_focusable(true);
