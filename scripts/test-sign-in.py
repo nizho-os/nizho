@@ -256,6 +256,13 @@ class ImageTest(unittest.TestCase):
         self.assertIn("Before=getty@tty1.service\n", unit)
 
 
+    def test_a_locked_screen_asks_for_the_password_at_once(self):
+        """Plasma's default (LockGrace=5) opens a screen that locked by itself without one for 5 seconds."""
+        text = (ROOT / "Containerfile").read_text()
+        self.assertIn(r"printf '\n[Daemon]\nLockGrace=0\n' >> /etc/xdg/kscreenlockerrc", text)
+        self.assertNotRegex(text, r"LockOnResume=false|RequirePassword=false|\nLock=false")
+
+
 class TextSetupTest(unittest.TestCase):
     """The fallback setup in the console follows the graphical one."""
 

@@ -609,6 +609,10 @@ RUN printf 'd /var/lib/sddm/.config 0755 sddm sddm -\nC /var/lib/sddm/.config/kd
 # Lock screen: Nizho wallpaper behind the (already dark+green) Plasma locker.
 RUN printf '[Greeter][Wallpaper][org.kde.image][General]\nImage=file:///usr/share/wallpapers/Nizho-Ribbon-Night/\n' \
       > /etc/skel/.config/kscreenlockerrc
+# Ask for the password as soon as the screen locks by itself. Plasma's default lets anyone in for 5 more seconds.
+# This is a default for every account; Settings > Screen locking can change it.
+# Appended, so a file from Fedora is kept (the last value wins).
+RUN printf '\n[Daemon]\nLockGrace=0\n' >> /etc/xdg/kscreenlockerrc
 
 # (The desktop wallpaper and panel layout now come from the Nizho global
 # themes built in the late block, so the first frame is already Nizho.)
