@@ -167,6 +167,10 @@ COPY system/nizho-home-network /usr/libexec/nizho-home-network
 COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org.nizho.home-network.policy
 COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
+# What is typed at start: the disk PIN alone or a password too (Settings), and how the disk is opened (setup, Settings).
+COPY system/nizho-sign-in /usr/libexec/nizho-sign-in
+COPY system/polkit/org.nizho.sign-in.policy /usr/share/polkit-1/actions/org.nizho.sign-in.policy
+COPY system/systemd/nizho-disk-unlock.service /usr/lib/systemd/system/nizho-disk-unlock.service
 # Hotspot: the root helper that lists devices and stops an address, its polkit action, the session-bus
 # file that starts /usr/bin/nizho-hotspot on demand, and the dispatcher script that runs the helper
 # when a Wi-Fi card goes up or down (in no-wait.d, linked below, so no other script waits for it).
@@ -1207,7 +1211,7 @@ RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
     else echo 'avahi is not in this image; nothing to set'; fi
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch && \
+    chmod 755 /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-remote-login /usr/libexec/nizho-sign-in /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \
@@ -1242,7 +1246,7 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
-    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-from-arkaos.service nizho-from-arkaos-users.service
+    systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-disk-unlock.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal. The same goes for Crystal Dock, which nizho-dock-start

@@ -18,7 +18,7 @@
 // NIZHO_OOBE_SHOT=<file.png> (preview only) renders the window to a PNG and
 // quits.
 
-use nizho_shell_common::{motion, BrowserSandbox, DnsStatus, SandboxStatus};
+use nizho_shell_common::{motion, BrowserSandbox, DiskUnlock, DnsStatus, SandboxStatus};
 use gtk4::cairo;
 use gtk4::gio;
 use gtk4::glib;
@@ -1071,18 +1071,24 @@ fn build_ui(app: &adw::Application) {
         b.set_child(Some(&col));
         b
     };
-    let ask = choice("Ask for my password",
-                     "Anyone who turns on this computer needs your password to reach your desktop.");
-    let auto = choice("Sign in automatically",
-                      "Faster start-up. Anyone who turns on this computer goes straight to your desktop.");
+    let disk = DiskUnlock::read();
+    let ask = choice(disk.password().0, disk.password().1);
+    let auto = choice(disk.automatic().0, disk.automatic().1);
     auto.set_group(Some(&ask));
-    ask.set_active(true);
+    // Whoever opened an encrypted disk already typed a secret; otherwise the password is the only question.
+    let (first, second) = if disk.typed() { (&auto, &ask) } else { (&ask, &auto) };
+    first.set_active(true);
     for c in [&ask, &auto] {
         c.connect_has_focus_notify(|b| if b.has_focus() { b.set_active(true) });
     }
     let sign_body = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    sign_body.append(&ask);
-    sign_body.append(&auto);
+    sign_body.append(first);
+    sign_body.append(second);
+    if disk.typed() {
+        let note = label(nizho_shell_common::disk_unlock::STILL_ASKS, "oobe-note");
+        note.set_margin_top(10);
+        sign_body.append(&note);
+    }
 
     // Advanced options: version control, for people who write code. Folded
     // away by default; nothing is set up unless a tool is ticked.
