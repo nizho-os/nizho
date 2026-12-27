@@ -1142,6 +1142,26 @@ class ZipAndLevelsTest(unittest.TestCase):
         self.assertEqual([n for n in self.names() if "smaller" in n], [])
 
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
+    def test_a_pdf_of_phone_photos_gets_smaller_at_every_level(self):
+        # 3000x2000 JPEGs placed at 200 dpi: Ghostscript's plain "ebook" setting passes them through.
+        from PIL import Image
+        import random
+        rng = random.Random(3)
+        def photo():
+            base = Image.frombytes("RGB", (300, 200), rng.randbytes(180000)).resize((3000, 2000), Image.BICUBIC)
+            return Image.blend(base, Image.frombytes("RGB", (3000, 2000), rng.randbytes(18000000)), 0.12)
+        pdf = self.dir / "photos.pdf"
+        photo().save(pdf, "PDF", save_all=True, append_images=[photo()], resolution=200, quality=92)
+        sizes = [pdf.stat().st_size]
+        for level in ("light", "medium", "strong"):
+            r = convert(f"smaller:{level}", str(pdf))
+            self.assertEqual(r.returncode, 0, f"{level}: {r.stderr}")
+            made = max(self.dir.glob("photos (smaller)*.pdf"), key=lambda p: p.stat().st_mtime_ns)
+            sizes.append(made.stat().st_size)
+        for bigger, smaller in zip(sizes, sizes[1:]):
+            self.assertLess(smaller, bigger * 0.9, sizes)
+
+    @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript (Nizho has it)")
     def test_smaller_pdf_levels_step_down(self):
         from PIL import Image, ImageFilter
         pdf = self.dir / "scan.pdf"

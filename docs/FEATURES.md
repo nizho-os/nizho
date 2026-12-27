@@ -362,7 +362,7 @@ exactly that: we haven't tried it.
 
 - **Convert files from the right-click menu.** In Dolphin, *Convert to* turns
   pictures into PNG, JPEG, WebP or PDF, a PDF into one PNG per page or a smaller
-  PDF (pictures reduced to 150 dpi; nothing is kept if it would not be smaller),
+  PDF (pictures reduced to 220, 150 or 72 dpi by level; nothing is kept if it would not be smaller),
   sound into MP3, FLAC, WAV, Ogg, Opus or AAC, and video into MP4 (H.264), MKV or
   WebM, or just its sound as MP3. The copy is saved next to the original, or in
   Downloads if that folder is read-only, and never replaces a file. Each converter (ffmpeg, Pillow, poppler, Ghostscript)

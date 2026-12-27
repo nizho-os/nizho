@@ -119,10 +119,30 @@ IMAGE_LEVELS = {"light": (2560, 78), "medium": (1920, 70), "strong": (1280, 60)}
 AUDIO_LEVELS = {"light": "5", "medium": "7", "strong": "9"}                        # lame VBR quality (higher = smaller)
 VIDEO_LEVELS = {"light": (1280, "1500k", "96k"), "medium": (960, "900k", "64k"),   # width, video rate, sound rate
                 "strong": (640, "500k", "48k")}
-PDF_LEVELS = {"light": ["-dPDFSETTINGS=/ebook"],
-              "medium": ["-dPDFSETTINGS=/ebook", "-dColorImageResolution=110", "-dGrayImageResolution=110",
-                         "-dMonoImageResolution=220"],
+# Pictures in a PDF: (dpi, JPEG QFactor). Ghostscript's "ebook" setting alone samples down only pictures above
+# 225 dpi and passes JPEGs through, so a PDF of phone photos at about 200 dpi came out as big as it was. Light and
+# medium therefore name the dpi, sample down from there and compress again (0.40 is about JPEG quality 85, 0.76
+# about 75). Text and drawings are not touched.
+PDF_PICTURES = {"light": (220, "0.40"), "medium": (150, "0.76")}
+PDF_LEVELS = {"light": ["-dPDFSETTINGS=/ebook"], "medium": ["-dPDFSETTINGS=/ebook", "-dMonoImageResolution=220"],
               "strong": ["-dPDFSETTINGS=/screen"]}
+
+
+def pdf_smaller_cmd(level, out, src):
+    """The Ghostscript command that writes a smaller copy of the PDF src to out."""
+    opts, settings = list(PDF_LEVELS[level]), []
+    if level in PDF_PICTURES:
+        dpi, q = PDF_PICTURES[level]
+        for kind in ("Color", "Gray"):
+            opts += [f"-dDownsample{kind}Images=true", f"-d{kind}ImageDownsampleType=/Bicubic",
+                     f"-d{kind}ImageResolution={dpi}", f"-d{kind}ImageDownsampleThreshold=1.0",
+                     f"-dAutoFilter{kind}Images=true"]
+        opts.append("-dPassThroughJPEGImages=false")
+        settings = ["-c", "<< /ColorACSImageDict << /QFactor %s /Blend 1 /HSamples [2 1 1 2] /VSamples [2 1 1 2] >> "
+                    "/GrayACSImageDict << /QFactor %s /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1] >> >> "
+                    "setdistillerparams" % (q, q), "-f"]
+    return ["gs", "-sDEVICE=pdfwrite", *opts, "-dNOPAUSE", "-dBATCH", "-dSAFER", "-dQUIET", f"-sOutputFile={out}",
+            *settings, str(src)]
 
 
 def smaller_audio_opts(level="light"):
@@ -842,10 +862,9 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             must_be_smaller(tmp, src)
             made = [tmp]
         elif fmt == "smaller-pdf":
-            # Ghostscript's "ebook" setting: pictures at 150 dpi, text untouched.
+            # Ghostscript: pictures sampled down and compressed again, text and drawings untouched.
             tmp = scratch / "out.pdf"
-            run(scratch, ["gs", "-sDEVICE=pdfwrite", *PDF_LEVELS[level], "-dNOPAUSE",
-                          "-dBATCH", "-dSAFER", "-dQUIET", "-sOutputFile=" + str(tmp), inp])
+            run(scratch, pdf_smaller_cmd(level, tmp, inp))
             if tmp.exists() and tmp.stat().st_size >= src.stat().st_size:
                 raise AlreadySmall(ALREADY_SMALL)
             made = [tmp]
@@ -967,8 +986,7 @@ def fit_to_size(path, level, on_progress=None):
         elif kind == "pdf":
             tmp = scratch / "out.pdf"
             for lvl in ("light", "medium", "strong"):
-                run(scratch, ["gs", "-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=pdfwrite",
-                              "-dCompatibilityLevel=1.6", *PDF_LEVELS[lvl], f"-sOutputFile={tmp}", inp], timeout=600)
+                run(scratch, pdf_smaller_cmd(lvl, tmp, inp), timeout=600)
                 if tmp.exists() and tmp.stat().st_size <= limit:
                     break
             else:
