@@ -387,6 +387,15 @@ Window {
         onSettled: if (win.closing) { wheel.clearBlur(); win.visible = false; win.closing = false }
     }
 
+    // A ring for clicking opened, or its choices changed: said once, as no slot has the focus yet.
+    onFormatsChanged: if (clickMode && formats.length) tell.restart()
+    Timer {
+        id: tell
+        interval: 250
+        onTriggered: if (win.visible && !win.closing && win.hover < 0)
+            hub.Accessible.announce((win.edit ? "Edit wheel. " : "Format wheel. ") + win.hubText() + ". " + win.fileLabel() + ". " + keyHintText.text + ".", Accessible.Assertive)
+    }
+
     Shortcut { sequence: "Escape"; onActivated: win.close() }
     // Everything the pointer does can be done from the keyboard: the arrows (or Tab) move round the ring,
     // Home and End jump to its ends, Enter or Space picks the slot you are on.
@@ -416,9 +425,14 @@ Window {
     // Click mode, and placing the ring when the pointer first shows up.
     HoverHandler {
         id: pointer
+        property point last: Qt.point(-1, -1)
         onPointChanged: {
-            win.place(point.position.x, point.position.y)
-            if (win.clickMode) win.hover = win.indexAt(point.position.x, point.position.y)
+            const p = point.position, moved = p.x !== last.x || p.y !== last.y
+            last = Qt.point(p.x, p.y)
+            win.place(p.x, p.y)
+            // Qt reports a still pointer again after every redraw. Only a real move may take the slot back
+            // from the arrow keys: before, each key press was undone at once.
+            if (win.clickMode && moved) win.hover = win.indexAt(p.x, p.y)
         }
     }
     TapHandler {
@@ -575,6 +589,8 @@ Window {
         Column {
             id: hub
             objectName: "hubColumn"
+            Accessible.role: Accessible.Grouping
+            Accessible.name: win.hubText()
             visible: win.formats.length > 0
             // The middle is an octagon: the further a line is from the centre, the more its corners are cut away.
             // A centred line stays inside when its width plus the height of the whole block is within this.
