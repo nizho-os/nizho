@@ -11,8 +11,9 @@ is not signed with the Nizho key. This holds although `bootc status` shows no si
 `ostree-unverified-registry`. That word describes what bootc adds on top, which is nothing. The check
 is done one layer down, by skopeo, from the rule in `/etc/containers/policy.json`.
 
-The check covers that one repository. Every other registry address keeps Fedora's default, which
-accepts any image. `ghcr.io/nizho-os/nizho-nvidia` has no rule yet.
+The image ships the same rule, with the same key, for `ghcr.io/nizho-os/nizho-nvidia` (not published yet). Every other
+registry address keeps Fedora's default, which accepts any image. `nizho-update-trust` puts back only the rule for
+`ghcr.io/nizho-os/nizho`.
 
 ## How a fetch is checked (Fedora 44 versions)
 

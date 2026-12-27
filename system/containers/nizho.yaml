@@ -3,3 +3,5 @@
 docker:
   ghcr.io/nizho-os/nizho:
     use-sigstore-attachments: true
+  ghcr.io/nizho-os/nizho-nvidia:
+    use-sigstore-attachments: true

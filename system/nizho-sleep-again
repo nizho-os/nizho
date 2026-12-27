@@ -2,9 +2,12 @@
 # nizho-sleep-again — runs when going to sleep stopped halfway (a device was busy, or something woke the computer).
 #
 # With the lid open, someone is there: stay awake. With the lid closed, try again, so that a laptop in a bag does not stay
-# on. At most three tries within five minutes; after that it stays awake and the journal says so.
+# on. At most three tries within five minutes; after that it stays awake, the journal says so, and a mark is left
+# for the desktop, which tells the person once at the next use (nizho-priority, sleepfail.rs).
 set -eu
+umask 022
 COUNT=${NIZHO_SLEEP_COUNT:-/run/nizho-sleep-again}
+FAILED=${NIZHO_SLEEP_FAILED:-/run/nizho-sleep-failed}
 LIMIT=3
 WINDOW=300
 
@@ -27,6 +30,7 @@ if [ -r "$COUNT" ]; then
 fi
 if [ "$tries" -ge "$LIMIT" ]; then
     echo "nizho-sleep-again: the lid is closed, but sleeping failed $LIMIT times; staying awake"
+    echo "$now" > "$FAILED"
     exit 0
 fi
 echo "$first $((tries + 1))" > "$COUNT"

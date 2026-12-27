@@ -1,0 +1,4 @@
+# Nizho NVIDIA image only: keep the open drivers (nouveau, nova) from taking the card, and turn
+# on kernel modesetting for NVIDIA's driver (Wayland needs it). lockdown=integrity from the
+# default image stays, so the module loads only with Secure Boot on and the key enrolled.
+kargs = ["rd.driver.blacklist=nouveau,nova_core", "modprobe.blacklist=nouveau,nova_core", "nvidia-drm.modeset=1"]

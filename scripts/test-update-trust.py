@@ -518,7 +518,7 @@ class RepositoryTest(unittest.TestCase):
 
     def test_the_tool_and_the_containerfile_write_the_same_rule(self):
         text = (REPO / "Containerfile").read_text()
-        for piece in ('"ghcr.io/nizho-os/nizho"', '"type": "sigstoreSigned"', f'"keyPath": "{trust.KEY}"',
+        for piece in ('"ghcr.io/nizho-os/" + n', 'for n in ("nizho", "nizho-nvidia")', '"type": "sigstoreSigned"', f'"keyPath": "{trust.KEY}"',
                       '"signedIdentity": {"type": "matchRepository"}',
                       f"COPY cosign.pub {trust.KEY}", f"COPY cosign.pub {trust.SHIPPED_KEY}",
                       f"COPY system/containers/nizho.yaml {trust.LOOKASIDE}",
@@ -536,7 +536,8 @@ class RepositoryTest(unittest.TestCase):
     def test_the_shipped_registry_entry_turns_the_lookup_on(self):
         root = Root(self, policy=with_rule())
         self.assertTrue(trust.attachments_on(NIZHO + ":latest"))
-        self.assertFalse(trust.attachments_on("ghcr.io/nizho-os/nizho-nvidia:latest"))
+        self.assertTrue(trust.attachments_on("ghcr.io/nizho-os/nizho-nvidia:latest"))
+        self.assertFalse(trust.attachments_on("ghcr.io/nizho-os/another:latest"))
         del root
 
     def test_no_command_of_ours_turns_the_policy_off_or_uses_the_form_that_refuses_everything(self):

@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep Flatpak's NVIDIA libraries in step with the driver
+ConditionPathExists=/sys/module/nvidia/version
+ConditionUser=!nizhosetup
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/nizho-nvidia-flatpak
+Nice=19
+IOSchedulingClass=idle

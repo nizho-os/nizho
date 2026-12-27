@@ -422,6 +422,11 @@ encrypted. Updates are signed and unsigned images are refused; the start-up chai
 is not measured by us. Immutability alone does not defend against theft of an unencrypted
 disk, firmware attacks or a privileged attacker.
 
+On the NVIDIA image only: during sleep NVIDIA's driver keeps a copy of the graphics memory that is in use. It can hold
+what was on your screen, also from private windows. On this image the copy stays in the
+computer's memory and is not written to the disk, unless you add swap space on a disk. Sleep
+needs free memory of about the size of that copy; with less, the computer stays awake.
+
 On an encrypted disk setup suggests signing in without the password after the disk
 is opened. Then the disk's PIN, passphrase or recovery key is all that stands between
 a person with the computer and the desktop, its files and the signed-in accounts in
