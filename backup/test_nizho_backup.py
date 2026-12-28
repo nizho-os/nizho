@@ -173,6 +173,24 @@ class Rules(Env):
         self.assertIn("2 days ago", out)
         self.assertIn("not connected", out)
 
+    def test_damage_is_told_when_the_same_file_has_a_second_error(self):
+        # restic 0.16.4 word for word: the file is damaged, and then the time of the file that is not there cannot be set.
+        name, damage, full = "/t/Work/film: one.bin", "ciphertext verification failed", "write /t/x: no space left on device"
+        for errors in ((damage, "UtimesNano: no such file or directory"), (damage, full), (full, damage)):
+            said = "".join(f"ignoring error for {name}: {e}\n" for e in errors) + "Fatal: There were 2 errors\n"
+            lost = nb.not_restored(said, self.tmp, lambda paths: {name})
+            self.assertEqual(list(lost), [name])
+            text = str(nb.incomplete(["Work/film: one.bin"], lost[name], self.tmp, True))
+            self.assertIn("Part of the backup could not be read.", text)
+            self.assertEqual("That disk is full." in text, full in errors)
+
+    def test_a_whole_file_whose_time_could_not_be_set_is_not_missing(self):
+        said = "ignoring error for /t/Work/a.txt: UtimesNano: operation not permitted\nFatal: There were 1 errors\n"
+        self.assertEqual(nb.not_restored(said, self.tmp), {})
+
+    def test_the_last_line_of_restic_cannot_steer_the_terminal(self):
+        self.assertNotIn("\x1b", str(nb.ResticFail(1, "Fatal: /t/\x1b[2Jname")))
+
     def test_restore_rejects_paths_outside_home(self):
         nb.save_config({"repo": self.drive, "paths": [self.home]})
         open(os.path.join(self.drive, "config"), "w").close()

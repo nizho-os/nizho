@@ -64,7 +64,7 @@ class Problem(Fail):
 class ResticFail(Fail):
     def __init__(self, code, words, stderr=""):
         last = (words.splitlines() or [""])[-1]
-        super().__init__(f"restic stopped with an error (code {code}). {last}".strip())
+        super().__init__(f"restic stopped with an error (code {code}). {plain(last)}".strip())
         self.code, self.words, self.stderr = code, words, stderr
 
 
@@ -1188,7 +1188,7 @@ def cmd_ls(a):
 
 MISSING_LIST = "Missing files.txt"
 # Words about a file that is there with all it holds, where only its owner, rights, times or attributes could not be set.
-ONLY_LOOKS = ("lchown ", "chown ", "chmod ", "lchmod ", "xattr", "failed to restore timestamp", "utimens", "chtimes ")
+ONLY_LOOKS = ("lchown ", "chown ", "chmod ", "lchmod ", "xattr", "failed to restore timestamp", "utimens", "utimesnano", "chtimes ")
 
 
 def not_restored(stderr, staging, known=lambda paths: set()):
@@ -1208,8 +1208,8 @@ def not_restored(stderr, staging, known=lambda paths: set()):
         path, why = next(((p, w) for p, w in reversed(cuts) if p in there or os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
         if not path or not path.startswith("/"):
             return None
-        if not why.startswith(ONLY_LOOKS):
-            found[path] = why
+        if not why.lower().startswith(ONLY_LOOKS):
+            found[path] = f"{found[path]}; {why}" if path in found else why  # restic can name one file more than once
     return found if total and int(total[-1]) == lines else None
 
 
@@ -1252,7 +1252,7 @@ def incomplete(missing, why, target, some):
         text = f"Not everything came back. 1 file or folder is missing: {names}."
     if "no space left on device" in why:
         text += " That disk is full. Choose a folder on another disk."
-    elif any(mark in why for mark in DAMAGED):
+    if any(mark in why for mark in DAMAGED):
         text += " Part of the backup could not be read. It may be damaged. Do not delete anything on the drive."
     if some:
         with contextlib.suppress(OSError):
