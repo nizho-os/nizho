@@ -6,7 +6,7 @@ pub const UNREAD: &str = "Permissions not read";
 pub const NOTHING: &str = "Nothing this page has a name for";
 
 /// Every word [`names`] can give, the widest reach first.
-const WIDEST: &[&str] = &[
+pub const WIDEST: &[&str] = &[
     "can run programs outside its sandbox",
     "all files",
     "all home folders",

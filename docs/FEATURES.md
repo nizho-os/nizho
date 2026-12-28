@@ -319,7 +319,7 @@ exactly that: we haven't tried it.
   changed swipe happens once, when you lift your fingers. The page also sets natural
   scrolling, scroll speed and tap to click through KWin, and shows only what the
   touchpad can do. New accounts with a touchpad that reports four fingers see one
-  short tip after the welcome window. Tested with made-up swipes in a KWin 6.7.4
+  short tip after the First apps window. Tested with made-up swipes in a KWin 6.7.4
   without a screen, and with unit tests; not in a VM, and not tried on a real
   touchpad yet. Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar

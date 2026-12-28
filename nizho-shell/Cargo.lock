@@ -1116,7 +1116,10 @@ version = "0.1.0"
 dependencies = [
  "gtk4",
  "libadwaita",
+ "nizho-perms",
  "nizho-shell-common",
+ "nizho-wifi",
+ "serde_json",
 ]
 
 [[package]]

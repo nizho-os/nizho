@@ -19,12 +19,15 @@ const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 
 /// How long a new connection may take before we call it unanswered. NetworkManager itself stops
 /// after 25 s without a link and 45 s without an address; ours must not run out before that.
 const NEW_WAIT: Duration = Duration::from_secs(90);
 /// A saved one may stop to ask for its password in the desktop's own box.
 const SAVED_WAIT: Duration = Duration::from_secs(120);
+/// All of `in_use` together may take this long: a window is waiting for it.
+const IN_USE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Security {
@@ -86,6 +89,46 @@ pub struct Link {
     pub interface: Option<String>,
     pub ipv4: Option<String>,
     pub router: Option<String>,
+}
+
+/// What NetworkManager already knows about reaching the internet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Online {
+    Full,
+    SignIn,
+    Limited,
+    Offline,
+    /// A connection is up, but NetworkManager's own check is off, so "full" would be a guess.
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Via {
+    /// The network's name.
+    Wifi(String),
+    Cable,
+    /// A VPN, WireGuard, a bridge, a phone modem, or a connection that went away while being read.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InUse {
+    pub online: Online,
+    /// What the primary connection goes through. None when there is no primary connection.
+    pub via: Option<Via>,
+}
+
+pub fn status_words(now: &InUse) -> String {
+    match (&now.online, &now.via) {
+        (Online::Full, Some(Via::Wifi(name))) => format!("Connected to {name}"),
+        (Online::Full, Some(Via::Cable)) => "Connected by cable".into(),
+        (Online::Full, _) => "Connected".into(),
+        (Online::SignIn, _) => "Sign-in needed".into(),
+        (Online::Limited, _) => "No internet found".into(),
+        (Online::Offline, _) => "Not connected".into(),
+        // Nothing was checked, so nothing is said.
+        (Online::Unchecked, _) => String::new(),
+    }
 }
 
 /// The band and the channel of a frequency in MHz (IEEE 802.11 channel numbers).
@@ -351,11 +394,16 @@ impl Nm {
     }
 
     fn connection(&self) -> zbus::Result<Connection> {
+        self.connection_within(Duration::from_secs(90))
+    }
+
+    /// `limit` is how long each call may take.
+    fn connection_within(&self, limit: Duration) -> zbus::Result<Connection> {
         let builder = match &self.bus {
             Some(a) => Builder::address(a.as_str())?,
             None => Builder::system()?,
         };
-        builder.method_timeout(Duration::from_secs(90)).build()
+        builder.method_timeout(limit).build()
     }
 
     fn proxy<'a>(conn: &Connection, path: &str, iface: &'static str) -> zbus::Result<Proxy<'a>> {
@@ -402,6 +450,71 @@ impl Nm {
             link.router = ip.get_property("Gateway").ok().and_then(text);
         }
         Some(link)
+    }
+
+    /// Which connection is in use and whether it reaches the internet. Only reads: no scan and no
+    /// new check. An error means "not known", never "offline".
+    pub fn in_use(&self) -> zbus::Result<InUse> {
+        self.in_use_within(IN_USE_WAIT)
+    }
+
+    fn in_use_within(&self, limit: Duration) -> zbus::Result<InUse> {
+        let (tx, rx) = mpsc::channel();
+        let nm = self.clone();
+        // On a thread of its own, so that the limit is for all the calls together.
+        std::thread::spawn(move || { let _ = tx.send(nm.read_in_use(limit)); });
+        rx.recv_timeout(limit).unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()))
+    }
+
+    fn read_in_use(&self, limit: Duration) -> zbus::Result<InUse> {
+        let conn = self.connection_within(limit)?;
+        let manager = Self::proxy(&conn, NM_PATH, NM)?;
+        let mut online = match manager.get_property::<u32>("Connectivity")? {
+            4 => Online::Full,
+            3 => Online::Limited,
+            2 => Online::SignIn,
+            1 => Online::Offline,
+            // Not known: NetworkManager's own state says how far it got.
+            _ => match manager.get_property::<u32>("State")? {
+                70 => Online::Full,
+                50 | 60 => Online::Limited,
+                _ => Online::Offline,
+            },
+        };
+        // nizhod's rule (dns.rs): without NetworkManager's own check its "full" says nothing about the
+        // internet. A property that cannot be read counts as on.
+        let on = |name| manager.get_property::<bool>(name).unwrap_or(true);
+        if online == Online::Full && !(on("ConnectivityCheckAvailable") && on("ConnectivityCheckEnabled")) {
+            online = Online::Unchecked;
+        }
+        let primary: OwnedObjectPath = manager.get_property("PrimaryConnection")?;
+        let via = (primary.as_str() != "/").then(|| Self::via(&conn, primary.as_str()).unwrap_or(Via::Other));
+        Ok(InUse { online, via })
+    }
+
+    /// None for everything that is neither a cable nor a named Wi-Fi network.
+    fn via(conn: &Connection, active: &str) -> Option<Via> {
+        let active = Self::proxy(conn, active, ACTIVE).ok()?;
+        // The type comes first: a VPN can list the cable's device as its own.
+        if active.get_property::<bool>("Vpn").ok()? { return None; }
+        let kind: String = active.get_property("Type").ok()?;
+        let devices: Vec<OwnedObjectPath> = active.get_property("Devices").ok()?;
+        let device = devices.first()?.as_str();
+        match kind.as_str() {
+            "802-3-ethernet" => {
+                let of: u32 = Self::proxy(conn, device, DEVICE).ok()?.get_property("DeviceType").ok()?;
+                (of == 1).then_some(Via::Cable)
+            }
+            "802-11-wireless" => {
+                let point: OwnedObjectPath = Self::proxy(conn, device, WIRELESS).ok()?.get_property("ActiveAccessPoint").ok()?;
+                let ssid: Vec<u8> = Self::proxy(conn, point.as_str(), AP).ok()?.get_property("Ssid").ok()?;
+                // Network names come from strangers.
+                let name = nizho_shell_common::plain_text(&String::from_utf8_lossy(&ssid));
+                let name = name.trim();
+                (!name.is_empty()).then(|| Via::Wifi(name.to_string()))
+            }
+            _ => None,
+        }
     }
 
     /// Saved Wi-Fi profiles (not hotspots): name bytes and object path.
