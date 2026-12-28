@@ -68,15 +68,16 @@ class Callers(unittest.TestCase):
     def test_a_stopped_install_is_named_before_a_missing_key(self):
         """27 December 2026: an install that stopped while partitioning was reported as a missing TPM key."""
         text = (ROOT / "scripts/live-iso/whole-disk.sh").read_text()
-        block = re.search(r'^if \[ "\$BASE" = window \]; then\n  if grep -rqF -e "\$PIN".*?(?=^if grep -q "verify FAILED")', text, re.S | re.M)
+        block = re.search(r'^if \[ "\$ENC" = yes \]; then\n  if grep -rqF -e "\$PIN".*?(?=^if grep -q "verify FAILED")', text, re.S | re.M)
         self.assertIsNotNone(block, "whole-disk.sh does not look at the install log")
 
         def said(rc, log):
-            with tempfile.TemporaryDirectory() as d:
+            with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as w:
                 Path(d, "install.log").write_text(log)
                 Path(d, "window.err").write_text("Device or resource busy")
-                script = 'fail() { echo "$1"; exit 1; }\n' + block[0] + "echo fine"
-                env = {"PATH": "/usr/bin:/bin", "BASE": "window", "PIN": "482915", "OUT": d, "W": d + "/none", "rc": str(rc)}
+                script = 'fail() { echo "$1"; exit 1; }\npass() { :; }\n' + block[0] + "echo fine"
+                Path(w, "recovery-key").write_text("cbdefghi-jklnrtuv")
+                env = {"PATH": "/usr/bin:/bin", "BASE": "window", "ENC": "yes", "PIN": "482915", "OUT": d, "W": w, "rc": str(rc)}
                 return subprocess.run(["bash", "-euc", script], env=env, capture_output=True, text=True).stdout.strip()
 
         tried = "$ NEWPIN=… systemd-cryptenroll --tpm2-with-pin=yes /dev/vdb3\n"

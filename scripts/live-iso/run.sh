@@ -1,7 +1,7 @@
 #!/bin/bash
 # run.sh ISO OUT LAYOUT: the live ISO's end-to-end test for one disk layout (run as root, needs KVM and
 # vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see scripts/esp/layouts.sh),
-# optionally with -sboff appended (Secure Boot off); or erase or window, which erase a whole disk (whole-disk.sh:
+# optionally with -sboff appended (Secure Boot off); or erase, erase-plain or window, which erase a whole disk (whole-disk.sh:
 # steps 2 to 5 are for the others).
 #  1. builds the layout (windows-disk.sh) with a fake Windows (the UEFI Shell, signed with a throwaway db
 #     key that sign-fake-windows.sh put into the Secure Boot variables), boots the live ISO with Secure Boot
@@ -40,7 +40,8 @@ case "$BASE" in
   win260)        KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win512)        KNOBS=(DISK_SIZE=80G ESP_MB=512); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   two-esp)       KNOBS=(DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=); MODE=new; NPARTS=5; PBEFORE=5 ;;
-  erase|window)  KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=erase; NPARTS=4 ;;
+  erase|erase-plain|window)
+                 KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=erase; NPARTS=4 ;;
   *) echo "unknown layout $LAYOUT" >&2; exit 2 ;;
 esac
 # hp100 is the layout that also tests the TPM with a PIN and the recovery key; the others use a passphrase.
