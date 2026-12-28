@@ -29,6 +29,7 @@ not. This list is not complete.
 - Hotel or college sign-in pages on Wi-Fi.
 - College or office Wi-Fi that asks for a user name. The Wi-Fi page in Settings has the fields for it.
 - The developer container (`nizho-dev`) on a running Nizho.
+- The start menu with pictures on real computers. It was tried in a virtual machine.
 - Going back after a bad update, and the message that follows, on a Nizho image.
 - [Resetting a forgotten password](PASSWORD-RESET.md).
 - Sleep, battery life and most hardware. See [HARDWARE.md](HARDWARE.md).

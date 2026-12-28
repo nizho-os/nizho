@@ -1,0 +1,28 @@
+# ostree writes the start menu's entries again when it puts an update in place, at the end of the
+# shutdown, and also when you go back a version. They then have long names and no pictures. This runs
+# right after it, so the next start already shows the new names. If it does not run (power cut), GRUB
+# shows its text menu once and works; nizho-grub-theme.service puts the names right at that start.
+[Unit]
+Description=Name the versions in the start menu
+ConditionPathExists=/run/ostree-booted
+ConditionPathIsDirectory=/boot/grub2
+DefaultDependencies=no
+RequiresMountsFor=/sysroot /boot
+After=local-fs.target
+# Units stop in the opposite order: started before ostree-finalize-staged.service, this stops after it.
+# These are the lines that unit has itself.
+Before=ostree-finalize-staged.service final.target
+Conflicts=final.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# It takes under a second. A broken drive must not hold up the shutdown.
+TimeoutStopSec=30s
+# See nizho-grub-theme.service for the lines below.
+PrivateMounts=yes
+ExecStop=/bin/sh -c 'touch /boot/grub2/.nizho-w 2>/dev/null && rm -f /boot/grub2/.nizho-w || mount -o remount,rw /boot; exec /usr/libexec/nizho-grub-theme'
+ExecStopPost=-/bin/sh -c '[ "$SERVICE_RESULT" = success ] || fsfreeze --unfreeze /boot'
+
+[Install]
+WantedBy=multi-user.target

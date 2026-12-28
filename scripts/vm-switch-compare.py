@@ -28,6 +28,7 @@ RULES = [
     (r"^setup\.sudoers-d$", "after", "the two ArkaOS setup sudo rules are moved aside on Nizho", None),
     (r"^disk\.(cmdline|kargs)$", "after", "Nizho's own boot options (the argument lists differ in name and content)", None),
     (r"^boot\.grub-theme$", "after", "Nizho's boot menu theme", None),
+    (r"^boot\.grub-custom$", "both", "Nizho calls the Windows line Windows Boot Manager; the line starts the same file", None),
     (r"^boot\.entries$", "both", "both systems are listed while ArkaOS is kept as the previous system", None),
     (r"^net\.default-zone$", "after", "the default firewall zone is named nizho instead of arkaos", r"^nizho$"),
     (r"^net\.nizho-zone-open$", "after", "the nizho zone stays closed: ArkaOS's openings are listed in manifest.json, not carried over (mdns is not carried over; Nizho's settings have no switch for it yet)", r"^$"),

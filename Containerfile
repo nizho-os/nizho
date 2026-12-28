@@ -787,9 +787,11 @@ RUN plymouth-set-default-theme nizho && \
     mkdir -p /usr/lib/bootc/kargs.d && \
     printf 'kargs = ["rhgb", "quiet", "plymouth.ignore-serial-consoles"]\n' > /usr/lib/bootc/kargs.d/10-nizho-splash.toml
 
-# The boot menu: shown for 5 s, centred, in the Nizho theme (desktop/grub-theme-nizho). New installs
-# get the drop-in in grub.cfg; nizho-grub-theme.service copies the theme to /boot and updates the
-# block on machines installed earlier (bootupd never rewrites grub.cfg on updates).
+# The start menu: shown for 5 s, in the Nizho theme (desktop/grub-theme-nizho). New installs get the
+# drop-ins in grub.cfg; nizho-grub-theme.service copies the theme to /boot, names the lines and updates
+# the blocks on machines installed earlier (bootupd never rewrites grub.cfg on updates).
+# nizho-start-menu-names.service names the lines again at shutdown, after ostree wrote them for an update,
+# and nizho-start-menu-names.path as soon as you go back a version.
 COPY desktop/grub-theme-nizho/12_nizho_menu.cfg /usr/lib/bootupd/grub2-static/configs.d/12_nizho_menu.cfg
 # Windows (custom.cfg) directly after the Nizho entries: 12_nizho_menu.cfg lists custom.cfg, and
 # our copy of bootupd's 41_custom.cfg then skips it. The check stops the build if bootupd ever
@@ -800,8 +802,13 @@ COPY desktop/grub-theme-nizho/41_custom.cfg /usr/lib/bootupd/grub2-static/config
 COPY --from=grub-theme-builder /out/ /usr/lib/nizho/grub-theme/
 COPY desktop/grub-theme-nizho/nizho-grub-theme /usr/libexec/nizho-grub-theme
 COPY desktop/grub-theme-nizho/nizho-grub-theme.service /usr/lib/systemd/system/nizho-grub-theme.service
-# Keep kernel and udev chatter off the boot screen.
-RUN systemctl enable nizho-grub-theme.service && \
+COPY desktop/grub-theme-nizho/nizho-start-menu-names.service desktop/grub-theme-nizho/nizho-start-menu-names.path /usr/lib/systemd/system/
+# The program asks grub2-script-check before it writes a GRUB file, so an image without it must not be built. A new
+# install takes the two drop-ins as they are, so they are checked here.
+# The second file keeps kernel and udev chatter off the boot screen.
+RUN command -v grub2-script-check && command -v fsfreeze && \
+    systemctl enable nizho-grub-theme.service nizho-start-menu-names.service nizho-start-menu-names.path && \
+    for f in 12_nizho_menu 41_custom; do grub2-script-check /usr/lib/bootupd/grub2-static/configs.d/$f.cfg || exit 1; done && \
     printf 'kargs = ["loglevel=3", "rd.udev.log_level=3"]\n' > /usr/lib/bootc/kargs.d/11-nizho-quiet.toml
 
 # Fedora 44's KDE enables its own first-run wizard (plasma-setup) on top of

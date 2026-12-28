@@ -118,14 +118,31 @@ disk PIN" (or passphrase) the desktop opens without the login screen, so a missi
 alone is no fault.
 
 1. Hold the power button until the computer turns off. Turn it on again.
-2. When the boot menu appears, pick the second entry with the arrow keys and press Enter. That is
-   the previous version. If no menu appears, turn the computer on again and press Esc several
-   times as soon as it starts.
+2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. It is the second
+   line, which can also say "Another version" or, in a plain text menu, have a longer name.
+   If no menu appears, turn the computer on again and press Esc several times as soon as it starts.
 3. If the previous version starts, sign in if it asks you to, open Updates and choose "Use the previous version after
    restart". Without this step the next start uses the broken version again.
 
-Step 2 depends on the boot menu showing both versions. This path has not been written up as tested
+Step 2 depends on the start menu showing both versions. This path has not been written up as tested
 on a Nizho install.
+
+What the lines of the start menu mean:
+
+| Line | What it starts |
+|---|---|
+| Nizho | The version this computer uses. It starts by itself after 5 seconds. |
+| Previous version | An older version that is still on the disk. |
+| Newer version | After going back: the version you came from. |
+| Another version | Another version on the disk, when Nizho can't tell which is older, or while one of them does not have this start menu yet. When there are more, their names on the right tell them apart. |
+| Windows | Windows Boot Manager, if Windows is on this computer. |
+| Firmware settings | The computer's own settings (BIOS). |
+
+The exact name of the chosen line is on its right. A plain text menu works the same way. You see it at the
+first start after installing, when the power went off while an update was put in place, and when the
+pictures are missing. After a power cut the names can be out of date once. The first line is still the one that
+starts by itself, and the menu puts itself right at that start if there is
+room in /boot. The start menu was tried in a virtual machine, not on real computers yet.
 
 **The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
 gestures can do this, because they run inside the desktop. To turn them off:
@@ -141,7 +158,7 @@ gestures can do this, because they run inside the desktop. To turn them off:
 4. Type `systemctl reboot` and press Enter.
 
 Your choices under Settings › Devices › Touchpad then have no effect, and three fingers up and down do nothing (with more than
-one row of desktops they change the row). KWin's own gestures stay. The same line with `true` turns ours on again. If it does not help, start the previous version in the boot menu, as above.
+one row of desktops they change the row). KWin's own gestures stay. The same line with `true` turns ours on again. If it does not help, start the previous version in the start menu, as above.
 
 Not tried in a VM or on a laptop yet. Only the setting itself was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).
 
