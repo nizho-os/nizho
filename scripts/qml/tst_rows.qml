@@ -26,7 +26,7 @@ TestCase {
         compare(Rows.singleOut(st), "")
     }
     function test_dns_needing_attention_alone_is_named_without_claiming_it_is_off() {
-        var vals = ["Plaintext", "Degraded", "ForcedPlaintext", "PausedForSignIn", "ServerUnreachable"]
+        var vals = ["Plaintext", "Degraded", "PausedForSignIn", "ServerUnreachable"]
         for (var i = 0; i < vals.length; i++) {
             var st = all(Rows.CONFIGURED)
             st[0] = Rows.stateOf("dns", vals[i])
@@ -43,5 +43,66 @@ TestCase {
         compare(Rows.singleOut(st), "")
         st[5] = "Not recently checked"
         compare(Rows.singleOut(st), "")
+    }
+    // What nizhod says about the choices a person made (the Settings property).
+    function state(id, value, entries) {
+        for (var i = 0; i < Rows.ROWS.length; i++) if (Rows.ROWS[i].id === id) return Rows.stateWith(Rows.ROWS[i], value, Rows.entries(entries))
+    }
+    function dns(more) {
+        var e = { id: "dns", chosen: "yes", here: "typed", here_own: "192.168.1.5", encrypted: "no", test: "answered" }
+        for (var k in more) e[k] = more[k]
+        return e
+    }
+    function test_a_choice_is_changed_and_no_fault() {
+        var name = { id: "hostname", chosen: "yes", in_use: "asha-laptop" }
+        compare(state("hostname", true, [name]), "Changed from default")
+        compare(state("hostname", true, [{ id: "hostname", chosen: "no" }]), Rows.CONFIGURED)
+        // No usable name, or a service that does not say.
+        compare(state("hostname", false, [name]), Rows.ATTENTION)
+        compare(state("hostname", undefined, [name]), Rows.UNAVAILABLE)
+        compare(state("hostname", true, undefined), Rows.CONFIGURED)
+        compare(state("firewall", true, [name]), Rows.CONFIGURED)
+        compare(state("dns", "Encrypted", [dns({ encrypted: "yes" })]), "Changed from default")
+        compare(state("dns", "ForcedPlaintext", [dns({})]), "Changed, not encrypted")
+        compare(state("dns", "ForcedPlaintext", [dns({ here: "allowed" }), dns({ encrypted: "yes" })]), "Changed, not encrypted")
+        // The server does not answer; it is not asked here; a VPN's is; an older service.
+        compare(state("dns", "ForcedPlaintext", [dns({ test: "failed" })]), Rows.ATTENTION)
+        compare(state("dns", "Encrypted", [dns({ here: "", here_own: "" })]), Rows.CONFIGURED)
+        compare(state("dns", "VpnDns", [dns({})]), Rows.VPN_DNS)
+        compare(state("dns", "Plaintext", [dns({})]), Rows.ATTENTION)
+        // Allowed by the person, also when the service does not say where: a choice, as in Settings.
+        compare(state("dns", "ForcedPlaintext", []), "Changed, not encrypted")
+        compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", test: "answered" }]), "Changed, not encrypted")
+        compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", test: "failed" }]), Rows.ATTENTION)
+        // Asked beside a VPN that brings its own DNS server.
+        compare(state("dns", "ForcedPlaintext", [{ id: "dns", chosen: "yes", here: "allowed", own: "192.168.1.1", beside_vpn: "yes" }]), Rows.ATTENTION)
+    }
+    function test_changed_is_counted_apart() {
+        var st = all(Rows.CONFIGURED)
+        compare(Rows.level(st), "ok")
+        compare(Rows.words(st), "6 of 6 settings in place")
+        st[2] = Rows.CHANGED
+        compare(Rows.level(st), "changed")
+        compare(Rows.words(st), "5 of 6 in place, 1 changed")
+        compare(Rows.singleOut(st), "")
+        // Something that needs attention is named, whatever was changed.
+        st[5] = Rows.ATTENTION
+        compare(Rows.level(st), "partial")
+        compare(Rows.words(st), "4 of 6 in place, 1 changed, 1 needs attention")
+        compare(Rows.singleOut(st), "Firewall")
+        st[1] = Rows.ATTENTION
+        compare(Rows.words(st), "3 of 6 in place, 1 changed, 2 need attention")
+        st[2] = Rows.CONFIGURED
+        compare(Rows.words(st), "4 of 6 in place")
+        st = all(Rows.CONFIGURED); st[0] = Rows.VPN_DNS; st[2] = Rows.CHANGED_PLAIN
+        compare(Rows.level(st), "partial")
+    }
+    function test_the_choices_arrive_wrapped_or_not() {
+        var plain = [{ id: "hostname", chosen: "yes" }]
+        compare(Rows.entries(plain)[0].chosen, "yes")
+        compare(Rows.entries([{ id: { value: "hostname" }, chosen: { value: "yes" } }])[0].chosen, "yes")
+        compare(Rows.entries({ value: plain })[0].id, "hostname")
+        compare(Rows.entries(undefined).length, 0)
+        compare(Rows.entries("x").length, 0)
     }
 }

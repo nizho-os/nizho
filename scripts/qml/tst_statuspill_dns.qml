@@ -12,9 +12,9 @@ TestCase {
         verify(Rows.stateOf("dns", "VpnDns") !== Rows.ATTENTION)
     }
 
-    function test_the_other_values_are_unchanged() {
+    function test_the_other_values_have_their_words() {
         compare(Rows.stateOf("dns", "Encrypted"), Rows.CONFIGURED)
-        compare(Rows.stateOf("dns", "ForcedPlaintext"), Rows.ATTENTION)
+        compare(Rows.stateOf("dns", "ForcedPlaintext"), Rows.CHANGED_PLAIN)
         compare(Rows.stateOf("dns", "ServerUnreachable"), Rows.ATTENTION)
         compare(Rows.stateOf("dns", "Offline"), Rows.UNAVAILABLE)
         compare(Rows.stateOf("dns", "something new"), Rows.UNAVAILABLE)
