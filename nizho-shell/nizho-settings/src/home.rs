@@ -197,8 +197,10 @@ const REMOTE_STATE: &str = "/etc/nizho/remote-login";
 const REMOTE_DROPIN: &str = "/etc/ssh/sshd_config.d/10-nizho-remote-login.conf";
 
 /// Reading the status needs no password: the state file and the sshd drop-in are readable by everyone.
+/// Tests set NIZHO_REMOTE_LOGIN_STATE to a file of their own.
 pub fn remote_status() -> Remote {
-    let on = std::fs::read_to_string(REMOTE_STATE).map(|t| t.trim() == "on").unwrap_or(false);
+    let state = std::env::var("NIZHO_REMOTE_LOGIN_STATE").ok().filter(|s| !s.is_empty());
+    let on = std::fs::read_to_string(state.as_deref().unwrap_or(REMOTE_STATE)).map(|t| t.trim() == "on").unwrap_or(false);
     let passwords = std::fs::read_to_string(REMOTE_DROPIN)
         .map(|t| t.lines().any(|l| l.trim() == "PasswordAuthentication yes")).unwrap_or(false);
     let timer = Command::new("systemctl").args(["is-active", "--quiet", "nizho-remote-login-off.timer"])

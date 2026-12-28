@@ -2443,20 +2443,20 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
     group.add(&keys);
     group.add(&key_entry);
 
-    let refresh = {
+    let read = || (home::remote_status(), home::networks().is_some_and(|n| home::any_home(&n)),
+                   std::fs::read_to_string(home::authorized_keys()).map(|t| home::count_keys(&t)).unwrap_or(0));
+    let show = {
         let (main, passwords, hour, keys) = (main.clone(), passwords.clone(), hour.clone(), keys.clone());
-        move |msg: Option<String>| {
-            let r = home::remote_status();
-            let any_home = home::networks().is_some_and(|n| home::any_home(&n));
+        move |(r, any_home, n): (home::Remote, bool, usize), msg: Option<String>| {
             main.set_active(r.on);
             main.set_subtitle(&msg.unwrap_or_else(|| home::remote_subtitle(r, any_home)));
             passwords.set_active(r.passwords);
             hour.set_active(r.timer);
             // The choices apply when remote login is turned on; while it is on they change it.
-            let n = std::fs::read_to_string(home::authorized_keys()).map(|t| home::count_keys(&t)).unwrap_or(0);
             keys.set_subtitle(&home::keys_subtitle(n));
         }
     };
+    let refresh = { let show = show.clone(); move |msg: Option<String>| show(read(), msg) };
     refresh(None);
 
     // One handler for all three switches: whatever changed, ask the helper for the state the switches show.
@@ -2506,6 +2506,22 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
         let apply = apply.clone();
         row.connect_active_notify(move |_| apply());
     }
+
+    // Read again each time this is shown: a network may have been marked as home on the Wi-Fi page, or
+    // remote login may have turned itself off after its hour.
+    group.connect_map(move |_| {
+        let (show, busy, main, passwords, hour) = (show.clone(), busy.clone(), main.clone(), passwords.clone(), hour.clone());
+        glib::spawn_future_local(async move {
+            let Ok(now) = gtk4::gio::spawn_blocking(read).await else { return };
+            // Not while a change is on its way, and showing what was read is not a change itself.
+            if busy.replace(true) { return; }
+            let chosen = (!now.0.on && !main.is_active()).then(|| (passwords.is_active(), hour.is_active()));
+            show(now, None);
+            // Options chosen before turning on stay as chosen.
+            if let Some((pw, h)) = chosen { passwords.set_active(pw); hour.set_active(h); }
+            busy.set(false);
+        });
+    });
 
     let refresh_keys = refresh.clone();
     key_entry.connect_apply(move |entry| {
@@ -3343,6 +3359,57 @@ mod sidebar_tests {
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON);
         window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn remote_login_is_read_again_each_time_it_is_shown() {
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-remote-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = |home: &str| backup::stand_in(&dir.join("home"), &format!("#!/bin/sh\nprintf '1\\twifi\\t{home}\\tyes\\tyes\\tCafe\\n'\n"));
+        let (state, calls) = (dir.join("state"), dir.join("calls"));
+        backup::stand_in(&dir.join("remote"), &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()));
+        mark("no");
+        std::fs::write(&state, "on\n").unwrap();
+        std::env::set_var("NIZHO_REMOTE_LOGIN_STATE", &state);
+        std::env::set_var("NIZHO_REMOTE_LOGIN_HELPER", dir.join("remote"));
+        std::env::set_var("NIZHO_HOME_NETWORK_HELPER", dir.join("home"));
+        let app = adw::Application::builder().application_id("org.nizho.settings.test").build();
+        let window = adw::ApplicationWindow::builder().application(&app).default_width(876).default_height(620).build();
+        let group = remote_login_group(&window);
+        let mut all = Vec::new();
+        descendants(group.upcast_ref(), &mut all);
+        let rows: Vec<_> = all.into_iter().filter_map(|w| w.downcast::<adw::SwitchRow>().ok()).collect();
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let show_again = || {
+            window.set_content(None::<&gtk4::Widget>);
+            settle();
+            window.set_content(Some(&group));
+            settle();
+        };
+        window.present();
+        show_again();
+        let away = format!("{}{}", home::REMOTE_ON_KEYS, home::REMOTE_NO_HOME);
+        assert_eq!(rows[0].subtitle().unwrap(), away);
+        mark("yes");
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), home::REMOTE_ON_KEYS);
+        mark("no");
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), away);
+
+        // It turned itself off; an option chosen since then stays.
+        std::fs::write(&state, "off\n").unwrap();
+        show_again();
+        assert_eq!(rows[0].subtitle().unwrap(), home::REMOTE_OFF);
+        assert!(!rows[0].is_active());
+        rows[2].set_active(true);
+        show_again();
+        assert!(rows[2].is_active());
+        assert!(!calls.exists(), "showing the state changed it: {:?}", std::fs::read_to_string(&calls));
+        window.destroy();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
