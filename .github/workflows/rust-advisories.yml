@@ -1,0 +1,29 @@
+name: Rust library reports
+
+# Fails when a library in one of our Cargo.lock files has a known security report. Nothing is changed by it.
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    paths:
+      - "**/Cargo.lock"
+      - "scripts/check-rust-advisories.py"
+      - "scripts/test-rust-advisories.py"
+      - ".github/workflows/rust-advisories.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reports:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - name: Test the check itself
+        run: python3 -I scripts/test-rust-advisories.py
+      - name: Look for known security reports
+        run: python3 -I scripts/check-rust-advisories.py
