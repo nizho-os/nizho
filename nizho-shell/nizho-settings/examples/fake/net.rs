@@ -48,6 +48,10 @@ pub struct Wifi {
     /// NetworkManager says that the network in use has no internet. `asked` counts the checks.
     pub dead: std::sync::atomic::AtomicBool,
     pub asked: std::sync::atomic::AtomicU32,
+    /// The line is back, and NetworkManager finds out only when it is asked to look.
+    pub back: std::sync::atomic::AtomicBool,
+    /// NetworkManager gives no answer when it is asked to look.
+    pub mute: std::sync::atomic::AtomicBool,
     /// Says that another program changed the connection. None while nobody listens.
     pub tell: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
@@ -55,7 +59,7 @@ pub struct Wifi {
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), home: Mutex::new((true, None)), marked: Mutex::new(Marked::Now), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), tell: Mutex::default() }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), home: Mutex::new((true, None)), marked: Mutex::new(Marked::Now), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), mute: Default::default(), back: Default::default(), tell: Mutex::default() }
     }
 
     fn wait(&self) {
@@ -130,10 +134,13 @@ impl WifiBackend for Wifi {
     fn settled(&self) {
         self.wait();
     }
-    fn wants_sign_in(&self) -> bool {
+    fn wants_sign_in(&self) -> Option<bool> {
         self.wait();
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.portal.load(std::sync::atomic::Ordering::SeqCst)
+        if self.back.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.dead.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        (!self.mute.load(std::sync::atomic::Ordering::SeqCst)).then(|| self.portal.load(std::sync::atomic::Ordering::SeqCst))
     }
     fn changes(&self, to: std::sync::mpsc::Sender<()>) -> Option<Box<dyn Send>> {
         self.tell.lock().unwrap().replace(to);

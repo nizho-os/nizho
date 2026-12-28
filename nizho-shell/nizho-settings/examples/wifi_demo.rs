@@ -104,7 +104,7 @@ impl wifi::Backend for Made {
     fn connect_saved(&self, _: &str) -> Outcome { self.answer() }
     fn look(&self) -> Result<wifi::Read, ()> { Ok(wifi::Read { saved: None, ..self.read()? }) }
     fn settled(&self) {}
-    fn wants_sign_in(&self) -> bool { false }
+    fn wants_sign_in(&self) -> Option<bool> { Some(false) }
     fn changes(&self, _: std::sync::mpsc::Sender<()>) -> Option<Box<dyn Send>> { None }
     fn disconnect(&self) -> Result<(), String> { Ok(()) }
     fn forget(&self, _: &str) -> Result<(), String> { Ok(()) }

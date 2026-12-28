@@ -256,6 +256,8 @@ struct World {
     no_card: bool,
     /// How often CheckConnectivity was asked, and at which time a sign-in counts as done (0: never).
     checks: u32,
+    /// CheckConnectivity ends with an error.
+    check_fails: bool,
     signed_at: u32,
     /// An active connection that is not the primary one: its NMActiveConnectionState (0: none).
     joined: u32,
@@ -431,8 +433,9 @@ impl FakeManager {
     }
     #[zbus(property)]
     fn connectivity_check_uri(&self) -> String { "http://check.example/hotspot.txt".into() }
-    async fn check_connectivity(&self, #[zbus(connection)] conn: &zbus::Connection) -> u32 {
-        let takes = self.0.lock().unwrap().check_takes;
+    async fn check_connectivity(&self, #[zbus(connection)] conn: &zbus::Connection) -> zbus::fdo::Result<u32> {
+        let (takes, fails) = { let w = self.0.lock().unwrap(); (w.check_takes, w.check_fails) };
+        if fails { return Err(zbus::fdo::Error::Failed("no".into())); }
         pause(takes).await;
         let (signed, is) = {
             let mut w = self.0.lock().unwrap();
@@ -449,7 +452,7 @@ impl FakeManager {
             let found = HashMap::from([("Ip4Connectivity", Value::from(is))]);
             conn.emit_signal(None::<&str>, DEV, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(DEVICE, found, Vec::<&str>::new())).await.unwrap();
         }
-        is
+        Ok(is)
     }
 
     #[zbus(name = "AddAndActivateConnection2")]
@@ -722,12 +725,16 @@ fn asking_for_a_new_check_reaches_networkmanager() {
     let world: Shared = Default::default();
     let _fake = fake_nm(&bus, &world);
     let nm = Nm::on(&bus.address);
-    assert!(!nm.check_connectivity());
+    assert_eq!(nm.check_connectivity(), Some(false));
     assert_eq!(world.lock().unwrap().checks, 1);
+    // An error is no answer.
+    world.lock().unwrap().check_fails = true;
+    assert_eq!(nm.check_connectivity(), None);
+    world.lock().unwrap().check_fails = false;
     // A web page that wants a sign-in is what it says yes to.
     for (is, wanted) in [(1, false), (2, true), (3, false), (4, false)] {
         world.lock().unwrap().connectivity = is;
-        assert_eq!(nm.check_connectivity(), wanted, "{is}");
+        assert_eq!(nm.check_connectivity(), Some(wanted), "{is}");
     }
 }
 
@@ -744,7 +751,7 @@ fn a_sign_in_is_asked_of_the_wifi_card_and_not_of_the_whole_computer() {
         let mut w = world.lock().unwrap();
         (w.connectivity, w.card) = (all, Some(card));
         drop(w);
-        assert_eq!(nm.check_connectivity(), wanted, "{all} {card:?}");
+        assert_eq!(nm.check_connectivity(), Some(wanted), "{all} {card:?}");
         assert_eq!(nm.list_now().unwrap().unwrap().portal, wanted, "{all} {card:?}");
     }
     // Not connected any more: what was found before is not said.
@@ -848,7 +855,7 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
     assert_eq!(nm.join(b"Test Silent", Security::Open, &Secret::None, false, None), Outcome::NoAnswer);
     assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::Connected);
-    assert!(nm.check_connectivity());
+    assert_eq!(nm.check_connectivity(), Some(true));
     assert!(nm.list().unwrap().unwrap().portal);
     assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
     assert_eq!(nm.join(b"Test Weak", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);

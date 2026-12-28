@@ -655,6 +655,30 @@ mod tests {
             assert!(!said || backend.asked.load(SeqCst) > 0, "said before NetworkManager has looked");
             said
         });
+        // The line is back, and NetworkManager does not know it yet: the person asks for a new look.
+        backend.back.store(true, SeqCst);
+        backend.asked.store(0, SeqCst);
+        let mut all = Vec::new();
+        descendants(&root, &mut all);
+        all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+            .find(|b| b.tooltip_text().is_some_and(|t| t == "Look for networks again")).expect("again").emit_clicked();
+        until("the line to be back", &|| !words_of(&root).contains(NONE) && !backend.dead.load(SeqCst));
+        assert_eq!(backend.asked.load(SeqCst), 1);
+        backend.dead.store(true, SeqCst);
+
+        // A check that failed has not looked: nothing is said, and it is not asked again and again.
+        backend.mute.store(true, SeqCst);
+        backend.asked.store(0, SeqCst);
+        *backend.used.lock().unwrap() = Some("Hostel Block C");
+        tell();
+        until("a check", &|| backend.asked.load(SeqCst) > 0);
+        let from = std::time::Instant::now();
+        while from.elapsed() < std::time::Duration::from_secs(1) + *backend.slow.lock().unwrap() {
+            glib::MainContext::default().iteration(false);
+            assert!(!words_of(&root).contains(NONE), "said after a check that failed");
+        }
+        assert_eq!(backend.asked.load(SeqCst), 1);
+        backend.mute.store(false, SeqCst);
         backend.dead.store(false, SeqCst);
 
         // Off the screen nobody listens.

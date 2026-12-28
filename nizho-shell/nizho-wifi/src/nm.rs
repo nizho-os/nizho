@@ -898,8 +898,9 @@ impl Nm {
 
     /// Makes NetworkManager look again now whether the internet is there; left to itself it may take
     /// minutes to see that a sign-in page has been passed. True when the Wi-Fi network in use wants
-    /// a sign-in on a web page. Just after a join this can take a minute.
-    pub fn check_connectivity(&self) -> bool {
+    /// a sign-in on a web page. Just after a join this can take a minute. None when it gave no answer:
+    /// then it has not looked.
+    pub fn check_connectivity(&self) -> Option<bool> {
         let ask = || -> zbus::Result<bool> {
             let conn = self.connection()?;
             // Its answer is about the whole computer; the card says what was found through it.
@@ -907,7 +908,7 @@ impl Nm {
             let Some(device) = Self::wifi_device(&conn)? else { return Ok(false) };
             Ok(Self::reach(&Self::proxy(&conn, &device, DEVICE)?) == PORTAL)
         };
-        ask().unwrap_or(false)
+        ask().ok()
     }
 
     /// The Wi-Fi card's interface name.

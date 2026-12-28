@@ -88,7 +88,7 @@ pub trait Backend: Send + Sync {
     /// Waits until a network that was just joined is stored.
     fn settled(&self);
     /// Whether the network in use wants a sign-in on a web page. Can take a minute.
-    fn wants_sign_in(&self) -> bool;
+    fn wants_sign_in(&self) -> Option<bool>;
     fn disconnect(&self) -> Result<(), String>;
     fn forget(&self, profile: &str) -> Result<(), String>;
     fn set_home(&self, uuid: &str, on: bool) -> Result<home::Marked, String>;
@@ -151,7 +151,7 @@ impl Backend for System {
     fn settled(&self) {
         Nm::system().settled();
     }
-    fn wants_sign_in(&self) -> bool {
+    fn wants_sign_in(&self) -> Option<bool> {
         Nm::system().check_connectivity()
     }
     fn disconnect(&self) -> Result<(), String> {
@@ -480,8 +480,8 @@ struct Inner {
     /// Counts what was learnt about the connection beside a reading, which is then the older one.
     turns: Cell<u32>,
     /// The network in use for which NetworkManager has looked for the internet since it is up.
-    /// What it says before that is not an answer yet.
-    asked: RefCell<Option<String>>,
+    /// What it says before that is not an answer yet. False: asked, and it gave no answer.
+    asked: RefCell<Option<(String, bool)>>,
     asking: Cell<bool>,
     /// Counts the attempts to connect.
     tries: Cell<u32>,
@@ -583,8 +583,7 @@ impl Wifi {
         let weak = Rc::downgrade(&page.inner);
         page.inner.again.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
-                inner.said.replace(None);
-                Wifi { inner }.scan();
+                Wifi { inner }.look_again();
             }
         });
         let weak = Rc::downgrade(&page.inner);
@@ -999,7 +998,7 @@ impl Wifi {
     /// to look, beside the page: just after a join that can take a minute.
     fn ask_beyond(&self) {
         let used = self.used();
-        if *self.inner.asked.borrow() != used {
+        if self.inner.asked.borrow().as_ref().map(|a| &a.0) != used.as_ref() {
             self.inner.asked.replace(None);
         }
         let known = used.is_none() || self.inner.asked.borrow().is_some();
@@ -1009,16 +1008,23 @@ impl Wifi {
         let inner = self.inner.clone();
         glib::spawn_future_local(async move {
             let backend = inner.backend.clone();
-            let _ = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await;
-            Wifi { inner }.answered(used);
+            let looked = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await.ok().flatten().is_some();
+            Wifi { inner }.answered(used, looked);
         });
     }
 
-    /// NetworkManager has looked. What it found is in the next reading.
-    fn answered(&self, about: Option<String>) {
+    /// The person asked for a new look: at the networks, and beyond the one in use too.
+    fn look_again(&self) {
+        self.inner.said.replace(None);
+        self.inner.asked.replace(None);
+        self.scan();
+    }
+
+    /// NetworkManager has looked, or gave no answer. What it found is in the next reading.
+    fn answered(&self, about: Option<String>, looked: bool) {
         self.inner.asking.set(false);
         if self.used() == about {
-            self.inner.asked.replace(about);
+            self.inner.asked.replace(about.map(|about| (about, looked)));
         }
         self.look();
     }
@@ -1056,12 +1062,12 @@ impl Wifi {
         let inner = self.inner.clone();
         glib::spawn_future_local(async move {
             let backend = inner.backend.clone();
-            let wanted = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await.unwrap_or(false);
+            let wanted = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await.ok().flatten();
             let joined = key(&network);
-            Wifi { inner: inner.clone() }.answered(Some(joined.clone()));
+            Wifi { inner: inner.clone() }.answered(Some(joined.clone()), wanted.is_some());
             let here = matches!(inner.read.borrow().as_ref(), Some(Ok(read)) if read.listing.iter().flat_map(|l| &l.networks).any(|n| n.in_use && key(n) == joined));
             // Another attempt, or another network by now: this answer is not about it.
-            if !wanted || !here || inner.tries.get() != turn || inner.busy.borrow().is_some() {
+            if wanted != Some(true) || !here || inner.tries.get() != turn || inner.busy.borrow().is_some() {
                 return;
             }
             if opened && inner.selected.borrow().is_none() {
@@ -1250,7 +1256,7 @@ impl Wifi {
         if let Some(listing) = &mut read.listing {
             // An answer about the network before says nothing about this one.
             let used = listing.networks.iter().find(|n| n.in_use).map(key);
-            listing.no_internet &= used.is_some() && *inner.asked.borrow() == used;
+            listing.no_internet &= matches!((&*inner.asked.borrow(), &used), (Some((asked, true)), Some(used)) if asked == used);
         }
         // A saved entry that is gone has been forgotten: there is nothing to show about it.
         if let (Some(uuid), Some(saved)) = (selected.as_deref().and_then(|s| s.strip_prefix("saved:")), &read.saved) {
@@ -1308,10 +1314,7 @@ impl Wifi {
         }
         inner.message.replace(shape);
         let idle = busy.is_none();
-        let again = |page: &Wifi| page.button("Look for networks again", Kind::Ink, "again", idle, |page| {
-            page.inner.said.replace(None);
-            page.scan();
-        });
+        let again = |page: &Wifi| page.button("Look for networks again", Kind::Ink, "again", idle, Wifi::look_again);
         let large = |name: &str| parts::icon(name, 44, "ic-hi");
         let block = match condition {
             Page::Networks => None,
