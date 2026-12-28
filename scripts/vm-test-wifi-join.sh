@@ -70,6 +70,14 @@ drive() { as_user python3 -I "$DRIVER" "$@" 2>&1; }
 field() { printf '%s\n' "$2" | sed -n "s/^$1=//p" | tail -1; }        # name, what the driver printed
 ours()  { local u; for u in $(nmcli -g UUID,TYPE connection show | sed -n 's/:802-11-wireless$//p'); do
     [ "$(nmcli -g 802-11-wireless.ssid connection show uuid "$u" 2>/dev/null)" = "$NET" ] && printf '%s\n' "$u"; done; return 0; }
+# Which of the two made-up passwords a saved network has: right, wrong, or what came instead.
+which_password() { case $1 in "$PSK") echo right ;; "$WRONG") echo wrong ;; "") echo none ;; *) echo "another one" ;; esac; }
+saved_password() { # its UUID
+    local got code; got=$(nmcli -s -g 802-11-wireless-security.psk connection show uuid "$1" 2>/run/nzh-join-asked-nm); code=$?
+    if [ $code = 0 ]; then which_password "$got"; else echo "no answer (nmcli ended with $code: $(head -1 /run/nzh-join-asked-nm))"; fi; }
+password_in_file() { # its UUID
+    local file; [ -n "$1" ] || { echo "no network"; return; }; file=$(grep -lsF "uuid=$1" /etc/NetworkManager/system-connections/* /run/NetworkManager/system-connections/* | head -1)
+    if [ -n "$file" ]; then echo "$(which_password "$(sed -n 's/^psk=//p' "$file")") (${file%/*})"; else echo "no file"; fi; }
 one_ours()  { [ "$(ours | grep -c .)" = 1 ]; }
 forget()    { local u; for u in $(ours); do nmcli connection delete uuid "$u" >/dev/null 2>&1; done; }
 card_free() { [ "$(nmcli -g GENERAL.STATE device show $WL 2>/dev/null | cut -d' ' -f1)" = 30 ]; }
@@ -513,7 +521,13 @@ if [ -n "$(field refused "$OUT")" ]; then
     judge "$OUT" "right after wrong"
 else fail "the wrong password was not refused in words" "$OUT"; fi
 wait_for 10 one_ours && pass "one saved network" || fail "$(ours | grep -c .) saved networks of that name instead of one"
-[ "$(nmcli -s -g 802-11-wireless-security.psk connection show uuid "$(ours | head -1)" 2>/dev/null)" = "$PSK" ] && pass "it has the right password" || fail "the saved network does not have the right password"
+ID=$(ours | head -1); GOT=$(saved_password "$ID")
+if [ "$GOT" = right ]; then pass "it has the right password"
+else
+    # Failed once in six runs on 28 December, and the check did not say what it had read.
+    IN_FILE=$(password_in_file "$ID"); sleep 2
+    fail "the saved network does not have the right password" "read: $GOT; in its file: $IN_FILE" "2 s later: $(saved_password "$(ours | head -1)"); in its file: $(password_in_file "$ID")" "networks of that name: $(ours | grep -c .)"
+fi
 forget; wait_for 20 card_free || info "the card was not free after the network was removed"
 
 head_ "The check for the internet hangs (3)"
