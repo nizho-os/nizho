@@ -7,7 +7,7 @@
 use crate::home::{self, Address};
 use crate::netlist::{self, Group, NetList, Row};
 use crate::ondemand::{self, Click, End, OnDemand, Page};
-use crate::parts::{self, clean, Kind};
+use crate::parts::{self, Kind};
 use crate::phone;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -193,10 +193,7 @@ pub fn key(network: &Network) -> String {
 
 /// A network's name as it is shown. It comes from a stranger, and can hold nothing that shows.
 fn shown_name(name: &str) -> String {
-    match clean(name).trim() {
-        "" => "Unnamed network".into(),
-        name => name.into(),
-    }
+    nizho_shell_common::plain_name(name).unwrap_or_else(|| nm::UNNAMED.into())
 }
 
 fn open(security: Security) -> bool {
@@ -321,7 +318,7 @@ fn address_short(address: Option<&Address>) -> &'static str {
     }
 }
 
-fn network_row(n: &Network, portal: bool, no_internet: bool) -> Row {
+fn network_row(n: &Network, name: String, portal: bool, no_internet: bool) -> Row {
     let (icon, says) = signal(n.signal);
     let (kind, sub) = if n.in_use {
         let sub = if portal { nm::explain(Outcome::SignIn, n.security) } else if no_internet { nm::NO_INTERNET } else { "Connected" };
@@ -337,7 +334,7 @@ fn network_row(n: &Network, portal: bool, no_internet: bool) -> Row {
         key: key(n),
         kind,
         icon,
-        name: shown_name(&n.name),
+        name,
         sub,
         security: security_words(n.security).into(),
         signal: signal_word(n.signal),
@@ -375,14 +372,15 @@ pub fn groups(read: &Read, connecting: Option<&str>, said: Option<(&str, &str, b
     let portal = read.listing.as_ref().is_some_and(|l| l.portal);
     let no_internet = read.listing.as_ref().is_some_and(|l| l.no_internet);
     let off = read.listing.as_ref().is_some_and(|l| l.wifi_off);
+    let named = |in_use: bool| nm::shown_names(networks).into_iter().zip(networks).filter(move |(_, n)| n.in_use == in_use);
     let mut out = Vec::new();
     let mut add = |title, rows: Vec<Row>| {
         if !rows.is_empty() {
             out.push(Group { title, rows });
         }
     };
-    add(None, networks.iter().filter(|n| n.in_use).map(|n| network_row(n, portal, no_internet)).collect());
-    add(Some("Nearby"), networks.iter().filter(|n| !n.in_use).map(|n| network_row(n, portal, no_internet)).collect());
+    add(None, named(true).map(|(name, n)| network_row(n, name, portal, no_internet)).collect());
+    add(Some("Nearby"), named(false).map(|(name, n)| network_row(n, name, portal, no_internet)).collect());
     let saved = read.saved.as_deref().unwrap_or(&[]);
     add(Some("Cable"), saved.iter().filter(|s| s.wired).map(away_row).collect());
     let seen: Vec<&String> = networks.iter().filter_map(|n| read.ids.get(n.saved.as_ref()?)).collect();
@@ -1492,7 +1490,9 @@ impl Wifi {
 
     /// A network in range.
     fn network(&self, read: &Read, portal: bool, row: &str, n: &Network) {
-        let name = shown_name(&n.name);
+        // The same as in its row.
+        let all = read.listing.as_ref().map(|l| l.networks.as_slice()).unwrap_or(&[]);
+        let name = nm::shown_names(all).into_iter().zip(all).find(|(_, other)| key(other) == row).map_or_else(|| shown_name(&n.name), |(name, _)| name);
         let busy = self.inner.busy.borrow().is_some();
         let saved = saved_of(read, n).cloned();
         let retype = self.inner.retype.borrow().as_deref() == Some(row);

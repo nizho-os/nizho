@@ -800,6 +800,11 @@ mod tests {
         *backend.stranger.lock().unwrap() = Some("\n\u{202e} ");
         again();
         assert!(row("Unnamed network").is_mapped());
+        // One that only looks like another says so, in its row and in its details.
+        *backend.stranger.lock().unwrap() = Some("Hostel\u{3164} Block C");
+        again();
+        choose("Hostel Block C (2)");
+        assert_eq!(words_of(&root).matches("Hostel Block C (2)").count(), 2, "{}", words_of(&root));
 
         // What was typed for a network does not go to another kind of network that took its name.
         choose("Hostel Block C");

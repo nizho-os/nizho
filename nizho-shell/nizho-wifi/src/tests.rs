@@ -32,6 +32,31 @@ fn one_row_per_network_with_the_used_and_saved_ones_first() {
     assert_eq!(seen, [("c", 20), ("a", 40), ("b", 90)]);
 }
 
+#[test]
+fn names_that_look_alike_can_be_told_apart() {
+    let open = Security::Open;
+    let names = |networks: &[Network]| shown_names(networks);
+    // The saved one keeps its name, whatever the stranger's signal is; one name with two kinds of
+    // security is one name.
+    let (mine, twin) = (network("Cafe", 40, Security::Psk, false, true), network("Ca\u{3164}fe", 90, open, false, false));
+    let also = network("Cafe", 30, open, false, false);
+    assert_eq!(names(&[mine.clone(), twin.clone(), also.clone()]), ["Cafe", "Cafe (2)", "Cafe"]);
+    assert_eq!(names(&[twin.clone(), also, mine]), ["Cafe (2)", "Cafe", "Cafe"]);
+    // Two strangers do not swap when their place in the list does.
+    let other = network("Cafe\n", 50, open, false, false);
+    assert_eq!(names(&[twin.clone(), other.clone()]), ["Cafe (2)", "Cafe"]);
+    assert_eq!(names(&[other, twin]), ["Cafe", "Cafe (2)"]);
+    // A joiner, a variation sign, U+034F, a no-break space, two spaces.
+    let home = network("My Cafe", 40, Security::Psk, false, true);
+    for other in ["My Ca\u{200d}fe", "My Cafe\u{fe0f}", "My Ca\u{34f}fe", "My\u{a0}Cafe", "My  Cafe"] {
+        let shown = names(&[network(other, 90, open, false, false), home.clone()]);
+        assert_eq!(shown[1], "My Cafe");
+        assert!(shown[0].ends_with(" (2)"), "{shown:?}");
+    }
+    assert_eq!(names(&[network("MyCafe", 9, open, false, false), home])[0], "MyCafe");
+    assert_eq!(names(&[network("\u{200d}", 9, open, false, false), network("\n", 8, open, false, false)]), ["Unnamed network (2)", "Unnamed network"]);
+}
+
 fn peap(domain: &str, ca: Option<&str>) -> Enterprise {
     Enterprise { method: Method::Peap, identity: "student".into(), password: "pw".into(), domain: domain.into(),
                  ca_file: ca.map(Into::into), client_cert: None, client_key: None, key_password: String::new() }
@@ -1035,6 +1060,7 @@ fn a_network_name_is_plain_text_on_one_line() {
     assert_eq!(said(&format!("Ca{hidden}fe")), "Connected to Cafe");
     assert_eq!(said(hidden), "Connected");
     assert_eq!(said(" \n "), "Connected");
+    assert_eq!(said("\u{200d}\u{3164}"), "Connected");
     // The joiner a Tamil name needs stays.
     assert_eq!(said("மலர் இல்லம்\u{200d}"), "Connected to மலர் இல்லம்\u{200d}");
 }

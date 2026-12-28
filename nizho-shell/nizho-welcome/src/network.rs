@@ -626,13 +626,9 @@ impl Row {
     }
 }
 
-fn row(f: f64, width: i32, network: Network, first: bool) -> Row {
+fn row(f: f64, width: i32, network: Network, name: String, first: bool) -> Row {
     let l = |g, big| len(f, g, big);
     let way = way(network.security, network.saved.is_some());
-    let name = match plain_text(&network.name).trim() {
-        "" => "Unnamed network".to_string(),
-        name => name.to_string(),
-    };
 
     let inside = gtk4::Fixed::new();
     // The signs sit level with the name's middle at every text size. The name starts at a fixed
@@ -891,8 +887,9 @@ fn rule(left: i32) -> gtk4::Box {
 
 /// The list of networks, and its rows' own state.
 fn list(f: f64, width: i32, networks: Vec<Network>, next: &gtk4::Label, not_now: &gtk4::Button, go_on: GoOn, changed: Rc<dyn Fn()>) -> (gtk4::Box, Rc<Page>) {
+    let names = nm::shown_names(&networks);
     let signed_in_needed = networks.iter().position(|n| n.in_use);
-    let rows: Vec<Row> = networks.into_iter().enumerate().map(|(at, n)| row(f, width, n, at == 0)).collect();
+    let rows: Vec<Row> = names.into_iter().zip(networks).enumerate().map(|(at, (name, n))| row(f, width, n, name, at == 0)).collect();
     let list = gtk4::Box::new(Orientation::Vertical, 0);
     for r in &rows {
         list.append(&r.place);

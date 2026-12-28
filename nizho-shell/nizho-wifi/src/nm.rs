@@ -163,6 +163,35 @@ pub fn arrange(mut seen: Vec<Network>) -> Vec<Network> {
     seen
 }
 
+/// How a network's name is shown when nothing can be seen of it.
+pub const UNNAMED: &str = "Unnamed network";
+
+/// A name without what the eye does not see in it: joiners and variation signs, and which kind of
+/// space, or how many. Letters of different alphabets that look the same stay different.
+fn seen(name: &str) -> String {
+    let bare: String = name.chars()
+        .filter(|c| !matches!(c, '\u{034f}' | '\u{180b}'..='\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
+        .collect();
+    bare.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The networks' names as they are shown, in the same order. Names that differ only by signs that
+/// are not seen get a number; the one in use or saved keeps the plain name. Among strangers the
+/// order of the real names decides, so that a changing signal does not swap two of them.
+pub fn shown_names(networks: &[Network]) -> Vec<String> {
+    let names: Vec<String> = networks.iter().map(|n| nizho_shell_common::plain_name(&n.name).unwrap_or_else(|| UNNAMED.into())).collect();
+    let known = |ssid: &[u8]| networks.iter().any(|n| n.ssid == ssid && (n.in_use || n.saved.is_some()));
+    networks.iter().zip(&names).map(|(network, name)| {
+        let mut alike: Vec<&[u8]> = networks.iter().zip(&names).filter(|(_, other)| seen(other) == seen(name)).map(|(n, _)| n.ssid.as_slice()).collect();
+        alike.sort_by_key(|ssid| (!known(ssid), *ssid));
+        alike.dedup();
+        match alike.iter().position(|ssid| *ssid == network.ssid.as_slice()) {
+            None | Some(0) => name.clone(),
+            Some(at) => format!("{name} ({})", at + 1),
+        }
+    }).collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Method { Peap, Ttls, Tls }
 
@@ -570,9 +599,7 @@ impl Nm {
                 let point: OwnedObjectPath = Self::proxy(conn, device, WIRELESS).ok()?.get_property("ActiveAccessPoint").ok()?;
                 let ssid: Vec<u8> = Self::proxy(conn, point.as_str(), AP).ok()?.get_property("Ssid").ok()?;
                 // Network names come from strangers.
-                let name = nizho_shell_common::plain_text(&String::from_utf8_lossy(&ssid));
-                let name = name.trim();
-                (!name.is_empty()).then(|| Via::Wifi(name.to_string()))
+                nizho_shell_common::plain_name(&String::from_utf8_lossy(&ssid)).map(Via::Wifi)
             }
             _ => None,
         }
