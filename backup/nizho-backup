@@ -145,7 +145,7 @@ def reason_text(kind, repo, connected):
     return f"{what} {step.format(folder=os.path.basename(repo.rstrip('/')) or repo)}"
 
 
-DAMAGED = ("could be damaged", "invalid data returned", "ciphertext verification failed", "repository contains errors",
+DAMAGED = ("could be damaged", "invalid data returned", "ciphertext verification failed", "file is too short", "repository contains errors",
            "wrong hash returned", "hash mismatch", "unable to load index", "not found in repository")
 
 
@@ -1208,7 +1208,7 @@ def not_restored(stderr, staging, known=lambda paths: set()):
         path, why = next(((p, w) for p, w in reversed(cuts) if p in there or os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
         if not path or not path.startswith("/"):
             return None
-        if not why.lower().startswith(ONLY_LOOKS):
+        if not (why.lower().startswith(ONLY_LOOKS) and os.path.lexists(staging + path)):
             found[path] = f"{found[path]}; {why}" if path in found else why  # restic can name one file more than once
     return found if total and int(total[-1]) == lines else None
 

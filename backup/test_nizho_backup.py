@@ -186,6 +186,9 @@ class Rules(Env):
 
     def test_a_whole_file_whose_time_could_not_be_set_is_not_missing(self):
         said = "ignoring error for /t/Work/a.txt: UtimesNano: operation not permitted\nFatal: There were 1 errors\n"
+        self.assertEqual(list(nb.not_restored(said, self.tmp)), ["/t/Work/a.txt"])   # it is not there
+        os.makedirs(os.path.join(self.tmp, "t/Work"))
+        open(os.path.join(self.tmp, "t/Work/a.txt"), "w").close()
         self.assertEqual(nb.not_restored(said, self.tmp), {})
 
     def test_the_last_line_of_restic_cannot_steer_the_terminal(self):
