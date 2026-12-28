@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DIR = ROOT / "desktop/nizho-crest"
-SHARED = ["main.cpp", "CMakeLists.txt", "media.h", "media.cpp", "qml/Shell.qml", "qml/Motion.js", "qml/Contour.js",
+SHARED = ["main.cpp", "CMakeLists.txt", "media.h", "media.cpp", "qml/Shell.qml", "qml/Rest.qml", "qml/Motion.js", "qml/Contour.js",
           "tests/tst_contour.qml", "tests/tst_motion.qml"]
 
 

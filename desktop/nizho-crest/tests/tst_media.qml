@@ -50,6 +50,7 @@ TestCase {
         property bool wantOpen: true
         property bool keyboardUsed: false
         property int overControls: 0
+        property int dots: 0
         signal focusFirst()
     }
 
@@ -76,6 +77,20 @@ TestCase {
     function buttons(item) { return find(item, function (c) { return c.label !== undefined && c.visible }) }
     function button(item, label) { return buttons(item).filter(function (b) { return b.label === label })[0] }
     function texts(item) { return find(item, function (c) { return c.textFormat !== undefined && c.text !== "" }) }
+
+    // camera, microphone and screen dots hang over the middle of the tab: the title keeps 12 px clear of them
+    function test_the_title_ends_before_the_dots() {
+        fake.title = "A very long title that would run under the dots in the middle of the tab"
+        var tab = createTemporaryObject(tabC, tc)
+        var title = texts(tab)[0]
+        compare(title.x + title.width, 252)
+        for (var n = 1; n <= 3; n++) {
+            host.dots = n
+            compare(title.x + title.width, 150 - (14 * n - 6) / 2 - 12)
+        }
+        host.dots = 0
+        compare(title.width, 208)
+    }
 
     function shell_focus() { host.keyboardUsed = true; host.focusFirst() }
 

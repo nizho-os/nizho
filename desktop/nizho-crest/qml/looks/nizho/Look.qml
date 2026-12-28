@@ -31,6 +31,9 @@ QtObject {
         if (!(room > 0) || room >= 2 * (geo.openHalfW + geo.openShoulder)) return geo
         return Object.assign({}, geo, { openHalfW: Math.max(geo.tabHalfW, Math.floor(room / 2) - 12 - geo.openShoulder) })
     }
+    // The line at rest (Rest=always): width w, or musicW while something plays, h high, with a rim of the
+    // face around it when it lies over windows. Window winW x winH: whole device pixels at 100 to 200 %.
+    readonly property var line: ({ w: 96, musicW: 200, h: 3, winW: 204, winH: 4 })
     // outline rendering: "curve" (Qt curve renderer) or "geometry"; samples > 1 draws the shape through an MSAA layer
     readonly property string renderer: "geometry"
     readonly property int samples: 4
@@ -38,7 +41,7 @@ QtObject {
     readonly property var timing: ({
         kind: "spring",
         swellK: 225, swellRatio: 0.85, openK: 230, openRatio: 1.0,
-        hoverOpenMs: 300, hoverCloseMs: 250, fadeMs: 150
+        hoverOpenMs: 300, hoverCloseMs: 250, fadeMs: 150, pushStayMs: 4000
     })
 
     // The outline of the frame: kind "shape" is the whole morph (p 0 tab .. 1 panel, depth d), kind

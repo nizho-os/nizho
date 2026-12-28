@@ -526,6 +526,7 @@ void Media::start()
         dotsCapture = true;
         dotsRetries = 0;
         dotsRetry.stop();
+        heardDots({}, true);
         judge();
         if (dotsThere) askDots();
     });
@@ -544,6 +545,30 @@ bool Media::sharedFrom(const QString &captures)
     for (const QJsonValue &v : list)
         if (!v.isObject() || v.toObject().value(QLatin1String("kind")).toString() == QLatin1String("screen")) return true;
     return false;
+}
+
+int Media::kindsFrom(const QString &captures)
+{
+    if (captures.size() > MAX_CAPTURES_TEXT) return 0;
+    bool seen[3] = {};
+    const QJsonArray list = QJsonDocument::fromJson(captures.toUtf8()).array();
+    for (const QJsonValue &v : list) {
+        const QString kind = v.toObject().value(QLatin1String("kind")).toString();
+        seen[0] |= kind == QLatin1String("camera");
+        seen[1] |= kind == QLatin1String("microphone");
+        seen[2] |= kind == QLatin1String("screen");
+    }
+    return seen[0] + seen[1] + seen[2];
+}
+
+// Where the dots are drawn and how many. Only for keeping clear of them: what may be named is judge()'s work.
+void Media::heardDots(const QVariantMap &props, bool all)
+{
+    const int kinds = dotsKinds;
+    const QStringList middle = dotsMiddle;
+    if (all || props.contains(QStringLiteral("Captures"))) dotsKinds = kindsFrom(props.value(QStringLiteral("Captures")).toString());
+    if (all || props.contains(QStringLiteral("Middle"))) dotsMiddle = props.value(QStringLiteral("Middle")).toStringList();
+    if (kinds != dotsKinds || middle != dotsMiddle) emit dotsMoved();
 }
 
 QString Media::whyHidden(bool there, bool answered, const QString &state, bool capture)
@@ -598,6 +623,7 @@ void Media::askDots()
         dotsAnswered = true;
         dotsState = all.value(QStringLiteral("State")).toString();
         dotsCapture = list.metaType().id() != QMetaType::QString || sharedFrom(list.toString());
+        heardDots(all, true);
         judge();
     });
 }
@@ -614,6 +640,7 @@ void Media::privacyChanged(const QString &iface, const QVariantMap &changed, con
     }
     if (const auto it = changed.constFind(QStringLiteral("Captures")); it != changed.constEnd())
         dotsCapture = it->metaType().id() != QMetaType::QString || sharedFrom(it->toString());
+    heardDots(changed, false);
     // anything from dots that have not answered (or whose answer no longer counts) is a reason to ask
     if (!dotsAnswered || !invalidated.isEmpty()) askDots();
     judge();
@@ -638,6 +665,7 @@ void Media::testDots(bool there, bool answered, const QString &state, const QStr
     dotsAnswered = answered;
     dotsState = state;
     dotsCapture = sharedFrom(captures);
+    heardDots({{QStringLiteral("Captures"), captures}, {QStringLiteral("Middle"), QStringList{QStringLiteral("Test-1")}}}, true);
     judge();
 }
 #endif

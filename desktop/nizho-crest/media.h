@@ -113,6 +113,7 @@ class Media : public QObject
     Q_PROPERTY(bool canToggle READ canToggle NOTIFY changed)
     Q_PROPERTY(QVariantList players READ players NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY positionChanged)
+    Q_PROPERTY(int captureKinds READ captureKinds NOTIFY dotsMoved)
 public:
     explicit Media(QObject *parent = nullptr);
     void start();
@@ -130,6 +131,11 @@ public:
     static QString whyHidden(bool there, bool answered, const QString &state, bool capture);
     // what the privacy dots' `Captures` text means; anything that cannot be read counts as shared
     static bool sharedFrom(const QString &captures);
+    // how many of camera, microphone and screen it names: that many dots are drawn
+    static int kindsFrom(const QString &captures);
+    int captureKinds() const { return dotsKinds; }
+    // Does the dots' plate hang at the top middle of this screen? As the dots say (property `Middle`).
+    bool dotsInMiddle(const QString &screen) const { return dotsKinds > 0 && dotsMiddle.contains(screen); }
 #ifdef CREST_TEST_HOOKS
     void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
     void testDots(bool there, bool answered, const QString &state, const QString &captures);   // dots without a bus
@@ -173,6 +179,7 @@ signals:
     void changed();
     void liveChanged();
     void positionChanged();
+    void dotsMoved();   // captureKinds() or dotsInMiddle() may have changed
 
 private slots:
     void ownerChanged(const QString &name, const QString &oldOwner, const QString &newOwner);
@@ -186,6 +193,7 @@ private:
     void call(const char *method);
     void askDots();
     void judge();
+    void heardDots(const QVariantMap &props, bool all);
 
     QMap<QString, MediaPlayer *> byName;
     QString current, chosen, artUrl, artSource, iconUrl, iconEntry;
@@ -201,5 +209,7 @@ private:
     bool sawShare = false;   // a share was seen and has not been over for `calmMs` yet
     int calmMs = 5000;
     QString dotsState;
+    QStringList dotsMiddle;
+    int dotsKinds = 0;
     QString why = QStringLiteral("off");
 };

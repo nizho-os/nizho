@@ -51,7 +51,9 @@ Item {
     }
     Text {
         x: tab.s(44); y: tab.s(1)
-        width: tab.s(tab.width - 44 - 48); height: tab.s(26)
+        // the dots of camera, microphone and screen hang over the middle: the title ends 12 px before them
+        width: tab.shell.dots > 0 ? tab.s(tab.width / 2 - (14 * tab.shell.dots - 6) / 2 - 12 - 44) : tab.s(tab.width - 44 - 48)
+        height: tab.s(26)
         verticalAlignment: Text.AlignVCenter
         horizontalAlignment: Text.AlignLeft
         textFormat: Text.PlainText

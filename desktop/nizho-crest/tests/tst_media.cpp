@@ -10,6 +10,7 @@
 #include <QStandardPaths>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
+#include <QSignalSpy>
 #include <QTest>
 #include <QThread>
 #include <QUrl>
@@ -47,6 +48,25 @@ class TestMedia : public QObject
         return got;
     }
 private slots:
+    void howManyDots()
+    {
+        const auto use = [](const char *kind) { return QStringLiteral("{\"kind\":\"%1\",\"name\":\"x\"}").arg(QLatin1String(kind)); };
+        QCOMPARE(Media::kindsFrom(QStringLiteral("[]")), 0);
+        QCOMPARE(Media::kindsFrom(QLatin1Char('[') + use("camera") + QLatin1Char(',') + use("camera") + QLatin1Char(']')), 1);
+        QCOMPARE(Media::kindsFrom(QLatin1Char('[') + use("camera") + QLatin1Char(',') + use("microphone") + QLatin1Char(',') + use("screen") + QLatin1Char(']')), 3);
+        for (const char *bad : {"", "not json", "{}", "[1,2]", "[{}]", "[{\"kind\":7}]"}) QCOMPARE(Media::kindsFrom(QLatin1String(bad)), 0);
+        Media m;
+        QSignalSpy moved(&m, &Media::dotsMoved);
+        m.testDots(true, true, QStringLiteral("ok"), QLatin1Char('[') + use("microphone") + QLatin1Char(']'));
+        QCOMPARE(m.captureKinds(), 1);
+        QVERIFY(m.dotsInMiddle(QStringLiteral("Test-1")) && !m.dotsInMiddle(QStringLiteral("Test-2")));
+        m.testDots(true, true, QStringLiteral("ok"), QStringLiteral("[]"));
+        QVERIFY(!m.dotsInMiddle(QStringLiteral("Test-1")));
+        QCOMPARE(moved.count(), 2);
+        m.testDotsSignal({{QStringLiteral("Middle"), QStringList{QStringLiteral("Test-2")}}});
+        QCOMPARE(m.captureKinds(), 0);   // a change of one property leaves the other
+        QCOMPARE(moved.count(), 3);
+    }
     void text()
     {
         // the marks plain_text in nizho-shell-common removes

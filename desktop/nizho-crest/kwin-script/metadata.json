@@ -2,7 +2,7 @@
     "KPlugin": {
         "Id": "nizho-crest-cover",
         "Name": "Crest cover",
-        "Description": "Tells Nizho Crest which screens show a full-screen window, so the tab steps aside there.",
+        "Description": "Tells Nizho Crest and the privacy dots where a window fills the screen and where the top bar is hidden.",
         "Authors": [{ "Name": "Nizho" }],
         "EnabledByDefault": true,
         "License": "GPL-3.0-or-later",
