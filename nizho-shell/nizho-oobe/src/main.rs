@@ -429,6 +429,11 @@ checkbutton.oobe-tool check:checked {{ background-color: {fg}; border-color: {fg
 entry.oobe-field.small {{ font-size: 18px; min-height: 44px; }}
 .oobe-choice-sub {{ font-size: 15px; color: {muted}; }}
 
+scrollbar.oobe-bar, scrollbar.oobe-bar trough {{ background: none; border: none; box-shadow: none; padding: 0; margin: 0; }}
+scrollbar.oobe-bar slider {{ min-width: 6px; min-height: 40px; margin: 0; border: none; border-radius: 3px; background-color: {fieldline}; }}
+scrollbar.oobe-bar slider:hover, scrollbar.oobe-bar slider:active {{ background-color: {fg}; }}
+separator.oobe-more {{ min-height: 1px; background: none; background-color: {line}; }}
+
 .oobe-dot {{ min-width: 9px; min-height: 9px; border-radius: 5px; background-color: {line}; }}
 .oobe-dot.ok {{ background-color: #12a06e; }}
 .oobe-dot.warn {{ background-color: #d97706; }}
@@ -455,10 +460,14 @@ fn label(text: &str, class: &str) -> gtk4::Label {
     l
 }
 
+/// The blank space under the text of a page.
+const BLANK_BELOW: i32 = 24;
+
 /// A setup page: title, subtitle, then `body`, in a centred column at most
 /// 640px wide. It scrolls when the screen is short or text is enlarged, so
-/// nothing ever ends up out of reach.
-fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
+/// nothing ever ends up out of reach, and then a scroll bar stays in view
+/// and a line marks where the text goes on below.
+fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -> gtk4::Overlay {
     // A named group: a screen reader says the page's title, and the text in it, when the focus comes into it.
     let col = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).accessible_role(gtk4::AccessibleRole::Group).build();
     col.add_css_class("oobe-page");
@@ -478,12 +487,32 @@ fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -
         .margin_start(24)
         .margin_end(24)
         .margin_top(80)
-        .margin_bottom(24)
+        .margin_bottom(BLANK_BELOW)
         .build();
-    gtk4::ScrolledWindow::builder()
+    let scroll = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::External)
         .child(&clamp)
-        .build()
+        .build();
+    // Over the page and not beside it, so the text stays where it is on the other pages.
+    let at = scroll.vadjustment();
+    let bar = gtk4::Scrollbar::builder().orientation(gtk4::Orientation::Vertical).adjustment(&at).halign(gtk4::Align::End).margin_top(12).margin_bottom(12).margin_end(44).build();
+    bar.add_css_class("oobe-bar");
+    let more = gtk4::Separator::builder().valign(gtk4::Align::End).margin_start(44).margin_end(44).can_target(false).build();
+    more.add_css_class("oobe-more");
+    let whole = gtk4::Overlay::builder().child(&scroll).build();
+    whole.add_overlay(&more);
+    whole.add_overlay(&bar);
+    let show = move |at: &gtk4::Adjustment| {
+        // Only the blank space under the text is no reason to scroll.
+        let hidden = at.upper() - at.page_size() - f64::from(BLANK_BELOW);
+        bar.set_visible(hidden > 0.0);
+        more.set_visible(hidden - at.value() > 0.0);
+    };
+    show(&at);
+    at.connect_changed(show.clone());
+    at.connect_value_changed(show);
+    whole
 }
 
 /// Reveals `text` in `l` as if decrypting it: every letter starts as
@@ -1290,6 +1319,7 @@ fn build_ui(app: &adw::Application) {
     let next = gtk4::Button::with_label("Continue");
     next.add_css_class("oobe-primary");
     let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+    bottom.set_margin_top(12);
     bottom.set_margin_bottom(6);
     bottom.set_margin_start(44);
     bottom.set_margin_end(44);
@@ -1648,8 +1678,8 @@ fn build_ui(app: &adw::Application) {
     {
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        let (a, w, root, cur, show, next) =
-            (advance.clone(), window.clone(), root.clone(), cur.clone(), show.clone(), next.clone());
+        let (a, w, root, cur, show, next, back, pages) =
+            (advance.clone(), window.clone(), root.clone(), cur.clone(), show.clone(), next.clone(), back.clone(), pages.clone());
         keys.connect_key_pressed(move |_, key, _, _| {
             use gtk4::gdk::Key;
             if root.visible_child_name().as_deref() != Some("setup") || !next.is_visible() {
@@ -1665,6 +1695,19 @@ fn build_ui(app: &adw::Application) {
                         return glib::Propagation::Proceed;
                     }
                     a();
+                    glib::Propagation::Stop
+                }
+                // On these two the arrows have nothing else to do, and a page without controls is read this way.
+                Key::Down | Key::Up | Key::Page_Down | Key::Page_Up if focus.as_ref().is_some_and(|f| *f == next || *f == back) => {
+                    if let Some(scroll) = pages.visible_child().and_downcast::<gtk4::Overlay>().and_then(|p| p.child()).and_downcast::<gtk4::ScrolledWindow>() {
+                        let by = match key {
+                            Key::Down => gtk4::ScrollType::StepDown,
+                            Key::Up => gtk4::ScrollType::StepUp,
+                            Key::Page_Down => gtk4::ScrollType::PageDown,
+                            _ => gtk4::ScrollType::PageUp,
+                        };
+                        scroll.emit_scroll_child(by, false);
+                    }
                     glib::Propagation::Stop
                 }
                 Key::Escape if cur.get() > 0 => {
@@ -1751,6 +1794,58 @@ fn build_ui(app: &adw::Application) {
             }
             app.quit();
         });
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::*;
+
+    /// (a scroll bar that stays, the line that says there is more)
+    fn signs(w: &gtk4::Widget) -> (bool, bool) {
+        let own = (w.is::<gtk4::Scrollbar>() && w.is_mapped() && !w.has_css_class("overlay-indicator"), w.has_css_class("oobe-more") && w.is_mapped());
+        let mut below = Vec::new();
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            below.push(signs(&c));
+            child = c.next_sibling();
+        }
+        below.into_iter().fold(own, |all, one| (all.0 || one.0, all.1 || one.1))
+    }
+
+    fn scroller(w: &gtk4::Widget) -> gtk4::ScrolledWindow {
+        let mut at = w.clone();
+        while !at.is::<gtk4::ScrolledWindow>() {
+            at = at.first_child().expect("a scrolled window");
+        }
+        at.downcast().unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_page_shows_that_there_is_more_to_read() {
+        adw::init().expect("GTK display");
+        let wait = || {
+            let context = glib::MainContext::default();
+            for _ in 0..100 {
+                context.iteration(false);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        for (tall, long) in [(100, false), (900, true)] {
+            let body = gtk4::Box::builder().height_request(tall).build();
+            let page = page(&label("Title", "oobe-title"), &label("Words", "oobe-sub"), &body);
+            let window = gtk4::Window::builder().default_width(600).default_height(400).child(&page).build();
+            window.present();
+            wait();
+            assert_eq!(signs(page.upcast_ref()), (long, long), "{tall}");
+            let at = scroller(page.upcast_ref()).vadjustment();
+            // At the end there is no more below, and the bar still says that there is something above.
+            at.set_value(at.upper());
+            wait();
+            assert_eq!(signs(page.upcast_ref()), (long, false), "{tall}");
+            window.destroy();
+        }
     }
 }
 
