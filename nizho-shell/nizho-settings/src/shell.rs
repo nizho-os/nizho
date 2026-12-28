@@ -741,6 +741,47 @@ mod tests {
             choose(row);
         }
 
+        let again = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .find(|b| b.tooltip_text().is_some_and(|t| t == "Look for networks again")).expect("again").emit_clicked();
+            for _ in 0..4 { settle(); }
+        };
+        // Saved as not home, but the running connection is still in the home zone: said at once, and again
+        // from the next reading. The other way round is the same, and what could not be read is not taken for done.
+        *backend.refused.lock().unwrap() = None;
+        choose("Home-5G");
+        for (on, marked, counts, words, times) in [
+            (false, crate::home::Marked::Later, Some(true), crate::home::HOME_STILL, 1),
+            (true, crate::home::Marked::Later, Some(false), crate::home::HOME_NOT_YET, 1),
+            (false, crate::home::Marked::Unread, None, crate::home::HOME_UNREAD, 2),
+        ] {
+            *backend.home.lock().unwrap() = (!on, Some(!on));
+            again();
+            *backend.marked.lock().unwrap() = marked;
+            *backend.slow.lock().unwrap() = 3 * second;
+            *backend.home.lock().unwrap() = (on, counts);
+            press("k:home", on, false);
+            done("k:home");
+            assert_eq!(switch("k:home").is_active(), on);
+            assert_eq!(words_of(&root).matches(words).count(), times, "at once: {}", words_of(&root));
+            *backend.slow.lock().unwrap() = std::time::Duration::ZERO;
+            for _ in 0..7 { settle(); }
+            assert_eq!(words_of(&root).matches(words).count(), times, "after a reading: {}", words_of(&root));
+            // In the list of every network, where a network that is simply home or not has no line.
+            if counts.is_some() {
+                choose("Settings for every network");
+                assert!(words_of(&root).contains(words));
+                choose("Home-5G");
+            }
+        }
+        *backend.home.lock().unwrap() = (true, Some(true));
+        *backend.marked.lock().unwrap() = crate::home::Marked::Now;
+        again();
+        assert!(words_of(&root).contains(crate::home::HOME_ON) && !words_of(&root).contains("Disconnect and connect again"));
+        choose("Home-5G");
+
         // A network whose details were closed meanwhile is not left out: its row says it.
         choose("Home-5G");
         *backend.refused.lock().unwrap() = Some(WHY);

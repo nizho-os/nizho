@@ -79,7 +79,7 @@ impl wifi::Backend for Made {
             networks[0] = net(&"W".repeat(32), 82, Security::Psk, true, Some("/p/1"));
         }
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool, address: home::Address| wifi::Saved {
-            uuid: uuid.into(), name: name.into(), wired, home, active, may: home::May::Yes, address: Some(address), profile: Some(format!("/p/{uuid}")),
+            uuid: uuid.into(), name: name.into(), wired, home, active, may: home::May::Yes, counts: None, address: Some(address), profile: Some(format!("/p/{uuid}")),
         };
         use home::Address::{MadeUp, Real};
         Ok(wifi::Read {
@@ -108,7 +108,7 @@ impl wifi::Backend for Made {
     fn changes(&self, _: std::sync::mpsc::Sender<()>) -> Option<Box<dyn Send>> { None }
     fn disconnect(&self) -> Result<(), String> { Ok(()) }
     fn forget(&self, _: &str) -> Result<(), String> { Ok(()) }
-    fn set_home(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+    fn set_home(&self, _: &str, _: bool) -> Result<home::Marked, String> { Ok(home::Marked::Now) }
     fn set_real_address(&self, _: &str, _: bool, _: bool) -> Result<(), String> { Ok(()) }
     fn open_sign_in(&self) -> bool { false }
     fn watch(&self, to: std::sync::mpsc::Sender<StateUpdate>) {

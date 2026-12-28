@@ -1722,7 +1722,9 @@ fn phone_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
                 let msg = phone::apply(want, phone::run_helper, set_kdeconnect);
                 match (mark, &msg) {
                     (Some(uuid), None) => match home::set_home(&uuid, true) {
-                        phone::Outcome::Failed(e) => Some(format!("Phone linking is on, but the network could not be marked as home: {e}")),
+                        home::Marked::Failed(e) => Some(format!("Phone linking is on, but the network could not be marked as home: {e}")),
+                        home::Marked::Later => Some(format!("Phone linking is on. {}", home::HOME_NOT_YET)),
+                        home::Marked::Unread => Some(format!("Phone linking is on. {}", home::HOME_UNREAD)),
                         _ => None,
                     },
                     _ => msg,
@@ -3319,7 +3321,7 @@ mod sidebar_tests {
         };
         // KDE Connect runs and the rule is open; the network is not marked as home yet.
         script("pgrep", "exit 0");
-        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tyes\\tCafe\\n'");
+        let helper = script("home", "printf '1\\twifi\\tno\\tyes\\tyes\\t-\\tCafe\\n'");
         std::fs::write(dir.join("state"), "on\n").unwrap();
         std::env::set_var("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()));
         std::env::set_var("NIZHO_PHONE_STATE", dir.join("state"));
@@ -3338,7 +3340,7 @@ mod sidebar_tests {
         settle();
         assert_eq!(row().subtitle().unwrap(), phone::ON_NO_HOME);
         window.set_content(None::<&gtk4::Widget>);
-        script("home", "printf '1\\twifi\\tyes\\tyes\\tyes\\tCafe\\n'");
+        script("home", "printf '1\\twifi\\tyes\\tyes\\tyes\\t-\\tCafe\\n'");
         settle();
         window.set_content(Some(&group));
         settle();
@@ -3352,7 +3354,7 @@ mod sidebar_tests {
         adw::init().expect("GTK display");
         let dir = std::env::temp_dir().join(format!("nizho-remote-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mark = |home: &str| backup::stand_in(&dir.join("home"), &format!("#!/bin/sh\nprintf '1\\twifi\\t{home}\\tyes\\tyes\\tCafe\\n'\n"));
+        let mark = |home: &str| backup::stand_in(&dir.join("home"), &format!("#!/bin/sh\nprintf '1\\twifi\\t{home}\\tyes\\tyes\\t-\\tCafe\\n'\n"));
         let (state, calls) = (dir.join("state"), dir.join("calls"));
         backup::stand_in(&dir.join("remote"), &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()));
         mark("no");

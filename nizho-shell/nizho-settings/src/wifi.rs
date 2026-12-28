@@ -32,6 +32,8 @@ pub struct Saved {
     pub home: bool,
     pub active: bool,
     pub may: home::May,
+    /// Whether the running connection is in the firewall's home zone; None when not running or not readable.
+    pub counts: Option<bool>,
     pub address: Option<Address>,
     /// NetworkManager's object for it, which forgetting needs.
     pub profile: Option<String>,
@@ -54,11 +56,11 @@ impl Choice {
 }
 
 /// How the helper ended, for the page. A password question that was turned down changes nothing.
-fn home_saved(ended: phone::Outcome) -> Result<(), String> {
+fn home_saved(ended: home::Marked) -> Result<home::Marked, String> {
     match ended {
-        phone::Outcome::Done => Ok(()),
-        phone::Outcome::Cancelled => Err("The password prompt was cancelled, so nothing changed.".into()),
-        phone::Outcome::Failed(why) => Err(why),
+        home::Marked::NotAllowed => Err("The password prompt was cancelled, so nothing changed.".into()),
+        home::Marked::Failed(why) => Err(why),
+        saved => Ok(saved),
     }
 }
 
@@ -89,7 +91,7 @@ pub trait Backend: Send + Sync {
     fn wants_sign_in(&self) -> bool;
     fn disconnect(&self) -> Result<(), String>;
     fn forget(&self, profile: &str) -> Result<(), String>;
-    fn set_home(&self, uuid: &str, on: bool) -> Result<(), String>;
+    fn set_home(&self, uuid: &str, on: bool) -> Result<home::Marked, String>;
     fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String>;
     fn open_sign_in(&self) -> bool;
     /// Sends the privacy service's answers until the receiver is dropped.
@@ -131,6 +133,7 @@ impl Backend for System {
                     home: n.home,
                     active: n.active,
                     may: n.may,
+                    counts: n.counts,
                 })
                 .collect()
         });
@@ -157,7 +160,7 @@ impl Backend for System {
     fn forget(&self, profile: &str) -> Result<(), String> {
         Nm::system().forget(profile).map_err(Into::into)
     }
-    fn set_home(&self, uuid: &str, on: bool) -> Result<(), String> {
+    fn set_home(&self, uuid: &str, on: bool) -> Result<home::Marked, String> {
         home_saved(home::set_home(uuid, on))
     }
     fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String> {
@@ -845,7 +848,7 @@ impl Wifi {
         let lines: Vec<_> = read.saved.iter().flatten().map(|s| {
             let name = shown_name(&s.name);
             let now = matches!(self.saving(&s.uuid), Some(Choice::Home(_))).then_some("Saving.");
-            parts::control_saying(&name, (s.may != home::May::Yes).then(|| home::home_words(s.home, s.may)), now, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
+            parts::control_saying(&name, Some(home::home_line(s.home, s.may, s.counts)).filter(|w| ![home::HOME_ON, home::HOME_OFF].contains(w)), now, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
         }).collect();
         (!lines.is_empty()).then(|| parts::explained("Home network on your saved networks", Some(HOME_WORDS), lines).upcast())
     }
@@ -1070,22 +1073,32 @@ impl Wifi {
 
     /// One change off the interface's thread, then a fresh reading.
     fn act(&self, doing: &'static str, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
-        self.act_and(doing, job, |_| {});
+        self.act_and(doing, job, |_, _, _| {});
     }
 
     /// One change to a saved network. Its switch keeps the place the person chose while it is saved,
     /// and after that until the reading ends: back in its old place it would ask for a second click,
     /// which undoes the first. Only when it was not saved does it go back.
-    fn save(&self, uuid: String, choice: Choice, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    fn save(&self, uuid: String, choice: Choice, job: impl FnOnce() -> Result<home::Marked, String> + Send + 'static) {
         if self.inner.busy.borrow().is_some() {
             return;
         }
         self.inner.saving.replace(Some((uuid.clone(), choice)));
-        self.act_and("Saving", job, move |inner| {
+        self.act_and("Saving", job, move |inner, marked, about| {
             if let Some(Ok(read)) = &mut *inner.read.borrow_mut() {
                 if let Some(saved) = read.saved.iter_mut().flatten().find(|s| s.uuid == uuid) {
                     choice.put(saved);
+                    if let (Choice::Home(on), true) = (choice, saved.active) {
+                        saved.counts = match marked {
+                            home::Marked::Now => Some(on),
+                            home::Marked::Later => Some(!on),
+                            _ => None,
+                        };
+                    }
                 }
+            }
+            if marked == home::Marked::Unread {
+                inner.said.replace(Some((about, home::HOME_UNREAD.into(), false)));
             }
         });
     }
@@ -1095,7 +1108,8 @@ impl Wifi {
         self.inner.saving.borrow().as_ref().filter(|s| s.0 == uuid).map(|s| s.1)
     }
 
-    fn act_and(&self, doing: &'static str, job: impl FnOnce() -> Result<(), String> + Send + 'static, done_well: impl FnOnce(&Inner) + 'static) {
+    /// `done_well` gets what the job gave and the row that was open when it began.
+    fn act_and<T: Send + 'static>(&self, doing: &'static str, job: impl FnOnce() -> Result<T, String> + Send + 'static, done_well: impl FnOnce(&Inner, T, Option<String>) + 'static) {
         if self.inner.busy.borrow().is_some() {
             return;
         }
@@ -1110,7 +1124,7 @@ impl Wifi {
             inner.busy.replace(None);
             inner.saving.replace(None);
             match done {
-                Ok(()) => done_well(&inner),
+                Ok(given) => done_well(&inner, given, about),
                 Err(why) => {
                     inner.said.replace(Some((about, why, false)));
                 }
@@ -1610,7 +1624,7 @@ impl Wifi {
         let at_home = self.home_switch(saved, "Home network", "k:home", busy);
         let saving = self.saving(&saved.uuid);
         let now = matches!(saving, Some(Choice::Home(_))).then_some("Saving.");
-        let mut facts = vec![parts::control_saying("Home network", Some(home::home_words(saved.home, saved.may)), now, &at_home)];
+        let mut facts = vec![parts::control_saying("Home network", Some(home::home_line(saved.home, saved.may, saved.counts)), now, &at_home)];
         if let Some(address) = &saved.address {
             let real = parts::switch("Use this computer's real address", match saving { Some(Choice::RealAddress(on)) => on, _ => *address == Address::Real });
             real.set_widget_name("k:real");
@@ -1631,7 +1645,7 @@ impl Wifi {
     fn change_address(&self, uuid: String, wired: bool, real: bool) {
         let save = {
             let (backend, page) = (self.inner.backend.clone(), self.clone());
-            move || page.save(uuid.clone(), Choice::RealAddress(real), move || backend.set_real_address(&uuid, wired, real))
+            move || page.save(uuid.clone(), Choice::RealAddress(real), move || backend.set_real_address(&uuid, wired, real).map(|()| home::Marked::Now))
         };
         if !real {
             return save();
@@ -1683,9 +1697,11 @@ mod tests {
 
     #[test]
     fn a_password_question_that_was_cancelled_is_not_a_choice_that_was_saved() {
-        assert_eq!(home_saved(phone::Outcome::Done), Ok(()));
-        assert!(home_saved(phone::Outcome::Cancelled).is_err_and(|why| why.contains("nothing changed")));
-        assert_eq!(home_saved(phone::Outcome::Failed("why".into())), Err("why".into()));
+        for saved in [home::Marked::Now, home::Marked::Later, home::Marked::Unread] {
+            assert_eq!(home_saved(saved.clone()), Ok(saved));
+        }
+        assert!(home_saved(home::Marked::NotAllowed).is_err_and(|why| why.contains("nothing changed")));
+        assert_eq!(home_saved(home::Marked::Failed("why".into())), Err("why".into()));
     }
 
     fn read() -> Read {

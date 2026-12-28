@@ -39,9 +39,17 @@ case "$*" in
     c=$d/c/$6; [ -d "$c" ] || exit 10; printf '%s\n%s\n%s\n' "$6" "$(cat "$c/type")" "$(cat "$c/zone")" ;;
   "-g GENERAL.DEVICES connection show uuid "*) c=$d/c/$6; cat "$c/devices" ;;
   "connection modify uuid "*) c=$d/c/$4; [ -d "$c" ] || exit 10; [ "${FAKE_MODIFY_FAILS:-0}" = 0 ] || exit 1; printf '%s' "$6" > "$c/zone" ;;
-  "device reapply "*) [ "${FAKE_REAPPLY_FAILS:-0}" = 0 ] || exit 1 ;;
+  "device reapply "*)
+    [ "${FAKE_REAPPLY_FAILS:-0}" = 0 ] || exit 1
+    [ "${FAKE_ZONE_STAYS:-0}" = 0 ] || exit 0
+    for c in "$d"/c/*; do [ "$(cat "$c/devices")" != "$3" ] || { z=$(cat "$c/zone"); echo "${z:-nizho}" > "$d/fw-$3"; }; done ;;
   *) exit 2 ;;
 esac
+'''
+
+# The zone of each card lives in $FAKE_DIR/fw-<card>, apart from what is saved.
+FAKE_FIREWALL = r'''#!/bin/sh
+case "$1" in --get-zone-of-interface=*) cat "$FAKE_DIR/fw-${1#*=}" 2>/dev/null || exit 2 ;; *) exit 2 ;; esac
 '''
 
 
@@ -49,9 +57,11 @@ class HomeNetwork(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="nizho-home-network-test-")
         self.dir = Path(self._tmp.name)
-        fake = self.dir / "nmcli"
-        fake.write_text(FAKE)
-        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        for name, text in (("nmcli", FAKE), ("firewall-cmd", FAKE_FIREWALL)):
+            fake = self.dir / name
+            fake.write_text(text)
+            fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+        self.firewall("enp0s3", "nizho")
         self.add(WIFI, "802-11-wireless", "Café: Ram\\x", active="no")
         self.add(WIRED, "802-3-ethernet", "Wired connection 1", active="yes", devices="enp0s3")
         self.add(BRIDGE, "bridge", "br9")
@@ -65,12 +75,19 @@ class HomeNetwork(unittest.TestCase):
         for f, v in (("type", type_), ("name", name), ("zone", zone), ("active", active), ("devices", devices), ("method", method), ("sec", sec)):
             (c / f).write_text(v)
 
+    def firewall(self, card, zone):
+        (self.dir / f"fw-{card}").write_text(zone + "\n")
+
+    def counts(self, uuid):
+        return next(l.split("\t")[5] for l in self.run_helper("list").stdout.splitlines() if l.startswith(uuid))
+
     def zone(self, uuid):
         return (self.dir / "c" / uuid / "zone").read_text()
 
     def run_helper(self, *args, **env):
         e = {"PATH": os.environ["PATH"], "FAKE_DIR": str(self.dir), "NIZHO_HOME_NETWORK_TEST": "1",
-             "NIZHO_NMCLI": str(self.dir / "nmcli"), "NIZHO_HOME_RECORD": str(self.dir / "var" / "unmarked"), **env}
+             "NIZHO_NMCLI": str(self.dir / "nmcli"), "NIZHO_FIREWALL_CMD": str(self.dir / "firewall-cmd"),
+             "NIZHO_HOME_RECORD": str(self.dir / "var" / "unmarked"), **env}
         return subprocess.run(["sh", str(HELPER), *args], env=e, capture_output=True, text=True)
 
     def log(self):
@@ -81,13 +98,13 @@ class HomeNetwork(unittest.TestCase):
         r = self.run_helper("list")
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = sorted(l.split("\t") for l in r.stdout.splitlines())
-        self.assertEqual(rows, sorted([[WIFI, "wifi", "no", "no", "yes", "Café: Ram\\x"],
-                                       [WIRED, "ethernet", "no", "yes", "yes", "Wired connection 1"]]))
+        self.assertEqual(rows, sorted([[WIFI, "wifi", "no", "no", "yes", "-", "Café: Ram\\x"],
+                                       [WIRED, "ethernet", "no", "yes", "yes", "other", "Wired connection 1"]]))
 
     def test_list_marks_home_networks(self):
         self.run_helper("set", WIFI, "on")
         r = self.run_helper("list")
-        self.assertIn(f"{WIFI}\twifi\tyes\tno\tyes\tCafé: Ram\\x", r.stdout.splitlines())
+        self.assertIn(f"{WIFI}\twifi\tyes\tno\tyes\t-\tCafé: Ram\\x", r.stdout.splitlines())
 
     def test_on_sets_the_home_zone_and_reapplies_an_active_connection(self):
         r = self.run_helper("set", WIRED, "on")
@@ -131,7 +148,7 @@ class HomeNetwork(unittest.TestCase):
             self.assertEqual(r.returncode, 1, sec)
             self.assertIn("no password", r.stderr)
             self.assertEqual(self.zone(uuid), "", sec)
-            self.assertIn(f"{uuid}\twifi\tno\tno\tno\tFree Wi-Fi", self.run_helper("list").stdout.splitlines())
+            self.assertIn(f"{uuid}\twifi\tno\tno\tno\t-\tFree Wi-Fi", self.run_helper("list").stdout.splitlines())
         self.assertNotIn("connection modify", self.log())
 
     def test_wifi_with_a_password_or_company_sign_in_can_be_home(self):
@@ -144,7 +161,7 @@ class HomeNetwork(unittest.TestCase):
     def test_an_open_network_marked_before_this_rule_is_shown_and_can_be_unmarked(self):
         old = "33333333-2222-3333-4444-555555555559"
         self.add(old, "802-11-wireless", "Old open", zone="nizho-home", sec="")
-        self.assertIn(f"{old}\twifi\tyes\tno\tno\tOld open", self.run_helper("list").stdout.splitlines())
+        self.assertIn(f"{old}\twifi\tyes\tno\tno\t-\tOld open", self.run_helper("list").stdout.splitlines())
         self.assertEqual(self.run_helper("set", old, "off").returncode, 0)
         self.assertEqual(self.zone(old), "")
 
@@ -154,6 +171,7 @@ class HomeNetwork(unittest.TestCase):
     def test_check_takes_the_mark_off_wifi_without_a_password_and_only_there(self):
         old = "33333333-2222-3333-4444-555555555559"
         self.add(old, "802-11-wireless", "Old open", zone="nizho-home", active="yes", devices="wlan0", sec="")
+        self.firewall("wlan0", "nizho-home")
         for uuid in (WIFI, WIRED):
             self.assertEqual(self.run_helper("set", uuid, "on").returncode, 0)
         r = self.run_helper("check")
@@ -243,8 +261,35 @@ class HomeNetwork(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.zone(WIRED), "")
         r = self.run_helper("set", WIRED, "on", FAKE_REAPPLY_FAILS="1")
-        self.assertEqual(r.returncode, 0)
-        self.assertEqual(self.zone(WIRED), "nizho-home")
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual((self.zone(WIRED), self.counts(WIRED)), ("nizho-home", "other"))
+        self.assertIn("next time", r.stderr)
+
+    def test_off_that_does_not_reach_the_running_connection_is_told(self):
+        # The change is not taken, or taken without effect: what counts is the zone the firewall has.
+        for how in ("FAKE_REAPPLY_FAILS", "FAKE_ZONE_STAYS"):
+            self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
+            self.assertEqual(self.counts(WIRED), "home")
+            r = self.run_helper("set", WIRED, "off", **{how: "1"})
+            self.assertEqual(r.returncode, 3, how)
+            self.assertEqual((self.zone(WIRED), self.counts(WIRED)), ("", "home"), how)
+        # Connected again.
+        self.firewall("enp0s3", "nizho")
+        self.assertEqual(self.counts(WIRED), "other")
+
+    def test_a_zone_that_cannot_be_read_is_not_taken_for_done(self):
+        self.run_helper("set", WIRED, "on")
+        (self.dir / "fw-enp0s3").unlink()
+        r = self.run_helper("set", WIRED, "off", FAKE_ZONE_STAYS="1")
+        self.assertEqual((r.returncode, self.zone(WIRED), self.counts(WIRED)), (4, "", "unknown"))
+        self.assertIn("could not be read", r.stderr)
+
+    def test_check_says_when_the_mark_it_took_off_still_counts(self):
+        old = "33333333-2222-3333-4444-555555555559"
+        self.add(old, "802-11-wireless", "Old open", zone="nizho-home", active="yes", devices="wlan0", sec="")
+        self.firewall("wlan0", "nizho-home")
+        r = self.run_helper("check", FAKE_REAPPLY_FAILS="1")
+        self.assertEqual((r.returncode, self.zone(old), self.may(old), self.counts(old)), (0, "", "removed", "home"))
         self.assertIn("next time", r.stderr)
 
     def test_networkmanager_down_is_an_error(self):

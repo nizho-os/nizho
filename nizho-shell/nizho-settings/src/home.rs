@@ -20,6 +20,10 @@ pub const HOME_CANNOT: &str = "This network can't be home. It has no password, o
 pub const HOME_UNSAFE: &str = "Home, but it has no password, or only the old WEP kind. Anyone nearby could copy it, so turn this off.";
 /// The helper took the mark off by itself.
 pub const HOME_REMOVED: &str = "Not home any more. It has no password, or only the old WEP kind, so anyone nearby could copy it.";
+/// Saved, and the firewall still has the running connection in the zone it was in.
+pub const HOME_STILL: &str = "Saved as not home, but this connection still counts as home. Disconnect and connect again to change that.";
+pub const HOME_NOT_YET: &str = "Saved as home, but this connection does not count as home yet. Disconnect and connect again to change that.";
+pub const HOME_UNREAD: &str = "Saved, but this computer could not read whether this connection already counts that way. Disconnect and connect again to be sure.";
 /// Company sign-in with no certificate set.
 pub const HOME_ON_UNCHECKED: &str = "Home, but no certificate is set for this network, so someone nearby could pretend to be it. Whoever runs it can give you one.";
 pub const HOME_OFF_UNCHECKED: &str = "Not home. No certificate is set for this network, so someone nearby could pretend to be it.";
@@ -42,6 +46,8 @@ pub struct Network {
     pub home: bool,
     pub active: bool,
     pub may: May,
+    /// Whether the firewall has the running connection in the home zone. None: not active, or not readable.
+    pub counts: Option<bool>,
     pub name: String,
 }
 
@@ -63,17 +69,18 @@ impl May {
     }
 }
 
-/// `nizho-home-network list`: uuid, kind, home, active, can be home, name, tab-separated. Lines of any other
+/// `nizho-home-network list`: uuid, kind, home, active, can be home, counts, name, tab-separated. Lines of any other
 /// shape are skipped, never guessed at.
 pub fn parse_list(text: &str) -> Vec<Network> {
     text.lines()
         .filter_map(|l| {
-            let mut f = l.splitn(6, '\t');
-            let (uuid, kind, home, active, can, name) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
+            let mut f = l.splitn(7, '\t');
+            let (uuid, kind, home, active, can, counts, name) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let yes = |v: &str| match v { "yes" => Some(true), "no" => Some(false), _ => None };
             let may = match can { "yes" => May::Yes, "unchecked" => May::Unchecked, "no" => May::No, "removed" => May::Removed, _ => return None };
+            let counts = match counts { "home" => Some(true), "other" => Some(false), "unknown" | "-" => None, _ => return None };
             if !matches!(kind, "wifi" | "ethernet") || uuid.is_empty() { return None; }
-            Some(Network { uuid: uuid.into(), kind: kind.into(), home: yes(home)?, active: yes(active)?, may, name: name.into() })
+            Some(Network { uuid: uuid.into(), kind: kind.into(), home: yes(home)?, active: yes(active)?, may, counts, name: name.into() })
         })
         .collect()
 }
@@ -127,10 +134,45 @@ pub fn home_words(home: bool, may: May) -> &'static str {
     }
 }
 
-pub fn set_home(uuid: &str, on: bool) -> Outcome {
+/// The same, when what is saved and what the running connection counts as are not the same.
+pub fn home_line(home: bool, may: May, counts: Option<bool>) -> &'static str {
+    match (home, counts) {
+        (false, Some(true)) => HOME_STILL,
+        (true, Some(false)) if may.allowed() => HOME_NOT_YET,
+        _ => home_words(home, may),
+    }
+}
+
+/// How marking a network ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Marked {
+    /// Saved, and true for the running connection too, when there is one.
+    Now,
+    /// Saved, but the running connection counts as before until it connects again.
+    Later,
+    /// Saved, but the firewall could not be asked about the running connection.
+    Unread,
+    NotAllowed,
+    Failed(String),
+}
+
+fn marked(code: Option<i32>, stderr: &str) -> Marked {
+    match (code, outcome_of(code, stderr)) {
+        (Some(3), _) => Marked::Later,
+        (Some(4), _) => Marked::Unread,
+        (_, Outcome::Done) => Marked::Now,
+        (_, Outcome::Cancelled) => Marked::NotAllowed,
+        (_, Outcome::Failed(why)) => Marked::Failed(why),
+    }
+}
+
+pub fn set_home(uuid: &str, on: bool) -> Marked {
     let mut c = helper("NIZHO_HOME_NETWORK_HELPER", HOME_HELPER);
     c.args(["set", uuid, if on { "on" } else { "off" }]);
-    run(c, "The home network helper is not available on this system.")
+    match c.stdin(Stdio::null()).output() {
+        Err(_) => Marked::Failed("The home network helper is not available on this system.".into()),
+        Ok(out) => marked(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+    }
 }
 
 // ---- the hardware address a network sees ----
@@ -290,20 +332,20 @@ mod tests {
 
     #[test]
     fn the_list_is_parsed_and_odd_lines_are_skipped() {
-        let text = "u1\twifi\tyes\tno\tyes\tCafé: Ram\\x\nu2\tethernet\tno\tyes\tyes\tWired connection 1\n\
-                    u3\tbridge\tno\tno\tyes\tbr9\nu4\twifi\tmaybe\tno\tyes\tx\nbroken line\n\twifi\tno\tno\tyes\tempty uuid\n";
+        let text = "u1\twifi\tyes\tno\tyes\t-\tCafé: Ram\\x\nu2\tethernet\tno\tyes\tyes\thome\tWired connection 1\n\
+                    u3\tbridge\tno\tno\tyes\t-\tbr9\nu4\twifi\tmaybe\tno\tyes\t-\tx\nbroken line\n\twifi\tno\tno\tyes\t-\tempty uuid\n";
         let nets = parse_list(text);
         assert_eq!(nets.len(), 2);
-        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, may: May::Yes, name: "Café: Ram\\x".into() });
-        assert!(nets[1].active && !nets[1].home);
+        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, may: May::Yes, counts: None, name: "Café: Ram\\x".into() });
+        assert!(nets[1].active && !nets[1].home && nets[1].counts == Some(true));
         assert!(any_home(&nets));
         assert_eq!(current_not_home(&nets).map(|n| n.uuid.as_str()), Some("u2"));
-        assert_eq!(parse_list("u\twifi\tno\tno\tyes\tname\twith\ttabs")[0].name, "name\twith\ttabs");
+        assert_eq!(parse_list("u\twifi\tno\tno\tyes\t-\tname\twith\ttabs")[0].name, "name\twith\ttabs");
     }
 
     #[test]
     fn a_network_without_a_password_is_never_offered_as_home() {
-        let nets = parse_list("u1\twifi\tno\tyes\tno\tFree Wi-Fi\n");
+        let nets = parse_list("u1\twifi\tno\tyes\tno\tother\tFree Wi-Fi\n");
         assert!(!nets[0].may.allowed());
         assert_eq!(current_not_home(&nets), None);
         assert_eq!(home_words(false, May::No), HOME_CANNOT);
@@ -312,8 +354,21 @@ mod tests {
     }
 
     #[test]
+    fn what_is_saved_and_what_the_connection_counts_as_are_told_apart() {
+        assert_eq!(home_line(false, May::Yes, Some(true)), HOME_STILL);
+        assert_eq!(home_line(false, May::Removed, Some(true)), HOME_STILL);
+        assert_eq!(home_line(true, May::Yes, Some(false)), HOME_NOT_YET);
+        assert_eq!(home_line(true, May::No, Some(false)), HOME_UNSAFE);
+        for (home, counts) in [(true, Some(true)), (true, None), (false, Some(false)), (false, None)] {
+            assert_eq!(home_line(home, May::Yes, counts), home_words(home, May::Yes));
+        }
+        assert_eq!((marked(Some(0), ""), marked(Some(3), "x"), marked(Some(4), "x")), (Marked::Now, Marked::Later, Marked::Unread));
+        assert_eq!((marked(Some(127), ""), marked(Some(1), "nizho-home-network: no")), (Marked::NotAllowed, Marked::Failed("no".into())));
+    }
+
+    #[test]
     fn a_mark_that_was_taken_off_and_a_sign_in_that_is_not_checked_are_said() {
-        let nets = parse_list("u1\twifi\tno\tyes\tremoved\tOld\nu2\twifi\tno\tyes\tunchecked\tCollege\nu3\twifi\tno\tyes\tperhaps\tx\n");
+        let nets = parse_list("u1\twifi\tno\tyes\tremoved\tunknown\tOld\nu2\twifi\tno\tyes\tunchecked\tother\tCollege\nu3\twifi\tno\tyes\tperhaps\tother\tx\n");
         assert_eq!(nets.iter().map(|n| n.may).collect::<Vec<_>>(), [May::Removed, May::Unchecked]);
         assert!(!nets[0].may.allowed() && nets[1].may.allowed());
         assert_eq!(home_words(false, nets[0].may), HOME_REMOVED);

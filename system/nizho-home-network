@@ -6,12 +6,15 @@
 # only, so they never open on café Wi-Fi or any other network not marked home (see docs/HOME-NETWORKS-PLAN.md).
 #
 # list  any user. One line per saved Wi-Fi or wired connection this computer joins (not one it shares), tab-separated: uuid, type (wifi|ethernet),
-#       home (yes|no), active (yes|no), can be home, name. The name is last because it may contain anything but
-#       a newline. "Can be home" is yes, no, "removed" (no, and "check" took the mark off), or "unchecked"
+#       home (yes|no), active (yes|no), can be home, counts, name. The name is last because it may contain
+#       anything but a newline. "Counts" is the zone the firewall has the running connection in, asked of the
+#       firewall: home, other, unknown (not readable), or - when it is not active. "Can be home" is yes, no, "removed" (no, and "check" took the mark off), or "unchecked"
 #       (yes, but it is a company sign-in with no certificate set, so this computer cannot tell the real
 #       network from a copy).
 # set   root only (through pkexec; see org.nizho.home-network.policy). Changes connection.zone with nmcli,
-#       then reapplies the connection if it is active so the change takes effect without reconnecting.
+#       then reapplies the connection if it is active so the change takes effect without reconnecting, and asks
+#       the firewall whether it did. Exit code 3: saved, but the running connection still counts as before, until
+#       it connects again. 4: saved, but the firewall's zone could not be read.
 #       Only NetworkManager connection UUIDs of Wi-Fi or wired connections are accepted. "off" only clears
 #       the zone if it is "nizho-home"; a zone the user set some other way is left alone.
 #       "on" is refused for a Wi-Fi network without a password: only its name tells it apart, and anyone
@@ -21,17 +24,19 @@
 #       (system/NetworkManager/60-nizho-home), so also after each start. What it unmarked is kept in RECORD,
 #       so that Settings can say why; the journal gets the connection's id, not its name.
 #
-# Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set and check unprivileged and honours NIZHO_NMCLI and
-# NIZHO_HOME_RECORD. Without that
+# Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set and check unprivileged and honours NIZHO_NMCLI,
+# NIZHO_FIREWALL_CMD and NIZHO_HOME_RECORD. Without that
 # variable (or when run as root) it is ignored.
 
 HOME_ZONE=nizho-home
 NMCLI=nmcli
+FIREWALL_CMD=firewall-cmd
 RECORD=/var/lib/nizho/home-unmarked
 
 # The test variables are ignored when run as root.
 if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     NMCLI=${NIZHO_NMCLI:-$NMCLI}
+    FIREWALL_CMD=${NIZHO_FIREWALL_CMD:-$FIREWALL_CMD}
     RECORD=${NIZHO_HOME_RECORD:-$RECORD}
 fi
 
@@ -74,14 +79,40 @@ need_root() {
     exit 77
 }
 
-# Saves the zone and applies it to the connection if it is in use.
+devices_of() { "$NMCLI" -g GENERAL.DEVICES connection show uuid "$1" 2>/dev/null | tr ',' ' '; } # uuid
+
+# What the running connection counts as, asked of the firewall: home, other, unknown, or - when it is not running.
+counts_as() { # uuid
+    now=-
+    for dev in $(devices_of "$1"); do
+        case $(timeout 5 "$FIREWALL_CMD" --get-zone-of-interface="$dev" 2>/dev/null) in
+            "$HOME_ZONE") now=home; break ;;
+            ''|'no zone') now=unknown ;;
+            *) [ $now = unknown ] || now=other ;;
+        esac
+    done
+    echo $now
+}
+
+# Saves the zone and applies it to the connection if it is in use. 1 not saved, 3 and 4 as for set.
 change_zone() { # uuid zone
     "$NMCLI" connection modify uuid "$1" connection.zone "$2" >/dev/null 2>&1 || return 1
-    devices=$("$NMCLI" -g GENERAL.DEVICES connection show uuid "$1" 2>/dev/null)
-    for dev in $(printf '%s' "$devices" | tr ',' ' '); do
-        "$NMCLI" device reapply "$dev" >/dev/null 2>&1 \
-            || echo "nizho-home-network: saved; it takes effect the next time this network connects" >&2
+    # NetworkManager tells the firewall a moment later.
+    tries=10
+    for dev in $(devices_of "$1"); do
+        "$NMCLI" device reapply "$dev" >/dev/null 2>&1 || tries=1
     done
+    want=other; [ "$2" = "$HOME_ZONE" ] && want=home
+    while :; do
+        got=$(counts_as "$1")
+        case $got in -|"$want") return 0 ;; esac
+        tries=$((tries - 1)); [ $tries -gt 0 ] || break
+        sleep 0.3
+    done
+    if [ "$got" = unknown ]; then
+        echo "nizho-home-network: saved; whether this connection already counts that way could not be read" >&2; return 4
+    fi
+    echo "nizho-home-network: saved; it takes effect the next time this network connects" >&2; return 3
 }
 
 do_list() {
@@ -108,7 +139,8 @@ do_list() {
         elif [ $home = no ] && unmarked "$uuid"; then
             may=removed
         fi
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$uuid" "$k" "$home" "$active" "$may" "$name"
+        now=-; [ "$active" = yes ] && now=$(counts_as "$uuid")
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$uuid" "$k" "$home" "$active" "$may" "$now" "$name"
     done
 }
 
@@ -136,7 +168,9 @@ do_set() {
              [ "$zone" = "$HOME_ZONE" ] && return 0; new=$HOME_ZONE ;;
         off) [ "$zone" = "$HOME_ZONE" ] || return 0; new= ;;
     esac
-    change_zone "$uuid" "$new" || die "could not change the network; nothing was changed"
+    change_zone "$uuid" "$new"; done=$?
+    [ $done != 1 ] || die "could not change the network; nothing was changed"
+    return $done
 }
 
 do_check() {
@@ -151,7 +185,9 @@ do_check() {
         can_be_home "$uuid" "$type"; [ $? = 1 ] || continue
         zone=$("$NMCLI" -g connection.zone connection show uuid "$uuid" 2>/dev/null) || continue
         if [ "$zone" = "$HOME_ZONE" ]; then
-            if change_zone "$uuid" ''; then
+            # Taken off counts also when it takes effect later; change_zone says so in the journal.
+            change_zone "$uuid" ''
+            if [ $? != 1 ]; then
                 echo "nizho-home-network: $uuid is not home any more: it has no password, or only the old WEP kind" >&2
             else
                 echo "nizho-home-network: could not take the home mark off $uuid" >&2

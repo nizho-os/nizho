@@ -2,7 +2,7 @@
 //! reads or changes anything on the computer.
 
 use crate::bluetooth::{Backend as BluetoothBackend, Ops};
-use crate::home::{Address, May};
+use crate::home::{Address, Marked, May};
 use crate::wifi::{Backend as WifiBackend, Read, Saved};
 use nizho_bluetooth::bluez::{Adapter, Ask, Device, Paired, Request, Snapshot};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
@@ -35,6 +35,10 @@ pub struct Wifi {
     /// How long saving a choice takes, as it does while a password is asked for, and why it fails.
     pub saving: Mutex<Duration>,
     pub refused: Mutex<Option<&'static str>>,
+    /// Whether "Home-5G" is saved as home, and whether the running connection counts as home.
+    pub home: Mutex<(bool, Option<bool>)>,
+    /// How marking a network ends when it is not refused.
+    pub marked: Mutex<Marked>,
     /// The kind of security the made-up "Hostel Block C" has now: another router can take its name.
     pub twin: Mutex<Option<Security>>,
     /// A stranger's network with this name is in range, too.
@@ -51,7 +55,7 @@ pub struct Wifi {
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), tell: Mutex::default() }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), home: Mutex::new((true, None)), marked: Mutex::new(Marked::Now), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), tell: Mutex::default() }
     }
 
     fn wait(&self) {
@@ -83,13 +87,14 @@ impl Wifi {
             networks.push(Self::network(name, 30, Security::Open, false, None));
         }
         let portal = self.view == "portal" || self.portal.load(std::sync::atomic::Ordering::SeqCst);
+        let (home, counts) = *self.home.lock().unwrap();
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
-            uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
+            uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, counts: None, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
             listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal, no_internet: self.dead.load(std::sync::atomic::Ordering::SeqCst) }),
             saved: (self.view != "nosaved").then(|| vec![
-                saved("1", "Home-5G", false, true, !off),
+                Saved { counts, ..saved("1", "Home-5G", false, home, !off) },
                 saved("2", "Banyan-5G", false, false, false),
                 saved("3", "Wired connection 1", true, false, false),
                 saved("4", "Old Library", false, false, false),
@@ -155,9 +160,10 @@ impl WifiBackend for Wifi {
         self.note(format!("forget {profile}"));
         Ok(())
     }
-    fn set_home(&self, uuid: &str, on: bool) -> Result<(), String> {
+    fn set_home(&self, uuid: &str, on: bool) -> Result<Marked, String> {
         self.note(format!("home {uuid} {on}"));
-        self.saved()
+        self.saved()?;
+        Ok(self.marked.lock().unwrap().clone())
     }
     fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String> {
         self.note(format!("real {uuid} {wired} {real}"));

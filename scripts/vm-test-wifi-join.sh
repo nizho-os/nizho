@@ -562,6 +562,9 @@ else
     [ "$(field said "$OUT")" = "Saving." ] && pass "the page said Saving, and the switch could be used again after $(field free "$OUT") s" || info "Saving was not seen: it can be over between two looks" "$OUT"
     [ -n "$(field looked "$OUT")" ] && pass "also while networks were looked for again, at $(field looked "$OUT") s" || fail "\"Look for networks again\" could not be pressed" "$OUT"
 fi
+# As USER, who has no administrator rights here: the page reads the firewall's zone that way.
+counts=$(as_user /usr/libexec/nizho-home-network list | awk -F'\t' -v u="$UUID" '$1 == u { print $6 }')
+[ "$counts" = home ] && pass "and the firewall counts the running connection as home, as the page reads it" || fail "the page would read another zone" "counts as: $counts"
 [ "$(helper_says)" = yes ] && pass "the saved network is home" || fail "the saved network is not home"
 [ "$(firewall-cmd --get-zone-of-interface=$WL 2>/dev/null)" = nizho-home ] && pass "the card is in the firewall zone nizho-home" || fail "the card is in another firewall zone" "$(firewall-cmd --get-zone-of-interface=$WL 2>&1)"
 
