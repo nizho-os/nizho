@@ -127,7 +127,9 @@ QImage Pictures::make(const QString &path, Kind kind, const QSize &wanted, const
     for (const QString &script : std::as_const(scripts)) {
         QProcess p;
         QStringList with{QStringLiteral("--setenv"), QStringLiteral("MALLOC_ARENA_MAX"), QStringLiteral("1"),
-                       QStringLiteral("--ro-bind-try"), QStringLiteral("/etc/fonts"), QStringLiteral("/etc/fonts")};
+                       QStringLiteral("--ro-bind-try"), QStringLiteral("/etc/fonts"), QStringLiteral("/etc/fonts"),
+                       // Fedora keeps some libraries in folders that only this list names; ffmpeg does not start without it
+                       QStringLiteral("--ro-bind-try"), QStringLiteral("/etc/ld.so.cache"), QStringLiteral("/etc/ld.so.cache")};
         if (data.isEmpty()) with << QStringLiteral("--ro-bind") << real << QStringLiteral("/in");
         Box::start(p, with, script, memory, MAKE_MS / 1000);
         p.write(data);

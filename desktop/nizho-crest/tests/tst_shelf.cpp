@@ -370,6 +370,11 @@ private slots:
             QVERIFY(blue(page.pixel(140, 100)));
         }
         if (tool("ffmpeg")) {
+            QProcess starts;   // says which library is missing, which a preview never tells
+            Box::start(starts, {QStringLiteral("--ro-bind-try"), QStringLiteral("/etc/ld.so.cache"), QStringLiteral("/etc/ld.so.cache")},
+                       QStringLiteral("exec ffmpeg -version 2>&1"), 320, 5);
+            QVERIFY(starts.waitForFinished(10000));
+            QVERIFY2(starts.exitCode() == 0, starts.readAllStandardOutput().left(400).constData());
             for (const char *seconds : {"1", "5"}) {
                 const QString p = in(QStringLiteral("v%1.mkv").arg(QLatin1String(seconds)));
                 QProcess::execute(QStringLiteral("/usr/bin/ffmpeg"), {QStringLiteral("-v"), QStringLiteral("quiet"), QStringLiteral("-y"), QStringLiteral("-f"), QStringLiteral("lavfi"),
