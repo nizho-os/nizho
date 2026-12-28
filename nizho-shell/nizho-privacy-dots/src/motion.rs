@@ -149,22 +149,123 @@ pub const GRACE_MS: u64 = 800;
 /// After startup, wait this long for the bars to report in before showing any corner dots.
 pub const STARTUP_MS: u64 = 3000;
 
-/// Screens whose bar really shows the dots now: a full-screen window covers the bar and its dots.
-pub fn seen_bars(anchored: &[String], covered: &HashSet<String>) -> Vec<String> {
-    anchored.iter().filter(|c| !covered.contains(*c)).cloned().collect()
+/// Where a screen's dots are, while something is captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In the top bar, which shows them itself (or nowhere yet: startup, a bar that is only moving).
+    Bar,
+    /// Top right: no Nizho bar here, or a full-screen window covers one that never hides.
+    Corner,
+    /// Top middle: this screen's Nizho bar is hidden.
+    Middle,
 }
 
-/// Screens that should show corner dots now: while something is captured, every screen without a bar
-/// anchor, except for a short quiet time after its anchor went away and during startup.
-pub fn corner_screens(connectors: &[String], anchored: &[String], quiet_until_ms: &HashMap<String, u64>, startup_until_ms: u64, now_ms: u64, active: bool) -> Vec<String> {
-    if !active || now_ms < startup_until_ms {
-        return Vec::new();
+/// What is known of the bars and of the time.
+pub struct Desk<'a> {
+    /// Screens whose bar has told where its dots are.
+    pub anchored: &'a [String],
+    /// How far down the bar reaches (KWin's script); 0 = hidden. A screen that is not in here is not known.
+    pub bars: &'a HashMap<String, i32>,
+    /// Screens a full-screen window covers (KWin's script).
+    pub covered: &'a HashSet<String>,
+    pub quiet_until_ms: &'a HashMap<String, u64>,
+    pub startup_until_ms: u64,
+}
+
+/// Where the dots of `screen` belong now. A bar nobody has said anything about counts as hidden: a dot
+/// shown twice is better than a dot nobody sees.
+pub fn place(screen: &str, desk: &Desk, now_ms: u64) -> Place {
+    if now_ms < desk.startup_until_ms {
+        return Place::Bar;
     }
-    connectors
-        .iter()
-        .filter(|c| !anchored.contains(c) && quiet_until_ms.get(*c).is_none_or(|&q| now_ms >= q))
-        .cloned()
-        .collect()
+    let anchored = desk.anchored.iter().any(|a| a == screen);
+    let shown = desk.bars.get(screen).is_some_and(|&bottom| bottom > 0);
+    match (anchored, desk.covered.contains(screen)) {
+        (true, _) if !shown => Place::Middle,
+        (true, true) => Place::Corner,
+        (true, false) => Place::Bar,
+        (false, _) if desk.quiet_until_ms.get(screen).is_some_and(|&q| now_ms < q) => Place::Bar,
+        (false, _) => Place::Corner,
+    }
+}
+
+/// The plate at the top middle: 14 px deep, dots of 8 px, 14 px apart, 3 px from the top.
+pub const PLATE_H: f64 = 14.0;
+pub const PLATE_PITCH: f64 = 14.0;
+pub const PLATE_DOT_Y: f64 = 3.0;
+const PLATE_SHOULDER: f64 = 10.0;
+
+/// Half the width of the plate's body for `n` dots.
+fn plate_half(n: usize) -> f64 {
+    dots_width(n) / 2.0 + 11.0
+}
+
+/// How wide `n` dots are together.
+pub fn dots_width(n: usize) -> f64 {
+    n as f64 * PLATE_PITCH - (PLATE_PITCH - DOT)
+}
+
+/// The size of the plate's window, with 1 px to spare for the snapping: a multiple of 4 px, which is whole device pixels at 100, 125, 150, 175 and 200 %.
+pub fn plate_size(n: usize) -> (i32, i32) {
+    let up = |v: f64| (v / 4.0).ceil() as i32 * 4;
+    (up(2.0 * (plate_half(n) + PLATE_SHOULDER) + 1.0), up(PLATE_H))
+}
+
+/// One corner or straight run of the plate's outline.
+pub enum Piece {
+    Line(f64, f64),
+    Curve([f64; 6]),
+}
+
+/// The plate's outline in px around `cx`, from the right shoulder down, along and up to the left one: the
+/// form of Crest's tab (tide() in desktop/nizho-crest/qml/Contour.js) with a corner of 7. Straight runs lie
+/// on whole device pixels at `scale`.
+pub fn plate_outline(n: usize, cx: f64, scale: f64) -> ((f64, f64), Vec<Piece>) {
+    let s = |v: f64| (v * scale).round() / scale;
+    let (l, r, d) = (s(cx - plate_half(n)), s(cx + plate_half(n)), s(PLATE_H));
+    let (sh, c) = (PLATE_SHOULDER, 7.0_f64.min(d / 2.0));
+    // a quadratic corner as a cubic one
+    let quad = |x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64| {
+        let t = 2.0 / 3.0;
+        Piece::Curve([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, x2 + (x1 - x2) * t, y2 + (y1 - y2) * t, x2, y2])
+    };
+    let path = vec![
+        Piece::Curve([r + sh * 0.45, 0.0, r, d * 0.15, r, d * 0.5]),
+        Piece::Line(r, d - c),
+        quad(r, d - c, r, d, r - c, d),
+        Piece::Line(l + c, d),
+        quad(l + c, d, l, d, l, d - c),
+        Piece::Line(l, d * 0.5),
+        Piece::Curve([l, d * 0.15, l - sh * 0.45, 0.0, l - sh, 0.0]),
+    ];
+    ((r + sh, 0.0), path)
+}
+
+/// Face, edge (20 % ink in the face) and whether the dots take the light set, from the desktop's colours in
+/// kdeglobals. Over a full-screen picture nobody chose the colours, so the plate is always dark there.
+pub fn plate_colours(kdeglobals: &str, over_full_screen: bool) -> ([f64; 3], [f64; 3], bool) {
+    let window = |key: &str| {
+        let mut inside = false;
+        for line in kdeglobals.lines().map(str::trim) {
+            if line.starts_with('[') {
+                inside = line == "[Colors:Window]";
+            } else if inside {
+                if let Some(v) = line.strip_prefix(key).and_then(|v| v.strip_prefix('=')) {
+                    let c: Vec<f64> = v.split(',').filter_map(|c| c.trim().parse::<u8>().ok()).map(|c| f64::from(c) / 255.0).collect();
+                    return <[f64; 3]>::try_from(c.get(..3)?).ok();
+                }
+            }
+        }
+        None
+    };
+    let dark = ([23.0, 25.0, 29.0].map(|c| c / 255.0), [241.0 / 255.0; 3]);
+    let (face, ink) = match (window("BackgroundNormal"), window("ForegroundNormal")) {
+        (Some(face), Some(ink)) if !over_full_screen => (face, ink),
+        _ => dark,
+    };
+    let edge = [0, 1, 2].map(|i| face[i] + (ink[i] - face[i]) * 0.2);
+    let light = !over_full_screen && light_text(kdeglobals);
+    (face, edge, light)
 }
 
 #[cfg(test)]
@@ -317,33 +418,85 @@ mod tests {
         assert_eq!(rgb(Kind::Camera, true), (0x17 as f64 / 255.0, 0x71 as f64 / 255.0, 0x4a as f64 / 255.0));
     }
 
-    #[test]
-    fn corner_dots_only_where_no_bar_reports() {
-        let two = names(&["eDP-1", "HDMI-A-1"]);
-        let none = HashMap::new();
-        assert!(corner_screens(&two, &[], &none, 0, 10_000, false).is_empty());
-        assert_eq!(corner_screens(&two, &names(&["eDP-1"]), &none, 0, 10_000, true), names(&["HDMI-A-1"]));
-        assert_eq!(corner_screens(&two, &[], &none, 0, 10_000, true), two);
+    /// anchored, bars, covered, quiet, startup, now
+    type World<'a> = (&'a [&'a str], &'a [(&'a str, i32)], &'a [&'a str], &'a [(&'a str, u64)], u64, u64);
+
+    fn at(screen: &str, w: World) -> Place {
+        let (anchored, bars) = (names(w.0), w.1.iter().map(|(k, v)| (k.to_string(), *v)).collect());
+        let covered = w.2.iter().map(|s| s.to_string()).collect();
+        let quiet = w.3.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        place(screen, &Desk { anchored: &anchored, bars: &bars, covered: &covered, quiet_until_ms: &quiet, startup_until_ms: w.4 }, w.5)
     }
 
     #[test]
-    fn a_full_screen_window_brings_the_corner_dots() {
-        let two = names(&["eDP-1", "HDMI-A-1"]);
-        let none = HashMap::new();
-        let covered: HashSet<String> = ["eDP-1".to_string()].into();
-        let corners = |covered: &HashSet<String>, active| corner_screens(&two, &seen_bars(&two, covered), &none, 0, 10_000, active);
-        assert_eq!(corners(&covered, true), names(&["eDP-1"]));
-        assert!(corners(&covered, false).is_empty());
-        assert!(corners(&HashSet::new(), true).is_empty());
+    fn corner_dots_only_where_no_bar_reports() {
+        let w: World = (&["eDP-1"], &[("eDP-1", 36), ("HDMI-A-1", 0)], &[], &[], 0, 10_000);
+        assert_eq!(at("eDP-1", w), Place::Bar);
+        assert_eq!(at("HDMI-A-1", w), Place::Corner); // no Nizho bar there at all
+    }
+
+    #[test]
+    fn a_full_screen_window_over_a_bar_that_stays_brings_the_corner_dots() {
+        let w: World = (&["eDP-1", "HDMI-A-1"], &[("eDP-1", 36), ("HDMI-A-1", 36)], &["eDP-1"], &[], 0, 10_000);
+        assert_eq!(at("eDP-1", w), Place::Corner);
+        assert_eq!(at("HDMI-A-1", w), Place::Bar);
+    }
+
+    #[test]
+    fn a_hidden_bar_brings_the_dots_to_the_middle() {
+        let w: World = (&["eDP-1", "HDMI-A-1"], &[("eDP-1", 0), ("HDMI-A-1", 40)], &[], &[], 0, 10_000);
+        assert_eq!(at("eDP-1", w), Place::Middle);
+        assert_eq!(at("HDMI-A-1", w), Place::Bar);
+        // also below a full-screen window, and without the wait of a bar that lets go of its screen
+        let w: World = (&["eDP-1"], &[("eDP-1", 0)], &["eDP-1"], &[("eDP-1", 99_999)], 0, 10_000);
+        assert_eq!(at("eDP-1", w), Place::Middle);
+        // a bar nobody has said anything about counts as hidden
+        assert_eq!(at("eDP-1", (&["eDP-1"], &[], &[], &[], 0, 10_000)), Place::Middle);
     }
 
     #[test]
     fn corner_dots_wait_out_the_grace_and_startup() {
-        let one = names(&["eDP-1"]);
-        let quiet: HashMap<String, u64> = [("eDP-1".to_string(), 5_000)].into();
-        assert!(corner_screens(&one, &[], &quiet, 0, 4_999, true).is_empty());
-        assert_eq!(corner_screens(&one, &[], &quiet, 0, 5_000, true), one);
-        assert!(corner_screens(&one, &[], &HashMap::new(), 3_000, 2_999, true).is_empty());
-        assert_eq!(corner_screens(&one, &[], &HashMap::new(), 3_000, 3_000, true), one);
+        let quiet: World = (&[], &[], &[], &[("eDP-1", 5_000)], 0, 4_999);
+        assert_eq!(at("eDP-1", quiet), Place::Bar);
+        assert_eq!(at("eDP-1", (&[], &[], &[], &[("eDP-1", 5_000)], 0, 5_000)), Place::Corner);
+        assert_eq!(at("eDP-1", (&[], &[], &[], &[], 3_000, 2_999)), Place::Bar);
+        assert_eq!(at("eDP-1", (&[], &[], &[], &[], 3_000, 3_000)), Place::Corner);
+    }
+
+    #[test]
+    fn the_plate_fits_its_window_and_the_pixels() {
+        for (n, wide) in [(1, 30.0), (2, 44.0), (3, 58.0)] {
+            let (w, h) = plate_size(n);
+            assert!(w % 4 == 0 && h % 4 == 0, "{n}: {w} x {h}");
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let (from, path) = plate_outline(n, f64::from(w) / 2.0, scale);
+                let mut pts = vec![from];
+                for p in &path {
+                    match p {
+                        Piece::Line(x, y) => pts.push((*x, *y)),
+                        Piece::Curve(c) => pts.extend([(c[0], c[1]), (c[2], c[3]), (c[4], c[5])]),
+                    }
+                }
+                assert!(pts.iter().all(|&(x, y)| x >= 0.0 && x <= f64::from(w) && y >= 0.0 && y <= f64::from(h)), "{n} at {scale}: {pts:?}");
+                let whole = |v: f64| ((v * scale).round() - v * scale).abs() < 1e-6;
+                let Piece::Line(right, _) = path[1] else { panic!() };
+                let Piece::Line(left, bottom) = path[3] else { panic!() };
+                assert!(whole(right) && whole(bottom) && whole(left - 7.0_f64.min(bottom / 2.0)));
+                assert!((right - (left - 7.0_f64.min(bottom / 2.0)) - wide).abs() <= 1.0, "{n} at {scale}");
+            }
+        }
+        assert_eq!((dots_width(1), dots_width(3)), (8.0, 36.0));
+    }
+
+    #[test]
+    fn the_plate_takes_the_desktops_colours_and_is_dark_on_a_picture() {
+        let light = "[Colors:View]\nBackgroundNormal=1,2,3\n[Colors:Window]\nBackgroundNormal=246,247,249\nForegroundNormal=17,17,17\n";
+        let (face, edge, light_dots) = plate_colours(light, false);
+        assert_eq!(face, [246.0 / 255.0, 247.0 / 255.0, 249.0 / 255.0]);
+        assert!(light_dots && edge[0] < face[0]);
+        let (face, _, light_dots) = plate_colours(light, true);
+        assert!(face[0] < 0.1 && !light_dots);
+        let (face, _, light_dots) = plate_colours("", false); // nothing to read: dark, as light_text says
+        assert!(face[0] < 0.1 && !light_dots);
     }
 }

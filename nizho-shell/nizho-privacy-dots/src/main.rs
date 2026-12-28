@@ -24,6 +24,7 @@ mod motion;
 mod state;
 
 use nizho_sensors::{find_uses, EventFilter, Kind, Use};
+use motion::Place;
 use state::{Reading, Step};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
@@ -162,6 +163,8 @@ const INTROSPECTION_XML: &str = r#"
     <property name="State" type="s" access="read"/>
     <property name="RunScreen" type="s" access="read"/>
     <property name="RunInMs" type="u" access="read"/>
+    <property name="Bars" type="as" access="read"/>
+    <property name="Middle" type="as" access="read"/>
     <method name="SetAnchor">
       <arg name="screen" type="s" direction="in"/>
       <arg name="x_from_right" type="i" direction="in"/>
@@ -175,6 +178,10 @@ const INTROSPECTION_XML: &str = r#"
     <method name="SetCovered">
       <arg name="screen" type="s" direction="in"/>
       <arg name="covered" type="b" direction="in"/>
+    </method>
+    <method name="BarChanged">
+      <arg name="screen" type="s" direction="in"/>
+      <arg name="bottom" type="i" direction="in"/>
     </method>
   </interface>
 </node>"#;
@@ -194,6 +201,13 @@ struct Shared {
     anchors: HashMap<String, Anchor>,
     /// Screens where a full-screen window covers the bar, as KWin's script reports them.
     covered: HashSet<String>,
+    /// How far down the bar reaches on a screen, 0 while it is hidden, as KWin's script reports it.
+    bars: HashMap<String, i32>,
+    /// Screens where Crest's tab or panel is out at the very top, as Crest says (its property `Out`).
+    crest_out: HashSet<String>,
+    conn: ConnRef,
+    /// `Bars` (screens whose bar carries the dots, sorted) and `Middle` (screens with the plate), as last told.
+    told: [Vec<String>; 2],
     run_screen: String,
     /// Meeting mode is on (org.nizho.Meeting1 has an owner): no run animation.
     meeting_on: bool,
@@ -205,6 +219,9 @@ struct Shared {
     quiet_until: HashMap<String, u64>,
     startup_until: u64,
     corners: HashMap<String, Corner>,
+    plates: HashMap<String, Plate>,
+    /// Since when the dots wait for KWin's word on a bar nothing is known of.
+    asked_at: HashMap<String, u64>,
     wake_at: Option<u64>,
 }
 
@@ -216,6 +233,29 @@ struct Corner {
     // What the dots show now, so an unchanged state does not rebuild them (that would reset a hover tooltip).
     shown: Option<(Vec<Kind>, String)>,
 }
+
+/// The dots at the top middle of a screen whose bar is hidden: a small plate that hangs from the edge.
+struct Plate {
+    window: gtk4::Window,
+    area: gtk4::DrawingArea,
+    monitor: gdk::Monitor,
+    look: Rc<RefCell<PlateLook>>,
+    /// The desktop's colours, watched only while the plate is there.
+    colours: Option<gio::FileMonitor>,
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct PlateLook {
+    kinds: Vec<Kind>,
+    /// Nothing is drawn yet: the window only makes KWin's script speak.
+    blank: bool,
+    over_full_screen: bool,
+    /// Crest's tab or panel lies behind it: no edge between the two.
+    on_crest: bool,
+}
+
+/// How long the dots wait for KWin's word before a bar nobody speaks about counts as hidden.
+const ASK_MS: u64 = 400;
 
 /// Milliseconds on a clock that only moves forward.
 fn now_ms() -> u64 {
@@ -236,7 +276,7 @@ fn valid_screen(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
-/// Only KWin may say that a screen is covered: another program could hide the corner dots with it.
+/// Only KWin may say that a screen is covered or where a bar is: another program could hide the dots with it.
 fn is_kwin(conn: &gio::DBusConnection, sender: &str) -> bool {
     conn.call_sync(
         Some("org.freedesktop.DBus"),
@@ -280,6 +320,7 @@ fn watch_sender(conn: &gio::DBusConnection, sender: &str, shared: &SharedRef) {
                         s.anchors.remove(&screen);
                         s.quiet_until.insert(screen, now_ms() + motion::GRACE_MS);
                     }
+                    tell_bars(&mut s);
                     if let Some(unwatch) = s.watchers.remove(&name) {
                         unwatch();
                     }
@@ -294,12 +335,13 @@ fn watch_sender(conn: &gio::DBusConnection, sender: &str, shared: &SharedRef) {
     shared.borrow_mut().watchers.insert(sender.to_string(), unwatch);
 }
 
-/// Own the name and serve `Captures`, `State`, `RunScreen`, `RunInMs`, `SetAnchor` and `SetCovered`.
+/// Own the name and serve `Captures`, `State`, `RunScreen`, `RunInMs`, `Bars`, `Middle`, `SetAnchor`,
+/// `SetCovered` and `BarChanged`.
 /// If the name is taken (another instance), say so once and carry on without the bus.
 fn publish_start(shared: &SharedRef) -> Published {
     // Nothing has been read yet: the board starts as State "unknown".
     let board = Rc::new(RefCell::new(state::Board::default()));
-    let conn: ConnRef = Rc::new(RefCell::new(None));
+    let conn: ConnRef = shared.borrow().conn.clone();
     let (json_get, conn_set, conn_lost, shared) = (board.clone(), conn.clone(), conn.clone(), shared.clone());
     let owner = gio::bus_own_name(
         gio::BusType::Session,
@@ -324,7 +366,11 @@ fn publish_start(shared: &SharedRef) -> Published {
                                 (Some((screen, x, y, bottom, animate)), Some(sender)) if valid_screen(&screen) && [x, y, bottom].into_iter().all(in_range) => {
                                     watch_sender(&conn, sender, &shared_call);
                                     let anchor = Anchor { x_from_right: x as f64, y_centre: y as f64, bar_bottom: bottom as f64, animate, sender: sender.to_string() };
-                                    shared_call.borrow_mut().anchors.insert(screen, anchor);
+                                    {
+                                        let mut s = shared_call.borrow_mut();
+                                        s.anchors.insert(screen, anchor);
+                                        tell_bars(&mut s);
+                                    }
                                     invocation.return_value(None);
                                     update_corners(&shared_call);
                                 }
@@ -340,6 +386,7 @@ fn publish_start(shared: &SharedRef) -> Published {
                                         s.anchors.remove(&screen);
                                         s.quiet_until.insert(screen, now_ms() + motion::GRACE_MS);
                                     }
+                                    tell_bars(&mut s);
                                 }
                                 invocation.return_value(None);
                                 update_corners(&shared_call);
@@ -365,6 +412,18 @@ fn publish_start(shared: &SharedRef) -> Published {
                             }
                             _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "SetCovered wants (screen [A-Za-z0-9._-]{1,64}, covered)"),
                         },
+                        "BarChanged" => match (params.get::<(String, i32)>(), sender) {
+                            (Some((screen, bottom)), Some(sender)) if valid_screen(&screen) && in_range(bottom) => {
+                                if !is_kwin(&conn, sender) {
+                                    invocation.return_dbus_error("org.freedesktop.DBus.Error.AccessDenied", "only KWin may call BarChanged");
+                                    return;
+                                }
+                                shared_call.borrow_mut().bars.insert(screen, bottom);
+                                invocation.return_value(None);
+                                update_corners(&shared_call);
+                            }
+                            _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", "BarChanged wants (screen [A-Za-z0-9._-]{1,64}, bottom in 0..16384)"),
+                        },
                         _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "no such method"),
                     }
                 })
@@ -373,6 +432,8 @@ fn publish_start(shared: &SharedRef) -> Published {
                     "State" => json_get.borrow().state.to_variant(),
                     "RunScreen" => shared_get.borrow().run_screen.to_variant(),
                     "RunInMs" => (motion::RUN_IN_MS * shared_get.borrow().slowmo).to_variant(),
+                    "Bars" => shared_get.borrow().told[0].to_variant(),
+                    "Middle" => shared_get.borrow().told[1].to_variant(),
                     _ => ().to_variant(),
                 })
                 .build();
@@ -404,6 +465,20 @@ fn emit_changed(conn: &ConnRef, prop: &str, value: glib::Variant) {
             eprintln!("nizho-privacy-dots: could not announce a change: {e}");
         }
     }
+}
+
+/// Announce `Bars` (which = 0) or `Middle` (1) when it changed.
+fn tell(s: &mut Shared, which: usize, mut now: Vec<String>) {
+    now.sort();
+    if s.told[which] != now {
+        emit_changed(&s.conn, ["Bars", "Middle"][which], now.to_variant());
+        s.told[which] = now;
+    }
+}
+
+fn tell_bars(s: &mut Shared) {
+    let now = s.anchors.keys().cloned().collect();
+    tell(s, 0, now);
 }
 
 /// Take a reading onto the bus; announce `Captures` and `State` only when they changed.
@@ -440,16 +515,20 @@ fn update_run_screen(display: &gdk::Display, shared: &SharedRef, conn: &ConnRef)
     emit_changed(conn, "RunScreen", chosen.to_variant());
 }
 
-/// Show 8 px dots in the top-right corner of every screen whose bar does not show them, while
-/// something is capturing. Called whenever anything that decides this may have changed.
+/// Show the dots on every screen whose bar does not show them, while something is capturing: at the top
+/// middle where a bar is hidden, else in the top-right corner (motion::place). Called whenever anything
+/// that decides this may have changed.
 fn update_corners(shared: &SharedRef) {
     let Some(display) = gdk::Display::default() else { return };
     let now = now_ms();
     let monitors: Vec<(String, gdk::Monitor)> = monitors_of(&display).into_iter().filter_map(|m| m.connector().map(|c| (c.to_string(), m))).collect();
-    let connectors: Vec<String> = monitors.iter().map(|(c, _)| c.clone()).collect();
     let mut s = shared.borrow_mut();
     let anchored: Vec<String> = s.anchors.keys().cloned().collect();
-    let wanted = motion::corner_screens(&connectors, &motion::seen_bars(&anchored, &s.covered), &s.quiet_until, s.startup_until, now, !s.uses.is_empty());
+    let places: HashMap<String, Place> = {
+        let desk = motion::Desk { anchored: &anchored, bars: &s.bars, covered: &s.covered, quiet_until_ms: &s.quiet_until, startup_until_ms: s.startup_until };
+        monitors.iter().filter(|_| !s.uses.is_empty()).map(|(name, _)| (name.clone(), motion::place(name, &desk, now))).collect()
+    };
+    let wanted = |name: &String, place| places.get(name) == Some(&place);
     s.quiet_until.retain(|_, q| *q > now);
     let tip = state::tooltip(&s.uses);
     let kinds: Vec<Kind> = [Kind::Camera, Kind::Microphone, Kind::Screen].into_iter().filter(|k| s.uses.iter().any(|u| u.kind == *k)).collect();
@@ -463,7 +542,7 @@ fn update_corners(shared: &SharedRef) {
         keep
     });
     for (name, monitor) in &monitors {
-        if !wanted.contains(name) {
+        if !wanted(name, Place::Corner) {
             if let Some(c) = s.corners.get(name) {
                 c.window.set_visible(false);
             }
@@ -500,8 +579,11 @@ fn update_corners(shared: &SharedRef) {
         c.window.set_visible(true);
     }
 
-    // Come back when a quiet time or the startup wait ends.
-    let next = s.quiet_until.values().copied().chain(std::iter::once(s.startup_until)).filter(|&t| t > now).min();
+    update_plates(&mut s, &monitors, &places, &kinds, now);
+
+    // Come back when a quiet time, the startup wait or the wait for KWin's word ends.
+    let asks = s.asked_at.values().map(|t| t + ASK_MS);
+    let next = s.quiet_until.values().copied().chain(asks).chain(std::iter::once(s.startup_until)).filter(|&t| t > now).min();
     if let Some(t) = next {
         if s.wake_at.is_none_or(|w| t < w) {
             s.wake_at = Some(t);
@@ -512,6 +594,162 @@ fn update_corners(shared: &SharedRef) {
             });
         }
     }
+}
+
+/// The plates: made, changed or put away as `places` says.
+fn update_plates(s: &mut Shared, monitors: &[(String, gdk::Monitor)], places: &HashMap<String, Place>, kinds: &[Kind], now: u64) {
+    s.plates.retain(|name, p| {
+        let keep = monitors.iter().any(|(n, m)| n == name && *m == p.monitor);
+        if !keep {
+            p.window.destroy();
+        }
+        keep
+    });
+    let mut middle = Vec::new();
+    for (name, monitor) in monitors {
+        if places.get(name) != Some(&Place::Middle) {
+            s.asked_at.remove(name);
+            if let Some(p) = s.plates.get_mut(name) {
+                p.window.set_visible(false);
+                p.colours = None;
+            }
+            continue;
+        }
+        // KWin's script speaks when a window appears. So over a bar nothing is known of, the plate comes
+        // empty first, and stays empty until the answer is there or did not come.
+        let blank = !s.bars.contains_key(name) && now < *s.asked_at.entry(name.clone()).or_insert(now) + ASK_MS;
+        let look = PlateLook { kinds: kinds.to_vec(), blank, over_full_screen: s.covered.contains(name), on_crest: s.crest_out.contains(name) };
+        if !blank {
+            middle.push(name.clone());
+        }
+        if !s.plates.contains_key(name) {
+            let plate = make_plate(&s.app, monitor);
+            s.plates.insert(name.clone(), plate);
+        }
+        let p = s.plates.get_mut(name).expect("plate was just made");
+        if p.colours.is_none() {
+            let area = p.area.clone();
+            p.colours = kdeglobals_path().and_then(|f| gio::File::for_path(f).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE).ok());
+            if let Some(m) = &p.colours {
+                m.connect_changed(move |_, _, _, _| area.queue_draw());
+            }
+        }
+        if *p.look.borrow() != look {
+            let (w, h) = motion::plate_size(look.kinds.len());
+            p.area.set_content_width(w);
+            p.area.set_content_height(h);
+            *p.look.borrow_mut() = look;
+            p.area.queue_draw();
+        }
+        p.window.set_visible(true);
+    }
+    tell(s, 1, middle);
+}
+
+/// The plate's window: hangs from the top middle over everything, also a full-screen window, and takes no input.
+fn make_plate(app: &gtk4::Application, monitor: &gdk::Monitor) -> Plate {
+    let window = gtk4::Window::builder().application(app).title("Nizho privacy dots (middle)").decorated(false).resizable(false).focusable(false).build();
+    window.add_css_class("dots");
+    #[cfg(feature = "layer-shell")]
+    {
+        use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace("nizho-privacy-dots-middle");
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_anchor(Edge::Top, true);
+        window.set_exclusive_zone(-1);
+        window.set_monitor(monitor);
+    }
+    window.connect_realize(click_through);
+    window.connect_map(click_through);
+    let look = Rc::new(RefCell::new(PlateLook::default()));
+    let area = gtk4::DrawingArea::new();
+    let drawn = look.clone();
+    area.set_draw_func(move |area, cr, w, _| draw_plate(cr, f64::from(w), area.native().and_then(|n| n.surface()).map_or(1.0, |s| s.property::<f64>("scale")), &drawn.borrow()));
+    window.set_child(Some(&area));
+    Plate { window, area, monitor: monitor.clone(), look, colours: None }
+}
+
+fn draw_plate(cr: &gtk4::cairo::Context, width: f64, scale: f64, look: &PlateLook) {
+    if look.blank {
+        return;
+    }
+    let colours = kdeglobals_path().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let (face, edge, light) = motion::plate_colours(&colours, look.over_full_screen);
+    let (from, path) = motion::plate_outline(look.kinds.len(), width / 2.0, scale);
+    cr.move_to(from.0, from.1);
+    for piece in &path {
+        match piece {
+            motion::Piece::Line(x, y) => cr.line_to(*x, *y),
+            motion::Piece::Curve(c) => cr.curve_to(c[0], c[1], c[2], c[3], c[4], c[5]),
+        }
+    }
+    cr.set_source_rgb(face[0], face[1], face[2]);
+    if look.on_crest {
+        let _ = cr.fill();
+    } else {
+        let _ = cr.fill_preserve();
+        // one device pixel inside the outline: twice that, cut off at the outline
+        cr.save().ok();
+        cr.clip_preserve();
+        cr.set_source_rgb(edge[0], edge[1], edge[2]);
+        cr.set_line_width(2.0 / scale);
+        let _ = cr.stroke();
+        cr.restore().ok();
+    }
+    cr.new_path();
+    let left = (width - motion::dots_width(look.kinds.len())) / 2.0;
+    for (i, kind) in look.kinds.iter().enumerate() {
+        let (r, g, b) = motion::rgb(*kind, light);
+        cr.set_source_rgb(r, g, b);
+        cr.arc(left + motion::PLATE_PITCH * i as f64 + motion::DOT / 2.0, motion::PLATE_DOT_Y + motion::DOT / 2.0, motion::DOT / 2.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+}
+
+/// Every click and movement goes to what lies below this window.
+fn click_through(w: &gtk4::Window) {
+    if let Some(surface) = w.surface() {
+        surface.set_input_region(&gtk4::cairo::Region::create());
+    }
+}
+
+/// Follow Crest's `Out`: over its tab the plate has no edge of its own. Without Crest nothing is out.
+fn follow_crest(shared: &SharedRef) {
+    const CREST: &str = "org.nizho.Crest";
+    const PROPS: &str = "org.freedesktop.DBus.Properties";
+    fn heard(shared: &SharedRef, out: Vec<String>) {
+        shared.borrow_mut().crest_out = out.into_iter().collect();
+        update_corners(shared);
+    }
+    let (here, gone, asked) = (shared.clone(), shared.clone(), shared.clone());
+    let subscribed = std::cell::Cell::new(false);
+    let _ = gio::bus_watch_name(
+        gio::BusType::Session,
+        CREST,
+        gio::BusNameWatcherFlags::NONE,
+        move |conn, _, _| {
+            if !subscribed.replace(true) {
+                let shared = here.clone();
+                // for as long as the process runs
+                let _ = conn.signal_subscribe(Some(CREST), Some(PROPS), Some("PropertiesChanged"), Some("/Crest"), None, gio::DBusSignalFlags::NONE, move |_, _, _, _, _, params| {
+                    if let Some((_, changed, _)) = params.get::<(String, HashMap<String, glib::Variant>, Vec<String>)>() {
+                        if let Some(out) = changed.get("Out").and_then(|v| v.get::<Vec<String>>()) {
+                            heard(&shared, out);
+                        }
+                    }
+                });
+            }
+            let shared = asked.clone();
+            conn.call(Some(CREST), "/Crest", PROPS, "Get", Some(&(CREST, "Out").to_variant()), None, gio::DBusCallFlags::NO_AUTO_START, 5000, gio::Cancellable::NONE, move |answer| {
+                if let Some((v,)) = answer.ok().and_then(|v| v.get::<(glib::Variant,)>()) {
+                    heard(&shared, v.get::<Vec<String>>().unwrap_or_default());
+                }
+            });
+        },
+        move |_, _| heard(&gone, Vec::new()),
+    );
 }
 
 /// The corner window for one screen: transparent, takes the mouse (for the tooltip), under a bar that reserves space.
@@ -562,12 +800,16 @@ struct Anim {
     light: bool,
 }
 
-/// Whether the desktop uses a light colour scheme, read from kdeglobals (the bar follows it).
-fn light_scheme() -> bool {
+fn kdeglobals_path() -> Option<std::path::PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
-    dir.and_then(|d| std::fs::read_to_string(d.join("kdeglobals")).ok()).is_some_and(|t| motion::light_text(&t))
+    dir.map(|d| d.join("kdeglobals"))
+}
+
+/// Whether the desktop uses a light colour scheme, read from kdeglobals (the bar follows it).
+fn light_scheme() -> bool {
+    kdeglobals_path().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| motion::light_text(&t))
 }
 
 /// Where each run's dot is at `now_us`; finished runs are dropped. Sets the start time of new runs.
@@ -651,6 +893,10 @@ fn build(app: &gtk4::Application) {
     let shared: SharedRef = Rc::new(RefCell::new(Shared {
         anchors: HashMap::new(),
         covered: HashSet::new(),
+        bars: HashMap::new(),
+        crest_out: HashSet::new(),
+        conn: Rc::default(),
+        told: Default::default(),
         run_screen: String::new(),
         meeting_on: false,
         slowmo,
@@ -660,6 +906,8 @@ fn build(app: &gtk4::Application) {
         quiet_until: HashMap::new(),
         startup_until: now_ms() + motion::STARTUP_MS,
         corners: HashMap::new(),
+        plates: HashMap::new(),
+        asked_at: HashMap::new(),
         wake_at: None,
     }));
 
@@ -681,13 +929,8 @@ fn build(app: &gtk4::Application) {
         window.set_exclusive_zone(-1);
     }
     window.set_default_size(1, 60);
-    let click_through = |w: &gtk4::Window| {
-        if let Some(surface) = w.surface() {
-            surface.set_input_region(&gtk4::cairo::Region::create());
-        }
-    };
-    window.connect_realize(move |w| click_through(w));
-    window.connect_map(move |w| click_through(w));
+    window.connect_realize(click_through);
+    window.connect_map(click_through);
 
     let area = gtk4::DrawingArea::new();
     window.set_child(Some(&area));
@@ -709,6 +952,7 @@ fn build(app: &gtk4::Application) {
     let _ = wake_rx.set_nonblocking(true);
     watch(tx, wake_tx);
     let mut published = publish_start(&shared);
+    follow_crest(&shared);
     update_run_screen(&display, &shared, &published.conn);
     update_corners(&shared);
     {
@@ -724,7 +968,7 @@ fn build(app: &gtk4::Application) {
         {
             let (on, off) = (refresh.clone(), refresh.clone());
             let (shared_on, shared_off) = (shared_meeting.clone(), shared_meeting);
-            let id = gio::bus_watch_name(
+            let _ = gio::bus_watch_name(
                 gio::BusType::Session,
                 "org.nizho.Meeting1",
                 gio::BusNameWatcherFlags::NONE,
@@ -737,8 +981,7 @@ fn build(app: &gtk4::Application) {
                     off();
                 },
             );
-            let _ = id; // watched for as long as the process runs
-        }
+                }
         // A screen that was just plugged in is listed before its connector name is known (seen in a VM
         // with a hot-plugged second output), so look again when the name arrives.
         let watch_connector = {
@@ -792,7 +1035,8 @@ fn build(app: &gtk4::Application) {
             };
             let can_run = {
                 let s = shared.borrow();
-                s.anchors.get(&s.run_screen).is_some_and(|a| a.animate)
+                // from the webcam to the plate is no way at all: with the bar hidden nothing runs
+                s.anchors.get(&s.run_screen).is_some_and(|a| a.animate) && s.bars.get(&s.run_screen) != Some(&0)
             };
             if can_run && (!added.is_empty() || !removed.is_empty()) {
                 {
