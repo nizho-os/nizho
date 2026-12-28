@@ -14,6 +14,8 @@ pub mod a11y;
 #[cfg(feature = "adw")]
 pub mod motion;
 pub mod sandbox;
+#[cfg(feature = "gtk")]
+pub mod side_bar;
 pub mod theme;
 pub mod window;
 

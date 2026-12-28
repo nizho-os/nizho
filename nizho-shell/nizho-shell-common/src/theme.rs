@@ -26,6 +26,7 @@ pub const PALETTE_DARK: &str = "
 @define-color seg_on     #202329;
 @define-color bg_side    #131518;
 @define-color bg_field   #1c1f24;
+@define-color field_edge #767b83;
 @define-color row_hover  rgba(255,255,255,0.04);
 @define-color row_sel    rgba(255,255,255,0.075);
 @define-color secondary  #60a5fa;
@@ -51,6 +52,7 @@ pub const PALETTE_LIGHT: &str = "
 @define-color seg_on     #ffffff;
 @define-color bg_side    #f4f5f7;
 @define-color bg_field   #e9ecf0;
+@define-color field_edge #868c94;
 @define-color row_hover  rgba(0,0,0,0.035);
 @define-color row_sel    rgba(0,0,0,0.065);
 @define-color secondary  #0f6cbd;
