@@ -127,11 +127,14 @@ RUN git clone --quiet --depth 1 --branch "$VARA_TAG" https://github.com/thulasir
 # about a minute and a half (the layer diff walks the whole image), so the
 # final stage takes each tree in ONE step instead of ~35. COPY into an empty
 # stage is near-instant.
-# Stage 2f: the boot menu theme (fonts need grub2-mkfont, images need ImageMagick; neither ships).
+# Stage 2f: the start menu's pictures, drawn once for each of three screen sizes (make-theme.py). It
+# needs the variable Inter font; none of these tools ship.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS grub-theme-builder
-RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra rsms-inter-fonts ImageMagick fontconfig
+RUN dnf install -y -q --setopt=retries=25 grub2-tools-extra python3-pillow python3-numpy librsvg2-tools rsms-inter-vf-fonts fontconfig
 COPY desktop/grub-theme-nizho/ /src/
-RUN sh /src/make-theme.sh "" /out && ls /out/theme.txt /out/sans-18.pf2 /out/select_c.png
+COPY desktop/wallpapers/ribbon-dark.png /ribbon-dark.png
+RUN python3 /src/make-theme.py /src /ribbon-dark.png /out && \
+    for s in 720 1080 1440; do ls /out/$s/theme-2.txt /out/$s/theme-5.txt /out/$s/sans.pf2 /out/$s/background.png /out/$s/on_c.png /out/$s/off_c.png /out/$s/icons/nizho.png || exit 1; done
 
 # The boot splash ("Ribbon lands"): make-assets.py cuts logo-src.png into its three parts and draws
 # the opening (the ribbon flying onto the stones) as frames, plus the name, line and prompt
