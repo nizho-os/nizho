@@ -37,6 +37,31 @@ pub struct Saved {
     pub profile: Option<String>,
 }
 
+/// What a person chose for a saved network with a switch of this page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Choice {
+    Home(bool),
+    RealAddress(bool),
+}
+
+impl Choice {
+    fn put(self, saved: &mut Saved) {
+        match self {
+            Choice::Home(on) => saved.home = on,
+            Choice::RealAddress(on) => saved.address = Some(if on { Address::Real } else { Address::MadeUp }),
+        }
+    }
+}
+
+/// How the helper ended, for the page. A password question that was turned down changes nothing.
+fn home_saved(ended: phone::Outcome) -> Result<(), String> {
+    match ended {
+        phone::Outcome::Done => Ok(()),
+        phone::Outcome::Cancelled => Err("The password prompt was cancelled, so nothing changed.".into()),
+        phone::Outcome::Failed(why) => Err(why),
+    }
+}
+
 /// One reading of everything the page shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Read {
@@ -133,10 +158,7 @@ impl Backend for System {
         Nm::system().forget(profile).map_err(Into::into)
     }
     fn set_home(&self, uuid: &str, on: bool) -> Result<(), String> {
-        match home::set_home(uuid, on) {
-            phone::Outcome::Failed(e) => Err(e),
-            _ => Ok(()),
-        }
+        home_saved(home::set_home(uuid, on))
     }
     fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String> {
         home::set_real_address(uuid, if wired { "ethernet" } else { "wifi" }, real).map_err(Into::into)
@@ -167,6 +189,14 @@ pub fn key(network: &Network) -> String {
         _ => "p",
     };
     format!("net:{name}:{kind}")
+}
+
+/// A network's name as it is shown. It comes from a stranger, and can hold nothing that shows.
+fn shown_name(name: &str) -> String {
+    match clean(name).trim() {
+        "" => "Unnamed network".into(),
+        name => name.into(),
+    }
 }
 
 fn open(security: Security) -> bool {
@@ -255,6 +285,9 @@ fn saved_of<'a>(read: &'a Read, network: &Network) -> Option<&'a Saved> {
 /// Said when the network broke off while a password was checked. It does not call
 /// the password wrong: a weak signal ends the same way.
 pub const NOT_ACCEPTED: &str = "Could not connect. Check the password, or move closer and try again.";
+/// Said when another kind of network has the name now; the first when it takes no password.
+const CHANGED: &str = "This network changed.";
+const CHANGED_TYPE_AGAIN: &str = "This network changed. Type the password again.";
 
 /// What is said about how an attempt ended.
 pub fn why_words(outcome: Outcome, security: Security) -> &'static str {
@@ -304,7 +337,7 @@ fn network_row(n: &Network, portal: bool) -> Row {
         key: key(n),
         kind,
         icon,
-        name: clean(&n.name),
+        name: shown_name(&n.name),
         sub,
         security: security_words(n.security).into(),
         signal: signal_word(n.signal),
@@ -322,7 +355,7 @@ fn away_row(s: &Saved) -> Row {
         key: format!("saved:{}", s.uuid),
         kind: if s.wired { ondemand::Kind::Cable } else { ondemand::Kind::Away },
         icon: if s.wired { "computer-tower" } else { "clock-counter-clockwise" },
-        name: clean(&s.name),
+        name: shown_name(&s.name),
         security: address_short(s.address.as_ref()).into(),
         signal: match (s.wired, s.active, s.home) {
             (true, true, _) => "Connected",
@@ -448,6 +481,8 @@ struct Inner {
     tries: Cell<u32>,
     /// What is running now, in words.
     busy: RefCell<Option<&'static str>>,
+    /// The choice that is being saved, and the network it is for. Its switch stands there already.
+    saving: RefCell<Option<(String, Choice)>>,
     /// (the row it is about, the words, whether to offer the sign-in page)
     said: RefCell<Option<(Option<String>, String, bool)>>,
     /// A saved network whose password was turned down: it is asked for again.
@@ -494,6 +529,7 @@ impl Wifi {
                 turns: Cell::new(0),
                 tries: Cell::new(0),
                 busy: RefCell::new(None),
+                saving: RefCell::new(None),
                 said: RefCell::new(None),
                 retype: RefCell::new(None),
                 form: RefCell::new(None),
@@ -666,6 +702,45 @@ impl Wifi {
         }
     }
 
+    /// A name is no proof: when another kind of network has it now, what was typed for the one
+    /// before goes, and the person decides again. Gives the row that the keyboard belongs in then.
+    fn check_form(&self, networks: &[Network]) -> Option<String> {
+        let inner = &self.inner;
+        if inner.busy.borrow().is_some() {
+            return None;
+        }
+        let (row, form) = inner.form.borrow().as_ref().map(|f| (f.0.clone(), f.1.clone()))?;
+        let typing = || form.root.root().and_then(|r| r.focus()).is_some_and(|f| f.is_ancestor(&form.root));
+        let Some(now) = networks.iter().find(|n| key(n) == row) else {
+            // Out of range for a moment, or replaced by one that is another row.
+            let named = row.strip_prefix("net:")?.rsplit_once(':')?.0;
+            let instead = networks.iter().map(key).find(|k| k.strip_prefix("net:").and_then(|k| k.rsplit_once(':')).is_some_and(|k| k.0 == named))?;
+            let typing = typing();
+            self.drop_form();
+            inner.selected.replace(None);
+            inner.release.set(true);
+            inner.said.replace(Some((Some(instead.clone()), CHANGED.into(), false)));
+            self.announce(CHANGED);
+            return typing.then_some(instead);
+        };
+        if now.security == form.security() {
+            return None;
+        }
+        let typed = matches!(form.result().1, Secret::Password(typed) if !typed.is_empty());
+        let typing = typing();
+        let retype = inner.retype.borrow().clone();
+        self.drop_form();
+        inner.retype.replace(retype);
+        if typed {
+            inner.said.replace(Some((Some(row), CHANGED_TYPE_AGAIN.into(), false)));
+            self.announce(CHANGED_TYPE_AGAIN);
+        }
+        if typing {
+            self.focus_panel();
+        }
+        None
+    }
+
     pub fn widget(&self) -> &adw::ToolbarView {
         self.inner.panel.widget()
     }
@@ -763,8 +838,9 @@ impl Wifi {
     /// The home switch of every saved network.
     fn around(&self, read: &Read, busy: bool) -> Option<gtk4::Widget> {
         let lines: Vec<_> = read.saved.iter().flatten().map(|s| {
-            let name = clean(&s.name);
-            parts::control(&name, (s.may != home::May::Yes).then(|| home::home_words(s.home, s.may)), &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
+            let name = shown_name(&s.name);
+            let now = matches!(self.saving(&s.uuid), Some(Choice::Home(_))).then_some("Saving.");
+            parts::control_saying(&name, (s.may != home::May::Yes).then(|| home::home_words(s.home, s.may)), now, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
         }).collect();
         (!lines.is_empty()).then(|| parts::explained("Home network on your saved networks", Some(HOME_WORDS), lines).upcast())
     }
@@ -785,7 +861,7 @@ impl Wifi {
             ]);
             every.append(&self.age(false));
             let mut body: Vec<gtk4::Widget> = Vec::new();
-            self.report(Some("every"), &mut body);
+            self.report(Some("every"), matches!(&*self.inner.saving.borrow(), Some((_, Choice::Home(_)))), &mut body);
             body.push(every.upcast());
             body.push(works.upcast());
             body.extend(self.around(read, busy));
@@ -812,6 +888,12 @@ impl Wifi {
             let older = page.inner.turns.get() != turn;
             if let (true, Ok(read), Some(Ok(now))) = (older, &mut read, &*page.inner.read.borrow()) {
                 *read = Read { saved: read.saved.take(), ..now.clone() };
+            }
+            // Begun before a change that was made here: the saved networks are the older ones, too.
+            if let (true, Ok(read), Some(Ok(now))) = (page.inner.reread.get(), &mut read, &*page.inner.read.borrow()) {
+                if now.saved.is_some() {
+                    read.saved = now.saved.clone();
+                }
             }
             page.inner.read.replace(Some(read));
             page.render();
@@ -942,6 +1024,32 @@ impl Wifi {
 
     /// One change off the interface's thread, then a fresh reading.
     fn act(&self, doing: &'static str, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.act_and(doing, job, |_| {});
+    }
+
+    /// One change to a saved network. Its switch keeps the place the person chose while it is saved,
+    /// and after that until the reading ends: back in its old place it would ask for a second click,
+    /// which undoes the first. Only when it was not saved does it go back.
+    fn save(&self, uuid: String, choice: Choice, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        if self.inner.busy.borrow().is_some() {
+            return;
+        }
+        self.inner.saving.replace(Some((uuid.clone(), choice)));
+        self.act_and("Saving", job, move |inner| {
+            if let Some(Ok(read)) = &mut *inner.read.borrow_mut() {
+                if let Some(saved) = read.saved.iter_mut().flatten().find(|s| s.uuid == uuid) {
+                    choice.put(saved);
+                }
+            }
+        });
+    }
+
+    /// What is being saved for this network now.
+    fn saving(&self, uuid: &str) -> Option<Choice> {
+        self.inner.saving.borrow().as_ref().filter(|s| s.0 == uuid).map(|s| s.1)
+    }
+
+    fn act_and(&self, doing: &'static str, job: impl FnOnce() -> Result<(), String> + Send + 'static, done_well: impl FnOnce(&Inner) + 'static) {
         if self.inner.busy.borrow().is_some() {
             return;
         }
@@ -949,12 +1057,17 @@ impl Wifi {
         self.inner.said.replace(None);
         self.render();
         let inner = self.inner.clone();
+        // What went wrong is said where it was asked, not in what was opened meanwhile.
+        let about = inner.selected.borrow().clone();
         glib::spawn_future_local(async move {
             let done = gtk4::gio::spawn_blocking(job).await.unwrap_or_else(|_| Err("That did not finish.".into()));
             inner.busy.replace(None);
-            if let Err(why) = done {
-                let about = inner.selected.borrow().clone();
-                inner.said.replace(Some((about, why, false)));
+            inner.saving.replace(None);
+            match done {
+                Ok(()) => done_well(&inner),
+                Err(why) => {
+                    inner.said.replace(Some((about, why, false)));
+                }
             }
             Wifi { inner }.scan();
         });
@@ -1067,6 +1180,7 @@ impl Wifi {
         // Unread, the switch would stand on Off, which is not known.
         inner.power.set_visible(condition != Page::Unreadable);
         let before = inner.condition.replace(condition);
+        let instead = self.check_form(listing.as_ref().map(|l| l.networks.as_slice()).unwrap_or(&[]));
         let was = inner.selected.borrow().clone();
         let mut selected = ondemand::page_changed(was.clone(), before, condition);
         let read = match read {
@@ -1095,6 +1209,9 @@ impl Wifi {
         let Some(selected) = selected else {
             inner.panel.show(false);
             inner.shape.borrow_mut().clear();
+            if let Some(row) = instead {
+                inner.list.focus(&row);
+            }
             return;
         };
         if selected == "other" {
@@ -1203,9 +1320,10 @@ impl Wifi {
         self.inner.said.borrow().as_ref().filter(|s| s.0.as_deref() == about).map(|s| (s.1.clone(), s.2))
     }
 
-    /// What was said about this row, with the way to the sign-in page when there is one.
-    fn report(&self, about: Option<&str>, body: &mut Vec<gtk4::Widget>) {
-        if let Some(doing) = *self.inner.busy.borrow() {
+    /// What was said about this row, with the way to the sign-in page when there is one. `beside`:
+    /// what runs is said at the switch it is about.
+    fn report(&self, about: Option<&str>, beside: bool, body: &mut Vec<gtk4::Widget>) {
+        if let Some(doing) = self.inner.busy.borrow().filter(|_| !beside) {
             body.push(parts::paragraph(&format!("{doing}."), "t-text").upcast());
         }
         if let Some((words, sign_in)) = self.said(about) {
@@ -1321,7 +1439,7 @@ impl Wifi {
 
     /// A network in range.
     fn network(&self, read: &Read, portal: bool, row: &str, n: &Network) {
-        let name = clean(&n.name);
+        let name = shown_name(&n.name);
         let busy = self.inner.busy.borrow().is_some();
         let saved = saved_of(read, n).cloned();
         let retype = self.inner.retype.borrow().as_deref() == Some(row);
@@ -1336,7 +1454,7 @@ impl Wifi {
             let needs_form = !n.in_use && (retype || (n.saved.is_none() && !open(n.security)));
             // With a field, what happens is said under it.
             if !needs_form {
-                self.report(Some(row), &mut body);
+                self.report(Some(row), saved.as_ref().is_some_and(|s| self.saving(&s.uuid).is_some()), &mut body);
             }
             if n.in_use {
                 if portal && !self.said(Some(row)).is_some_and(|s| s.1) {
@@ -1397,7 +1515,7 @@ impl Wifi {
 
     /// A saved network that is not in the list of those in range, or a cable.
     fn away(&self, read: &Read, row: &str, saved: &Saved) {
-        let name = clean(&saved.name);
+        let name = shown_name(&saved.name);
         let busy = self.inner.busy.borrow().is_some();
         let words = match (saved.wired, saved.active) {
             (true, true) => "Cable. Connected.",
@@ -1407,7 +1525,7 @@ impl Wifi {
         let shape = format!("{row}|{:?}|{:?}|{:?}|{:?}", read.saved, self.said(Some(row)), self.inner.busy.borrow(), self.service());
         self.details(shape, &name, words, || {
             let mut body: Vec<gtk4::Widget> = Vec::new();
-            self.report(Some(row), &mut body);
+            self.report(Some(row), self.saving(&saved.uuid).is_some(), &mut body);
             body.push(self.choices(saved, busy));
             if let Some(profile) = saved.profile.as_ref().filter(|_| !saved.wired) {
                 body.push(self.forget_button(&name, profile.clone(), busy).upcast());
@@ -1417,7 +1535,7 @@ impl Wifi {
     }
 
     fn home_switch(&self, saved: &Saved, says: &str, name: &str, busy: bool) -> gtk4::Switch {
-        let at_home = parts::switch(says, saved.home);
+        let at_home = parts::switch(says, match self.saving(&saved.uuid) { Some(Choice::Home(on)) => on, _ => saved.home });
         at_home.set_widget_name(name);
         // One marked before that rule can still be turned off.
         at_home.set_sensitive(!busy && (saved.may.allowed() || saved.home));
@@ -1425,7 +1543,7 @@ impl Wifi {
         at_home.connect_active_notify(move |s| {
             let Some(inner) = weak.upgrade() else { return };
             let (on, uuid, backend) = (s.is_active(), uuid.clone(), inner.backend.clone());
-            Wifi { inner }.act("Saving", move || backend.set_home(&uuid, on));
+            Wifi { inner }.save(uuid.clone(), Choice::Home(on), move || backend.set_home(&uuid, on));
         });
         at_home
     }
@@ -1433,9 +1551,11 @@ impl Wifi {
     /// Home network and real hardware address, each saved with the network.
     fn choices(&self, saved: &Saved, busy: bool) -> gtk4::Widget {
         let at_home = self.home_switch(saved, "Home network", "k:home", busy);
-        let mut facts = vec![parts::control("Home network", Some(home::home_words(saved.home, saved.may)), &at_home)];
+        let saving = self.saving(&saved.uuid);
+        let now = matches!(saving, Some(Choice::Home(_))).then_some("Saving.");
+        let mut facts = vec![parts::control_saying("Home network", Some(home::home_words(saved.home, saved.may)), now, &at_home)];
         if let Some(address) = &saved.address {
-            let real = parts::switch("Use this computer's real address", *address == Address::Real);
+            let real = parts::switch("Use this computer's real address", match saving { Some(Choice::RealAddress(on)) => on, _ => *address == Address::Real });
             real.set_widget_name("k:real");
             real.set_sensitive(!busy);
             let (weak, uuid, wired) = (Rc::downgrade(&self.inner), saved.uuid.clone(), saved.wired);
@@ -1444,7 +1564,8 @@ impl Wifi {
                     Wifi { inner }.change_address(uuid.clone(), wired, s.is_active());
                 }
             });
-            facts.push(parts::control("Use this computer's real address", Some(&format!("{} {REAL_WORDS}", home::address_words(address, saved.wired))), &real));
+            let now = matches!(saving, Some(Choice::RealAddress(_))).then_some("Saving.");
+            facts.push(parts::control_saying("Use this computer's real address", Some(&format!("{} {REAL_WORDS}", home::address_words(address, saved.wired))), now, &real));
         }
         parts::section("Choices for this network", facts).upcast()
     }
@@ -1453,7 +1574,7 @@ impl Wifi {
     fn change_address(&self, uuid: String, wired: bool, real: bool) {
         let save = {
             let (backend, page) = (self.inner.backend.clone(), self.clone());
-            move || page.act("Saving", move || backend.set_real_address(&uuid, wired, real))
+            move || page.save(uuid.clone(), Choice::RealAddress(real), move || backend.set_real_address(&uuid, wired, real))
         };
         if !real {
             return save();
@@ -1502,6 +1623,13 @@ impl Wifi {
 mod tests {
     use super::*;
     use crate::fake_net as fake;
+
+    #[test]
+    fn a_password_question_that_was_cancelled_is_not_a_choice_that_was_saved() {
+        assert_eq!(home_saved(phone::Outcome::Done), Ok(()));
+        assert!(home_saved(phone::Outcome::Cancelled).is_err_and(|why| why.contains("nothing changed")));
+        assert_eq!(home_saved(phone::Outcome::Failed("why".into())), Err("why".into()));
+    }
 
     fn read() -> Read {
         fake::Wifi::new("wifi").read_now()

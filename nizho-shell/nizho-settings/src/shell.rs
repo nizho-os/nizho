@@ -583,9 +583,213 @@ mod tests {
         assert!(until("up after all", &|| says("Print room").contains("Connected")) < soon);
         assert!(!words_of(&root).contains("Could not connect."));
 
+        // The home switch stays where it was put while the networks are read again: back in its
+        // old place it would ask for a second click, which undoes the first.
+        let home = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.widget_name() == "k:home" && s.is_mapped()).expect("switch")
+        };
+        let again = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .find(|b| b.tooltip_text().is_some_and(|t| t == "Look for networks again")).expect("again")
+        };
+        *backend.used.lock().unwrap() = None;
+        tell();
+        until("home", &|| says("Home-5G").contains("Connected") && !again().has_css_class("wl-turning"));
+        // Once with a reading that starts after it, once with one that already runs.
+        for (running, seconds) in [(false, 3), (true, 6)] {
+            choose("Home-5G");
+            assert!(home().is_active());
+            if running {
+                again().emit_clicked();
+            }
+            backend.calls.lock().unwrap().clear();
+            home().set_active(false);
+            until("saved", &|| home().is_sensitive() && backend.calls.lock().unwrap().iter().any(|c| c == "home 1 false"));
+            let from = std::time::Instant::now();
+            while from.elapsed() < std::time::Duration::from_secs(seconds) {
+                pump();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                assert!(!home().is_active(), "back to the old state after {:?}", from.elapsed());
+            }
+            // The stand-in says it is still on, and what is read is what counts.
+            until("read", &|| home().is_active());
+            assert_eq!(calls(&backend.calls, "read"), ["home 1 false"]);
+            until("idle again", &|| !again().has_css_class("wl-turning"));
+            choose("Home-5G");
+        }
+
         // Off the screen nobody listens.
         window.set_child(None::<&gtk4::Widget>);
         until("listening ends", &|| backend.tell.lock().unwrap().as_ref().unwrap().send(()).is_err());
+        window.destroy();
+    }
+
+    /// While a choice is saved, and a password is perhaps asked for, its switch stands where the
+    /// person put it. In its old place it asks for a second click.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_switch_on_the_wifi_page_stays_while_it_is_saved_and_goes_back_when_it_was_not() {
+        const WHY: &str = "The password prompt was cancelled, so nothing changed.";
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Wifi::new("wifi"));
+        let page = wifi::Wifi::new(backend.clone());
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        for _ in 0..5 { settle(); }
+        let choose = |name: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            let row = all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| r.tooltip_text().is_some_and(|t| t == name)).unwrap_or_else(|| panic!("no row {name}"));
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        let switch = |id: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.widget_name() == id && s.is_mapped()).unwrap_or_else(|| panic!("no switch {id}"))
+        };
+        let second = std::time::Duration::from_secs(1);
+        // Pressed; how it stands and what is said until it is saved.
+        let press = |id: &str, to: bool, ask: bool| {
+            let old_words = words_of(&root);
+            switch(id).set_active(to);
+            if ask {
+                settle();
+                respond("yes");
+            }
+            let from = std::time::Instant::now();
+            while from.elapsed() < second {
+                for _ in 0..20 { glib::MainContext::default().iteration(false); }
+                let now = switch(id);
+                assert_eq!(now.is_active(), to, "{id}: back in its old place while it is saved");
+                assert!(!now.is_sensitive(), "{id}: it can be pressed again");
+                assert_eq!(words_of(&root).matches("Saving.").count(), 1, "{id}: {}", words_of(&root));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            old_words
+        };
+        let done = |id: &str| {
+            let from = std::time::Instant::now();
+            while !switch(id).is_sensitive() {
+                assert!(from.elapsed() < 5 * second, "{id}: never saved");
+                glib::MainContext::default().iteration(false);
+            }
+            assert!(!words_of(&root).contains("Saving."));
+        };
+        *backend.saving.lock().unwrap() = 2 * second;
+
+        for (row, id, was, ask) in [("Home-5G", "k:home", true, false), ("Home-5G", "k:real", false, true), ("Settings for every network", "k:home:2", false, false)] {
+            // Not saved: it goes back, and the page says why.
+            choose(row);
+            assert_eq!(switch(id).is_active(), was);
+            *backend.refused.lock().unwrap() = Some(WHY);
+            let words = press(id, !was, ask);
+            done(id);
+            assert_eq!(switch(id).is_active(), was, "{id}: it was not saved");
+            assert!(words_of(&root).contains(WHY), "{id}: {}", words_of(&root));
+            // Saved: it stays there. The stand-in then reads the old state again, so only at once.
+            *backend.refused.lock().unwrap() = None;
+            *backend.slow.lock().unwrap() = 3 * second;
+            assert!(words.contains("Home network"));
+            press(id, !was, ask);
+            done(id);
+            assert_eq!(switch(id).is_active(), !was, "{id}: it was saved");
+            assert!(!words_of(&root).contains(WHY));
+            *backend.slow.lock().unwrap() = std::time::Duration::ZERO;
+            for _ in 0..7 { settle(); }
+            choose(row);
+        }
+
+        // A network whose details were closed meanwhile is not left out: its row says it.
+        choose("Home-5G");
+        *backend.refused.lock().unwrap() = Some(WHY);
+        press("k:home", false, false);
+        choose("Home-5G");
+        for _ in 0..4 { settle(); }
+        assert!(!page.panel_view().shows_sidebar() && words_of(&root).contains(WHY), "{}", words_of(&root));
+        window.destroy();
+    }
+
+    /// Names come from strangers, and so does what stands behind a name.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_strangers_network_gets_no_password_and_no_second_line() {
+        use nizho_wifi::nm::Security;
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Wifi::new("wifi"));
+        // Its name: line breaks, a tab, an escape, and marks that turn the text around.
+        *backend.stranger.lock().unwrap() = Some("Cafe\nConnected\r\n\u{202e}\t\u{2066}\u{1b}x");
+        let page = wifi::Wifi::new(backend.clone());
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        for _ in 0..5 { settle(); }
+        let rows = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok()).filter(|r| r.is_mapped()).collect::<Vec<_>>()
+        };
+        let row = |name: &str| rows().into_iter().find(|r| r.tooltip_text().is_some_and(|t| t == name)).unwrap_or_else(|| panic!("no row {name}"));
+        let choose = |name: &str| {
+            let row = row(name);
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        let again = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .find(|b| b.tooltip_text().is_some_and(|t| t == "Look for networks again")).expect("again").emit_clicked();
+            for _ in 0..3 { settle(); }
+        };
+        let password = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<adw::PasswordEntryRow>().ok()).find(|r| r.is_mapped())
+        };
+        assert_eq!(row("CafeConnectedx").height(), row("Filter Kaapi Guest").height());
+        assert!(words_of(row("CafeConnectedx").upcast_ref()).contains("No password"));
+        // It asks for no password, and joins by the name it really has.
+        choose("CafeConnectedx");
+        assert!(password().is_none());
+        button(&root, "Connect").emit_clicked();
+        settle();
+        assert_eq!(calls(&backend.calls, "read"), ["join Cafe\nConnected\r\n\u{202e}\t\u{2066}\u{1b}x none false"]);
+        // A name with nothing to show is still a row with words.
+        *backend.stranger.lock().unwrap() = Some("\n\u{202e} ");
+        again();
+        assert!(row("Unnamed network").is_mapped());
+
+        // What was typed for a network does not go to another kind of network that took its name.
+        choose("Hostel Block C");
+        password().expect("password").set_text("made-up-password");
+        again();
+        assert_eq!(password().expect("password").text(), "made-up-password", "the same network, looked for again");
+        password().unwrap().grab_focus();
+        *backend.twin.lock().unwrap() = Some(Security::Wep);
+        again();
+        assert_eq!(password().expect("password").text(), "", "kept for a network of another kind");
+        assert!(words_of(&root).contains("This network changed. Type the password again."), "{}", words_of(&root));
+        assert!(!button(&root, "Join").is_sensitive());
+        let focus = gtk4::prelude::GtkWindowExt::focus(&window).expect("the keyboard stays in the field");
+        assert!(focus.is_ancestor(&password().unwrap()));
+        // With no password at all it is another row: the field goes, and nothing typed is sent there.
+        password().unwrap().set_text("made-up-password");
+        *backend.twin.lock().unwrap() = Some(Security::Open);
+        again();
+        assert!(!page.panel_view().shows_sidebar());
+        assert!(words_of(row("Hostel Block C").upcast_ref()).contains("This network changed."));
+        assert_eq!(rows().iter().filter(|r| r.tooltip_text().is_some_and(|t| t == "Hostel Block C")).count(), 1);
+        backend.calls.lock().unwrap().clear();
+        choose("Hostel Block C");
+        assert!(password().is_none());
+        assert_eq!(calls(&backend.calls, "read"), Vec::<String>::new());
         window.destroy();
     }
 

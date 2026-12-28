@@ -404,6 +404,11 @@ pub fn sentence(text: &str) -> Fact {
 
 /// A line with something on the right: a switch, a level, a button.
 pub fn control(key: &str, sub: Option<&str>, widget: &impl IsA<gtk4::Widget>) -> Fact {
+    control_saying(key, sub, None, widget)
+}
+
+/// The same while a choice is saved: `now` stands in the place of `sub`, and nothing moves.
+pub fn control_saying(key: &str, sub: Option<&str>, now: Option<&str>, widget: &impl IsA<gtk4::Widget>) -> Fact {
     let widget: &gtk4::Widget = widget.upcast_ref();
     let line = gtk4::Box::new(Orientation::Horizontal, 16);
     line.set_height_request(if sub.is_some() { 56 } else { 44 });
@@ -413,8 +418,24 @@ pub fn control(key: &str, sub: Option<&str>, widget: &impl IsA<gtk4::Widget>) ->
     text.append(&paragraph(key, "t-body"));
     if let Some(sub) = sub {
         margins(&text, 6, 0, 6, 0);
-        text.append(&paragraph(sub, "t-small"));
-        widget.update_property(&[Property::Description(sub)]);
+        let words = paragraph(sub, "t-small");
+        widget.update_property(&[Property::Description(now.unwrap_or(sub))]);
+        match now {
+            // As high as the taller of the two.
+            Some(now) => {
+                let either = gtk4::Stack::new();
+                either.add_child(&words);
+                let now = paragraph(now, "t-small");
+                now.set_valign(Align::Start);
+                either.add_child(&now);
+                either.set_visible_child(&now);
+                text.append(&either);
+            }
+            None => text.append(&words),
+        }
+    } else if let Some(now) = now {
+        text.append(&paragraph(now, "t-small"));
+        widget.update_property(&[Property::Description(now)]);
     }
     line.append(&text);
     widget.set_valign(Align::Center);

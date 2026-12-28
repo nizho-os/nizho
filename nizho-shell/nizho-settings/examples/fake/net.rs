@@ -32,6 +32,13 @@ pub struct Wifi {
     pub used: Mutex<Option<&'static str>>,
     /// How long a reading with a scan, storing a network and the sign-in question take.
     pub slow: Mutex<Duration>,
+    /// How long saving a choice takes, as it does while a password is asked for, and why it fails.
+    pub saving: Mutex<Duration>,
+    pub refused: Mutex<Option<&'static str>>,
+    /// The kind of security the made-up "Hostel Block C" has now: another router can take its name.
+    pub twin: Mutex<Option<Security>>,
+    /// A stranger's network with this name is in range, too.
+    pub stranger: Mutex<Option<&'static str>>,
     /// The network in use wants a sign-in.
     pub portal: std::sync::atomic::AtomicBool,
     /// Says that another program changed the connection. None while nobody listens.
@@ -41,7 +48,7 @@ pub struct Wifi {
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), portal: Default::default(), tell: Mutex::default() }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), tell: Mutex::default() }
     }
 
     fn wait(&self) {
@@ -66,6 +73,12 @@ impl Wifi {
         if let Some(used) = *self.used.lock().unwrap() {
             networks.iter_mut().for_each(|n| n.in_use = n.name == used);
         }
+        if let Some(kind) = *self.twin.lock().unwrap() {
+            networks.iter_mut().filter(|n| n.name == "Hostel Block C").for_each(|n| n.security = kind);
+        }
+        if let Some(name) = *self.stranger.lock().unwrap() {
+            networks.push(Self::network(name, 30, Security::Open, false, None));
+        }
         let portal = self.view == "portal" || self.portal.load(std::sync::atomic::Ordering::SeqCst);
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
             uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
@@ -88,6 +101,12 @@ impl Wifi {
 
     fn note(&self, what: String) {
         self.calls.lock().unwrap().push(what);
+    }
+
+    fn saved(&self) -> Result<(), String> {
+        let saving = *self.saving.lock().unwrap();
+        std::thread::sleep(saving);
+        self.refused.lock().unwrap().map_or(Ok(()), |why| Err(why.into()))
     }
 }
 
@@ -134,11 +153,11 @@ impl WifiBackend for Wifi {
     }
     fn set_home(&self, uuid: &str, on: bool) -> Result<(), String> {
         self.note(format!("home {uuid} {on}"));
-        Ok(())
+        self.saved()
     }
     fn set_real_address(&self, uuid: &str, wired: bool, real: bool) -> Result<(), String> {
         self.note(format!("real {uuid} {wired} {real}"));
-        Ok(())
+        self.saved()
     }
     fn open_sign_in(&self) -> bool {
         self.note("sign in".into());

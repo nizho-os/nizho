@@ -18,11 +18,12 @@
 #      answers); the check is timed, and if it was not slow this proves nothing and fails;
 #   4. another program joins while Settings is open: the page follows by itself, also in 2 seconds. First
 #      nmcli as USER; with -b the top bar, by hand;
-#   5. the Home network switch, turned on and read for 60 seconds (WATCH=n for another time): on at most 2
-#      seconds after it was saved, and never off again, also not after "Look for networks again". The saved
-#      network and the firewall zone are home at the end.
+#   5. the Home network switch: when the change is not allowed it goes back and the page says why. Allowed, it
+#      shows on at once and never off again, read for 60 seconds (WATCH=n for another time): not while it is
+#      saved, not after it, not after "Look for networks again". The saved network and the firewall zone are
+#      home at the end.
 #
-# Not here: the password question for the home switch, real cards, and what the page looks like.
+# Not here: the password question itself (a rule answers it, first with no, then with yes), real cards, and what the page looks like.
 #
 # Needs dnsmasq, iw and wpa_supplicant in the VM. Takes about 4 minutes; on a version with the fault longer,
 # as each wait for "Connected" gives up only after 90 seconds. Everything made here is removed on exit.
@@ -363,15 +364,25 @@ def watch(app, net, seconds):
     see(app, net, card, start, float(seconds))
 
 
+def home_switch(app):
+    return find(app, "Home network", Atspi.Role.SWITCH)
+
+
+def shows(app):
+    at = home_switch(app)
+    if at is None:      # it may just be drawn anew
+        time.sleep(0.1)
+        at = home_switch(app)
+    return "gone" if at is None else "on" if is_on(at, Atspi.StateType.CHECKED) else "off"
+
+
+def usable(app):
+    at = home_switch(app)
+    return at if at and is_on(at, Atspi.StateType.SENSITIVE) else None
+
+
 def home(app, uuid, seconds):
     seconds, saved = float(seconds), []
-
-    def switch():
-        return find(app, "Home network", Atspi.Role.SWITCH)
-
-    def shows():
-        at = switch()
-        return "gone" if at is None else "on" if is_on(at, Atspi.StateType.CHECKED) else "off"
 
     def ask_what_is_saved():
         while not saved and time.monotonic() - start < seconds:
@@ -380,25 +391,28 @@ def home(app, uuid, seconds):
                 saved.append(time.monotonic() - start)
             time.sleep(0.1)
 
-    ready = until(20, lambda: next((s for s in [switch()] if s and is_on(s, Atspi.StateType.SENSITIVE)), None))
-    need("a Home network switch that can be used", ready)
-    tell("before", shows())
+    ready = need("a Home network switch that can be used", until(20, lambda: usable(app)))
+    tell("before", shows(app))
     press(ready)
-    start, last, on, off_again, again, looks = time.monotonic(), None, None, 0, False, 0
+    start, last, on, off_again, again, looks, free, said = time.monotonic(), None, None, 0, False, 0, None, False
     threading.Thread(target=ask_what_is_saved, daemon=True).start()
     while (now := time.monotonic() - start) < seconds:
-        shown = shows()
-        if shown == "gone":      # it may just be drawn anew
-            time.sleep(0.1)
-            shown = shows()
+        shown = shows(app)
         looks += 1
         if shown != last:
             tell("shown", f"{shown} at {now:.2f} s")
             last = shown
             if shown == "on" and on is None:
                 on = now
+                tell("on", f"{now:.2f}")
             elif on is not None and shown != "on":
                 off_again += 1
+        if not said and free is None and "Saving." in words_in(app):
+            said = True
+            tell("said", "Saving.")
+        if free is None and on is not None and usable(app):
+            free = now
+            tell("free", f"{now:.2f}")
         if not again and now > seconds / 3:
             button = find(app, AGAIN)
             if button and is_on(button, Atspi.StateType.SENSITIVE):
@@ -408,16 +422,26 @@ def home(app, uuid, seconds):
         time.sleep(0.1)
     if saved:
         tell("saved", f"{saved[0]:.2f}")
-    if saved and on is not None:
-        tell("late", f"{max(0.0, on - saved[0]):.2f}")
     tell("off_again", off_again)
     tell("looks", looks)
     tell("last", last)
 
 
+def refused(app):
+    """The home switch is pressed and the change is not allowed."""
+    ready = need("a Home network switch that can be used", until(20, lambda: usable(app)))
+    tell("before", shows(app))
+    press(ready)
+    until(1, lambda: not usable(app))
+    need("an end of the saving", until(30, lambda: usable(app)))
+    tell("after", shows(app))
+    # A row's own name holds all its words; the sentence alone is the shortest.
+    tell("why", min((w for w in words_in(app) if "othing changed" in w or "othing was changed" in w), key=len, default=""))
+
+
 what, *rest = sys.argv[1:]
 app = need("the Wi-Fi page of Settings", until(30, window))
-{"page": lambda app: tell("page", "yes"), "open": opened, "join": join, "twice": twice, "watch": watch, "home": home}[what](app, *rest)
+{"page": lambda app: tell("page", "yes"), "open": opened, "join": join, "twice": twice, "watch": watch, "home": home, "refused": refused}[what](app, *rest)
 PY
 chmod 644 "$DRIVER"
 
@@ -444,9 +468,11 @@ s = socket.create_server((sys.argv[1], 80)); held = []
 while True:
     held.append(s.accept()[0]); print("asked", flush=True)' $ROUTER.1 >/run/nzh-join-asked.log 2>&1 &
 echo $! >> /run/nzh-join-pids
-# USER may mark a network as home without the question for an administrator's password, until this ends.
-printf 'polkit.addRule(function(action, subject) {\n    if (action.id == "org.nizho.home-network" && subject.user == "%s") return polkit.Result.YES;\n});\n' "$WHO" > "$RULE"
-chmod 644 "$RULE"
+# What the question for an administrator's password would answer for USER, until this ends: YES or NO.
+password_says() {
+    printf 'polkit.addRule(function(action, subject) {\n    if (action.id == "org.nizho.home-network" && subject.user == "%s") return polkit.Result.%s;\n});\n' "$WHO" "$1" > "$RULE"
+    chmod 644 "$RULE"; sleep 3
+}
 A11Y=$(as_user busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled 2>/dev/null)
 as_user busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true >/dev/null 2>&1
 in_the_air() { nmcli device wifi rescan ifname $WL >/dev/null 2>&1; nmcli -g SSID device wifi list ifname $WL 2>/dev/null | grep -qx "$NET"; }
@@ -504,13 +530,19 @@ follow "joined by nmcli as $WHO" 90 at_screen nmcli --wait 30 connection up uuid
 head_ "The Home network switch, on and read for $WATCH seconds (5)"
 helper_says() { /usr/libexec/nizho-home-network list | awk -F'\t' -v u="$UUID" '$1 == u { print $3 }'; }
 [ "$(helper_says)" = no ] || info "the network was home before the switch was used"
+password_says NO
+OUT=$(drive refused)
+if [ "$(field before "$OUT")" = off ] && [ "$(field after "$OUT")" = off ] && [ "$(helper_says)" = no ]; then pass "not allowed: the switch is off again, and nothing was saved"; else fail "not allowed: the switch does not show what is saved" "$OUT" "saved: $(helper_says)"; fi
+[ -n "$(field why "$OUT")" ] && pass "and the page says why" "$(field why "$OUT")" || fail "and the page does not say why" "$OUT"
+password_says YES
 OUT=$(drive home "$UUID" "$WATCH")
 if [ -z "$(field looks "$OUT")" ]; then fail "the switch could not be used" "$OUT"
 else
     [ "$(field before "$OUT")" = off ] && pass "it showed off before" || fail "it did not show off before" "$OUT"
-    # While it is being saved it may stand on off, greyed; from the moment it is saved that would be wrong.
-    quick "$(field late "$OUT")" && pass "it showed on $(field late "$OUT") s after it was saved" || fail "it did not show on within $LIMIT s after it was saved" "$OUT"
-    if [ "$(field off_again "$OUT")" = 0 ] && [ "$(field last "$OUT")" = on ]; then pass "and it stayed on ($(field looks "$OUT") looks in $WATCH s)"; else fail "it did not stay on" "$OUT"; fi
+    # The switch takes a moment to slide over; it must not wait there for the change to be saved.
+    if [ -n "$(field on "$OUT")" ] && awk -v a="$(field on "$OUT")" 'BEGIN { exit !(a < 0.6) }'; then pass "it showed on $(field on "$OUT") s after it was pressed"; else fail "it did not show on at once" "$OUT"; fi
+    if [ "$(field off_again "$OUT")" = 0 ] && [ "$(field last "$OUT")" = on ]; then pass "and it stayed on, also while it was saved ($(field looks "$OUT") looks in $WATCH s)"; else fail "it did not stay on" "$OUT"; fi
+    [ "$(field said "$OUT")" = "Saving." ] && pass "the page said Saving, and the switch could be used again after $(field free "$OUT") s" || info "Saving was not seen: it can be over between two looks" "$OUT"
     [ -n "$(field looked "$OUT")" ] && pass "also while networks were looked for again, at $(field looked "$OUT") s" || fail "\"Look for networks again\" could not be pressed" "$OUT"
 fi
 [ "$(helper_says)" = yes ] && pass "the saved network is home" || fail "the saved network is not home"
