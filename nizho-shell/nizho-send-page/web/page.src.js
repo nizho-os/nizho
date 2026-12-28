@@ -138,12 +138,19 @@ async function download(n, f, button, line) {
     const a = el('a', button.className, button.classList.contains('hit') ? '' : 'Save the file');
     if (button.classList.contains('hit')) { a.append(svg(ICON.download, 20)); a.setAttribute('aria-label', 'Save ' + f.name); }
     a.href = URL.createObjectURL(new Blob(got.blobs, { type: saveType(f.mime) })); a.download = f.name;
+    let pressed = false; a.addEventListener('click', () => { pressed = true; });
     button.replaceWith(a);
     line.textContent = "The whole file arrived. If it wasn't saved, tap Save the file.";
-    a.click();
-    for (let tries = 0; tries < 4; tries++) {
-      try { await (await ask('result', { file: n, attempt: got.attempt, result: 'arrived' })).answer(); break; } catch (_) { await new Promise((r) => setTimeout(r, 1500)); }
-    }
+    // Tell the computer before the browser is asked to save: Safari on an iPhone puts a question over the
+    // page there, and the page may stand still behind it. No answer must not hold back the saving.
+    const told = (async () => {
+      for (let tries = 0; tries < 4; tries++) {
+        try { await (await ask('result', { file: n, attempt: got.attempt, result: 'arrived' })).answer(); return; } catch (_) { await new Promise((r) => setTimeout(r, 1500)); }
+      }
+    })();
+    await Promise.race([told, new Promise((r) => setTimeout(r, 2000))]);
+    if (!pressed) a.click();
+    await told;
   } catch (e) {
     if (e.answer) { if (e.answer.state === 'gone') return gone(e.answer.why); return gone(e.answer.error === 'too_big' ? 'stopped' : 'stopped'); }
     if (e.damaged) {

@@ -516,7 +516,7 @@ class Sealed(Case):
             said.append(line.split()[0])
             if said[-1] == "NUMBER":
                 p.tell(choose=int(line.split()[1]))
-            elif said[-1] in ("KEPT", "LOST"):
+            elif said[-1] in ("KEPT", "LOST", "TWICE"):
                 break
         return said, p.event("end", 30)["reason"], [e["event"] for e in p.seen]
 
@@ -531,6 +531,19 @@ class Sealed(Case):
     def test_the_page_reports_arrived_when_it_kept_the_file(self):
         said, reason, events = self.script("keep")
         self.assertEqual((said, reason), (["NUMBER", "KEPT"], "sent"))
+
+    def test_the_computer_hears_arrived_before_the_browser_is_asked_to_save(self):
+        # iPhone 16, 28 Dec: Safari's question about saving held the page still, so the word never came.
+        said, reason, _ = self.script("still")
+        self.assertEqual((said, reason), (["NUMBER", "KEPT"], "sent"))
+
+    def test_a_silent_computer_does_not_hold_back_the_saving(self):
+        said, reason, _ = self.script("hang")
+        self.assertEqual((said, reason), (["NUMBER", "KEPT"], "not_finished"))
+
+    def test_someone_who_saved_the_file_already_is_not_asked_again(self):
+        said, _, _ = self.script("tap")
+        self.assertEqual(said, ["NUMBER", "KEPT"])
 
     def test_a_running_download_is_not_covered_by_the_code_has_stopped(self):
         # The port closed while the file was on its way: the page waits for the file and offers it.
