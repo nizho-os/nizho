@@ -694,6 +694,17 @@ RUN sed -i \
 RUN rm -f /etc/system-release && \
     printf 'Nizho release %s\n' "$(. /usr/lib/os-release && echo "$VERSION_ID")" > /etc/system-release
 
+# A drive that starts without an entry of its own (a Nizho stick, or a computer that lost its start list) runs shim's
+# fallback, which adds an entry with the name in this file: it was "Fedora". The file is plain text beside the signed
+# ones and belongs to no signature. "Nizho OS" and not "Nizho": bootupd deletes entries with exactly that name, and
+# the installer counts them. Only the name changes; the build stops if the file is not the one we know.
+RUN n=0; for f in $(find /usr/lib/efi /usr/lib/bootupd/updates -name BOOTX64.CSV 2>/dev/null); do \
+      iconv -f UTF-16LE -t UTF-8 "$f" | sed 's/shimx64\.efi,Fedora,/shimx64.efi,Nizho OS,/' | iconv -f UTF-8 -t UTF-16LE > "$f.new" && \
+      [ "$(iconv -f UTF-16LE -t UTF-8 "$f.new" | grep -c .)" = 1 ] && \
+      iconv -f UTF-16LE -t UTF-8 "$f.new" | grep -q 'shimx64\.efi,Nizho OS,,' && \
+      chmod 644 "$f.new" && mv "$f.new" "$f" && n=$((n + 1)) || exit 1; \
+    done; [ "$n" -ge 1 ]
+
 # Nizho has its own welcome; KDE's Konqi tour would fight the identity.
 # kded6's kded_plasma_welcome module launches it whenever plasma-welcomerc
 # lacks [General] LastSeenVersion (verified via strings on the .so), so remove

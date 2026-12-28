@@ -144,6 +144,10 @@ pictures are missing. After a power cut the names can be out of date once. The f
 starts by itself, and the menu puts itself right at that start if there is
 room in /boot. The start menu was tried in a virtual machine, not on real computers yet.
 
+**The computer's own start list.** The installer adds "Nizho" there. A Nizho USB stick, or a computer that lost its
+list, gets "Nizho OS" from the start files themselves, and "Fedora" from a stick made with an older Nizho. The other
+systems in the list stay as they are.
+
 **The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
 gestures or in the part of Crest that watches the top edge can do this, because both run inside the desktop. To turn them off:
 
