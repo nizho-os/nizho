@@ -1,7 +1,7 @@
 //! Preview only, never installed: the Wi-Fi page with made-up networks. Nothing
 //! here reads or changes anything on the computer.
 //! Pictures: NIZHO_SHOT=out.png DEMO_SIZE=1096x620 NIZHO_LOOK=light|dark
-//! DEMO_VIEW=wifi|long|off|none|no-adapter|unreadable|reading|portal
+//! DEMO_VIEW=wifi|dead|long|off|none|no-adapter|unreadable|reading|portal
 //! DEMO_STEPS="row:NAME;info:NAME;type:TEXT;join:refused|wait|ok;answer:...;press:TOOLTIP;tab:N;where;wait"
 //! cargo run -p nizho-settings --example wifi_demo
 
@@ -87,7 +87,7 @@ impl wifi::Backend for Made {
                 frequency: Some(5220), bitrate: Some(433300), used_address: Some("6E:41:0B:9C:52:D7".into()),
                 card_address: Some("00:00:5E:00:53:01".into()), interface: Some("wlan0".into()), ipv4: Some("192.0.2.24".into()), router: Some("192.0.2.1".into()),
             }),
-            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
+            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal", no_internet: self.view == "dead" }),
             saved: Some(vec![
                 saved("2", "Banyan-5G", false, false, false, MadeUp),
                 saved("5", "Beach House", false, true, false, MadeUp),

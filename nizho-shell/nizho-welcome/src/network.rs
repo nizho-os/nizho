@@ -6,7 +6,7 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib, pango, Align, Orientation};
 use nizho_shell_common::{dns_pause, DnsStatus};
 use nizho_shell_common::{a11y, plain_text};
-use nizho_wifi::nm::{self, InUse, Listing, Network, Nm, Online, Outcome, Secret, Security, Via};
+use nizho_wifi::nm::{self, NO_INTERNET, InUse, Listing, Network, Nm, Online, Outcome, Secret, Security, Via};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -23,7 +23,6 @@ const CONNECTING: &str = "Connecting. This can take a moment.";
 const REFUSED: &str = "The password was not accepted. Click the eye to check what you typed.";
 const SAVED_REFUSED: &str = "The saved password was not accepted. Type it again.";
 const NOT_NOW: &str = "Not now";
-const NO_INTERNET: &str = "Connected, but no internet was found.";
 const NO_INTERNET_SIGN_IN: &str = "Connected, but no internet was found. This network may want you to sign in first.";
 const LET: &str = "Let this network look up sites";
 const NOT_LOADING: &str = "Page does not load?";

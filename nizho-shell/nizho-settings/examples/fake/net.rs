@@ -41,6 +41,9 @@ pub struct Wifi {
     pub stranger: Mutex<Option<&'static str>>,
     /// The network in use wants a sign-in.
     pub portal: std::sync::atomic::AtomicBool,
+    /// NetworkManager says that the network in use has no internet. `asked` counts the checks.
+    pub dead: std::sync::atomic::AtomicBool,
+    pub asked: std::sync::atomic::AtomicU32,
     /// Says that another program changed the connection. None while nobody listens.
     pub tell: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
@@ -48,7 +51,7 @@ pub struct Wifi {
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), tell: Mutex::default() }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), tell: Mutex::default() }
     }
 
     fn wait(&self) {
@@ -84,7 +87,7 @@ impl Wifi {
             uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
-            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal }),
+            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal, no_internet: self.dead.load(std::sync::atomic::Ordering::SeqCst) }),
             saved: (self.view != "nosaved").then(|| vec![
                 saved("1", "Home-5G", false, true, !off),
                 saved("2", "Banyan-5G", false, false, false),
@@ -124,6 +127,7 @@ impl WifiBackend for Wifi {
     }
     fn wants_sign_in(&self) -> bool {
         self.wait();
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.portal.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn changes(&self, to: std::sync::mpsc::Sender<()>) -> Option<Box<dyn Send>> {

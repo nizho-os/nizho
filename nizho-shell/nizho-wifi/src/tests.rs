@@ -729,6 +729,27 @@ fn a_sign_in_is_asked_of_the_wifi_card_and_not_of_the_whole_computer() {
 }
 
 #[test]
+fn no_internet_is_said_only_after_a_check_that_found_none() {
+    let bus = PrivateBus::new("dead");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let nm = Nm::on(&bus.address);
+    // The computer is online by a cable all the time.
+    world.lock().unwrap().connectivity = 4;
+    let said = |card, unchecked, device| {
+        let mut w = world.lock().unwrap();
+        (w.card, w.unchecked, w.device) = (Some(card), unchecked, device);
+        drop(w);
+        nm.list_now().unwrap().unwrap().no_internet
+    };
+    assert!(said((3, 1), false, 100) && said((1, 0), false, 100));
+    // Online by one of the two, a sign-in, or not looked at yet.
+    assert!(!said((3, 4), false, 100) && !said((2, 1), false, 100) && !said((0, 0), false, 100));
+    // The check is switched off, or the network is not up.
+    assert!(!said((3, 3), true, 100) && !said((3, 3), false, 70));
+}
+
+#[test]
 fn a_frequency_becomes_its_band_and_channel() {
     assert_eq!([2412, 2437, 2484, 5180, 5220, 5745, 5955].map(channel), [
         Some(("2.4 GHz", 1)), Some(("2.4 GHz", 6)), Some(("2.4 GHz", 14)), Some(("5 GHz", 36)), Some(("5 GHz", 44)), Some(("5 GHz", 149)), Some(("6 GHz", 1)),

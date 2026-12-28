@@ -622,6 +622,41 @@ mod tests {
             choose("Home-5G");
         }
 
+        // Joined, and the line is dead: "Connected" at once, the rest when NetworkManager has looked.
+        choose("Hostel Block C");
+        password().set_text("made-up-password");
+        *backend.outcome.lock().unwrap() = nizho_wifi::nm::Outcome::Connected;
+        *backend.used.lock().unwrap() = Some("Hostel Block C");
+        backend.dead.store(true, SeqCst);
+        backend.asked.store(0, SeqCst);
+        button(&root, "Join").emit_clicked();
+        assert!(until("connected again", &|| says("Hostel Block C").contains("Connected")) < soon);
+        const NONE: &str = "Connected, but no internet was found.";
+        until("no internet", &|| {
+            let (asked, said) = (backend.asked.load(SeqCst), words_of(&root).contains(NONE));
+            assert!(!said || asked > 0, "said before NetworkManager has looked");
+            said
+        });
+        assert!(says("Hostel Block C").contains(NONE));
+        choose("Hostel Block C");
+        assert_eq!(words_of(&root).matches(NONE).count(), 2, "{}", words_of(&root));
+        choose("Hostel Block C");
+        // The line is back.
+        backend.dead.store(false, SeqCst);
+        tell();
+        assert!(until("internet", &|| !words_of(&root).contains(NONE)) < soon);
+        // Another program joins one that is dead: it is asked about that one, too.
+        backend.asked.store(0, SeqCst);
+        backend.dead.store(true, SeqCst);
+        *backend.used.lock().unwrap() = Some("Banyan-5G");
+        tell();
+        until("the other one", &|| {
+            let said = says("Banyan-5G").contains(NONE);
+            assert!(!said || backend.asked.load(SeqCst) > 0, "said before NetworkManager has looked");
+            said
+        });
+        backend.dead.store(false, SeqCst);
+
         // Off the screen nobody listens.
         window.set_child(None::<&gtk4::Widget>);
         until("listening ends", &|| backend.tell.lock().unwrap().as_ref().unwrap().send(()).is_err());

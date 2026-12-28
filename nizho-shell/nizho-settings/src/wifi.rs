@@ -321,10 +321,10 @@ fn address_short(address: Option<&Address>) -> &'static str {
     }
 }
 
-fn network_row(n: &Network, portal: bool) -> Row {
+fn network_row(n: &Network, portal: bool, no_internet: bool) -> Row {
     let (icon, says) = signal(n.signal);
     let (kind, sub) = if n.in_use {
-        let sub = if portal { nm::explain(Outcome::SignIn, n.security) } else { "Connected" };
+        let sub = if portal { nm::explain(Outcome::SignIn, n.security) } else if no_internet { nm::NO_INTERNET } else { "Connected" };
         (ondemand::Kind::Connected, Some(sub.to_string()))
     } else if n.saved.is_some() {
         (ondemand::Kind::Saved, None)
@@ -373,6 +373,7 @@ fn away_row(s: &Saved) -> Row {
 pub fn groups(read: &Read, connecting: Option<&str>, said: Option<(&str, &str, bool)>) -> Vec<Group> {
     let networks = read.listing.as_ref().map(|l| l.networks.as_slice()).unwrap_or(&[]);
     let portal = read.listing.as_ref().is_some_and(|l| l.portal);
+    let no_internet = read.listing.as_ref().is_some_and(|l| l.no_internet);
     let off = read.listing.as_ref().is_some_and(|l| l.wifi_off);
     let mut out = Vec::new();
     let mut add = |title, rows: Vec<Row>| {
@@ -380,8 +381,8 @@ pub fn groups(read: &Read, connecting: Option<&str>, said: Option<(&str, &str, b
             out.push(Group { title, rows });
         }
     };
-    add(None, networks.iter().filter(|n| n.in_use).map(|n| network_row(n, portal)).collect());
-    add(Some("Nearby"), networks.iter().filter(|n| !n.in_use).map(|n| network_row(n, portal)).collect());
+    add(None, networks.iter().filter(|n| n.in_use).map(|n| network_row(n, portal, no_internet)).collect());
+    add(Some("Nearby"), networks.iter().filter(|n| !n.in_use).map(|n| network_row(n, portal, no_internet)).collect());
     let saved = read.saved.as_deref().unwrap_or(&[]);
     add(Some("Cable"), saved.iter().filter(|s| s.wired).map(away_row).collect());
     let seen: Vec<&String> = networks.iter().filter_map(|n| read.ids.get(n.saved.as_ref()?)).collect();
@@ -477,6 +478,10 @@ struct Inner {
     changed: Cell<bool>,
     /// Counts what was learnt about the connection beside a reading, which is then the older one.
     turns: Cell<u32>,
+    /// The network in use for which NetworkManager has looked for the internet since it is up.
+    /// What it says before that is not an answer yet.
+    asked: RefCell<Option<String>>,
+    asking: Cell<bool>,
     /// Counts the attempts to connect.
     tries: Cell<u32>,
     /// What is running now, in words.
@@ -527,6 +532,8 @@ impl Wifi {
                 looking: Cell::new(false),
                 changed: Cell::new(false),
                 turns: Cell::new(0),
+                asked: RefCell::new(None),
+                asking: Cell::new(false),
                 tries: Cell::new(0),
                 busy: RefCell::new(None),
                 saving: RefCell::new(None),
@@ -897,6 +904,7 @@ impl Wifi {
             }
             page.inner.read.replace(Some(read));
             page.render();
+            page.ask_beyond();
             if older {
                 page.look();
             }
@@ -973,18 +981,55 @@ impl Wifi {
         inner.turns.set(inner.turns.get() + 1);
         inner.read.replace(Some(Ok(Read { saved: was.saved, ..now })));
         self.render();
+        self.ask_beyond();
         if new && !inner.reading.get() {
             self.scan();
         }
     }
 
+    fn used(&self) -> Option<String> {
+        match self.inner.read.borrow().as_ref() {
+            Some(Ok(read)) => read.listing.iter().flat_map(|l| &l.networks).find(|n| n.in_use).map(key),
+            _ => None,
+        }
+    }
+
+    /// Joined is not the same as online. For a network that is newly in use NetworkManager is asked
+    /// to look, beside the page: just after a join that can take a minute.
+    fn ask_beyond(&self) {
+        let used = self.used();
+        if *self.inner.asked.borrow() != used {
+            self.inner.asked.replace(None);
+        }
+        let known = used.is_none() || self.inner.asked.borrow().is_some();
+        if known || self.inner.busy.borrow().is_some() || !self.inner.panel.widget().is_mapped() || self.inner.asking.replace(true) {
+            return;
+        }
+        let inner = self.inner.clone();
+        glib::spawn_future_local(async move {
+            let backend = inner.backend.clone();
+            let _ = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await;
+            Wifi { inner }.answered(used);
+        });
+    }
+
+    /// NetworkManager has looked. What it found is in the next reading.
+    fn answered(&self, about: Option<String>) {
+        self.inner.asking.set(false);
+        if self.used() == about {
+            self.inner.asked.replace(about);
+        }
+        self.look();
+    }
+
     /// NetworkManager said that this network is up: shown before anything else is asked.
     fn mark_joined(&self, joined: &str) {
         self.inner.turns.set(self.inner.turns.get() + 1);
+        self.inner.asked.replace(None);
         if let Some(Ok(read)) = &mut *self.inner.read.borrow_mut() {
             read.link = None;
             if let Some(listing) = &mut read.listing {
-                listing.portal = false;
+                (listing.portal, listing.no_internet) = (false, false);
                 listing.networks.iter_mut().for_each(|n| n.in_use = key(n) == joined);
             }
         }
@@ -993,6 +1038,8 @@ impl Wifi {
     /// What is left after a join, none of which holds up the page. `opened`: the panel was about
     /// this network, so a sign-in that turns out to be wanted is offered there.
     fn joined(&self, network: Network, opened: bool) {
+        // Asked below.
+        self.inner.asking.set(true);
         self.look();
         let (inner, turn) = (self.inner.clone(), self.inner.tries.get());
         // The program stays until the network is stored, also when the window is closed.
@@ -1010,6 +1057,7 @@ impl Wifi {
             let backend = inner.backend.clone();
             let wanted = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await.unwrap_or(false);
             let joined = key(&network);
+            Wifi { inner: inner.clone() }.answered(Some(joined.clone()));
             let here = matches!(inner.read.borrow().as_ref(), Some(Ok(read)) if read.listing.iter().flat_map(|l| &l.networks).any(|n| n.in_use && key(n) == joined));
             // Another attempt, or another network by now: this answer is not about it.
             if !wanted || !here || inner.tries.get() != turn || inner.busy.borrow().is_some() {
@@ -1183,10 +1231,15 @@ impl Wifi {
         let instead = self.check_form(listing.as_ref().map(|l| l.networks.as_slice()).unwrap_or(&[]));
         let was = inner.selected.borrow().clone();
         let mut selected = ondemand::page_changed(was.clone(), before, condition);
-        let read = match read {
+        let mut read = match read {
             Some(Ok(read)) => read,
             _ => Read::default(),
         };
+        if let Some(listing) = &mut read.listing {
+            // An answer about the network before says nothing about this one.
+            let used = listing.networks.iter().find(|n| n.in_use).map(key);
+            listing.no_internet &= used.is_some() && *inner.asked.borrow() == used;
+        }
         // A saved entry that is gone has been forgotten: there is nothing to show about it.
         if let (Some(uuid), Some(saved)) = (selected.as_deref().and_then(|s| s.strip_prefix("saved:")), &read.saved) {
             if !saved.iter().any(|s| s.uuid == uuid) {
@@ -1447,7 +1500,8 @@ impl Wifi {
         let says = format!("{}{}", says[..1].to_uppercase(), &says[1..]);
         let words = if n.in_use { format!("Connected. {says}.") } else if n.saved.is_some() { format!("Saved. {says}.") } else { format!("Not connected. {says}.") };
         let lines = link_lines(n, read.link.as_ref().filter(|_| n.in_use));
-        let shape = format!("{row}|{}|{:?}|{:?}|{lines:?}|{retype}|{portal}|{:?}|{:?}|{:?}", n.in_use, n.saved, read.saved, self.said(Some(row)), self.inner.busy.borrow(), self.service());
+        let no_internet = n.in_use && !portal && read.listing.as_ref().is_some_and(|l| l.no_internet);
+        let shape = format!("{row}|{}|{:?}|{:?}|{lines:?}|{retype}|{portal}|{no_internet}|{:?}|{:?}|{:?}", n.in_use, n.saved, read.saved, self.said(Some(row)), self.inner.busy.borrow(), self.service());
         self.details(shape, &name, &words, || {
             let mut body: Vec<gtk4::Widget> = Vec::new();
             let mut buttons = Vec::new();
@@ -1460,6 +1514,9 @@ impl Wifi {
                 if portal && !self.said(Some(row)).is_some_and(|s| s.1) {
                     body.push(parts::paragraph("This network needs you to sign in on a web page.", "t-warn").upcast());
                     body.push(self.sign_in_button());
+                }
+                if no_internet {
+                    body.push(parts::paragraph(nm::NO_INTERNET, "t-warn").upcast());
                 }
                 if shareable(n.security) {
                     let share = parts::button("Share", Kind::Ink, Some("qr-code"));

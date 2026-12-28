@@ -11,7 +11,8 @@
 #
 # What it checks, in the Wi-Fi page of the real Settings window (read and pressed through the desktop's
 # accessibility bus, as a screen reader does), against the moment NetworkManager says the card is connected:
-#   1. the right password: the page says Connected at most 2 seconds after NetworkManager;
+#   1. the right password: the page says Connected at most 2 seconds after NetworkManager, and later that no
+#      internet was found there (the made-up router has none), although the VM is online by its cable;
 #   2. a wrong password is refused in words, and the right one, given within 2 seconds, joins; one saved
 #      network is left, with the right password;
 #   3. the same as 1 while the check for the internet hangs (a server that takes the question and never
@@ -273,7 +274,8 @@ class Card(threading.Thread):
 
 def see(app, net, card, start, seconds=90):
     """Waits for the row to say Connected, and says when, against the card."""
-    said = until(seconds, lambda: "Connected" in row_of(app, net) and time.monotonic())
+    # "Connected", or already more: "Connected, but no internet was found."
+    said = until(seconds, lambda: any(w.startswith("Connected") for w in row_of(app, net)[1:]) and time.monotonic())
     if card.up:
         tell("up", f"{card.up - start:.2f}")
     if said:
@@ -288,6 +290,14 @@ def key(which):
     with open(KEYS, "w") as keys:
         keys.write(which + "\n")
     time.sleep(0.25)
+
+
+def says(app, net, words, seconds):
+    start = time.monotonic()
+    if until(float(seconds), lambda: words in row_of(app, net)):
+        tell("after", f"{time.monotonic() - start:.0f}")
+    else:
+        tell("row", " | ".join(row_of(app, net)))
 
 
 def opened(app, net):
@@ -441,7 +451,7 @@ def refused(app):
 
 what, *rest = sys.argv[1:]
 app = need("the Wi-Fi page of Settings", until(30, window))
-{"page": lambda app: tell("page", "yes"), "open": opened, "join": join, "twice": twice, "watch": watch, "home": home, "refused": refused}[what](app, *rest)
+{"page": lambda app: tell("page", "yes"), "open": opened, "join": join, "twice": twice, "watch": watch, "home": home, "refused": refused, "says": says}[what](app, *rest)
 PY
 chmod 644 "$DRIVER"
 
@@ -485,6 +495,13 @@ sleep 2; [ -s /run/nzh-join-keyboard.log ] && fail "the made-up keyboard could n
 head_ "The right password (1)"
 to_the_front; OUT=$(drive join "$NET" "$PSK"); judge "$OUT" "right password"
 wait_for 10 one_ours && pass "one saved network" || fail "$(ours | grep -c .) saved networks of that name instead of one"
+# The made-up router leads nowhere, and the VM's cable does: this is about the one network, not the computer.
+NONE="Connected, but no internet was found."
+nm_says() { busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager "$1" 2>/dev/null; }
+if [ "$(nm_says ConnectivityCheckEnabled)" = "b true" ]; then
+    OUT=$(drive says "$NET" "$NONE" 90)
+    [ -n "$(field after "$OUT")" ] && pass "then, $(field after "$OUT") s later, that it has no internet" "$NONE" "the whole computer meanwhile: Connectivity $(nm_says Connectivity) (4: online, by the cable)" || fail "it does not say that the network has no internet" "$OUT"
+else skip "NetworkManager does not look for the internet on this image, so \"no internet\" cannot be said"; fi
 forget; wait_for 20 card_free || info "the card was not free after the network was removed"
 
 head_ "A wrong password, then the right one within 2 seconds (2)"

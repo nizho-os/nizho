@@ -76,6 +76,9 @@ pub struct Listing {
     /// The network in use wants a sign-in on a web page first. Asked of the Wi-Fi card itself: the
     /// computer as a whole can be online by a cable or a VPN, or that can be what wants a sign-in.
     pub portal: bool,
+    /// NetworkManager checked through the Wi-Fi card and found no internet. It says so too for a
+    /// moment before its first check of a new connection: ask `check_connectivity` first.
+    pub no_internet: bool,
 }
 
 /// The connection in use, as NetworkManager and the card report it. What they do not
@@ -340,6 +343,9 @@ enum Heard {
 
 /// What joins have left to do after they said "connected", with the bus each one is on.
 static TIDYING: Mutex<Vec<(Option<String>, std::thread::JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+/// Said of a network that is up and leads nowhere.
+pub const NO_INTERNET: &str = "Connected, but no internet was found.";
 
 /// Follows the device's state changes for one attempt.
 pub struct Watch {
@@ -658,8 +664,11 @@ impl Nm {
                 ssid,
             })
         }).collect();
-        let portal = up && Self::reach(&card) == PORTAL;
-        Ok(Some(Listing { networks: arrange(seen), wifi_off: false, portal }))
+        let found = if up { Self::reach(&card) } else { 0 };
+        // Without a check of its own NetworkManager's word says nothing about the internet.
+        let checks = |name| manager.get_property::<bool>(name).unwrap_or(false);
+        let no_internet = matches!(found, 1 | 3) && checks("ConnectivityCheckAvailable") && checks("ConnectivityCheckEnabled");
+        Ok(Some(Listing { networks: arrange(seen), wifi_off: false, portal: found == PORTAL, no_internet }))
     }
 
     /// Says so when the Wi-Fi connection came up or went away, whoever changed it, and when
