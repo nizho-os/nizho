@@ -37,6 +37,12 @@ pub fn plain_text(text: &str) -> String {
 /// What "Private network address" does, in the words setup, the dashboard and Settings share.
 pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings.";
 
+/// The same for "Computer name". The second sentence goes when Nizho keeps a name set later.
+pub const COMPUTER_NAME_WORDS: &str = "Keeps the name chosen in setup. If something else changes it, Nizho sets the chosen name again.";
+
+/// The same for "Firewall".
+pub const FIREWALL_WORDS: &str = "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on. A port opened with another program can stay open.";
+
 #[cfg(test)]
 mod plain_text_tests {
     #[test]

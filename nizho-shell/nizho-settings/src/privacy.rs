@@ -12,7 +12,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 use nizho_dashboard::activity::LogEvent;
-use nizho_dashboard::checks::{checked_text, now_secs, setting_rows, summary_title, Row};
+use nizho_dashboard::checks::{checked_text, home_words, now_secs, setting_rows, summary_title, Row};
 use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, DnsMode};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
 use nizho_shell_common::BrowserSandbox;
@@ -25,10 +25,10 @@ use std::sync::Arc;
 pub(crate) const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
     ("dns", "Encrypted DNS", "Requires system DNS lookups to be encrypted.", "dns", "globe-hemisphere-west"),
     ("mac", "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS, "mac", "wifi-high"),
-    ("hostname", "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.", "hostname", "laptop"),
+    ("hostname", "Computer name", nizho_shell_common::COMPUTER_NAME_WORDS, "hostname", "laptop"),
     ("ipv6", "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.", "ipv6", "clock-counter-clockwise"),
     ("sandbox", "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "sandbox", "browser"),
-    ("firewall", "Firewall", "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on.", "firewall", "wall"),
+    ("firewall", "Firewall", nizho_shell_common::FIREWALL_WORDS, "firewall", "wall"),
 ];
 
 /// Everything the page asks of the computer. A preview gives its own.
@@ -108,9 +108,10 @@ impl Backend for System {
                     }
                     .to_string()
                 };
-                let mut out = vec![pair("New connections", read("default"))];
+                let mut out = vec![pair("Default for new connections", read("default"))];
+                let addresses = std::fs::read_to_string("/proc/net/if_inet6").ok();
                 for device in active_devices().unwrap_or_default() {
-                    out.push(pair(&format!("{} ({})", device.kind, device.interface), read(&device.interface)));
+                    out.push(pair(&format!("{} ({})", device.kind, device.interface), address_words(addresses.as_deref(), &device.interface).into()));
                 }
                 out
             }
@@ -119,6 +120,24 @@ impl Backend for System {
     }
     fn apps(&self) -> Arc<dyn permissions::Backend> {
         Arc::new(permissions::Flatpak)
+    }
+}
+
+/// What /proc/net/if_inet6 says of a card. A value set in the kernel is not an address: a network's
+/// own setting can leave the card without a temporary one. The link address (scope 20), which a card
+/// makes for itself on any network, does not count.
+fn address_words(table: Option<&str>, card: &str) -> &'static str {
+    let Some(table) = table else { return "Not read" };
+    // address, card number, prefix, scope, flags (hexadecimal; 1 is IFA_F_TEMPORARY), card
+    let flags: Vec<u32> = table.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f.len() == 6 && f[5] == card && f[3] != "20")
+        .filter_map(|f| u32::from_str_radix(f[4], 16).ok())
+        .collect();
+    match flags.iter().any(|f| f & 1 != 0) {
+        true => "Temporary address present",
+        false if flags.is_empty() => "No IPv6 address from this network",
+        false => "No temporary address",
     }
 }
 
@@ -171,7 +190,9 @@ fn pair(name: &str, value: String) -> (String, String) {
 const NOT_COVERED: [&[&str]; 6] = [
     &["An app that looks names up by itself is not covered by this setting.",
       "A VPN that brings its own DNS server answers the lookups itself.",
-      "The server that answers still sees the names it is asked for."],
+      "The server that answers still sees the names it is asked for.",
+      // Goes when a DNS server of the person's own is used.
+      "A DNS server set for one network is asked only for names under a domain that network announces, unless unencrypted DNS is allowed there or encrypted DNS is paused for its sign-in page."],
     &["A network you set to use the real address, on the Wi-Fi page, sees the card's own.",
       "A network can tell devices apart in other ways than the address.",
       "A connection that is already open keeps its address until it connects again."],
@@ -203,7 +224,7 @@ const HOW_CHECKED: [&str; 6] = [
     "The privacy service reads what the system's name service is set to. It does not watch what each app sends.",
     "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
     "The privacy service compares the saved computer name with the one chosen in setup.",
-    "The privacy service reads the system's setting for every network card that uses IPv6.",
+    "The privacy service reads the system's setting for every network card that uses IPv6. It does not read a network's own setting, which can turn temporary addresses off.",
     "The privacy service looks for the sandbox options in the file that starts Firefox, and checks that the sandbox program runs.",
     "The privacy service asks the firewall which rules are in use and which are saved. It does not try to connect from outside.",
 ];
@@ -213,9 +234,9 @@ const IF_NOT: [(&str, &str); 6] = [
     ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up."),
     ("If it changes", "The privacy service puts Nizho's setting back. A network that is already connected gets a made-up address when it connects again."),
     ("If it changes", "The privacy service puts the chosen name back and records it here."),
-    ("If it changes", "The privacy service sets it again on every card that uses IPv6 and records it here."),
+    ("If it changes", "The privacy service sets the system's value again and records it here. A network whose own settings turn temporary addresses off stays without them."),
     ("If it changes", "The sandbox comes with the system's files. The privacy service says here that something is wrong, but cannot repair it."),
-    ("If it changes", "The privacy service puts its own rules back and records it here."),
+    ("If it changes", "The privacy service puts its own rules back and records it here. A port opened with another program can stay open."),
 ];
 
 /// Pages that belong to a setting: (icon, what is there, the page's name, its address).
@@ -405,6 +426,9 @@ fn reapply(main: bool) -> (Action, String, bool) {
     (Action::Reapply, "Re-apply settings".into(), main)
 }
 
+/// Shown for the firewall instead of the words the other settings share: Re-apply cannot be relied on here.
+const FIREWALL_NOTE: &str = "Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it.";
+
 const PASSWORD: &str = "Asks for an administrator password.";
 
 pub fn model(known: &Known, open: &str, now: u64) -> Model {
@@ -422,7 +446,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         let bad = needs_attention(row);
         body.extend(unsure.map(Block::Warning));
         body.push(Block::Text(does.into()));
-        body.extend(row.note().map(|n| Block::Text(n.into())));
+        let note = if category == "firewall" && row == Row::Attention { Some(FIREWALL_NOTE) } else { row.note() };
+        body.extend(note.map(|n| Block::Text(n.into())));
         // The DNS choice belongs to the DNS setting, and only when it was just read.
         let dns = (category == "dns" && available).then_some(known.network.as_ref()).flatten()
             .filter(|n| known.state.as_ref().and_then(|s| dns_box_mode(&s.dns_status)) == Some(n.0));
@@ -438,7 +463,6 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         let mut now_lines: Vec<Line> = known.values.as_ref().filter(|v| v.0 == category).map(|v| v.1.iter().map(|(n, v)| Line::new(n, v)).collect()).unwrap_or_default();
         // What the service itself reports, shown only from a reading that can be relied on.
         if let Some(state) = known.state.as_ref().filter(|s| s.available && s.check_is_fresh_at(now)) {
-            let on = |b| if b { "On" } else { "Off" };
             match category {
                 "sandbox" => {
                     let mode = match state.browser_sandbox {
@@ -453,8 +477,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
                         let open = state.phone_link_at_home || state.remote_login_at_home;
                         now_lines.push(Line::new("Incoming connections", if open { "Rejected, except what is on below" } else { "Rejected" }));
                     }
-                    now_lines.push(Line::new("Phone linking on home networks", on(state.phone_link_at_home)));
-                    now_lines.push(Line::new("Remote login on home networks", on(state.remote_login_at_home)));
+                    now_lines.push(Line::new("Phone linking on home networks", home_words(state.phone_link_at_home, row)));
+                    now_lines.push(Line::new("Remote login on home networks", home_words(state.remote_login_at_home, row)));
                 }
                 _ => {}
             }
@@ -521,7 +545,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         }
         // Not the six settings again: the list beside this marks each one.
         if let Some(state) = known.state.as_ref().filter(|s| s.available) {
-            let on = |b| if b { "On" } else { "Off" };
+            let on = |b| home_words(b, rows[5]);
             side.push((Block::Links("Home network access".into(), vec![
                 ("device-mobile", "Phone linking".into(), on(state.phone_link_at_home).into(), "Devices/phone".into()),
                 ("code", "Remote login".into(), on(state.remote_login_at_home).into(), "Advanced".into()),
@@ -1041,6 +1065,81 @@ mod tests {
         assert!(words("hostname").contains("not to get this name in address requests"), "{}", words("hostname"));
         assert!(!words("ipv6").contains("IPv4 addresses do not change") && words("ipv6").contains("IPv6 only"));
         assert!(words("firewall").contains("except phone linking and remote login at home"));
+    }
+
+    /// Sentences a test in a virtual machine proved untrue (26 Dec), and what is said now.
+    #[test]
+    fn what_was_proved_untrue_is_not_said_any_more() {
+        let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
+        let said = |key: &str, new: &str, old: &str| {
+            let all = words(key);
+            assert!(all.contains(new) && (old.is_empty() || !all.contains(old)), "{key}: {new}: {all}");
+        };
+        said("ipv6", "It does not read a network's own setting, which can turn temporary addresses off.", "");
+        said("ipv6", "The privacy service sets the system's value again and records it here. A network whose own settings turn temporary addresses off stays without them.", "sets it again on every card");
+        said("firewall", "The privacy service puts its own rules back and records it here. A port opened with another program can stay open.", "");
+        said("firewall", "while they are on. A port opened with another program can stay open.", "may not be rejected");
+    }
+
+    /// True only until a name and a DNS server of the person's own are kept: this test goes with
+    /// those two sentences.
+    #[test]
+    fn what_a_person_chose_and_nizho_does_not_keep_yet_is_said() {
+        let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
+        assert!(words("hostname").contains("Keeps the name chosen in setup. If something else changes it, Nizho sets the chosen name again."));
+        assert!(!words("hostname").contains("put back"));
+        assert!(words("dns").contains("A DNS server set for one network is asked only for names under a domain that network announces, unless unencrypted DNS is allowed there or encrypted DNS is paused for its sign-in page."));
+    }
+
+    #[test]
+    fn a_card_has_a_temporary_address_only_when_the_kernel_lists_one() {
+        // address, card number, prefix, scope, flags (01 is temporary), card
+        let table = "fe800000000000000000000000000001 02 40 20 80   wlan0\n\
+                     20010db8000000000000000000000001 02 40 00 00   wlan0\n\
+                     20010db800000000000000000000beef 02 40 00 01   wlan0\n\
+                     fe800000000000000000000000000002 03 40 20 80    eth0\n\
+                     20010db8000000000000000000000002 03 40 00 00    eth0\n\
+                     fe800000000000000000000000000003 04 40 20 80    usb0\n\
+                     00000000000000000000000000000001 01 80 10 80      lo\n";
+        assert_eq!(address_words(Some(table), "wlan0"), "Temporary address present");
+        assert_eq!(address_words(Some(table), "eth0"), "No temporary address");
+        // Every card makes a link address (fe80) for itself: the network gave this one none.
+        assert_eq!(address_words(Some(table), "usb0"), "No IPv6 address from this network");
+        assert_eq!(address_words(Some(table), "eth1"), "No IPv6 address from this network");
+        assert_eq!(address_words(None, "wlan0"), "Not read");
+    }
+
+    #[test]
+    fn off_is_said_only_while_the_firewall_is_confirmed() {
+        let ends = |state: DashboardState, open: &str| {
+            let m = model(&known(Some(state)), open, NOW);
+            let mut out = Vec::new();
+            for b in m.body.iter().chain(m.side.iter().map(|s| &s.0)) {
+                match b {
+                    Block::Section(_, lines) => out.extend(lines.iter().filter(|l| l.title.ends_with("on home networks")).map(|l| l.end.clone())),
+                    Block::Links(title, links) if title == "Home network access" => out.extend(links.iter().map(|l| l.2.clone())),
+                    _ => {}
+                }
+            }
+            out
+        };
+        for open in ["firewall", "overview"] {
+            assert_eq!(ends(all_good(), open), ["Off", "Off"], "{open}");
+            assert_eq!(ends(DashboardState { remote_login_at_home: true, ..all_good() }, open), ["Off", "On"], "{open}");
+            assert_eq!(ends(DashboardState { firewall: false, ..all_good() }, open), ["Not confirmed", "Not confirmed"], "{open}");
+        }
+        // On is not known either once the check is old.
+        assert_eq!(ends(DashboardState { last_check: NOW - 600, remote_login_at_home: true, ..all_good() }, "overview"), ["Not confirmed", "Not confirmed"]);
+    }
+
+    #[test]
+    fn a_firewall_that_needs_attention_does_not_promise_that_reapply_helps() {
+        let unconfirmed = known(Some(DashboardState { firewall: false, hostname_privacy: false, ..all_good() }));
+        let all = texts(&model(&unconfirmed, "firewall", NOW));
+        assert!(all.contains("Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it."), "{all}");
+        assert!(!all.contains("Try Re-apply settings below"), "{all}");
+        // The other settings keep theirs.
+        assert!(texts(&model(&unconfirmed, "hostname", NOW)).contains("Try Re-apply settings below"));
     }
 
     #[test]

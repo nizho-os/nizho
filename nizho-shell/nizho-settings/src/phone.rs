@@ -19,8 +19,10 @@ To mark your home network, open it on the Wi-Fi page and turn on Home network.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).
 pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own. \
 A paired phone also sees what is playing, for a web page also its address, and can pause or skip it.";
-pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open because the \
-password prompt was cancelled. Turn this off again to close it.";
+pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open. \
+Turn this off again to close it.";
+pub const OFF_CANCELLED: &str = "The password prompt was cancelled, so the firewall rule is still open. \
+Turn this off again to close it.";
 pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but the firewall rule is closed, so phones on \
 your network cannot reach this computer. Turn this off, then on again to open the rule.";
 pub const ON_CANCELLED: &str = "The password prompt was cancelled, so phone linking stays off.";
@@ -127,8 +129,8 @@ pub fn apply(
             Outcome::Done => {
                 if stopped { None } else { Some("The firewall rule is closed, but KDE Connect is still running. Open the KDE Connect app to quit it.".into()) }
             }
-            // The subtitle for "stopped, rule open" already says it.
-            Outcome::Cancelled => None,
+            // Without an open rule there is nothing left to close, and the subtitle says what is so.
+            Outcome::Cancelled => rule_open().then(|| OFF_CANCELLED.into()),
             Outcome::Failed(e) => Some(format!(
                 "Couldn't close the firewall rule: {e} KDE Connect is stopped. Turn this off again to close the rule."
             )),
@@ -226,7 +228,7 @@ mod tests {
         assert!(subtitle(true, true).ends_with("pair each phone yourself in the KDE Connect app."));
         assert_eq!(
             subtitle(false, true),
-            "KDE Connect is stopped, but the firewall rule is still open because the password prompt was cancelled. Turn this off again to close it."
+            "KDE Connect is stopped, but the firewall rule is still open. Turn this off again to close it."
         );
         assert!(subtitle(true, false).contains("firewall rule is closed"));
         // Shown before the switch goes on: what a phone gets to see belongs there.
@@ -257,9 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_prompt_on_off_leaves_the_rule_open_and_says_so_through_the_state() {
+    fn a_cancelled_prompt_on_off_is_said_only_while_the_rule_is_open() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = Dir::new();
+        let state = d.0.join("phone-link");
+        std::env::set_var("NIZHO_PHONE_STATE", &state);
+        std::fs::write(&state, "on\n").unwrap();
         let msg = apply(false, |_| Outcome::Cancelled, |_| true);
-        assert_eq!(msg, None, "the state subtitle carries the wording");
+        assert_eq!(msg.as_deref(), Some("The password prompt was cancelled, so the firewall rule is still open. Turn this off again to close it."));
+        // KDE Connect ran without the rule: there is no open rule to speak of.
+        std::fs::write(&state, "off\n").unwrap();
+        assert_eq!(apply(false, |_| Outcome::Cancelled, |_| true), None);
+        std::env::remove_var("NIZHO_PHONE_STATE");
         // daemon stopped, rule still open:
         assert!(switch_on(false, true));
         assert_eq!(subtitle(false, true), STOPPED_RULE_OPEN);

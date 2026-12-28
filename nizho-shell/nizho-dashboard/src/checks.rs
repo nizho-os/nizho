@@ -94,6 +94,16 @@ pub fn exceptions_note(phone: bool, remote: bool) -> Option<&'static str> {
     }
 }
 
+/// Phone linking or remote login in one word. The service says "not on" also while the firewall is
+/// not confirmed, and an old answer may have changed: on or off is said only while it is confirmed.
+pub fn home_words(on: bool, firewall: Row) -> &'static str {
+    match (firewall, on) {
+        (Row::Configured, true) => "On",
+        (Row::Configured, false) => "Off",
+        _ => "Not confirmed",
+    }
+}
+
 /// "6 of 6 settings in place", "5 of 6 in place, 1 needs attention", or that nothing can be checked.
 pub fn summary_title(states: &[Row]) -> String {
     if states.iter().all(|s| matches!(s, Row::Unavailable)) {

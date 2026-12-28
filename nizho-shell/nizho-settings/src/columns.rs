@@ -478,6 +478,9 @@ mod tests {
             columns.add(&b, place);
             b
         });
+        // Asked for by the page itself: a window is made no wider than the screen, and the test screen is 640 px.
+        // In one column the order is the one they were added in, which is also the one on the screen.
+        columns.set_size_request(1500, -1);
         let window = gtk4::Window::builder().default_width(1500).default_height(600).child(&columns).build();
         window.present();
         let context = glib::MainContext::default();

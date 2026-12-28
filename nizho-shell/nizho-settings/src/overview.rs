@@ -9,7 +9,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, gio, glib, pango, Align, Orientation};
 use libadwaita as adw;
 use nizho_dashboard::activity::{category_label, LogEvent};
-use nizho_dashboard::checks::{self, clock_text, exceptions_note, now_secs, setting_rows, summary_title, Row};
+use nizho_dashboard::checks::{self, clock_text, exceptions_note, home_words, now_secs, setting_rows, summary_title, Row};
 use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 use nizho_shell_common::BrowserSandbox;
 use nizho_update::status::{next_step, Failed, NextStep, UpdateStatus};
@@ -197,8 +197,8 @@ pub struct Model {
     pub checked: String,
     pub settings: Vec<Setting>,
     pub changes: Vec<Change>,
-    /// (phone linking, remote login).
-    pub home: Option<(bool, bool)>,
+    /// What is said of phone linking and of remote login.
+    pub home: Option<[String; 2]>,
     pub parts: Vec<Part>,
     pub said: Option<String>,
 }
@@ -240,7 +240,10 @@ fn settings(known: &Known, rows: [Row; 6], now: u64) -> Vec<Setting> {
                     .map(|v| if v == "No Wi-Fi or cable connection" { "No connection".into() } else { v.into() })
             }
             "hostname" => value_of(known, key, |n| n == "Saved name").map(Into::into),
-            "ipv6" => value_of(known, key, |n| n == "New connections").map(Into::into),
+            // The cards' own lines, "Wi-Fi (wlan0)". One without a temporary address is said first.
+            "ipv6" => ["No temporary address", "Temporary address present", "No IPv6 address from this network"].into_iter().find(|said| {
+                known.values.iter().any(|v| v.0 == key && v.1.iter().any(|(name, value)| name.ends_with(')') && value == said))
+            }).map(Into::into),
             "sandbox" => match state.browser_sandbox {
                 BrowserSandbox::Persistent => Some("Keeps your profile".into()),
                 BrowserSandbox::Ephemeral => Some("New profile each time".into()),
@@ -252,7 +255,12 @@ fn settings(known: &Known, rows: [Row; 6], now: u64) -> Vec<Setting> {
         let in_place = row == Row::Configured;
         let value: String = if in_place { value.unwrap_or_default() } else { row.words().into() };
         // The Privacy page's sentence about this one points to Settings, which is where this page is.
-        let does = if key == "mac" { "On Wi-Fi, a made-up hardware address for each network name." } else { does };
+        let does = match key {
+            "mac" => "On Wi-Fi, a made-up hardware address for each network name.",
+            // Two lines at most here: the end of the longer sentence would be cut off.
+            "firewall" => "Rejects connections from other computers, except to ports that you or another program opened.",
+            _ => does,
+        };
         Setting { key, icon, name, does, value: parts::clean(&value), in_place, attention: needs_attention(row) }
     }).collect()
 }
@@ -283,6 +291,22 @@ fn changes(known: &Known, now: u64) -> Vec<Change> {
             when: format!("{}, {}", activity::day_name(&at, &today), activity::time_of(e.ts)),
         })
     }).take(4).collect()
+}
+
+/// Phone linking or remote login. After an old check: when that was, since it may have changed.
+fn home_value(on: bool, firewall: Row, last_check: u64, now: u64) -> String {
+    let day = |t: u64| glib::DateTime::from_unix_local(t as i64).ok();
+    match (firewall, day(last_check), day(now)) {
+        (Row::Stale, Some(at), Some(today)) if (1..=now).contains(&last_check) => {
+            let time = activity::time_of(last_check);
+            match activity::day_name(&at, &today).as_str() {
+                "Today" => format!("Not checked since {time}"),
+                "Yesterday" => format!("Not checked since yesterday, {time}"),
+                date => format!("Not checked since {date}, {time}"),
+            }
+        }
+        _ => home_words(on, firewall).into(),
+    }
 }
 
 fn local(time: i64) -> Option<String> {
@@ -514,7 +538,7 @@ pub fn model(known: &Known, now: u64) -> Model {
         },
         settings: settings(known, rows, now),
         changes: changes(known, now),
-        home: known.state.as_ref().filter(|s| s.available).map(|s| (s.phone_link_at_home, s.remote_login_at_home)),
+        home: known.state.as_ref().filter(|s| s.available).map(|s| [s.phone_link_at_home, s.remote_login_at_home].map(|on| home_value(on, rows[5], s.last_check, now))),
         parts,
         said: known.said.clone(),
     }
@@ -885,10 +909,9 @@ impl Overview {
             }
             left.append(&rule());
         }
-        if let Some((phone, remote)) = model.home.filter(|_| !shape.folded && !alerting) {
+        if let Some([phone, remote]) = model.home.as_ref().filter(|_| !shape.folded && !alerting) {
             left.append(&group("Home network access", gap));
-            for (key, name, on) in [("k:phone", "Phone linking", phone), ("k:remote", "Remote login", remote)] {
-                let value = if on { "On" } else { "Off" };
+            for (key, name, value) in [("k:phone", "Phone linking", phone), ("k:remote", "Remote login", remote)] {
                 let line = gtk4::Box::new(Orientation::Horizontal, 12);
                 let label = text(name, "ov-name");
                 label.set_hexpand(true);
@@ -1354,6 +1377,30 @@ mod tests {
     }
 
     #[test]
+    fn the_ipv6_line_is_about_the_cards_and_not_the_default() {
+        let line = |cards: &[(&str, &str)]| {
+            let mut k = known(148_000_000_000);
+            k.values.retain(|v| v.0 != "ipv6");
+            let all = [&[("Default for new connections", "Temporary address preferred")], cards].concat();
+            k.values.push(("ipv6", all.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect()));
+            model(&k, NOW).settings.into_iter().find(|s| s.key == "ipv6").unwrap().value
+        };
+        assert_eq!(line(&[("Wi-Fi (wlan0)", "Temporary address present")]), "Temporary address present");
+        // One card without is not hidden behind another.
+        assert_eq!(line(&[("Wi-Fi (wlan0)", "Temporary address present"), ("Cable (eth0)", "No temporary address")]), "No temporary address");
+        assert_eq!(line(&[("Cable (eth0)", "No IPv6 address from this network"), ("Wi-Fi (wlan0)", "Temporary address present")]), "Temporary address present");
+        assert_eq!(line(&[("Wi-Fi (wlan0)", "Not read")]), "");
+        assert_eq!(line(&[]), "");
+    }
+
+    #[test]
+    fn the_firewall_line_fits_and_names_what_can_be_open() {
+        let m = model(&known(148_000_000_000), NOW);
+        let does = m.settings.iter().find(|s| s.key == "firewall").unwrap().does;
+        assert_eq!(does, "Rejects connections from other computers, except to ports that you or another program opened.");
+    }
+
+    #[test]
     fn under_ten_gigabytes_is_little_space() {
         assert!(model(&known(LITTLE_SPACE), NOW).alerts.is_empty());
         let m = model(&known(LITTLE_SPACE - 1), NOW);
@@ -1383,6 +1430,25 @@ mod tests {
         let m = model(&k, NOW);
         assert!(m.settings.iter().all(|s| !s.in_place && s.value == "Not recently checked"), "{:?}", m.settings);
         assert_eq!(m.head_icon, "shield-warning");
+    }
+
+    /// Off is said only after a check that was just made: the answers are those of the last check.
+    #[test]
+    fn an_old_check_does_not_say_that_home_access_is_off() {
+        let home = |age: i64, phone: bool| {
+            let mut k = known(148_000_000_000);
+            let s = k.state.as_mut().unwrap();
+            (s.phone_link_at_home, s.remote_login_at_home) = (phone, false);
+            s.last_check = NOW.checked_add_signed(-age).unwrap();
+            model(&k, NOW).home.unwrap()
+        };
+        assert_eq!(home(12, true), ["On", "Off"]);
+        let at = |age: u64| activity::time_of(NOW - age);
+        assert_eq!(home(600, true), [format!("Not checked since {}", at(600)), format!("Not checked since {}", at(600))]);
+        assert_eq!(home(86_400, false)[1], format!("Not checked since yesterday, {}", at(86_400)));
+        assert!(home(3 * 86_400, false)[1].contains(" January 2027, "), "{:?}", home(3 * 86_400, false));
+        // A clock that was set back tells no time.
+        assert_eq!(home(-600, false)[1], "Not confirmed");
     }
 
     #[test]

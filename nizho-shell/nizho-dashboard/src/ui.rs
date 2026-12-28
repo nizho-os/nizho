@@ -481,10 +481,10 @@ pub fn build(
     rows_box.append(&grid);
     let dns = SettingRow::new(&grid, "Encrypted DNS", "Requires system DNS lookups to be encrypted.");
     let mac = SettingRow::new(&grid, "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS);
-    let host = SettingRow::new(&grid, "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.");
+    let host = SettingRow::new(&grid, "Computer name", nizho_shell_common::COMPUTER_NAME_WORDS);
     let ipv6 = SettingRow::new(&grid, "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.");
     let sandbox = SettingRow::new(&grid, "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.");
-    let fw = SettingRow::new(&grid, "Firewall", "Rejects connections other computers try to open to this one.");
+    let fw = SettingRow::new(&grid, "Firewall", nizho_shell_common::FIREWALL_WORDS);
 
     // Per-network exception for networks that block encrypted DNS (hotels,
     // captive portals). Shown only when DNS isn't encrypted right now.

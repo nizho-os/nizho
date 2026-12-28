@@ -39,6 +39,16 @@ over your home network. If you say yes, phones can connect only on networks you 
 On other networks the ports stay closed, but other devices there can still see that this computer runs KDE Connect. \
 You mark your home network, or change this, in Settings, Wi-Fi.";
 
+/// The six lines of the privacy page: name and what the setting does, in the order of its rows.
+const PRIVACY_LINES: [(&str, &str); 6] = [
+    ("Encrypted DNS", "Requires system DNS lookups to be encrypted."),
+    ("Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS),
+    ("Computer name", nizho_shell_common::COMPUTER_NAME_WORDS),
+    ("Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time."),
+    ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog."),
+    ("Firewall", nizho_shell_common::FIREWALL_WORDS),
+];
+
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
@@ -1312,15 +1322,7 @@ fn build_ui(app: &adw::Application) {
             }
             // Each line says what the setting does; only the status column says
             // whether it is in place. "Configured" is not a promise of protection.
-            let items: [(&str, &str); 6] = [
-                ("Encrypted DNS", "Requires system DNS lookups to be encrypted."),
-                ("Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS),
-                ("Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own."),
-                ("Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time."),
-                ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog."),
-                ("Firewall", "Rejects connections other computers try to open to this one."),
-            ];
-            for ((t, s), st) in items.into_iter().zip(states) {
+            for ((t, s), st) in PRIVACY_LINES.into_iter().zip(states) {
                 let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
                 let dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
                 dot.add_css_class("oobe-dot");
@@ -1749,6 +1751,18 @@ fn build_ui(app: &adw::Application) {
             }
             app.quit();
         });
+    }
+}
+
+#[cfg(test)]
+mod privacy_words_tests {
+    #[test]
+    fn the_name_and_the_firewall_are_told_as_settings_tells_them() {
+        let words = |name: &str| super::PRIVACY_LINES.iter().find(|l| l.0 == name).unwrap().1;
+        assert_eq!(words("Computer name"), "Keeps the name chosen in setup. If something else changes it, Nizho sets the chosen name again.");
+        let firewall = words("Firewall");
+        assert!(firewall.contains("except phone linking and remote login at home while they are on."), "{firewall}");
+        assert!(firewall.contains("A port opened with another program can stay open."), "{firewall}");
     }
 }
 
