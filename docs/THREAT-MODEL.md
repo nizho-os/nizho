@@ -242,6 +242,23 @@ Nizho does not set it again.
   connectivity looks full, or govern every application's resolver. Names under a
   domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
+- **DNS on a network you allowed:** "Allow on this network only" saves two things in the
+  network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
+  is in use, nizhod writes its resolver setting with an empty domain list, as with a VPN
+  below, so names go to that network's DNS server and not to Quad9 beside it. Before, both
+  were asked and the first answer was used, so a name that server blocks could still get its
+  real address from Quad9. What the network's server sees and answers is not encrypted, and
+  anybody on that network can read and change it. A network cannot get this by itself: nizhod
+  reads the saved connection, not what the network announces by DHCP or router advertisement.
+  A program running as the user can change the saved connection without a password. While a
+  second network is in use that was not allowed, Quad9 is asked again beside the allowed
+  network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
+  is still the global server, so it is asked at once; the next check puts the catch-all domain
+  back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
+  that a connection came up, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
+  D-Bus to check DNS now. Between the connection and that check, about a second, both servers
+  are asked. Only root may ask. Nothing is passed on from the network, and many requests in a
+  row lead to at most two checks in 3.5 seconds.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
@@ -260,8 +277,8 @@ Nizho does not set it again.
   plain DNS. When NetworkManager does not answer, the device is left as it is until the
   next check, and lookups can fail until then. The dashboard shows "Using the VPN's DNS", never "Configured", and the
   Activity page records the start and the end. nizhod does not check the VPN's server
-  or whether the VPN carries all traffic. It notices a VPN starting or stopping at its
-  next check (at most 60 seconds). Until the first check after a VPN starts, names go
+  or whether the VPN carries all traffic. It notices a WireGuard VPN that NetworkManager
+  starts within a few seconds, and any other start or stop at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
   to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
@@ -273,8 +290,8 @@ Nizho does not set it again.
   next check; it remembers the device only while it runs, so not if nizhod was restarted
   in between. If another network device claims all names as well, its server is asked
   too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
-  on which you allowed unencrypted DNS is such a device: nizhod gives it the catch-all
-  domain itself. If the resolver keeps that network's DNS server
+  on which you allowed unencrypted DNS is such a device: its saved connection has the
+  catch-all domain. If the resolver keeps that network's DNS server
   while a VPN is on, every name goes to the VPN's server and, in plain text, to that
   network's server too. The dashboard then shows "Off on this network", and the Activity
   page says that another connection's DNS server, usually that of the network you are on,

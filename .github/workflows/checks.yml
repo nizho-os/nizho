@@ -192,12 +192,15 @@ on:
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
       - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
       - "system/NetworkManager/60-nizho-home"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
@@ -391,12 +394,15 @@ on:
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
       - "scripts/vm-test-vpn-dns.sh"
+      - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
       - "system/systemd/nizho-meeting.service"
       - "system/nizho-hotspot-devices"
       - "system/polkit/org.nizho.hotspot-devices.policy"
       - "system/NetworkManager/50-nizho-hotspot"
       - "system/NetworkManager/60-nizho-home"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
@@ -517,6 +523,8 @@ jobs:
         run: python3 -I scripts/test-discover-notifier.py
       - name: Test the hotspot devices helper against fakes
         run: python3 -m py_compile system/nizho-hotspot-devices && sh -n system/NetworkManager/50-nizho-hotspot && python3 -I scripts/test-hotspot-devices.py
+      - name: Test the script that asks nizhod for a DNS check when a network comes up
+        run: shellcheck system/NetworkManager/70-nizho-recheck && python3 -I scripts/test-dns-recheck.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the crash-dump limits and that the image installs them

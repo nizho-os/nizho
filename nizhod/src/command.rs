@@ -39,6 +39,19 @@ async fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Resu
     Ok(output)
 }
 
+/// Writes a program for a test to run. A child process writes it: a file this process has open for
+/// writing can still be open in a child that another test starts at that moment, and running it then
+/// fails as "text file busy".
+#[cfg(test)]
+pub fn write_program(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "umask 077 && cat > \"$1\" && chmod 700 \"$1\"", "sh"]).arg(path)
+        .stdin(std::process::Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
