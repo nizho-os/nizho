@@ -96,7 +96,7 @@ pub struct Recording {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     pub outputs: Vec<Device>,
-    /// Screen outputs with no screen on them, except one that sound is sent to: that one is in `outputs`.
+    /// Screen outputs with no screen on them, except the default one and one an app plays to: those are in `outputs`.
     pub not_connected: Vec<Device>,
     pub inputs: Vec<Device>,
     pub streams: Vec<Stream>,
@@ -192,11 +192,15 @@ fn plain_name(route: &Value, direction: Direction) -> Option<String> {
         (Direction::Output, "headphones") => "Headphones".into(),
         (Direction::Output, "hdmi") => {
             let count: String = said.chars().filter(char::is_ascii_digit).collect();
-            format!("Screen, HDMI {}", if count.is_empty() { "1" } else { &count })
+            format!("Screen {count}").trim_end().into()
         }
-        // Only a socket reports whether something is plugged in.
-        (Direction::Input, "mic") if plugged(Some(route)) != Plugged::Unknown => "Microphone socket".into(),
-        (Direction::Input, "mic") => "Built-in microphone".into(),
+        // From PipeWire's words alone: a socket that cannot tell, and a built-in one beside a used socket,
+        // report the same as the other kind. What is not known is not said; the details have the full name.
+        (Direction::Input, "mic") if said.contains("Internal") || said.contains("Digital") => "Built-in microphone".into(),
+        (Direction::Input, "mic") => ["Front", "Rear", "Dock", "Headset", "External"]
+            .iter()
+            .find(|place| said == format!("{place} Microphone"))
+            .map_or_else(|| "Microphone".into(), |place| format!("{place} microphone")),
         _ => said.into(),
     })
 }
@@ -406,6 +410,12 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
             }
         }
     }
+    // An app sent to an output that is left out would be missing from the lists with it.
+    let apps = objects.iter().filter(|o| o["info"]["props"]["media.class"] == "Stream/Output/Audio" && o["info"]["state"] == "running");
+    let used: Vec<u32> = apps.filter_map(|o| number(&o["id"])).flat_map(|id| linked(&objects, id)).collect();
+    let (playing, silent): (Vec<Device>, Vec<Device>) = graph.not_connected.drain(..).partition(|d| used.contains(&d.id));
+    graph.not_connected = silent;
+    graph.outputs.extend(playing);
     tell_apart(&mut graph.outputs);
     tell_apart(&mut graph.inputs);
     // A stable order: the list must not shuffle between two reads.
@@ -667,6 +677,27 @@ mod tests {
             names.sort();
             assert_eq!(said, names, "{}", case["what"]);
         }
+    }
+
+    /// Else the app would be missing from Settings, with its volume.
+    #[test]
+    fn a_screen_output_that_an_app_plays_to_stays_in_the_list() {
+        let screens = |state: &str| {
+            let route = |n: u32| json!({ "direction": "Output", "description": format!("HDMI / DisplayPort {n}"), "available": "no", "devices": [n], "device": n, "info": [1, "port.type", "hdmi"] });
+            let screen = |n: u32| node(40 + n, &format!("screen{n}"), "Audio/Sink", json!({ "device.id": 30, "card.profile.device": n }));
+            let mut app = node(80, "Player", "Stream/Output/Audio", json!({ "application.name": "Player", "object.serial": 800 }));
+            app["info"]["state"] = json!(state);
+            parse(&dump("speakers", vec![
+                json!({ "id": 30, "type": "PipeWire:Interface:Device", "info": { "props": { "media.class": "Audio/Device", "device.bus": "pci" }, "params": { "EnumRoute": [route(1), route(2)] } } }),
+                screen(1), screen(2), app,
+                json!({ "id": 90, "type": "PipeWire:Interface:Link", "info": { "output-node-id": 80, "input-node-id": 42 } }),
+            ])).unwrap()
+        };
+        let names = |list: &[Device]| list.iter().map(|d| d.node.clone()).collect::<Vec<_>>();
+        let playing = screens("running");
+        assert_eq!((names(&playing.outputs), names(&playing.not_connected)), (vec!["screen2".to_string()], vec!["screen1".to_string()]));
+        assert_eq!((playing.streams[0].app.as_str(), playing.streams[0].outputs.clone()), ("Player", vec!["screen2".to_string()]));
+        assert_eq!(names(&screens("suspended").not_connected), ["screen1", "screen2"]);
     }
 
     #[test]

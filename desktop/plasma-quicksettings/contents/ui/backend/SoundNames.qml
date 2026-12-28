@@ -36,16 +36,25 @@ QtObject {
         return !!p && p.type === Port.Headphones
     }
 
+    // A name from a device or an app as one line, without the marks that reorder the text around them: what
+    // plain_text (nizho-shell-common) does in Settings.
+    function plain(text) {
+        return String(text || "").replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "")
+    }
+
     function name(o) {
         var p = port(o)
-        var said = p ? String(p.description || "") : ""
-        if (said === "") return o.description
+        var said = plain(p && p.description)
+        if (said === "") return plain(o.description)
         if (p.type === Port.Speaker) return "Built-in speakers"
         if (p.type === Port.Headphones) return "Headphones"
-        if (p.type === Port.HDMI) return "Screen, HDMI " + (said.replace(/[^0-9]/g, "") || "1")
-        // Only a socket reports whether something is plugged in.
-        if (p.type === Port.Mic)
-            return plugged(o) !== "unknown" ? "Microphone socket" : "Built-in microphone"
+        if (p.type === Port.HDMI) return ("Screen " + said.replace(/[^0-9]/g, "")).trim()
+        // From the sound server's words alone: whether a plug is in does not tell a socket from a built-in one.
+        if (p.type === Port.Mic) {
+            if (/Internal|Digital/.test(said)) return "Built-in microphone"
+            var place = /^(Front|Rear|Dock|Headset|External) Microphone$/.exec(said)
+            return place ? place[1] + " microphone" : "Microphone"
+        }
         return said
     }
 

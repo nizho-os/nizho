@@ -81,7 +81,7 @@ QtObject {
     function toggleMute(o) { o.muted = !o.muted }
     // An app's stream that has a volume of its own to set.
     function appStream(o) { return !!o && !o.virtualStream && o.name !== "nizho_speakers_out" && o.hasVolume && o.volumeWritable }
-    function appName(o) { return o.client ? o.client.name : o.name }
+    function appName(o) { return audio.words.plain(o.client ? o.client.name : o.name) }
     function appIcon(o) { return M.themeIcon(o.iconName) }
     function setLouder(value) {
         config.raiseMaximumVolume = value

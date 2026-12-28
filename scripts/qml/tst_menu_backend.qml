@@ -221,11 +221,21 @@ TestCase {
         on.forEach(function (o) { s.sinks.append({ PulseObject: o }) })
         var all = on.map(function (o, i) { return s.object(s.sinks.get(i)) })
         compare(all.map(s.real), [false, true, true, true])
-        compare(all.slice(1).map(s.name), ["Screen, HDMI 2", "Screen, HDMI 3", "Built-in speakers"])
+        compare(all.slice(1).map(s.name), ["Screen 2", "Screen 3", "Built-in speakers"])
         compare(all.slice(1).map(s.kind), ["monitor", "monitor", "speaker"])
         s.sinks.clear()
-        SoundNames.CASES[5].devices.forEach(function (d) { s.sinks.append({ PulseObject: soundDevice(d) }) })
-        compare([0, 1].map(function (i) { return s.name(s.object(s.sinks.get(i))) }), ["Screen, HDMI 1 (2)", "Screen, HDMI 1"])
+        SoundNames.CASES.find(function (c) { return c.what === "the same port on two cards" }).devices.forEach(function (d) { s.sinks.append({ PulseObject: soundDevice(d) }) })
+        compare([0, 1].map(function (i) { return s.name(s.object(s.sinks.get(i))) }), ["Screen (2)", "Screen"])
+    }
+
+    // As plain_text does in Settings: a name from a device or an app is one line, read in one direction.
+    function test_a_name_from_outside_is_one_line() {
+        var usb = { name: "usb", description: "Kural\nUSB\u202e Headset\u0007", pulseProperties: { "device.bus": "usb" }, ports: [] }
+        compare(words.name(usb), "KuralUSB Headset")
+        compare(words.names([usb]), ["KuralUSB Headset"])
+        compare(words.name({ description: "மலர்\u200d", pulseProperties: {}, ports: [] }), "மலர்\u200d")
+        var s = createTemporaryObject(devicesC, this)
+        compare(s.appName({ client: { name: "Sangam\r\nChat\u200f" }, name: "" }), "SangamChat")
     }
 
     // The menu's first page names the output in use.
