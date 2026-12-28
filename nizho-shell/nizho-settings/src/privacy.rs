@@ -13,9 +13,9 @@ use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 use nizho_dashboard::activity::LogEvent;
 use nizho_dashboard::checks::{checked_text, home_words, now_secs, setting_rows, summary_title, Row};
-use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, dns_server_words, DnsMode};
+use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, dns_server_words, DnsMode, Net, Nets};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
-use nizho_shell_common::BrowserSandbox;
+use nizho_shell_common::{BrowserSandbox, DnsStatus};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -36,9 +36,9 @@ pub trait Backend: Send + Sync {
     /// Sends the service's answers until the receiver is dropped.
     fn watch(&self, to: mpsc::Sender<StateUpdate>);
     fn reapply(&self, to: mpsc::Sender<StateUpdate>);
-    /// The connection in use and the DNS server's name.
-    fn network(&self) -> (Option<String>, String);
-    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String>;
+    /// The networks in use and the DNS server's name.
+    fn networks(&self) -> Nets;
+    fn choose_dns(&self, mode: DnsMode, net: &Net) -> Result<(), String>;
     fn events(&self) -> Result<Vec<LogEvent>, String>;
     /// (name, value) read from the computer for one setting's page. Blocks.
     fn values(&self, key: &str) -> Vec<(String, String)>;
@@ -55,14 +55,14 @@ impl Backend for System {
     fn reapply(&self, to: mpsc::Sender<StateUpdate>) {
         nizho_dashboard::dbus::call_enforce_all(to);
     }
-    fn network(&self) -> (Option<String>, String) {
-        (dns::active_connection(), dns::dns_server_label())
+    fn networks(&self) -> Nets {
+        Nets::read()
     }
-    fn choose_dns(&self, mode: DnsMode, connection: &str) -> Result<(), String> {
+    fn choose_dns(&self, mode: DnsMode, net: &Net) -> Result<(), String> {
         match mode {
-            DnsMode::Allow => dns::set_dns_exception(connection, true),
-            DnsMode::Restore => dns::set_dns_exception(connection, false),
-            DnsMode::Resume => dns::resume_encrypted_dns(connection),
+            DnsMode::Allow => dns::set_dns_exception(net, true),
+            DnsMode::Restore => dns::set_dns_exception(net, false),
+            DnsMode::Resume => dns::resume_encrypted_dns(net),
         }
     }
     fn events(&self) -> Result<Vec<LogEvent>, String> {
@@ -221,7 +221,7 @@ const NOT_ALL: [&str; 2] = [
 
 /// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
 const HOW_CHECKED: [&str; 6] = [
-    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check.",
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check. The network can see that.",
     "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
     "The privacy service compares the saved computer name with the one chosen in setup.",
     "The privacy service reads the system's setting for every network card that uses IPv6. It does not read a network's own setting, which can turn temporary addresses off.",
@@ -231,7 +231,7 @@ const HOW_CHECKED: [&str; 6] = [
 
 /// What happens when the setting is not as it should be. In the order of `SETTINGS`.
 const IF_NOT: [(&str, &str); 6] = [
-    ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up."),
+    ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up and can change the answers."),
     ("If it changes", "The privacy service puts Nizho's setting back. A network that is already connected gets a made-up address when it connects again."),
     ("If it changes", "The privacy service puts the chosen name back and records it here."),
     ("If it changes", "The privacy service sets the system's value again and records it here. A network whose own settings turn temporary addresses off stays without them."),
@@ -331,15 +331,22 @@ pub struct Known {
     pub events: Option<Result<Vec<LogEvent>, String>>,
     /// The open setting's key and what was read for it.
     pub values: Option<(String, Vec<(String, String)>)>,
-    /// The DNS choice on offer, with the connection it is for and the server's name.
-    pub network: Option<(DnsMode, String, String)>,
+    /// The networks in use, read when the DNS page has something to say about one.
+    pub networks: Option<Nets>,
     pub busy: bool,
     /// How the last button went.
     pub said: Option<String>,
 }
 
+/// The DNS choice on offer and the network it would change.
+fn dns_offer(known: &Known) -> Option<(DnsMode, &Net)> {
+    let state = known.state.as_ref().filter(|s| s.available)?;
+    let mode = dns_box_mode(&state.dns_status)?;
+    Some((mode, known.networks.as_ref()?.for_choice(state, mode)?))
+}
+
 fn needs_attention(row: Row) -> bool {
-    matches!(row, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)
+    matches!(row, Row::Attention | Row::Paused | Row::Blocked)
 }
 
 fn rows(known: &Known, now: u64) -> [Row; 6] {
@@ -433,7 +440,6 @@ const PASSWORD: &str = "Asks for an administrator password.";
 
 pub fn model(known: &Known, open: &str, now: u64) -> Model {
     let rows = rows(known, now);
-    let available = known.state.as_ref().is_some_and(|s| s.available);
     let (sub, unsure) = checked(known, now);
     let (mut body, mut side) = (Vec::new(), Vec::new());
     if let Some(said) = &known.said {
@@ -450,14 +456,13 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         body.extend(note.map(|n| Block::Text(n.into())));
         // Which server is asked: only from a reading that can be relied on.
         let fresh = known.state.as_ref().filter(|s| category == "dns" && s.check_is_fresh_at(now));
-        body.extend(fresh.and_then(dns_server_words).map(Block::Text));
-        // The DNS choice belongs to the DNS setting, and only when it was just read.
-        let dns = (category == "dns" && available).then_some(known.network.as_ref()).flatten()
-            .filter(|n| known.state.as_ref().and_then(|s| dns_box_mode(&s.dns_status)) == Some(n.0));
-        if let Some((mode, connection, server)) = dns {
+        let nets = known.networks.clone().unwrap_or_default();
+        body.extend(fresh.and_then(|s| dns_server_words(s, &nets)).map(Block::Text));
+        // The DNS choice belongs to the DNS setting, and only when the network it is for is known.
+        if let Some((mode, net)) = dns_offer(known).filter(|_| category == "dns") {
             let status = &known.state.as_ref().expect("available").dns_status;
-            body.push(Block::Text(dns_box_note(status, *mode, connection, server)));
-            body.push(Block::Buttons(vec![(Action::Dns, dns_box_button(*mode).into(), *mode != DnsMode::Allow)]));
+            body.push(Block::Text(dns_box_note(status, mode, net, &nets.server)));
+            body.push(Block::Buttons(vec![(Action::Dns, dns_box_button(mode).into(), mode != DnsMode::Allow)]));
         }
         if row == Row::Attention {
             body.push(Block::Buttons(vec![reapply(true), (Action::ShowActivity, "Show activity".into(), false)]));
@@ -559,8 +564,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         side.push((Block::Sentences("Not covered".into(), NOT_ALL.iter().map(|t| t.to_string()).collect()), Place::First));
         side.push((Block::Sentences("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again at every check, except for the sandboxed browser, which it can only report.".into()]), Place::First));
         let bad = rows.iter().any(|r| needs_attention(*r));
-        // The tick is only for six settings that were just confirmed.
-        let all = rows.iter().all(|r| *r == Row::Configured);
+        // The tick is only for six settings that were just confirmed, in place or as the person set them.
+        let all = rows.iter().all(|r| matches!(r, Row::Configured | Row::OffHere));
         Head { icon: if all { "shield-check" } else { "warning-circle" }, title: summary_title(&rows), sub, warn: bad }
     };
     Model { list: list(rows), head, body, side }
@@ -580,7 +585,8 @@ struct Inner {
     shown_head: RefCell<Option<Head>>,
     shown_body: RefCell<Option<Shown>>,
     sender: RefCell<Option<mpsc::Sender<StateUpdate>>>,
-    network_asked: Cell<u64>,
+    /// The check and status the networks in use were last read for.
+    networks_asked: RefCell<Option<(u64, DnsStatus)>>,
     apps: Permissions,
     /// Counts the times the page came on screen; an older timer stops itself.
     shown: Cell<u32>,
@@ -604,7 +610,7 @@ impl Privacy {
                 shown_head: RefCell::new(None),
                 shown_body: RefCell::new(None),
                 sender: RefCell::new(None),
-                network_asked: Cell::new(0),
+                networks_asked: RefCell::new(None),
                 shown: Cell::new(0),
             }),
         };
@@ -704,14 +710,18 @@ impl Privacy {
         let mut known = self.inner.known.borrow_mut();
         match update {
             StateUpdate::Full(state) => {
-                let mode = state.available.then(|| dns_box_mode(&state.dns_status)).flatten();
-                if mode.is_none() {
-                    known.network = None;
+                // Something to say about one network: which networks are in use is read again after
+                // each check, because the one with that name can be gone by then.
+                let chosen = state.settings.iter().any(|e| e.get("id").is_some_and(|v| v == "dns") && e.get("chosen").is_some_and(|v| v == "yes"));
+                let asked = (state.available && (chosen || dns_box_mode(&state.dns_status).is_some())).then_some((state.last_check, state.dns_status.clone()));
+                if asked.is_none() {
+                    known.networks = None;
                 }
                 known.state = Some(*state);
                 drop(known);
-                if let Some(mode) = mode {
-                    self.look_up_network(mode);
+                let new = self.inner.networks_asked.replace(asked.clone()) != asked;
+                if asked.is_some() && new {
+                    self.look_up_networks();
                 }
             }
             StateUpdate::EnforceResult(result) => {
@@ -725,18 +735,11 @@ impl Privacy {
         }
     }
 
-    /// The connection's name, asked at most every 30 s while the offer stays the same.
-    fn look_up_network(&self, mode: DnsMode) {
-        let now = now_secs();
-        let same = self.inner.known.borrow().network.as_ref().is_some_and(|n| n.0 == mode);
-        if same && now.saturating_sub(self.inner.network_asked.get()) < 30 {
-            return;
-        }
-        self.inner.network_asked.set(now);
+    fn look_up_networks(&self) {
         let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
         glib::spawn_future_local(async move {
-            if let Ok((connection, server)) = gtk4::gio::spawn_blocking(move || backend.network()).await {
-                inner.known.borrow_mut().network = connection.map(|c| (mode, c, server));
+            if let Ok(networks) = gtk4::gio::spawn_blocking(move || backend.networks()).await {
+                inner.known.borrow_mut().networks = Some(networks);
                 Privacy { inner }.render();
             }
         });
@@ -767,18 +770,18 @@ impl Privacy {
                 self.render();
             }
             Action::Dns => {
-                let Some((mode, connection, _)) = self.inner.known.borrow().network.clone() else { return };
+                let Some((mode, net)) = dns_offer(&self.inner.known.borrow()).map(|(m, n)| (m, n.clone())) else { return };
                 self.inner.known.borrow_mut().busy = true;
                 self.render();
                 let (inner, backend) = (self.inner.clone(), self.inner.backend.clone());
                 glib::spawn_future_local(async move {
-                    let result = gtk4::gio::spawn_blocking(move || backend.choose_dns(mode, &connection)).await
+                    let result = gtk4::gio::spawn_blocking(move || backend.choose_dns(mode, &net)).await
                         .unwrap_or_else(|_| Err("The change did not finish.".into()));
                     let mut known = inner.known.borrow_mut();
                     known.busy = false;
                     known.said = result.err();
                     drop(known);
-                    inner.network_asked.set(0);
+                    inner.networks_asked.replace(None);
                     Privacy { inner }.render();
                 });
             }
@@ -870,7 +873,7 @@ impl Privacy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
+    use nizho_shell_common::SandboxStatus;
 
     const NOW: u64 = 1_766_480_000;
 
@@ -942,29 +945,63 @@ mod tests {
 
     #[test]
     fn the_dns_choice_and_the_resume_button_follow_the_service() {
-        for (status, mode, words) in [
-            (DnsStatus::ServerUnreachable, DnsMode::Allow, "Allow on this network only"),
-            (DnsStatus::PausedForSignIn, DnsMode::Resume, "Turn encrypted DNS back on"),
-            (DnsStatus::ForcedPlaintext, DnsMode::Restore, "Require encryption here again"),
+        for (status, words) in [
+            (DnsStatus::ServerUnreachable, "Allow on this network only"),
+            (DnsStatus::PausedForSignIn, "Turn encrypted DNS back on"),
+            (DnsStatus::ForcedPlaintext, "Require encryption here again"),
         ] {
             let mut k = known(Some(DashboardState { dns_status: status, ..all_good() }));
             let button = |m: &Model| m.body.iter().any(|b| matches!(b, Block::Buttons(x) if x.iter().any(|x| x.0 == Action::Dns)));
             // No button until the connection it would change is known.
             assert!(!button(&model(&k, "dns", NOW)));
-            k.network = Some((mode, "Cafe".into(), "dns.quad9.net".into()));
+            k.networks = Some(in_use("Cafe"));
             let m = model(&k, "dns", NOW);
             assert!(button(&m) && texts(&m).contains(words), "{words}");
             assert!(!button(&model(&k, "firewall", NOW)));
         }
         // An offer read for another state is not acted on.
         let mut k = known(Some(all_good()));
-        k.network = Some((DnsMode::Allow, "Cafe".into(), "x".into()));
+        k.networks = Some(in_use("Cafe"));
         assert!(!texts(&model(&k, "dns", NOW)).contains("Allow on this"));
+    }
+
+    fn in_use(name: &str) -> Nets {
+        Nets { list: vec![Net { dev: "wlan0".into(), name: name.into(), uuid: "u1".into(), main: true, open: Some(false) }], server: "dns.quad9.net".into() }
+    }
+
+    #[test]
+    fn with_two_networks_the_button_changes_the_one_that_was_allowed() {
+        // The network that was not allowed carries the connections and stands first.
+        let entry = |dev: &str, here: &str| [("id", "dns"), ("dev", dev), ("here", here), ("own", "10.0.2.53"), ("usual", "yes"), ("other", "no"), ("default", "dns.quad9.net")]
+            .map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let mut k = known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: vec![entry("wlan0", ""), entry("enp1s0", "allowed")], ..all_good() }));
+        let mut nets = in_use("Cafe");
+        nets.list.push(Net { dev: "enp1s0".into(), name: "Home".into(), uuid: "u2".into(), main: false, open: Some(false) });
+        k.networks = Some(nets);
+        let text = texts(&model(&k, "dns", NOW));
+        assert!(text.contains("Unencrypted DNS is allowed on \u{201c}Home\u{201d}.") && !text.contains("\u{201c}Cafe\u{201d}"), "{text}");
+        assert!(text.contains("the server of \u{201c}Home\u{201d} and at dns.quad9.net"), "{text}");
+        assert_eq!(dns_offer(&k).unwrap().1.uuid, "u2");
+    }
+
+    #[test]
+    fn what_allowing_it_means_is_said_before_the_button() {
+        let mut k = known(Some(DashboardState { dns_status: DnsStatus::ServerUnreachable, ..all_good() }));
+        let mut nets = in_use("Cafe");
+        nets.list[0].open = Some(true);
+        k.networks = Some(nets);
+        let text = texts(&model(&k, "dns", NOW));
+        let button = text.find("Allow on this network only").expect("the button");
+        for words in ["only at that network's own server", "can change the answers", "Nizho looks up example.org there", "has no password"] {
+            assert!(text.find(words).is_some_and(|at| at < button), "{words}: {text}");
+        }
+        // And where the check is explained.
+        assert!(text.contains("The network can see that."), "{text}");
     }
 
     /// What nizhod says about DNS on one network (nizhod/src/record.rs).
     fn dns_entry(typed_used: &str, own: &str, usual: &str) -> Vec<std::collections::HashMap<String, String>> {
-        vec![[("id", "dns"), ("default", "dns.quad9.net"), ("typed", "10.0.2.53"), ("typed_used", typed_used), ("own", own), ("usual", usual), ("other", "no")]
+        vec![[("id", "dns"), ("default", "dns.quad9.net"), ("typed", "10.0.2.53"), ("typed_used", typed_used), ("own", own), ("usual", usual), ("other", "no"), ("alone", if own.is_empty() || usual == "yes" { "no" } else { "yes" })]
             .map(|(k, v)| (k.to_string(), v.to_string())).into()]
     }
 
@@ -979,11 +1016,15 @@ mod tests {
         let own = DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: dns_entry("yes", "10.0.2.53", "no"), ..all_good() };
         assert!(page(&own, "dns").contains("Names are looked up at 10.0.2.53, not encrypted. No other server is asked."));
         assert!(!page(&own, "dns").contains("but it is not used"));
+        // The person's choice: no orange mark, neither in the list nor over the page.
+        let m = model(&known(Some(own.clone())), "dns", NOW);
+        assert!(!m.head.warn && m.list[1][0].mark.is_none() && m.list[0][0].end.is_none());
+        assert_eq!(m.list[1][0].sub.as_deref(), Some("Off on this network"));
         // That server does not answer: said, with the way back beside it.
         let mut silent = own.clone();
         silent.settings[0].insert("test".into(), "failed".into());
         let words = "Nizho's last test lookup at 10.0.2.53 failed. No other server is asked, so website names may not load.";
-        let k = Known { network: Some((DnsMode::Restore, "Home".into(), String::new())), ..known(Some(silent)) };
+        let k = Known { networks: Some(in_use("Home")), ..known(Some(silent)) };
         assert!(texts(&model(&k, "dns", NOW)).contains(words) && !page(&own, "dns").contains(words));
         assert!(texts(&model(&k, "dns", NOW)).contains("Require encryption here again"));
         // An old check says nothing about where names go now.
@@ -1074,8 +1115,8 @@ mod tests {
         impl Backend for Fake {
             fn watch(&self, _: mpsc::Sender<StateUpdate>) {}
             fn reapply(&self, _: mpsc::Sender<StateUpdate>) {}
-            fn network(&self) -> (Option<String>, String) { (None, String::new()) }
-            fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> { Ok(()) }
+            fn networks(&self) -> Nets { Nets::default() }
+            fn choose_dns(&self, _: DnsMode, _: &Net) -> Result<(), String> { Ok(()) }
             fn events(&self) -> Result<Vec<LogEvent>, String> { Ok(Vec::new()) }
             fn apps(&self) -> Arc<dyn permissions::Backend> { unreachable!() }
             fn values(&self, key: &str) -> Vec<(String, String)> {

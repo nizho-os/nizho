@@ -9,7 +9,7 @@ use crate::sound::Backend as SoundBackend;
 use crate::touchpad::{Backend as TouchpadBackend, Pad as TouchpadPad, Setting};
 use nizho_dashboard::activity::{parse_log_line, LogEvent};
 use nizho_dashboard::checks::now_secs;
-use nizho_dashboard::dns::DnsMode;
+use nizho_dashboard::dns::{DnsMode, Net, Nets};
 use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 use nizho_sound::graph::{self, Change, Direction, Graph};
@@ -177,10 +177,10 @@ impl PrivacyBackend for Privacy {
     fn reapply(&self, to: Sender<StateUpdate>) {
         let _ = to.send(StateUpdate::EnforceResult(Err("this is a preview".into())));
     }
-    fn network(&self) -> (Option<String>, String) {
-        (Some("Home-5G".into()), "dns.quad9.net".into())
+    fn networks(&self) -> Nets {
+        Nets { list: vec![Net { dev: "wlan0".into(), name: "Home-5G".into(), uuid: "u1".into(), main: true, open: Some(false) }], server: "dns.quad9.net".into() }
     }
-    fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> {
+    fn choose_dns(&self, _: DnsMode, _: &Net) -> Result<(), String> {
         Err("This is a preview.".into())
     }
     fn values(&self, key: &str) -> Vec<(String, String)> {

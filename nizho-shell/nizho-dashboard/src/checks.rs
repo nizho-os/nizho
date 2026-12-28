@@ -72,7 +72,7 @@ impl Row {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Row::Vpn => Some(VPN_DNS_NOTE),
-            Row::OffHere => Some("You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."),
+            Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. Other networks still require encryption."),
             Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."),
             Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
             _ => None,
@@ -104,7 +104,7 @@ pub fn home_words(on: bool, firewall: Row) -> &'static str {
     }
 }
 
-/// "6 of 6 settings in place", "5 of 6 in place, 1 needs attention", or that nothing can be checked.
+/// "6 of 6 settings in place", "4 of 6 in place, 1 changed, 1 needs attention", or that nothing can be checked.
 pub fn summary_title(states: &[Row]) -> String {
     if states.iter().all(|s| matches!(s, Row::Unavailable)) {
         return "Can't check right now".to_string();
@@ -114,13 +114,18 @@ pub fn summary_title(states: &[Row]) -> String {
     }
     let n = states.len();
     let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
+    let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::Paused | Row::Blocked)).count();
+    // Unencrypted DNS that the person allowed is their choice and no fault.
+    let changed = states.iter().filter(|s| **s == Row::OffHere).count();
+    if attention + changed == 0 { return format!("{in_place} of {n} settings in place"); }
+    let mut words = format!("{in_place} of {n} in place");
+    if changed > 0 { words += &format!(", {changed} changed"); }
     match attention {
-        0 if in_place == n => format!("{n} of {n} settings in place"),
-        0 => format!("{in_place} of {n} settings in place"),
-        1 => format!("{in_place} of {n} in place, 1 needs attention"),
-        a => format!("{in_place} of {n} in place, {a} need attention"),
+        0 => {}
+        1 => words += ", 1 needs attention",
+        a => words += &format!(", {a} need attention"),
     }
+    words
 }
 
 /// How nizhod's DNS status is shown in the list. A server that can't be reached
@@ -138,6 +143,11 @@ pub fn dns_row(status: &DnsStatus) -> Row {
     }
 }
 
+/// The same, but a network's own server that was allowed and does not answer needs the person.
+fn dns_state(s: &DashboardState) -> Row {
+    if crate::dns::dns_own_silent(s) { Row::Blocked } else { dns_row(&s.dns_status) }
+}
+
 /// The six settings in the order they are listed: DNS, network address, computer
 /// name, IPv6, sandboxed browser, firewall. An old check confirms nothing.
 pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
@@ -150,7 +160,7 @@ pub fn setting_rows(s: &DashboardState, now: u64) -> [Row; 6] {
         (st, br) => b(st.is_active() && br.is_isolated()),
     };
     let stale = !s.check_is_fresh_at(now);
-    [dns_row(&s.dns_status), b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)]
+    [dns_state(s), b(s.mac_randomization), b(s.hostname_privacy), b(s.ipv6_privacy), sandbox, b(s.firewall)]
         .map(|st| if stale && st != Row::Checking { Row::Stale } else { st })
 }
 
@@ -180,7 +190,10 @@ mod tests {
         assert_eq!(summary_title(&[Attention, Configured, Configured, Configured, Configured, Configured]),
                    "5 of 6 in place, 1 needs attention");
         assert_eq!(summary_title(&[OffHere, Attention, Configured, Configured, Configured, Configured]),
-                   "4 of 6 in place, 2 need attention");
+                   "4 of 6 in place, 1 changed, 1 needs attention");
+        // Allowed by the person: neither in place nor a fault.
+        assert_eq!(summary_title(&[OffHere, Configured, Configured, Configured, Configured, Configured]),
+                   "5 of 6 in place, 1 changed");
         // Stale rows are not counted as in place.
         assert_eq!(summary_title(&[Stale, Configured, Configured, Configured, Configured, Configured]),
                    "5 of 6 settings in place");
@@ -214,6 +227,20 @@ mod tests {
         assert_eq!(without_seconds("16:07"), "16:07");
         assert_eq!(without_seconds("16:7:33"), "16:7:33");
         assert_eq!(without_seconds(":07:33"), ":07:33");
+    }
+
+    #[test]
+    fn allowed_unencrypted_dns_needs_attention_only_when_its_server_does_not_answer() {
+        let mut s = DashboardState { available: true, last_check: 1_000, mac_randomization: true, dns_status: DnsStatus::ForcedPlaintext, ..Default::default() };
+        let mut own: std::collections::HashMap<String, String> = [("id", "dns"), ("here", "allowed"), ("test", "answered")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        s.settings = vec![own.clone()];
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::OffHere);
+        own.insert("test".into(), "failed".into());
+        s.settings = vec![own];
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Blocked);
+        // The usual server is asked again: an old entry says nothing about it.
+        s.dns_status = DnsStatus::Encrypted;
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Configured);
     }
 
     #[test]

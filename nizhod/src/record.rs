@@ -20,7 +20,9 @@ pub enum Is {
 pub struct Entry {
     /// The control's name, as in `AsyncEnforcer::name`.
     pub id: &'static str,
-    /// The place it is for: a network's UUID.
+    /// The place it is for: a network's UUID. Not published, like `label`: every account on this
+    /// computer can read the property, and none needs to learn from it where the computer is.
+    /// "dev" in `more` says which network card it is about.
     pub scope: String,
     /// The place's name for a person. Chosen outside nizhod, so already cleaned and cut.
     pub label: String,
@@ -38,7 +40,7 @@ impl Entry {
     pub fn map(&self) -> HashMap<String, String> {
         let state = match self.state { Is::Right => "right", Is::Changed => "changed", Is::Attention => "attention" };
         let mut out: HashMap<String, String> = [
-            ("id", self.id), ("scope", &self.scope), ("label", &self.label), ("default", &self.default),
+            ("id", self.id), ("default", &self.default),
             ("in_use", &self.in_use), ("chosen", if self.chosen { "yes" } else { "no" }),
             // A choice for a network is read from that network's saved connection. Who wrote it
             // there, Settings or another program, cannot be told.

@@ -12,7 +12,7 @@ use nizho_dashboard::checks::{
 };
 use nizho_dashboard::dbus::{call_enforce_all, fetch_updates};
 use nizho_dashboard::dns::{
-    active_connection, dns_box_button, dns_box_mode, dns_box_note, dns_server_label,
+    dns_box_button, dns_box_mode, dns_box_note, Net, Nets,
     resume_encrypted_dns, set_dns_exception, DnsMode,
 };
 use nizho_dashboard::health::{fmt_pct, fmt_temp, prediction_text, verdict_badge_text, verdict_subtitle};
@@ -145,8 +145,8 @@ impl SettingRow {
         }
         let class = match st {
             Row::Configured => Some("ok"),
-            Row::Attention | Row::OffHere | Row::Paused | Row::Blocked => Some("warn"),
-            Row::Checking | Row::Unavailable | Row::Stale | Row::Vpn => None,
+            Row::Attention | Row::Paused | Row::Blocked => Some("warn"),
+            Row::Checking | Row::Unavailable | Row::Stale | Row::Vpn | Row::OffHere => None,
         };
         self.state.set_text(st.words());
         if let Some(c) = class {
@@ -166,7 +166,7 @@ struct Summary { dot: gtk4::Box, title: gtk4::Label, segs: Vec<gtk4::Box> }
 impl Summary {
     fn set(&self, states: &[Row], exceptions: Option<&str>) {
         let in_place = states.iter().filter(|s| **s == Row::Configured).count();
-        let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)).count();
+        let attention = states.iter().filter(|s| matches!(s, Row::Attention | Row::Paused | Row::Blocked)).count();
         let unknown = states.iter().all(|s| matches!(s, Row::Unavailable));
         let title = summary_title(states);
         self.title.set_text(&match exceptions {
@@ -181,7 +181,7 @@ impl Summary {
             for c in ["ok", "warn"] { seg.remove_css_class(c); }
             match st {
                 Row::Configured => seg.add_css_class("ok"),
-                Row::Attention | Row::OffHere | Row::Paused | Row::Blocked => seg.add_css_class("warn"),
+                Row::Attention | Row::Paused | Row::Blocked => seg.add_css_class("warn"),
                 _ => {}
             }
         }
@@ -504,19 +504,19 @@ pub fn build(
     dns_revealer.set_transition_duration(nizho_shell_common::motion::BASE);
     dns_revealer.set_child(Some(&dns_box));
     rows_box.append(&dns_revealer);
-    // (what the button does, connection name), set by update_dns_box.
+    // (what the button does, on which network), set by update_dns_box.
     let dns_target: DnsTarget = std::rc::Rc::new(std::cell::RefCell::new(None));
     {
         let (note, btn, target) = (dns_note.clone(), dns_btn.clone(), dns_target.clone());
         dns_btn.connect_clicked(move |b| {
-            let Some((mode, conn)) = target.borrow().clone() else { return };
+            let Some((mode, net)) = target.borrow().clone() else { return };
             b.set_sensitive(false);
             let (note, btn) = (note.clone(), btn.clone());
             glib::spawn_future_local(async move {
                 let result = gtk4::gio::spawn_blocking(move || match mode {
-                    DnsMode::Allow => set_dns_exception(&conn, true),
-                    DnsMode::Restore => set_dns_exception(&conn, false),
-                    DnsMode::Resume => resume_encrypted_dns(&conn),
+                    DnsMode::Allow => set_dns_exception(&net, true),
+                    DnsMode::Restore => set_dns_exception(&net, false),
+                    DnsMode::Resume => resume_encrypted_dns(&net),
                 }).await
                     .unwrap_or_else(|_| Err("Could not confirm whether the DNS setting changed. Recheck before retrying.".into()));
                 btn.set_sensitive(true);
@@ -853,7 +853,7 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
 
 // --- per-network encrypted-DNS exception --------------------------------------
 
-type DnsTarget = std::rc::Rc<std::cell::RefCell<Option<(DnsMode, String)>>>;
+type DnsTarget = std::rc::Rc<std::cell::RefCell<Option<(DnsMode, Net)>>>;
 
 fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, btn: &gtk4::Button, target: &DnsTarget) {
     let mode = if s.available { dns_box_mode(&s.dns_status) } else { None };
@@ -862,22 +862,17 @@ fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, b
         DNS_BOX_LAST.with(|l| l.set((0, None)));
         return;
     };
-    // The connection name is looked up (nmcli) at most every 30 s while the
-    // state stays the same, not on every refresh.
-    let now = now_secs();
-    if DNS_BOX_LAST.with(|l| { let (t, m) = l.get(); now.saturating_sub(t) < 30 && m == Some(mode) }) { return; }
-    DNS_BOX_LAST.with(|l| l.set((now, Some(mode))));
-    let status = s.dns_status.clone();
+    // The networks are looked up (nmcli) once for each check of the service, not on every refresh.
+    let asked = (s.last_check, Some(mode));
+    if DNS_BOX_LAST.with(|l| l.replace(asked) == asked) { return; }
+    let state = s.clone();
     let (bx, note, btn, target) = (bx.clone(), note.clone(), btn.clone(), target.clone());
     glib::spawn_future_local(async move {
-        let (conn, server) = gtk4::gio::spawn_blocking(move || {
-            let conn = active_connection();
-            (conn, if mode == DnsMode::Allow { dns_server_label() } else { String::new() })
-        }).await.unwrap_or((None, String::new()));
-        let Some(conn) = conn else { bx.set_reveal_child(false); return };
-        note.set_text(&dns_box_note(&status, mode, &conn, &server));
+        let nets = gtk4::gio::spawn_blocking(Nets::read).await.unwrap_or_default();
+        let Some(net) = nets.for_choice(&state, mode) else { bx.set_reveal_child(false); return };
+        note.set_text(&dns_box_note(&state.dns_status, mode, net, &nets.server));
         btn.set_label(dns_box_button(mode));
-        *target.borrow_mut() = Some((mode, conn));
+        *target.borrow_mut() = Some((mode, net.clone()));
         bx.set_reveal_child(true);
     });
 }

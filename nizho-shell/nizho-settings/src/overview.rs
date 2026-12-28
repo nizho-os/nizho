@@ -204,7 +204,7 @@ pub struct Model {
 }
 
 fn needs_attention(row: Row) -> bool {
-    matches!(row, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)
+    matches!(row, Row::Attention | Row::Paused | Row::Blocked)
 }
 
 fn hours(seconds: i64) -> String {
@@ -466,8 +466,9 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
             let name = privacy::SETTINGS[i].1;
             let (sub, button, act) = match rows[i] {
                 Row::Attention => ("Nizho could not confirm it. Asks for an administrator password.", "Re-apply settings", Act::Reapply),
-                Row::OffHere => ("You allowed unencrypted DNS on this network.", "Open", Act::Open("Privacy/dns")),
                 Row::Paused => ("Paused on this network so its sign-in page can load.", "Open", Act::Open("Privacy/dns")),
+                _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_silent) =>
+                    ("This network's own DNS server did not answer Nizho's last test lookup.", "Open", Act::Open("Privacy/dns")),
                 _ => ("The encrypted DNS server can't be reached from this network.", "Open", Act::Open("Privacy/dns")),
             };
             out.push(Alert { icon: "shield-warning", title: format!("{name} needs attention"), short: name.into(), sub: sub.into(), button, act });
@@ -529,8 +530,8 @@ pub fn model(known: &Known, now: u64) -> Model {
     parts.push(space_part(known.computer.space, known.computer.updates.is_some()));
     Model {
         alerts: alerts(known, rows),
-        // The tick is only for six settings that were just confirmed.
-        head_icon: if rows.iter().all(|r| *r == Row::Configured) { "shield-check" } else { "shield-warning" },
+        // The tick is only for six settings that were just confirmed, in place or as the person set them.
+        head_icon: if rows.iter().all(|r| matches!(r, Row::Configured | Row::OffHere)) { "shield-check" } else { "shield-warning" },
         head: summary_title(&rows),
         checked: match &known.state {
             Some(state) => checks::checked_text(state, now),
@@ -1477,6 +1478,20 @@ mod tests {
         assert!(m.alerts[3].sub.starts_with("44.2 takes over"));
         assert!(attention(&k, NOW));
         assert_eq!(m.parts[0].headline, "Restart to finish an update");
+    }
+
+    #[test]
+    fn unencrypted_dns_that_was_allowed_is_no_alert_until_its_server_is_silent() {
+        let mut k = known(148_000_000_000);
+        k.state.as_mut().unwrap().dns_status = nizho_shell_common::DnsStatus::ForcedPlaintext;
+        let m = model(&k, NOW);
+        assert!(m.alerts.is_empty() && !attention(&k, NOW), "{:?}", m.alerts.iter().map(|a| &a.title).collect::<Vec<_>>());
+        assert_eq!((m.head_icon, m.head.as_str()), ("shield-check", "5 of 6 in place, 1 changed"));
+        assert_eq!((m.settings[0].value.as_str(), m.settings[0].in_place, m.settings[0].attention), ("Off on this network", false, false));
+        k.state.as_mut().unwrap().settings = vec![[("id", "dns"), ("here", "allowed"), ("test", "failed")].map(|(k, v)| (k.to_string(), v.to_string())).into()];
+        let m = model(&k, NOW);
+        assert!(attention(&k, NOW) && m.settings[0].attention);
+        assert_eq!((m.alerts[0].title.as_str(), m.alerts[0].sub.as_str(), m.alerts[0].act), ("Encrypted DNS needs attention", "This network's own DNS server did not answer Nizho's last test lookup.", Act::Open("Privacy/dns")));
     }
 
     #[test]

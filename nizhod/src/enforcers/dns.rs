@@ -361,7 +361,7 @@ impl ReachProbe for SystemReach {
 
     // Runs at every check, so it writes no line of its own to the journal.
     async fn answers(&self) -> bool {
-        let args = ["query", "--cache=no", "--legend=no", "-t", "A", OWN_TEST_NAME];
+        let args = ["query", "--cache=no", "--synthesize=no", "--legend=no", "-t", "A", OWN_TEST_NAME];
         crate::command::run_any_exit("resolvectl", &args, OWN_TEST_LIMIT).await
             .is_ok_and(|out| out.status.success() || no_such_name(&String::from_utf8_lossy(&out.stderr)))
     }
@@ -845,6 +845,9 @@ impl DnsEnforcer {
         self.note_vpn(Some(&vpn_names_seen(&text, &vpn, stub)));
         // Without the stub in resolv.conf programs ask somebody else, so nothing is known.
         r.entries = if stub { entries(&self.tls_name, &text, &networks) } else { Vec::new() };
+        for e in r.entries.iter_mut().filter(|e| r.paused.values().any(|dev| *dev == e.more["dev"])) {
+            e.more.insert("here", "paused".into());
+        }
         (r, normal || vpn_form)
     }
 
@@ -1104,18 +1107,28 @@ fn own_dns_links(resolvectl: &str, sys: &Path, networks: &[Network]) -> BTreeSet
 fn entries(usual: &str, resolvectl: &str, networks: &[Network]) -> Vec<Entry> {
     let scopes = scopes(resolvectl);
     let usual_asked = global_routes_all(resolvectl);
-    let list = |servers: &[IpAddr]| servers.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ");
+    let list = |servers: &[IpAddr]| {
+        let mut out: Vec<String> = Vec::new();
+        // The same server on two networks is one server.
+        for s in servers.iter().map(IpAddr::to_string) { if !out.contains(&s) { out.push(s); } }
+        out.join(", ")
+    };
     let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
     // The networks' own servers, and whether anything else, such as a VPN, takes every name too.
     let (mut own, mut other) = (Vec::new(), false);
-    for s in scopes.iter().filter(|s| s.asks_all()) {
+    // A connection beside them that has DNS servers, such as a VPN for its own domain, answers
+    // for its own names. Then nobody may say that no other server is asked.
+    let mut beside = false;
+    for s in scopes.iter().filter(|s| s.name.is_some() && s.has_dns && s.uses_dns != Some(false)) {
         let allowed = !s.strict && networks.iter().any(|n| Some(&n.dev) == s.name.as_ref() && n.allowed);
-        if allowed { own.extend(s.servers.iter().copied()) } else { other = true; }
+        if allowed && s.asks_all() { own.extend(s.servers.iter().copied()) } else { beside = true; other |= s.asks_all(); }
     }
+    let alone = !own.is_empty() && !usual_asked && !beside;
     let asked: Vec<IpAddr> = scopes.iter().filter(|s| s.asks_all()).flat_map(|s| s.servers.iter().copied()).collect();
-    let in_use: Vec<String> = usual_asked.then(|| usual.to_string()).into_iter().chain(asked.iter().map(IpAddr::to_string)).collect();
+    let in_use: Vec<String> = usual_asked.then(|| usual.to_string()).into_iter().chain(Some(list(&asked)).filter(|l| !l.is_empty())).collect();
     networks.iter().map(|n| {
-        let used = n.typed.iter().all(|t| asked.contains(t));
+        let unused: Vec<IpAddr> = n.typed.iter().filter(|t| !asked.contains(t)).copied().collect();
+        let used = unused.is_empty();
         let chosen = n.allowed || !n.typed.is_empty();
         Entry {
             id: "dns", scope: n.uuid.clone(), label: n.name.clone(), default: usual.to_string(), in_use: in_use.join(", "), chosen,
@@ -1123,7 +1136,8 @@ fn entries(usual: &str, resolvectl: &str, networks: &[Network]) -> Vec<Entry> {
             state: if !chosen { Is::Right } else if used || other { Is::Changed } else { Is::Attention },
             more: [
                 ("typed", list(&n.typed)), ("typed_used", if n.typed.is_empty() { String::new() } else { yes(used) }),
-                ("own", list(&own)), ("usual", yes(usual_asked)), ("other", yes(other)),
+                ("typed_unused", list(&unused)), ("own", list(&own)), ("usual", yes(usual_asked)), ("other", yes(other)), ("alone", yes(alone)),
+                ("dev", n.dev.clone()), ("here", if n.allowed { "allowed" } else { "" }.to_string()),
             ].into(),
         }
     }).collect()
@@ -2499,7 +2513,9 @@ mod tests {
         r.entries.iter().map(|e| {
             let m = e.map();
             assert_eq!((m["id"].as_str(), m["default"].as_str()), ("dns", "dns.quad9.net"));
-            ["label", "typed", "typed_used", "own", "usual", "other", "in_use", "chosen"].map(|k| m[k].clone())
+            let mut out = ["", "typed", "typed_used", "own", "usual", "other", "in_use", "chosen"].map(|k| m.get(k).cloned().unwrap_or_default());
+            out[0] = e.label.clone();
+            out
         }).collect()
     }
 
@@ -2545,6 +2561,66 @@ mod tests {
         // No network, or a status that says nothing about where programs ask: no entry.
         b.links("");
         assert!(b.read(nm.path()).await.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_other_server_is_asked_is_only_known_without_a_connection_of_its_own_domains() {
+        let nm = FakeNmcli::new(&[("enp1s0", "Home", "0 (no)"), ("wg9", "Work", "-1 (default)")]);
+        let b = ResolvedBench::new("alone");
+        let get = |r: &Reading, key: &str| r.entries[0].map().get(key).cloned().unwrap_or_else(|| "missing".into());
+        b.links(OWN);
+        assert_eq!(get(&b.read(nm.path()).await, "alone"), "yes");
+        // A VPN for its own domain only: it is asked for those names, so the network's server is not alone.
+        let split = VPN_PLAIN.replace("DNS Domain: ~.", "DNS Domain: work.example");
+        for vpn in [split.clone(), split.replace("-DNSOverTLS", "+DNSOverTLS"), split.replace(" Current Scopes: DNS\n", ""),
+                    split.replace(" DNS Domain: work.example\n", "")] {
+            b.links(&format!("{OWN}{vpn}"));
+            let r = b.read(nm.path()).await;
+            assert_eq!((get(&r, "alone"), get(&r, "usual"), get(&r, "other")), ("no".into(), "no".into(), "no".into()), "{vpn}");
+        }
+        // One that is not used, or has no server, answers nothing.
+        for vpn in [split.replace("Scopes: DNS", "Scopes: none"), split.replace(" DNS Servers: 10.99.0.1\n", "")] {
+            b.links(&format!("{OWN}{vpn}"));
+            assert_eq!(get(&b.read(nm.path()).await, "alone"), "yes", "{vpn}");
+        }
+        // The usual server asked as well, or alone, is never "no other server".
+        b.links(&format!("{OWN}{OTHER}"));
+        assert_eq!(get(&b.read(nm.path()).await, "alone"), "no");
+    }
+
+    #[tokio::test]
+    async fn everybody_can_read_the_device_but_not_which_network_it_is() {
+        let nm = FakeNmcli::with_servers(&[("enp1s0", "Home", "0 (no)"), ("wlp2s0", "Cafe", "-1 (default)")], "~.", "");
+        let b = ResolvedBench::new("public");
+        b.links(&format!("{OWN}{OTHER}"));
+        let r = b.read(nm.path()).await;
+        assert_eq!((r.entries[0].label.as_str(), r.entries[0].scope.as_str()), ("Home", "uuid-enp1s0"));
+        let seen: Vec<_> = r.entries.iter().map(|e| e.map()).collect();
+        assert!(!format!("{seen:?}").contains("Home") && !format!("{seen:?}").contains("uuid"), "{seen:?}");
+        let at = |i: usize, key: &str| seen[i].get(key).map(String::as_str).unwrap_or("missing");
+        // The two networks are told apart, and which one the permission is for.
+        assert_eq!((at(0, "dev"), at(0, "here"), at(1, "dev"), at(1, "here")), ("enp1s0", "allowed", "wlp2s0", ""));
+        // A pause for a sign-in page is about the network it was made on.
+        let hotel = FakeNmcli::new(&[("enp1s0", "Hotel", "-1 (default)")]);
+        let mut b = b;
+        b.e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(|_, _, _| {}), Arc::new(FakeProbe { applied: vec![("enp1s0", 0)], device: Mutex::new(vec![]) }));
+        b.links(OWN);
+        let r = b.read(hotel.path()).await;
+        assert_eq!((r.status, r.entries[0].map().get("here").cloned()), (DnsStatus::PausedForSignIn, Some("paused".into())));
+    }
+
+    #[tokio::test]
+    async fn of_several_typed_servers_only_the_ones_not_asked_are_called_unused() {
+        let nm = FakeNmcli::with_servers(&[("enp1s0", "Home", "0 (no)")], "~.", "10.0.2.54,10.0.2.53,10.0.2.55");
+        let b = ResolvedBench::new("several");
+        b.links(OWN);
+        let m = b.read(nm.path()).await.entries[0].map();
+        let get = |key: &str| m.get(key).map(String::as_str).unwrap_or("missing");
+        assert_eq!((get("typed_used"), get("typed_unused"), get("own")), ("no", "10.0.2.54, 10.0.2.55", "10.0.2.53"));
+        // The same server on two networks is one server.
+        let two = FakeNmcli::new(&[("enp1s0", "Home", "no"), ("wlp2s0", "Home Wi-Fi", "no")]);
+        b.links(&format!("{OWN}{}", OWN.replace("Link 2 (enp1s0)", "Link 3 (wlp2s0)")));
+        assert_eq!(b.read(two.path()).await.entries[0].map()["own"], "10.0.2.53");
     }
 
     #[tokio::test]

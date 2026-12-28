@@ -22,6 +22,7 @@
 #   stopped   the own server stops answering and comes back                             3 min
 #   move      from there to a network that was not allowed, and back                    2 min
 #   two       a second network, not allowed, beside it                                  2 min
+#   split     a VPN for its own domain only beside it, and who can read what            1 min
 #   restarts  nizhod, the resolver and NetworkManager's settings in the middle          2 min
 #   reboot-before, restart the VM, then reboot-after
 # Afterwards run all of vm-test-vpn-dns.sh too: a VPN with its own DNS has to win as before.
@@ -39,9 +40,10 @@ CAP=/run/nzh-own-cap.txt
 SAVED=/var/tmp/nzh-own-saved
 OTHER='nzh own: other'          # a second connection for the same cable, not allowed
 SECOND=nzh0                     # a second network beside it
+SPLIT=nzhwg0                    # a VPN for its own domain
 FIELDS='connection.dns-over-tls ipv4.dns ipv4.dns-search ipv4.ignore-auto-dns ipv6.dns ipv6.dns-search ipv6.ignore-auto-dns'
 PASSN=0; FAILN=0; SKIPN=0
-[ $# -gt 0 ] || set -- typed own blocked stopped move two restarts
+[ $# -gt 0 ] || set -- typed own blocked stopped move two split restarts
 
 say()  { printf '%s\n' "$*"; }
 pass() { PASSN=$((PASSN+1)); say "PASS  $1"; shift; for l in "$@"; do say "        $l"; done; }
@@ -58,11 +60,11 @@ CABLE=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
 [ -n "$CABLE" ] || { say "no default route: the VM needs a network"; exit 2; }
 
 status()     { busctl get-property org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod DnsStatus 2>/dev/null | cut -d'"' -f2; }
-# One field of nizhod's DNS entry for a connection: entry UUID FIELD
+# One field of nizhod's DNS entry for a network card: entry DEVICE FIELD
 entry()      { busctl --json=short get-property org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod Settings 2>/dev/null | entry_field "$1" "$2"; }
 entry_field() { python3 -I -c 'import json, sys
 for e in json.load(sys.stdin)["data"]:
-    if e["id"] == "dns" and e["scope"] == sys.argv[1]: print(e.get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null; }
+    if e["id"] == "dns" and e.get("dev") == sys.argv[1]: print(e.get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null; }
 entry_is()   { [ "$(entry "$1" "$2")" = "$3" ]; }
 global_all() { resolvectl domain 2>/dev/null | sed -n 's/^Global: *//p' | tr ' ' '\n' | grep -qxF '~.'; }
 no_global_all() { ! global_all; }
@@ -105,7 +107,7 @@ cleanup() {
     rm -f "$CAP" "$CAP.pid"
     peer dns on; peer delay 0
     [ -n "$KEEP" ] && return 0
-    nmcli connection delete "$SECOND" >/dev/null 2>&1; ip link delete "$SECOND" 2>/dev/null
+    nmcli connection delete "$SECOND" "$SPLIT" >/dev/null 2>&1; ip link delete "$SECOND" 2>/dev/null
     restore_cable
     nmcli connection delete "$OTHER" >/dev/null 2>&1
 }
@@ -152,8 +154,8 @@ no_drift() { check "$1 no drift event for DNS in this part ($(drifts))" [ "$(dri
 
 part_typed() {
     begin typed; typed_in default
-    if within 75 entry_is "$CABLE_UUID" typed_used no; then pass "typed 1 nizhod says the typed server is not used, after $TOOK s"; else fail "typed 1 nizhod says the typed server is not used" "$(entry "$CABLE_UUID" typed_used)"; fi
-    check "typed 2 the entry names $PEER and the usual server ($(entry "$CABLE_UUID" typed), $(entry "$CABLE_UUID" in_use))" [ "$(entry "$CABLE_UUID" typed):$(entry "$CABLE_UUID" usual)" = "$PEER:yes" ]
+    if within 75 entry_is "$CABLE" typed_used no; then pass "typed 1 nizhod says the typed server is not used, after $TOOK s"; else fail "typed 1 nizhod says the typed server is not used" "$(entry "$CABLE" typed_used)"; fi
+    check "typed 2 the entry names $PEER and the usual server ($(entry "$CABLE" typed), $(entry "$CABLE" in_use))" [ "$(entry "$CABLE" typed):$(entry "$CABLE" usual)" = "$PEER:yes" ]
     check "typed 3 the status is Encrypted ($(status))" usual
     capture made_up 5
     packet_check "typed 4 no question on port 53 ($PLAIN)" [ "$PLAIN" = 0 ]
@@ -171,9 +173,9 @@ part_own() {
     packet_check "own 3 nothing to 9.9.9.9 ($USUAL packets)" [ "$USUAL" = 0 ]
     packet_check "own 4 all 50 made-up names went to $PEER ($(names_asked))" [ "$(names_asked)" = 50 ]
     check "own 5 all 50 were answered there ($ANSWERS)" [ "$ANSWERS" = 50 ]
-    if within 75 entry_is "$CABLE_UUID" test answered; then pass "own 6 nizhod's test lookup was answered, after $TOOK s"; else fail "own 6 nizhod's test lookup was answered"; fi
-    check "own 7 the entry: $(entry "$CABLE_UUID" in_use), typed server used $(entry "$CABLE_UUID" typed_used), usual $(entry "$CABLE_UUID" usual)" \
-        [ "$(entry "$CABLE_UUID" in_use):$(entry "$CABLE_UUID" typed_used):$(entry "$CABLE_UUID" usual)" = "$PEER:yes:no" ]
+    if within 75 entry_is "$CABLE" test answered; then pass "own 6 nizhod's test lookup was answered, after $TOOK s"; else fail "own 6 nizhod's test lookup was answered"; fi
+    check "own 7 the entry: $(entry "$CABLE" in_use), typed server used $(entry "$CABLE" typed_used), usual $(entry "$CABLE" usual)" \
+        [ "$(entry "$CABLE" in_use):$(entry "$CABLE" typed_used):$(entry "$CABLE" usual)" = "$PEER:yes:no" ]
     no_drift own
 }
 
@@ -191,16 +193,16 @@ part_blocked() {
 
 part_stopped() {
     begin stopped; allowed stopped
-    within 75 entry_is "$CABLE_UUID" test answered || fail "stopped 0 the test lookup is answered before"
+    within 75 entry_is "$CABLE" test answered || fail "stopped 0 the test lookup is answered before"
     peer dns off || { fail "stopped: the own server can be stopped"; return; }
-    if within 75 entry_is "$CABLE_UUID" test failed; then pass "stopped 1 nizhod says so after $TOOK s"; else fail "stopped 1 nizhod says so within 75 s"; fi
+    if within 75 entry_is "$CABLE" test failed; then pass "stopped 1 nizhod says so after $TOOK s"; else fail "stopped 1 nizhod says so within 75 s"; fi
     info "open Settings, Privacy, DNS now if you want a picture of the sentence"
     capture made_up 5
     check "stopped 2 no name resolves ($ANSWERS)" [ "$ANSWERS" = 0 ]
     packet_check "stopped 3 nothing to 9.9.9.9 ($USUAL packets)" [ "$USUAL" = 0 ]
     packet_check "stopped 4 the capture shows the questions to $PEER ($OWN)" [ "$OWN" -gt 0 ]
     peer dns on
-    if within 75 entry_is "$CABLE_UUID" test answered; then pass "stopped 5 answered again after $TOOK s"; else fail "stopped 5 answered again within 75 s"; fi
+    if within 75 entry_is "$CABLE" test answered; then pass "stopped 5 answered again after $TOOK s"; else fail "stopped 5 answered again within 75 s"; fi
     no_drift stopped
 }
 
@@ -209,13 +211,12 @@ part_move() {
     begin move; allowed move
     nmcli connection delete "$OTHER" >/dev/null 2>&1
     nmcli connection add type ethernet ifname "$CABLE" con-name "$OTHER" autoconnect no >/dev/null
-    local other; other=$(nmcli -g connection.uuid connection show "$OTHER")
     go_other; if usual; then pass "move 1 Encrypted, and names go to the usual server, $BACK s after the connection came up"; else fail "move 1 the usual state on the other network" "status $(status)"; fi
     check "move 2 within 10 s ($BACK)" [ "$BACK" -le 10 ]
     capture made_up 5
     packet_check "move 3 no question on port 53 ($PLAIN)" [ "$PLAIN" = 0 ]
     packet_check "move 4 the usual server is asked ($USUAL packets)" [ "$USUAL" -gt 0 ]
-    check "move 5 the entry of that network says nothing was chosen ($(entry "$other" chosen))" entry_is "$other" chosen no
+    check "move 5 the entry of that network says nothing was chosen ($(entry "$CABLE" chosen))" entry_is "$CABLE" chosen no
     nmcli connection up uuid "$CABLE_UUID" >/dev/null 2>&1
     if within 100 only_own && [ "$TOOK" -le 10 ]; then pass "move 6 back on the allowed network: only its own server after $TOOK s"; else fail "move 6 back on the allowed network within 10 s ($TOOK)"; fi
     capture made_up 10
@@ -228,10 +229,25 @@ part_two() {
     nmcli connection add type dummy ifname "$SECOND" con-name "$SECOND" autoconnect no ipv4.method manual ipv4.addresses 10.77.0.2/24 ipv4.dns 10.77.0.1 ipv6.method disabled >/dev/null
     nmcli connection up "$SECOND" >/dev/null 2>&1 || { skip "two: the second network could not be made"; return; }
     if within 100 global_all; then pass "two 1 with a network that was not allowed the usual server is asked again, after $TOOK s"; else fail "two 1 the usual server is asked again" "$(resolvectl status "$SECOND" | tr -s ' ' | tr '\n' ';')"; fi
-    if within 100 entry_is "$CABLE_UUID" usual yes; then pass "two 2 nizhod says that both are asked ($(entry "$CABLE_UUID" in_use))"; else fail "two 2 nizhod says that both are asked ($(entry "$CABLE_UUID" in_use))"; fi
+    if within 100 entry_is "$CABLE" usual yes; then pass "two 2 nizhod says that both are asked ($(entry "$CABLE" in_use))"; else fail "two 2 nizhod says that both are asked ($(entry "$CABLE" in_use))"; fi
     check "two 3 not called Encrypted ($(status))" [ "$(status)" != Encrypted ]
     nmcli connection down "$SECOND" >/dev/null 2>&1; nmcli connection delete "$SECOND" >/dev/null 2>&1
     if within 100 only_own; then pass "two 4 that network is gone: only the own server again, after $TOOK s"; else fail "two 4 only the own server again" "status $(status)"; fi
+}
+
+part_split() {
+    begin split; allowed split
+    if within 75 entry_is "$CABLE" alone yes; then pass "split 1 without a VPN nizhod says that no other server is asked"; else fail "split 1 without a VPN nizhod says that no other server is asked ($(entry "$CABLE" alone))"; fi
+    nmcli connection add type wireguard ifname "$SPLIT" con-name "$SPLIT" autoconnect no wireguard.private-key "$(head -c 32 /dev/urandom | base64)" \
+        ipv4.method manual ipv4.addresses 10.98.0.2/32 ipv4.dns 10.98.0.1 ipv4.dns-search work.example ipv6.method disabled >/dev/null
+    nmcli connection up "$SPLIT" >/dev/null 2>&1 || { skip "split: the VPN could not be made"; return; }
+    if within 75 entry_is "$CABLE" alone no; then pass "split 2 with a VPN for its own domain it no longer says so, after $TOOK s"; else fail "split 2 with a VPN for its own domain it no longer says so" "$(resolvectl status "$SPLIT" | tr -s ' ' | tr '\n' ';')"; fi
+    check "split 3 the network's own server is still asked and the usual one is not ($(entry "$CABLE" in_use))" [ "$(entry "$CABLE" own):$(entry "$CABLE" usual)" = "$PEER:no" ]
+    nmcli connection delete "$SPLIT" >/dev/null 2>&1
+    local seen; seen=$(runuser -u nobody -- busctl get-property org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod Settings 2>/dev/null)
+    check "split 4 an ordinary account can read the entries" [ -n "$seen" ]
+    case "$seen" in *"$CABLE_UUID"*) fail "split 5 they do not hold the network's UUID" ;; *) pass "split 5 they do not hold the network's UUID" ;; esac
+    no_drift split
 }
 
 part_restarts() {
@@ -273,7 +289,7 @@ save_cable || { say "the cable has no saved connection"; exit 2; }
 info "the cable: $CABLE, its servers now: $(link_dns)"
 for part in "$@"; do
     case "$part" in
-        typed|own|blocked|stopped|move|two|restarts) "part_$part" ;;
+        typed|own|blocked|stopped|move|two|split|restarts) "part_$part" ;;
         reboot-before) part_reboot_before ;;
         reboot-after) part_reboot_after ;;
         *) say "unknown part: $part"; exit 2 ;;

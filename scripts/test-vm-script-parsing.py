@@ -109,11 +109,11 @@ class OwnDns(unittest.TestCase):
         self.assertIn("marker", self.on_capture('cap_why "$CAP"'))
 
     def test_the_entry_of_one_network_is_read(self):
-        answer = '{"type":"aa{ss}","data":[{"id":"dns","scope":"u1","test":"failed"},{"id":"dns","scope":"u2","test":""}]}'
+        answer = '{"type":"aa{ss}","data":[{"id":"dns","dev":"enp1s0","test":"failed"},{"id":"dns","dev":"wlan0","test":""},{"id":"dns"}]}'
         code = functions("vm-test-own-dns.sh", "entry_field")
-        for args, want in (("u1 test", "failed\n"), ("u2 test", "\n"), ("u3 test", ""), ("u1 other", "\n")):
+        for args, want in (("enp1s0 test", "failed\n"), ("wlan0 test", "\n"), ("eth9 test", ""), ("enp1s0 other", "\n")):
             self.assertEqual(bash(f"{code}\necho '{answer}' | entry_field {args}").stdout, want, args)
-        self.assertEqual(bash(f"{code}\necho nonsense | entry_field u1 test").stdout, "")
+        self.assertEqual(bash(f"{code}\necho nonsense | entry_field enp1s0 test").stdout, "")
 
 
 class Coredump(unittest.TestCase):
