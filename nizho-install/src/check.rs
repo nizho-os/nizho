@@ -363,6 +363,9 @@ fn disk_item(d: &Disk) -> Option<Item> {
     if d.size_bytes < MIN_FREE {
         return Some(item(id, title, Status::Action, format!("{what} Nizho needs a disk of at least {}.", gb(MIN_FREE)), "Use a bigger disk."));
     }
+    if let Err(why) = plan::known_sectors(d) {
+        return Some(item(id, title, Status::Action, format!("{what} Nizho cannot be installed on it."), why));
+    }
     if d.partitions.is_empty() {
         return Some(match &d.fs {
             Some(fs) => item(id, title, Status::Action, format!("{what} The disk holds {fs} data directly."), "Look at what is on this disk before choosing it: installing there replaces it."),
@@ -528,6 +531,15 @@ mod tests {
     }
     fn get<'a>(r: &'a Report, id: &str) -> &'a Item {
         r.items.iter().find(|i| i.id.starts_with(id)).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn a_disk_with_unknown_sectors_is_not_called_ready() {
+        let mut d = win_disk();
+        (d.partitions, d.gaps, d.sector) = (Vec::new(), Vec::new(), 520);
+        let r = evaluate(&full(vec![d]));
+        let i = get(&r, "disk:/dev/vdb");
+        assert!(i.status == Status::Action && i.action.contains("sectors of 520 bytes"), "{i:?}");
     }
 
     #[test]

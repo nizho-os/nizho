@@ -73,6 +73,20 @@ impl Table {
     }
 }
 
+/// The sector size that partition numbers of a disk are counted in: `drive` is what the kernel uses for it
+/// (lsblk's LOG-SEC). 0 when it is not known, or when the table was read with another one.
+fn sector_of(drive: Option<u64>, table: Option<&Table>) -> u64 {
+    let drive = drive.unwrap_or(0);
+    match table {
+        Some(t) if t.sector() != drive => 0,
+        _ => drive,
+    }
+}
+
+fn sector_512() -> u64 {
+    512
+}
+
 /// A free area on a disk, in bytes from the start of the disk.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Gap {
@@ -246,6 +260,9 @@ pub struct Disk {
     /// A filesystem or RAID signature on the whole disk, not inside a partition.
     #[serde(default)]
     pub fs: Option<String>,
+    /// Bytes per sector: what the partitions' `start` and `size` count in. 0 when it is not known.
+    #[serde(default = "sector_512")]
+    pub sector: u64,
 }
 
 impl Disk {
@@ -292,6 +309,8 @@ struct LsblkDev {
     fstype: Option<String>,
     #[serde(default)]
     pttype: Option<String>,
+    #[serde(default, rename = "log-sec")]
+    log_sec: Option<u64>,
     #[serde(default)]
     children: Option<Vec<LsblkDev>>,
 }
@@ -451,7 +470,7 @@ pub fn current_serial(path: &str) -> Option<String> {
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
     let in_use = disks_in_use();
-    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,PTTYPE"])?;
+    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,PTTYPE,LOG-SEC"])?;
     let doc: LsblkDoc = serde_json::from_str(&out).map_err(|e| format!("could not read the disk list: {e}"))?;
     let mut disks = Vec::new();
     for d in doc.blockdevices {
@@ -470,6 +489,7 @@ pub fn probe() -> Result<Vec<Disk>, String> {
             d.tran,
             d.rm.unwrap_or(false),
             in_use.contains(&d.path),
+            d.log_sec,
         );
         if disk.table.is_none() {
             // No readable partition table: anything the probes can see on the whole disk is data.
@@ -493,7 +513,7 @@ fn of_linux(ptype: &str, fs: Option<&str>) -> bool {
     LINUX_TYPES.iter().any(|t| ptype.eq_ignore_ascii_case(t)) || fs.is_some_and(|f| LINUX_FS.contains(&f))
 }
 
-fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool) -> Disk {
+fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool, log_sec: Option<u64>) -> Disk {
     let sf = run::capture("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
     let fingerprint = sf.as_ref().map(|o| sha256(o.stdout.as_bytes()));
@@ -557,6 +577,7 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         in_use,
         fingerprint,
         fs: None,
+        sector: sector_of(log_sec, table.as_ref()),
     };
     disk.room = crate::plan::room_needed(&disk);
     disk
@@ -639,7 +660,7 @@ pub fn parse_efibootmgr(out: &str) -> Vec<(String, String)> {
 pub mod testfx {
     use super::*;
 
-    pub const LAYOUTS: [&str; 8] = ["hp100", "hp100-endgap", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy"];
+    pub const LAYOUTS: [&str; 10] = ["hp100", "hp100-endgap", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy", "win260-4k", "win260-4k-full"];
 
     /// repart's dry run for the layout, as recorded by scripts/esp/dry-run.sh.
     pub fn repart(layout: &str) -> &'static str {
@@ -657,6 +678,8 @@ pub mod testfx {
             "win-last" => l!("win-last"),
             "two-esp" => l!("two-esp"),
             "two-esp-roomy" => l!("two-esp-roomy"),
+            "win260-4k" => l!("win260-4k"),
+            "win260-4k-full" => l!("win260-4k-full"),
             _ => panic!("no fixture {layout}"),
         }
     }
@@ -676,6 +699,8 @@ pub mod testfx {
             "win-last" => l!("win-last"),
             "two-esp" => l!("two-esp"),
             "two-esp-roomy" => l!("two-esp-roomy"),
+            "win260-4k" => l!("win260-4k"),
+            "win260-4k-full" => l!("win260-4k-full"),
             _ => panic!("no fixture {layout}"),
         }
     }
@@ -726,6 +751,22 @@ mod tests {
         for x in &g {
             assert_eq!((x.offset % GRAIN_BYTES, x.size % GRAIN_BYTES), (0, 0));
         }
+    }
+
+    #[test]
+    fn the_sector_size_is_the_drives_and_the_tables() {
+        let t = |l: &str| parse_sfdisk(testfx::raw(l).1).unwrap();
+        // An empty disk: only the drive says it.
+        assert_eq!((sector_of(Some(512), None), sector_of(Some(4096), None), sector_of(None, None)), (512, 4096, 0));
+        assert_eq!((sector_of(Some(512), Some(&t("win260"))), sector_of(Some(4096), Some(&t("win260-4k")))), (512, 4096));
+        // The two do not agree, or the drive says nothing: not known.
+        assert_eq!((sector_of(Some(4096), Some(&t("win260"))), sector_of(Some(512), Some(&t("win260-4k"))), sector_of(None, Some(&t("win260")))), (0, 0, 0));
+        // sfdisk left it out: such a table is counted in 512.
+        let mut old = t("win260");
+        old.sectorsize = None;
+        assert_eq!((sector_of(Some(512), Some(&old)), sector_of(Some(4096), Some(&old))), (512, 0));
+        let dev: LsblkDev = serde_json::from_str(r#"{"path":"/dev/x","type":"disk","log-sec":4096}"#).unwrap();
+        assert_eq!(dev.log_sec, Some(4096));
     }
 
     /// The largest free area is where systemd-repart puts boot and root: its first and last byte in dry runs of

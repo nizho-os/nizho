@@ -192,7 +192,7 @@ pub const ROOM: Room = Room {
 pub fn room_needed(d: &Disk) -> Option<Room> {
     let gap = d.largest_gap().map(|g| g.size).unwrap_or(0);
     // Only a disk Windows starts from has a C: to shrink: a data disk (D:) is NTFS too.
-    let windows = d.has_windows && d.esps.iter().any(|e| e.has_windows_boot) && !d.in_use && d.size_bytes >= MIN_FREE && d.table.as_deref() == Some("gpt");
+    let windows = d.has_windows && d.esps.iter().any(|e| e.has_windows_boot) && !d.in_use && d.size_bytes >= MIN_FREE && d.table.as_deref() == Some("gpt") && known_sectors(d).is_ok();
     (windows && (gap < MIN_FREE || choose_esp(&d.esps, gap, "").is_err())).then_some(ROOM)
 }
 
@@ -283,6 +283,15 @@ pub fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
     }
 }
 
+/// Partition tables count in sectors: with a size Nizho does not know, every place on the disk would be wrong.
+pub fn known_sectors(d: &Disk) -> Result<(), String> {
+    match d.sector {
+        512 | 4096 => Ok(()),
+        0 => Err("The sector size of this disk could not be read, so Nizho cannot be installed on it. Pick another disk.".into()),
+        n => Err(format!("This disk uses sectors of {n} bytes; Nizho can be installed only on disks with sectors of 512 or 4096 bytes. Pick another disk.")),
+    }
+}
+
 /// Whether a disk allows a mode, and why not. Pure: used by both the plan and the screens.
 pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.in_use {
@@ -291,6 +300,7 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.size_bytes < MIN_FREE {
         return Err(format!("This disk is {}; Nizho needs at least {}. Pick a bigger disk.", gb(d.size_bytes), gb(MIN_FREE)));
     }
+    known_sectors(d)?;
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
@@ -451,8 +461,8 @@ enum Before {
 }
 
 fn before_gap(d: &Disk, gap: &Gap) -> Option<Before> {
-    let p = d.partitions.iter().filter(|p| (p.part.start + p.part.size) * 512 <= gap.offset).max_by_key(|p| p.part.start + p.part.size)?;
-    let size = gb(p.part.size * 512);
+    let p = d.partitions.iter().filter(|p| (p.part.start + p.part.size) * d.sector <= gap.offset).max_by_key(|p| p.part.start + p.part.size)?;
+    let size = gb(p.part.size * d.sector);
     Some(if p.part.ptype.eq_ignore_ascii_case(disk::MS_BASIC_DATA) {
         match p.fs.as_deref() {
             Some("ntfs") | Some("BitLocker") => Before::WindowsData { size },
@@ -573,7 +583,8 @@ pub fn root_min_for(mode: Mode, d: &Disk, esp: Option<&EspChoice>) -> u64 {
 /// size and name, no Format=) so repart matches it and does not create the new ESP there; the
 /// new one is then created in the gap by its own definition. Placeholders come from the
 /// partition table, not from the ESPs Nizho could read: repart matches by type alone.
-pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<Vec<(String, String)>, String> {
+/// `parts` count in sectors of `sector` bytes; the definitions are in bytes.
+pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition], sector: u64) -> Result<Vec<(String, String)>, String> {
     let mut files: Vec<(String, String)> = Vec::new();
     match (mode, esp) {
         (Mode::Free, Some(EspChoice::Shared { .. })) => {}
@@ -581,7 +592,7 @@ pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspCho
             // repart pairs existing partitions with definitions in partition-table order: keep it.
             let parts: Vec<&Partition> = parts.iter().filter(|p| p.ptype.eq_ignore_ascii_case(disk::ESP)).collect();
             for (i, p) in parts.iter().enumerate() {
-                let bytes = p.size * 512;
+                let bytes = p.size * sector;
                 files.push((
                     format!("00-keep-esp-{:02}.conf", i + 1),
                     format!("[Partition]\nType=esp\nLabel={}\nSizeMinBytes={bytes}\nSizeMaxBytes={bytes}\n", label_value(p.name.as_deref())?),
@@ -651,8 +662,8 @@ pub fn own_dir_in(base: &std::path::Path) -> Result<OwnDir, String> {
     Err("could not make a folder for the partition definitions.".into())
 }
 
-fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
-    for (name, body) in definitions(mode, encrypt, root_min, esp, parts)? {
+fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition], sector: u64) -> Result<(), String> {
+    for (name, body) in definitions(mode, encrypt, root_min, esp, parts, sector)? {
         std::fs::write(dir.join(name), body).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -663,7 +674,7 @@ fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min:
 pub fn definitions_of(p: &Plan, base: &std::path::Path) -> Result<OwnDir, String> {
     let dir = own_dir_in(base)?;
     let parts: Vec<Partition> = p.disk.partitions.iter().map(|x| x.part.clone()).collect();
-    write_definitions(dir.path(), p.mode, p.encrypt, root_min_for(p.mode, &p.disk, p.esp_choice.as_ref()), p.esp_choice.as_ref(), &parts)?;
+    write_definitions(dir.path(), p.mode, p.encrypt, root_min_for(p.mode, &p.disk, p.esp_choice.as_ref()), p.esp_choice.as_ref(), &parts, p.disk.sector)?;
     Ok(dir)
 }
 
@@ -771,7 +782,7 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let parts: Vec<Partition> = d.partitions.iter().map(|p| p.part.clone()).collect();
     // This plan's own folder: another plan that runs at the same time has another one.
     let defs = own_dir_in(std::path::Path::new(PLAN_DIR)).map_err(plan_err)?;
-    write_definitions(defs.path(), req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
+    write_definitions(defs.path(), req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts, d.sector).map_err(plan_err)?;
     let empty_arg = req.mode.empty_arg();
     let rows = dry_run(defs.path(), &d.path, empty_arg).map_err(plan_err)?;
     drop(defs);
@@ -779,8 +790,7 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         Mode::Free => d.partitions.iter().map(|p| p.part.clone()).collect(),
         _ => Vec::new(),
     };
-    let sector = 512;
-    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(|e| {
+    validate(req.mode, &rows, &kept, d.sector, esp_choice.as_ref(), d.largest_gap()).map_err(|e| {
         // What repart would do is for the log; a person can only pick another disk.
         run::log(&format!("plan refused: {e}"));
         plan_err(if e.starts_with("repart") { "Nizho could not plan this disk without touching something that is there, so it stopped.".into() } else { e })
@@ -934,7 +944,6 @@ fn other_disks_note(d: &Disk) -> Option<&'static str> {
 /// The review lines, in order: the disk, the EFI partition (free mode), what stays, what is
 /// created and, last, whether Windows can take the space back later. Pure.
 pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option<&EspChoice>) -> Vec<String> {
-    let sector = 512;
     let name = d.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| "Disk".into());
     let mut review = vec![format!("{} ({}, {})", name, gb(d.size_bytes), d.path)];
     review.extend(esp_review(d, mode, esp));
@@ -944,7 +953,7 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
                 let what = match p.part.ptype.to_ascii_uppercase().as_str() {
                     disk::ESP if matches!(esp, Some(EspChoice::New { .. })) => "EFI system partition",
                     disk::ESP => {
-                        review.push(format!("Uses the small start partition that is there ({}, {}) too, and adds about 8 MB. {}The spare start file (EFI\\BOOT\\BOOTX64.EFI) can become Nizho's.", p.part.node, gb(p.part.size * sector), if d.has_windows { "Windows' own start files are left alone. " } else { "" }));
+                        review.push(format!("Uses the small start partition that is there ({}, {}) too, and adds about 8 MB. {}The spare start file (EFI\\BOOT\\BOOTX64.EFI) can become Nizho's.", p.part.node, gb(p.part.size * d.sector), if d.has_windows { "Windows' own start files are left alone. " } else { "" }));
                         continue;
                     }
                     disk::MS_RESERVED => "Microsoft reserved",
@@ -953,7 +962,7 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
                     disk::MS_BASIC_DATA => "Windows data",
                     _ => "other partition",
                 };
-                review.push(format!("Keeps {} ({}, {}): not changed", p.part.node, gb(p.part.size * sector), what));
+                review.push(format!("Keeps {} ({}, {}): not changed", p.part.node, gb(p.part.size * d.sector), what));
             }
         }
         Mode::Empty => review.push("The disk is empty.".into()),
@@ -961,7 +970,7 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
         Mode::Erase => review.push(format!(
             "Erases everything on this disk: {} partition(s), {} in total.",
             d.partitions.len(),
-            gb(d.partitions.iter().map(|p| p.part.size * sector).sum())
+            gb(d.partitions.iter().map(|p| p.part.size * d.sector).sum())
         )),
     }
     for row in rows.iter().filter(|r| r.file.is_some() && r.activity == "create") {
@@ -1405,6 +1414,9 @@ mod tests {
     fn parts(layout: &str) -> Vec<Partition> {
         disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().partitions
     }
+    fn sector(layout: &str) -> u64 {
+        disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().sector()
+    }
 
     #[test]
     fn a_second_plan_in_between_does_not_change_the_first_ones_definitions() {
@@ -1414,12 +1426,12 @@ mod tests {
         let root = |d: &OwnDir| std::fs::read_to_string(d.path().join("20-root.conf")).unwrap();
         // The confirmed plan: erase, encrypted.
         let first = own_dir_in(&base).unwrap();
-        write_definitions(first.path(), Mode::Erase, true, 111, None, &[]).unwrap();
+        write_definitions(first.path(), Mode::Erase, true, 111, None, &[], 512).unwrap();
         let confirmed = root(&first);
         assert!(confirmed.contains("Encrypt=key-file") && confirmed.contains("SizeMinBytes=111"));
         // Another plan runs before the first one is carried out: not encrypted, another size.
         let second = own_dir_in(&base).unwrap();
-        write_definitions(second.path(), Mode::Empty, false, 222, None, &[]).unwrap();
+        write_definitions(second.path(), Mode::Empty, false, 222, None, &[], 512).unwrap();
         assert_ne!(first.path(), second.path(), "two runs share one folder");
         assert_eq!(root(&first), confirmed, "the second plan changed the first one's definitions");
         assert!(root(&second).contains("Encrypt=off"));
@@ -1437,30 +1449,30 @@ mod tests {
     #[test]
     fn definitions_empty_and_erase_are_unchanged() {
         for m in [Mode::Empty, Mode::Erase] {
-            let f = definitions(m, true, 20 * GIB, None, &[]).unwrap();
+            let f = definitions(m, true, 20 * GIB, None, &[], 512).unwrap();
             assert_eq!(names(&f), ["00-esp.conf", "10-boot.conf", "20-root.conf"]);
             assert_eq!(f[0].1, OLD_ESP);
             assert_eq!(f[1].1, OLD_BOOT);
             assert_eq!(f[2].1, old_root("key-file", 20 * GIB));
         }
-        let f = definitions(Mode::Erase, false, 20 * GIB, None, &[]).unwrap();
+        let f = definitions(Mode::Erase, false, 20 * GIB, None, &[], 512).unwrap();
         assert_eq!(f[2].1, old_root("off", 20 * GIB));
     }
 
     #[test]
     fn definitions_shared_has_no_esp_file() {
         let sh = EspChoice::Shared { node: "/dev/vda1".into(), free_bytes: 1 };
-        let f = definitions(Mode::Free, true, 123, Some(&sh), &parts("win260")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&sh), &parts("win260"), 512).unwrap();
         assert_eq!(names(&f), ["10-boot.conf", "20-root.conf"]);
         assert_eq!(f[0].1, OLD_BOOT);
         assert_eq!(f[1].1, old_root("key-file", 123));
-        assert!(definitions(Mode::Free, true, 123, None, &[]).is_err());
+        assert!(definitions(Mode::Free, true, 123, None, &[], 512).is_err());
     }
 
     #[test]
     fn definitions_new_keeps_the_hp_esp() {
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("hp100")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("hp100"), 512).unwrap();
         assert_eq!(names(&f), ["00-keep-esp-01.conf", "10-boot.conf", "20-root.conf", "30-esp.conf"]);
         assert_eq!(f[0].1, "[Partition]\nType=esp\nLabel=EFI System Partition\nSizeMinBytes=104857600\nSizeMaxBytes=104857600\n");
         assert_eq!(f[3].1, "[Partition]\nType=esp\nLabel=nizho-esp\nFormat=vfat\nSizeMinBytes=536870912\nSizeMaxBytes=536870912\n");
@@ -1470,7 +1482,7 @@ mod tests {
     #[test]
     fn definitions_new_keeps_both_esps_and_the_unnamed_one() {
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("two-esp")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("two-esp"), 512).unwrap();
         assert_eq!(names(&f), ["00-keep-esp-01.conf", "00-keep-esp-02.conf", "10-boot.conf", "20-root.conf", "30-esp.conf"]);
         assert!(f[0].1.contains("Label=EFI System Partition\n"));
         assert!(f[1].1.contains("\nLabel=\nSizeMinBytes=272629760\n"), "{}", f[1].1);
@@ -1516,7 +1528,7 @@ mod tests {
         for l in disk::testfx::LAYOUTS {
             let gap = disk::testfx::largest_gap(l);
             let choice = choose_esp(&disk::testfx::esps(l), gap, "fedora").unwrap();
-            let f = definitions(Mode::Free, true, root_min_gap(Mode::Free, gap, Some(&choice)), Some(&choice), &parts(l)).unwrap();
+            let f = definitions(Mode::Free, true, root_min_gap(Mode::Free, gap, Some(&choice)), Some(&choice), &parts(l), sector(l)).unwrap();
             let dir = format!("{out}/{l}");
             std::fs::create_dir_all(&dir).unwrap();
             for (n, b) in f {
@@ -1532,13 +1544,69 @@ mod tests {
         let t = disk::parse_sfdisk(disk::testfx::raw(l).1).unwrap();
         let gap = disk::gaps(&t).into_iter().max_by_key(|g| g.size);
         let choice = choose_esp(&disk::testfx::esps(l), gap.as_ref().map(|g| g.size).unwrap_or(0), "fedora").unwrap();
-        validate(Mode::Free, r, &t.partitions, 512, Some(&choice), gap.as_ref())
+        validate(Mode::Free, r, &t.partitions, t.sector(), Some(&choice), gap.as_ref())
     }
 
     #[test]
     fn validate_accepts_the_recorded_layouts() {
-        for l in ["hp100", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy"] {
+        for l in ["hp100", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy", "win260-4k", "win260-4k-full"] {
             vlayout(l, &layout_rows(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
+        }
+    }
+
+    #[test]
+    fn a_disk_with_4096_byte_sectors_beside_windows() {
+        let d = disk_with("win260-4k", Some("ntfs"));
+        assert_eq!((d.sector, check_mode(&d, Mode::Free, "fedora")), (4096, Ok(())));
+        // The same disk with 512-byte sectors has the same sizes in the review, and the same free area after C:.
+        let small = disk_with("win260", Some("ntfs"));
+        let gap = |d: &Disk| d.largest_gap().unwrap().offset;
+        assert_eq!(gap(&d), gap(&small));
+        let sh = choose_esp(&d.esps, d.largest_gap().unwrap().size, "fedora").unwrap();
+        assert!(matches!(sh, EspChoice::Shared { .. }));
+        let review = |d: &Disk, l: &str| -> Vec<String> { review_for(d, Mode::Free, true, &layout_rows(l), Some(&sh)).split_off(2) };
+        assert_eq!(review(&d, "win260-4k"), review(&small, "win260"));
+        assert!(review(&d, "win260-4k").last().unwrap().contains("the 24.0 GB Windows partition before it"));
+        assert_eq!(review_for(&d, Mode::Erase, true, &[], None)[1], review_for(&small, Mode::Erase, true, &[], None)[1]);
+        // A full EFI partition: it is kept at its own size, and Nizho makes its own, big enough for FAT32 with
+        // 4096-byte clusters (65525 of them).
+        let new = choose_esp(&disk::testfx::esps("win260-4k-full"), 50 * GIB, "fedora").unwrap();
+        let EspChoice::New { size } = new else { panic!("{new:?}") };
+        assert!(size.min(ESP_SIZE) / 4096 > 65525 + 1000);
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("win260-4k-full"), 4096).unwrap();
+        assert!(f[0].1.contains("SizeMinBytes=272629760\nSizeMaxBytes=272629760\n"), "{}", f[0].1);
+        // Everything repart makes is on whole sectors.
+        for r in ["win260-4k", "win260-4k-full"].iter().flat_map(|l| layout_rows(l)) {
+            assert_eq!((r.offset.unwrap() % 4096, r.raw_size.unwrap() % 4096), (0, 0));
+        }
+        // Counted in sectors of another size, the same plan is refused.
+        let t = disk::parse_sfdisk(disk::testfx::raw("win260-4k").1).unwrap();
+        for wrong in [512, 0, 8192] {
+            assert!(validate(Mode::Free, &layout_rows("win260-4k"), &t.partitions, wrong, Some(&sh), d.largest_gap()).unwrap_err().contains("exactly as it is"));
+        }
+    }
+
+    #[test]
+    fn an_empty_disk_with_4096_byte_sectors() {
+        let mut d = disk_of("win260-4k");
+        (d.partitions, d.gaps, d.table, d.has_windows) = (Vec::new(), Vec::new(), None, false);
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        // repart 259.10 on an empty 80 GiB image, told that its sectors have 4096 bytes.
+        let r = rows(include_str!("../tests/fixtures/repart-empty-4k.json"));
+        assert_eq!(validate(Mode::Empty, &r, &[], d.sector, None, None), Ok(()));
+        let made: Vec<(u64, u64)> = r.iter().map(|r| (r.offset.unwrap(), r.raw_size.unwrap())).collect();
+        assert_eq!(made, [(MIB, ESP_SIZE), (MIB + ESP_SIZE, BOOT_SIZE), (MIB + ESP_SIZE + BOOT_SIZE, 83121647616)]);
+        assert!(made.iter().all(|(a, n)| a % 4096 == 0 && n % 4096 == 0));
+    }
+
+    #[test]
+    fn sectors_of_another_size_are_refused_in_every_mode() {
+        for (sector, says) in [(0, "could not be read"), (520, "sectors of 520 bytes"), (1024, "sectors of 1024 bytes"), (8192, "sectors of 8192 bytes")] {
+            let mut d = disk_with("win260", Some("ntfs"));
+            d.sector = sector;
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                assert!(check_mode(&d, mode, "fedora").unwrap_err().contains(says));
+            }
         }
     }
 
@@ -1606,7 +1674,7 @@ mod tests {
         // p2 comes earlier on the disk than p1, but is listed second: repart pairs by table order.
         let parts = [mk("/dev/vda1", 100_000, 2048, "second-on-disk"), mk("/dev/vda2", 4096, 4096, "first-on-disk")];
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 1, Some(&new), &parts).unwrap();
+        let f = definitions(Mode::Free, true, 1, Some(&new), &parts, 512).unwrap();
         assert!(f[0].1.contains("Label=second-on-disk\nSizeMinBytes=1048576\n"), "{}", f[0].1);
         assert!(f[1].1.contains("Label=first-on-disk\nSizeMinBytes=2097152\n"), "{}", f[1].1);
     }
@@ -1666,6 +1734,7 @@ mod tests {
         let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
         d.partitions = t.partitions.iter().map(|p| disk::PartInfo { part: p.clone(), fs: None, fs_label: None }).collect();
         d.gaps = disk::gaps(&t);
+        d.sector = t.sector();
         d
     }
 
@@ -2034,6 +2103,10 @@ mod tests {
         d.has_windows = true;
         d.table = Some("dos".into());
         assert_eq!(room_needed(&d), None, "an MBR disk is not helped by shrinking");
+        d.table = Some("gpt".into());
+        assert_eq!(room_needed(&d), Some(ROOM));
+        d.sector = 520;
+        assert_eq!(room_needed(&d), None, "nor is one with sectors Nizho does not know");
         // A data disk (D:) with no Windows start files: there is no C: on it to shrink.
         let mut data = base.clone();
         data.gaps.clear();

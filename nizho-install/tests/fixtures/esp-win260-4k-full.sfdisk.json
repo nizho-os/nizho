@@ -1,0 +1,45 @@
+{
+   "partitiontable": {
+      "label": "gpt",
+      "id": "A4A40000-0000-4000-8000-000000001000",
+      "device": "/dev/vda",
+      "unit": "sectors",
+      "firstlba": 6,
+      "lastlba": 20971514,
+      "sectorsize": 4096,
+      "partitions": [
+         {
+            "node": "/dev/vda1",
+            "start": 256,
+            "size": 66560,
+            "type": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+            "uuid": "A4A40000-0000-4000-8000-000000001001",
+            "name": "EFI System Partition"
+         },
+         {
+            "node": "/dev/vda2",
+            "start": 66816,
+            "size": 4096,
+            "type": "E3C9E316-0B5C-4DB8-817D-F92DF00215AE",
+            "uuid": "A4A40000-0000-4000-8000-000000001002",
+            "name": "Microsoft reserved"
+         },
+         {
+            "node": "/dev/vda3",
+            "start": 70912,
+            "size": 6291456,
+            "type": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
+            "uuid": "A4A40000-0000-4000-8000-000000001003",
+            "name": "Basic data partition"
+         },
+         {
+            "node": "/dev/vda4",
+            "start": 20709120,
+            "size": 262395,
+            "type": "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC",
+            "uuid": "A4A40000-0000-4000-8000-000000001004",
+            "name": "Windows recovery"
+         }
+      ]
+   }
+}

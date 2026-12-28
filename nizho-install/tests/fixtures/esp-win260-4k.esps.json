@@ -1,0 +1,13 @@
+[
+  {
+    "node": "/dev/vda1",
+    "partuuid": "a4a40000-0000-4000-8000-000000000901",
+    "name": "EFI System Partition",
+    "size_bytes": 272629760,
+    "free_bytes": 268804096,
+    "files": {
+      "EFI/Boot/bootx64.efi": "079ed1145c9d0f2eebb6fb2daebeaad257b637403c80c27a98c9c738f993aeec",
+      "EFI/Microsoft/Boot/bootmgfw.efi": "079ed1145c9d0f2eebb6fb2daebeaad257b637403c80c27a98c9c738f993aeec"
+    }
+  }
+]
