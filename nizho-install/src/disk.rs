@@ -74,17 +74,14 @@ impl Table {
 }
 
 /// The sector size that partition numbers of a disk are counted in: `drive` is what the kernel uses for it
-/// (lsblk's LOG-SEC). 0 when it is not known, or when the table was read with another one.
+/// (lsblk's LOG-SEC). 0 when it is not known, or when sfdisk did not count in it. A table made with another
+/// size does not show here: sfdisk prints the size it reads with, see `Disk::hidden_gpt`.
 fn sector_of(drive: Option<u64>, table: Option<&Table>) -> u64 {
     let drive = drive.unwrap_or(0);
     match table {
         Some(t) if t.sector() != drive => 0,
         _ => drive,
     }
-}
-
-fn sector_512() -> u64 {
-    512
 }
 
 /// A free area on a disk, in bytes from the start of the disk.
@@ -261,7 +258,7 @@ pub struct Disk {
     #[serde(default)]
     pub fs: Option<String>,
     /// Bytes per sector: what the partitions' `start` and `size` count in. 0 when it is not known.
-    #[serde(default = "sector_512")]
+    #[serde(default)]
     pub sector: u64,
 }
 
@@ -274,6 +271,11 @@ impl Disk {
         } else {
             all().any(|f| f == "LVM2_member").then_some("LVM")
         }
+    }
+    /// An MBR with a partition of type ee says that the disk has a GPT; sfdisk shows it only when it could not read
+    /// the GPT. So it is for a disk set up through an adapter that uses another sector size.
+    pub fn hidden_gpt(&self) -> bool {
+        self.table.as_deref() == Some("dos") && self.partitions.iter().any(|p| p.part.ptype.eq_ignore_ascii_case("ee"))
     }
     pub fn largest_gap(&self) -> Option<&Gap> {
         self.gaps.iter().max_by_key(|g| g.size)
@@ -759,8 +761,8 @@ mod tests {
         // An empty disk: only the drive says it.
         assert_eq!((sector_of(Some(512), None), sector_of(Some(4096), None), sector_of(None, None)), (512, 4096, 0));
         assert_eq!((sector_of(Some(512), Some(&t("win260"))), sector_of(Some(4096), Some(&t("win260-4k")))), (512, 4096));
-        // The two do not agree, or the drive says nothing: not known.
-        assert_eq!((sector_of(Some(4096), Some(&t("win260"))), sector_of(Some(512), Some(&t("win260-4k"))), sector_of(None, Some(&t("win260")))), (0, 0, 0));
+        // The drive says nothing: not known.
+        assert_eq!(sector_of(None, Some(&t("win260"))), 0);
         // sfdisk left it out: such a table is counted in 512.
         let mut old = t("win260");
         old.sectorsize = None;

@@ -542,6 +542,8 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
     let mut cleanup = Cleanup { mounted_target: false, mounted_boot: false, opened_luks: false };
 
     step("check");
+    // A plan that does not say the sector size stops here too.
+    plan::readable(&p.disk)?;
     let now = disk::fingerprint(&p.disk.path);
     // A disk planned without a partition table is probed again for any signature on it (a disk with
     // an empty table would show that table as a signature, so it is not probed).

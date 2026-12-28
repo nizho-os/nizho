@@ -363,7 +363,7 @@ fn disk_item(d: &Disk) -> Option<Item> {
     if d.size_bytes < MIN_FREE {
         return Some(item(id, title, Status::Action, format!("{what} Nizho needs a disk of at least {}.", gb(MIN_FREE)), "Use a bigger disk."));
     }
-    if let Err(why) = plan::known_sectors(d) {
+    if let Err(why) = plan::readable(d) {
         return Some(item(id, title, Status::Action, format!("{what} Nizho cannot be installed on it."), why));
     }
     if d.partitions.is_empty() {

@@ -681,22 +681,24 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
         _ => {}
     }
     let used = |s: &Said<Plan>| match s {
-        // apply.rs: "… in use, so it cannot be erased now. …"
-        Said::Refused(why) if why.contains(" in use, so ") => Some(why.clone()),
+        // apply.rs: "… in use, so it cannot be erased now. …"; plan.rs, `readable`: a disk that could not be read
+        Said::Refused(why) if why.contains(" in use, so ") || why.contains(", so Nizho cannot be installed on it") => Some(why.clone()),
         _ => None,
     };
     let plan = |s: &Said<Plan>| match s {
         Said::Ok(p) => Some(p.clone()),
         _ => None,
     };
-    if matches!(empty, Said::Ok(_)) || used(empty).is_some() {
+    // A disk that could not be read is refused in every mode: one card says it.
+    let empty_used = used(empty).filter(|_| !d.holds_data());
+    if matches!(empty, Said::Ok(_)) || empty_used.is_some() {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "empty",
             title: "Use this empty disk".into(),
             disk_line: disk_line.clone(),
             sub: "The whole disk is used for Nizho.".into(),
-            refused: used(empty),
+            refused: empty_used,
             warnings: warnings(empty),
             destructive: false,
             plan: plan(empty),
@@ -888,6 +890,21 @@ mod tests {
         assert_eq!(c.iter().map(|c| (c.mode, c.refused.is_some())).collect::<Vec<_>>(), [("empty", true)]);
         // Any other refusal gives no card, as before.
         assert!(choices(&disk(false, 2, 0), &no("no gpt"), &no("has partitions"), &no("This disk is 8.0 GB; Nizho needs at least 40.0 GB.")).is_empty());
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_read_is_shown_once_with_the_reason() {
+        let no = |why: &str| Said::Refused(why.to_string());
+        for why in [
+            "This disk has a GPT partition table that cannot be read here, so Nizho cannot be installed on it. It may hold Windows or other files.",
+            "The sector size of this disk could not be read, so Nizho cannot be installed on it. Pick another disk.",
+            "This disk uses sectors of 520 bytes, so Nizho cannot be installed on it: it needs sectors of 512 or 4096 bytes. Pick another disk.",
+        ] {
+            for (parts, mode) in [(1, "erase"), (0, "empty")] {
+                let c = choices(&disk(false, parts, 0), &no(why), &no(why), &no(why));
+                assert_eq!(c.iter().map(|c| (c.mode, c.refused.as_deref())).collect::<Vec<_>>(), [(mode, Some(why))]);
+            }
+        }
     }
 
     #[test]

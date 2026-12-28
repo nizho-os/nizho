@@ -192,7 +192,7 @@ pub const ROOM: Room = Room {
 pub fn room_needed(d: &Disk) -> Option<Room> {
     let gap = d.largest_gap().map(|g| g.size).unwrap_or(0);
     // Only a disk Windows starts from has a C: to shrink: a data disk (D:) is NTFS too.
-    let windows = d.has_windows && d.esps.iter().any(|e| e.has_windows_boot) && !d.in_use && d.size_bytes >= MIN_FREE && d.table.as_deref() == Some("gpt") && known_sectors(d).is_ok();
+    let windows = d.has_windows && d.esps.iter().any(|e| e.has_windows_boot) && !d.in_use && d.size_bytes >= MIN_FREE && d.table.as_deref() == Some("gpt") && readable(d).is_ok();
     (windows && (gap < MIN_FREE || choose_esp(&d.esps, gap, "").is_err())).then_some(ROOM)
 }
 
@@ -283,13 +283,19 @@ pub fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
     }
 }
 
-/// Partition tables count in sectors: with a size Nizho does not know, every place on the disk would be wrong.
-pub fn known_sectors(d: &Disk) -> Result<(), String> {
+/// Whether the places on the disk can be trusted: partition tables count in sectors, so with a size Nizho does not
+/// know, or a table it cannot read, everything it says about the disk would be wrong. The window looks for the
+/// words "so Nizho cannot be installed on it".
+pub fn readable(d: &Disk) -> Result<(), String> {
     match d.sector {
-        512 | 4096 => Ok(()),
-        0 => Err("The sector size of this disk could not be read, so Nizho cannot be installed on it. Pick another disk.".into()),
-        n => Err(format!("This disk uses sectors of {n} bytes; Nizho can be installed only on disks with sectors of 512 or 4096 bytes. Pick another disk.")),
+        512 | 4096 => {}
+        0 => return Err("The sector size of this disk could not be read, so Nizho cannot be installed on it. Pick another disk.".into()),
+        n => return Err(format!("This disk uses sectors of {n} bytes, so Nizho cannot be installed on it: it needs sectors of 512 or 4096 bytes. Pick another disk.")),
     }
+    if d.hidden_gpt() {
+        return Err("This disk has a GPT partition table that cannot be read here, so Nizho cannot be installed on it. It may hold Windows or other files. Connect the disk directly, or with the adapter it was set up with, and read the disks again. If that changes nothing, pick another disk.".into());
+    }
+    Ok(())
 }
 
 /// Whether a disk allows a mode, and why not. Pure: used by both the plan and the screens.
@@ -300,7 +306,7 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.size_bytes < MIN_FREE {
         return Err(format!("This disk is {}; Nizho needs at least {}. Pick a bigger disk.", gb(d.size_bytes), gb(MIN_FREE)));
     }
-    known_sectors(d)?;
+    readable(d)?;
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
@@ -1599,6 +1605,41 @@ mod tests {
         assert!(made.iter().all(|(a, n)| a % 4096 == 0 && n % 4096 == 0));
     }
 
+    /// sfdisk 2.42.2 on image files. It prints the size it was told to read with, never the one the table was made with.
+    #[test]
+    fn a_gpt_disk_read_with_the_wrong_sector_size_is_refused_in_every_mode() {
+        let read = |json: &str| {
+            let t = disk::parse_sfdisk(json).unwrap();
+            let mut d = disk_of("win260");
+            // As read_disk leaves it: nothing on the disk could be looked at.
+            (d.sector, d.has_windows, d.esps, d.gaps) = (t.sector(), false, Vec::new(), Vec::new());
+            d.table = Some(t.label.clone());
+            d.partitions = t.partitions.iter().map(|p| disk::PartInfo { part: p.clone(), fs: None, fs_label: None }).collect();
+            d
+        };
+        for (json, sector) in [
+            (include_str!("../tests/fixtures/sfdisk-512-read-as-4096.json"), 4096),
+            (include_str!("../tests/fixtures/sfdisk-4096-read-as-512.json"), 512),
+            // The same with a hybrid MBR, which names other partitions too.
+            (include_str!("../tests/fixtures/sfdisk-hybrid-read-as-4096.json"), 4096),
+        ] {
+            let d = read(json);
+            assert_eq!((d.sector, d.table.as_deref()), (sector, Some("dos")));
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                let why = check_mode(&d, mode, "fedora").unwrap_err();
+                assert!(why.contains("It may hold Windows") && !why.contains("convert"), "{why}");
+            }
+        }
+        // A hybrid MBR beside a GPT that can be read, and a disk that has only an MBR: as before.
+        let hybrid = read(include_str!("../tests/fixtures/sfdisk-hybrid.json"));
+        assert_eq!((hybrid.table.as_deref(), readable(&hybrid)), (Some("gpt"), Ok(())));
+        let mut mbr = hybrid;
+        mbr.table = Some("dos".into());
+        mbr.partitions.iter_mut().for_each(|p| p.part.ptype = "7".into());
+        assert_eq!(check_mode(&mbr, Mode::Erase, "fedora"), Ok(()));
+        assert!(check_mode(&mbr, Mode::Free, "fedora").unwrap_err().contains("set up the old way (MBR)"));
+    }
+
     #[test]
     fn sectors_of_another_size_are_refused_in_every_mode() {
         for (sector, says) in [(0, "could not be read"), (520, "sectors of 520 bytes"), (1024, "sectors of 1024 bytes"), (8192, "sectors of 8192 bytes")] {
@@ -1608,6 +1649,11 @@ mod tests {
                 assert!(check_mode(&d, mode, "fedora").unwrap_err().contains(says));
             }
         }
+        // A plan that does not say it is not taken as one with 512: `apply` asks `readable` too.
+        let mut plan: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        assert_eq!(readable(&serde_json::from_value(plan.clone()).unwrap()), Ok(()));
+        plan.as_object_mut().unwrap().remove("sector");
+        assert!(readable(&serde_json::from_value(plan).unwrap()).unwrap_err().contains("could not be read"));
     }
 
     #[test]
