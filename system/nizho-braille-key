@@ -1,0 +1,68 @@
+#!/bin/sh
+# nizho-braille-key: give this computer its own key for braille programs (/etc/brlapi.key).
+#
+# brltty and the programs that use the braille display through it (Orca) compare this file. Fedora's brlapi
+# package makes it when it is installed, which for Nizho was while the image was built: every computer then
+# had the same key. The image now has none, and this runs before brltty and the sign-in screen.
+#
+# A key is made when there is none, when the file holds nothing but blanks, and when it is the one from an
+# older version's image: an update removes that one by itself, except when its owner or mode was changed.
+# Any other key stays exactly as it is. A key like that from a version that is no longer on the disk cannot be told
+# from a person's own: ostree gives it no mark. `sudo rm /etc/brlapi.key` and a restart make a new one.
+#
+# Braille never waits for this or stops because of it. When no key can be made this writes one line to the
+# journal and ends well: brltty reads the text console without a key, and asks polkit about programs.
+set -u
+root=${NIZHO_ROOT:-}
+group=${NIZHO_BRAILLE_GROUP:-brlapi}
+key=$root/etc/brlapi.key
+new=$root/etc/.brlapi.key.new
+
+shared="it was the same on every computer"
+give_up() {
+    rm -f "$new" 2>/dev/null
+    if [ "$reason" = "$shared" ]; then
+        echo "<4>nizho-braille-key: $1; the old key, the same on every computer, is still in use. Nizho tries again at the next start" >&2
+    else
+        echo "<4>nizho-braille-key: $1; no key was made. brltty works without it, some braille programs may not" >&2
+    fi
+    exit 0
+}
+
+reason=
+if [ -e "$key" ] || [ -L "$key" ]; then
+    [ -f "$key" ] || give_up "/etc/brlapi.key is not a file"
+    LC_ALL=C grep -qaP '[^\s\x00]' "$key" 2>/dev/null
+    case $? in
+        0)
+            for old in "$root"/ostree/deploy/*/deploy/*/usr/etc/brlapi.key; do
+                cmp -s "$old" "$key" && reason=$shared && break
+            done
+            if [ -z "$reason" ]; then
+                case $(stat -Lc %a "$key") in
+                    *[2-7]) echo "<4>nizho-braille-key: every account on this computer can read or change /etc/brlapi.key; it was left as it is" >&2 ;;
+                esac
+                exit 0
+            fi ;;
+        1) reason="it was empty" ;;
+        *) give_up "/etc/brlapi.key cannot be read" ;;
+    esac
+fi
+
+# The file gets its owner and mode under another name, so /etc/brlapi.key is never open to others or half written.
+umask 077
+rm -f "$new" 2>/dev/null
+text=$(mcookie 2>/dev/null)
+[ "${#text}" -eq 32 ] || give_up "mcookie gave no key"
+{ printf '%s\n' "$text" > "$new"; } 2>/dev/null || give_up "/etc cannot be written"
+chgrp "$group" "$new" 2>/dev/null || give_up "the group $group is missing"
+chmod 0640 "$new" || give_up "/etc cannot be written"
+sync "$new" 2>/dev/null || give_up "/etc cannot be written"
+if [ -n "$reason" ]; then
+    mv -f "$new" "$key" 2>/dev/null || give_up "the old key cannot be replaced"
+    echo "nizho-braille-key: replaced /etc/brlapi.key: $reason" >&2
+else
+    # ln does not overwrite: a key someone made in this moment stays.
+    ln "$new" "$key" 2>/dev/null || [ -e "$key" ] || give_up "/etc cannot be written"
+    rm -f "$new"
+fi

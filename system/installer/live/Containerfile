@@ -10,6 +10,8 @@ COPY dracut-live.conf /usr/lib/dracut/dracut.conf.d/40-nizho-live.conf
 RUN kver=$(ls /usr/lib/modules) && \
     DRACUT_NO_XATTR=1 dracut --force --no-hostonly --reproducible \
       "/usr/lib/modules/$kver/initramfs.img" "$kver"
+# The live system makes its own braille key at each start, so the image must not hold one.
+RUN test ! -e /etc/brlapi.key
 
 # tty1 runs Nizho Install full screen, through the same autologin + cage path that runs
 # setup on first boot. Its backend gets root through pkexec; on the live system only,

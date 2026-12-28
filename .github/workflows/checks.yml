@@ -54,6 +54,10 @@ on:
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
       - "scripts/test-sleep-again.py"
+      - "scripts/test-braille-key.py"
+      - "system/installer/live/Containerfile"
+      - "system/nizho-braille-key"
+      - "system/systemd/nizho-braille-key.service"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
@@ -256,6 +260,10 @@ on:
       - ".github/workflows/archon.yml"
       - "scripts/test-oobe-apply.py"
       - "scripts/test-sleep-again.py"
+      - "scripts/test-braille-key.py"
+      - "system/installer/live/Containerfile"
+      - "system/nizho-braille-key"
+      - "system/systemd/nizho-braille-key.service"
       - "scripts/test-lockscreen-patch.py"
       - "system/nizho-sleep-again"
       - "system/nizho-firefox"
@@ -475,6 +483,8 @@ jobs:
 
       - name: Sleep again only with the lid closed
         run: python3 scripts/test-sleep-again.py
+      - name: Test the braille key in pretend roots, and that the image has none
+        run: shellcheck system/nizho-braille-key && sh -n system/nizho-braille-key && python3 -I scripts/test-braille-key.py
       - name: Lock screen patch
         run: python3 scripts/test-lockscreen-patch.py
       - name: Test USB source preflight without devices

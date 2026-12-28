@@ -1,0 +1,12 @@
+[Unit]
+Description=Give this computer its own key for braille programs
+# Ordering only: brltty starts also when this fails or takes too long.
+Before=brltty.service display-manager.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10s
+ExecStart=/usr/libexec/nizho-braille-key
+
+[Install]
+WantedBy=multi-user.target brltty.service

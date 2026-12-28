@@ -279,6 +279,8 @@ COPY desktop/crystal-dock/panel_1.conf /etc/skel/.config/crystal-dock/generic/pa
 COPY desktop/crystal-dock/appearance.conf /etc/skel/.config/crystal-dock/generic/appearance.conf
 COPY system/nizho-rtc-mode /usr/libexec/nizho-rtc-mode
 COPY system/systemd/nizho-rtc-mode.service /usr/lib/systemd/system/nizho-rtc-mode.service
+COPY --chmod=755 system/nizho-braille-key /usr/libexec/nizho-braille-key
+COPY system/systemd/nizho-braille-key.service /usr/lib/systemd/system/nizho-braille-key.service
 COPY system/nizho-hide-system-image /usr/libexec/nizho-hide-system-image
 COPY system/systemd/nizho-hide-system-image.service /usr/lib/systemd/system/nizho-hide-system-image.service
 # Each boot: warn (file in /run for the Updates app, and the journal) when this
@@ -1319,6 +1321,10 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \
     systemctl enable nizhod.service nizho-pulsed.service nizho-rtc-mode.service nizho-hide-system-image.service nizho-dns-after-clock.service nizho-image-ref-check.service nizho-update-trust.service nizho-remote-login-resume.service nizho-disk-unlock.service nizho-from-arkaos.service nizho-from-arkaos-users.service
 
+# The brlapi package made a braille key while it was installed, the same for everyone who gets this image. Each computer
+# makes its own at its first start (system/nizho-braille-key). Keep this after the last package; the last step checks.
+RUN rm -f /etc/brlapi.key && systemctl enable nizho-braille-key.service
+
 # Keep tools for developers and theme authors out of the launcher, search and
 # "Open with". They stay installed and run from a terminal. The same goes for Crystal Dock, which nizho-dock-start
 # starts, and for the PIM Data Exporter, which saves and restores mail, contacts and calendars.
@@ -1366,5 +1372,6 @@ RUN --mount=type=bind,from=gestures-builder,source=/build-gestures/out,target=/t
 # files that no Fedora package owns a piece of their own (the script says why). Must stay last.
 RUN --mount=type=bind,source=scripts/mark-own-files.py,target=/tmp/mark-own-files.py \
     rm -f /var/log/dnf5.log* && \
+    if [ -e /etc/brlapi.key ] || [ -L /etc/brlapi.key ]; then echo 'the image has a braille key: remove it after the last package' >&2; exit 1; fi && \
     python3 -I /tmp/mark-own-files.py && \
     bootc container lint
