@@ -115,12 +115,12 @@ QImage Pictures::make(const QString &path, Kind kind, const QSize &wanted, const
             "sys.stdout.buffer.write(b\"P7\\nWIDTH %d\\nHEIGHT %d\\nDEPTH 4\\nMAXVAL 255\\nENDHDR\\n\" % i.size + i.tobytes())'")
             .arg(box.width()).arg(box.height()).arg(data.isEmpty() ? QStringLiteral("\"/in\"") : QStringLiteral("io.BytesIO(sys.stdin.buffer.read())"));
     } else if (kind == Video) {
-        memory = 200;
+        memory = 320;   // ffmpeg and its libraries alone take about 180
         // the start of a video is often black, so a frame from second 3 first; short ones have none there
         for (const char *from : {"-ss 3", ""})
             scripts << QStringLiteral("ulimit -s 1024; exec ffmpeg -v quiet -nostdin -threads 1 -filter_threads 1 -filter_complex_threads 1 "
                                       "-protocol_whitelist file %1 -i /in -map 0:v:0 -frames:v 1 -vf \"scale=w='min(%2,iw)':h='min(%3,ih)':force_original_aspect_ratio=decrease\" "
-                                      "-f image2pipe -c:v pam -pix_fmt rgba -").arg(QLatin1String(from)).arg(box.width()).arg(box.height());
+                                      "-threads 1 -f image2pipe -c:v pam -pix_fmt rgba -").arg(QLatin1String(from)).arg(box.width()).arg(box.height());
     } else {
         scripts << QStringLiteral("exec pdftoppm -f 1 -l 1 -singlefile -scale-to %1 /in").arg(qMax(box.width(), box.height()));
     }
