@@ -40,13 +40,13 @@ Edit with the edit wheel.
 
 ## Touchpad gestures
 
-Every gesture below was run with made-up swipes in a KWin 6.7.4 without a screen (Nizho has 6.8.4), and none has
-been tried on a real touchpad yet.
+Every gesture below was run with made-up swipes in a KWin 6.7.4 without a screen (Nizho has 6.8.4). On a real touchpad,
+only an older version was tried, on one laptop: three fingers up and down did not follow the hand there yet.
 
 | Gesture | What it does until you change it | Whose |
 |---|---|---|
-| Three fingers up | Overview of all windows and desktops | Nizho's KWin plugin |
-| Three fingers down | Close the overview if it is open, otherwise show the desktop | Nizho's KWin plugin |
+| Three fingers up | Overview of all windows and desktops. It moves with your hand | Nizho's KWin plugin, moved by KWin |
+| Three fingers down | If the overview is open, close it: that moves with your hand. Otherwise show the desktop, at once | Nizho's KWin plugin |
 | Three fingers left / right | Go to the next / previous desktop. The desktops move with your hand | KWin's own |
 | Four fingers up | Overview of all windows and desktops. It moves with your hand | KWin's own |
 | Four fingers down | Show all desktops as a grid. It moves with your hand | KWin's own |
@@ -55,13 +55,14 @@ been tried on a real touchpad yet.
 With more than one row of desktops, three fingers up and down change the row instead, as KWin does.
 
 Settings › Devices › Touchpad gives each of the eight swipes another action, with ready-made sets (Switch apps, Volume
-and media, Off). A changed swipe happens once, when you lift your fingers; it does not move with your hand. The
-actions are:
+and media, Off). A swipe changed to Show all windows or Desktop grid moves with your hand, whichever way it goes, and you
+can pull it back before you lift your fingers. Every other changed swipe happens once, as soon as its direction is clear,
+and cannot be pulled back. The actions are:
 
 | Action | How it works |
 |---|---|
 | Show all windows, Desktop grid, Next and Previous desktop | The same as Meta + W, Meta + G and Meta + Ctrl + → / ← |
-| Show the desktop | The same as Meta + D. If the overview is open, it closes that |
+| Show the desktop | The same as Meta + D. If the overview is open, it closes that, with your hand, and leaves the windows as they were |
 | Maximise | Maximises the window; on a maximised window it goes back |
 | Minimise | Minimises the window |
 | Next app, Previous app | Goes through the open windows of this desktop in the order they were opened. This is not the order of Alt + Tab |

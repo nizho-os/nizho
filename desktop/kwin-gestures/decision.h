@@ -124,10 +124,9 @@ private:
     std::array<Action, 4> m_set{}; // Action::Default
 };
 
-// Direction of a finished swipe from the summed touchpad delta (y grows downwards, as in KWin).
-// Nothing if it was too short or not clearly more vertical than horizontal, so a diagonal or
-// accidental brush does not fire.
-inline Direction directionFromDelta(double dx, double dy, double minDistance = 100.0, double dominance = 2.0)
+// Direction of the summed touchpad delta (y grows downwards, as in KWin). Nothing while it is too
+// short or not clearly more vertical than horizontal.
+inline Direction directionFromDelta(double dx, double dy, double minDistance, double dominance = 2.0)
 {
     const double ax = std::abs(dx);
     const double ay = std::abs(dy);
@@ -140,96 +139,131 @@ inline Direction directionFromDelta(double dx, double dy, double minDistance = 1
     return Direction::None;
 }
 
-// One swipe, from the fingers going down to the lift.
+// What KWin's overview shows when a swipe begins to move. Missing: it is not loaded.
+enum class View { Missing, Closed, Windows, Grid };
+
+// The way KWin's own gesture with four fingers goes from there to what the action wants, so that
+// KWin can move it with the hand (OverviewEffect in 6.8.4): up opens the windows, then the grid,
+// then closes; down opens the grid, then the windows, then closes. None: KWin has no such gesture.
+inline Direction wayInKWin(Action action, View view)
+{
+    if (view == View::Missing) {
+        return Direction::None;
+    }
+    switch (action) {
+    case Action::ShowWindows:
+        return view == View::Closed ? Direction::Up : Direction::Down;
+    case Action::DesktopGrid:
+        return view == View::Closed ? Direction::Down : Direction::Up;
+    case Action::ShowDesktop: // closes what covers it first
+        return view == View::Closed ? Direction::None : view == View::Windows ? Direction::Down : Direction::Up;
+    default:
+        return Direction::None;
+    }
+}
+
+// One swipe, from the fingers going down to the lift. As soon as its direction is clear it has one
+// owner until the lift:
+//   KWin, when the swipe is one of its own. It gets every bit of the hand's way.
+//   KWin too, when the action is one it can move with the hand: it is told of a swipe with four
+//   fingers the way that does it, whatever the fingers do. It opens, closes, and turns back with them.
+//   This plugin, for everything else. The action happens at once and once, and KWin sees no more.
 //
-// KWin moves its own gestures with the hand, so it must see the swipe while it happens. It goes
-// by the direction it sees first, and an update that has been passed on cannot be taken back.
-// So when one of KWin's directions has been given another action, the first few units are held
-// back until the direction is clear. Then the swipe has one owner until the lift: KWin, which
-// gets what was held in one piece, or this plugin, and KWin sees a swipe that did not move.
-// When none of KWin's directions is changed, nothing is ever held back.
+// KWin goes by the direction it sees first, and an update that was passed on cannot be taken back.
+// So when one of KWin's directions has been given another action, the first few units are held back
+// until the direction is clear; KWin gets them in one piece. Otherwise nothing is held back.
 class Swipe
 {
 public:
-    // Distance after which a direction is clear when it is twice the other one, and the distance
-    // after which the longer one counts anyway. KWin itself decides at 5, on the longer one.
-    static constexpr double clearDistance = 10.0;
-    static constexpr double longDistance = 40.0;
+    // What moves with the hand can be pulled back, so it is decided as early as KWin does it (5),
+    // when one way is twice the other, or later on the longer one. What happens once needs more.
+    static constexpr double nearDistance = 5.0;
+    static constexpr double nearSlanted = 15.0;
+    static constexpr double onceDistance = 16.0;
+    static constexpr double onceSlanted = 40.0;
+    // Fingers that come down may slip a little the wrong way. That much does not decide a swipe
+    // that then goes the other way.
+    static constexpr double slip = 10.0;
 
     struct Update {
-        bool pass; // KWin gets this update
-        double dx, dy; // with this delta
+        int restart = 0; // first KWin forgets this swipe, then one with that many fingers begins
+        bool pass = false; // KWin gets an update
+        double dx = 0, dy = 0; // with this delta
+        Action action = Action::Default; // to be done now
+        Direction moves = Direction::None; // from here on KWin moves it with the hand, this way
     };
 
     void begin(int fingers, const Choices &choices, int rows)
     {
         const bool interrupted = m_state != State::Idle;
-        const bool wasGuarded = m_guarded;
+        const bool wasTaken = m_guarded || m_state == State::Hand || m_state == State::Done || m_state == State::Dropped;
         reset();
         m_choices = choices;
-        m_fingers = fingers;
+        m_fingers = m_kwinFingers = fingers;
         m_rows = rows;
+        bool ours = false;
         if (fingers == 3 || fingers == 4) {
             for (const Direction direction : directions) {
                 m_guarded |= kwinHas(direction) && !isKWins(direction);
+                ours |= !isKWins(direction);
             }
         }
         // The number of fingers changed without a lift. KWin goes on with the gesture it had, so
         // nobody can say what this swipe is any more: it does nothing.
-        if (interrupted && (m_guarded || wasGuarded)) {
-            m_guarded = true;
+        if (interrupted && (m_guarded || wasTaken)) {
             m_state = State::Dropped;
             return;
         }
-        m_state = m_guarded ? State::Undecided : State::Watched;
+        m_state = ours ? State::Undecided : State::Watched;
     }
 
-    Update update(double dx, double dy)
+    // `view` says what the overview shows. It is asked only when the direction gets clear.
+    template<typename AskView>
+    Update update(double dx, double dy, const AskView &view)
     {
         m_x += dx;
         m_y += dy;
         switch (m_state) {
         case State::Idle:
         case State::Watched:
-            return {true, dx, dy};
-        case State::Undecided: {
-            const Direction direction = clearDirection();
-            if (direction == Direction::None) {
-                return {false, 0, 0};
-            }
-            if (!isKWins(direction)) {
-                m_state = State::Ours;
-                return {false, 0, 0};
-            }
-            m_state = State::KWins;
-            m_given = direction;
-            return pass();
-        }
+            return {0, true, dx, dy};
+        case State::Undecided:
+            return decide(view);
         case State::KWins:
-            return pass();
+        case State::Hand:
+            m_furthest = std::max(m_furthest, along());
+            if (m_furthest < slip && along() <= -onceDistance && !(m_state == State::KWins && isKWins(opposite(m_given)))) {
+                return decide(view);
+            }
+            return m_state == State::KWins ? giveKWins() : giveHand();
         default:
-            return {false, 0, 0};
+            return {};
         }
     }
 
-    // The lift. What the plugin has to do now; Default and Nothing both mean nothing at all.
-    Action end()
+    // The lift. Everything has happened by now, or was too short to happen.
+    void end()
     {
-        Action action = Action::Default;
-        if (m_state == State::Watched || m_state == State::Ours) {
-            const Direction direction = directionFromDelta(m_x, m_y);
-            if ((m_fingers == 3 || m_fingers == 4) && direction != Direction::None && !isKWins(direction)) {
-                action = m_choices.at(direction);
-                if (action == Action::Default) {
-                    action = shippedAction(m_fingers, direction, m_rows);
-                }
-            }
+        reset();
+    }
+
+    // KWin keeps what has been opened a tenth of the way, also when the swipe is cancelled.
+    // Cancelled means it did not happen, so what moved with the hand goes back first.
+    Update cancel()
+    {
+        Update back;
+        if (m_state == State::Hand) {
+            back = give(0, m_way == Direction::Up ? -least : least);
         }
         reset();
-        return action;
+        return back;
     }
 
-    // Cancelled, or the lift was not seen because the screen was locked in the middle.
+    bool isOver() const
+    {
+        return m_state == State::Idle;
+    }
+
     void reset()
     {
         *this = Swipe();
@@ -238,10 +272,11 @@ public:
 private:
     enum class State {
         Idle, // no swipe
-        Watched, // nothing of KWin's is changed: KWin gets everything
-        Undecided, // held back, the direction is not clear yet
+        Watched, // every direction is KWin's
+        Undecided, // the direction is not clear yet
         KWins,
-        Ours,
+        Hand, // KWin moves our action with the hand
+        Done, // our action has happened
         Dropped,
     };
 
@@ -259,25 +294,127 @@ private:
         return kwinHas(direction) && (chosen == Action::Default || chosen == shippedAction(m_fingers, direction, m_rows));
     }
 
-    Direction clearDirection() const
+    Action actionOf(Direction direction) const
     {
-        const Direction clear = directionFromDelta(m_x, m_y, clearDistance);
-        const double ax = std::abs(m_x);
-        const double ay = std::abs(m_y);
-        if (clear != Direction::None || std::max(ax, ay) < longDistance) {
+        const Action chosen = m_choices.at(direction);
+        return chosen == Action::Default ? shippedAction(m_fingers, direction, m_rows) : chosen;
+    }
+
+    static Direction opposite(Direction direction)
+    {
+        switch (direction) {
+        case Direction::Up:
+            return Direction::Down;
+        case Direction::Down:
+            return Direction::Up;
+        case Direction::Left:
+            return Direction::Right;
+        case Direction::Right:
+            return Direction::Left;
+        default:
+            return Direction::None;
+        }
+    }
+
+    // How far the hand is from the start, in the direction the swipe has.
+    double along() const
+    {
+        switch (m_given) {
+        case Direction::Up:
+            return -m_y;
+        case Direction::Down:
+            return m_y;
+        case Direction::Left:
+            return -m_x;
+        case Direction::Right:
+            return m_x;
+        default:
+            return 0;
+        }
+    }
+
+    Direction clearDirection(double distance, double slanted) const
+    {
+        const Direction clear = directionFromDelta(m_x, m_y, distance);
+        if (clear != Direction::None || std::max(std::abs(m_x), std::abs(m_y)) < slanted) {
             return clear;
         }
-        if (ax >= ay) { // KWin calls an exact diagonal horizontal too
+        if (std::abs(m_x) >= std::abs(m_y)) { // KWin calls an exact diagonal horizontal too
             return m_x < 0 ? Direction::Left : Direction::Right;
         }
         return m_y < 0 ? Direction::Up : Direction::Down;
     }
 
+    template<typename AskView>
+    Update decide(const AskView &ask)
+    {
+        Direction direction = clearDirection(nearDistance, nearSlanted);
+        const View view = direction == Direction::None ? View::Missing : ask();
+        const auto withHand = [&](Direction direction) {
+            return isKWins(direction) || wayInKWin(actionOf(direction), view) != Direction::None;
+        };
+        if (direction != Direction::None && !withHand(direction)) {
+            direction = clearDirection(onceDistance, onceSlanted);
+        }
+        if (direction == Direction::None) {
+            if (m_state != State::Undecided || m_guarded) {
+                return {};
+            }
+            return give(m_x, m_y);
+        }
+        m_given = direction;
+        m_furthest = std::max(0.0, along());
+        if (isKWins(direction)) {
+            m_state = State::KWins;
+            const int restart = startAgain(m_fingers);
+            Update update = giveKWins();
+            update.restart = restart;
+            return update;
+        }
+        m_way = wayInKWin(actionOf(direction), view);
+        if (m_way != Direction::None) {
+            m_state = State::Hand;
+            const int restart = startAgain(4);
+            Update update = giveHand();
+            update.restart = restart;
+            update.moves = m_way;
+            return update;
+        }
+        m_state = State::Done;
+        Update update;
+        update.restart = startAgain(m_fingers);
+        update.action = actionOf(direction);
+        return update;
+    }
+
+    // KWin has to start again when it took this for another number of fingers, or for another swipe.
+    // While nothing is held back, its own way has been the right one so far.
+    int startAgain(int fingers)
+    {
+        const bool same = fingers == m_kwinFingers && (m_state == State::KWins && !m_guarded);
+        if (same || (fingers == m_kwinFingers && m_passedX == 0 && m_passedY == 0)) {
+            return 0;
+        }
+        m_kwinFingers = fingers;
+        m_passedX = m_passedY = 0;
+        return fingers;
+    }
+
+    Update give(double x, double y)
+    {
+        Update update;
+        update.pass = true;
+        update.dx = x - m_passedX;
+        update.dy = y - m_passedY;
+        m_passedX = x;
+        m_passedY = y;
+        return update;
+    }
+
     // KWin turns round when the hand goes back past the start. Where the other direction is not
     // KWin's any more, it is held just before that point.
-    Update pass()
+    Update giveKWins()
     {
-        constexpr double least = 0.01;
         double x = m_x;
         double y = m_y;
         if (m_given == Direction::Left && !isKWins(Direction::Right)) {
@@ -289,18 +426,27 @@ private:
         } else if (m_given == Direction::Down && !isKWins(Direction::Up)) {
             y = std::max(y, least);
         }
-        const Update update{true, x - m_passedX, y - m_passedY};
-        m_passedX = x;
-        m_passedY = y;
-        return update;
+        return give(x, y);
     }
+
+    // As far as the hand has gone, never past the start.
+    Update giveHand()
+    {
+        const double way = std::max(along(), least);
+        return give(0, m_way == Direction::Up ? -way : way);
+    }
+
+    static constexpr double least = 0.01;
 
     State m_state = State::Idle;
     Choices m_choices;
     int m_fingers = 0;
+    int m_kwinFingers = 0;
     int m_rows = 1;
     bool m_guarded = false;
-    Direction m_given = Direction::None;
+    Direction m_given = Direction::None; // where the fingers go
+    Direction m_way = Direction::None; // and what KWin is told
+    double m_furthest = 0;
     double m_x = 0, m_y = 0;
     double m_passedX = 0, m_passedY = 0;
 };

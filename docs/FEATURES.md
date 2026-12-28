@@ -314,14 +314,16 @@ exactly that: we haven't tried it.
 - **Touchpad gestures you can choose.** Settings › Devices › Touchpad shows every
   gesture with a drawing and lets you give each swipe with three or four fingers one
   of 16 actions, or pick a ready-made set. Until you change one, three fingers up
-  opens the overview and three down shows the desktop (our KWin plugin,
-  `desktop/kwin-gestures`), and the others are KWin's own and move with your hand. A
-  changed swipe happens once, when you lift your fingers. The page also sets natural
+  opens the overview, and three down closes it again or shows the desktop (our KWin
+  plugin, `desktop/kwin-gestures`). The others are KWin's own. Opening and closing the
+  overview moves with your hand, as KWin's own swipes do. Showing the desktop and most
+  other actions happen once, as soon as the direction is clear. The page also sets natural
   scrolling, scroll speed and tap to click through KWin, and shows only what the
   touchpad can do. New accounts with a touchpad that reports four fingers see one
   short tip after the First apps window. Tested with made-up swipes in a KWin 6.7.4
-  without a screen, and with unit tests; not in a VM, and not tried on a real
-  touchpad yet. Listed in [docs/SHORTCUTS.md](SHORTCUTS.md).
+  without a screen, and with unit tests; not in a VM. On a real touchpad only an older
+  version was tried, without the choices and without moving with the hand. Listed in
+  [docs/SHORTCUTS.md](SHORTCUTS.md).
 - **Three spaces.** New accounts start with three virtual desktops and the top bar
   shows KDE's space switcher. Older accounts get two more once, at login. We have
   not seen the switcher working: our test session has no window manager. Not

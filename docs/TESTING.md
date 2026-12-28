@@ -99,6 +99,13 @@ the choices in Settings yet.
   the picture stay as they are, also after unlocking.
 - The way out in [RECOVERY.md](RECOVERY.md) (Ctrl + Alt + F3): afterwards three fingers up must do nothing and four fingers up
   must still open the overview. With `true` instead of `false` and a restart both work again.
+- Moving with the hand, in the VM: `touchpad-swipe.py up --distance 8 --rest 3` and a screendump while it rests: the windows
+  are on their way. `up --distance 25 --back 25` ends on the desktop, `up --then down` too, and no window is minimised.
+- On a real touchpad, three fingers up, slowly: the windows must start to move before you lift, and go back when you pull back.
+  It must feel the same as four fingers up. Three fingers down in the overview, and in the grid that four fingers down opens,
+  closes it the same way. Afterwards every window is where it was, and none is minimised.
+- On the desktop, three fingers down shows it before you lift, once for each swipe. Again brings the windows back.
+- Up and down again quickly, ten times: the overview ends closed and no window is minimised.
 
 ### Consistency audit
 

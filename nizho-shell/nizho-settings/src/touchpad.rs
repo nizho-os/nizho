@@ -191,12 +191,12 @@ fn tapping(fingers: u8) -> &'static str {
     }
 }
 
-/// Which of them follow the hand: KWin's own do, a chosen one happens at the lift.
+/// Which of them follow the hand: what KWin itself can move does, the rest happens once (desktop/kwin-gestures).
 fn hand(fingers: u8, rows: u32) -> &'static str {
     if fingers == 3 && rows == 1 {
-        "By default left and right follow your hand. Up, down and changed swipes happen when you lift your fingers."
+        "By default up, left and right follow your hand, and down shows the desktop at once. A changed swipe follows your hand only for Show all windows and Desktop grid."
     } else {
-        "By default these swipes move with your hand. One that you change happens when you lift your fingers."
+        "By default these swipes follow your hand. A changed swipe follows it only for Show all windows and Desktop grid, the others happen at once."
     }
 }
 
@@ -970,7 +970,11 @@ mod tests {
 
     #[test]
     fn the_words_about_the_hand_are_true_for_rows_of_desktops_too() {
-        assert!(hand(3, 1).contains("when you lift"));
+        assert!(hand(3, 1).contains("down shows the desktop at once"));
+        for text in [hand(3, 1), hand(4, 1)] {
+            // The two that desktop/kwin-gestures/decision.h hands to KWin (wayInKWin), by the names in the menu.
+            assert!(text.contains(Action::ShowWindows.label()) && text.contains(Action::DesktopGrid.label()), "{text}");
+        }
         assert_eq!(hand(3, 2), hand(4, 1));
     }
 
@@ -1093,7 +1097,8 @@ mod tests {
         let calls = || std::mem::take(&mut *backend.calls.lock().unwrap());
         assert!(calls().is_empty(), "showing the page changes nothing");
         assert!(!page.inner.reset.is_visible());
-        assert_eq!(words(&page).matches("Show all windows").count(), 3);
+        // Up with three and with four fingers, the keys, and the sentence above each list of swipes.
+        assert_eq!(words(&page).matches("Show all windows").count(), 5);
 
         // One direction: that word is written, the set becomes "Choose each one", and a way back is offered.
         choose(&page, "3-Up", "Volume up");

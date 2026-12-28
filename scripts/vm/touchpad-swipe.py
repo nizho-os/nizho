@@ -5,11 +5,14 @@ Run as root INSIDE the test VM (it needs /dev/uinput). Never run it on the host:
 compositor there would see the fake touchpad and react to the swipe.
 
     touchpad-swipe.py up|down|left|right [--fingers 3] [--hold-device SECONDS]
+    touchpad-swipe.py up --distance 8 --rest 3             # half way, for a screenshot before the lift
+    touchpad-swipe.py up --distance 25 --back 25           # pulled back before the lift
+    touchpad-swipe.py up --then down                       # lifted, and at once the other way
     touchpad-swipe.py --selftest        # builds the structs, opens nothing
 
 The device is a USB touchpad (pointer + buttonpad), 0-1200 x 0-800 at 12 units/mm, five slots.
-A swipe moves the fingers together about 40 mm in about 300 ms, one SYN_REPORT every 10 ms,
-then lifts them. Python 3 standard library only. ioctl numbers are for x86_64 (and any
+A swipe moves the fingers together 40 mm in 300 ms unless told otherwise, one SYN_REPORT every
+10 ms, then lifts them. Python 3 standard library only. ioctl numbers are for x86_64 (and any
 Linux ABI that uses the generic _IOC layout).
 """
 import argparse
@@ -87,6 +90,10 @@ def selftest():
         got = globals()[k]
         print(f"{k} = {got:#010x}")
         assert got == want, (k, hex(got), hex(want))
+    way = path(0.3, 40, 0, 0)
+    assert len(way) == 30 and way[-1] == 40 and abs(way[0] - 40 / 30) < 1e-9, way
+    way = path(0.3, 30, 20, 0.1)
+    assert max(way) == 30 and way[-1] == 10 and len(way) == 30 + 20 + 10, way
     print("selftest ok (no device opened)")
 
 
@@ -118,11 +125,19 @@ class Pad:
         os.close(self.fd)
 
 
-def swipe(pad, direction, fingers):
+def path(seconds, distance, back, rest):
+    """Where the fingers are at each report, in mm from the start: there, back, and resting."""
+    speed = distance / max(1, round(seconds / FRAME_S))
+    there = [distance * n / max(1, round(seconds / FRAME_S)) for n in range(1, max(1, round(seconds / FRAME_S)) + 1)]
+    steps = round(back / speed)
+    return there + [distance - back * n / steps for n in range(1, steps + 1)] + [distance - back] * round(rest / FRAME_S)
+
+
+def swipe(pad, direction, fingers, seconds=DURATION_S, distance=DISTANCE_MM, back=0, rest=0):
     if not 1 <= fingers <= 4:
         raise SystemExit("--fingers must be 1 to 4")
     dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[direction]
-    travel = DISTANCE_MM * RES
+    travel = distance * RES
     cx = W // 2 - dx * travel // 2
     cy = H // 2 - dy * travel // 2
     # fingers spread across the axis the swipe does not move along
@@ -132,7 +147,7 @@ def swipe(pad, direction, fingers):
     def pos(i, f):
         return (int(cx + dx * travel * f + offs[i] * px), int(cy + dy * travel * f + offs[i] * py))
 
-    base = int(time.time()) & 0x7FFF
+    base = int(time.time() * 10) & 0x7FFF
     # touch down
     for i in range(fingers):
         pad.send(EV_ABS, ABS_MT_SLOT, i)
@@ -148,9 +163,8 @@ def swipe(pad, direction, fingers):
     pad.syn()
     time.sleep(FRAME_S)
     # move together
-    frames = round(DURATION_S / FRAME_S)
-    for n in range(1, frames + 1):
-        f = n / frames
+    for mm in path(seconds, distance, back, rest):
+        f = mm / distance
         for i in range(fingers):
             pad.send(EV_ABS, ABS_MT_SLOT, i)
             x, y = pos(i, f)
@@ -174,6 +188,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("direction", nargs="?", choices=["up", "down", "left", "right"])
     ap.add_argument("--fingers", type=int, default=3)
+    ap.add_argument("--seconds", type=float, default=DURATION_S, help="how long the way there takes")
+    ap.add_argument("--distance", type=float, default=DISTANCE_MM, metavar="MM", help="how far, up to 60 mm")
+    ap.add_argument("--back", type=float, default=0, metavar="MM", help="then back this far, before the lift")
+    ap.add_argument("--rest", type=float, default=0, metavar="SECONDS", help="then keep the fingers there, before the lift")
+    ap.add_argument("--then", choices=["up", "down", "left", "right"], help="a second swipe right after the lift")
     ap.add_argument("--hold-device", type=float, default=0.0, metavar="SECONDS",
                     help="keep the device alive this long after the swipe (and 1 s before it)")
     ap.add_argument("--selftest", action="store_true", help="build the structs, print sizes, open nothing")
@@ -182,12 +201,17 @@ def main():
         return selftest()
     if not a.direction:
         ap.error("direction is required")
+    if not (0 < a.distance <= 60 and 0 <= a.back <= 60 and a.seconds > 0 and a.rest >= 0):
+        ap.error("--distance is 1 to 60 mm, --back 0 to 60, and the times are positive")
     if os.geteuid() != 0:
         sys.exit("run as root inside the VM")
     pad = Pad()
     try:
         time.sleep(1.0)  # let udev and the compositor pick the new device up
-        swipe(pad, a.direction, a.fingers)
+        swipe(pad, a.direction, a.fingers, a.seconds, a.distance, a.back, a.rest)
+        if a.then:
+            time.sleep(0.05)
+            swipe(pad, a.then, a.fingers, a.seconds, a.distance)
         time.sleep(a.hold_device)
     finally:
         pad.close()

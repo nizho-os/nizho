@@ -13,6 +13,7 @@
 #include <QLoggingCategory>
 #include <QPointF>
 
+#include <chrono>
 #include <string_view>
 #include <vector>
 
@@ -40,6 +41,7 @@ namespace
 using NizhoGestures::Action;
 using NizhoGestures::Choices;
 using NizhoGestures::Direction;
+using NizhoGestures::View;
 
 // Knows whether the last swipe is over. A spy sees every end, also those that never get to the filter
 // below because the screen was locked, or KWin itself took them, while the fingers were down.
@@ -59,6 +61,8 @@ public:
 
 // Stands before KWin's own gestures (GlobalShortcut in KWin's order) and behind its lock screen,
 // so a swipe on the lock screen never gets here. Swipe in decision.h says what goes on to KWin.
+// The overview is moved by KWin: it is given the swipe with four fingers that it knows, and nothing
+// in here animates anything.
 class NizhoGesturesPlugin : public KWin::Plugin, public KWin::InputEventFilter
 {
     Q_OBJECT
@@ -82,8 +86,15 @@ public:
     // KWin sees every beginning and every end. Without an update in between it does nothing.
     bool swipeGestureBegin(KWin::PointerSwipeGestureBeginEvent *event) override
     {
+        if (m_telling) {
+            return false;
+        }
         if (m_lift.seen) {
-            m_swipe.reset();
+            if (!m_swipe.isOver()) {
+                // The lift never got here, so not to KWin's gestures either. They would add the next swipe to this one.
+                m_swipe.reset();
+                forget(event->time);
+            }
             m_lift.seen = false;
         }
         const auto *manager = KWin::VirtualDesktopManager::self();
@@ -94,7 +105,24 @@ public:
 
     bool swipeGestureUpdate(KWin::PointerSwipeGestureUpdateEvent *event) override
     {
-        const auto update = m_swipe.update(event->delta.x(), event->delta.y());
+        if (m_telling) {
+            return false;
+        }
+        const auto update = m_swipe.update(event->delta.x(), event->delta.y(), view);
+        if (update.restart) {
+            forget(event->time);
+            KWin::PointerSwipeGestureBeginEvent begin{.fingerCount = update.restart, .time = event->time};
+            tell(&KWin::InputEventFilter::swipeGestureBegin, &begin);
+        }
+        if (update.moves != Direction::None) {
+            qCInfo(NIZHO_GESTURES) << "swipe -> the overview moves with the hand," << (update.moves == Direction::Up ? "up" : "down");
+        }
+        if (update.action != Action::Default && update.action != Action::Nothing) {
+            // Not from inside the event: what is done may well change what KWin does with events.
+            QMetaObject::invokeMethod(this, [action = update.action] {
+                act(action);
+            }, Qt::QueuedConnection);
+        }
         if (!update.pass) {
             return true;
         }
@@ -104,23 +132,56 @@ public:
 
     bool swipeGestureEnd(KWin::PointerSwipeGestureEndEvent *) override
     {
-        const Action action = m_swipe.end();
-        if (action != Action::Default && action != Action::Nothing) {
-            // After KWin has seen the end of the swipe too.
-            QMetaObject::invokeMethod(this, [this, action] {
-                act(action);
-            }, Qt::QueuedConnection);
+        if (!m_telling) {
+            m_swipe.end();
         }
         return false;
     }
 
-    bool swipeGestureCancelled(KWin::PointerSwipeGestureCancelEvent *) override
+    bool swipeGestureCancelled(KWin::PointerSwipeGestureCancelEvent *event) override
     {
-        m_swipe.reset();
+        if (m_telling) {
+            return false;
+        }
+        const auto back = m_swipe.cancel();
+        if (back.pass) {
+            KWin::PointerSwipeGestureUpdateEvent update{.delta = QPointF(back.dx, back.dy), .time = event->time};
+            tell(&KWin::InputEventFilter::swipeGestureUpdate, &update);
+        }
         return false;
     }
 
 private:
+    // An event of our own, the way every touchpad event takes. It is on its way inside of one, so the
+    // lock screen, which stands before us, has let that one through.
+    void tell(auto method, auto *event)
+    {
+        m_telling = true;
+        KWin::input()->processFilters(method, event);
+        m_telling = false;
+    }
+
+    // KWin drops the swipe it is in the middle of.
+    void forget(std::chrono::microseconds time)
+    {
+        KWin::PointerSwipeGestureCancelEvent cancel{.time = time};
+        tell(&KWin::InputEventFilter::swipeGestureCancelled, &cancel);
+    }
+
+    // What the overview shows, or will show when it has come to rest. Not isEffectActive(): that stays
+    // true while it closes.
+    static View view()
+    {
+        const KWin::Effect *overview = KWin::effects ? KWin::effects->findEffect(QStringLiteral("overview")) : nullptr;
+        if (!overview) {
+            return View::Missing;
+        }
+        if (overview->property("gridPartialActivationFactor").toReal() > 0.5) {
+            return View::Grid;
+        }
+        return overview->property("overviewPartialActivationFactor").toReal() > 0.5 ? View::Windows : View::Closed;
+    }
+
     void reload()
     {
         m_config->reparseConfiguration();
@@ -142,23 +203,14 @@ private:
         return NizhoGestures::actionFromName(std::string_view(word.constData(), word.size()));
     }
 
-    void act(Action action)
+    static void act(Action action)
     {
         if (!KWin::effects || KWin::effects->isScreenLocked()) {
             return;
         }
-        const QString overview = QStringLiteral("overview");
-        if (KWin::effects->isEffectActive(overview)) {
-            if (action == Action::ShowDesktop) {
-                // Not the "Overview" shortcut: that one toggles, so it would switch from the grid to
-                // the overview, or open the overview again while it is still closing.
-                const bool closed = QMetaObject::invokeMethod(KWin::effects->findEffect(overview), "deactivate");
-                qCInfo(NIZHO_GESTURES) << "swipe -> close the overview" << (closed ? "" : "failed");
-                return;
-            }
-            if (NizhoGestures::needsWindow(action)) {
-                return;
-            }
+        const View shown = view();
+        if (NizhoGestures::needsWindow(action) && (shown == View::Windows || shown == View::Grid)) {
+            return;
         }
         switch (action) {
         case Action::NextApp:
@@ -243,6 +295,7 @@ private:
     Choices m_four;
     NizhoGestures::Swipe m_swipe;
     Lift m_lift;
+    bool m_telling = false; // the event is one of ours
 };
 
 class NizhoGesturesFactory : public KWin::PluginFactory
