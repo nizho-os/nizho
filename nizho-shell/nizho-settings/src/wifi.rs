@@ -483,6 +483,9 @@ struct Inner {
     /// What it says before that is not an answer yet. False: asked, and it gave no answer.
     asked: RefCell<Option<(String, bool)>>,
     asking: Cell<bool>,
+    /// Running cable connections that were taken off the real address here. What address a cable
+    /// uses is not read, so this is kept until the connection ends.
+    still_real: RefCell<Vec<String>>,
     /// Counts the attempts to connect.
     tries: Cell<u32>,
     /// What is running now, in words.
@@ -535,6 +538,7 @@ impl Wifi {
                 turns: Cell::new(0),
                 asked: RefCell::new(None),
                 asking: Cell::new(false),
+                still_real: RefCell::default(),
                 tries: Cell::new(0),
                 busy: RefCell::new(None),
                 saving: RefCell::new(None),
@@ -847,7 +851,7 @@ impl Wifi {
         let lines: Vec<_> = read.saved.iter().flatten().map(|s| {
             let name = shown_name(&s.name);
             let now = matches!(self.saving(&s.uuid), Some(Choice::Home(_))).then_some("Saving.");
-            parts::control_saying(&name, Some(home::home_line(s.home, s.may, s.counts)).filter(|w| ![home::HOME_ON, home::HOME_OFF].contains(w)), now, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
+            parts::control_saying(&name, Some(home::home_line(s.home, s.may, s.counts, s.active)).filter(|w| ![home::HOME_ON, home::HOME_OFF].contains(w)), now, &self.home_switch(s, &format!("Home network, {name}"), &format!("k:home:{}", s.uuid), busy))
         }).collect();
         (!lines.is_empty()).then(|| parts::explained("Home network on your saved networks", Some(HOME_WORDS), lines).upcast())
     }
@@ -1103,7 +1107,15 @@ impl Wifi {
                     }
                 }
             }
-            if marked == home::Marked::Unread {
+            if let Choice::RealAddress(real) = choice {
+                let mut still = inner.still_real.borrow_mut();
+                still.retain(|other| *other != uuid);
+                if !real { still.push(uuid.clone()) }
+            }
+            // The line under the switch says it, now and at each later reading; said here only where it does not.
+            let in_line = matches!(&*inner.read.borrow(), Some(Ok(read)) if read.saved.iter().flatten().any(|s| s.uuid == uuid
+                && [home::HOME_ON_UNREAD, home::HOME_OFF_UNREAD].contains(&home::home_line(s.home, s.may, s.counts, s.active))));
+            if marked == home::Marked::Unread && !in_line {
                 inner.said.replace(Some((about, home::HOME_UNREAD.into(), false)));
             }
         });
@@ -1269,6 +1281,9 @@ impl Wifi {
             self.drop_form();
         }
 
+        if let Some(all) = &read.saved {
+            inner.still_real.borrow_mut().retain(|uuid| all.iter().any(|s| s.active && s.uuid == *uuid));
+        }
         let connecting = inner.connecting.borrow().clone();
         let said = inner.said.borrow().clone();
         let fresh = groups(&read, connecting.as_deref(), said.as_ref().and_then(|s| Some((s.0.as_deref()?, s.1.as_str(), s.2))));
@@ -1572,7 +1587,7 @@ impl Wifi {
             }
             body.push(parts::section(if n.in_use { "On this network" } else { "About this network" }, facts).upcast());
             if let Some(saved) = &saved {
-                body.push(self.choices(saved, busy));
+                body.push(self.choices(saved, read.link.as_ref(), busy));
             } else if read.saved.is_none() {
                 body.push(parts::paragraph("The saved networks could not be read.", "t-warn").upcast());
             } else if n.saved.is_none() {
@@ -1600,7 +1615,7 @@ impl Wifi {
         self.details(shape, &name, words, || {
             let mut body: Vec<gtk4::Widget> = Vec::new();
             self.report(Some(row), self.saving(&saved.uuid).is_some(), &mut body);
-            body.push(self.choices(saved, busy));
+            body.push(self.choices(saved, read.link.as_ref(), busy));
             if let Some(profile) = saved.profile.as_ref().filter(|_| !saved.wired) {
                 body.push(self.forget_button(&name, profile.clone(), busy).upcast());
             }
@@ -1622,12 +1637,23 @@ impl Wifi {
         at_home
     }
 
+    /// Whether the running connection uses the real address although a made-up one is saved.
+    fn still_real(&self, saved: &Saved, link: Option<&Link>) -> bool {
+        if !saved.active || saved.address != Some(Address::MadeUp) {
+            return false;
+        }
+        if saved.wired {
+            return self.inner.still_real.borrow().contains(&saved.uuid);
+        }
+        matches!(link, Some(Link { used_address: Some(used), card_address: Some(own), .. }) if used.eq_ignore_ascii_case(own))
+    }
+
     /// Home network and real hardware address, each saved with the network.
-    fn choices(&self, saved: &Saved, busy: bool) -> gtk4::Widget {
+    fn choices(&self, saved: &Saved, link: Option<&Link>, busy: bool) -> gtk4::Widget {
         let at_home = self.home_switch(saved, "Home network", "k:home", busy);
         let saving = self.saving(&saved.uuid);
         let now = matches!(saving, Some(Choice::Home(_))).then_some("Saving.");
-        let mut facts = vec![parts::control_saying("Home network", Some(home::home_line(saved.home, saved.may, saved.counts)), now, &at_home)];
+        let mut facts = vec![parts::control_saying("Home network", Some(home::home_line(saved.home, saved.may, saved.counts, saved.active)), now, &at_home)];
         if let Some(address) = &saved.address {
             let real = parts::switch("Use this computer's real address", match saving { Some(Choice::RealAddress(on)) => on, _ => *address == Address::Real });
             real.set_widget_name("k:real");
@@ -1639,7 +1665,7 @@ impl Wifi {
                 }
             });
             let now = matches!(saving, Some(Choice::RealAddress(_))).then_some("Saving.");
-            facts.push(parts::control_saying("Use this computer's real address", Some(&format!("{} {REAL_WORDS}", home::address_words(address, saved.wired))), now, &real));
+            facts.push(parts::control_saying("Use this computer's real address", Some(&format!("{} {REAL_WORDS}", if self.still_real(saved, link) { home::STILL_REAL } else { home::address_words(address, saved.wired) })), now, &real));
         }
         parts::section("Choices for this network", facts).upcast()
     }

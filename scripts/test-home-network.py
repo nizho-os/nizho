@@ -126,6 +126,16 @@ class HomeNetwork(unittest.TestCase):
         self.assertEqual(self.run_helper("set", WIFI, "on").returncode, 0)
         self.assertEqual(self.log().count("connection modify"), before)
 
+    def test_what_is_already_saved_is_still_asked_of_the_firewall(self):
+        self.add(WIFI[:-1] + "9", "802-11-wireless", "In use", zone="nizho-home", active="yes", devices="wlan9")
+        self.add(WIFI[:-1] + "8", "802-11-wireless", "Saved off", zone="", active="yes", devices="wlan8")
+        for card, uuid, want, ends in (("wlan9", WIFI[:-1] + "9", "on", (("nizho-home", 0), ("nizho", 3), ("", 4))),
+                                       ("wlan8", WIFI[:-1] + "8", "off", (("nizho", 0), ("nizho-home", 3), ("", 4)))):
+            for zone, code in ends:
+                self.firewall(card, zone)
+                self.assertEqual(self.run_helper("set", uuid, want).returncode, code, f"{want}, firewall says {zone!r}")
+        self.assertEqual(self.log().count("connection modify"), 0)
+
     def test_only_wifi_and_wired_can_be_home(self):
         r = self.run_helper("set", BRIDGE, "on")
         self.assertEqual(r.returncode, 1)

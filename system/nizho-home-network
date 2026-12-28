@@ -14,7 +14,8 @@
 # set   root only (through pkexec; see org.nizho.home-network.policy). Changes connection.zone with nmcli,
 #       then reapplies the connection if it is active so the change takes effect without reconnecting, and asks
 #       the firewall whether it did. Exit code 3: saved, but the running connection still counts as before, until
-#       it connects again. 4: saved, but the firewall's zone could not be read.
+#       it connects again. 4: saved, but the firewall's zone could not be read. Both also when it was saved that
+#       way already: then nothing is changed, and the firewall is still asked.
 #       Only NetworkManager connection UUIDs of Wi-Fi or wired connections are accepted. "off" only clears
 #       the zone if it is "nizho-home"; a zone the user set some other way is left alone.
 #       "on" is refused for a Wi-Fi network without a password: only its name tells it apart, and anyone
@@ -94,6 +95,16 @@ counts_as() { # uuid
     echo $now
 }
 
+# How the saved zone and the running connection agree: 0 they do, or it is not running; else as for set.
+told() { # zone-the-firewall-answered zone-saved
+    want=other; [ "$2" = "$HOME_ZONE" ] && want=home
+    case $1 in
+        -|"$want") return 0 ;;
+        unknown) echo "nizho-home-network: saved; whether this connection already counts that way could not be read" >&2; return 4 ;;
+        *) echo "nizho-home-network: saved; it takes effect the next time this network connects" >&2; return 3 ;;
+    esac
+}
+
 # Saves the zone and applies it to the connection if it is in use. 1 not saved, 3 and 4 as for set.
 change_zone() { # uuid zone
     "$NMCLI" connection modify uuid "$1" connection.zone "$2" >/dev/null 2>&1 || return 1
@@ -102,17 +113,13 @@ change_zone() { # uuid zone
     for dev in $(devices_of "$1"); do
         "$NMCLI" device reapply "$dev" >/dev/null 2>&1 || tries=1
     done
-    want=other; [ "$2" = "$HOME_ZONE" ] && want=home
     while :; do
         got=$(counts_as "$1")
-        case $got in -|"$want") return 0 ;; esac
+        told "$got" "$2" 2>/dev/null && return 0
         tries=$((tries - 1)); [ $tries -gt 0 ] || break
         sleep 0.3
     done
-    if [ "$got" = unknown ]; then
-        echo "nizho-home-network: saved; whether this connection already counts that way could not be read" >&2; return 4
-    fi
-    echo "nizho-home-network: saved; it takes effect the next time this network connects" >&2; return 3
+    told "$got" "$2"
 }
 
 do_list() {
@@ -165,8 +172,10 @@ do_set() {
                  1) die "this network has no password, or only the old WEP kind, so anyone nearby could copy it; nothing was changed" ;;
                  *) die "could not read how this network is protected; nothing was changed" ;;
              esac
-             [ "$zone" = "$HOME_ZONE" ] && return 0; new=$HOME_ZONE ;;
-        off) [ "$zone" = "$HOME_ZONE" ] || return 0; new= ;;
+             [ "$zone" != "$HOME_ZONE" ] || { told "$(counts_as "$uuid")" "$zone"; return; }
+             new=$HOME_ZONE ;;
+        off) [ "$zone" = "$HOME_ZONE" ] || { told "$(counts_as "$uuid")" "$zone"; return; }
+             new= ;;
     esac
     change_zone "$uuid" "$new"; done=$?
     [ $done != 1 ] || die "could not change the network; nothing was changed"

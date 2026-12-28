@@ -37,6 +37,9 @@ pub struct Wifi {
     pub refused: Mutex<Option<&'static str>>,
     /// Whether "Home-5G" is saved as home, and whether the running connection counts as home.
     pub home: Mutex<(bool, Option<bool>)>,
+    /// "Home-5G" is saved with, and uses, the real address; the cable is saved with it, and is in use.
+    pub real: Mutex<(bool, bool)>,
+    pub cable: Mutex<(bool, bool)>,
     /// How marking a network ends when it is not refused.
     pub marked: Mutex<Marked>,
     /// The kind of security the made-up "Hostel Block C" has now: another router can take its name.
@@ -59,7 +62,7 @@ pub struct Wifi {
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), home: Mutex::new((true, None)), marked: Mutex::new(Marked::Now), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), mute: Default::default(), back: Default::default(), tell: Mutex::default() }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), saving: Mutex::default(), refused: Mutex::default(), home: Mutex::new((true, None)), real: Mutex::default(), cable: Mutex::default(), marked: Mutex::new(Marked::Now), twin: Mutex::default(), stranger: Mutex::default(), portal: Default::default(), dead: Default::default(), asked: Default::default(), mute: Default::default(), back: Default::default(), tell: Mutex::default() }
     }
 
     fn wait(&self) {
@@ -92,20 +95,22 @@ impl Wifi {
         }
         let portal = self.view == "portal" || self.portal.load(std::sync::atomic::Ordering::SeqCst);
         let (home, counts) = *self.home.lock().unwrap();
+        let (real, cable) = (*self.real.lock().unwrap(), *self.cable.lock().unwrap());
+        let address = |real: bool| Some(if real { Address::Real } else { Address::MadeUp });
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
             uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, counts: None, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
             listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal, no_internet: self.dead.load(std::sync::atomic::Ordering::SeqCst) }),
             saved: (self.view != "nosaved").then(|| vec![
-                Saved { counts, ..saved("1", "Home-5G", false, home, !off) },
+                Saved { counts, address: address(real.0), ..saved("1", "Home-5G", false, home, !off) },
                 saved("2", "Banyan-5G", false, false, false),
-                saved("3", "Wired connection 1", true, false, false),
+                Saved { address: address(cable.0), ..saved("3", "Wired connection 1", true, false, cable.1) },
                 saved("4", "Old Library", false, false, false),
             ]),
             ids: HashMap::from([("/p/1".into(), "1".into()), ("/p/2".into(), "2".into())]),
             link: (!off).then(|| Link {
-                frequency: Some(5220), bitrate: Some(433300), used_address: Some("6E:41:0B:9C:52:D7".into()),
+                frequency: Some(5220), bitrate: Some(433300), used_address: Some(if real.1 { "00:00:5E:00:53:01" } else { "6E:41:0B:9C:52:D7" }.into()),
                 card_address: Some("00:00:5E:00:53:01".into()), interface: Some("wlan0".into()), ipv4: Some("192.0.2.24".into()), router: Some("192.0.2.1".into()),
             }),
         }

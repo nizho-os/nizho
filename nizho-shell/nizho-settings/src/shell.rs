@@ -779,7 +779,7 @@ mod tests {
         for (on, marked, counts, words, times) in [
             (false, crate::home::Marked::Later, Some(true), crate::home::HOME_STILL, 1),
             (true, crate::home::Marked::Later, Some(false), crate::home::HOME_NOT_YET, 1),
-            (false, crate::home::Marked::Unread, None, crate::home::HOME_UNREAD, 2),
+            (false, crate::home::Marked::Unread, None, crate::home::HOME_OFF_UNREAD, 1),
         ] {
             *backend.home.lock().unwrap() = (!on, Some(!on));
             again();
@@ -793,6 +793,8 @@ mod tests {
             *backend.slow.lock().unwrap() = std::time::Duration::ZERO;
             for _ in 0..7 { settle(); }
             assert_eq!(words_of(&root).matches(words).count(), times, "after a reading: {}", words_of(&root));
+            // What could not be read claims nothing about what the firewall does.
+            assert!(counts.is_some() || !words_of(&root).contains(crate::home::HOME_OFF), "{}", words_of(&root));
             // In the list of every network, where a network that is simply home or not has no line.
             if counts.is_some() {
                 choose("Settings for every network");
@@ -813,6 +815,50 @@ mod tests {
         choose("Home-5G");
         for _ in 0..4 { settle(); }
         assert!(!page.panel_view().shows_sidebar() && words_of(&root).contains(WHY), "{}", words_of(&root));
+        window.destroy();
+    }
+
+    /// Going back to a made-up address is saved at once and used at the next connection.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_real_address_is_said_until_the_connection_ends() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Wifi::new("wifi"));
+        (*backend.real.lock().unwrap(), *backend.cable.lock().unwrap()) = ((true, true), (true, true));
+        let page = wifi::Wifi::new(backend.clone());
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        for _ in 0..5 { settle(); }
+        let choose = |name: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            let row = all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| r.tooltip_text().is_some_and(|t| t == name)).unwrap_or_else(|| panic!("no row {name}"));
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        let says = |words: &str| words_of(&root).contains(words);
+        for name in ["Home-5G", "Wired connection 1"] {
+            let is = if name == "Home-5G" { &backend.real } else { &backend.cable };
+            choose(name);
+            assert!(says("Real address, the same") && !says(crate::home::STILL_REAL), "{name}");
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            is.lock().unwrap().0 = false;
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Switch>().ok()).find(|s| s.widget_name() == "k:real" && s.is_mapped()).expect("switch").set_active(false);
+            for _ in 0..6 { settle(); }
+            assert!(says(crate::home::STILL_REAL) && !says("Made-up address, kept"), "{name}: {}", words_of(&root));
+            // Connected again.
+            is.lock().unwrap().1 = false;
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::Button>().ok())
+                .find(|b| b.tooltip_text().is_some_and(|t| t == "Look for networks again")).expect("again").emit_clicked();
+            for _ in 0..6 { settle(); }
+            assert!(!says(crate::home::STILL_REAL) && says("Made-up address, kept"), "{name}: {}", words_of(&root));
+            choose(name);
+        }
         window.destroy();
     }
 

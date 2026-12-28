@@ -24,6 +24,9 @@ pub const HOME_REMOVED: &str = "Not home any more. It has no password, or only t
 pub const HOME_STILL: &str = "Saved as not home, but this connection still counts as home. Disconnect and connect again to change that.";
 pub const HOME_NOT_YET: &str = "Saved as home, but this connection does not count as home yet. Disconnect and connect again to change that.";
 pub const HOME_UNREAD: &str = "Saved, but this computer could not read whether this connection already counts that way. Disconnect and connect again to be sure.";
+/// The running connection's zone could not be read: what is saved, and nothing about what the firewall does.
+pub const HOME_ON_UNREAD: &str = "Saved as home. Whether this connection already counts that way could not be read.";
+pub const HOME_OFF_UNREAD: &str = "Saved as not home. Whether this connection already counts that way could not be read.";
 /// Company sign-in with no certificate set.
 pub const HOME_ON_UNCHECKED: &str = "Home, but no certificate is set for this network, so someone nearby could pretend to be it. Whoever runs it can give you one.";
 pub const HOME_OFF_UNCHECKED: &str = "Not home. No certificate is set for this network, so someone nearby could pretend to be it.";
@@ -46,7 +49,8 @@ pub struct Network {
     pub home: bool,
     pub active: bool,
     pub may: May,
-    /// Whether the firewall has the running connection in the home zone. None: not active, or not readable.
+    /// Whether the firewall has the running connection in the home zone. None: not active, or not readable;
+    /// `active` tells the two apart.
     pub counts: Option<bool>,
     pub name: String,
 }
@@ -135,8 +139,11 @@ pub fn home_words(home: bool, may: May) -> &'static str {
 }
 
 /// The same, when what is saved and what the running connection counts as are not the same.
-pub fn home_line(home: bool, may: May, counts: Option<bool>) -> &'static str {
+pub fn home_line(home: bool, may: May, counts: Option<bool>, active: bool) -> &'static str {
     match (home, counts) {
+        // These two say what the connection does, which nobody knows while the firewall does not answer.
+        (true, None) if active && may == May::Yes => HOME_ON_UNREAD,
+        (false, None) if active && may == May::Yes => HOME_OFF_UNREAD,
         (false, Some(true)) => HOME_STILL,
         (true, Some(false)) if may.allowed() => HOME_NOT_YET,
         _ => home_words(home, may),
@@ -197,6 +204,9 @@ pub fn address_words(address: &Address, wired: bool) -> &'static str {
         Address::Other => "Set by another program.",
     }
 }
+
+/// Said after going back to a made-up address, while the connection still uses the real one.
+pub const STILL_REAL: &str = "This connection still shows the real address. The made-up one is used the next time this network connects.";
 
 fn address_property(kind: &str) -> &'static str {
     if kind == "ethernet" { "802-3-ethernet.cloned-mac-address" } else { "802-11-wireless.cloned-mac-address" }
@@ -355,13 +365,17 @@ mod tests {
 
     #[test]
     fn what_is_saved_and_what_the_connection_counts_as_are_told_apart() {
-        assert_eq!(home_line(false, May::Yes, Some(true)), HOME_STILL);
-        assert_eq!(home_line(false, May::Removed, Some(true)), HOME_STILL);
-        assert_eq!(home_line(true, May::Yes, Some(false)), HOME_NOT_YET);
-        assert_eq!(home_line(true, May::No, Some(false)), HOME_UNSAFE);
+        assert_eq!(home_line(false, May::Yes, Some(true), true), HOME_STILL);
+        assert_eq!(home_line(false, May::Removed, Some(true), true), HOME_STILL);
+        assert_eq!(home_line(true, May::Yes, Some(false), true), HOME_NOT_YET);
+        assert_eq!(home_line(true, May::No, Some(false), true), HOME_UNSAFE);
         for (home, counts) in [(true, Some(true)), (true, None), (false, Some(false)), (false, None)] {
-            assert_eq!(home_line(home, May::Yes, counts), home_words(home, May::Yes));
+            assert_eq!(home_line(home, May::Yes, counts, counts.is_some()), home_words(home, May::Yes));
         }
+        // Connected, and the firewall did not answer: neither side is claimed.
+        assert_eq!(home_line(false, May::Yes, None, true), HOME_OFF_UNREAD);
+        assert_eq!(home_line(true, May::Yes, None, true), HOME_ON_UNREAD);
+        assert_eq!(home_line(true, May::No, None, true), HOME_UNSAFE);
         assert_eq!((marked(Some(0), ""), marked(Some(3), "x"), marked(Some(4), "x")), (Marked::Now, Marked::Later, Marked::Unread));
         assert_eq!((marked(Some(127), ""), marked(Some(1), "nizho-home-network: no")), (Marked::NotAllowed, Marked::Failed("no".into())));
     }
