@@ -5,6 +5,7 @@
 #   hp100-endgap   as hp100 plus 2 GiB free at the end
 #   small100-room  100 MiB ESP with ~60 MiB free
 #   win260/win512  normal Windows layouts, 260/512 MiB ESP, >= 45 GiB free after C:
+#   win-last       win260 without a recovery partition: the free space reaches the end of the disk
 #   two-esp        full 100 MiB ESP plus a second, empty 260 MiB ESP
 #   two-esp-roomy  win260 plus a second, empty 260 MiB ESP
 # DETERMINISTIC=1 in the environment is passed through (fixed GUIDs and content).
@@ -25,3 +26,4 @@ build win260        04 DISK_SIZE=80G ESP_MB=260
 build win512        05 DISK_SIZE=80G ESP_MB=512
 build two-esp       06 DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=
 build two-esp-roomy 07 DISK_SIZE=80G ESP_MB=260 SECOND_ESP_MB=260
+build win-last      08 DISK_SIZE=80G ESP_MB=260 GAP=last

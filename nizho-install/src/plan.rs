@@ -971,6 +971,7 @@ mod tests {
         shared("/dev/vda1", &choice("small100-room"));
         shared("/dev/vda1", &choice("win260"));
         shared("/dev/vda1", &choice("win512"));
+        shared("/dev/vda1", &choice("win-last"));
         new(&choice("two-esp"));
         shared("/dev/vda1", &choice("two-esp-roomy"));
     }
@@ -1147,9 +1148,19 @@ mod tests {
 
     #[test]
     fn validate_accepts_the_recorded_layouts() {
-        for l in ["hp100", "small100-room", "win260", "win512", "two-esp", "two-esp-roomy"] {
+        for l in ["hp100", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy"] {
             vlayout(l, &layout_rows(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
         }
+    }
+
+    #[test]
+    fn a_plan_that_leaves_the_free_area_is_refused_at_the_end_of_the_disk_too() {
+        // Windows without a recovery partition: the free area ends where the disk's usable part ends.
+        let mut r = layout_rows("win-last");
+        vlayout("win-last", &r).unwrap();
+        let root = r.iter_mut().find(|r| r.label.as_deref() == Some("nizho-root")).unwrap();
+        root.raw_size = root.raw_size.map(|n| n + disk::GRAIN_BYTES);
+        assert!(vlayout("win-last", &r).unwrap_err().contains("put nizho-root elsewhere"));
     }
 
     #[test]

@@ -10,7 +10,8 @@
 #   ESP_MB         first ESP size in MiB (default 260)
 #   ESP_FILL_MB    MiB of filler written into the ESP (default 0)
 #   HP_FILES       1 = also add an EFI/HP tree of BIOS-update/diagnostics-like files
-#   GAP            end (default: free space between C: and the recovery partition) or
+#   GAP            end (default: free space between C: and the recovery partition), last (no
+#                  recovery partition: C: is the last one, free space up to the end of the disk) or
 #                  middle (free gap between C: and a second NTFS data partition "R:" at the end)
 #   END_GAP_MB     free MiB left after the last partition (GAP=middle only, default 0)
 #   SECOND_ESP_MB  0 = none; otherwise add a second ESP of that size (partition 5)
@@ -58,7 +59,8 @@ case $GAP in
           else
             args+=(-n 4:-1G:0 -t 4:0700 -c 4:"Basic data partition R")
           fi ;;
-  *) echo "GAP must be end or middle" >&2; exit 2 ;;
+  last)   ;;
+  *) echo "GAP must be end, middle or last" >&2; exit 2 ;;
 esac
 if [ "$SECOND_ESP_MB" -gt 0 ]; then
   args+=(-n 5:0:+${SECOND_ESP_MB}M -t 5:EF00)

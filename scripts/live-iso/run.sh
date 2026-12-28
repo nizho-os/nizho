@@ -1,6 +1,6 @@
 #!/bin/bash
 # run.sh ISO OUT LAYOUT: the live ISO's end-to-end test for one disk layout (run as root, needs KVM and
-# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see scripts/esp/layouts.sh),
+# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 win-last small100-room two-esp (see scripts/esp/layouts.sh),
 # optionally with -sboff appended (Secure Boot off); or erase, erase-plain or window, which erase a whole disk (whole-disk.sh:
 # steps 2 to 5 are for the others).
 #  1. builds the layout (windows-disk.sh) with a fake Windows (the UEFI Shell, signed with a throwaway db
@@ -39,6 +39,7 @@ case "$BASE" in
   small100-room) KNOBS=(DISK_SIZE=80G ESP_MB=100 ESP_FREE_KB=62000); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win260)        KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win512)        KNOBS=(DISK_SIZE=80G ESP_MB=512); MODE=shared; NPARTS=4; PBEFORE=3 ;;
+  win-last)      KNOBS=(DISK_SIZE=80G ESP_MB=260 GAP=last); MODE=shared; NPARTS=3; PBEFORE=3 ;;
   two-esp)       KNOBS=(DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=); MODE=new; NPARTS=5; PBEFORE=5 ;;
   erase|erase-plain|window)
                  KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=erase; NPARTS=4 ;;
