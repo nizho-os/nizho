@@ -3,7 +3,7 @@
 
 use crate::privacy::{Block, Line};
 use gtk4::glib;
-use nizho_dashboard::activity::{category_label, parse_log_line, LogEvent, LOG_PATH};
+use nizho_dashboard::activity::{category_label, parse_log_line, week, LogEvent, LOG_PATH};
 use nizho_dashboard::checks::clock_text;
 
 /// The newest lines shown; the log itself can hold thousands.
@@ -42,6 +42,24 @@ pub fn day_name(at: &glib::DateTime, now: &glib::DateTime) -> String {
 /// Time of day, as the rest of the desktop writes it.
 pub fn time_of(ts: u64) -> String {
     local(ts).map(|t| clock_text(&t)).unwrap_or_else(|| "??:??".into())
+}
+
+/// What the log holds from the last 7 days, counted. Nothing while there is
+/// no log to count: that is said by the list under it.
+pub fn this_week(events: &Result<Vec<LogEvent>, String>, now: u64) -> Option<Block> {
+    let events = events.as_ref().ok().filter(|e| !e.is_empty())?;
+    let week = week(events, now);
+    let count = |title: &str, sub: &str, n: usize| Line::new(title, &n.to_string()).with_sub(sub);
+    let lines = if week.events == 0 {
+        vec![Line::new("Events recorded in the last 7 days", "None")]
+    } else {
+        vec![
+            count("Privacy events", "Everything recorded in the last 7 days", week.events),
+            count("Drift events", "A setting could not be confirmed", week.drifts),
+            count("Recovery events", "A setting was confirmed again", week.recovered),
+        ]
+    };
+    Some(Block::Section("This Week".into(), lines))
 }
 
 /// The newest events first, one section for each day.
@@ -87,6 +105,22 @@ mod tests {
         assert_eq!(days[0], ("Today".to_string(), vec!["last".to_string(), "first".to_string()]));
         assert_eq!(days[1].0, "Yesterday");
         assert_eq!(days[2].1, ["old"]);
+    }
+
+    #[test]
+    fn this_week_counts_only_what_the_log_holds() {
+        let now = 1_766_480_000;
+        let shown = |events: Vec<LogEvent>| match this_week(&Ok(events), now) {
+            Some(Block::Section(title, lines)) => (title, lines.into_iter().map(|l| (l.title, l.end)).collect::<Vec<_>>()),
+            other => panic!("{other:?}"),
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let (title, lines) = shown(vec![event(now - 8 * 86_400, "old"), event(now - 60, "a"), event(now, "b")]);
+        assert_eq!(title, "This Week");
+        assert_eq!(lines, [pair("Privacy events", "2"), pair("Drift events", "2"), pair("Recovery events", "0")]);
+        assert_eq!(shown(vec![event(now - 8 * 86_400, "old")]).1, [pair("Events recorded in the last 7 days", "None")]);
+        assert_eq!(this_week(&Ok(Vec::new()), now), None);
+        assert_eq!(this_week(&Err("denied".into()), now), None);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
 
-use nizho_dashboard::activity::{category_label, read_events, LogEvent};
+use nizho_dashboard::activity::{category_label, read_events, week, LogEvent};
 use nizho_dashboard::checks::{
     ago, checked_text, clock_text, exceptions_note, last_check_text, now_secs, setting_rows, summary_title, Row,
 };
@@ -332,32 +332,28 @@ fn weekly_report_card(all: &[LogEvent]) -> adw::PreferencesGroup {
     let now = glib::DateTime::now_local()
         .map(|d| d.to_unix() as u64)
         .unwrap_or(0);
-    let week_ago = now.saturating_sub(7 * 24 * 3600);
-    let week: Vec<&LogEvent> = all.iter().filter(|e| e.ts >= week_ago && e.ts <= now).collect();
-
-    let drifts    = week.iter().filter(|e| e.ev == "drift").count();
-    let recovered = week.iter().filter(|e| e.ev == "recovered").count();
+    let week = week(all, now);
 
     let group = adw::PreferencesGroup::new();
     group.set_title("This Week");
-    group.set_description(Some(if week.is_empty() {
+    group.set_description(Some(if week.events == 0 {
         "No event records available for the last 7 days"
     } else {
         "Recorded events · last 7 days"
     }));
 
     let stats: [(&str, &str, String, &str); 3] = [
-        ("Privacy events", "Everything recorded this week", week.len().to_string(), "view-list-symbolic"),
+        ("Privacy events", "Everything recorded this week", week.events.to_string(), "view-list-symbolic"),
         (
             "Drift events",
             "A setting stopped matching what was set",
-            drifts.to_string(),
+            week.drifts.to_string(),
             "security-high-symbolic",
         ),
         (
             "Recovery events",
             "A setting matched again",
-            recovered.to_string(),
+            week.recovered.to_string(),
             "view-refresh-symbolic",
         ),
     ];

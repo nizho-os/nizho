@@ -875,7 +875,10 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         }
     } else if open == "activity" {
         match &known.events {
-            Some(events) => body.extend(activity::blocks(events, now)),
+            Some(events) => {
+                body.extend(activity::this_week(events, now));
+                body.extend(activity::blocks(events, now));
+            }
             None => body.push(Block::Text("Reading the log.".into())),
         }
         if matches!(&known.events, Some(Ok(_))) {

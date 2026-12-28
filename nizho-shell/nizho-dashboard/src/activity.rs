@@ -36,6 +36,21 @@ pub fn category_label(cat: &str) -> String {
     }
 }
 
+/// What "This Week" counts: the events recorded in the 7 days up to now.
+#[derive(Debug, PartialEq)]
+pub struct Week {
+    pub events: usize,
+    pub drifts: usize,
+    pub recovered: usize,
+}
+
+pub fn week(all: &[LogEvent], now: u64) -> Week {
+    let from = now.saturating_sub(7 * 24 * 3600);
+    let seen = || all.iter().filter(move |e| e.ts >= from && e.ts <= now);
+    let of = |ev: &str| seen().filter(|e| e.ev == ev).count();
+    Week { events: seen().count(), drifts: of("drift"), recovered: of("recovered") }
+}
+
 #[cfg(test)]
 mod category_label_tests {
     use super::category_label;
@@ -66,5 +81,25 @@ mod quoted_names {
         assert_eq!(event.msg, r#"Unencrypted DNS is allowed on the connection "Cafe One": its setting is "no""#);
         assert_eq!((event.ts, event.cat.as_str(), event.ev.as_str()), (5, "dns", "exception"));
         assert!(parse_log_line("{\"ts\":5}").is_none() && parse_log_line("not json").is_none());
+    }
+}
+
+#[cfg(test)]
+mod week_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_last_7_days_are_counted() {
+        let now = 1_766_480_000;
+        let at = |ts: u64, ev: &str| parse_log_line(&format!(r#"{{"ts":{ts},"cat":"dns","ev":"{ev}","msg":"m"}}"#)).unwrap();
+        let all = [
+            at(now - 7 * 86_400 - 1, "drift"),
+            at(now - 7 * 86_400, "drift"),
+            at(now - 60, "recovered"),
+            at(now, "exception"),
+            at(now + 1, "recovered"),
+        ];
+        assert_eq!(week(&all, now), Week { events: 3, drifts: 1, recovered: 1 });
+        assert_eq!(week(&[], now), Week { events: 0, drifts: 0, recovered: 0 });
     }
 }
