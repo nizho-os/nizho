@@ -585,8 +585,12 @@ def say(done, total, step):
     print(f"NIZHO-PROGRESS {done} {total} {step} 2 x", flush=True)
 command = sys.argv[1]
 if command == "queue":   # the command under test, run as if it were this file, so its children are too
-    exec(compile(open(REAL).read(), __file__, "exec"), {"__name__": "__main__", "__file__": __file__})
-    sys.exit()
+    code = {"__name__": "queue", "__file__": __file__}
+    exec(compile(open(REAL).read(), __file__, "exec"), code)
+    if has("slowstart"):   # a slow computer: the runner has the lock, and has not read or written its state yet
+        start = code["Queue"].__init__
+        code["Queue"].__init__ = lambda self, lock: (time.sleep(0.3), start(self, lock))[1]
+    sys.exit(code["main"](sys.argv[1:]))
 with open(os.path.join(fake, "log"), "a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")
 if command == "size":
     while has("slowsize"): time.sleep(0.02)
@@ -726,7 +730,8 @@ class Queue(unittest.TestCase):
     def until(self, what, seconds=15):
         end = time.monotonic() + seconds
         while not what():
-            self.assertLess(time.monotonic(), end, f"waited for too long: {self.states()} {self.read('errors')}")
+            if time.monotonic() > end:   # the raw text: a test may have put a broken state there
+                self.fail(f"waited for too long: {self.read('state', 'nizho', 'first-apps.json')} {self.read('errors')}")
             time.sleep(0.02)
 
     def finish(self):
@@ -950,6 +955,7 @@ class Queue(unittest.TestCase):
 
     def test_a_broken_state_file_and_a_strangers_request_are_left_aside(self):
         os.makedirs(self.path("state", "nizho"))
+        open(self.path("slowstart"), "w").close()
         for broken in ("{", "[]", '{"apps": [1]}', '{"apps": [{"id": "org.gimp.GIMP"}]}'):
             with open(self.file("json"), "w") as f:
                 f.write(broken)
