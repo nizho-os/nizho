@@ -22,7 +22,7 @@ These come from KDE, Qt and GTK. Nizho does not write them.
 | Orca screen reader | `orca` | Yes, from the desktop on |
 | Speech engine | `speech-dispatcher`, `speech-dispatcher-espeak-ng`, `espeak-ng` | Yes |
 | Accessibility bus (AT-SPI) | `at-spi2-core`, `at-spi2-atk` | Probably yes, see below |
-| Braille | `brltty` | Probably yes, see below |
+| Braille | `brltty` | Yes. Some USB displays start it while you use the desktop, the others need a step, see [Braille displays](#braille-displays). Not tested with a real display |
 | Sticky keys, slow keys, bounce keys | Plasma, System Settings, Accessibility | Part of Plasma; not tried by us |
 | Large text | System Settings, Fonts, and display scaling | Part of Plasma; not tried by us with Nizho's own apps |
 | High contrast | A high contrast colour scheme in System Settings | Not checked; Nizho sets its own colour scheme |
@@ -36,6 +36,44 @@ The Containerfile names `orca`, `speech-dispatcher`, `espeak-ng` and `plasma-key
 ```
 rpm -q orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng at-spi2-core brltty plasma-keyboard
 ```
+
+### Braille displays
+
+**Not tested with a real display.** This is what the files in the image do; the rules were tried with pretend devices.
+
+Until you switch `brltty` on yourself, it runs only while one of the displays below is plugged in, you are signed in to the desktop, and the screen is not locked. Fedora leaves it off, also in Fedora Workstation and Fedora KDE, and has no package that starts it for a display. Nizho adds a rule for some USB displays.
+
+**Starts when you plug it in:** USB displays from Alva and Optelec, Baum, Freedom Scientific, HumanWare, and Handy Tech (Help Tech) that have the maker's own USB number and that brltty 6.8 knows. It stops when you unplug the display, lock the screen or sign out. The list is in `system/udev/72-nizho-braille.rules`.
+
+- Orca sends the text. Start it with Super+Alt+S after signing in, and check that braille is on in its preferences.
+- On the lock screen you get no braille: you type your password without it. After unlocking, Orca looks for the display again, which can take up to a minute.
+- On a text console (Ctrl+Alt+F3) it shows nothing. For that, follow the step below.
+- Installing, setup and the sign-in screen have no screen reader, so a display does not help there yet. They need a person who can see.
+
+Any USB device can say that it is one of these displays. Then `brltty` starts for it and reads what it sends, without administrator rights and only while you use the desktop. If Orca runs with braille on, that device gets the text Orca sends to a display and can press the keys a display has. To switch the automatic start off, run this and unplug the display:
+
+```
+sudo ln -s /dev/null /etc/udev/rules.d/72-nizho-braille.rules
+```
+
+To switch it on again, run `sudo rm /etc/udev/rules.d/72-nizho-braille.rules` and plug the display in.
+
+**Needs a step:** every other display, and braille on a text console. Many displays have the USB number of a common chip (CH340, CP210x, FTDI) or one that other devices use too. brltty would then also take a developer's board, so Nizho does not start it for them. The step needs the keyboard and a terminal, and someone who can read the screen or Orca's speech.
+
+1. For Bluetooth, pair the display first, in Bluetooth.
+2. Run `sudo nano /etc/brltty.conf` and add one of these lines at the end:
+
+   | Display | Line |
+   | --- | --- |
+   | Bluetooth | `braille-device bluetooth:` |
+   | USB, with a number of its own or a shared one (Orbit Reader, HIMS, Canute and others) | `braille-device usb:genericDevices=no` |
+   | USB, with a CH340, CP210x or FTDI chip | `braille-device usb:` and the driver line below. brltty can then take a board with the same chip |
+   | Serial cable | `braille-device serial:ttyS0` (or `ttyUSB0`) and the driver line below |
+
+   The driver line is `braille-driver` and two letters for the maker, for example `braille-driver ht`. The file lists them.
+3. Run `sudo systemctl enable brltty` and restart the computer. From then on brltty runs all the time with your settings and with administrator rights, also without the display, at the sign-in screen and while the screen is locked. The rule above then does nothing.
+
+To go back, run `sudo systemctl disable brltty`, take your lines out of `/etc/brltty.conf` and restart the computer.
 
 ### Packages worth deciding on
 
@@ -122,6 +160,7 @@ Whether the GTK setting follows `AnimationDurationFactor` inside a Plasma sessio
 - No high contrast scheme, large text setting or scaling was tried with Nizho's own apps.
 - The fixes were built and unit tested only. Their look and behaviour on screen were not checked.
 - Hardware was not used.
+- No braille display was connected, by USB, Bluetooth or serial cable.
 
 ## Checklist for the owner, on a booted image with Orca
 
@@ -144,5 +183,6 @@ Start Orca with Super+Alt+S, or run `orca` from a terminal. Use only the keyboar
 15. Raise the font size in System Settings, Fonts. Do Nizho apps grow? Note which do not.
 16. Turn on sticky keys in System Settings, Accessibility. Press Shift five times, then press a shortcut such as Ctrl and C one key at a time. Does it work?
 17. On a computer with a touchscreen, check that the on-screen keyboard appears in a text field.
+18. With a USB braille display from the list above: sign in, plug it in and start Orca. Does the display show what Orca says? Lock the screen: does braille stop? Unlock: does the text come back within a minute? Unplug it: does `systemctl list-units 'nizho-braille@*'` show nothing?
 
 Write down every step where Orca says nothing, says "unlabelled", or reads symbols. Those are the next fixes.

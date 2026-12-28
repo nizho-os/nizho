@@ -281,6 +281,12 @@ COPY system/nizho-rtc-mode /usr/libexec/nizho-rtc-mode
 COPY system/systemd/nizho-rtc-mode.service /usr/lib/systemd/system/nizho-rtc-mode.service
 COPY --chmod=755 system/nizho-braille-key /usr/libexec/nizho-braille-key
 COPY system/systemd/nizho-braille-key.service /usr/lib/systemd/system/nizho-braille-key.service
+# A USB braille display starts brltty while it is plugged in and someone uses the desktop (the rules file says which,
+# and why not all).
+COPY system/udev/72-nizho-braille.rules /usr/lib/udev/rules.d/72-nizho-braille.rules
+COPY system/systemd/nizho-braille@.service /usr/lib/systemd/system/nizho-braille@.service
+COPY system/tmpfiles/nizho-braille.conf /usr/lib/tmpfiles.d/nizho-braille.conf
+COPY --chmod=755 system/nizho-braille-session /usr/libexec/nizho-braille-session
 COPY system/nizho-hide-system-image /usr/libexec/nizho-hide-system-image
 COPY system/systemd/nizho-hide-system-image.service /usr/lib/systemd/system/nizho-hide-system-image.service
 # Each boot: warn (file in /run for the Updates app, and the journal) when this

@@ -1,0 +1,14 @@
+# A USB braille display starts nizho-braille@.service while it is plugged in. That runs brltty while someone uses the
+# desktop and the screen is not locked, as a user of its own that may open these devices (group brlapi).
+#
+# Only makers of braille displays that have a maker number of their own, and only the products brltty 6.8 lists for them
+# (Programs/usb_devices.c) and can find by itself. Never add a number that others share: brltty would take a developer's board. That leaves out
+# CH340, CP210x and FTDI chips, and also displays with a chip maker's or a shared number (Orbit Reader, HIMS, Canute and
+# others). docs/ACCESSIBILITY.md has the step for those, and for Bluetooth and serial ones.
+# In this order: Optelec (Alva), Baum, Freedom Scientific, HumanWare, Handy Tech.
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0798", ATTR{idProduct}=="0001|0600|0624|0640|0680", ENV{.NIZHO_BRAILLE}="$attr{idVendor}"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0904", ATTR{idProduct}=="2000|2001|2002|2007|2008|2009|2010|2011|2014|2015|2016|3000|3001|4004|4005|4007|4008|6001|6002|6003|6004|6005|6006|6007|6008|6009|600a|6011|6012|6013|6101|6102|6103", ENV{.NIZHO_BRAILLE}="$attr{idVendor}"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0f4e", ATTR{idProduct}=="0100|0111|0112|0114", ENV{.NIZHO_BRAILLE}="$attr{idVendor}"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1c71", ATTR{idProduct}=="c004|c005|c006|c00a|c021|c101|c104|c111|c114|c121|c124|c131|c141|ce01|ce04", ENV{.NIZHO_BRAILLE}="$attr{idVendor}"
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1fe4", ATTR{idProduct}=="0003|0044|0054|0055|0061|0064|0074|0081|0082|0083|0084|0086|0087|008a|008b|0092|0093|0094|0096|0097|009a|009c|00a4|00a6|00a8", ENV{.NIZHO_BRAILLE}="$attr{idVendor}"
+ENV{.NIZHO_BRAILLE}!="", GROUP="brlapi", MODE="0660", TAG+="systemd", ENV{SYSTEMD_ALIAS}="/nizho/braille/$attr{idVendor}", ENV{SYSTEMD_WANTS}+="nizho-braille@$attr{idVendor}.service"

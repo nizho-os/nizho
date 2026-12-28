@@ -1,0 +1,52 @@
+[Unit]
+Description=Braille display from USB maker %i
+Documentation=man:brltty(1)
+# Started by 72-nizho-braille.rules when the display is plugged in, stopped when it is unplugged.
+BindsTo=nizho-braille-%i.device
+After=nizho-braille-%i.device
+# A device that makes brltty fail gets five tries in five minutes, not endless ones.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+# Someone who switched on brltty.service has their own settings; two would fight over the display.
+ExecCondition=/bin/sh -c '! systemctl -q is-enabled brltty.service && ! systemctl -q is-active brltty.service'
+# Any USB device can give a braille maker's number. So: only while someone uses the desktop and it is not locked
+# (nizho-braille-session), this maker's USB devices only, no text console (it neither reads nor types there),
+# and no network port. Orca gives it the text; polkit lets in the programs of the session in front.
+ExecStart=/usr/libexec/nizho-braille-session /usr/bin/brltty --no-daemon --braille-driver=auto --braille-device=usb:vendor=0x%i \
+    --screen-driver=no --speech-driver=no --api-parameters=auth=polkit,host=:0 --writable-directory=%t/nizho-braille-%i --updatable-directory=%t/nizho-braille-%i
+Restart=on-failure
+RestartSec=5s
+# Not root. The user exists only while this runs, and has this name because brlapi's polkit action asks for it.
+DynamicUser=yes
+User=brltty
+# The rules file gives the display to this group. It opens nothing else in /dev.
+SupplementaryGroups=brlapi
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+RuntimeDirectory=nizho-braille-%i
+ReadWritePaths=/var/lib/BrlAPI
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+TasksMax=32
