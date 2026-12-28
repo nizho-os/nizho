@@ -17,6 +17,14 @@ use apps::{len, Reach, Size};
 
 const APP_ID: &str = "org.nizho.welcome";
 
+/// Starts another app, which goes on by itself. When it is closed it would stay in the list of processes as
+/// "defunct" for as long as this window is open; the thread takes it off.
+fn start(app: &mut std::process::Command) -> std::io::Result<()> {
+    let mut app = app.spawn()?;
+    std::thread::spawn(move || app.wait());
+    Ok(())
+}
+
 fn marker_path() -> PathBuf {
     let mut p = glib::user_data_dir();
     p.push("nizho");
@@ -241,7 +249,7 @@ impl Ui {
         self.second.append(&label("More apps are in ", &["fa-body", "fa-quiet"]));
         let link = self.link("App Library", "library");
         link.connect_clicked(|_| {
-            let _ = std::process::Command::new(APP_LIBRARY).spawn();
+            let _ = start(&mut std::process::Command::new(APP_LIBRARY));
         });
         self.second.append(&link);
         self.second.append(&label(".", &["fa-body", "fa-quiet"]));
@@ -1323,6 +1331,33 @@ mod tests {
             });
         });
         app.run_with_args::<&str>(&[]);
+    }
+
+    /// An app that was closed used to stay in the list of processes until this window closed too.
+    #[test]
+    fn an_app_that_was_closed_leaves_nothing_behind() {
+        let note = std::env::temp_dir().join(format!("nizho-welcome-start-{}", std::process::id()));
+        // By its full path: another test (lookup.rs) changes PATH while this one runs.
+        start(std::process::Command::new("/bin/sh").args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&note)).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let gone = loop {
+            let pid = std::fs::read_to_string(&note).unwrap_or_default();
+            if pid.ends_with('\n') && !Path::new("/proc").join(pid.trim()).exists() {
+                break true;
+            }
+            if std::time::Instant::now() > until {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let _ = std::fs::remove_file(&note);
+        assert!(gone, "the closed app is still in the list of processes");
+        assert!(start(&mut std::process::Command::new("/nonexistent/app")).is_err());
+        // No other place in this program starts an app and forgets about it.
+        for code in [include_str!("main.rs"), include_str!("network.rs"), include_str!("tip.rs"), include_str!("apps.rs"), include_str!("lookup.rs")] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            assert_eq!(code.matches(".spawn()").count(), code.matches("app.spawn()?").count());
+        }
     }
 
     #[test]

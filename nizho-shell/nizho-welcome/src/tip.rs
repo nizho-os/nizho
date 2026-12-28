@@ -114,7 +114,7 @@ fn fill(window: &adw::ApplicationWindow, done: bool) {
     let end = if done {
         let shut = close.clone();
         foot.append(&button("See all gestures", "tip-quiet", move || {
-            let _ = Command::new("nizho-settings").args(["--page", "Devices/touchpad"]).spawn();
+            let _ = crate::start(Command::new("nizho-settings").args(["--page", "Devices/touchpad"]));
             shut();
         }));
         button("Done", "tip-done", close)

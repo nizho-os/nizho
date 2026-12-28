@@ -214,7 +214,7 @@ pub fn signal_icon(signal: u8) -> &'static str {
 }
 
 fn open_settings() {
-    let _ = std::process::Command::new(SETTINGS).args(SETTINGS_PAGE).spawn();
+    let _ = crate::start(std::process::Command::new(SETTINGS).args(SETTINGS_PAGE));
 }
 
 fn text(words: &str, classes: &[&str]) -> gtk4::Label {
@@ -1230,7 +1230,7 @@ mod tests {
     fn a_password_never_reaches_a_command_line_or_a_log() {
         let code = include_str!("network.rs").split("#[cfg(test)]").next().unwrap();
         assert_eq!(code.matches("Command::new").count(), 1);
-        assert!(code.contains("Command::new(SETTINGS).args(SETTINGS_PAGE).spawn()"));
+        assert!(code.contains("start(std::process::Command::new(SETTINGS).args(SETTINGS_PAGE))"));
         // The only address handed to the browser is NetworkManager's own sign-in page.
         assert_eq!(code.matches("launch_default_for_uri").count(), 1);
         for way_out in ["print!", "println!", "eprint!", "g_message", "g_warning", "g_debug", "log::", "tracing::", "dbg!", "env::set_var"] {

@@ -191,7 +191,7 @@ mod tests {
     }
 
     /// The real lookup with a stand-in for `nizho` whose size call hangs: the call that a new pick
-    /// ends has no say any more. The only test that runs a program or a main loop.
+    /// ends has no say any more. The only test that runs a main loop or changes PATH.
     #[test]
     fn a_size_call_that_a_new_pick_ended_says_nothing() {
         use std::os::unix::fs::PermissionsExt;
