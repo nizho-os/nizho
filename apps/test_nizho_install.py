@@ -176,6 +176,13 @@ class Permissions(unittest.TestCase):
         self.assertEqual(len(wide), 1)
         self.assertTrue(wide[0].endswith("(only in some sessions)"))
 
+    def test_a_plain_grant_in_front_of_its_condition_is_not_a_full_one(self):
+        _, wide, narrow = self.said("[Context]\ndevices=all;if:all:!has-input-device;\n")
+        self.assertEqual(len(wide) + len(narrow), 1)
+        self.assertTrue((wide + narrow)[0].endswith("(only in some sessions)"))
+        _, wide, narrow = self.said("[Context]\ndevices=if:all:!has-input-device;all;\n")
+        self.assertFalse((wide + narrow)[-1].endswith("(only in some sessions)"))
+
     def test_parts_that_grant_nothing_are_no_access(self):
         body = ("[Application]\nname=org.x.Y\nruntime=org.x.Platform/x86_64/1\n\n[Context]\nsockets=!x11;\n"
                 "unset-environment=FOO;\n\n[Environment]\nA=b\n\n[Extension org.x.Y.Plugin]\ndirectory=p\n\n[X-DConf]\nmigrate-path=/a/\n")

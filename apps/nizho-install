@@ -109,8 +109,13 @@ def _opts(value):
 
 
 def _granted(value):
-    """The items of a permission list that are granted: (name, only under a condition)."""
-    for item in _opts(value):
+    """The items of a permission list that are granted: (name, only under a condition).
+
+    Flatpak writes `all;if:all:condition`: the plain item in front is there for its older versions,
+    and the condition after it is the one that counts.
+    """
+    items = list(_opts(value))
+    for at, item in enumerate(items):
         if item.startswith("!"):
             continue
         if item.startswith("if:"):
@@ -119,7 +124,7 @@ def _granted(value):
                 continue
             yield (parts[1] if len(parts) == 3 else item), True
         else:
-            yield item, False
+            yield item, any(later.startswith(f"if:{item}:") for later in items[at + 1:])
 
 
 def _unknown(what):

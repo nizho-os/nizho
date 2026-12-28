@@ -80,7 +80,7 @@ fn groups(connected: &str) -> Vec<Group> {
     let long = connected != "Kaveri-5G";
     let nearby = vec![
         network("banyan", "wifi-high", "strong signal", if long { "Sri Lakshmi Vilas Residency Guest 1st" } else { "Banyan-5G" }, Some("Saved"), true),
-        network("kaapi", "wifi-high", "strong signal", if long { "காவேரி விருந்தினர் இல்லம்" } else { "Filter Kaapi Guest" }, Some("Open"), false),
+        network("kaapi", "wifi-high", "strong signal", if long { "பூங்கா விருந்தினர் இல்லம்" } else { "Filter Kaapi Guest" }, Some("Open"), false),
         network("hostel", "wifi-medium", "medium signal", "Hostel Block C", None, true),
         network("nila", "wifi-medium", "medium signal", "Nila-2G", None, true),
         network("print", "wifi-low", "weak signal", "Print room", None, true),
