@@ -18,7 +18,11 @@ def run(*a, text=True):
     return subprocess.run(a, check=True, capture_output=True, text=text).stdout
 
 # sfdisk json: nodes /dev/vdaN, device /dev/vda, no scratch paths
-raw = run("sfdisk", "--json", img)
+with open(img, "rb") as f:
+    f.seek(4096)
+    ss = 4096 if f.read(8) == b"EFI PART" else 512
+# Only sfdisk from util-linux 2.41 or later can be told the sector size; it is not needed for 512.
+raw = run("sfdisk", *(["--sector-size", "4096"] if ss == 4096 else []), "--json", img)
 pt = json.loads(raw)["partitiontable"]
 pt["device"] = "/dev/vda"
 for p in pt["partitions"]:
@@ -31,11 +35,9 @@ esps = []
 for p in pt["partitions"]:
     if p["type"].upper() != ESP:
         continue
-    n = p["node"][len("/dev/vda"):]
-    info = run("sgdisk", "-i", n, img)
-    partuuid = re.search(r"unique GUID: (\S+)", info).group(1).lower()
-    name = re.search(r"Partition name: '(.*)'", info).group(1)
-    off = p["start"] * 512
+    partuuid = p["uuid"].lower()
+    name = p.get("name", "")
+    off = p["start"] * ss
     spec = f"{img}@@{off}"
     free = int(re.sub(r"\D", "", [l for l in run("mdir", "-i", spec, "::").splitlines() if "bytes free" in l][0]))
     files = {}
@@ -47,7 +49,7 @@ for p in pt["partitions"]:
         data = subprocess.run(["mtype", "-i", spec, "::" + path], check=True, capture_output=True).stdout
         files[path] = hashlib.sha256(data).hexdigest()
     esps.append({"node": p["node"], "partuuid": partuuid, "name": name,
-                 "size_bytes": p["size"] * 512, "free_bytes": free,
+                 "size_bytes": p["size"] * ss, "free_bytes": free,
                  "files": dict(sorted(files.items()))})
 with open(base + ".esps.json", "w") as f:
     json.dump(esps, f, indent=2); f.write("\n")

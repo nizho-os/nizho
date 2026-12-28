@@ -13,21 +13,23 @@
 # Prints one result line per check; exits 1 if any partition, block or file changed.
 set -euo pipefail
 cmd=$1; f=$2; before=$3
+. "$(dirname "$0")/parts.sh"
+SS=$(sector_size "$f")
 
 esp_files() { # FILE START-SECTOR: "path sha256" per file on the FAT partition, sorted
-  local o=$(($2 * 512))
+  local o=$(($2 * SS))
   { mdir -i "$1@@$o" -/ -b :: 2>/dev/null | grep -v '/$' || true; } | while read -r p; do
     echo "${p#::/} $(mtype -i "$1@@$o" "$p" | sha256sum | cut -c1-64)"
   done | sort
 }
-is_esp() { sgdisk -i "$2" "$1" | grep -qi 'Partition GUID code: C12A7328'; }
-first_sector() { sgdisk -i "$2" "$1" | awk '/First sector/ {print $3}'; }
-sectors() { sgdisk -i "$2" "$1" | awk '/Partition size/ {print $3}'; }
-range_sha() { dd if="$1" bs=512 skip="$2" count="$3" status=none | sha256sum | cut -c1-64; }
+is_esp() { gpt -i "$2" "$1" | grep -qi 'Partition GUID code: C12A7328'; }
+first_sector() { gpt -i "$2" "$1" | awk '/First sector/ {print $3}'; }
+sectors() { gpt -i "$2" "$1" | awk '/Partition size/ {print $3}'; }
+range_sha() { dd if="$1" bs="$SS" skip="$2" count="$3" status=none | sha256sum | cut -c1-64; }
 
 if [ "$cmd" = snapshot ]; then
   n=$4
-  { for p in $(seq "$n"); do echo "== $p"; sgdisk -i "$p" "$f"; done; echo "== end"; } > "$before"
+  { for p in $(seq "$n"); do echo "== $p"; gpt -i "$p" "$f"; done; echo "== end"; } > "$before"
   : > "$before.esps"
   for p in $(seq "$n"); do
     is_esp "$f" "$p" || continue
@@ -40,7 +42,7 @@ fi
 
 mode=$4; n=$5; vendor=$6; bad=0
 for p in $(seq "$n"); do
-  if [ "$(sgdisk -i "$p" "$f")" != "$(sed -n "/^== $p\$/,/^== /p" "$before" | sed '1d;$d')" ]; then
+  if [ "$(gpt -i "$p" "$f")" != "$(sed -n "/^== $p\$/,/^== /p" "$before" | sed '1d;$d')" ]; then
     echo "partition $p CHANGED"; bad=1
   fi
 done
@@ -50,7 +52,7 @@ while read -r off sum; do
   [ "$(dd if="$f" bs=1M skip=$((off / 1048576)) count=1 status=none | sha256sum | cut -c1-64)" = "$sum" ] \
     || { echo "data block at $off CHANGED"; bad=1; }
 done < "$f.sums"
-o=$((2048 * 512))
+o=1048576
 got=$(mtype -i "$f@@$o" ::EFI/Microsoft/Boot/bootmgfw.efi | sha256sum | cut -c1-64)
 [ "$got" = "$(awk '/^bootmgfw/ {print $2}' "$f.sums")" ] || { echo "bootmgfw.efi CHANGED"; bad=1; }
 
@@ -61,7 +63,7 @@ if [ "$mode" = new ]; then
   done < "$before.esps"
   [ $bad = 0 ] && echo "other ESPs byte-identical (${nodes# })"
 else
-  esp_files "$f" 2048 > "$before.files-after"
+  esp_files "$f" $((1048576 / SS)) > "$before.files-after"
   python3 -I - "$before.files-1" "$before.files-after" "$vendor" <<'PY' || bad=1
 import sys
 def load(p):
