@@ -16,6 +16,7 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`TESTING.md`](TESTING.md) | **How we verify** — doctrine, QA harnesses, budgets |
 | [`EVIDENCE.md`](EVIDENCE.md) | **How claims are labelled** — status, test kind, build family |
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
+| [`LEFT-OUT-PARTS.md`](LEFT-OUT-PARTS.md) | **When a part of ours no longer fits Fedora or KDE** — it is left out and updates go on |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **Proposal**: changing the image signing key (not implemented) |
 | [`RELEASE-GATE.md`](RELEASE-GATE.md) | **Proposal**: testing an image before it becomes `latest` (not implemented) |
 | [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **The exit list for DP1**, which was never filled in |

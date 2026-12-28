@@ -49,6 +49,15 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ]),
 ];
 
+/// What a key does in this version of Nizho; None when the part it opens is missing from it.
+fn here<'a>(key: &str, desc: &'a str, out: impl Fn(&str) -> bool) -> Option<&'a str> {
+    match key {
+        "Meta + Alt + C" | "Meta + Alt + E" if out("wheel") => None,
+        "Meta + V" if out("clipboard-paste") || out("paste-program") => Some("Clipboard history; pick an item to copy it again"),
+        _ => Some(desc),
+    }
+}
+
 fn main() {
     let app = adw::Application::builder().application_id(APP_ID).build();
     nizho_shell_common::app::activate_once(&app, build_ui);
@@ -97,6 +106,7 @@ fn build_ui(app: &adw::Application) {
         let group = adw::PreferencesGroup::new();
         group.set_title(section);
         for (key, desc) in *binds {
+            let Some(desc) = here(key, desc, nizho_shell_common::left_out::is_out) else { continue };
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
             row.set_title(desc);
@@ -131,4 +141,24 @@ fn build_ui(app: &adw::Application) {
 
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_of_a_missing_part_are_not_listed() {
+        let shown = |missing: &'static [&'static str]| -> Vec<(&str, &str)> {
+            HOTKEYS.iter().flat_map(|(_, binds)| binds.iter())
+                .filter_map(|(key, desc)| here(key, desc, |id| missing.contains(&id)).map(|d| (*key, d))).collect()
+        };
+        let all = shown(&[]);
+        assert_eq!(all.len(), HOTKEYS.iter().map(|(_, binds)| binds.len()).sum::<usize>());
+        assert_eq!(shown(&["dock"]), all);
+        assert_eq!(shown(&["wheel"]), all.iter().filter(|(_, d)| !d.contains("wheel")).copied().collect::<Vec<_>>());
+        for part in [&["clipboard-paste"], &["paste-program"]] {
+            assert!(shown(part).contains(&("Meta + V", "Clipboard history; pick an item to copy it again")));
+        }
+    }
 }

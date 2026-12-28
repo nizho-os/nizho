@@ -2,7 +2,7 @@
 # Make KDE's clipboard history (Meta + V) paste the picked item: patch-popup.sh [MODULE_DIR]
 # The popup is QML inside Plasma. One line is changed so that picking an item also starts
 # nizho-paste. Plasma prefers the copy compiled into its library, so that preference goes too.
-# If a Plasma update changes these lines, this fails and the image is not built.
+# If a Plasma update changes these lines, this fails and nizho-part puts KDE's popup back.
 set -eu
 dir=${1:-/usr/lib64/qt6/qml/org/kde/plasma/private/clipboard}
 popup=$dir/KlipperPopup.qml

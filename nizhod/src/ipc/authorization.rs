@@ -27,6 +27,18 @@ pub async fn check(conn: &Connection, header: &Header<'_>) -> zbus::fdo::Result<
     check_sender(conn, sender.as_str(), interactive, Duration::from_secs(60)).await
 }
 
+/// Refuses every caller that is not root. The bus says who sent the message.
+pub async fn root_only(conn: &Connection, header: &Header<'_>) -> zbus::fdo::Result<()> {
+    let sender = header.sender().ok_or_else(|| denied("Missing authenticated bus sender"))?.to_owned();
+    let user = tokio::time::timeout(Duration::from_secs(5), async {
+        zbus::fdo::DBusProxy::new(conn).await?.get_connection_unix_user(sender.into()).await
+    }).await;
+    match user {
+        Ok(Ok(0)) => Ok(()),
+        _ => Err(denied("Only for the system itself")),
+    }
+}
+
 fn denied(message: &str) -> zbus::fdo::Error {
     zbus::fdo::Error::AccessDenied(message.into())
 }
@@ -183,6 +195,70 @@ mod tests {
         }
     }
 
+    /// A private bus with the rules a system bus has, the shipped file for nizhod, and the right
+    /// for this test to own the name. `root` is written into the file in place of the user root.
+    fn system_like_bus(tag: &str, me: &str, root: &str) -> (TestBus, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("nizhod-policy-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shipped = include_str!("../../org.nizho.nizhod.conf");
+        assert_eq!(shipped.matches("<policy user=\"root\">").count(), 1);
+        std::fs::write(dir.join("nizhod.conf"), shipped.replace("<policy user=\"root\">", &format!("<policy user=\"{root}\">"))).unwrap();
+        std::fs::write(dir.join("bus.conf"), format!(
+            "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
+             <busconfig><listen>unix:tmpdir={0}</listen>\n\
+             <policy context=\"default\"><allow user=\"*\"/><deny own=\"*\"/><deny send_type=\"method_call\"/><allow send_type=\"signal\"/>\n\
+             <allow send_requested_reply=\"true\" send_type=\"method_return\"/><allow send_requested_reply=\"true\" send_type=\"error\"/>\n\
+             <allow receive_type=\"method_call\"/><allow receive_type=\"method_return\"/><allow receive_type=\"error\"/><allow receive_type=\"signal\"/>\n\
+             <allow send_destination=\"org.freedesktop.DBus\"/></policy>\n\
+             <policy user=\"{me}\"><allow own=\"org.nizho.nizhod\"/></policy>\n\
+             <include>nizhod.conf</include></busconfig>\n", dir.display())).unwrap();
+        let mut bus = TestBus(Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", dir.join("bus.conf").display())).args(["--nofork", "--print-address=1"])
+            .env_remove("XDG_RUNTIME_DIR").stdout(Stdio::piped()).spawn().expect("private test bus"));
+        let mut address = String::new();
+        BufReader::new(bus.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        (bus, address.trim().to_string(), dir)
+    }
+
+    #[tokio::test]
+    async fn only_root_can_ask_for_a_recheck() {
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").unwrap().uid();
+        if uid == 0 { eprintln!("run by root: nothing to refuse"); return; }
+        let me = uid.to_string();
+        // The shipped file first. Then the same file with this user in root's place, so the bus
+        // lets the call through and nizhod itself has to refuse it.
+        for (tag, root, by_the_bus) in [("shipped", "root", true), ("passed", me.as_str(), false)] {
+            let (bus, address, dir) = system_like_bus(tag, &me, root);
+            let recheck = Arc::new(tokio::sync::Notify::new());
+            let server = zbus::connection::Builder::address(address.as_str()).unwrap()
+                .name("org.nizho.nizhod").unwrap()
+                .serve_at("/org/nizho/nizhod", super::super::NizhodIface {
+                    state: Arc::new(tokio::sync::RwLock::new(crate::state::NizhodState::default())),
+                    enforcers: Arc::new(Vec::new()),
+                    enforcement_lock: Arc::new(tokio::sync::Mutex::new(())),
+                    authorization_lock: tokio::sync::Mutex::new(()),
+                    recheck: recheck.clone(),
+                }).unwrap().build().await.unwrap();
+            let client = zbus::connection::Builder::address(address.as_str()).unwrap().build().await.unwrap();
+            let call = |interface: &'static str, member: &'static str| {
+                let client = client.clone();
+                async move { client.call_method(Some("org.nizho.nizhod"), "/org/nizho/nizhod", Some(interface), member, &()).await }
+            };
+            let error = call("org.nizho.nizhod", "Recheck").await.unwrap_err().to_string();
+            assert!(error.contains("org.freedesktop.DBus.Error.AccessDenied"), "{tag}: {error}");
+            assert_eq!(error.contains("Only for the system itself"), !by_the_bus, "{tag}: {error}");
+            // A call that names no interface is refused as well.
+            let bare = client.call_method(Some("org.nizho.nizhod"), "/org/nizho/nizhod", None::<&str>, "Recheck", &()).await;
+            assert!(bare.is_err(), "{tag}");
+            // Nothing was asked for, and what everybody may do still works.
+            assert!(tokio::time::timeout(Duration::from_millis(50), recheck.notified()).await.is_err(), "{tag}");
+            assert!(call("org.freedesktop.DBus.Introspectable", "Introspect").await.is_ok(), "{tag}");
+            drop((server, bus));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn checks_actual_caller_and_denies_challenge_or_missing_authority() {
         // An isolated bus and fake authority. No host bus or real enforcer runs.
@@ -227,6 +303,7 @@ mod tests {
                     enforcers: Arc::new(vec![Box::new(FakeEnforcer(mutations.clone()))]),
                     enforcement_lock: Arc::new(tokio::sync::Mutex::new(())),
                     authorization_lock: tokio::sync::Mutex::new(()),
+                    recheck: Arc::new(tokio::sync::Notify::new()),
                 },
             )
             .unwrap()

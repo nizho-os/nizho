@@ -1,0 +1,96 @@
+#!/bin/bash
+# nizho-wallpaper-still: when this version of Nizho has no moving wallpaper (docs/LEFT-OUT-PARTS.md), Plasma would show
+# an empty desktop and its own lock screen picture to everyone who uses it. This gives them Nizho's still picture, and
+# the moving one again once a later version has it.
+#
+# Runs before Plasma starts (system/plasma-env/nizho-wallpaper.sh) and only changes settings of this account.
+# What it replaced is kept in ~/.config/nizho/wallpaper-still, a line for each desktop: its number in Plasma's settings, or "lock", and the picture that was stored there for KDE's picture wallpaper. A
+# desktop or lock screen that has another picture by then keeps it.
+set -u
+MOVING=com.github.zzag.dynamic
+STILL=org.kde.image
+PLUGIN_DIR=${NIZHO_WALLPAPER_PLUGIN_DIR:-/usr/share/plasma/wallpapers/$MOVING}
+[ -n "${HOME:-}" ] || exit 0
+CFG=$HOME/.config
+APPLETSRC=$CFG/plasma-org.kde.plasma.desktop-appletsrc
+LOCK=$CFG/kscreenlockerrc
+NOTE=$CFG/nizho/wallpaper-still
+
+if [ -d "$PLUGIN_DIR" ]; then
+    [ -s "$NOTE" ] || exit 0
+    to=moving
+else
+    grep -qsx -e "wallpaperplugin=$MOVING" "$APPLETSRC" || grep -qsx -e "WallpaperPlugin=$MOVING" "$LOCK" || exit 0
+    to=still
+fi
+look=Dark
+[ "$(cat "$CFG/nizho-look" 2>/dev/null)" = light ] && look=Light
+picture=file:///usr/share/wallpapers/Nizho-$look
+
+tmp=
+trap '[ -z "$tmp" ] || rm -f "$tmp" "$tmp.note"; exit 0' EXIT TERM INT HUP
+mkdir -p "$CFG/nizho" || exit 0
+[ -e "$NOTE" ] || : > "$NOTE" || exit 0
+
+if [ -s "$APPLETSRC" ]; then
+    # A copy in the same folder, renamed into place: a power cut leaves the old file or the new.
+    file=$(readlink -f "$APPLETSRC") && tmp=$(mktemp "$file.nizho-XXXXXX") || exit 0
+    LC_ALL=C awk -v to="$to" -v moving="$MOVING" -v still="$STILL" -v picture="$picture" -v note="$tmp.note" '
+        # First the note, then the settings twice: what each desktop shows, then the new file.
+        FILENAME == ARGV[1] { at = index($0, "\t"); if (at) { id = substr($0, 1, at - 1); noted[id] = 1; before[id] = substr($0, at + 1) } next }
+        FNR == 1 { pass++; id = part = "" }
+        /^\[/ {
+            finish()
+            id = part = ""
+            if (match($0, /^\[Containments\]\[[0-9]+\]/)) { part = substr($0, RLENGTH + 1); id = substr($0, 16, RLENGTH - 16) }
+            here = part == "[Wallpaper][" still "][General]"
+        }
+        pass == 1 && id != "" && part == "" && /^wallpaperplugin=/ { kind[id] = substr($0, 17) }
+        pass == 1 && here && /^Image=/ { image[id] = substr($0, 7) }
+        pass == 1 { next }
+        FNR == 1 {
+            for (i in kind) {
+                if (to == "still" && kind[i] == moving) { change[i] = 1; put[i] = picture; before[i] = image[i]; noted[i] = 1 }
+                if (to == "moving" && noted[i] && kind[i] == still && image[i] ~ /^file:\/\/\/usr\/share\/wallpapers\/Nizho-(Dark|Light)\/?$/) { change[i] = 1; put[i] = before[i] }
+            }
+            if (/^\[/ && here && change[id]) open_ = 1
+        }
+        /^\[/ { open_ = here && change[id]; if (open_) seen[id] = 1; print; next }
+        change[id] && part == "" && /^wallpaperplugin=/ { print "wallpaperplugin=" (to == "still" ? still : moving); next }
+        open_ && /^Image=/ { next }
+        open_ && /^$/ { finish() }
+        { print }
+        function finish() { if (pass == 2 && open_) { if (put[id] != "") print "Image=" put[id]; open_ = 0 } }
+        END {
+            finish()
+            for (i in change) if (!seen[i] && put[i] != "") printf "\n[Containments][%s][Wallpaper][%s][General]\nImage=%s\n", i, still, put[i]
+            printf "" > note
+            for (i in noted) if (to == "still" && i != "lock") printf "%s\t%s\n", i, before[i] > note
+        }' "$NOTE" "$file" "$file" > "$tmp" && [ -s "$tmp" ] || exit 0
+    if ! cmp -s "$file" "$tmp"; then
+        grep "^lock	" "$NOTE" >> "$tmp.note"
+        # Going to the still picture the note is written first, going back it is taken away last.
+        [ "$to" = moving ] || cp "$tmp.note" "$NOTE" || exit 0
+        chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file" || exit 0
+    fi
+fi
+
+lock() { kwriteconfig6 --file "$LOCK" --group Greeter "$@"; }
+now=$(kreadconfig6 --file "$LOCK" --group Greeter --key WallpaperPlugin 2>/dev/null)
+image=$(kreadconfig6 --file "$LOCK" --group Greeter --group Wallpaper --group $STILL --group General --key Image 2>/dev/null)
+if [ "$to" = still ] && [ "$now" = $MOVING ]; then
+    grep -q "^lock	" "$NOTE" || printf 'lock\t%s\n' "$image" >> "$NOTE"
+    lock --group Wallpaper --group $STILL --group General --key Image -- "$picture" && lock --key WallpaperPlugin $STILL
+elif [ "$to" = moving ]; then
+    if was=$(grep "^lock	" "$NOTE") && [ "$now" = $STILL ]; then
+        case $image in
+            file:///usr/share/wallpapers/Nizho-Dark | file:///usr/share/wallpapers/Nizho-Light)
+                was=${was#lock	}
+                if [ -n "$was" ]; then lock --group Wallpaper --group $STILL --group General --key Image -- "$was"
+                else lock --group Wallpaper --group $STILL --group General --key Image --delete; fi
+                lock --key WallpaperPlugin $MOVING ;;
+        esac
+    fi
+    rm -f "$NOTE"
+fi
+exit 0

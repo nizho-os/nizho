@@ -29,6 +29,14 @@ on:
   schedule:
     - cron: "17 3 * * 1"   # weekly, to pick up Fedora security updates
   workflow_dispatch:
+    inputs:
+      publish_anyway:
+        description: "Publish even if parts of Nizho are missing that the published version has (docs/LEFT-OUT-PARTS.md)"
+        type: boolean
+        default: false
+      break_parts:
+        description: "Only on test/** branches: spoil these parts on purpose (ids from system/build/parts.tsv, or all). Leave empty"
+        default: ""
 
 concurrency:
   group: image-${{ github.ref }}
@@ -47,6 +55,8 @@ jobs:
     timeout-minutes: 300
     # main -> release, test/** -> candidate, anything else (pull requests, other
     # branches) -> no environment, so no signing key is reachable.
+    outputs:
+      left_out: ${{ steps.left-out.outputs.left_out }}
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || (startsWith(github.ref, 'refs/heads/test/') && 'candidate' || '') }}
     steps:
       - name: Refuse to publish without the signing key
@@ -68,17 +78,45 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
+      # What was typed goes through a variable, never into the script itself.
+      - name: Check what was asked for
+        if: inputs.break_parts
+        env:
+          BREAK_PARTS: ${{ inputs.break_parts }}
+        run: python3 -I scripts/release/left_out.py asked
+
       - name: Build
+        env:
+          BREAK_PARTS: ${{ inputs.break_parts }}
         run: |
           sudo podman build --pull=newer \
+            --build-arg NIZHO_BREAK="$BREAK_PARTS" \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
             -t localhost/nizho:build .
 
+      # A part whose step fails is left out and the build goes on (docs/LEFT-OUT-PARTS.md). Always said here.
+      - name: List what was left out
+        id: left-out
+        run: |
+          image() { sudo podman run --rm --network=none localhost/nizho:build "$@"; }
+          image cat /usr/share/nizho/left-out.tsv > "$RUNNER_TEMP/left-out.tsv"
+          image sh -c 'if systemctl is-enabled -q cups.service; then echo "Printing (CUPS) starts with the computer now, not only when it is needed."; fi' > "$RUNNER_TEMP/notes"
+          python3 -I scripts/release/left_out.py summary "$RUNNER_TEMP/left-out.tsv" "$RUNNER_TEMP/notes"
+
+      # Stops when a part is gone that people have today: that may be our own mistake. The weekly run goes on with up
+      # to three parts missing, so that security updates come. publish_anyway goes on in any case.
+      - name: Stop if too much is missing
+        env:
+          LEFT_OUT: ${{ steps.left-out.outputs.left_out }}
+          PUBLISH_ANYWAY: ${{ inputs.publish_anyway }}
+          BREAK_PARTS: ${{ inputs.break_parts }}
+        run: python3 -I scripts/release/left_out.py gate
+
       # On test branches the Live ISO workflow puts this same image in its ISO instead of
       # building it a second time (see live-iso.yml). Compressed, it is about a third the size.
       - name: Hand the image to the Live ISO workflow
-        if: startsWith(github.ref, 'refs/heads/test/')
+        if: startsWith(github.ref, 'refs/heads/test/') && !inputs.break_parts
         run: |
           sudo mkdir -p /mnt/handoff
           sudo skopeo copy --dest-compress-format zstd containers-storage:localhost/nizho:build \
@@ -87,7 +125,7 @@ jobs:
           ls -l /mnt/handoff
 
       - name: Keep the image for the Live ISO workflow
-        if: startsWith(github.ref, 'refs/heads/test/')
+        if: startsWith(github.ref, 'refs/heads/test/') && !inputs.break_parts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: nizho-build-image
@@ -138,14 +176,19 @@ jobs:
       # into a disk (Stick image, tag: candidate) and booted before it is merged. Installed machines
       # follow latest and never move to a candidate on their own,
       # and refuse one: candidates carry the candidate key's signature.
+      # An image with parts broken on purpose gets a name of its own and never becomes "candidate".
       - name: Push candidate
         if: startsWith(github.ref, 'refs/heads/test/')
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BREAK_PARTS: ${{ inputs.break_parts }}
         run: |
+          tags=(candidate "candidate-${GITHUB_SHA::7}")
+          [ -z "$BREAK_PARTS" ] || tags=("candidate-broken-${GITHUB_SHA::7}")
           echo "$TOKEN" | sudo skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
-          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:candidate"
-          sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
+          for tag in "${tags[@]}"; do
+            sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:$tag"
+          done
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
@@ -199,3 +242,28 @@ jobs:
             sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$tag"
           done
           echo "Published: $IMAGE@$DIGEST"
+
+  # One issue for each part that the newest build of main came without, also when that build was stopped. It is brought
+  # up to date by the next run and closed when the part is back. No update waits for it, and it sees no signing key.
+  left-out:
+    needs: build
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && github.repository == 'nizho-os/nizho'
+      && needs.build.outputs.left_out != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: left-out-issues
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - name: Open, update or close the issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEFT_OUT: ${{ needs.build.outputs.left_out }}
+        run: python3 -I scripts/release/left_out.py issues

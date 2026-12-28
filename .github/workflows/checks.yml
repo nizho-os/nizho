@@ -4,6 +4,16 @@ on:
   push:
     paths:
       - "scripts/test-build-context.py"
+      - "system/build/**"
+      - "scripts/test-left-out-parts.py"
+      - "scripts/test-left-out-issues.py"
+      - "scripts/release/left_out.py"
+      - "system/nizho-wallpaper-still"
+      - "system/plasma-env/nizho-wallpaper.sh"
+      - "scripts/test-wallpaper-still.py"
+      - "desktop/crystal-dock/build-rpm.sh"
+      - "desktop/lockscreen/**"
+      - "desktop/wallpapers/dynamic/patch-location.py"
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
@@ -65,6 +75,8 @@ on:
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
       - "system/nizho-typing"
+      - "system/nizho-polkit-agent-env"
+      - "system/systemd/plasma-polkit-agent/**"
       - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
@@ -81,6 +93,7 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "scripts/test-boot-automount.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
@@ -90,10 +103,22 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
     paths:
       - "scripts/test-build-context.py"
+      - "system/build/**"
+      - "scripts/test-left-out-parts.py"
+      - "scripts/test-left-out-issues.py"
+      - "scripts/release/left_out.py"
+      - "system/nizho-wallpaper-still"
+      - "system/plasma-env/nizho-wallpaper.sh"
+      - "scripts/test-wallpaper-still.py"
+      - "desktop/crystal-dock/build-rpm.sh"
+      - "desktop/lockscreen/**"
+      - "desktop/wallpapers/dynamic/patch-location.py"
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
@@ -155,6 +180,8 @@ on:
       - "scripts/test-virtual-keyboard.py"
       - "scripts/test-tamil-typing.py"
       - "system/nizho-typing"
+      - "system/nizho-polkit-agent-env"
+      - "system/systemd/plasma-polkit-agent/**"
       - "system/typing/**"
       - "system/plasma-env/nizho-virtual-keyboard.sh"
       - "system/nizho-windows-app"
@@ -171,6 +198,7 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "scripts/test-boot-automount.py"
       - "desktop/desktop-files/org.nizho.windows-app.desktop"
       - "scripts/measure-baseline.sh"
       - "scripts/test-measure-baseline.py"
@@ -180,6 +208,8 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
 
@@ -209,6 +239,14 @@ jobs:
         run: sh -n desktop/clipboard/patch-popup.sh && sh -n desktop/clipboard/build.sh && python3 -I scripts/test-clipboard-popup.py
       - name: Test that the shared QML copies are identical and the accent maths hold
         run: python3 -I scripts/test-qml-accent-copies.py
+      - name: Test that a part that does not fit is left out whole and the build goes on
+        run: >-
+          shellcheck system/build/nizho-part system/build/leave-out.sh system/build/fedora-changes desktop/crystal-dock/build-rpm.sh
+          && python3 -I scripts/test-left-out-parts.py
+      - name: Test when an image with missing parts may be published, and its issues
+        run: python3 -I scripts/test-left-out-issues.py
+      - name: Test the still wallpaper of a version without the moving one
+        run: shellcheck system/nizho-wallpaper-still system/plasma-env/nizho-wallpaper.sh && python3 -I scripts/test-wallpaper-still.py
       - name: Test that the repository layout matches what the image build copies
         run: python3 -I scripts/test-build-context.py
       - name: Test the nizho install, remove and update command
@@ -249,12 +287,16 @@ jobs:
         run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
       - name: Test the update helper against a fake rpm-ostree and bootc
         run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Check that nothing from systemd is put on /boot, where an update has to be written
+        run: python3 -I scripts/test-boot-automount.py
       - name: Check and test the dnf hook for interactive bash
         run: shellcheck -s bash system/profile.d/nizho-dnf.sh && bash -n system/profile.d/nizho-dnf.sh && python3 -I scripts/test-dnf-hook.py
       - name: Test the phone-link, home-network and remote-login helpers against fakes
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test the script that asks nizhod for a DNS check when a network comes up
+        run: shellcheck system/NetworkManager/70-nizho-recheck && python3 -I scripts/test-dns-recheck.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Check the udev rule that starts ModemManager when a modem appears

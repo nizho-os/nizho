@@ -1007,6 +1007,8 @@ fn build_ui(app: &adw::Application) {
         Rc::new(move |code: &str| if let Some(i) = layouts.iter().position(|(c, _)| c == code) { kb_drop.set_selected(i as u32); })
     };
     pick_layout("us");
+    // An image can come without Tamil and Hindi typing: then it is not offered and not suggested.
+    let typing_there = !nizho_shell_common::left_out::is_out("typing");
     let typing_labels: Vec<&str> = TYPING.iter().map(|t| t.0).collect();
     let typing_drop = gtk4::DropDown::from_strings(&typing_labels);
     typing_drop.add_css_class("oobe-field");
@@ -1015,7 +1017,7 @@ fn build_ui(app: &adw::Application) {
         let typing_drop = typing_drop.clone();
         lang_drop.connect_selected_notify(move |d| if let Some(l) = LANGUAGES.get(d.selected() as usize) {
             pick(l.2);
-            typing_drop.set_selected(typing_for(l.1));
+            if typing_there { typing_drop.set_selected(typing_for(l.1)); }
         });
     }
     // One note at a time, so the page fits a 768 pixel high screen.
@@ -1049,8 +1051,10 @@ fn build_ui(app: &adw::Application) {
     lang_body.append(&lang_drop);
     lang_body.append(&row_label("Keyboard layout"));
     lang_body.append(&kb_drop);
-    lang_body.append(&row_label("Also type in"));
-    lang_body.append(&typing_drop);
+    if typing_there {
+        lang_body.append(&row_label("Also type in"));
+        lang_body.append(&typing_drop);
+    }
     lang_body.append(&typing_hint);
     lang_body.append(&lang_note);
     pages.add_named(
@@ -1275,6 +1279,9 @@ fn build_ui(app: &adw::Application) {
     // ── navigation ────────────────────────────────────────────────────────
     const ORDER: &[&str] = &["look", "accent", "name", "password", "computer", "zone", "language", "signin", "phone", "privacy", "wheel", "working"];
     let cur = Rc::new(Cell::new(0usize));
+    // A version of Nizho without the wheel has nothing to practise: the step before is the last one.
+    let no_wheel = nizho_shell_common::left_out::is_out("wheel");
+    let last_step = if no_wheel { "privacy" } else { "wheel" };
 
     // Privacy rows: Checking… while nizhod is asked (it may still be starting),
     // then Configured / Needs attention, or Unavailable if it never answers.
@@ -1406,7 +1413,7 @@ fn build_ui(app: &adw::Application) {
             err.set_visible(false);
             let busy = name == "working";
             step_lbl.set_visible(!busy);
-            step_lbl.set_text(&format!("Step {} of {}", i + 1, ORDER.len() - 1));
+            step_lbl.set_text(&format!("Step {} of {}", i + 1, ORDER.len() - if no_wheel { 2 } else { 1 }));
             // Back stays in place on every step (just disabled on the first)
             // so Continue never moves.
             back.set_visible(!busy);
@@ -1414,7 +1421,7 @@ fn build_ui(app: &adw::Application) {
             gen.set(gen.get().wrapping_add(1));
             next.set_visible(!busy);
             next.set_sensitive(true);
-            next.set_label(if name == "wheel" { "Finish setup" } else { "Continue" });
+            next.set_label(if name == last_step { "Finish setup" } else { "Continue" });
             spinner.set_spinning(busy);
             if name == "wheel" {
                 tut_reset();
@@ -1545,8 +1552,8 @@ fn build_ui(app: &adw::Application) {
                 }
             }
             "phone" => show(9),
-            "privacy" => show(10),
-            "wheel" => {
+            "privacy" if !no_wheel => show(10),
+            "privacy" | "wheel" => {
                 if busy.replace(true) { return; }
                 next_btn.set_sensitive(false);
                 show(11);
@@ -1577,7 +1584,7 @@ fn build_ui(app: &adw::Application) {
                         Ok(()) => finish(user),
                         Err(e) => {
                             busy.set(false);
-                            show(10);
+                            show(if no_wheel { 9 } else { 10 });
                             fail(&format!("Couldn't create the account: {e}"));
                         }
                     }

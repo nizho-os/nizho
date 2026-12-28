@@ -15,8 +15,8 @@ mod privacy;
 
 use nizho_shell_common::DnsStatus;
 use privacy::{
-    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off,
-    drifts_since, level, parse_log, pause_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
+    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
+    drifts_since, level, methods_args, parse_log, pause_args, uuid_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
     device_is_full, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
     PortalAction, ACTION_PAUSE,
 };
@@ -65,6 +65,9 @@ impl NizhoTray {
         }
         if self.level == Level::Warn && self.enf.dns_paused {
             return "Encrypted DNS is paused for this network's sign-in page".to_string();
+        }
+        if self.level == Level::Warn && self.enf.dns_vpn {
+            return "Website names are looked up at the VPN's DNS server".to_string();
         }
         if self.level == Level::Warn && self.enf.dns_unreachable {
             return DNS_UNREACHABLE_TEXT.to_string();
@@ -211,6 +214,7 @@ async fn read_enforcement(p: &NizhodProxy<'_>) -> Option<Enforcement> {
         dns_ok,
         dns_user_off: dns_off_by_choice,
         dns_paused: dns_is_paused,
+        dns_vpn: dns_vpn(&dns),
         dns_unreachable: dns_blocked,
         dns_offline: dns_no_internet,
         dns_detail: dns,
@@ -380,6 +384,22 @@ async fn run_nmcli(args: Vec<String>) -> bool {
     }
 }
 
+/// What an nmcli command printed, None when it failed.
+async fn read_nmcli(args: Vec<String>) -> Option<String> {
+    let child = tokio::process::Command::new("nmcli").args(&args).env("LC_ALL", "C").kill_on_drop(true).output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(5), child).await.ok()?.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Switch encrypted DNS off on the running connection of this interface, for its sign-in page.
+async fn pause_encrypted_dns(iface: &str) -> bool {
+    let methods = match read_nmcli(uuid_args(iface)).await {
+        Some(uuid) if !uuid.is_empty() => read_nmcli(methods_args(&uuid)).await,
+        _ => None,
+    };
+    run_nmcli(pause_args(iface, methods.as_deref())).await
+}
+
 async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32> {
     let offer = portal_offer(connection);
     let actions: Vec<&str> = offer.actions.iter().flat_map(|(k, l)| [*k, *l]).collect();
@@ -417,7 +437,7 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                     let Some((id, iface)) = offer.clone() else { continue };
                     if args.id != id { continue }
                     offer = None;
-                    if args.action_key == ACTION_PAUSE && run_nmcli(pause_args(&iface)).await {
+                    if args.action_key == ACTION_PAUSE && pause_encrypted_dns(&iface).await {
                         paused_iface = Some(iface);
                         let uri = mgr.connectivity_check_uri().await.unwrap_or_default();
                         if let Some(uri) = sign_in_uri(&uri) {

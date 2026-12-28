@@ -33,6 +33,14 @@ pub fn dns_paused(value: &str) -> bool {
     DnsStatus::from(value) == DnsStatus::PausedForSignIn
 }
 
+/// A VPN is on and its own DNS server answers the lookups (nizhod: VpnDns).
+pub fn dns_vpn(value: &str) -> bool {
+    DnsStatus::from(value) == DnsStatus::VpnDns
+}
+
+/// The tray's wording for that state.
+pub const DNS_VPN_TEXT: &str = "Using the VPN's DNS server";
+
 /// Encrypted DNS is set up and its server answers on port 443, but name
 /// lookups fail on this network (nizhod: ServerUnreachable).
 pub fn dns_unreachable(value: &str) -> bool {
@@ -63,6 +71,8 @@ pub struct Enforcement {
     pub dns_user_off: bool,
     /// Encrypted DNS is paused for this network's sign-in page.
     pub dns_paused: bool,
+    /// A VPN's own DNS server answers the lookups.
+    pub dns_vpn: bool,
     /// Lookups to the encrypted DNS server fail on this network.
     pub dns_unreachable: bool,
     /// Lookups fail and the server can't be connected to either.
@@ -93,6 +103,8 @@ impl Enforcement {
                     "Unencrypted on this network (your choice)".into()
                 } else if self.dns_paused {
                     "Paused for this network's sign-in page".into()
+                } else if self.dns_vpn {
+                    DNS_VPN_TEXT.into()
                 } else if self.dns_unreachable {
                     DNS_UNREACHABLE_TEXT.into()
                 } else if self.dns_offline {
@@ -122,7 +134,7 @@ impl Enforcement {
     pub fn down(&self) -> Vec<&'static str> {
         self.rows()
             .into_iter()
-            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused || self.dns_unreachable || self.dns_offline)))
+            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused || self.dns_vpn || self.dns_unreachable || self.dns_offline)))
             .map(|r| r.name)
             .collect()
     }
@@ -419,8 +431,29 @@ fn shown_name(name: &str) -> String {
 /// Arguments for `nmcli` that switch encrypted DNS off on the running
 /// connection only. The saved profile is not touched, and the setting ends when
 /// the link goes down. (resolvectl is not used: NetworkManager overwrites it.)
-pub fn pause_args(iface: &str) -> Vec<String> {
-    ["device", "modify", iface, "connection.dns-over-tls", "no"].map(String::from).to_vec()
+/// nizhod sends every name to the encrypted server alone (the "~." routing
+/// domain), so the paused connection gets "~." too, or the sign-in page's name
+/// would still go only to a server the network blocks. NetworkManager refuses the
+/// whole change for a family whose method takes no search domain (IPv6 disabled),
+/// so `methods` is what `methods_args` printed: the IPv4 method, then the IPv6 one.
+/// When it could not be read, only IPv4 gets the domain.
+pub fn pause_args(iface: &str, methods: Option<&str>) -> Vec<String> {
+    let mut lines = methods.unwrap_or("auto").lines().map(str::trim);
+    let (ipv4, ipv6) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let mut args = vec!["device", "modify", iface, "connection.dns-over-tls", "no"];
+    if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
+    if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
+    args.into_iter().map(String::from).collect()
+}
+
+/// Arguments for `nmcli` that print the UUID of the connection on an interface.
+pub fn uuid_args(iface: &str) -> Vec<String> {
+    ["-g", "GENERAL.CON-UUID", "device", "show", iface].map(String::from).to_vec()
+}
+
+/// Arguments for `nmcli` that print a connection's IPv4 and IPv6 methods, one per line.
+pub fn methods_args(uuid: &str) -> Vec<String> {
+    ["-g", "ipv4.method,ipv6.method", "connection", "show", "uuid", uuid].map(String::from).to_vec()
 }
 
 /// Arguments for `nmcli` that re-apply the saved profile to the running connection.
@@ -501,6 +534,7 @@ mod tests {
             dns_ok: true,
             dns_user_off: false,
             dns_paused: false,
+            dns_vpn: false,
             dns_unreachable: false,
             dns_offline: false,
             hostname: true,
@@ -680,6 +714,24 @@ mod tests {
     }
 
     #[test]
+    fn a_vpn_dns_is_named_as_such_and_never_alarms() {
+        let mut e = enf_all_on();
+        e.dns_ok = dns_active("VpnDns");
+        e.dns_vpn = dns_vpn("VpnDns");
+        e.dns_detail = "VpnDns".into();
+        assert!(!e.dns_ok && e.dns_vpn);
+        assert!(!e.all_active(), "never claims everything is in place");
+        assert!(e.down().is_empty(), "a VPN the user turned on is not a failure");
+        assert_eq!(level(&e, false), Level::Warn);
+        let mut n = Notifier::new(60, 0);
+        assert!(n.evaluate(&[], &e, 1000).is_none());
+        let dns = e.rows().into_iter().find(|r| r.name == "Encrypted DNS").unwrap();
+        assert_eq!(dns.detail, "Using the VPN's DNS server");
+        assert!(!dns.active);
+        assert!(!dns_vpn("Encrypted") && !dns_vpn("ForcedPlaintext"));
+    }
+
+    #[test]
     fn an_unreachable_or_offline_dns_is_amber_with_its_own_wording_and_never_alarms() {
         for (value, text) in [("ServerUnreachable", DNS_UNREACHABLE_TEXT), ("Offline", DNS_OFFLINE_TEXT)] {
             let mut e = enf_all_on();
@@ -776,9 +828,15 @@ mod tests {
 
     #[test]
     fn pausing_changes_the_running_connection_only_and_restoring_reapplies() {
-        assert_eq!(pause_args("wlp2s0"), ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no"]);
+        let both = pause_args("wlp2s0", Some("auto\nauto\n"));
+        assert_eq!(both, ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no",
+                          "+ipv4.dns-search", "~.", "+ipv6.dns-search", "~."]);
+        for ipv4_only in [Some("auto\ndisabled\n"), Some("manual\nignore\n"), Some("auto\nlink-local\n"), None] {
+            assert_eq!(pause_args("wlp2s0", ipv4_only), ["device", "modify", "wlp2s0", "connection.dns-over-tls", "no",
+                                                         "+ipv4.dns-search", "~."], "{ipv4_only:?}");
+        }
         assert_eq!(reapply_args("wlp2s0"), ["device", "reapply", "wlp2s0"]);
-        assert!(!pause_args("wlp2s0").iter().any(|a| a == "connection" || a == "resolvectl"), "no saved-profile edit");
+        assert!(!both.iter().any(|a| a == "connection" || a == "resolvectl"), "no saved-profile edit");
     }
 
     #[test]

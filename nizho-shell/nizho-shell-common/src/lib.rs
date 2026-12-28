@@ -2,6 +2,7 @@
 pub mod app;
 pub mod commit_identity;
 pub mod dns;
+pub mod left_out;
 #[cfg(feature = "adw")]
 pub mod motion;
 pub mod sandbox;

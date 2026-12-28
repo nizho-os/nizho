@@ -1,0 +1,26 @@
+#!/bin/bash
+# fedora-changes NAME: a small change to one of Fedora's files, or a look whether something of Fedora's is as we need
+# it. Run through nizho-part, which puts Fedora's file back and leaves the part of that name out when this fails.
+# None of these keeps anything private; a change that does stays in the Containerfile, where a failure stops the build.
+# Tests: NIZHO_ROOT is put before the image's own folders.
+set -euo pipefail
+r=${NIZHO_ROOT:-}
+fail() { echo "error: $*" >&2; exit 1; }
+
+case ${1:-} in
+calendar-memory)
+    # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database (about
+    # 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer or Kontact.
+    f=$r/etc/xdg/autostart/org.kde.kalendarac.desktop
+    [ -f "$f" ] || fail "$f is missing"
+    sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/nizho-kalendarac-if-used\1|' "$f"
+    grep -q '^Exec=/usr/libexec/nizho-kalendarac-if-used' "$f" || fail "the calendar reminder's Exec line has changed"
+    ;;
+typing)
+    # fcitx5 and the m17n tables that nizho-typing names.
+    for f in applications/fcitx5-wayland-launcher.desktop m17n/ta-tamil99.mim m17n/hi-itrans.mim m17n/hi-inscript2.mim; do
+        [ -f "$r/usr/share/$f" ] || fail "$f is missing"
+    done
+    ;;
+*) fail "no change called ${1:-nothing}" ;;
+esac

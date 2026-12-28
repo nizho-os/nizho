@@ -1,0 +1,12 @@
+# The parts that nizho-part may leave out: ID, name, and what people have instead. Settings > General shows the last two,
+# in this order. So: plain words, and only what is true while the part is away. Fields are separated by one tab.
+lockscreen	Nizho's lock screen	KDE's own lock screen is used. Your password works as before.
+clipboard-paste	Pasting from the clipboard history	Meta + V still shows what you copied. Picking an item only copies it again: press Ctrl + V to paste.
+paste-program	Pasting what you pick in the clipboard history	Picking an item only copies it again: press Ctrl + V to paste.
+moving-wallpaper	The Ribbon that changes through the day	A still picture of the Ribbon is shown. When this part is back, so is your moving one.
+swipes	Nizho's touchpad swipes	KDE's own swipes are used. Your choices for swipes wait until this part is back.
+dock	Nizho's changes to the dock	The dock is Crystal Dock as Fedora has it. When two people are signed in at once, only the first one has a dock.
+wheel	The format wheel and the edit wheel	Right-click a file for the same formats under Convert to. Resizing pictures and making a scanned PDF searchable are missing.
+edit-window	The window for cropping, trimming and blacking out	The right-click menu keeps what needs no window: rotate, join, and split or merge PDFs.
+typing	Tamil and Hindi typing	Your normal keyboard works. Your choice waits until this part is back.
+calendar-memory	Starting the calendar reminders only for people who use them	KDE starts them for everybody. This takes more memory.
