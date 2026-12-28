@@ -33,7 +33,7 @@ if [ "${FETCH:-podman}" = curl ]; then
   bsdtar -xf "$work/dl/edk2-ovmf.rpm" -C "$work/x" ./usr/share/edk2/ovmf/UefiShell.iso
   mv "$work/x/usr/share/edk2/ovmf/UefiShell.iso" "$work/dl/UefiShell.iso"
 else
-  podman run --rm quay.io/fedora/fedora:44 bash -c 'dnf install -y -q edk2-ovmf >/dev/null && rpm -q edk2-ovmf >&2 && cat /usr/share/edk2/ovmf/UefiShell.iso' > "$work/dl/UefiShell.iso"
+  podman run --rm quay.io/fedora/fedora:44 bash -c 'for try in 1 2 3; do dnf install -y -q edk2-ovmf >/dev/null && break; [ $try = 3 ] && exit 1; sleep $((try * 20)); done; rpm -q edk2-ovmf >&2 && cat /usr/share/edk2/ovmf/UefiShell.iso' > "$work/dl/UefiShell.iso"
   echo "package: see the rpm -q line above"
 fi
 [ -s "$work/dl/UefiShell.iso" ] || { echo "UefiShell.iso is empty" >&2; exit 1; }
