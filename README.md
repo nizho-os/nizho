@@ -15,7 +15,7 @@
 
 > **Where Nizho stands on 27 December 2026: a developer preview.**
 >
-> - **What it is:** a desktop Linux made from Fedora 44 and KDE Plasma, with privacy settings that are on from the start.
+> - **What it is:** a desktop Linux made from Fedora 44 and KDE Plasma, with privacy settings that are on by default.
 > - **What works today:** it installs next to Windows with the disk encrypted, checks its privacy settings about once a
 >   minute, and refuses a system update that does not carry Nizho's signature.
 > - **On one laptop:** a test build, newer than the public image (commit `9e8abd5`), installed from the USB installer on a
@@ -41,7 +41,8 @@
 
 ## Tested hardware and known limits
 
-As of 27 December 2026. "VM" means a virtual machine. "ArkaOS build" means a build of the project Nizho was copied from.
+As of 28 December 2026. "Newer than the public image" means that a test build has changes the public image does not have
+yet, even if that image was built later. "VM" means a virtual machine. "ArkaOS build" means a build of the project Nizho was copied from.
 
 | | Tested where |
 |---|---|
@@ -58,10 +59,13 @@ As of 27 December 2026. "VM" means a virtual machine. "ArkaOS build" means a bui
 **Known limits**
 
 - There is no download yet. The date is announced here when it is fixed.
-- In the public images up to commit `59acd7bf` (28 December 2026) an update can fail to apply when you restart; you
-  then stay on the version you have. [What to do then](docs/UPDATE-DID-NOT-ARRIVE.md). Your network's own DNS server can
-  be asked as well as Quad9, also encrypted. Fixes worked in a VM and are not in those images. The test build `9e8abd5`
-  has them.
+- An update can be lost at the restart in the public images before commit `f6cf4b3` (28 December 2026); you then stay on
+  the version you have. The repair is in the public image since then, but the update that brings it can still be lost.
+  [What to do then](docs/UPDATE-DID-NOT-ARRIVE.md).
+- In the public image your network's own DNS server can be asked as well as Quad9, also encrypted. A fix worked in a VM
+  and is not in that image yet. The test build `9e8abd5` has it.
+- On the first start, encrypted DNS and temporary IPv6 addresses are switched on by Nizho's privacy service, not before
+  it. Until it has run, they are not active. A repair is written and not in the public image yet.
 - In the current public image one three-finger swipe can do two things at once. The fix is not in that image yet. With the
   test build `f404c1f` the swipes worked on one laptop.
 - Nizho does not keep every choice you make. If you rename the computer outside setup, or turn temporary IPv6 addresses
