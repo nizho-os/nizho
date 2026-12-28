@@ -194,13 +194,19 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
-            if d.partitions.is_empty() {
+            if let Some(fs) = &d.fs {
+                Err(format!("This disk is not empty: it holds {fs} data directly, without partitions. Pick another disk, or erase this one if nothing on it is needed."))
+            } else if d.partitions.is_empty() {
                 Ok(())
             } else {
                 Err("This disk has partitions on it. Pick another disk, or erase this one if nothing on it is needed.".into())
             }
         }
         Mode::Free => {
+            // Its partitions can be seen, but they belong to the set: writing here changes one copy or one half.
+            if d.fs.as_deref().is_some_and(|f| f.ends_with("_raid_member")) {
+                return Err("This disk is part of a RAID set, so Nizho cannot be installed next to what is on it. Pick another disk.".into());
+            }
             if d.table.as_deref() != Some("gpt") {
                 return Err("Nizho installs next to another system only on disks with a GPT partition table. To keep what is on this disk, pick another disk, or back it up and convert it to GPT first (Microsoft's tool for the Windows disk is MBR2GPT).".into());
             }
@@ -687,8 +693,11 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let mut warnings = Vec::new();
     if req.mode == Mode::Erase && d.has_windows {
         warnings.push("Windows is on this disk. Erasing deletes Windows and all of its files.".into());
-    } else if req.mode == Mode::Erase && !d.partitions.is_empty() {
+    } else if req.mode == Mode::Erase && (!d.partitions.is_empty() || d.fs.is_some()) {
         warnings.push("Everything on this disk is deleted.".into());
+    }
+    if req.mode == Mode::Erase {
+        warnings.extend(other_disks_note(&d).map(String::from));
     }
     if !d.bitlocker.is_empty() && req.mode == Mode::Free {
         warnings.push("Windows uses BitLocker on this disk. Save the BitLocker recovery key before installing: Windows may ask for it once after Nizho is installed. It may also ask for it when Windows is started from the Nizho menu rather than the computer's own boot menu.".into());
@@ -741,6 +750,14 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     })
 }
 
+/// Erasing this disk can take files with it that are on other disks. Pure.
+fn other_disks_note(d: &Disk) -> Option<&'static str> {
+    match d.volumes()? {
+        "RAID" => Some("This disk is part of a RAID set. Files on the set's other disks can be lost with it."),
+        _ => Some("This disk holds LVM volumes. If one of them also uses another disk, its files there can be lost too."),
+    }
+}
+
 /// The review lines, in order: the disk, the EFI partition (free mode), what stays, what is
 /// created and, last, whether Windows can take the space back later. Pure.
 pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option<&EspChoice>) -> Vec<String> {
@@ -764,6 +781,10 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
             }
         }
         Mode::Empty => review.push("The disk is empty.".into()),
+        Mode::Erase if d.partitions.is_empty() && d.fs.is_some() => review.push(format!(
+            "Erases everything on this disk: {} data directly on it, without partitions.",
+            d.fs.as_deref().unwrap_or_default()
+        )),
         Mode::Erase => review.push(format!(
             "Erases everything on this disk: {} partition(s), {} in total.",
             d.partitions.len(),
@@ -899,6 +920,32 @@ mod tests {
         assert!(check_mode(&d, Mode::Free, fed).unwrap_err().contains("Disk Management"));
         d.in_use = true;
         assert!(check_mode(&d, Mode::Erase, fed).is_err());
+    }
+
+    #[test]
+    fn a_disk_that_is_lvm_or_raid_as_a_whole_can_only_be_erased() {
+        let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        d.gaps[0].size = 50 * GIB;
+        assert_eq!((check_mode(&d, Mode::Free, "fedora"), other_disks_note(&d)), (Ok(()), None));
+        // One disk of a mirror: Windows and the free area can be seen, but the set's other disk has them too.
+        d.fs = Some("isw_raid_member".into());
+        assert!(check_mode(&d, Mode::Free, "fedora").unwrap_err().starts_with("This disk is part of a RAID set"));
+        assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+        (d.partitions, d.table) = (vec![], None);
+        for (fs, note) in [("LVM2_member", "LVM volumes"), ("linux_raid_member", "RAID set")] {
+            d.fs = Some(fs.into());
+            assert!(check_mode(&d, Mode::Empty, "fedora").unwrap_err().starts_with(&format!("This disk is not empty: it holds {fs} data")));
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert!(other_disks_note(&d).unwrap().contains(note));
+            assert!(review_for(&d, Mode::Erase, true, &[], None).iter().any(|l| l.contains(&format!("{fs} data directly on it"))));
+        }
+        d.fs = None;
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        // In a partition it is named too.
+        let mut d = disk_with("win512", Some("linux_raid_member"));
+        assert!(other_disks_note(&d).unwrap().contains("RAID set"));
+        d.partitions.clear();
+        assert_eq!(other_disks_note(&d), None);
     }
 
     fn choice(layout: &str) -> Result<EspChoice, String> {

@@ -19,8 +19,9 @@ pub const LINUX_TYPES: &[&str] = &[
     "BC13C2FF-59E6-4262-A352-B275FD6F7172", // XBOOTLDR (/boot)
     "E6D6D379-F507-44C2-A23C-238F2A3DF928", // LVM
     "CA7D7CCB-63ED-4C53-861C-1742536059CC", // LUKS
+    "A19D880F-05FC-4D3B-A006-743F0F84911E", // RAID
 ];
-const LINUX_FS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "crypto_LUKS", "LVM2_member", "swap", "f2fs"];
+const LINUX_FS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "crypto_LUKS", "LVM2_member", "linux_raid_member", "swap", "f2fs"];
 
 /// Free-space areas are aligned to 1 MiB, like every partitioning tool does.
 pub const ALIGN_BYTES: u64 = 1 << 20;
@@ -218,6 +219,15 @@ pub struct Disk {
 }
 
 impl Disk {
+    /// What is on the disk belongs to a RAID set or to LVM, as a whole or in a partition: "RAID", "LVM".
+    pub fn volumes(&self) -> Option<&'static str> {
+        let all = || self.partitions.iter().map(|p| &p.fs).chain([&self.fs]).flatten();
+        if all().any(|f| f.ends_with("_raid_member")) {
+            Some("RAID")
+        } else {
+            all().any(|f| f == "LVM2_member").then_some("LVM")
+        }
+    }
     pub fn largest_gap(&self) -> Option<&Gap> {
         self.gaps.iter().max_by_key(|g| g.size)
     }
@@ -389,6 +399,12 @@ fn of_windows(ptype: &str) -> bool {
     [MS_RESERVED, MS_RECOVERY].iter().any(|t| ptype.eq_ignore_ascii_case(t))
 }
 
+/// A partition of a Linux system, by its type or by what is on it. LVM and RAID count although the live
+/// system does not start them: what is inside them cannot be seen.
+fn of_linux(ptype: &str, fs: Option<&str>) -> bool {
+    LINUX_TYPES.iter().any(|t| ptype.eq_ignore_ascii_case(t)) || fs.is_some_and(|f| LINUX_FS.contains(&f))
+}
+
 fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool) -> Disk {
     let sf = run::capture("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
@@ -414,7 +430,7 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
             // In the table, but the system does not have it (an install that stopped can leave that): nothing
             // can be looked at, and Windows' own partition types must be enough for the warning.
             has_windows |= !Path::new(&p.node).exists() && of_windows(&ptype);
-            if LINUX_TYPES.contains(&ptype.as_str()) || fs.as_deref().map(|f| LINUX_FS.contains(&f)).unwrap_or(false) {
+            if of_linux(&ptype, fs.as_deref()) {
                 other_linux.push(p.node.clone());
             }
             if ptype == ESP && fs.as_deref() == Some("vfat") {
@@ -687,6 +703,14 @@ mod tests {
         assert!(e.microsoft_files.contains_key("EFI/Microsoft/Boot/bootmgfw.efi"));
         assert_eq!(e.fallback_files.len(), 1);
         assert!(e.files.contains_key("EFI/HP/filler.bin"));
+    }
+
+    #[test]
+    fn a_linux_on_lvm_or_raid_is_seen() {
+        // By the partition type alone, and by what is on it under the plain Linux data or Windows data type.
+        assert!(of_linux("e6d6d379-f507-44c2-a23c-238f2a3df928", None) && of_linux("A19D880F-05FC-4D3B-A006-743F0F84911E", None));
+        assert!(of_linux(MS_BASIC_DATA, Some("LVM2_member")) && of_linux(MS_BASIC_DATA, Some("linux_raid_member")));
+        assert!(!of_linux(MS_BASIC_DATA, Some("ntfs")) && !of_linux(ESP, Some("vfat")) && !of_linux(MS_RECOVERY, None));
     }
 
     #[test]
