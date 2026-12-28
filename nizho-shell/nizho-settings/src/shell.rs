@@ -2,11 +2,13 @@
 //! themselves out (Sound, Privacy) or stand inside another (Health, Share, Touchpad).
 
 use crate::address::Part;
-use crate::{bluetooth, health, parts, privacy, share, sound, split, touchpad, wifi};
+use crate::{bluetooth, health, overview, parts, privacy, share, sound, split, touchpad, wifi};
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The Wi-Fi in use, if a code can be made for it. Blocks.
@@ -22,6 +24,7 @@ pub struct Backends {
     pub wifi: Arc<dyn wifi::Backend>,
     pub bluetooth: Arc<dyn bluetooth::Backend>,
     pub touchpad: Arc<dyn touchpad::Backend>,
+    pub machine: Arc<dyn overview::Machine>,
 }
 
 impl Backends {
@@ -35,16 +38,20 @@ impl Backends {
             wifi: Arc::new(wifi::System),
             bluetooth: Arc::new(bluetooth::System),
             touchpad: Arc::new(touchpad::System),
+            machine: Arc::new(overview::System),
         }
     }
 }
 
 /// Pages that fill the right side themselves, with their own header and scrolling.
-pub const WHOLE: [&str; 4] = ["Wi-Fi", "Bluetooth", "Sound", "Privacy"];
+pub const WHOLE: [&str; 5] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy"];
 
 #[derive(Clone)]
 pub struct Shell {
     root: gtk4::Stack,
+    health: health::Health,
+    /// The sidebar page shown last: where Health's back arrow leads.
+    last: Rc<Cell<&'static str>>,
     pub sound: sound::Sound,
     pub privacy: privacy::Privacy,
     pub wifi: wifi::Wifi,
@@ -62,6 +69,10 @@ impl Shell {
         root.set_vhomogeneous(false);
         root.add_named(plain, Some("page"));
 
+        let overview = overview::Overview::new(backends.privacy.clone(), backends.health.clone(), backends.machine);
+        overview.widget().set_vexpand(true);
+        root.add_named(overview.widget(), Some("Overview"));
+
         let wifi = wifi::Wifi::new(backends.wifi);
         root.add_named(wifi.widget(), Some("Wi-Fi"));
         let bluetooth = bluetooth::Bluetooth::new(backends.bluetooth);
@@ -77,7 +88,9 @@ impl Shell {
 
         let health = health::Health::new(backends.health, crate::more::health());
         let to_general = back.clone();
-        health.on_back(move || to_general("General"));
+        let last = Rc::new(Cell::new("General"));
+        let from = last.clone();
+        health.on_back(move || to_general(from.get()));
         root.add_named(health.widget(), Some("Health"));
 
         let touchpad = touchpad::Page::new(backends.touchpad);
@@ -97,10 +110,10 @@ impl Shell {
         root.add_named(&view, Some("Share"));
 
         // The widgets hold only weak links to their page: the shell keeps them all.
-        let keep = (health.clone(), touchpad.clone());
+        let keep = (health.clone(), touchpad.clone(), overview.clone());
         root.connect_destroy(move |_| { let _ = &keep; });
 
-        Shell { root, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
+        Shell { root, health, last, wifi, bluetooth, sound, privacy, share, share_head, current: backends.current }
     }
 
     pub fn widget(&self) -> &gtk4::Stack {
@@ -109,6 +122,9 @@ impl Shell {
 
     /// Shows a whole page, or the ordinary pages' scroller for any other name.
     pub fn show(&self, page: &str) {
+        let last = if page == "Overview" { "Overview" } else { "General" };
+        self.last.set(last);
+        self.health.leads_back_to(last);
         self.root.set_visible_child_name(if WHOLE.contains(&page) { page } else { "page" });
     }
 
@@ -153,7 +169,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{address, fake, fake_net, page_matches, PAGES};
+    use crate::{address, fake, fake_machine, fake_net, page_matches, PAGES};
 
     fn settle() {
         let context = glib::MainContext::default();
@@ -188,6 +204,7 @@ mod tests {
             wifi: Arc::new(fake_net::Wifi::new("wifi")),
             bluetooth: Arc::new(fake_net::Bluetooth::new("devices")),
             touchpad: Arc::new(fake::Touchpad::new(5)),
+            machine: Arc::new(fake_machine::Machine::new("good")),
         }
     }
 
@@ -231,6 +248,13 @@ mod tests {
         window.present();
         settle();
 
+        // Overview, and Health opened from it goes back to it.
+        opens(&shell, "Overview", "Overview");
+        assert_eq!(found("storage"), ["Overview"]);
+        opens(&shell, "Overview/health", "Health");
+        shell.health.go_back();
+        settle();
+        assert_eq!(backed.borrow_mut().drain(..).collect::<Vec<_>>(), ["Overview"]);
         // Sound.
         opens(&shell, "Sound", "Sound");
         assert_eq!(found("volume"), ["Sound"]);

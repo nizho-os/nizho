@@ -1064,6 +1064,8 @@ impl Wifi {
         if inner.reading.get() { inner.again.add_css_class("wl-turning") } else { inner.again.remove_css_class("wl-turning") }
 
         let condition = page_of(read.as_ref());
+        // Unread, the switch would stand on Off, which is not known.
+        inner.power.set_visible(condition != Page::Unreadable);
         let before = inner.condition.replace(condition);
         let was = inner.selected.borrow().clone();
         let mut selected = ondemand::page_changed(was.clone(), before, condition);

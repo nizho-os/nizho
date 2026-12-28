@@ -6,6 +6,12 @@
 
 #[path = "../src/activity.rs"]
 mod activity;
+#[path = "../src/columns.rs"]
+mod columns;
+#[path = "../src/devices.rs"]
+mod devices;
+#[path = "../src/touchpad.rs"]
+mod touchpad;
 #[path = "../src/app_update.rs"]
 mod app_update;
 #[path = "../src/battery.rs"]
@@ -37,11 +43,12 @@ use libadwaita::prelude::*;
 use std::sync::Arc;
 
 /// The Settings window's own sidebar styles, so the pictures show them as they are.
-fn app_css() -> &'static str {
+fn app_css() -> String {
+    const CALL: &str = "sizes_follow_font(\"";
     let main = include_str!("../src/main.rs");
-    let start = main.find("provider.load_from_data(\"").map(|i| i + 25).unwrap_or(0);
-    let end = main[start..].find("\");").map(|i| start + i).unwrap_or(start);
-    &main[start..end]
+    let start = main.find(CALL).map(|i| i + CALL.len()).unwrap_or(0);
+    let end = main[start..].find("\"));").map(|i| start + i).unwrap_or(start);
+    nizho_shell_common::theme::sizes_follow_font(&main[start..end])
 }
 
 /// A stand-in for the Settings sidebar, at the width of the stills.
@@ -87,7 +94,7 @@ fn build(app: &adw::Application) {
     let display = gtk4::gdk::Display::default().expect("display");
     gtk4::IconTheme::for_display(&display).add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/icons"));
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(app_css());
+    provider.load_from_string(&app_css());
     gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
     parts::install_css();
 

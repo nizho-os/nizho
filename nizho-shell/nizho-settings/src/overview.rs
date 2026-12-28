@@ -4,7 +4,7 @@
 //! computer; one that cannot be read is left out, never guessed.
 
 use crate::parts;
-use crate::{activity, app_update, battery, health, privacy, split};
+use crate::{activity, app_update, battery, health, privacy};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, gio, glib, pango, Align, Orientation};
 use libadwaita as adw;
@@ -342,7 +342,7 @@ fn updates(computer: &Computer) -> Part {
     part.facts.push(("Installed version", version(&status.installed)));
     part.facts.push(match &status.staged {
         Some(staged) => ("Downloaded update", version(staged)),
-        None => ("Previous version", if status.rollback_available { "Available" } else { "None" }.into()),
+        None => ("Previous version", if status.rollback_available { "Available" } else { "Not available" }.into()),
     });
     let apps = computer.apps.as_ref().and_then(apps_words);
     part.facts.extend(apps.clone().map(|w| ("Apps", w)));
@@ -435,7 +435,7 @@ fn space_part(space: Option<(u64, u64)>, read: bool) -> Part {
     part.extra = Extra::Bar(used as f64 / size as f64, None);
     // The numbers as shown add up.
     let used = size / 1_000_000_000 - free / 1_000_000_000;
-    part.facts = vec![("Used", format!("{used} GB")), ("Size of the disk with your files", gb(size))];
+    part.facts = vec![("Used", format!("{used} GB")), ("Space for Nizho and your files", gb(size))];
     part.line = format!("{used} of {} used, on the disk with your files.", gb(size));
     part
 }
@@ -537,19 +537,21 @@ fn still(mut model: Model) -> Model {
 
 // ── the page ────────────────────────────────────────────────────────────────
 
-/// Sizes follow the desktop's font size: 1rem is the 14 px of the stills at 10.5 pt.
+/// Sizes are the stills' px; `sizes_follow_font` makes them follow the desktop's text size.
 const CSS: &str = "
 .ov-side { background: @bg_raised; box-shadow: inset 1px 0 0 @border_ui; }
-.ov-t12 { font-size: 0.857rem; font-weight: 400; color: @text_lo; }
-.ov-t13 { font-size: 0.929rem; font-weight: 600; color: @text_lo; }
-.ov-t14 { font-size: 1rem; color: @text_hi; }
-.ov-name { font-size: 1rem; font-weight: 500; color: @text_hi; }
-.ov-dim { font-size: 1rem; font-weight: 400; color: @text_lo; }
-.ov-warnword { font-size: 1rem; font-weight: 500; color: @warn; }
-.ov-group { font-size: 0.857rem; font-weight: 600; color: @text_lo; }
-.ov-value { font-size: 1.143rem; font-weight: 500; color: @text_hi; }
-.ov-h20 { font-family: 'Noto Serif', serif; font-size: 1.429rem; font-weight: 500; color: @text_hi; }
-.ov-h26 { font-family: 'Noto Serif', serif; font-size: 1.857rem; font-weight: 500; color: @text_hi; }
+/* A header bar reaches 1 px past each side of its place; its line would be 1 px off the column's. */
+headerbar.ov-side { margin-left: 0; }
+.ov-t12 { font-size: 12px; font-weight: 400; color: @text_lo; }
+.ov-t13 { font-size: 13px; font-weight: 600; color: @text_lo; }
+.ov-t14 { font-size: 14px; color: @text_hi; }
+.ov-name { font-size: 14px; font-weight: 500; color: @text_hi; }
+.ov-dim { font-size: 14px; font-weight: 400; color: @text_lo; }
+.ov-warnword { font-size: 14px; font-weight: 500; color: @warn; }
+.ov-group { font-size: 12px; font-weight: 600; color: @text_lo; }
+.ov-value { font-size: 16px; font-weight: 500; color: @text_hi; }
+.ov-h20 { font-family: 'Noto Serif', serif; font-size: 20px; font-weight: 500; color: @text_hi; }
+.ov-h26 { font-family: 'Noto Serif', serif; font-size: 26px; font-weight: 500; color: @text_hi; }
 .ic-ok { color: @ok; }
 button.ov-row { background: none; border: none; border-radius: 0; padding: 0; min-height: 0; font-weight: normal; box-shadow: inset 0 1px 0 @border_ui; }
 button.ov-row:hover { background: @row_hover; }
@@ -609,10 +611,18 @@ impl Overview {
     pub fn new(privacy: Arc<dyn privacy::Backend>, health: Arc<dyn health::Backend>, machine: Arc<dyn Machine>) -> Overview {
         if let Some(display) = gtk4::gdk::Display::default() {
             let provider = gtk4::CssProvider::new();
-            provider.load_from_string(CSS);
+            provider.load_from_string(&nizho_shell_common::theme::sizes_follow_font(CSS));
             gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
-        let (left_bar, _) = split::title_bar("Overview");
+        let heading = parts::list_title("Overview", None);
+        heading.set_margin_start(6);
+        // The stills' strip is 80 px: this and the header bar's own 6 px above and below.
+        heading.set_height_request(68);
+        let left_bar = adw::HeaderBar::new();
+        left_bar.add_css_class("flat");
+        left_bar.add_css_class("tall");
+        left_bar.set_show_title(false);
+        left_bar.pack_start(&heading);
         left_bar.set_hexpand(true);
         let right_bar = adw::HeaderBar::new();
         right_bar.add_css_class("flat");
@@ -842,7 +852,7 @@ impl Overview {
         inner.side.set_tightening_threshold(side.max(1));
         inner.side.set_width_request(side);
         inner.right.set_width_request(side);
-        if side > 0 { inner.right.add_css_class("ov-side") } else { inner.right.remove_css_class("ov-side") }
+        if side > 0 { inner.side.add_css_class("ov-side") } else { inner.side.remove_css_class("ov-side") }
 
         let left = &inner.left;
         left.set_margin_start(24);
@@ -1310,7 +1320,7 @@ mod tests {
 
     fn status() -> UpdateStatus {
         let d = Deployment { version: Some("44.1".into()), image: None, download_only: false };
-        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None }
+        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None }
     }
 
     fn known(free: u64) -> Known {

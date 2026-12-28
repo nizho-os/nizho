@@ -130,6 +130,11 @@ pub fn find_batteries() -> Vec<String> {
     }).map(|p| p.to_string()).collect()
 }
 
+/// One UPower device's properties. Blocking.
+pub fn properties(path: &str) -> Option<HashMap<String, glib::Variant>> {
+    get_all(&system_bus()?, path)
+}
+
 /// Read the charge-limit state from UPower. Blocking.
 pub fn read(path: &str) -> Option<ChargeLimit> {
     let m = get_all(&system_bus()?, path)?;

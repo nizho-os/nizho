@@ -124,6 +124,7 @@ struct Inner {
     root: gtk4::Box,
     /// The part that is rebuilt; the header and its back button stay.
     body: gtk4::Box,
+    arrow: gtk4::Button,
     state: RefCell<Option<ReliabilityState>>,
     shown_as: RefCell<Option<Model>>,
     shown: Cell<u32>,
@@ -141,12 +142,13 @@ impl Health {
         let root = gtk4::Box::new(Orientation::Vertical, 0);
         let body = gtk4::Box::new(Orientation::Vertical, 22);
         let back = parts::icon_button("caret-left", "Back to General");
+        let kept = back.clone();
         let view = split::sub_page("Health", &back, &std::iter::once((body.clone().upcast(), Place::First)).chain(after).collect::<Vec<_>>());
         view.set_vexpand(true);
         root.append(&view);
         let page = Health {
             inner: Rc::new(Inner {
-                backend, root, body,
+                backend, root, body, arrow: kept,
                 state: RefCell::new(None),
                 shown_as: RefCell::new(None),
                 shown: Cell::new(0),
@@ -171,6 +173,19 @@ impl Health {
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.inner.root
+    }
+
+    /// Says where the back button leads.
+    /// Presses the back arrow, as a person would.
+    #[cfg(test)]
+    pub fn go_back(&self) {
+        self.inner.arrow.emit_clicked();
+    }
+
+    pub fn leads_back_to(&self, page: &str) {
+        let words = format!("Back to {page}");
+        self.inner.arrow.set_tooltip_text(Some(&words));
+        self.inner.arrow.update_property(&[gtk4::accessible::Property::Label(&words)]);
     }
 
     /// Where the back button goes.

@@ -22,7 +22,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 
 /// (key, name, what it does, the log's category, icon). The order of `setting_rows`.
-const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
+pub(crate) const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
     ("dns", "Encrypted DNS", "Requires system DNS lookups to be encrypted.", "dns", "globe-hemisphere-west"),
     ("mac", "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS, "mac", "wifi-high"),
     ("hostname", "Computer name", "Keeps the name chosen in setup: \"nizho\" unless you picked your own.", "hostname", "laptop"),
@@ -328,13 +328,14 @@ fn rows(known: &Known, now: u64) -> [Row; 6] {
     }
 }
 
-/// Whether the sidebar should mark Privacy.
+/// Whether a setting needs attention.
+#[cfg(test)]
 pub fn attention(known: &Known, now: u64) -> bool {
     rows(known, now).iter().any(|r| needs_attention(*r))
 }
 
 fn list(rows: [Row; 6]) -> [Vec<Item>; 3] {
-    let mut overview = Item::new("overview", "shield-check", "Overview");
+    let mut overview = Item::new("overview", "shield-check", "All settings");
     if rows.iter().any(|r| needs_attention(*r)) {
         let in_place = rows.iter().filter(|r| **r == Row::Configured).count();
         overview.end = Some(format!("{in_place} of 6"));

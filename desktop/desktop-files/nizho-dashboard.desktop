@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Privacy
-Comment=View and control Nizho privacy settings
+Comment=Privacy settings, updates, battery, health and free space
 Exec=nizho-dashboard
 Icon=nizho-dashboard
 Keywords=privacy;dashboard;security;dns;tracking;protection;shield;
