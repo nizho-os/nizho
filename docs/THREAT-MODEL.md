@@ -35,7 +35,34 @@ user account are not isolated from each other by this mechanism.
 
 The Firefox wrapper constructs a bubblewrap filesystem with read-only system
 files, limited `/etc`, temporary home directories and writable Downloads.
-Downloads symlinks are rejected. By default it also binds a saved profile folder,
+If `~/Downloads` is a link, the folder it leads to is shown at `~/Downloads` instead.
+The wrapper follows the link once, checks the folder, holds it open and gives bubblewrap
+the open folder, so a later change of the path does not change what is shown. It accepts a
+folder of the same user below the home folder, `/run/media/USER` or `/mnt`. It refuses:
+
+- the home folder and everything above it, also under a second name, whole drives, hidden
+  folders and all other places;
+- folders with keys, settings of programs or a Git project at the top (`.ssh`, `.mozilla`,
+  `.config`, `AppData`, `.git` and a few more names);
+- folders that a hidden item in the home folder uses: links in the settings, up to four
+  levels deep, and the `Exec` lines of autostart entries and user services;
+- folders that commands are run from (`PATH`, `~/bin`).
+
+A second link on the way is followed only when it lies directly in the home folder, or in
+`/`, `/var` or `/mnt` while root owns that folder and nobody else can write there. The browser
+runs as the same user and can write in the shown folder, so a link it left there could lead
+anywhere, and taking the write permission away does not make such a link trustworthy.
+
+What this does not find: private files under ordinary names, a shell script that names the
+folder, or programs in it that someone starts by hand. The user's link decides. The
+first start with a new folder says once, in a notification, which folder Firefox can now read
+and change and how to undo it. The list of folders that were named is
+`~/.local/state/nizho/firefox-downloads`, which the browser can't reach. A program in the
+sandbox can keep Firefox from opening by making one of the names above in the shown
+folder. When the folder can't be used, Firefox does not start and a window says why; the
+log gets the reason without names.
+
+By default the wrapper also binds a saved profile folder,
 `~/.local/share/nizho/firefox-profile`, read and write at `~/.mozilla`, so
 bookmarks, logins, history and extensions persist, and its cache,
 `~/.cache/nizho-firefox`. It refuses a path for either that

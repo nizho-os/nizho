@@ -121,7 +121,8 @@ transactional first-run flow remains future work.
   polkit. Read-only properties and automatic maintenance retain their behavior.
   Denial, missing authorization service and timeout do not invoke an enforcer.
 - Firefox clears the inherited environment, drops capabilities, rejects
-  Downloads symlinks and limits the Wayland socket name. Direct audio access
+  Downloads symlinks (since December 2026 it follows one to a folder it may show, see
+  [the threat model](THREAT-MODEL.md)) and limits the Wayland socket name. Direct audio access
   still includes recording capability; it is not a microphone privacy barrier.
 - Firefox's policies save the session every 60 seconds (up to a minute of open tabs can
   be lost after a crash) and turn on tab unloading when memory runs low; both are

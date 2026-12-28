@@ -62,8 +62,18 @@ def host_has_portal_inputs():
         return False
 
 
+def needs(ready, why):
+    """Skip a test whose tool is missing. In CI that is a failure: a test nobody runs proves nothing."""
+    if ready or not os.environ.get('CI'):
+        return unittest.skipUnless(ready, why)
+
+    def missing(self):
+        self.fail(f'not run in CI: {why}')
+    return lambda test: type(test.__name__, (unittest.TestCase,), {'test_its_tools_are_here': missing}) if isinstance(test, type) else missing
+
+
 PORTAL = host_has_portal_inputs()
-needs_portal = unittest.skipUnless(PORTAL, 'xdg-dbus-proxy or the session bus is not available here')
+needs_portal = needs(PORTAL, 'xdg-dbus-proxy or the session bus is not available here')
 
 
 def same_launch(args):
@@ -71,7 +81,7 @@ def same_launch(args):
     return [re.sub(r'proxy-\d+$', 'proxy-PID', a) for a in args]
 
 
-class WrapperTests(unittest.TestCase):
+class WrapperBase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='nizho-browser-test-')
         self.addCleanup(self.temp.cleanup)
@@ -92,6 +102,16 @@ if '/.flatpak-info' in args:
     fd = int(args[args.index('/.flatpak-info') - 1])
     with open(os.environ['FAKE_INFO'], 'wb') as info:
         info.write(os.read(fd, 4096))
+if '--bind-fd' in args:
+    with open(os.environ['FAKE_LOG'] + '.folder', 'w') as log:
+        log.write(os.readlink('/proc/self/fd/' + args[args.index('--bind-fd') + 1]))
+if '/.flatpak-info' in args:
+    with open(os.environ['FAKE_LOG'] + '.proxy', 'w') as log:
+        for fd in os.listdir('/proc/self/fd'):
+            try:
+                log.write(os.readlink('/proc/self/fd/' + fd) + '\\n')
+            except OSError:
+                pass
 if 'xdg-dbus-proxy' in ' '.join(args) and os.environ.get('FAKE_PROXY_FAILS'):
     sys.exit(1)
 if '--info-fd' in args:
@@ -104,7 +124,8 @@ if '--info-fd' in args:
         fake.chmod(0o755)
         # Stands in for the desktop's answer about light or dark.
         busctl = self.bin / 'busctl'
-        busctl.write_text('#!/bin/sh\ncase "$*" in *" SetPermission "*) exit "${FAKE_NO_STORE:-0}";; esac\n'
+        busctl.write_text('#!/bin/sh\ncase "$*" in *" SetPermission "*) exit "${FAKE_NO_STORE:-0}";;\n'
+                          '*" Notify "*) [ -z "$FAKE_NO_NOTICE" ] || exit 1; for a in "$@"; do printf "%s\\0" "$a"; done >> "$FAKE_NOTICE"; exit 0;; esac\n'
                           '[ -n "$FAKE_SCHEME" ] || exit 1\necho "v u $FAKE_SCHEME"\n')
         busctl.chmod(0o755)
         # Stands in for the user's service manager: notes the unit and runs the command.
@@ -129,6 +150,10 @@ if expand:
 os.execvp(args[0], args)
 """)
         scope.chmod(0o755)
+        # Stands in for the desktop's message window, so that no test opens a real one.
+        kdialog = self.bin / 'kdialog'
+        kdialog.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done >> "$FAKE_WINDOW"\n')
+        kdialog.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
         # Its folder for the filtered sockets and the start lock is the one thing changed, so that a real
@@ -140,11 +165,17 @@ os.execvp(args[0], args)
         self.wrapper.write_text(text.replace(line, f'PROXY_DIR="{self.folder}"\n'))
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
-                        FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'))
+                        FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'),
+                        FAKE_WINDOW=str(self.root / 'window'),
+                        FAKE_NOTICE=str(self.root / 'notice'), LC_ALL='C.UTF-8')
 
-    def run_wrapper(self, *args):
+    def run_wrapper(self, *args, stderr=subprocess.PIPE):
         return subprocess.run(['bash', str(self.wrapper), *args], env=self.env,
-                              capture_output=True, text=True, timeout=5)
+                              stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=5)
+
+    def cannot(self, why):
+        """This machine can't run the test. In CI that is a failure."""
+        (self.fail if os.environ.get('CI') else self.skipTest)(why)
 
     def plain_home(self):
         """A home path with no spaces, which is what turns the private bus on."""
@@ -165,6 +196,8 @@ os.execvp(args[0], args)
         """Every bubblewrap call the wrapper made: the proxy's first (if any), then the browser's."""
         return [json.loads(line) for line in (self.root / 'calls.jsonl').read_text().splitlines()]
 
+
+class WrapperTests(WrapperBase):
     def test_environment_is_allowlisted_and_capabilities_are_dropped(self):
         result = self.run_wrapper('https://example.invalid/')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -594,7 +627,7 @@ os.execvp(args[0], args)
         self.assertEqual(len((self.root / 'scopes').read_text().splitlines()), 1, 'only the check was tried')
         self.assertIn('/usr/bin/firefox-unwrapped', self.calls()[-1])
 
-    @unittest.skipUnless(shutil.which('bwrap'), 'bubblewrap is not installed')
+    @needs(shutil.which('bwrap'), 'bubblewrap is not installed')
     def test_real_bubblewrap_shows_the_profile_and_downloads_and_nothing_else(self):
         # Skip where bubblewrap cannot build this kind of sandbox at all (no
         # unprivileged namespaces, or a system without these folders).
@@ -602,7 +635,7 @@ os.execvp(args[0], args)
         for folder in ['/usr', '/lib', '/lib64', '/bin', '/sbin']:
             probe += ['--ro-bind', folder, folder]
         if subprocess.run(probe + ['/bin/true'], capture_output=True).returncode:
-            self.skipTest('bubblewrap cannot build a sandbox on this machine')
+            self.cannot('bubblewrap cannot build a sandbox on this machine')
         self.plain_home()
         (self.home / 'secret.txt').write_text('secret')
         (self.bin / 'bwrap').unlink()  # the real one; the desktop's tools stay stand-ins
@@ -664,9 +697,521 @@ GLib.MainLoop().run()
 """
 
 
-@unittest.skipUnless(shutil.which('xdg-dbus-proxy') and shutil.which('dbus-run-session') and shutil.which('gdbus')
-                     and subprocess.run([sys.executable, '-c', 'import gi'], capture_output=True).returncode == 0,
-                     'the D-Bus proxy or the GLib bindings are not installed')
+class DownloadsLinkTests(WrapperBase):
+    """~/Downloads as a link the user made: it works when it leads to a folder that may be shown, and says why when not."""
+    CANT = 'Firefox can’t open because '
+
+    def link(self, target):
+        link = self.home / 'Downloads'
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+
+    def folder_at(self, *parts):
+        path = self.home.joinpath(*parts)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def shown(self):
+        """The folder the browser was given, from the descriptor bubblewrap got."""
+        return (self.root / 'calls.jsonl.folder').read_text()
+
+    def window(self):
+        path = self.root / 'window'
+        return path.read_text().split('\0')[:-1] if path.exists() else []
+
+    def opens(self, folder, *args):
+        (self.root / 'window').unlink(missing_ok=True)
+        result = self.run_wrapper(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        call = json.loads(result.stdout)
+        self.assertEqual([dst for _, dst in self.pairs(call, '--bind-fd')], [str(self.home / 'Downloads')])
+        self.assertNotIn(str(self.home / 'Downloads'), [dst for _, dst in self.pairs(call, '--bind')])
+        self.assertEqual(self.shown(), str(folder))
+        self.assertEqual(self.window(), [])
+        return call
+
+    def in_terminal(self, *args, run=None):
+        """The same start with a terminal as its error output. Returns the exit code and what the terminal shows."""
+        ours, theirs = os.openpty()
+        try:
+            result = (run or self.run_wrapper)(*args, stderr=theirs)
+        finally:
+            os.close(theirs)
+        seen = b''
+        while True:
+            try:
+                more = os.read(ours, 65536)
+            except OSError:  # Linux says so when the other end is closed and empty.
+                more = b''
+            if not more:
+                break
+            seen += more
+        os.close(ours)
+        return result.returncode, seen.decode().replace('\r\n', '\n')
+
+    def refused(self, why, *args, run=None, terminal=True):
+        """Firefox does not start. The desktop gets a window and a log line without names, a terminal the same text and no window."""
+        for name in ['window', 'calls.jsonl', 'notice']:
+            (self.root / name).unlink(missing_ok=True)
+        result = (run or self.run_wrapper)(*args)
+        self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+        self.assertFalse((self.root / 'calls.jsonl').exists(), 'a sandbox was started')
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[-1], self.CANT + why)
+        self.assertEqual(len(lines), 2 if (self.home / 'Downloads').is_symlink() else 1, 'the log says more than the reason')
+        title, name, kind, text = self.window()
+        self.assertEqual((title, name, kind), ('--title', 'Firefox', '--sorry'))
+        self.assertTrue(text.startswith(f'<b>{self.CANT}{why}</b><br><br>'), text)
+        words = text.replace('<b>', '').replace('</b>', '').replace('<br><br>', '\n')
+        for a, b in [('&lt;', '<'), ('&gt;', '>'), ('&amp;', '&')]:
+            words = words.replace(a, b)
+        if not terminal:
+            return words
+        (self.root / 'window').unlink()
+        code, seen = self.in_terminal(*args, run=run)
+        self.assertEqual((code, self.window()), (1, []))
+        self.assertIn(words + '\n', seen)
+        self.assertFalse((self.root / 'notice').exists())
+        (self.root / 'window').write_text('\0'.join([title, name, kind, text, '']))
+        return words
+
+    def test_a_link_inside_the_home_opens_and_shows_that_folder(self):
+        folder = self.folder_at('Files', 'My downloads & more')
+        for target in [folder, 'Files/My downloads & more', self.home / 'Files' / '..' / 'Files' / '.' / folder.name]:
+            self.link(target)
+            for args in [(), ('--private-session',), ('--shell', '-c', 'true'), ('--private-session', '--shell', '-c', 'true')]:
+                self.opens(folder, *args)
+
+    def test_a_link_through_another_link_in_the_home_folder_opens(self):
+        folder = self.folder_at('Files', 'dl')
+        (self.home / 'disk').symlink_to('Files')
+        self.link('disk/dl')
+        self.opens(folder)
+
+    def test_home_reached_through_a_link_like_fedora_home_works(self):
+        real = self.root / 'var' / 'home' / 'user'
+        (real / 'Files').mkdir(parents=True)
+        (self.root / 'home').symlink_to(self.root / 'var' / 'home')
+        self.home = self.root / 'home' / 'user'
+        self.env['HOME'] = str(self.home)
+        for target in [self.home / 'Files', 'Files']:
+            self.link(target)
+            self.opens(real / 'Files')
+
+    def test_the_home_folder_and_the_folders_above_it_are_refused(self):
+        (self.home / 'Files').mkdir()
+        for target in [self.home, '.', '..', self.root, '/', 'Files/..']:
+            self.link(target)
+            text = self.refused('your Downloads link would show it your whole home folder.')
+        self.assertIn('Downloads is a link to Files/...', text)
+
+    def test_hidden_and_key_folders_are_refused(self):
+        for name in ['.ssh', '.gnupg', '.config', '.local/share', PROFILE, CACHE, 'Files/.hidden/dl', '.config/a']:
+            self.folder_at(name)
+            self.link(name)
+            self.refused('your Downloads link leads to a hidden folder.')
+
+    def test_a_folder_that_a_hidden_item_leads_to_is_refused(self):
+        self.folder_at('dotfiles', 'app')
+        self.folder_at('.config')
+        for link, target in [('.ssh', 'dotfiles'), ('.bashrc', 'dotfiles/rc'), ('.config/app', '../dotfiles/app')]:
+            (self.home / link).symlink_to(target)
+            self.link('dotfiles')
+            text = self.refused('a hidden item in your home folder uses the folder your Downloads link leads to.')
+            self.assertIn(f'“{link}”', text)
+            (self.home / link).unlink()
+        # A hidden link to everything says nothing about this folder.
+        (self.home / '.all').symlink_to('/')
+        self.opens(self.home / 'dotfiles')
+
+    def test_a_folder_with_keys_in_it_is_refused(self):
+        self.folder_at('old-home', '.ssh')
+        self.link('old-home')
+        self.assertIn('“.ssh”', self.refused('the folder your Downloads link leads to has a folder for keys in it.'))
+
+    def test_folders_outside_the_home_and_the_drives_are_refused(self):
+        (self.root / 'outside').mkdir()
+        for target in [self.root / 'outside', '/etc', '/usr/share', '/var/tmp', '/tmp', '/proc/self/cwd', '/run/media', '/mnt']:
+            self.link(target)
+            result = self.run_wrapper()
+            self.assertEqual((result.returncode, result.stdout), (1, ''), target)
+            self.assertIn('symlink', result.stderr)
+        self.link(self.root / 'outside')
+        self.refused('your Downloads link leads outside your home folder and your drives.')
+
+    def test_a_link_to_nothing_a_file_or_itself_is_explained_and_nothing_is_made(self):
+        (self.home / 'file').write_text('x')
+        closed = self.folder_at('closed', 'dl').parent
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        for target, why in [('gone', 'the folder your Downloads link leads to isn’t there or can’t be reached.'),
+                            ('closed/dl', 'the folder your Downloads link leads to isn’t there or can’t be reached.'),
+                            ('file', 'your Downloads link leads to something that isn’t a folder.'),
+                            ('Downloads', 'your Downloads link goes through too many links.')]:
+            self.link(target)
+            self.refused(why)
+        self.assertFalse((self.home / 'gone').exists())
+
+    def test_a_folder_this_account_may_not_open_is_explained(self):
+        folder = self.folder_at('closed')
+        self.link('closed')
+        folder.chmod(0o300)
+        self.addCleanup(folder.chmod, 0o700)
+        self.refused('this account can’t read the folder your Downloads link leads to.')
+
+    def test_downloads_that_is_a_file_or_can_not_be_made_is_explained(self):
+        (self.home / 'Downloads').write_text('x')
+        self.refused('“Downloads” in your home folder isn’t a folder.')
+        (self.home / 'Downloads').unlink()
+        self.home.chmod(0o500)
+        self.addCleanup(self.home.chmod, 0o700)
+        self.refused('the Downloads folder couldn’t be made in your home folder.')
+
+    def test_the_text_of_a_link_can_not_change_the_window(self):
+        self.link('a <img src="x">&amp;\n\x1b[31m b')
+        text = self.refused('the folder your Downloads link leads to isn’t there or can’t be reached.')
+        self.assertIn('Downloads is a link to a <img src="x">&amp;??[31m b.', text)
+        self.assertNotIn('<img', self.window()[-1])
+
+    def test_a_script_never_gets_a_window_or_waits(self):
+        self.link('gone')
+        for args in [('--shell', '-c', 'true'), ('--private-session', '--shell'), ('--portal-check',)]:
+            result = self.run_wrapper(*args)
+            self.assertEqual((result.returncode, self.window()), (1, []))
+            self.assertIn('Downloads is a link to gone.', result.stderr)
+        quiet = [('--version',), ('-v',), ('--help',), ('--headless', '--screenshot', 'a.png', 'about:blank'), ('--private-session', '-headless')]
+        for args in quiet:
+            result = self.run_wrapper(*args)
+            self.assertEqual((result.returncode, self.window()), (1, []), args)
+            self.assertIn(self.CANT, result.stderr)
+            self.assertNotIn('gone', result.stderr)
+        self.folder_at('gone')
+        for args in quiet + [('--shell', '-c', 'true')]:
+            self.opens(self.home / 'gone', *args)
+            self.assertEqual(self.notices(), [])
+        (self.home / 'gone').rmdir()
+        for name in ['WAYLAND_DISPLAY', 'DISPLAY']:
+            self.env.pop(name, None)
+        self.assertEqual((self.run_wrapper().returncode, self.window()), (1, []))
+
+    def notices(self):
+        """The notifications sent, each as (title, text)."""
+        path = self.root / 'notice'
+        words = path.read_text().split('\0')[:-1] if path.exists() else []
+        found = []
+        for i, word in enumerate(words):
+            if word == 'susssasa{sv}i':
+                self.assertEqual(words[i + 1:i + 4], ['Firefox', '0', 'firefox'])
+                self.assertEqual(words[i + 6:i + 12], ['0', '1', 'desktop-entry', 's', 'org.mozilla.firefox', '0'])
+                found.append((words[i + 4], words[i + 5]))
+        return found
+
+    def test_a_new_folder_is_named_once(self):
+        a, b = self.folder_at('Files', 'A & <b>'), self.folder_at('Files', 'B')
+        self.link(a)
+        self.env['FAKE_NO_NOTICE'] = '1'
+        self.opens(a)
+        del self.env['FAKE_NO_NOTICE']
+        self.opens(a)  # It could not be sent before, so it is sent now.
+        self.opens(a)
+        self.opens(a, '--private-session')
+        self.link('Files/A & <b>')
+        self.opens(a)
+        name = f'{self.home}/Files/A &amp; &lt;b&gt;'
+        self.assertEqual(self.notices(), [('Firefox can now change a new folder',
+            f'Your Downloads link leads to {name}. Firefox can read, change and delete everything in that folder.\n'
+            'To undo this: in your home folder, delete the link “Downloads” and make a new folder with that name. '
+            'The files in the other folder stay there.')])
+        self.link(b)
+        self.opens(b)
+        self.link(a)
+        self.opens(a)
+        self.assertEqual(len(self.notices()), 2)
+        # The list is in no folder that the browser gets.
+        call = self.opens(a)
+        for flag in ['--bind', '--bind-try', '--dev-bind', '--bind-fd']:
+            for src, _ in self.pairs(call, flag):
+                self.assertFalse(str(self.home / '.local/state').startswith(src), src)
+
+    def test_a_terminal_names_a_new_folder_in_text(self):
+        folder = self.folder_at('Files')
+        self.link(folder)
+        for times in [1, 0]:
+            code, seen = self.in_terminal()
+            self.assertEqual((code, seen.count(f'Your Downloads link leads to {folder}. ')), (0, times), seen)
+        self.assertEqual(self.notices(), [])
+
+    def test_a_normal_folder_gets_no_notice(self):
+        self.assertEqual(self.run_wrapper().returncode, 0)
+        self.assertEqual(self.notices(), [])
+        self.assertFalse((self.home / '.local/state').exists())
+
+    def test_folders_that_hold_settings_or_programs_are_refused(self):
+        for name in ['.mozilla', '.config', '.password-store', 'AppData', 'key4.db', 'Local State']:
+            folder = self.folder_at('old ' + name)
+            (folder / name).mkdir()
+            self.link(folder)
+            self.assertIn(f'It has “{name}”', self.refused('the folder your Downloads link leads to has settings of programs in it.'))
+        self.folder_at('project', '.git', 'hooks')
+        self.folder_at('bare', 'hooks')
+        (self.home / 'bare' / 'HEAD').write_text('x')
+        (self.home / 'tree').mkdir()
+        (self.home / 'tree' / '.git').write_text('gitdir: x')
+        for name, item in [('project', '.git'), ('bare', 'hooks'), ('tree', '.git')]:
+            self.link(name)
+            self.assertIn(f'It has “{item}”', self.refused('your Downloads link leads to a code project.'))
+        self.folder_at('bin')
+        self.folder_at('tools', 'x')
+        self.env['PATH'] += f':{self.home}/tools/x'
+        for name in ['bin', 'tools', 'tools/x']:
+            self.link(name)
+            self.refused('the folder your Downloads link leads to is one that commands are run from.')
+
+    def test_a_folder_that_programs_start_from_by_themselves_is_refused(self):
+        why = 'a hidden item in your home folder uses the folder your Downloads link leads to.'
+        folder = self.folder_at('dot', 'deep')
+        for link in ['.config/autostart/x.desktop', '.local/bin/tool', '.config/systemd/user/default.target.wants/x.service',
+                     '.local/share/applications/x.desktop']:
+            path = self.home / link
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(folder / 'file')
+            self.link('dot')
+            self.assertIn(f'“{link}”', self.refused(why))
+            path.unlink()
+            self.opens(self.home / 'dot')
+        # The autostart folder is itself a link, and so is what is in it. A link in a circle is no obstacle.
+        self.folder_at('other')
+        (self.home / 'other' / 'y.desktop').symlink_to(folder / 'file')
+        (self.home / '.config/loop').symlink_to('loop')
+        (self.home / '.config/autostart').rmdir()
+        (self.home / '.config/autostart').symlink_to('../other')
+        self.refused(why)
+        (self.home / 'other' / 'y.desktop').unlink()
+        for line in [f'Exec={folder}/run', 'Exec=sh -c "~/dot/run"']:
+            (self.home / 'other' / 'y.desktop').write_text(f'[Desktop Entry]\n{line}\n')
+            self.assertIn('“.config/autostart/y.desktop”', self.refused(why))
+        (self.home / 'other' / 'y.desktop').write_text('[Desktop Entry]\nExec=/usr/bin/dots\n')
+        self.opens(self.home / 'dot')
+
+    def test_a_windows_drive_without_an_owner_gets_a_way_out(self):
+        files = self.folder_at('Files', 'theirs').parent
+        findmnt = self.bin / 'findmnt'
+        findmnt.write_text('#!/bin/sh\necho exfat\n')
+        findmnt.chmod(0o755)
+        self.link('Files/theirs')
+        run = self.in_drives('--bind', '/usr/share', files / 'theirs')
+        self.assertIn(f'uid={os.getuid()}', self.refused('the folder your Downloads link leads to belongs to another user.', run=run))
+
+    # From here: what a program inside the sandbox could try. It can write in the shown folder and the
+    # profile, now and in earlier runs, but not in the home folder itself.
+
+    def test_a_link_left_in_a_folder_firefox_can_write_is_not_followed(self):
+        self.folder_at('Documents')
+        files = self.folder_at('Files')
+        (files / 'dl').symlink_to(self.home / 'Documents')
+        for target in ['Files/dl', files / 'dl', 'Files/dl/../Documents']:
+            self.link(target)
+            text = self.refused('your Downloads link goes through a second link.')
+            self.assertIn(f'The second link is {files}/dl.', text)
+        # The program runs as the same user, so it can take the write permission away, as in a system folder.
+        for mode in [0o555, 0o1555, 0o500]:
+            files.chmod(mode)
+            self.addCleanup(files.chmod, 0o700)
+            self.link('Files/dl')
+            self.refused('your Downloads link goes through a second link.')
+
+    def test_only_known_system_places_may_hold_a_second_link(self):
+        """link_place itself, with a stand-in for who owns the folder."""
+        text = self.wrapper.read_text()
+        code = text[text.index('\nlink_place() {'):]
+        code = code[:code.index('\n}\n') + 3]
+        stat = self.bin / 'stat'
+        stat.write_text('#!/bin/sh\necho "$FAKE_STAT"\n')
+        stat.chmod(0o755)
+
+        def ask(place, owner='0 755'):
+            return subprocess.run(['bash', '-c', code + 'link_place "$1" /var/home/u /var/mnt', '-', place],
+                                  env=dict(self.env, FAKE_STAT=owner)).returncode == 0
+        for place in ['', '/var', '/var/mnt', '/var/home/u']:
+            self.assertTrue(ask(place), place)
+        self.assertTrue(ask('', '0 555'))
+        # Not on a drive, even one that says root owns all of it, nor in any other folder of the system.
+        for place in ['/var/mnt/data', '/run/media/u/USB', '/var/home/u/Files', '/tmp', '/var/tmp', '/var/home', '/srv']:
+            self.assertFalse(ask(place), place)
+        # An access list for one more user shows up as the group's write permission.
+        for owner in ['1000 755', '0 775', '0 757', '0 1777', '65534 755', '', '0 7550 2']:
+            self.assertFalse(ask('', owner), owner)
+        self.assertTrue(ask('/var/home/u', '1000 700'))
+
+    def test_the_links_of_the_image_itself_are_followed(self):
+        # As in the image: /home and /mnt are links into /var, and all of that belongs to root.
+        disk = self.root / 'disk'
+        (disk / 'Downloads').mkdir(parents=True)
+        (self.home / 'Files').mkdir()
+        sandbox = ['/usr/bin/bwrap', '--unshare-user', '--uid', '0', '--gid', '0', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+                   '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64' if os.path.isdir('/usr/lib64') else 'usr/lib', '/lib64',
+                   '--proc', '/proc', '--dev', '/dev', '--dir', '/run', '--dir', '/var', '--dir', '/var/mnt', '--dir', '/var/home',
+                   '--symlink', 'var/mnt', '/mnt', '--symlink', 'var/home', '/home', '--bind', str(self.root), str(self.root),
+                   '--bind', str(self.home), '/var/home/u', '--bind', str(disk), '/var/mnt/data']
+        if not os.path.exists(sandbox[0]) or subprocess.run(sandbox + ['/usr/bin/true'], capture_output=True).returncode:
+            self.cannot('bubblewrap cannot build a sandbox on this machine')
+        for home, target, shown in [('/var/home/u', '/home/u/Files', '/var/home/u/Files'), ('/home/u', '/var/home/u/Files', '/var/home/u/Files'),
+                                    ('/home/u', '/mnt/data/Downloads', '/var/mnt/data/Downloads')]:
+            self.link(target)
+            result = subprocess.run(sandbox + ['bash', str(self.wrapper), '--version'], env=dict(self.env, HOME=home),
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.shown(), shown)
+
+    def test_a_folder_swapped_after_the_check_does_not_change_what_is_shown(self):
+        folder = self.folder_at('Files', 'dl')
+        self.folder_at('Documents')
+        self.link('Files/dl')
+        # The wrapper asks for the colour scheme after it has chosen the folder.
+        busctl = self.bin / 'busctl'
+        busctl.write_text(f'#!/bin/sh\n[ -L "{folder}" ] || {{ mv "{folder}" "{folder}-old"; ln -s "{self.home}/Documents" "{folder}"; }}\nexit 1\n')
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(folder.is_symlink(), 'the test did not swap it')
+        self.assertEqual(self.shown(), f'{folder}-old')
+
+    def test_a_folder_swapped_during_the_check_is_refused(self):
+        folder = self.folder_at('Files', 'dl')
+        self.folder_at('Documents', 'dl')
+        self.link('Files/dl')
+        # The path is known and allowed when the wrapper asks who the user is; it is opened after that.
+        who = self.bin / 'id'
+        who.write_text(f'#!/bin/sh\nif [ ! -L "{self.home}/Files" ]; then mv "{self.home}/Files" "{self.home}/F"; ln -s Documents "{self.home}/Files"; fi\nexec /usr/bin/id "$@"\n')
+        who.chmod(0o755)
+        self.refused('your Downloads folder changed while Firefox was starting.', terminal=False)
+        self.assertTrue((self.home / 'Files').is_symlink(), 'the test did not swap it')
+        self.assertFalse(folder.is_symlink())
+
+    @needs_portal
+    def test_the_proxy_does_not_get_the_open_folder(self):
+        # Through an open folder a program could walk up to the rest of the home folder.
+        self.plain_home()
+        folder = self.folder_at('Files')
+        self.link('Files')
+        self.opens(folder)
+        given = (self.root / 'calls.jsonl.proxy').read_text().splitlines()
+        self.assertTrue(given)
+        self.assertNotIn(str(folder), given)
+
+    def in_drives(self, *mounts):
+        """Runs the wrapper where /run/media and /mnt hold only the given mounts."""
+        user = subprocess.run(['id', '-un'], capture_output=True, text=True, check=True).stdout.strip()
+        self.media = f'/run/media/{user}'
+        base = ['/usr/bin/bwrap', '--bind', '/', '/', '--dev-bind', '/dev', '/dev', '--tmpfs', '/run', '--dir', self.media,
+                '--tmpfs', os.path.realpath('/mnt')]
+        if not os.path.exists(base[0]) or subprocess.run(base + ['/bin/true'], capture_output=True).returncode:
+            self.cannot('bubblewrap cannot build a sandbox on this machine')
+        base += [str(m).replace('MEDIA', self.media) for m in mounts]
+        return lambda *args, stderr=subprocess.PIPE: subprocess.run(base + ['bash', str(self.wrapper), *args], env=self.env,
+                                                                    stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=10)
+
+    def test_a_folder_on_a_second_drive_opens(self):
+        disk = self.root / 'disk'
+        (disk / 'Downloads').mkdir(parents=True)
+        (self.home / 'photos').symlink_to('/mnt/data')
+        run = self.in_drives('--bind', disk, 'MEDIA/Photos', '--bind', disk, os.path.realpath('/mnt') + '/data')
+        for target in [f'{self.media}/Photos/Downloads', '/mnt/data/Downloads', 'photos/Downloads']:
+            self.link(target)
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.shown(), os.path.realpath('/mnt') + '/data/Downloads' if 'data' in target or 'photos' in target else target)
+        self.assertEqual(self.window(), [])
+
+    def test_a_drive_that_is_not_there_gets_the_approved_words(self):
+        run = self.in_drives()
+        self.link(f'{self.media}/Photos/Downloads')
+        text = self.refused('your Downloads folder is on a drive that isn’t available.', run=run)
+        self.assertEqual(text.split('\n')[1:], [
+            f'Downloads is a link to {self.media}/Photos/Downloads.',
+            'To use the drive: connect “Photos”, open it once in Files, then open Firefox again.',
+            'To use this computer instead: in your home folder, delete the link “Downloads” and make a new folder '
+            'with that name. The files on the drive stay there.'])
+        self.link('/mnt/data/Downloads')
+        self.assertIn('To use the drive: connect it so that it is at /mnt/data, then open Firefox again.', self.refused('your Downloads folder is on a drive that isn’t available.', run=run))
+
+    def test_a_drive_that_is_there_without_the_folder_is_not_called_missing(self):
+        disk = self.root / 'disk'
+        disk.mkdir()
+        run = self.in_drives('--bind', disk, 'MEDIA/Photos')
+        self.link(f'{self.media}/Photos/Downloads')
+        self.refused('the folder your Downloads link leads to isn’t there or can’t be reached.', run=run)
+
+    def test_a_whole_drive_a_hidden_folder_on_it_and_a_link_on_it_are_refused(self):
+        disk = self.root / 'disk'
+        (disk / 'home' / '.ssh').mkdir(parents=True)
+        (disk / 'dl').symlink_to(self.home)
+        mnt = os.path.realpath('/mnt')
+        run = self.in_drives('--bind', disk, 'MEDIA/Photos', '--tmpfs', mnt + '/data')
+        for target, why in [(f'{self.media}/Photos', 'your Downloads link leads to a whole drive.'),
+                            ('/mnt/data', 'your Downloads link leads to a whole drive.'),
+                            (f'{self.media}/Photos/home/.ssh', 'your Downloads link leads to a hidden folder.'),
+                            (f'{self.media}/Photos/dl', 'your Downloads link goes through a second link.'),
+                            (self.media, 'your Downloads link leads outside your home folder and your drives.')]:
+            self.link(target)
+            self.refused(why, run=run)
+
+    def test_another_users_folder_and_a_second_way_to_the_home_are_refused(self):
+        self.folder_at('Files', 'theirs')
+        self.folder_at('Files', 'mine')
+        self.folder_at('.config')
+        self.folder_at('Files', 'conf')
+        files = self.home / 'Files'
+        self.folder_at('Files', 'above')
+        # A folder of root belongs to someone else in here too.
+        run = self.in_drives('--bind', '/usr/share', files / 'theirs', '--bind', self.home / '.config', files / 'conf',
+                             '--bind', self.home, files / 'mine', '--bind', self.root, files / 'above')
+        self.link('Files/theirs')
+        self.refused('the folder your Downloads link leads to belongs to another user.', run=run)
+        self.link('Files/mine')
+        self.refused('your Downloads link would show it your whole home folder.', run=run)
+        # The disk with the home folder can be mounted a second time.
+        self.link('Files/above')
+        self.refused('your Downloads link would show it your whole home folder.', run=run)
+        self.link('Files/conf')
+        self.refused('a hidden item in your home folder uses the folder your Downloads link leads to.', run=run)
+
+    @needs(shutil.which('bwrap'), 'bubblewrap is not installed')
+    def test_real_bubblewrap_shows_only_the_folder_and_saves_into_it(self):
+        self.plain_home()
+        folder = self.folder_at('Files', 'dl')
+        (self.home / 'Files' / 'private.txt').write_text('private')
+        if subprocess.run(['bwrap', '--unshare-pid', '--ro-bind', '/', '/', '--proc', '/proc', '/bin/true'], capture_output=True).returncode \
+                or not os.path.isdir('/lib64'):
+            self.cannot('bubblewrap cannot build a sandbox on this machine')
+        (self.bin / 'bwrap').unlink()
+        self.link('Files/dl')
+        probe = ('echo saved > "$HOME/Downloads/new.txt"; ls -A "$HOME"; test ! -L "$HOME/Downloads" || echo link; '
+                 'for f in /proc/self/fd/*; do cat "$f/../private.txt" "$f/private.txt"; done 2>/dev/null; true')
+        result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
+        self.assertEqual((folder / 'new.txt').read_text(), 'saved\n')
+
+
+class MissingToolTests(unittest.TestCase):
+    def test_a_missing_tool_is_a_skip_at_a_desk_and_a_failure_in_ci(self):
+        code = ("import importlib.util, sys, unittest\n"
+                "s = importlib.util.spec_from_file_location('t', sys.argv[1]); t = importlib.util.module_from_spec(s); s.loader.exec_module(t)\n"
+                "@t.needs(False, 'no tool')\nclass A(unittest.TestCase):\n    def test_a(self): pass\n"
+                "class B(unittest.TestCase):\n    @t.needs(False, 'no tool')\n    def test_b(self): pass\n"
+                "r = unittest.TestResult()\n"
+                "for c in (A, B): unittest.defaultTestLoader.loadTestsFromTestCase(c).run(r)\n"
+                "print(len(r.skipped), len(r.failures))")
+        for ci, counts in [('', '2 0'), ('true', '0 2')]:
+            result = subprocess.run([sys.executable, '-I', '-c', code, __file__], env=dict(os.environ, CI=ci), capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), counts, result.stderr)
+
+
+@needs(shutil.which('xdg-dbus-proxy') and shutil.which('dbus-run-session') and shutil.which('gdbus')
+       and subprocess.run([sys.executable, '-c', 'import gi'], capture_output=True).returncode == 0,
+       'the D-Bus proxy or the GLib bindings are not installed')
 class RealFilterTests(unittest.TestCase):
     """The real proxy, with the wrapper's own rules, in front of a stand-in desktop or another media player on a private bus."""
 
@@ -776,7 +1321,7 @@ class SoundNameTests(unittest.TestCase):
         self.assertIn('\nCOPY system/pipewire-firefox-names.conf /usr/share/pipewire/pipewire-pulse.conf.d/50-nizho-firefox-names.conf\n',
                       (REPO / 'Containerfile').read_text())
 
-    @unittest.skipUnless(all(map(shutil.which, ('pipewire', 'pipewire-pulse', 'pacat', 'parecord', 'pw-dump'))), 'needs PipeWire and the PulseAudio tools')
+    @needs(all(map(shutil.which, ('pipewire', 'pipewire-pulse', 'pacat', 'parecord', 'pw-dump'))), 'needs PipeWire and the PulseAudio tools')
     def test_a_private_sound_server_gives_firefox_one_name_and_leaves_others(self):
         with tempfile.TemporaryDirectory() as run:
             conf = Path(run, 'config/pipewire/pipewire-pulse.conf.d')
@@ -843,7 +1388,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('\npref("general.config.filename", "nizho.cfg");\n', autoconfig)
         self.assertIn('\npref("general.config.sandbox_enabled", true);\n', autoconfig, 'else nizho.cfg may run any code in some builds')
 
-    @unittest.skipUnless(shutil.which('node'), 'needs node')
+    @needs(shutil.which('node'), 'needs node')
     def test_strict_is_set_once_and_the_choice_after_that_stays(self):
         # The file as Firefox runs it: without the first line, with its getPref and pref.
         first, script = (REPO / 'system' / 'firefox-nizho.cfg').read_text().split('\n', 1)
@@ -979,7 +1524,7 @@ class DesktopFileTests(unittest.TestCase):
             self.assertFalse([line for line in lines if line.startswith('MimeType')])
             self.assertIn(f'COPY system/{app}.desktop /usr/share/applications/{app}.desktop', text)
 
-    @unittest.skipUnless(shutil.which('desktop-file-validate'), 'desktop-file-validate is not installed')
+    @needs(shutil.which('desktop-file-validate'), 'desktop-file-validate is not installed')
     def test_it_is_a_valid_desktop_file(self):
         result = subprocess.run(['desktop-file-validate', str(self.PATH)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

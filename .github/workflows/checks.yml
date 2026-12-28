@@ -473,8 +473,6 @@ jobs:
         run: python3 scripts/test-lockscreen-patch.py
       - name: Test USB source preflight without devices
         run: python3 scripts/test-flash-preflight.py
-      - name: Test browser sandbox launch boundary
-        run: bash -n system/nizho-firefox && python3 -I scripts/test-firefox-wrapper.py
       - name: Test that the format wheel offers only what nizho-convert accepts
         run: python3 scripts/test-wheel-formats.py
       - name: Test that the wheel shortcuts are described as they work
@@ -610,6 +608,36 @@ jobs:
           /tmp/sound-tests
           rustc --edition=2021 --test nizho-shell/nizho-update/src/operation.rs -o /tmp/update-tests
           /tmp/update-tests
+
+  browser:
+    runs-on: ubuntu-24.04
+    # The bubblewrap, D-Bus proxy and sound tools of the image. Privileged: the tests build real sandboxes, which
+    # needs user namespaces inside the job's container. In CI a missing tool is a failure, not a skipped test.
+    container:
+      image: public.ecr.aws/docker/library/fedora:44
+      options: --privileged
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+      - name: Install the tools the tests use
+        run: |
+          dnf install -y -q bubblewrap xdg-dbus-proxy dbus-daemon glib2 python3-gobject-base util-linux \
+            procps-ng shadow-utils nodejs24 nodejs24-bin desktop-file-utils pipewire pipewire-utils pipewire-pulseaudio \
+            wireplumber pulseaudio-utils
+      - name: Allow user namespaces on the runner
+        # Ubuntu 24.04 runners set this to 1. This changes only the runner's kernel setting.
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$f" ]; then echo 0 > "$f"; fi
+      - name: Test browser sandbox launch boundary
+        # Not as root: root can open every folder, so a refusal could not be seen. The wrapper asks for the session
+        # bus and the document portal's folder in the user's runtime folder; here they are empty stand-ins.
+        run: |
+          useradd -u 1000 tester
+          install -d -o tester -g tester -m 0700 /run/user/1000
+          runuser -u tester -- mkdir -p /run/user/1000/doc/by-app/org.nizho.SandboxedFirefox /run/user/1000/doc/by-app/org.nizho.SandboxedFirefox.Private
+          runuser -u tester -- env XDG_RUNTIME_DIR=/run/user/1000 dbus-daemon --session --address=unix:path=/run/user/1000/bus --nopidfile --fork
+          bash -n system/nizho-firefox
+          runuser -u tester -- env CI=true HOME=/home/tester XDG_RUNTIME_DIR=/run/user/1000 LANG=C.UTF-8 python3 -I scripts/test-firefox-wrapper.py
 
   convert:
     runs-on: ubuntu-24.04

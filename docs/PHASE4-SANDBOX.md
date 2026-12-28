@@ -53,7 +53,8 @@ Filesystem binds (all read-only unless noted):
                                    microphone and what other apps play
   /home (tmpfs)                  — real home HIDDEN
   /root (tmpfs)                  — real root home HIDDEN
-  ~/Downloads (bind rw)          — your Downloads folder
+  ~/Downloads (bind rw)          — your Downloads folder; if it is a link, the one
+                                   folder it leads to
   ~/.mozilla (bind rw)           — the saved profile folder (see below);
                                    not bound with --private-session
 
