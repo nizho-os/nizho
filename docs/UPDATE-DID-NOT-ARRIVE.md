@@ -1,7 +1,8 @@
 # If an update does not arrive
 
-Status on 2026-12-28. We saw this fault in the public image from commit `190a4a3`. The next one, from commit `59acd7bf`
-(28 December 2026), does not have the repair either. A repair is on its way in the next public version.
+Status on 2026-12-28. The public image from commit `f6cf4b3`, published on 28 December 2026 in the evening, has the
+repair. The images before it (commits `190a4a3` and `59acd7b`) do not. The update that brings the repair can still be
+lost in the old way. Then follow way 1 below.
 
 **What you see:** Updates showed a downloaded update as "ready" and you restarted, but the computer started the version
 it had before, and next to "Downloaded update" it says "None". Your files are not affected.
@@ -59,9 +60,12 @@ Both ways worked on 2026-12-28 in a virtual machine with the public stick image 
 tried once). There, an update that was ready 271 to 296 seconds after the start was lost 4 times out of 4, and one that
 was ready within 60 to 78 seconds arrived 7 times out of 7.
 
+The same evening the same image took the real update that brings the repair. The download took almost four minutes, and
+the update was lost at the restart. Done again straight after the start it was ready after about one minute, and it
+arrived. After that the closing was switched off.
+
 Not tested: a real computer, and pressing the buttons in the Updates window (the command behind "Download update" was
-run by hand). The answer "No update available" in step 4 is taken from the update program's code, we have not seen it
-in a run.
+run by hand). The answers in step 4 were seen in that machine.
 
 On a test system with an encrypted disk, the automatic closing was not set up at all, so this fault should not appear
 there. Updates on a computer set up with the Nizho installer were not tried.

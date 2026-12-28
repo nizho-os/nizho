@@ -5,8 +5,7 @@ Status on 2026-12-23. Read this before trusting any line below.
 - The automatic rollback tests in [RELEASE-VALIDATION.md](RELEASE-VALIDATION.md) were run in
   October 2026 in virtual machines, on images built before the project was renamed to Nizho. On
   2026-12-23 a failed health check, a good update and going back by hand were repeated in a virtual
-  machine on a Nizho test build (commit `27c4db3`), which is newer than the public image
-  (commit `190a4a3`).
+  machine on a Nizho test build (commit `27c4db3`), which has changes that the public image does not have yet.
 - Automatic rollback has been tested in a VM and on one real laptop (12 October 2026, an ArkaOS
   build) for an update that failed its health check; a healthy update also stayed installed there.
   The case where a new version doesn't start at all has been tested only in a VM, on an ArkaOS
