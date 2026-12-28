@@ -505,6 +505,7 @@ APP_ID="$APP_BASE"
 if (( PRIVATE )); then APP_ID="$APP_BASE.Private"; fi
 HOST_BUS="/run/user/${UID}/bus"
 PROXY_DIR="/run/user/${UID}/nizho-firefox"
+DOC_DIR="/run/user/${UID}/doc/by-app"
 PORTAL_ARGS=()
 PROXY_PID=
 PROXY_SOCK=
@@ -517,7 +518,25 @@ PROXY_SOCK=
 # never removes this one's file.
 FLATPAK_DIR="/run/user/${UID}/.flatpak"
 INFO_DIR=
+# How many seconds the desktop's services may take from here on, all together. Right after signing in on a slow
+# computer they are still starting. A call ends when its service answers, and at once when there is none, so the
+# wait is never longer than needed. A script doesn't get it.
+PATIENCE=20
+[[ "$TELL" != log ]] || PATIENCE=0
+PATIENT_UNTIL=$(( SECONDS + PATIENCE ))
+# patience LEAST: how long the next call may take, in REPLY.
+patience() {
+    REPLY=$(( PATIENT_UNTIL - SECONDS ))
+    (( REPLY >= $1 )) || REPLY="$1"
+}
+# What Firefox has to do without in this run: desktop (all of the portal) or links.
+MISSING=
+no_portal() {
+    echo "nizho-firefox: $1; using the browser file dialog" >&2
+    MISSING=desktop
+}
 cleanup() {
+    PATIENT_UNTIL=0
     [[ -z "$PROXY_PID" ]] || kill "$PROXY_PID" 2>/dev/null || true
     [[ -z "$PROXY_SOCK" ]] || rm -f -- "$PROXY_SOCK"
     # Only this run's own folder: its name is set below and holds nothing else.
@@ -527,8 +546,11 @@ cleanup() {
     fi
     [[ -z "$PROXY_SOCK" ]] || forget_answers
 }
+STORE_ANSWERS=1
 permission_store() {
-    timeout 2 busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore \
+    (( STORE_ANSWERS )) || return 1
+    patience 2
+    timeout "$REPLY" busctl --user call org.freedesktop.impl.portal.PermissionStore /org/freedesktop/impl/portal/PermissionStore \
         org.freedesktop.impl.portal.PermissionStore "$@" 2>/dev/null
 }
 # The desktop keeps the answer about the camera for good, a "no" included, and its screen sharing
@@ -572,10 +594,14 @@ ask_for_links() {
 }
 start_portal_proxy() {
     [[ -x /usr/bin/xdg-dbus-proxy && -S "$HOST_BUS" ]] || return 0
-    [[ ! -L "$PROXY_DIR" ]] || return 0
-    mkdir -m 0700 -- "$PROXY_DIR" 2>/dev/null || [[ -d "$PROXY_DIR" ]] || return 0
-    [[ -d "$PROXY_DIR" && -O "$PROXY_DIR" ]] || return 0
-    chmod 0700 -- "$PROXY_DIR" 2>/dev/null || return 0
+    [[ ! -L "$PROXY_DIR" ]] || { no_portal 'the folder for the portal proxy is a link'; return 0; }
+    mkdir -m 0700 -- "$PROXY_DIR" 2>/dev/null || [[ -d "$PROXY_DIR" ]] || {
+        no_portal 'the folder for the portal proxy could not be made'; return 0;
+    }
+    if [[ ! -O "$PROXY_DIR" ]] || ! chmod 0700 -- "$PROXY_DIR" 2>/dev/null; then
+        no_portal 'the folder for the portal proxy belongs to another user'
+        return 0
+    fi
     # Sockets left behind by launches that were killed.
     local old pid
     for old in "$PROXY_DIR"/proxy-*; do
@@ -585,11 +611,11 @@ start_portal_proxy() {
         kill -0 "$pid" 2>/dev/null || rm -f -- "$old"
     done
     # The portal's per-run folder. Folders left behind by launches that were killed.
-    [[ ! -L "$FLATPAK_DIR" ]] || { echo 'nizho-firefox: the portal instance folder is a link; using the browser file dialog' >&2; return 0; }
+    [[ ! -L "$FLATPAK_DIR" ]] || { no_portal 'the portal instance folder is a link'; return 0; }
     mkdir -m 0700 -- "$FLATPAK_DIR" 2>/dev/null || [[ -d "$FLATPAK_DIR" ]] || {
-        echo 'nizho-firefox: the portal instance folder could not be made; using the browser file dialog' >&2; return 0;
+        no_portal 'the portal instance folder could not be made'; return 0;
     }
-    [[ -O "$FLATPAK_DIR" ]] || { echo 'nizho-firefox: the portal instance folder belongs to another user; using the browser file dialog' >&2; return 0; }
+    [[ -O "$FLATPAK_DIR" ]] || { no_portal 'the portal instance folder belongs to another user'; return 0; }
     for old in "$FLATPAK_DIR"/ff-sandbox-*; do
         [[ -d "$old" && ! -L "$old" ]] || continue
         pid="${old##*/ff-sandbox-}"
@@ -602,12 +628,12 @@ start_portal_proxy() {
     # The document portal folder for this app id must exist, or picked files
     # would not reach the browser. Asking the portal for its mount point starts
     # it if it is not running; the by-app folder is made when it is looked up.
-    timeout 5 busctl --user call org.freedesktop.portal.Documents /org/freedesktop/portal/documents \
+    patience 5
+    timeout "$REPLY" busctl --user call org.freedesktop.portal.Documents /org/freedesktop/portal/documents \
         org.freedesktop.portal.Documents GetMountPoint >/dev/null 2>&1 || true
-    if [[ ! -d "/run/user/${UID}/doc/by-app/$APP_ID" ]]; then
-        echo 'nizho-firefox: the document portal folder is missing; using the browser file dialog' >&2
-        return 0
-    fi
+    [[ -d "$DOC_DIR/$APP_ID" ]] || { no_portal 'the document portal folder is missing'; return 0; }
+    # One call that may take long. If the service does not answer it, the others are not tried.
+    permission_store List s screencast >/dev/null || [[ $? != 124 ]] || STORE_ANSWERS=0
     forget_answers
     local sock="$PROXY_DIR/proxy-$$"
     rm -f -- "$sock"
@@ -615,7 +641,7 @@ start_portal_proxy() {
     local instance="ff-sandbox-$$-${EPOCHREALTIME/./}"
     local info_dir="$FLATPAK_DIR/$instance"
     mkdir -m 0700 -- "$info_dir" 2>/dev/null || {
-        echo 'nizho-firefox: the portal instance folder could not be made; using the browser file dialog' >&2; return 0;
+        no_portal 'the portal instance folder could not be made'; return 0;
     }
     INFO_DIR="$info_dir"
     # --own is only for the saved profile: a private session must not answer to
@@ -649,6 +675,7 @@ start_portal_proxy() {
         rules+=('--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.OpenURI.OpenURI@/org/freedesktop/portal/desktop')
     else
         echo 'nizho-firefox: links to other apps are off, because the desktop could not be told to ask about them' >&2
+        MISSING=links
     fi
     # The portal decides what an app is by reading /.flatpak-info in the
     # process that holds the bus connection. Only the proxy has this file.
@@ -690,8 +717,9 @@ instance-id=$instance
     PROXY_PID=$!
     exec 6<&-
     PROXY_SOCK="$sock"
-    if ! read -r -N1 -t 5 -u 7 _; then
-        echo 'nizho-firefox: the portal proxy did not start; using the browser file dialog' >&2
+    patience 5
+    if ! read -r -N1 -t "$REPLY" -u 7 _; then
+        no_portal 'the portal proxy did not start'
         cleanup
         PROXY_PID=
         PROXY_SOCK=
@@ -705,7 +733,7 @@ instance-id=$instance
     child="$(grep -o '"child-pid": *[0-9][0-9]*' -- "$info_dir/bwrapinfo.new" 2>/dev/null | grep -o '[0-9][0-9]*$' || true)"
     if [[ ! "$child" =~ ^[0-9]+$ ]] || [[ ! -d "/proc/$child" ]] ||
        ! mv -f -- "$info_dir/bwrapinfo.new" "$info_dir/bwrapinfo.json"; then
-        echo 'nizho-firefox: the portal proxy did not report its sandbox; using the browser file dialog' >&2
+        no_portal 'the portal proxy did not report its sandbox'
         cleanup
         PROXY_PID=
         PROXY_SOCK=
@@ -717,7 +745,7 @@ instance-id=$instance
         --bind "$sock" "$HOST_BUS"
         --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$HOST_BUS"
         # Files picked in the dialog show up here and nowhere else.
-        --bind "/run/user/${UID}/doc/by-app/$APP_ID" "/run/user/${UID}/doc"
+        --bind "$DOC_DIR/$APP_ID" "/run/user/${UID}/doc"
         # GLib hands a link to the desktop when it knows no app for it itself.
         --setenv GIO_USE_PORTALS 1
     )
@@ -743,7 +771,8 @@ start_scope() {
     # systemd-run can replace ${NAME} and $NAME in the command with this environment's values. A link
     # is part of the command, so that is turned off: a link must reach the browser as it was given.
     local run=(systemd-run --user --scope --quiet --collect --slice=app.slice --expand-environment=no)
-    if timeout 3 "${run[@]}" --unit="app-flatpak-$APP_ID.Check-$$" true >/dev/null 2>&1; then
+    patience 3
+    if timeout "$REPLY" "${run[@]}" --unit="app-flatpak-$APP_ID.Check-$$" true >/dev/null 2>&1; then
         SCOPE=("${run[@]}" --unit="app-flatpak-$APP_ID-$$" --)
     else
         echo 'nizho-firefox: no systemd user scope; the desktop will not treat the browser as sandboxed' >&2
@@ -897,6 +926,23 @@ wait_for_start() {
     ) </dev/null >/dev/null 2>&1 7<&- &
     exec 5>&-
 }
+
+# Firefox opens, but without something it gets from the desktop. A window says so once in each sign-in: after that the
+# person knows, and the log has the reason every time.
+tell_missing() {
+    local head loss
+    [[ -n "$MISSING" && "$TELL" = window ]] || return 0
+    ( set -C; : >"$PROXY_DIR.told" ) 2>/dev/null || return 0
+    if [[ "$MISSING" = links ]]; then
+        head='A part of the desktop didn’t answer, so Firefox opens without links to other apps.'
+        loss='An email link, for example, doesn’t open your mail app.'
+    else
+        head='Some parts of the desktop didn’t answer, so Firefox opens without them.'
+        loss='The camera, screen sharing and links to other apps don’t work. Use the Downloads folder when you open or save a file: Firefox can’t reach your other folders now.'
+    fi
+    show_window "<b>$head</b><br><br>$loss<br><br>This can happen right after you sign in. To try again: close Firefox, wait a minute, then open it again.<br><br>Firefox opens when you press OK." || true
+}
+tell_missing
 
 # A private session never joins another window, so it has nothing to wait for.
 (( PRIVATE )) || wait_for_start

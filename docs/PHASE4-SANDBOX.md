@@ -197,6 +197,12 @@ document portal for its mount point and requires the `by-app` folder for its app
 name; if that is missing it does not start the proxy. If the proxy program or the
 session bus is missing, or the proxy does not start, the browser starts with no D-Bus and uses
 its own file dialog. The proxy's socket lives in `/run/user/UID/nizho-firefox/`.
+
+Right after signing in the desktop's services may still be starting. The wrapper waits for
+them for up to 20 seconds in all, and for no longer than they need; a start with
+`--headless` or without a display keeps the shorter times. If they still don't answer,
+a window says once in each sign-in what does not work until Firefox is started again, and Firefox opens
+after it. The log gets the reason every time.
 This wrapper replaced an earlier private `dbus-daemon` inside the sandbox.
 
 ## Test mode

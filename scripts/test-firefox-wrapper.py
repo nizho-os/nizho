@@ -171,6 +171,9 @@ os.execvp(args[0], args)
         self.assertEqual(text.count(line), 1)
         self.wrapper = self.root / 'nizho-firefox'
         self.wrapper.write_text(text.replace(line, f'PROXY_DIR="{self.folder}"\n'))
+        # As if the person was told before that a part of the desktop does not answer: that is up to this computer.
+        self.told = self.root / 'sockets.told'
+        self.told.touch()
         self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
                         FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'),
@@ -185,9 +188,9 @@ os.execvp(args[0], args)
         path = self.root / 'window'
         return path.read_text().split('\0')[:-1] if path.exists() else []
 
-    def run_wrapper(self, *args, stderr=subprocess.PIPE):
+    def run_wrapper(self, *args, stderr=subprocess.PIPE, timeout=5):
         return subprocess.run(['bash', str(self.wrapper), *args], env=self.env,
-                              stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=5)
+                              stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=timeout)
 
     def cannot(self, why):
         """This machine can't run the test. In CI that is a failure."""
@@ -689,6 +692,88 @@ class WrapperTests(WrapperBase):
         self.assertEqual([dst for _, dst in self.pairs(args, '--bind-try')],
                          [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pulse/native']])
         self.assertEqual(list(self.folder.glob('proxy-*')), [])
+
+    def slow_desktop(self, documents=0, store=0, proxy=0, limit=None):
+        """A desktop whose services need these seconds for their first answer. The document folder is there only after it."""
+        text = self.wrapper.read_text()
+        for line, new in [('DOC_DIR="/run/user/${UID}/doc/by-app"\n', f'DOC_DIR="{self.root}/doc"\n')] + (
+                [('PATIENCE=20\n', f'PATIENCE={limit}\n')] if limit else []):
+            self.assertEqual(text.count(line), 1, line)
+            text = text.replace(line, new)
+        self.wrapper.write_text(text)
+        first = f'if mkdir "{self.root}/up-$1" 2>/dev/null; then sleep "$2"; fi'
+        (self.bin / 'busctl').write_text(f'''#!/bin/sh
+first() {{ {first}; }}
+case "$*" in
+    *GetMountPoint*) first documents {documents}; mkdir -p "{self.root}/doc/{APP_ID}";;
+    *PermissionStore*) first store {store};;
+    *) exit 1;;
+esac
+''')
+        bwrap = self.bin / 'bwrap'
+        bwrap.write_text(bwrap.read_text().replace("print(json.dumps(args), flush=True)\n",
+            f"if '--info-fd' in args: time.sleep({proxy})\nprint(json.dumps(args), flush=True)\n"))
+        self.told.unlink(missing_ok=True)
+
+    NO_DESKTOP = 'Some parts of the desktop didn’t answer, so Firefox opens without them.'
+    NO_LINKS = 'A part of the desktop didn’t answer, so Firefox opens without links to other apps.'
+
+    @needs_portal
+    def test_a_desktop_that_is_still_starting_is_waited_for(self):
+        for slow in ['documents', 'store', 'proxy']:
+            with self.subTest(slow=slow):
+                self.setUp()
+                self.slow_desktop(**{slow: 6})
+                (self.root / 'calls.jsonl').unlink(missing_ok=True)
+                began = time.monotonic()
+                result = self.run_wrapper(timeout=20)
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                self.assertLess(time.monotonic() - began, 9, 'it waited longer than the service needed')
+                self.assertIn(OPEN_LINKS, self.calls()[0])
+                self.assertIn('GIO_USE_PORTALS', self.calls()[-1])
+                self.assertEqual((self.window(), self.told.exists()), ([], False))
+
+    @needs_portal
+    def test_a_desktop_that_does_not_answer_is_named_once_and_firefox_opens(self):
+        for slow, head, loss, log in [('documents', self.NO_DESKTOP, 'camera, screen sharing and links', 'the document portal folder is missing'),
+                                      ('proxy', self.NO_DESKTOP, 'camera, screen sharing and links', 'the portal proxy did not start'),
+                                      ('store', self.NO_LINKS, 'email link', 'links to other apps are off')]:
+            with self.subTest(slow=slow):
+                self.setUp()
+                self.slow_desktop(**{slow: 60}, limit=6)
+                began = time.monotonic()
+                result = self.run_wrapper('https://example.invalid/', timeout=20)
+                self.assertLess(time.monotonic() - began, 9)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(log, result.stderr)
+                self.assertEqual(self.calls()[-1][-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
+                *look, text = self.window()
+                self.assertEqual(look, self.LOOK)
+                self.assertTrue(text.startswith(f'<b>{head}</b><br><br>'), text)
+                self.assertIn(loss, text)
+                self.assertTrue(text.endswith('<br><br>Firefox opens when you press OK.'), text)
+
+    @needs_portal
+    def test_the_window_about_the_desktop_comes_once_and_never_for_a_script(self):
+        self.slow_desktop()
+        self.env['FAKE_PROXY_FAILS'] = '1'
+        for args in [('--headless',), ('--version',), ('--shell', '-c', 'true')]:
+            self.assertEqual(self.run_wrapper(*args).returncode, 0)
+            self.assertEqual((self.window(), self.told.exists()), ([], False), args)
+        for _ in range(2):
+            result = self.run_wrapper()
+            self.assertEqual(result.returncode, 0)
+            self.assertIn('the portal proxy did not start', result.stderr)
+        self.assertEqual(len(self.window()), len(self.LOOK) + 1)
+        # A script gets no longer waiting time either.
+        del self.env['FAKE_PROXY_FAILS']
+        shutil.rmtree(self.root / 'up-documents')
+        shutil.rmtree(self.root / 'doc')
+        busctl = self.bin / 'busctl'
+        busctl.write_text(busctl.read_text().replace('first documents 0', 'first documents 60'))
+        began = time.monotonic()
+        self.assertEqual(self.run_wrapper('--headless', timeout=20).returncode, 0)
+        self.assertLess(time.monotonic() - began, 7)
 
     def test_the_browser_runs_in_a_scope_that_kwin_takes_for_a_sandbox(self):
         # KWin looks for a unit named app-flatpak-* directly in app.slice.
