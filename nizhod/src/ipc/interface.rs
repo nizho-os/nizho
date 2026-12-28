@@ -77,6 +77,13 @@ impl NizhodIface {
         self.state.read().await.browser_sandbox.as_str().to_owned()
     }
 
+    /// What each setting's value is and whether somebody chose it, one map for each setting and
+    /// place (record.rs). Network names are in it, as in the event log.
+    #[zbus(property(emits_changed_signal = "false"))]
+    async fn settings(&self) -> Vec<std::collections::HashMap<String, String>> {
+        self.state.read().await.settings.iter().map(crate::record::Entry::map).collect()
+    }
+
     // — Methods —
 
     /// A network came up: check the DNS setting now. For root only (the bus policy refuses

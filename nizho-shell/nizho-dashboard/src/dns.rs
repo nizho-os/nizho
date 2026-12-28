@@ -1,6 +1,7 @@
 //! The choice to use a network's own DNS on that network only, and the way back.
 //! NetworkManager asks for permission itself.
 
+use crate::state::DashboardState;
 use nizho_shell_common::DnsStatus;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -52,6 +53,31 @@ pub fn dns_box_note(status: &DnsStatus, mode: DnsMode, conn: &str, server: &str)
              don't load. The network may block encrypted DNS. {DNS_ALLOW_COST}"),
         DnsMode::Restore => format!("Unencrypted DNS is allowed on \u{201c}{conn}\u{201d}."),
     }
+}
+
+/// Which server is really asked, where a network has its own: one that was typed in and is not
+/// used, or the network's own server where unencrypted DNS is allowed. None when there is nothing
+/// to say, and during a pause for a sign-in page, which has its own sentence.
+pub fn dns_server_words(s: &DashboardState) -> Option<String> {
+    if !s.available || s.dns_status == DnsStatus::PausedForSignIn { return None; }
+    let entries = || s.settings.iter().filter(|e| e.get("id").is_some_and(|id| id == "dns"));
+    let is = |e: &std::collections::HashMap<String, String>, key: &str, value: &str| e.get(key).is_some_and(|v| v == value);
+    let e = entries().find(|e| is(e, "typed_used", "no")).or_else(|| entries().next())?;
+    let get = |key: &str| e.get(key).map(String::as_str).unwrap_or_default();
+    let unused = is(e, "typed_used", "no").then(|| format!("A DNS server is set for this network ({}), but it is not used.", get("typed")));
+    let asked = match (get("own"), get("usual"), get("other")) {
+        ("", "yes", "no") => unused.is_some().then(|| format!("Names are looked up at {}.", get("default"))),
+        ("", ..) => None,
+        (own, "no", "no") if get("test") == "failed" => {
+            let own = own.replace(", ", " and ");
+            Some(format!("Names are looked up at {own}, not encrypted. Nizho's last test lookup at {own} failed. No other server is asked, so website names may not load."))
+        }
+        (own, "no", "no") => Some(format!("Names are looked up at {}, not encrypted. No other server is asked.", own.replace(", ", " and "))),
+        (_, "yes", "no") => Some(format!("Names are looked up at this network's server and at {}, and the first answer is used.", get("default"))),
+        _ => None,
+    };
+    let words: Vec<String> = unused.into_iter().chain(asked).collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 pub fn dns_box_button(mode: DnsMode) -> &'static str {
@@ -133,7 +159,7 @@ pub fn set_dns_exception(conn: &str, allow: bool) -> Result<(), String> {
 
 fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
     // nizhod sends names to the encrypted server alone (the "~." routing domain). A network allowed
-    // to use its own DNS gets "~." as well, so its server is asked too; stopping removes it.
+    // to use its own DNS gets "~." instead, so only its server is asked; stopping removes it.
     // NetworkManager refuses a search domain where the method does not allow one (IPv6 disabled).
     // One command, so either everything is saved or nothing is.
     let mut args = vec!["connection", "modify", "id", conn, "connection.dns-over-tls", if allow { "no" } else { "default" }];
@@ -215,6 +241,49 @@ mod dns_exception_tests {
 #[cfg(test)]
 mod dns_status_tests {
     use super::*;
+
+    /// nizhod's entry for one network, as nizhod/src/record.rs writes it.
+    fn entry(typed: &str, used: &str, own: &str, usual: &str, other: &str) -> std::collections::HashMap<String, String> {
+        [("id", "dns"), ("scope", "u1"), ("label", "Home"), ("default", "dns.quad9.net"), ("typed", typed), ("typed_used", used),
+         ("own", own), ("usual", usual), ("other", other)].map(|(k, v)| (k.to_string(), v.to_string())).into()
+    }
+
+    #[test]
+    fn the_words_name_the_server_that_is_asked_and_nothing_that_is_not_known() {
+        let say = |status: DnsStatus, settings: Vec<_>| dns_server_words(&DashboardState { available: true, dns_status: status, settings, ..Default::default() });
+        let typed = entry("10.0.2.53", "no", "", "yes", "no");
+        assert_eq!(say(DnsStatus::Encrypted, vec![typed.clone()]).as_deref(),
+            Some("A DNS server is set for this network (10.0.2.53), but it is not used. Names are looked up at dns.quad9.net."));
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("10.0.2.53", "yes", "10.0.2.53", "no", "no")]).as_deref(),
+            Some("Names are looked up at 10.0.2.53, not encrypted. No other server is asked."));
+        // The network's own servers, nothing typed.
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("", "", "192.168.1.1, fd00::1", "no", "no")]).as_deref(),
+            Some("Names are looked up at 192.168.1.1 and fd00::1, not encrypted. No other server is asked."));
+        // Nizho's test lookup there failed. A test that worked is not worth a sentence.
+        let mut silent = entry("10.0.2.53", "yes", "10.0.2.53", "no", "no");
+        silent.insert("test".into(), "failed".into());
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![silent.clone()]).as_deref(),
+            Some("Names are looked up at 10.0.2.53, not encrypted. Nizho's last test lookup at 10.0.2.53 failed. No other server is asked, so website names may not load."));
+        silent.insert("test".into(), "answered".into());
+        assert!(!say(DnsStatus::ForcedPlaintext, vec![silent]).unwrap().contains("test"));
+        // Both are asked: never "no other server".
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("10.0.2.53", "yes", "10.0.2.53", "yes", "no")]).as_deref(),
+            Some("Names are looked up at this network's server and at dns.quad9.net, and the first answer is used."));
+        // A VPN takes the names: only that the typed server is not used, the VPN has its own words.
+        assert_eq!(say(DnsStatus::VpnDns, vec![entry("10.0.2.53", "no", "", "no", "yes")]).as_deref(),
+            Some("A DNS server is set for this network (10.0.2.53), but it is not used."));
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("", "", "10.0.2.53", "no", "yes")]), None);
+        // The network that has something to say is found beside one that has not.
+        assert!(say(DnsStatus::Encrypted, vec![entry("", "", "", "yes", "no"), typed.clone()]).unwrap().contains("10.0.2.53"));
+        // Nothing chosen, nothing known, a pause, another setting's entry, no service: nothing is said.
+        assert_eq!(say(DnsStatus::Encrypted, vec![entry("", "", "", "yes", "no")]), None);
+        assert_eq!(say(DnsStatus::Encrypted, vec![]), None);
+        assert_eq!(say(DnsStatus::PausedForSignIn, vec![entry("10.0.2.53", "yes", "10.0.2.53", "yes", "no")]), None);
+        let mut other = typed.clone();
+        other.insert("id".into(), "hostname".into());
+        assert_eq!(say(DnsStatus::Encrypted, vec![other]), None);
+        assert_eq!(dns_server_words(&DashboardState { settings: vec![typed], ..Default::default() }), None);
+    }
 
     #[test]
     fn the_box_follows_nizhods_status_and_the_wording_is_exact() {

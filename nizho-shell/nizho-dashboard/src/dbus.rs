@@ -31,6 +31,8 @@ trait Nizhod {
     fn sandbox_status(&self) -> zbus::Result<String>;
     #[zbus(property)]
     fn browser_sandbox(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn settings(&self) -> zbus::Result<Vec<std::collections::HashMap<String, String>>>;
 
     #[zbus(allow_interactive_auth)]
     fn enforce_all(&self) -> zbus::Result<()>;
@@ -113,6 +115,8 @@ async fn fetch_full(
         remote_login_at_home: proxy.remote_login_at_home().await.unwrap_or(false),
         sandbox_status:    SandboxStatus::from(proxy.sandbox_status().await?),
         browser_sandbox:   BrowserSandbox::from(proxy.browser_sandbox().await?),
+        // Older nizhod builds do not say which server is asked: then nothing is said about it.
+        settings:          proxy.settings().await.unwrap_or_default(),
         last_check,
         // Best-effort: if nizho-pulse is unreachable, reliability stays the
         // default "unavailable" rather than failing the whole privacy fetch.

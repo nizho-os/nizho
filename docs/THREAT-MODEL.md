@@ -258,7 +258,11 @@ Nizho does not set it again.
   that a connection came up, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
   D-Bus to check DNS now. Between the connection and that check, about a second, both servers
   are asked. Only root may ask. Nothing is passed on from the network, and many requests in a
-  row lead to at most two checks in 3.5 seconds.
+  row lead to at most two checks in 3.5 seconds. While the network's server is the only one
+  asked, nizhod looks up `example.org` there at each check, at most once in 9 seconds, to
+  notice when it stops answering. That server, and anybody on that network, sees this name
+  about once a minute, and so can tell that the computer is on and probably runs Nizho.
+  Settings then says that the last test lookup failed. nizhod changes nothing by itself.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain

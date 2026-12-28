@@ -13,7 +13,7 @@ use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 use nizho_dashboard::activity::LogEvent;
 use nizho_dashboard::checks::{checked_text, home_words, now_secs, setting_rows, summary_title, Row};
-use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, DnsMode};
+use nizho_dashboard::dns::{self, dns_box_button, dns_box_mode, dns_box_note, dns_server_words, DnsMode};
 use nizho_dashboard::state::{DashboardState, StateUpdate};
 use nizho_shell_common::BrowserSandbox;
 use std::cell::{Cell, RefCell};
@@ -221,7 +221,7 @@ const NOT_ALL: [&str; 2] = [
 
 /// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
 const HOW_CHECKED: [&str; 6] = [
-    "The privacy service reads what the system's name service is set to. It does not watch what each app sends.",
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check.",
     "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
     "The privacy service compares the saved computer name with the one chosen in setup.",
     "The privacy service reads the system's setting for every network card that uses IPv6. It does not read a network's own setting, which can turn temporary addresses off.",
@@ -448,6 +448,9 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         body.push(Block::Text(does.into()));
         let note = if category == "firewall" && row == Row::Attention { Some(FIREWALL_NOTE) } else { row.note() };
         body.extend(note.map(|n| Block::Text(n.into())));
+        // Which server is asked: only from a reading that can be relied on.
+        let fresh = known.state.as_ref().filter(|s| category == "dns" && s.check_is_fresh_at(now));
+        body.extend(fresh.and_then(dns_server_words).map(Block::Text));
         // The DNS choice belongs to the DNS setting, and only when it was just read.
         let dns = (category == "dns" && available).then_some(known.network.as_ref()).flatten()
             .filter(|n| known.state.as_ref().and_then(|s| dns_box_mode(&s.dns_status)) == Some(n.0));
@@ -957,6 +960,36 @@ mod tests {
         let mut k = known(Some(all_good()));
         k.network = Some((DnsMode::Allow, "Cafe".into(), "x".into()));
         assert!(!texts(&model(&k, "dns", NOW)).contains("Allow on this"));
+    }
+
+    /// What nizhod says about DNS on one network (nizhod/src/record.rs).
+    fn dns_entry(typed_used: &str, own: &str, usual: &str) -> Vec<std::collections::HashMap<String, String>> {
+        vec![[("id", "dns"), ("default", "dns.quad9.net"), ("typed", "10.0.2.53"), ("typed_used", typed_used), ("own", own), ("usual", usual), ("other", "no")]
+            .map(|(k, v)| (k.to_string(), v.to_string())).into()]
+    }
+
+    #[test]
+    fn the_dns_page_names_a_typed_server_that_is_not_used() {
+        let state = DashboardState { settings: dns_entry("no", "", "yes"), ..all_good() };
+        let page = |state: &DashboardState, key: &str| texts(&model(&known(Some(state.clone())), key, NOW));
+        let words = "A DNS server is set for this network (10.0.2.53), but it is not used. Names are looked up at dns.quad9.net.";
+        assert!(page(&state, "dns").contains(words), "{}", page(&state, "dns"));
+        assert!(!page(&state, "firewall").contains(words) && !page(&state, "overview").contains(words));
+        // Allowed on this network: the only one asked, and it is said that it is not encrypted.
+        let own = DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings: dns_entry("yes", "10.0.2.53", "no"), ..all_good() };
+        assert!(page(&own, "dns").contains("Names are looked up at 10.0.2.53, not encrypted. No other server is asked."));
+        assert!(!page(&own, "dns").contains("but it is not used"));
+        // That server does not answer: said, with the way back beside it.
+        let mut silent = own.clone();
+        silent.settings[0].insert("test".into(), "failed".into());
+        let words = "Nizho's last test lookup at 10.0.2.53 failed. No other server is asked, so website names may not load.";
+        let k = Known { network: Some((DnsMode::Restore, "Home".into(), String::new())), ..known(Some(silent)) };
+        assert!(texts(&model(&k, "dns", NOW)).contains(words) && !page(&own, "dns").contains(words));
+        assert!(texts(&model(&k, "dns", NOW)).contains("Require encryption here again"));
+        // An old check says nothing about where names go now.
+        for state in [state, own] {
+            assert!(!page(&DashboardState { last_check: NOW - 600, ..state }, "dns").contains("Names are looked up"));
+        }
     }
 
     #[test]

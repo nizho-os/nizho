@@ -2,6 +2,7 @@ mod command;
 mod config;
 mod recheck;
 mod reconcile;
+mod record;
 mod enforcers;
 mod error;
 mod firewalld_watch;

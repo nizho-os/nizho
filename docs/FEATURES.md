@@ -166,7 +166,9 @@ exactly that: we haven't tried it.
   The exception is the NetworkManager setting `connection.dns-over-tls=no` on
   that connection, together with the routing domain `~.` in its DNS search list.
   With both, that network's own server is the only one asked: Quad9 is not asked
-  beside it, unless another network that was not allowed is in use too.
+  beside it, unless another network that was not allowed is in use too. Settings
+  names the server that is asked, and says so when a DNS server typed into the
+  network's settings is not used.
   Because of that entry, NetworkManager may no longer use the domain name the
   network announces, so on such a network a short name like `nas` may need its
   full form (`nas.home.lan`). Any program running as the desktop user can set it without a
