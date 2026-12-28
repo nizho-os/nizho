@@ -265,6 +265,7 @@ on:
       - "scripts/test-dhcp6-id.py"
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
+      - "scripts/vm-test-firefox.sh"
       - "scripts/vm-test-vpn-dns.sh"
       - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
@@ -549,6 +550,7 @@ on:
       - "scripts/test-dhcp6-id.py"
       - "scripts/vm-test-coredump.sh"
       - "scripts/vm-test-dhcp-id.sh"
+      - "scripts/vm-test-firefox.sh"
       - "scripts/vm-test-vpn-dns.sh"
       - "scripts/vm-test-own-dns.sh"
       - "scripts/test-vm-script-parsing.py"
@@ -740,7 +742,7 @@ jobs:
       - name: Test that the DHCPv6 identifier follows the card's address
         run: python3 -I scripts/test-dhcp6-id.py
       - name: Test how the VM test scripts read captures and journal entries
-        run: python3 -I scripts/test-vm-script-parsing.py
+        run: shellcheck scripts/vm-test-firefox.sh && python3 -I scripts/test-vm-script-parsing.py
       - name: Test the Dot style wallpaper generator
         run: sudo apt-get update -q && sudo apt-get install -y python3-pil && python3 -I scripts/test-dot-wallpaper.py
       - name: Test the Dot style colour schemes

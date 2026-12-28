@@ -129,5 +129,68 @@ class Coredump(unittest.TestCase):
         self.assertNotEqual(self.run_with("", "has_entry 4200"), 0)
 
 
+class Firefox(unittest.TestCase):
+    VM = SCRIPTS / "vm-test-firefox.sh"
+    WRAPPER = SCRIPTS.parent / "system" / "nizho-firefox"
+
+    def test_the_first_sentence_of_the_window_is_found(self):
+        code = functions(self.VM.name, "first_sentence")
+        for window in ("kdialog\n--title\nFirefox\n--sorry\n<b>It can\u2019t open.</b><br><br>More &amp; more.\n",
+                       "kdialog\n--sorry\n<b>It can\u2019t open.</b>\n"):
+            with self.subTest(window=window):
+                self.assertEqual(bash(code + f"\nprintf %s '{window}' | first_sentence").stdout, "It can\u2019t open.\n")
+
+    def test_the_words_it_waits_for_are_the_ones_firefox_shows(self):
+        script, wrapper = self.VM.read_text(), self.WRAPPER.read_text()
+        cases = re.findall(r"""refused "[^"]+" '([^']+)' '([^']+)'""", script)
+        self.assertGreater(len(cases), 7)
+        for code, sentence in cases:
+            self.assertIn(f"cant_open '{code}' '{sentence}'", wrapper)
+        for sentence in re.findall(r"""window "[^"$]+" '([^']+)'""", script):
+            self.assertIn(f"head='{sentence}'", wrapper)
+
+    def dns_parts(self, prefs_before):
+        """dns-before and dns-after against a made-up profile; the resolver sees a name only while Firefox's own DNS is off."""
+        with tempfile.TemporaryDirectory() as tmp:
+            prefs = Path(tmp) / "prefs.js"
+            prefs.write_text(prefs_before)
+            stub = f'''KEEP="{tmp}/keep"; WHO=tester; PASSN=0; FAILN=0; SKIPN=0
+as_user() {{ :; }}; dns_ready() {{ :; }}; bootc() {{ :; }}; prefs_file() {{ echo "{prefs}"; }}
+at_resolver() {{ ! grep -q '"network.trr.mode", [23]' "{prefs}"; }}
+'''
+            code = stub + functions(self.VM.name, "say", "pass", "fail", "skip", "info", "head_", "check", "part_dns_before", "part_dns_after")
+            first = bash(code + "\npart_dns_before; echo \"failed $FAILN\"")
+            chosen = prefs.read_text()
+            second = bash(code + "\npart_dns_after; echo \"failed $FAILN\"")
+            return first.stdout + first.stderr + second.stdout + second.stderr, chosen, prefs.read_text(), (Path(tmp) / "keep").exists()
+
+    def test_the_dns_parts_put_back_what_the_profile_had(self):
+        other = 'user_pref("browser.startup.page", 3);\n'
+        own = ('user_pref("network.trr.custom_uri", "https://dns.example/dns-query");\nuser_pref("network.trr.excluded-domains", "home.arpa");\n'
+               'user_pref("doh-rollout.disable-heuristics", true);\n')
+        for name, before in (("nothing chosen", other), ("off, with a provider and names of the person's own", own + other)):
+            with self.subTest(name):
+                out, chosen, after, kept = self.dns_parts(before)
+                self.assertIn('user_pref("network.trr.mode", 3);', chosen)
+                self.assertNotIn("custom_uri", chosen)
+                self.assertEqual(sorted(after.splitlines()), sorted(before.splitlines()), out)
+                self.assertFalse(kept)
+                self.assertEqual((out.count("failed 0"), out.count("FAIL"), out.count("PASS")), (2, 0, 6), out)
+
+    def test_a_profile_that_uses_its_own_dns_already_is_left_alone(self):
+        before = 'user_pref("network.trr.mode", 2);\nuser_pref("network.trr.uri", "https://dns.example/dns-query");\n'
+        out, chosen, after, kept = self.dns_parts(before)
+        self.assertEqual((chosen, after, kept), (before, before, False), out)
+        self.assertEqual((out.count("FAIL"), out.count("PASS")), (0, 0), out)
+        self.assertIn("SKIP  dns-before was not run", out)
+
+    def test_each_part_exists(self):
+        script = self.VM.read_text()
+        parts = re.search(r'case "\$part" in (\S+)\)', script).group(1).split("|")
+        self.assertEqual({p.replace("-", "_") for p in parts}, set(re.findall(r"^part_(\w+)\(\)", script, re.M)))
+        for part in parts:
+            self.assertRegex(script, rf"(?m)^#   .*\b{part}\b")
+
+
 if __name__ == "__main__":
     unittest.main()

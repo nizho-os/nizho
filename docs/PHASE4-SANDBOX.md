@@ -207,6 +207,9 @@ This wrapper replaced an earlier private `dbus-daemon` inside the sandbox.
 
 ## Test mode
 
+`scripts/vm-test-firefox.sh` checks the sandbox, the linked Downloads folder and the desktop's answers in a
+test VM, and lists what a person has to look at.
+
 ```bash
 firefox --shell          # interactive bash in the identical sandbox
 firefox --shell -c 'cmd' # non-interactive command in the identical sandbox
