@@ -32,16 +32,28 @@ pub enum Link {
     Screen,
 }
 
+/// Whether something is plugged in, as the sound card reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plugged {
+    Yes,
+    No,
+    /// Not reported, which is also how a part that is always there reads. Never treated as No.
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     /// PipeWire's own name for the node; it stays the same when the number does not.
     pub node: String,
     id: u32,
-    /// The description PipeWire gives, shown as it is.
+    /// What the lists call it: plain words for a part of this computer, else PipeWire's description.
     pub name: String,
+    /// The description PipeWire gives.
+    pub full: String,
     pub direction: Direction,
     pub kind: Kind,
     pub bluetooth: bool,
+    pub plugged: Plugged,
     pub usb: bool,
     /// None when PipeWire does not say.
     pub link: Option<Link>,
@@ -84,6 +96,8 @@ pub struct Recording {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
     pub outputs: Vec<Device>,
+    /// Screen outputs with no screen on them, except one that sound is sent to: that one is in `outputs`.
+    pub not_connected: Vec<Device>,
     pub inputs: Vec<Device>,
     pub streams: Vec<Stream>,
     pub recordings: Vec<Recording>,
@@ -135,15 +149,76 @@ fn positions(value: &Value) -> Vec<String> {
 
 /// What the card says is in use for this node: the active route of the same direction and
 /// card profile device.
-fn port(card: Option<&Value>, props: &Value, direction: Direction) -> Option<String> {
+fn active_route<'a>(card: Option<&'a Value>, props: &Value, direction: Direction) -> Option<&'a Value> {
     let place = number(&props["card.profile.device"])?;
     let want = if direction == Direction::Output { "Output" } else { "Input" };
-    card?["info"]["params"]["Route"]
-        .as_array()?
-        .iter()
-        .find(|r| r["direction"] == want && number(&r["device"]) == Some(place))
-        .and_then(|r| text(r, "description"))
-        .map(str::to_owned)
+    card?["info"]["params"]["Route"].as_array()?.iter().find(|r| r["direction"] == want && number(&r["device"]) == Some(place))
+}
+
+/// The same, or for an output that is not in use the only route it can have.
+fn route<'a>(card: Option<&'a Value>, props: &Value, direction: Direction) -> Option<&'a Value> {
+    active_route(card, props, direction).or_else(|| {
+        let place = number(&props["card.profile.device"])?;
+        let want = if direction == Direction::Output { "Output" } else { "Input" };
+        let mut all = card?["info"]["params"]["EnumRoute"]
+            .as_array()?
+            .iter()
+            .filter(|r| r["direction"] == want && r["devices"].as_array().is_some_and(|d| d.iter().any(|d| number(d) == Some(place))));
+        all.next().filter(|_| all.next().is_none())
+    })
+}
+
+/// "speaker", "headphones", "mic", "hdmi": what PipeWire says a route is. Its facts are one list,
+/// the count and then each key before its value.
+fn port_type(route: Option<&Value>) -> &str {
+    let facts = route.and_then(|r| r["info"].as_array());
+    facts.and_then(|f| f.iter().position(|k| k == "port.type").and_then(|i| f.get(i + 1))).and_then(Value::as_str).unwrap_or("")
+}
+
+fn plugged(route: Option<&Value>) -> Plugged {
+    match route.and_then(|r| r["available"].as_str()) {
+        Some("yes") => Plugged::Yes,
+        Some("no") => Plugged::No,
+        _ => Plugged::Unknown,
+    }
+}
+
+/// What people call a part of this computer's own sound card. SoundNames.qml in the quick settings
+/// has the same words; scripts/qml/sound-name-cases.js holds both to them.
+fn plain_name(route: &Value, direction: Direction) -> Option<String> {
+    let said = text(route, "description")?;
+    Some(match (direction, port_type(Some(route))) {
+        (Direction::Output, "speaker") => "Built-in speakers".into(),
+        (Direction::Output, "headphones") => "Headphones".into(),
+        (Direction::Output, "hdmi") => {
+            let count: String = said.chars().filter(char::is_ascii_digit).collect();
+            format!("Screen, HDMI {}", if count.is_empty() { "1" } else { &count })
+        }
+        // Only a socket reports whether something is plugged in.
+        (Direction::Input, "mic") if plugged(Some(route)) != Plugged::Unknown => "Microphone socket".into(),
+        (Direction::Input, "mic") => "Built-in microphone".into(),
+        _ => said.into(),
+    })
+}
+
+/// No two devices of one list carry the same name.
+fn tell_apart(list: &mut [Device]) {
+    list.sort_by(|a, b| a.node.cmp(&b.node));
+    let twice = |list: &[Device], i: usize| list.iter().enumerate().any(|(j, d)| j != i && d.name == list[i].name);
+    let two: Vec<usize> = (0..list.len()).filter(|i| list[*i].name == "Built-in microphone" && twice(list, *i)).collect();
+    for i in two {
+        let full = list[i].full.to_lowercase();
+        if let Some(word) = ["digital", "stereo"].into_iter().find(|w| full.contains(w)) {
+            list[i].name = format!("Built-in microphone, {word}");
+        }
+    }
+    for i in 1..list.len() {
+        let (name, mut n) = (list[i].name.clone(), 1);
+        while list[..i].iter().any(|d| d.name == list[i].name) {
+            n += 1;
+            list[i].name = format!("{name} ({n})");
+        }
+    }
 }
 
 fn kind(direction: Direction, node: &str, form: &str) -> Kind {
@@ -171,6 +246,7 @@ fn level(object: &Value) -> (Option<f64>, Option<bool>) {
 }
 
 /// Nizho's own sound filter for a laptop's speakers (system/speakers): neither a device nor an app.
+/// It stands in front of the speakers, which are listed themselves.
 fn speaker_filter(o: &Value) -> bool {
     text(&o["info"]["props"], "node.name").is_some_and(|n| n == "nizho_speakers" || n == "nizho_speakers_out")
 }
@@ -300,31 +376,41 @@ pub fn parse(dump: &str) -> Result<Graph, String> {
             if !wanted {
                 continue;
             }
+            let is_default = default.as_deref() == Some(node);
+            let route = route(card, props, direction).filter(|_| bus == "pci" || bus.is_empty() && form == "internal");
+            let full = text(props, "node.description").or_else(|| text(props, "node.nick")).unwrap_or(node).to_owned();
+            let form = if port_type(route) == "headphones" { "headphone" } else { form };
             let device = Device {
                 node: node.to_owned(),
                 id,
-                name: text(props, "node.description").or_else(|| text(props, "node.nick")).unwrap_or(node).to_owned(),
+                name: route.and_then(|r| plain_name(r, direction)).unwrap_or_else(|| full.clone()),
+                full,
                 direction,
                 kind: kind(direction, node, form),
+                plugged: plugged(route),
                 bluetooth: bus == "bluetooth" || node.starts_with("bluez_"),
                 usb: bus == "usb",
                 link: link(direction, node, form, bus),
                 kind_reported: !form.is_empty() && !matches!(form, "internal" | "computer") || on_screen_cable(node),
                 channels: number(&props["audio.channels"]).filter(|n| *n > 0),
                 positions: positions(&props["audio.position"]),
-                port: port(card, props, direction),
+                port: active_route(card, props, direction).and_then(|r| text(r, "description")).map(str::to_owned),
                 volume,
                 muted,
-                is_default: default.as_deref() == Some(node),
+                is_default,
             };
             match direction {
+                Direction::Output if port_type(route) == "hdmi" && device.plugged == Plugged::No && !is_default => graph.not_connected.push(device),
                 Direction::Output => graph.outputs.push(device),
                 Direction::Input => graph.inputs.push(device),
             }
         }
     }
+    tell_apart(&mut graph.outputs);
+    tell_apart(&mut graph.inputs);
     // A stable order: the list must not shuffle between two reads.
     graph.outputs.sort_by(|a, b| (&a.name, &a.node).cmp(&(&b.name, &b.node)));
+    graph.not_connected.sort_by(|a, b| (&a.name, &a.node).cmp(&(&b.name, &b.node)));
     graph.inputs.sort_by(|a, b| (&a.name, &a.node).cmp(&(&b.name, &b.node)));
     graph.streams = streams(&objects, &graph.outputs);
     graph.recordings = recordings(&objects, &graph.inputs);
@@ -532,12 +618,55 @@ mod tests {
             node(72, "bluez_c", "Audio/Sink", json!({ "audio.channels": 1, "audio.position": "MONO" })),
             node(73, "d", "Audio/Sink", json!({ "audio.position": ["FL", "FR"] })),
         ])).unwrap();
-        let of = |i: usize| &graph.outputs[i];
+        let of = |i: usize| graph.outputs.iter().find(|d| d.node == ["a", "b.HDMI1", "bluez_c", "d"][i]).unwrap();
         assert_eq!((of(0).link, of(0).kind_reported, of(0).channels, of(0).port.as_deref()), (Some(Link::BuiltIn), false, Some(2), Some("Headphones")));
         assert_eq!(of(0).positions, ["FL", "FR"]);
         assert_eq!((of(1).link, of(1).kind, of(1).kind_reported, of(1).port.as_deref()), (Some(Link::Screen), Kind::Screen, true, None));
         assert_eq!((of(2).link, of(2).channels), (Some(Link::Bluetooth), Some(1)));
         assert_eq!((of(3).link, of(3).kind_reported, of(3).channels, of(3).positions.len()), (None, false, None, 2));
+    }
+
+    /// The table the quick settings are held to as well.
+    #[test]
+    fn devices_have_plain_names_and_a_screen_output_without_a_screen_is_left_out() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/qml/sound-name-cases.js")).unwrap();
+        let cases: Vec<Value> = serde_json::from_str(text.split_once("var CASES = ").unwrap().1).unwrap();
+        assert!(cases.len() > 7);
+        for case in &cases {
+            let (out, devices) = (case["outputs"] == true, case["devices"].as_array().unwrap());
+            let (way, class) = if out { ("Output", "Audio/Sink") } else { ("Input", "Audio/Source") };
+            let (mut objects, mut default, mut names) = (Vec::new(), "none", Vec::new());
+            for (d, n) in devices.iter().zip(0u32..) {
+                let node_name = d["node"].as_str().unwrap();
+                let ports = d["ports"].as_array().unwrap();
+                let routes: Vec<Value> = ports.iter().map(|p| json!({ "direction": way, "description": p[1], "available": p[2],
+                    "devices": [n], "device": n, "info": [2, "port.type", p[0], "card.profile.port", "0"] })).collect();
+                // PipeWire names the route in use only for an output that is on, or with several to choose from.
+                let active: Vec<Value> = routes.iter().take(usize::from(ports.len() > 1 || d["default"] == true)).cloned().collect();
+                objects.push(json!({ "id": 100 + n, "type": "PipeWire:Interface:Device", "info": {
+                    "props": { "media.class": "Audio/Device", "device.bus": d["bus"] }, "params": { "EnumRoute": routes, "Route": active } } }));
+                objects.push(node(200 + n, node_name, class, json!({ "node.description": d["full"], "device.id": 100 + n, "card.profile.device": n })));
+                if d["default"] == true {
+                    default = node_name;
+                }
+                if d["name"] != "" {
+                    names.push((node_name.to_string(), d["name"].as_str().unwrap().to_string(), d["full"].as_str().unwrap().to_string()));
+                }
+            }
+            let graph = parse(&dump(default, objects)).unwrap();
+            for (d, n) in devices.iter().zip(0u32..).filter(|(d, _)| d["bus"] == "pci") {
+                let all = graph.outputs.iter().chain(&graph.not_connected).chain(&graph.inputs);
+                let want = match d["ports"][0][2].as_str() { Some("yes") => Plugged::Yes, Some("no") => Plugged::No, _ => Plugged::Unknown };
+                assert_eq!(all.clone().find(|x| x.id == 200 + n).unwrap().plugged, want, "{}", d["node"]);
+                let left_out = graph.not_connected.iter().any(|x| x.id == 200 + n);
+                assert_eq!(left_out, d["name"] == "", "{}", d["node"]);
+                assert!(!left_out || want == Plugged::No, "only a clear no leaves one out: {}", d["node"]);
+            }
+            let mut said: Vec<_> = if out { &graph.outputs } else { &graph.inputs }.iter().map(|d| (d.node.clone(), d.name.clone(), d.full.clone())).collect();
+            said.sort();
+            names.sort();
+            assert_eq!(said, names, "{}", case["what"]);
+        }
     }
 
     #[test]

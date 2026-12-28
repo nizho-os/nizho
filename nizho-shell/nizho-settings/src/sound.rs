@@ -172,7 +172,8 @@ fn channels(device: &Device) -> Option<String> {
 fn known(device: &Device) -> Vec<(&'static str, String)> {
     let part = if device.direction == Direction::Output { "Plays through" } else { "Records through" };
     [("Connection", connection(device).map(str::to_owned)), ("Kind", kind_word(device).map(str::to_owned)),
-     (part, device.port.clone()), ("Channels", channels(device))]
+     (part, device.port.clone()), ("Channels", channels(device)),
+     ("Full name", (device.full != device.name).then(|| device.full.clone()))]
         .into_iter()
         .filter_map(|(key, value)| Some((key, value?)))
         .collect()
@@ -800,6 +801,10 @@ mod tests {
         let find = |node: &str| g.outputs.iter().chain(&g.inputs).find(|d| d.node == node).unwrap();
         assert_eq!(known(find("laptop")), [("Connection", "Built in".to_string()), ("Channels", "2, left and right".into())]);
         assert_eq!(state_line(find("laptop")), "Sound plays here. Built in. Volume 40%.");
+        // A plain name leaves the full one in the details.
+        let mut named = find("laptop").clone();
+        named.name = "Built-in speakers".into();
+        assert_eq!(known(&named).last(), Some(&("Full name", "Laptop speakers".to_string())));
         assert!(known(find("bare")).is_empty() && state_line(find("bare")).is_empty());
         assert_eq!(known(find("mic")), [("Channels", "1, mono".to_string())]);
         assert_eq!(recording(&g, find("mic")), "Sangam Chat");

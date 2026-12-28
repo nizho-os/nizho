@@ -1,7 +1,9 @@
 import QtQuick
 import QtTest
 import "../../desktop/plasma-quicksettings/contents/ui/backend" as B
+import org.kde.plasma.private.volume
 import "titles-hidden-cases.js" as Hidden
+import "sound-name-cases.js" as SoundNames
 
 // The menu's adapters against stand-ins for Plasma's modules (scripts/qml/fakes, made-up values): what each one
 // reads and what it asks the system to do. That the real modules have these names is
@@ -18,6 +20,7 @@ TestCase {
     Component { id: layoutsC; B.Layouts {} }
     Component { id: quietC; B.Quiet {} }
     Component { id: devicesC; B.SoundDevices {} }
+    B.SoundNames { id: words }
     Component { id: powerC; B.Power {} }
     Component { id: notesC; B.Notes {} }
 
@@ -194,6 +197,44 @@ TestCase {
         compare(s.hasOutput, false)
         compare(s.percent, -1)
         s.sink.name = keep
+    }
+
+    // A sink or source as KDE's volume module has it, from one line of the table.
+    function soundDevice(d) {
+        var types = { speaker: Port.Speaker, headphones: Port.Headphones, mic: Port.Mic, hdmi: Port.HDMI, line: Port.Line }
+        var there = { yes: Port.Available, no: Port.Unavailable, unknown: 0 }
+        return { name: d.node, description: d.full, formFactor: "", volume: 0, muted: false, "default": d["default"] === true, pulseProperties: { "device.bus": d.bus }, activePortIndex: 0,
+                 ports: d.ports.map(function (p) { return { type: types[p[0]], description: p[1], availability: there[p[2]] } }) }
+    }
+
+    // The same names, and the same outputs left out, as in Settings.
+    function test_sound_devices_are_called_what_settings_calls_them() {
+        verify(SoundNames.CASES.length > 7)
+        SoundNames.CASES.forEach(function (c) {
+            c.devices.filter(function (d) { return d.bus === "pci" && d.ports.length > 0 }).forEach(function (d) { compare(words.plugged(soundDevice(d)), d.ports[0][2], d.node) })
+            var listed = c.devices.map(soundDevice).filter(function (o) { return !words.unplugged(o) })
+            compare(words.names(listed), c.devices.map(function (d) { return d.name }).filter(function (n) { return n !== "" }), c.what)
+        })
+        var s = createTemporaryObject(devicesC, this)
+        s.sinks.clear()
+        var on = SoundNames.CASES[0].devices.map(soundDevice)
+        on.forEach(function (o) { s.sinks.append({ PulseObject: o }) })
+        var all = on.map(function (o, i) { return s.object(s.sinks.get(i)) })
+        compare(all.map(s.real), [false, true, true, true])
+        compare(all.slice(1).map(s.name), ["Screen, HDMI 2", "Screen, HDMI 3", "Built-in speakers"])
+        compare(all.slice(1).map(s.kind), ["monitor", "monitor", "speaker"])
+        s.sinks.clear()
+        SoundNames.CASES[5].devices.forEach(function (d) { s.sinks.append({ PulseObject: soundDevice(d) }) })
+        compare([0, 1].map(function (i) { return s.name(s.object(s.sinks.get(i))) }), ["Screen, HDMI 1 (2)", "Screen, HDMI 1"])
+    }
+
+    // The menu's first page names the output in use.
+    function test_the_built_in_speakers_have_a_plain_name() {
+        var s = createTemporaryObject(soundC, this), sink = PreferredDevice.sink
+        PreferredDevice.sink = soundDevice(SoundNames.CASES[0].devices[3])
+        compare(s.name, "Built-in speakers")
+        PreferredDevice.sink = sink
+        compare(s.name, "Speakers")
     }
 
     // Kirigami.Icon loads an address it is given, so what an app sends is used only as a theme name.
