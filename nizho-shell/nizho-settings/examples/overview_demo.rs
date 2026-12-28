@@ -18,6 +18,8 @@ mod app_update;
 mod battery;
 #[path = "../src/health.rs"]
 mod health;
+#[path = "../src/more.rs"]
+mod more;
 #[path = "../src/overview.rs"]
 mod overview;
 #[path = "../src/parts.rs"]

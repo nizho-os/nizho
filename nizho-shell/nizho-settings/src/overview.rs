@@ -4,7 +4,7 @@
 //! computer; one that cannot be read is left out, never guessed.
 
 use crate::parts;
-use crate::{activity, app_update, battery, health, privacy};
+use crate::{activity, app_update, battery, health, more, privacy};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, gio, glib, pango, Align, Orientation};
 use libadwaita as adw;
@@ -205,11 +205,6 @@ pub struct Model {
 
 fn needs_attention(row: Row) -> bool {
     matches!(row, Row::Attention | Row::OffHere | Row::Paused | Row::Blocked)
-}
-
-/// Whole gigabytes of a thousand million bytes.
-fn gb(bytes: u64) -> String {
-    format!("{} GB", bytes / 1_000_000_000)
 }
 
 fn hours(seconds: i64) -> String {
@@ -430,13 +425,11 @@ fn space_part(space: Option<(u64, u64)>, read: bool) -> Part {
         part.headline = if read { "Free space not read" } else { "Checking…" }.into();
         return part;
     };
-    let used = size - free;
-    part.headline = format!("{} free", gb(free));
-    part.extra = Extra::Bar(used as f64 / size as f64, None);
-    // The numbers as shown add up.
-    let used = size / 1_000_000_000 - free / 1_000_000_000;
-    part.facts = vec![("Used", format!("{used} GB")), ("Space for Nizho and your files", gb(size))];
-    part.line = format!("{used} of {} used, on the disk with your files.", gb(size));
+    part.extra = Extra::Bar((size - free) as f64 / size as f64, None);
+    let (free, used, size) = more::gigabytes(free, size);
+    part.headline = format!("{free} GB free");
+    part.facts = vec![("Used", format!("{used} GB")), ("Space for Nizho and your files", format!("{size} GB"))];
+    part.line = format!("{used} of {size} GB used, on the disk with your files.");
     part
 }
 
@@ -469,11 +462,12 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
         out.push(Alert { icon: "heartbeat", short: words.clone(), title: words, sub: String::new(), button: "Open", act: Act::Open("Overview/health") });
     }
     if let Some((free, size)) = known.computer.space.filter(|s| s.0 < LITTLE_SPACE) {
+        let (free, _, size) = more::gigabytes(free, size);
         out.push(Alert {
             icon: "hard-drive",
             title: "Little space left on the disk with your files".into(),
             short: "Little space left".into(),
-            sub: format!("{} free of {}. The next update needs room to download.", gb(free), gb(size)),
+            sub: format!("{free} GB free of {size} GB. The next update needs room to download."),
             button: "Open Files",
             act: Act::Files,
         });
@@ -1343,6 +1337,20 @@ mod tests {
         let space = m.parts.last().unwrap();
         assert_eq!((space.headline.as_str(), space.line.as_str()), ("148 GB free", "328 of 476 GB used, on the disk with your files."));
         assert!(m.parts.iter().all(|p| p.name != "Battery"), "no battery, no part");
+    }
+
+    /// The disk of the laptop where General said 34 GB and this page 33.
+    #[test]
+    fn the_disk_is_as_large_as_general_says_and_the_numbers_add_up() {
+        let (free, size) = (20_400_000_000, 33_750_000_000);
+        let part = space_part(Some((free, size)), true);
+        assert_eq!(part.headline, "20 GB free");
+        assert_eq!(part.facts, [("Used", "14 GB".to_string()), ("Space for Nizho and your files", "34 GB".into())]);
+        assert_eq!(part.line, "14 of 34 GB used, on the disk with your files.");
+        for (free, size) in [(0, 1), (400_000_000, 499_999_999), (33_749_999_999, 33_750_000_000), (999_999_999, 256_060_514_304)] {
+            let (f, used, s) = more::gigabytes(free, size);
+            assert_eq!(f + used, s, "{free} of {size}");
+        }
     }
 
     #[test]

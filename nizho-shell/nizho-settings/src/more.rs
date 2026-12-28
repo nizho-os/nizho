@@ -60,7 +60,16 @@ fn storage() -> Option<String> {
 }
 
 fn storage_words(free: u64, size: u64) -> Option<String> {
-    (size > 0 && free <= size).then(|| format!("{:.0} GB free of {:.0} GB", free as f64 / 1e9, size as f64 / 1e9))
+    let (free_gb, _, size_gb) = gigabytes(free, size);
+    (size > 0 && free <= size).then(|| format!("{free_gb} GB free of {size_gb} GB"))
+}
+
+/// A disk in whole gigabytes, as every page says it: (free, used, size). The size is the nearest
+/// number, free space is never told higher than it is, and free and used make up the size.
+pub fn gigabytes(free: u64, size: u64) -> (u64, u64, u64) {
+    const GB: u64 = 1_000_000_000;
+    let (free, size) = (free / GB, (size + GB / 2) / GB);
+    (free, size.saturating_sub(free), size)
 }
 
 /// The EFI variable is four bytes of attributes and then 1 or 0.
@@ -342,6 +351,8 @@ mod tests {
         assert_eq!(memory(""), None);
         assert_eq!(storage_words(312_400_000_000, 510_000_000_000).as_deref(), Some("312 GB free of 510 GB"));
         assert_eq!(storage_words(0, 0), None);
+        assert_eq!(storage_words(20_400_000_000, 33_750_000_000).as_deref(), Some("20 GB free of 34 GB"));
+        assert_eq!(storage_words(9_900_000_000, 33_750_000_000).as_deref(), Some("9 GB free of 34 GB"));
     }
 
     #[test]
