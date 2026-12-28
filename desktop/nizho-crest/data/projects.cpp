@@ -446,10 +446,14 @@ void Projects::readStatus(const Place &place, const QByteArray &settings, const 
 {
     QStringList more{QStringLiteral("--ro-bind"), place.folder, QStringLiteral("/r"),
                      QStringLiteral("--ro-bind"), place.common, QStringLiteral("/g"),
-                     QStringLiteral("--ro-bind-data"), QStringLiteral("0"), QStringLiteral("/g/config")};
+                     QStringLiteral("--ro-bind-data"), QStringLiteral("0"), QStringLiteral("/g/config"),
+                     // git 2.98 wants to write objects while it reads a sparse index: into memory, gone with the box.
+                     // 16 MiB are enough for 3000 folders that are left out; with more the project is "unreadable".
+                     QStringLiteral("--size"), QStringLiteral("16777216"), QStringLiteral("--tmpfs"), QStringLiteral("/o")};
     if (!excludes.isEmpty()) more << QStringLiteral("--ro-bind") << excludes << QStringLiteral("/x");
     const std::pair<const char *, QString> env[] = {
         {"GIT_DIR", QStringLiteral("/g") + place.inside}, {"GIT_WORK_TREE", QStringLiteral("/r")},
+        {"GIT_OBJECT_DIRECTORY", QStringLiteral("/o")}, {"GIT_ALTERNATE_OBJECT_DIRECTORIES", QStringLiteral("/g/objects")},
         {"GIT_CONFIG_NOSYSTEM", QStringLiteral("1")}, {"GIT_CONFIG_GLOBAL", QStringLiteral("/dev/null")}, {"GIT_ATTR_NOSYSTEM", QStringLiteral("1")},
         {"GIT_OPTIONAL_LOCKS", QStringLiteral("0")}, {"GIT_NO_LAZY_FETCH", QStringLiteral("1")}, {"GIT_NO_REPLACE_OBJECTS", QStringLiteral("1")},
         {"GIT_ALLOW_PROTOCOL", QStringLiteral("none")}, {"GIT_TERMINAL_PROMPT", QStringLiteral("0")}, {"GIT_PAGER", QStringLiteral("cat")}};

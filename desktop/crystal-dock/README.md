@@ -31,8 +31,9 @@ stage). For the Flat 2D style the patch:
 - adds a divider before Trash, rounds the corners more and draws a 1 px
   border in `borderColor`.
 
-If Fedora updates crystal-dock and the patch no longer applies, the image
-build stops instead of shipping the dock without it.
+If Fedora updates crystal-dock and a patch no longer applies, the image has
+Fedora's own dock without any of them, and says so
+([docs/LEFT-OUT-PARTS.md](../../docs/LEFT-OUT-PARTS.md)).
 
 Every setting stays changeable from the dock's right-click menu.
 

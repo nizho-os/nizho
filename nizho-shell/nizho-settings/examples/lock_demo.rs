@@ -10,6 +10,8 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 const RIBBON: &str = "ribbon";
+const EMERALD: &str = "emerald";
+const EMERALD_PICTURE: &str = "Nizho-Dark/contents/images/3840x2160.jpg";
 
 fn nizho_wallpaper(_: &[&str]) -> Option<String> {
     Some(std::env::var("DEMO_STATUS").unwrap_or_else(|_| "desktop|ribbon".into()).replace('|', "\n") + "\n")

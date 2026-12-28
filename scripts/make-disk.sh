@@ -34,7 +34,7 @@ mkdir -p "$dir"
 rm -f -- "$out_abs"
 truncate -s "$SIZE" "$out_abs"
 
-# The machine mounts /home/Ram at /var/home/Ram.
+# The machine mounts $HOME (/home/NAME) at /var/home/NAME.
 mdir="/var$dir"
 podman machine ssh podman-machine-default \
     "podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \

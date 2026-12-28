@@ -44,7 +44,7 @@ impl Backends {
 }
 
 /// Pages that fill the right side themselves, with their own header and scrolling.
-pub const WHOLE: [&str; 7] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy", "Desktop", "General"];
+pub const WHOLE: [&str; 8] = ["Overview", "Wi-Fi", "Bluetooth", "Sound", "Privacy", "Desktop", "Backup", "General"];
 
 #[derive(Clone)]
 pub struct Shell {
@@ -298,6 +298,70 @@ mod tests {
         assert_eq!(shell.widget().visible_child_name().as_deref(), Some("page"));
         assert!(backed.borrow().is_empty());
         window.destroy();
+    }
+
+    /// The head and the column under it are one grey field: another width of one is a step in it.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_overviews_side_is_as_wide_as_its_head() {
+        adw::init().expect("GTK display");
+        parts::install_css();
+        for view in ["good", "no-sensor"] {
+            let page = overview::Overview::new(Arc::new(fake::Privacy::new("good")), Arc::new(fake::Health::new(view)), Arc::new(fake_machine::Machine::new("desktop")));
+            let window = gtk4::Window::builder().default_width(1200).default_height(840).child(page.widget()).build();
+            window.present();
+            settle();
+            let mut all = Vec::new();
+            descendants(page.widget().upcast_ref(), &mut all);
+            let edge = |w: &gtk4::Widget| w.compute_bounds(page.widget()).expect("bounds").x();
+            let sides: Vec<_> = all.iter().filter(|w| w.is_mapped() && w.has_css_class("ov-side")).collect();
+            assert_eq!(sides.len(), 2);
+            assert_eq!((edge(sides[0]), edge(sides[1])), (828.0, 828.0), "{view}: the head and the column");
+            // A word that is wider than its place moves the edge of both, not of one.
+            let column = sides[1].downcast_ref::<adw::Clamp>().and_then(|c| c.child()).and_downcast::<gtk4::Box>().expect("the column");
+            let wide = gtk4::Box::new(Orientation::Vertical, 0);
+            wide.set_width_request(430);
+            column.append(&wide);
+            for _ in 0..100 {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!((edge(sides[0]), edge(sides[1])), (770.0, 770.0), "{view}: with a wide word");
+            window.destroy();
+        }
+    }
+
+    /// The real window: a page that brings its own strip stands among the whole ones, or the strip is there twice.
+    #[test]
+    #[ignore = "requires a display and a session bus of its own; run alone with --ignored"]
+    fn every_page_of_the_window_has_one_title_and_the_window_buttons_once() {
+        adw::init().expect("GTK display");
+        let app = adw::Application::builder().application_id("org.nizho.settings.test")
+            .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        let wrong = Rc::new(std::cell::RefCell::new(None));
+        let found = wrong.clone();
+        app.connect_activate(move |app| {
+            crate::build_ui(app);
+            let window = app.active_window().expect("the window");
+            let mut bad = Vec::new();
+            for page in PAGES.iter().filter(|p| p.name != "Battery") {
+                app.activate_action("show-page", Some(&page.name.to_variant()));
+                settle();
+                let mut all = Vec::new();
+                descendants(window.upcast_ref(), &mut all);
+                all.retain(|w| w.is_mapped());
+                let titles = all.iter().filter(|w| w.has_css_class("t-list-title")).filter_map(|w| w.downcast_ref::<gtk4::Label>())
+                    .filter(|l| l.text() == page.name).count();
+                let closes = all.iter().filter(|w| w.css_name() == "button" && w.has_css_class("close")).count();
+                if (titles, closes) != (1, 1) {
+                    bad.push(format!("{}: {titles} titles, {closes} close buttons", page.name));
+                }
+            }
+            found.replace(Some(bad));
+            app.quit();
+        });
+        app.run_with_args::<&str>(&[]);
+        assert_eq!(wrong.take().expect("the window was built"), Vec::<String>::new());
     }
 
     fn descendants(widget: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {

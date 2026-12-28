@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests for nizho-wallpaper: coordinates from the time zone, the Plasma scripts it would send
 (dry-run only, nothing touches D-Bus), and what it writes before Plasma starts."""
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,6 +114,12 @@ with tempfile.TemporaryDirectory() as zi:
         rc, out = coords(z, NIZHO_ZONEINFO=zi)
         check("fake zoneinfo " + z, rc == 0 and out == "40.71 -74.01", out)
 
+# The two wallpapers Nizho sets: the Ribbon that changes through the day in Light, Emerald Waves in Dark.
+RIBBON = "file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif"
+EMERALD = RIBBON + "#emerald"
+DYNAMIC, IMAGE = "com.github.zzag.dynamic", "org.kde.image"
+NODE = shutil.which("node")
+
 # Dry-run scripts.
 with tempfile.TemporaryDirectory() as home:
     # Plugin present (a temp dir stands in for it): the dynamic script.
@@ -123,16 +131,13 @@ with tempfile.TemporaryDirectory() as home:
         check("plugin present: coordinates and AutoDetect off", "'ManualLatitude',22.53" in js and "'ManualLongitude',88.37" in js and "'AutoDetectLocation',false" in js, js)
         check("plugin present: no plain image set", "d.wallpaperPlugin='org.kde.image'" not in js, js)
         check("apply js has ownership guard", "/usr/share/nizho/wallpapers/default" in js and "Nizho-Dark" in js and "Nizho-Light" in js and "Nizho-Dot-" in js and "var force=0" in js, js)
-        check("ownership guard leaves the Ribbon moods alone", "Nizho-Ribbon" not in js.partition("if(mine){")[0], js)
+        check("ownership guard leaves the Ribbon moods alone", "Nizho-Ribbon-" not in js, js)
         check("no arka names left", "arka" not in js.lower(), js)
         check("apply js single quotes only", '"' not in js.strip(), js)
-        # Light and Dark: the dynamic wallpaper is the same for both.
+        # Light has the Ribbon, Dark has Emerald Waves.
         rc, jsl, _ = run(["--print-js", "apply", "light"], pe, home)
-        check("light and dark give the same dynamic script", rc == 0 and jsl == js, jsl)
-        # Non-force: an already dynamic desktop is left alone (fix: hand-set location kept).
-        check("non-force: already-dynamic branch leaves desktop", "else if(p==='com.github.zzag.dynamic'){d.currentConfigGroup=['Wallpaper','com.github.zzag.dynamic','General'];" in js and "mine=false;}}" in js, js)
-        guard, _, rest = js.partition("if(mine){")
-        check("non-force: Manual*/AutoDetect written only under if(mine)", "writeConfig" not in guard and "ManualLatitude" in rest, js)
+        check("light: the Ribbon", rc == 0 and f"writeConfig('Image','{RIBBON}')" in jsl and EMERALD not in jsl, jsl)
+        check("dark: Emerald Waves", f"writeConfig('Image','{EMERALD}')" in js and f"writeConfig('Image','{RIBBON}')" not in js, js)
         rc, jsf, _ = run(["--print-js", "apply", "--force", "dark"], pe, home)
         check("force: replaces every desktop", "var force=1" in jsf and "d.wallpaperPlugin='com.github.zzag.dynamic'" in jsf, jsf)
     # With a stamp, a non-force apply writes the stamp's coordinates; --force the fresh ones.
@@ -249,6 +254,7 @@ wallpaperplugin=com.github.zzag.dynamic
 AutoDetectLocation=false
 FillMode=2
 Image=file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
+NizhoDefault=file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
 ManualLatitude=22.53
 ManualLongitude=88.37
 
@@ -270,11 +276,15 @@ Image=file:///x.avif
 """
 
 
-def prepared(zone, text=DESKTOPS, stamp="[Location]\nLatitude=22.53\nLongitude=88.37\n", link=False, **env):
+def prepared(zone, text=DESKTOPS, stamp="[Location]\nLatitude=22.53\nLongitude=88.37\n", link=False, look="light", record=None, style=None, **env):
     """Run prepare on a home with these saved settings; returns (settings, stamp, folder listing, D-Bus traffic)."""
     with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as plug:
         conf = os.path.join(home, ".config")
-        os.makedirs(conf)
+        os.makedirs(os.path.join(conf, "nizho"))
+        for name, value in (("nizho-look", look), ("nizho/wallpaper", record), ("nizho-style", style)):
+            if value is not None:
+                with open(os.path.join(conf, name), "w") as f:
+                    f.write(value + "\n")
         src = os.path.join(conf, "plasma-org.kde.plasma.desktop-appletsrc")
         if text is not None:
             real = os.path.join(home, "elsewhere") if link else src
@@ -293,7 +303,7 @@ def prepared(zone, text=DESKTOPS, stamp="[Location]\nLatitude=22.53\nLongitude=8
         check("prepare asks Plasma nothing", not os.path.exists(rec))
         read = lambda n: open(os.path.join(conf, n)).read() if os.path.exists(os.path.join(conf, n)) else None
         return dict(settings=read("plasma-org.kde.plasma.desktop-appletsrc"), stamp=read("nizhowallpaperrc"),
-                    files=sorted(os.listdir(conf)), link=os.path.islink(src), mode=os.stat(src).st_mode & 0o777 if text is not None else None,
+                    files=sorted(set(os.listdir(conf)) - {"nizho", "nizho-look", "nizho-style"}), link=os.path.islink(src), mode=os.stat(src).st_mode & 0o777 if text is not None else None,
                     rewritten=text is not None and os.stat(src).st_ino != before)
 
 
@@ -316,8 +326,8 @@ with tempfile.TemporaryDirectory() as home:
     subprocess.run(["timeout", "1", "bash", SCRIPT, "prepare"], env=dict(env, PATH=slow + ":" + env["PATH"]), cwd=home, capture_output=True)
     check("prepare: stopped halfway leaves no copy", set(os.listdir(conf)) <= {os.path.basename(saved), "nizhowallpaperrc"} and open(saved).read() == DESKTOPS, str(os.listdir(conf)))
 r = prepared("Europe/Berlin")
-check("prepare: our coordinates follow the time zone", sorted(group(r["settings"], 1))[-2:] == ["ManualLatitude=52.50", "ManualLongitude=13.37"], r["settings"])
-check("prepare: the rest of that desktop's settings stay", group(r["settings"], 1)[:3] == group(DESKTOPS, 1)[:3], r["settings"])
+check("prepare: our coordinates follow the time zone", group(r["settings"], 1)[-2:] == ["ManualLatitude=52.50", "ManualLongitude=13.37"], r["settings"])
+check("prepare: the rest of that desktop's settings stay", group(r["settings"], 1)[:4] == group(DESKTOPS, 1)[:4], r["settings"])
 check("prepare: a desktop without coordinates gets them", "ManualLatitude=52.50" in group(r["settings"], 5), r["settings"])
 check("prepare: coordinates typed by hand stay", group(r["settings"], 3) == group(DESKTOPS, 3), r["settings"])
 check("prepare: automatic location stays", group(r["settings"], 4) == group(DESKTOPS, 4), r["settings"])
@@ -340,6 +350,99 @@ check("prepare: without the plugin nothing changes", r["settings"] == DESKTOPS)
 r = prepared("Europe/Berlin", link=True)
 check("prepare: a linked settings file stays a link", r["link"] and "ManualLatitude=52.50" in r["settings"])
 
+# prepare and the picture: one we set goes with the look, one the person chose stays.
+def one(image, note=None):
+    lines = ["Image=" + image] + (["NizhoDefault=" + note] if note is not None else []) + ["ManualLatitude=52.50", "ManualLongitude=13.37"]
+    return "[Containments][1]\nlastScreen=0\nplugin=org.kde.plasma.folder\nwallpaperplugin=%s\n\n%s\n%s\n" % (DYNAMIC, GROUP % 1, "\n".join(lines))
+
+
+def pictured(text, **kw):
+    r = prepared("Europe/Berlin", text, **kw)
+    got = dict(x.split("=", 1) for x in group(r["settings"], 1))
+    return got["Image"], got.get("NizhoDefault"), r
+
+
+OLD, NOTED = "[Location]\nLatitude=52.50\nLongitude=13.37\n", "[Location]\nLatitude=52.50\nLongitude=13.37\n[Default]\nNoted=true\n"
+got = pictured(one(RIBBON), stamp=OLD, look="dark")
+check("update, dark, nothing chosen: Emerald Waves", got[:2] == (EMERALD, EMERALD), str(got))
+check("update: noted once, and the layout's picture is stored", "Noted=true" in got[2]["stamp"] and "Image=" + EMERALD in got[2]["stamp"], got[2]["stamp"])
+got = pictured(one(RIBBON), stamp=OLD, look=None)
+check("update, no look stored counts as dark, as in setup", got[0] == EMERALD, str(got))
+check("update, light, nothing chosen: the Ribbon stays", pictured(one(RIBBON), stamp=OLD)[:2] == (RIBBON, RIBBON))
+got = pictured(one(RIBBON), stamp=OLD, look="dark", record="ribbon")
+check("update, dark, the Ribbon chosen in Settings: it stays", got[:2] == (RIBBON, None), str(got))
+got = pictured(one("file:///home/u/own.avif"), stamp=OLD, look="dark")
+check("update, dark, a changing picture of the person's: it stays", got[:2] == ("file:///home/u/own.avif", None), str(got))
+check("update, Dot style: nothing changes", pictured(one(RIBBON), stamp=OLD, look="dark", style="dot")[:2] == (RIBBON, None))
+got = pictured(one(RIBBON), stamp=NOTED, look="dark")
+check("later: the Ribbon picked in Plasma's dialog stays in dark", got[:2] == (RIBBON, None), str(got))
+check("later: the Ribbon picked over Emerald Waves stays too", pictured(one(RIBBON, EMERALD), stamp=NOTED, look="dark")[:2] == (RIBBON, EMERALD))
+check("later: the look changed while Plasma was away", pictured(one(EMERALD, EMERALD), stamp=NOTED)[:2] == (RIBBON, RIBBON))
+got = prepared("UTC", one(RIBBON), stamp=None, look="dark")
+check("no place known: the picture still goes with the look", "Image=" + EMERALD in got["settings"] and "ManualLatitude=52.50" in got["settings"], got["settings"])
+got = prepared("Europe/Berlin", text=None, stamp=None, look="dark")
+check("a new account: the layout reads Emerald Waves", "Image=" + EMERALD in got["stamp"], got["stamp"])
+
+
+# The Plasma scripts, run in node against made-up desktops.
+def play(js, desks):
+    harness = """
+const desks = JSON.parse(process.argv[2]).map(d => {
+    const o = { wallpaperPlugin: d.plugin, config: d.config || {}, currentConfigGroup: [], reloads: 0 };
+    const g = () => o.config[o.currentConfigGroup[1]] || (o.config[o.currentConfigGroup[1]] = {});
+    o.readConfig = k => g()[k]; o.writeConfig = (k, v) => { g()[k] = v; }; o.reloadConfig = () => { o.reloads++; };
+    return o; });
+require('vm').runInNewContext(process.argv[1], { desktops: () => desks });
+console.log(JSON.stringify(desks.map(d => ({ plugin: d.wallpaperPlugin, config: d.config, reloads: d.reloads }))));"""
+    out = subprocess.run([NODE, "-e", harness, js, json.dumps(desks)], capture_output=True, text=True, timeout=30)
+    return json.loads(out.stdout) if out.returncode == 0 else out.stderr
+
+
+if NODE:
+    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as plug:
+        pe = dict(NIZHO_TZ="Asia/Kolkata", NIZHO_WALLPAPER_PLUGIN_DIR=plug)
+        os.makedirs(os.path.join(home, ".config"))
+        with open(os.path.join(home, ".config/nizhowallpaperrc"), "w") as f:
+            f.write("[Default]\nNoted=true\n")
+        js = {k: run(["--print-js", *k.split()], pe, home)[1] for k in ("apply light", "apply dark", "pick ribbon", "pick emerald", "apply --force dark")}
+        dyn = lambda image, **more: {"plugin": DYNAMIC, "config": {DYNAMIC: dict(Image=image, **more)}}
+        still = lambda image: {"plugin": IMAGE, "config": {IMAGE: {"Image": image} if image else {}}}
+        shown = lambda d: d["config"][d["plugin"]].get("Image")
+
+        day = play(js["apply light"], [still("")])
+        check("a new desktop in light: the Ribbon, noted as ours", shown(day[0]) == RIBBON and day[0]["config"][DYNAMIC]["NizhoDefault"] == RIBBON, str(day))
+        night = play(js["apply dark"], day)
+        check("light to dark: Emerald Waves", shown(night[0]) == EMERALD and night[0]["reloads"] == 1, str(night))
+        back = play(js["apply light"], night)
+        check("and back: the Ribbon", shown(back[0]) == RIBBON, str(back))
+        check("the same look again changes nothing", play(js["apply light"], back)[0]["reloads"] == 0)
+        hand = dict(NizhoDefault=RIBBON, ManualLatitude=1.5, AutoDetectLocation=True)
+        got = play(js["apply dark"], [dyn(RIBBON, **hand)])[0]["config"][DYNAMIC]
+        check("a place typed by hand and automatic location stay", got["ManualLatitude"] == 1.5 and got["AutoDetectLocation"] is True and got["Image"] == EMERALD, str(got))
+        for name, d in (("the Ribbon picked in Plasma's dialog in dark", dyn(RIBBON, NizhoDefault=EMERALD)), ("the Ribbon without a note", dyn(RIBBON)),
+                        ("Emerald Waves picked in light", dyn(EMERALD, NizhoDefault=RIBBON)), ("their own changing picture", dyn("file:///home/u/x.avif")),
+                        ("their own picture", still("file:///home/u/mine.png")), ("a Ribbon mood", still("file:///usr/share/wallpapers/Nizho-Ribbon-Night/"))):
+            for look in ("light", "dark"):
+                check(f"{name} stays: {look}", shown(play(js["apply " + look], [d])[0]) == shown(d))
+        for name in ("Nizho-Dark", "Nizho-Light", "Nizho-Dot-Dark"):
+            check(f"a plain {name} becomes the look's", shown(play(js["apply dark"], [still(f"file:///usr/share/wallpapers/{name}")])[0]) == EMERALD)
+        both = play(js["apply dark"], [dyn(RIBBON, NizhoDefault=RIBBON), still("file:///home/u/mine.png")])
+        check("two screens: only the one with our picture changes", [shown(d) for d in both] == [EMERALD, "file:///home/u/mine.png"], str(both))
+        for kind, url in (("ribbon", RIBBON), ("emerald", EMERALD)):
+            picked = play(js["pick " + kind], night)
+            check(f"pick {kind}: shown", shown(picked[0]) == url, str(picked))
+            check(f"pick {kind}: both looks leave it", [shown(play(js["apply " + l], picked)[0]) for l in ("light", "dark")] == [url, url])
+        check("Reset: ours again", play(js["apply --force dark"], picked)[0]["config"][DYNAMIC]["NizhoDefault"] == EMERALD)
+        dot = run(["--print-js", "apply-image", "/usr/share/wallpapers/Nizho-Dot-Dark"], pe, home)[1]
+        check("into Dot from Emerald Waves", shown(play(dot, night)[0]) == "file:///usr/share/wallpapers/Nizho-Dot-Dark")
+        check("into Dot: a Ribbon picked by hand stays", shown(play(dot, [dyn(RIBBON)])[0]) == RIBBON)
+        check("and back from Dot", shown(play(js["apply light"], play(dot, night))[0]) == RIBBON)
+        with open(os.path.join(home, ".config/nizhowallpaperrc"), "w") as f:
+            f.write("[Location]\n")
+        got = play(run(["--print-js", "apply", "dark"], pe, home)[1], [dyn(RIBBON)])
+        check("before the first sign-in after the update, the Ribbon without a note is ours", shown(got[0]) == EMERALD, str(got))
+check("pick needs one of the two", run(["pick", "blue"])[0] == 2 and run(["pick"])[0] == 2)
+
 # The zone is read from the /etc/localtime link; timedatectl, which starts a service, is only asked without one.
 with tempfile.TemporaryDirectory() as d:
     link = os.path.join(d, "localtime")
@@ -348,7 +451,7 @@ with tempfile.TemporaryDirectory() as d:
     check("the zone comes from the localtime link", rc == 0 and out.strip() == "52.50 13.37", out)
 
 # The lock screen gets the Ribbon unless the user chose its picture; the animation can be switched off.
-AVIF = "file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif"
+AVIF = RIBBON
 with tempfile.TemporaryDirectory() as plug:
     pe = dict(NIZHO_TZ="Asia/Kolkata", NIZHO_WALLPAPER_PLUGIN_DIR=plug)
 
@@ -393,7 +496,10 @@ with tempfile.TemporaryDirectory() as plug:
         return out.split("\n")[:-1] if rc == 0 else (rc, err)
 
     mine, other = "file:///home/u/my%20picture.png", "file:///home/u/other.png"
-    check("lock status without settings: the desktop's, the Ribbon", lock("status") == ["desktop", "ribbon"], lock("status"))
+    check("lock status without settings, dark: the desktop's, Emerald Waves", lock("status") == ["desktop", "emerald"], str(lock("status")))
+    with open(os.path.join(home, ".config/nizho-look"), "w") as f:
+        f.write("light\n")
+    check("lock status without settings, light: the desktop's, the Ribbon", lock("status") == ["desktop", "ribbon"], str(lock("status")))
     desktop("org.kde.image", mine)
     lock()
     check("lock takes the desktop's picture", lock("status") == ["desktop", mine] and mine in open(os.path.join(home, "kscreenlockerrc")).read(), lock("status"))
@@ -408,6 +514,11 @@ with tempfile.TemporaryDirectory() as plug:
     desktop("com.github.zzag.dynamic", AVIF)
     lock()
     check("the desktop's Ribbon: the lock screen's too", "WallpaperPlugin=com.github.zzag.dynamic" in open(os.path.join(home, "kscreenlockerrc")).read())
+    desktop("com.github.zzag.dynamic", EMERALD)
+    lock()
+    check("the desktop's Emerald Waves: the lock screen's too", "Image=" + EMERALD in open(os.path.join(home, "kscreenlockerrc")).read() and lock("status") == ["desktop", "emerald"], str(lock("status")))
+    lock("follow", "ribbon")
+    check("and back to the Ribbon", "Image=" + RIBBON + "\n" in open(os.path.join(home, "kscreenlockerrc")).read() and lock("status")[0] == "desktop")
     before = open(os.path.join(home, "kscreenlockerrc")).read()
     desktop("org.kde.slideshow", "x")
     lock()
@@ -478,7 +589,14 @@ with tempfile.TemporaryDirectory() as home2:
     check("into Dot: the lock screen gets the dotted Ribbon", "Image=file://%s\n" % dot in locked() and "WallpaperPlugin=org.kde.image" in locked(), locked())
     shows("org.kde.image", "file://" + dot)
     run(["apply", "dark"], de, home2)
-    check("back to Nizho: the lock screen gets the Ribbon again", "WallpaperPlugin=com.github.zzag.dynamic" in locked(), locked())
+    check("back to Nizho in dark: the lock screen gets Emerald Waves", "WallpaperPlugin=com.github.zzag.dynamic" in locked() and "Image=" + EMERALD in locked(), locked())
+    shows("com.github.zzag.dynamic", EMERALD + "\nNizhoDefault=" + EMERALD)
+    run(["apply", "light"], de, home2)
+    check("dark to light: the lock screen follows", "Image=" + RIBBON + "\n" in locked(), locked())
+    shows("com.github.zzag.dynamic", RIBBON + "\nNizhoDefault=" + EMERALD)
+    run(["apply", "dark"], de, home2)
+    check("the Ribbon picked by hand: the lock screen keeps it as well", "Image=" + RIBBON + "\n" in locked(), locked())
+    shows("com.github.zzag.dynamic", RIBBON + "\nNizhoDefault=" + RIBBON)
     run(["lock", "own", night], de, home2)
     run(["apply-image", dot], de, home2)
     check("a lock screen picture of the user's stays", night in locked() and dot not in locked().split("[Greeter][Wallpaper][org.kde.image][General]")[1].split("[")[0], locked())

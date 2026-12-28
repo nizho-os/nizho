@@ -513,12 +513,16 @@ class Words(StandIn):
         self.assertIn("something new", problem["detail"])
 
     def test_a_file_name_cannot_steer_the_terminal(self):
-        self.script("restic", """echo '{"message_type":"error","item":"HOME/a\\u001b[2Jb\\nc","error":{"message":"open x: permission denied"}}' >&2; exit 3"""
-                    .replace("HOME", self.home))
-        self.run_cli("now")
-        out = self.run_cli("status", "--detail")[1]
-        self.assertNotIn("\x1b", out)
-        self.assertIn("  a\ufffd[2Jb\ufffdc: permission denied", out.splitlines())
+        path = self.home + "/a\x1b[2Jb\nc"
+        # What the real restic 0.19.1 (Fedora 44) and 0.16.4 (Ubuntu 24.04, no reason) write for this file.
+        for error, reason in (({"message": f"{path}: open {path}: permission denied"}, ": permission denied"), ({}, "")):
+            line = json.dumps({"message_type": "error", "error": error, "during": "archival", "item": path})
+            # Not echo: in some shells (dash, Ubuntu's sh) it turns the \n of the JSON into a line break.
+            self.script("restic", f"printf '%s\\n' '{line}' >&2; exit 3")
+            self.run_cli("now")
+            out = self.run_cli("status", "--detail")[1]
+            self.assertNotIn("\x1b", out)
+            self.assertIn("  a\ufffd[2Jb\ufffdc" + reason, out.splitlines())
 
 
 class KeyFile(StandIn):
@@ -973,8 +977,14 @@ class RealRestic(Env):
                 f.write(str(n) * 9000)
         ours, locks = self.lock_of(os.path.join(HERE, "nizho-backup"), "now")
         self.assertEqual(self.run_cli("tidy")[0], 1, "it still runs")
+        with open(os.path.join(nb.runs_dir(), os.listdir(nb.runs_dir())[0])) as f:
+            restic = json.load(f)["pid"]
         os.killpg(ours.pid, signal.SIGKILL)
         ours.wait()
+        for _ in range(2000):       # restic, a child of ours, ends a moment after it is told to
+            if not nb.process_start(restic):
+                break
+            time.sleep(0.005)
         self.assertEqual(len(os.listdir(locks)), 1)
         self.assertEqual(self.run_cli("tidy")[0], 0)
         self.assertEqual(os.listdir(locks), [])
@@ -1178,6 +1188,26 @@ for s in json.load(sys.stdin): print("copy", s["hostname"][-2:] == "ff", s["time
         target = os.path.join(self.tmp, "back2")
         code, _, err = self.run_cli("restore", "Work/film: one.bin", "--to", target)
         self.assertEqual((code, "Nothing came back." in err, os.listdir(target)), (1, True, []), err)
+
+    def test_a_damaged_small_file_is_named_too(self):
+        """It is one piece in the backup, so restic never makes the file; the name can only come from the backup."""
+        folder = os.path.join(self.home, "Work")
+        os.makedirs(folder)
+        self.run_cli("setup", "--to", self.repo)
+        self.assertEqual(self.run_cli("now")[0], 0)
+        packs = {os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names}
+        for name in ("plan: one: two.bin", "good.txt"):
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(os.urandom(200000) if "plan" in name else b"good")
+        self.assertEqual(self.run_cli("now")[0], 0)
+        new = max(({os.path.join(r, n) for r, _, names in os.walk(os.path.join(self.repo, "data")) for n in names} - packs), key=os.path.getsize)
+        os.chmod(new, 0o600)
+        with open(new, "r+b") as f:
+            f.seek(100000)
+            f.write(b"XXXX")
+        code, _, err = self.run_cli("restore", "Work", "--to", os.path.join(self.tmp, "back"))
+        self.assertEqual(code, 1)
+        self.assertIn("1 file or folder is missing: Work/plan: one: two.bin.", err)
 
     def test_a_damaged_file_is_not_replaced_by_another_of_the_same_name(self):
         self.run_cli("setup", "--to", self.repo)

@@ -113,6 +113,17 @@ Item {
             tryCompare(s, "armed", false, 2000);
         }
 
+        function test_both_pictures_open_and_only_one_is_emerald_waves() {
+            const ribbon = "file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif";
+            const shown = image => Wanted.wanted({ NizhoReveal: true, FillMode: 2, Image: image }, { visible: true }, 200, false);
+            verify(shown(ribbon));
+            verify(shown(ribbon + "#emerald"));
+            verify(!shown("file:///home/u/own.avif"));
+            verify(!Wanted.emerald(ribbon));
+            verify(Wanted.emerald(ribbon + "#emerald"));
+            verify(Wanted.emerald("file:///usr/share/wallpapers/Nizho-Ribbon/contents/images/emerald-waves.avif"));
+        }
+
         function test_the_note_is_taken_once() {
             const note = {
                 play: "true", writes: 0,

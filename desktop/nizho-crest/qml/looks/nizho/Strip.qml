@@ -39,6 +39,8 @@ Item {
                 Accessible.role: Accessible.PageTab
                 Accessible.name: modelData.name
                 Accessible.selected: open
+                // The keyboard stands on the row of tabs, never on one: a focus action here would come before the press.
+                Accessible.focusable: false
                 Accessible.onPressAction: strip.shell.showPage(index)
                 Rectangle {
                     visible: tab.open && tabs.activeFocus && strip.shell.keyboardUsed

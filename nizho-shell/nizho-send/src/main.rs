@@ -38,7 +38,7 @@ fn main() {
     app.connect_command_line(|app, command| {
         let args = command.arguments();
         match args.get(1) {
-            // One file in 1.0; several come later.
+            // One file in this version; several come later.
             Some(_) if args.len() > 2 => {
                 eprintln!("nizho-send: one file at a time");
                 return 2;

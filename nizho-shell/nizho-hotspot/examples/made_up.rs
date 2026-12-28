@@ -207,6 +207,7 @@ impl MadeUp {
 pub async fn serve(bus: &Connection, scenario: &str, name: &str) -> zbus::Result<()> {
     let s = Scenario::named(scenario).ok_or(zbus::Error::Unsupported)?;
     bus.object_server().at(PATH, MadeUp(Arc::new(Mutex::new(s)))).await?;
+    nizho_shell_common::bus::answers(bus).await?;
     bus.request_name(name).await
 }
 

@@ -107,6 +107,29 @@ the choices in Settings yet.
 - On the desktop, three fingers down shows it before you lift, once for each swipe. Again brings the windows back.
 - Up and down again quickly, ten times: the overview ends closed and no window is minimised.
 
+### Screen saver
+
+`checks.yml` runs its unit tests, builds its picture and compares the shaders with their checksums. These
+six need a graphical KWin and are run by hand. Each starts its own hidden KWin with a private message bus,
+home and runtime folder, and draws in software:
+
+```sh
+cmake -S desktop/screen-saver -B /tmp/saver && cmake --build /tmp/saver
+(cd nizho-shell && cargo build -p nizho-priority -p nizho-screen-saver --bins --examples)
+view=/tmp/saver/nizho-screen-saver-view
+python3 scripts/test-screen-saver-frames.py --bin $view     # the approved picture, second by second
+python3 scripts/test-screen-saver-overlay.py --bin $view    # covers every screen, ends on input
+python3 scripts/test-screen-saver-fade.py --bin $view       # appears and leaves without moving
+python3 scripts/test-screen-saver-gate.py --view $view      # what keeps it away, what ends it
+python3 scripts/test-screen-saver-idle.py --view $view --bin-dir nizho-shell/target/debug
+python3 scripts/test-screen-saver-live.py --view $view --saver nizho-shell/target/debug/nizho-screen-saver
+```
+
+The last one uses the real lock screen of this computer's KWin; with `--desktop` (see its help) it also puts the
+saver over a real panel with Crest. They cannot stand in for the image's own versions, PowerDevil, PipeWire, a
+graphics card or a touchpad.
+In a VM, `NIZHO_SAVER_IDLE_SECS=20` in the environment of `nizho-priority.service` shortens the wait.
+
 ### Consistency audit
 
 Open every shipped surface side by side (screendumps): SDDM → desktop →

@@ -3,6 +3,7 @@
 // Where the widgets stand on each screen size. A place is kept as the distance from the corner its group is nearest to:
 //   { sizes: { "1440x900": { at: 3, cards: { "12": [corner, dx, dy, width, height] } } } }
 // corner: 1 = right, 2 = bottom, 3 = both; "12" is Plasma's number of the widget; at: a higher number is a later change.
+// missed: true from when the Dot style's tiles are there, in which time no place is written down, until they are gone.
 // Only a change made by a person is written down. For a size without an entry the latest one is worked out anew each
 // time, so going back to a screen gives back what was made there.
 
@@ -15,8 +16,8 @@ function good(p) {
 }
 // The saved text as a state. Whatever is damaged in it is left out, and the rest is kept.
 function parse(text) {
-    var out = {}, s
-    try { s = JSON.parse(text).sizes } catch (e) { }
+    var out = {}, all, s
+    try { all = JSON.parse(text); s = all.sizes } catch (e) { }
     if (s && typeof s === "object" && !Array.isArray(s))
         Object.keys(s).forEach(function (k) {
             var from = s[k] && s[k].cards, cards = {}
@@ -25,7 +26,7 @@ function parse(text) {
             Object.keys(from).forEach(function (id) { if (good(from[id])) cards[id] = from[id] })
             out[k] = { at: Number.isSafeInteger(s[k].at) ? s[k].at : 0, cards: cards }
         })
-    return { sizes: out }
+    return all && all.missed === true ? { sizes: out, missed: true } : { sizes: out }
 }
 // The sizes, the latest change first.
 function latest(state) {
@@ -71,6 +72,35 @@ function remember(state, key, cards, away, area) {
     })
     sizes[key] = { at: order.length > 0 ? (state.sizes[order[0]].at || 0) + 1 : 1, cards: entry }
     return { sizes: sizes }
+}
+
+// The state after a time in which nothing was written down (the Dot style), with the places of the cards that a person
+// moved meanwhile, or null when none was. where: what arrange() gives for the state as it is; the rest as there.
+function caughtUp(state, key, cards, where, area, height) {
+    var screen = { width: area.width, height: height }, bar = Number(key.split("x")[1]) - height
+    // Plasma rounds a place to its own cells, so a few pixels are no move.
+    function far(a, b) { return Math.abs(a.x - b.x) > 8 || Math.abs(a.y - b.y) > 8 }
+    // On a size that is new Plasma takes the places of another one, from the top left, and moves in what is outside.
+    function plasmas(c) {
+        return !state.sizes[key] && latest(state).some(function (k) {
+            var p = state.sizes[k].cards[c.id], w = Number(k.split("x")[0]), h = Number(k.split("x")[1])
+            if (!good(p))
+                return false
+            var x = p[0] & 1 ? w - p[1] - c.width : p[1]
+            var y = p[0] & 2 ? h - bar - Grid.dockTop(h) - p[2] - c.height : p[2]
+            return !far(c, { x: Math.max(0, Math.min(x, area.width - c.width)), y: Math.max(0, Math.min(y, height - c.height)) })
+        })
+    }
+    var moved = cards.filter(function (c) {
+        return where[c.id] && far(c, where[c.id]) && !plasmas(c) && Grid.free(c, screen, cards.filter(function (o) { return o !== c }))
+    })
+    if (moved.length === 0)
+        return null
+    var stand = cards.filter(function (c) { return where[c.id] }).map(function (c) {
+        var r = where[c.id]
+        return moved.indexOf(c) >= 0 || !Grid.free(r, screen, moved) ? c : { id: c.id, x: r.x, y: r.y, width: r.width, height: r.height }
+    })
+    return remember(state, key, stand, cards.filter(function (c) { return !where[c.id] }).map(function (c) { return c.id }), area)
 }
 
 // Where each card goes on this size: { id: rectangle, or null when there is no room for it }. cards as above; a card

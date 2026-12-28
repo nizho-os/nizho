@@ -13,7 +13,7 @@ video call) works without opening anything.
 | Network | Other computers can connect to |
 |---|---|
 | Any network, until you mark it as home (the firewall zone `nizho`) | No port. Only the replies that IPv6 needs to get an address. Phone Transfer is an exception, see below |
-| A network you marked as home (`nizho-home`) | The same, plus phone linking (1714 to 1764, TCP and UDP) and Remote login (22, TCP), each only while its switch is on |
+| A network you marked as home (`nizho-home`) | The same, plus UDP 5353 for the messages by which printers and other devices are found (mDNS, only to `224.0.0.251` and `ff02::fb`), phone linking (1714 to 1764, TCP and UDP) and Remote login (22, TCP), the last two only while their switch is on |
 | A hotspot or cable you share (`nm-shared`) | Joined devices get an address and look up names here, no more |
 
 - Mark a network as home in **Settings, Wi-Fi, "Home network"**. A Wi-Fi network without a password, or with the old WEP kind, can't
@@ -22,7 +22,17 @@ video call) works without opening anything.
 - Phone Transfer opens one port while it offers a file, also on a network that is not home. The port closes when the transfer ends,
   after 30 minutes at the latest. Another program you run can open one such port the same way, without a password. Settings, Privacy,
   Firewall names the port while it is open. More: [the threat model](THREAT-MODEL.md#phone-transfer).
-- In the images of test branches, Quick Share opens UDP port 5353 on home networks while its code waits, 11 minutes at most.
+- The messages by which printers are found (`mdns`) are let in on home networks from the start. To take that out:
+
+  ```
+  sudo firewall-cmd --permanent --zone=nizho-home --remove-service=mdns
+  sudo firewall-cmd --zone=nizho-home --remove-service=mdns
+  ```
+
+  Nizho leaves it out, also after a restart and an update. Printers on the network are then not found. To let them in again, use
+  `--add-service=mdns` in both commands.
+- In the images of test branches, Quick Share opens the same UDP port 5353 while its code waits, 11 minutes at most. That matters
+  only on a home network where you took `mdns` out.
 
 ## Your own web server, on this computer only
 

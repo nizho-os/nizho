@@ -8,6 +8,7 @@ use gtk4::Orientation;
 
 use crate::paged::{Content, Mode, Paged};
 use crate::parts::{self, Kind};
+use nizho_shell_common::left_out::{self, Part};
 
 /// A row that opens one of the system's own pages.
 #[derive(Clone)]
@@ -42,6 +43,17 @@ fn group(title: &str, rows: &[Open], height: i32) -> Option<gtk4::Widget> {
         parts::row_opens(line, height, open.title, &format!("{}, {}", open.title, open.subtitle), move || run())
     }).collect();
     (!rows.is_empty()).then(|| parts::settings(title, rows).upcast())
+}
+
+/// The parts this version had to be built without. No group when there are none.
+fn not_in_this_version(parts: &[Part], height: i32) -> Option<gtk4::Widget> {
+    if parts.is_empty() {
+        return None;
+    }
+    let rows = parts.iter().map(|part| parts::custom(parts::words_and_end(&part.name, &part.instead, None).0, height)).collect();
+    let group = parts::settings("Not in this version", rows);
+    group.insert_child_after(&parts::paragraph(left_out::WORDS, "pg-sub"), group.first_child().as_ref());
+    Some(group.upcast())
 }
 
 fn computer(facts: &[(&'static str, String)], wide: bool) -> gtk4::Widget {
@@ -111,6 +123,7 @@ pub fn page(state: General) -> Paged {
         main.extend(group("Accounts and apps", &state.accounts, height));
         main.push((state.starts)());
         main.extend(group("Screen and power", &state.screen, height));
+        main.extend(not_in_this_version(&left_out::list(), height));
         let computer = computer(&state.facts, wide);
         let help = help(&state.guides, &state.report, wide);
         let panel = if wide { vec![vec![computer], vec![help]] } else { vec![vec![computer, help]] };

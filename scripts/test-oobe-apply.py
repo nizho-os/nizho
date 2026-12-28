@@ -805,17 +805,26 @@ elif name == 'dbus-send':
     print('   boolean true')
     # A Plasma script answers "nizho-ok" unless the test says Plasma isn't ready.
     if any('evaluateScript' in a for a in sys.argv) and not os.environ.get('PLASMA_NOT_READY'):
-        js = [a for a in sys.argv if a.startswith('string:') and 'screenGeometry' in a]
-        if js and os.environ.get('FAKE_SCREEN'):
-            # Run the real script against a stand-in desktop of the given size and report what it did.
-            w, h = os.environ['FAKE_SCREEN'].split('x')
-            stub = ("var __adds = []; var __d = {widgets: function () { return []; }, addWidget: function (id, x, y, w, h) "
-                    "{ __adds.push([id, x, y, w, h]); }}; function desktopForScreen() { return __d; } "
-                    "function screenGeometry() { return {width: %s, height: %s}; } var __out = ''; "
-                    "function print(s) { __out = s; }\n" % (w, h))
-            tail = "\nrequire('fs').writeFileSync(process.env.FAKE_ADDS, JSON.stringify(__adds)); console.log(__out);"
-            r = subprocess.run(['node', '-e', stub + js[0][len('string:'):] + tail], capture_output=True, text=True)
-            print('   string "%s"' % r.stdout.strip())
+        js = [a for a in sys.argv if a.startswith('string:')]
+        if js and os.environ.get('FAKE_DESK'):
+            # Run the real script against a stand-in desktop, kept in a file: {size, next, widgets: [{id, type, box, conf}]}.
+            stub = """
+                const fs = require('fs'), desk = JSON.parse(fs.readFileSync(process.env.FAKE_DESK)); let said = '';
+                function wrap(w) { return {
+                    id: w.id, type: w.type, currentConfigGroup: [],
+                    // Counted from the edge of the screen, above the top bar, once Plasma has started.
+                    geometry: { x: w.box[0], y: w.box[1] + 36, width: w.box[2], height: w.box[3] },
+                    readConfig: (k, d) => k in w.conf ? w.conf[k] : d, writeConfig: (k, v) => { w.conf[k] = String(v) }, reloadConfig: () => {},
+                    remove: () => { desk.widgets = desk.widgets.filter(o => o !== w) } } }
+                const d = { currentConfigGroup: [], widgets: t => desk.widgets.filter(w => !t || w.type === t).map(wrap),
+                    readConfig: (k, d) => k === 'ItemGeometries-' + desk.size.join('x') ? desk.widgets.map(w => 'Applet-' + w.id + ':' + w.box.join(',') + ',0;').join('') : d,
+                    addWidget: (type, x, y, w, h) => { const n = { id: desk.next++, type: type, box: [x, y, w, h], conf: {} }; desk.widgets.push(n); return wrap(n) } };
+                const desktops = () => [d], desktopForScreen = () => d, panels = () => [], print = s => { said = s };
+                const screenGeometry = () => ({ x: 0, y: 0, width: desk.size[0], height: desk.size[1] });
+            """
+            tail = "\nfs.writeFileSync(process.env.FAKE_DESK, JSON.stringify(desk)); console.log(said);"
+            r = subprocess.run(['node', '-e', stub + '(function () {' + js[0][len('string:'):] + '\n})();' + tail], capture_output=True, text=True)
+            print('   string "%s"' % (r.stdout.strip() or r.stderr))
         else:
             moved = 'moved=%s;' % os.environ.get('NIZHO_CLOCKS', '0') if any('moved' in a for a in sys.argv) else ''
             print('   string "nizho-ok %s"' % moved)
@@ -1166,145 +1175,194 @@ class ApplyLookTests(unittest.TestCase):
         self.assertNotIn("writeConfig('fontSize',16)", script)
 
     def widget_scripts(self):
-        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dotclock' in a]
+        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dotclock' in a or 'org.nizho.widget.clock' in a]
 
-    def test_the_desktop_clock_is_added_once_and_removed_on_return(self):
-        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
-        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
-        added = self.widget_scripts()
-        self.assertEqual(len(added), 1, added)
-        self.assertIn("addWidget('org.nizho.dotclock'", added[0])
-        self.assertIn("widgets('org.nizho.dotclock').length == 0", added[0])
-        self.assertIn("64, 80, 400, 192)", added[0])
-        self.assertTrue(mark.exists())
-        # A light/dark switch inside Dot doesn't add it again (a clock the user removed stays removed).
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('light').returncode, 0)
-        self.assertEqual(self.widget_scripts(), [])
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
-        removed = self.widget_scripts()
-        self.assertEqual(len(removed), 1, removed)
-        self.assertIn(".remove()", removed[0])
-        self.assertNotIn("addWidget", removed[0])
-        self.assertFalse(mark.exists())
-        # Nizho to Nizho touches no widget.
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('dark').returncode, 0)
-        self.assertEqual(self.widget_scripts(), [])
+    CLOCK = 'org.nizho.widget.clock'
+    WALL = ['org.nizho.dotclock'] + ['org.nizho.dot.' + n for n in (
+        'battery', 'date', 'toggles', 'powermode', 'media', 'timer', 'worldclock', 'privacy', 'brightness', 'volume', 'wifi')]
+    CLOCK_MARK, TILES_MARK = 'dot-desktop-clock', 'dot-desktop-tiles'
 
-    def nizho_clock_scripts(self):
-        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.widget.clock' in a]
+    def mark(self, name):
+        return self.root / 'home/alice/.config/nizho' / name
 
-    def test_the_nizho_clock_makes_room_for_the_dot_clock_and_comes_back(self):
-        mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
-        self.assertEqual(self.run_look('--style', 'dot', 'dark', NIZHO_CLOCKS='1').returncode, 0)
-        scripts = self.nizho_clock_scripts()
-        self.assertEqual(len(scripts), 1, scripts)
-        self.assertIn('(g.x == 16 || g.x == 24 || g.x == 32) && g.y == g.x && g.width == 160 && g.height == 160', scripts[0])
-        self.assertNotIn('addWidget', scripts[0])
-        self.assertEqual(mark.read_text(), 'nizho-clock\n')
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
-        back = self.nizho_clock_scripts()
-        self.assertEqual(len(back), 1, back)
-        self.assertIn("addWidget('org.nizho.widget.clock', 16, 16, 160, 160)", back[0])
-        self.assertIn("widgets('org.nizho.widget.clock').length == 0", back[0])
-        # After the Dot widgets are gone, so that its place is free.
-        every = [a for c in self.calls('dbus-send') for a in c]
-        self.assertGreater(every.index(back[0]), every.index(self.tile_scripts()[0]))
-
-    def test_a_desktop_without_the_nizho_clock_is_not_given_one(self):
-        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('--style', 'nizho', 'dark').returncode, 0)
-        self.assertEqual(self.nizho_clock_scripts(), [])
-
-    def tile_scripts(self):
-        return [a for c in self.calls('dbus-send') for a in c if 'org.nizho.dot.toggles' in a]
-
-    def test_the_dot_tiles_are_placed_once_and_removed_on_return(self):
-        mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
-        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
-        added = self.tile_scripts()
-        self.assertEqual(len(added), 1, added)
-        s = added[0]
-        for name in ('toggles', 'wifi', 'volume', 'battery', 'brightness', 'privacy', 'timer', 'worldclock',
-                     'media', 'date', 'powermode'):
-            self.assertIn("'org.nizho.dot.%s'" % name, s)
-        self.assertNotIn('analogclock', s)
-        # Widest of 6, 4 or 2 columns, a 208 px pitch from a 64 px margin, 192 px tall tiles.
-        self.assertIn('W >= 1360', s)
-        self.assertIn('cols = 6', s)
-        self.assertIn('W >= 944', s)
-        self.assertIn('cols = 4', s)
-        self.assertIn('var cols = 2', s)
-        self.assertIn('64 + c * 208, 80 + r * 208, span * 192 + (span - 1) * 16, 192', s)
-        # A tile already on the desktop is not added twice.
-        self.assertIn('d.widgets(items[i][0]).length == 0', s)
-        self.assertTrue(mark.exists())
-        # Light/dark inside Dot adds nothing (a tile the user removed stays removed).
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('light').returncode, 0)
-        self.assertEqual(self.tile_scripts(), [])
-        # Back to Nizho: only these tiles are removed.
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('--style', 'nizho', 'light').returncode, 0)
-        removed = self.tile_scripts()
-        self.assertEqual(len(removed), 1, removed)
-        self.assertIn('.remove()', removed[0])
-        self.assertNotIn('addWidget', removed[0])
-        self.assertFalse(mark.exists())
-        (self.root / 'calls').unlink()
-        self.assertEqual(self.run_look('dark').returncode, 0)
-        self.assertEqual(self.tile_scripts(), [])
-
-    def place_tiles(self, size):
+    def desk(self, size, *widgets):
+        """A desktop with these widgets: (type, x, y, width, height) or with a dict of settings behind them."""
         import json, shutil
         if shutil.which('node') is None:
             self.skipTest('node is not installed')
-        adds = self.root / 'adds.json'
-        self.assertEqual(self.run_look('--style', 'dot', 'dark', FAKE_SCREEN=size, FAKE_ADDS=str(adds)).returncode, 0)
-        mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
-        return json.loads(adds.read_text()), mark.read_text().split()
+        self.desk_file = self.root / 'desk.json'
+        self.desk_file.write_text(json.dumps({'size': size, 'next': 50, 'widgets': [
+            {'id': i + 2, 'type': w[0], 'box': list(w[1:5]), 'conf': dict(w[5]) if len(w) > 5 else {}} for i, w in enumerate(widgets)]}))
 
-    def test_the_dot_tiles_fill_a_tall_screen_in_six_columns_with_no_overlap(self):
-        adds, placed = self.place_tiles('1800x1125')
-        self.assertEqual(len(adds), 11)
-        self.assertEqual([a[0].split('.')[-1] for a in adds], [p.split('.')[-1] for p in placed])
-        self.assertEqual(max(a[1] + a[3] for a in adds), 64 + 6 * 208 - 16)
-        cells = {(0, 80), (1, 80)}   # the clock
-        for _id, x, y, w, h in adds:
-            self.assertEqual(h, 192)
-            for cx in range((x - 64) // 208, (x - 64 + w + 16) // 208):
-                self.assertNotIn((cx, y), cells)
-                cells.add((cx, y))
-        # Three full rows: no hole and nothing alone on a row.
-        self.assertEqual(cells, {(c, 80 + r * 208) for c in range(6) for r in range(3)})
-        # Everything is inside the screen with a 64 px margin.
-        self.assertLessEqual(max(a[2] + a[4] for a in adds), 1125 - 64)
+    def widgets(self):
+        import json
+        return json.loads(self.desk_file.read_text())['widgets']
 
-    def test_four_columns_leave_no_hole_either(self):
-        adds, _ = self.place_tiles('1280x800')
-        cells = {(0, 80), (1, 80)}
-        for _id, x, y, w, h in adds:
-            cells |= {(c, y) for c in range((x - 64) // 208, (x - 64 + w + 16) // 208)}
-        self.assertEqual(cells, {(c, 80 + r * 208) for c in range(4) for r in range(3)})
+    def look(self, style, look='dark', want=0, **env):
+        result = self.run_look('--style', style, look, FAKE_DESK=str(self.desk_file), **env)
+        self.assertEqual(result.returncode, want, result.stderr)
+        return self.widgets()
 
-    def test_tiles_that_do_not_fit_the_screen_height_are_skipped_and_not_recorded(self):
-        # 600 px tall: (600 - 64 - 80 + 16) / 208 = 2 rows of six, so the third row is skipped.
-        adds, placed = self.place_tiles('1800x600')
-        names = [a[0].split('.')[-1] for a in adds]
-        self.assertEqual(names, ['battery', 'date', 'toggles', 'powermode', 'media', 'timer', 'worldclock'])
-        self.assertEqual([p.split('.')[-1] for p in placed], names)
-        for skipped in ('privacy', 'brightness', 'volume', 'wifi'):
-            self.assertNotIn('org.nizho.dot.' + skipped, placed)
-        self.assertLessEqual(max(a[2] + a[4] for a in adds), 600 - 64)
+    def dot(self, widgets):
+        return [w for w in widgets if w['type'].startswith('org.nizho.dot')]
 
-    def test_a_screen_with_no_room_places_nothing_but_still_counts_as_done(self):
-        adds, placed = self.place_tiles('1800x200')
-        self.assertEqual(adds, [])
-        self.assertEqual(placed, [])
+    def assert_apart(self, widgets, size):
+        low = size[1] - 36 - (79 if size[1] <= 800 else 99)
+        for i, a in enumerate(widgets):
+            x, y, w, h = a['box']
+            if a['type'].startswith('org.nizho.dot'):
+                self.assertTrue(x >= 16 and y >= 16 and x + w <= size[0] - 112 and y + h <= low, (size, a))
+            for b in widgets[i + 1:]:
+                if a['type'].startswith('org.nizho.dot') or b['type'].startswith('org.nizho.dot'):
+                    p, q, r, s = b['box']
+                    self.assertFalse(x < p + r + 16 and p < x + w + 16 and y < q + s + 16 and q < y + h + 16, (size, a, b))
+
+    def test_a_clean_desktop_gets_the_approved_wall_and_its_clock_back(self):
+        for size in ([1440, 900], [1800, 1125], [1920, 1080], [2560, 1440]):
+            for corner in (16, 24, 32):
+                with self.subTest(size=size, corner=corner):
+                    self.desk(size, (self.CLOCK, corner, corner, 160, 160))
+                    there = self.look('dot')
+                    self.assertEqual([w['type'] for w in there], self.WALL)
+                    self.assertEqual(there[0]['box'], [64, 80, 400, 192])
+                    # Six columns and three rows: no hole and nothing alone on a row.
+                    cells = sorted((c, (w['box'][1] - 80) // 208) for w in there
+                                   for c in range((w['box'][0] - 64) // 208, (w['box'][0] - 64 + w['box'][2] + 16) // 208))
+                    self.assertEqual(cells, sorted((c, r) for c in range(6) for r in range(3)))
+                    self.assert_apart(there, size)
+                    self.assertEqual([w['box'] for w in self.look('nizho')], [[corner, corner, 160, 160]])
+                    self.assertFalse(self.mark(self.CLOCK_MARK).exists() or self.mark(self.TILES_MARK).exists())
+
+    def test_the_wall_moves_away_from_the_dock_and_the_files_on_a_smaller_screen(self):
+        for size, first, count in (([1366, 768], [16, 32], 12), ([1360, 768], [16, 32], 12), ([1280, 800], [64, 64], 8), ([1024, 768], [64, 32], 8)):
+            with self.subTest(size=size):
+                self.desk(size)
+                there = self.look('dot')
+                self.assertEqual((there[0]['box'][:2], len(there)), (first, count))
+                self.assert_apart(there, size)
+                self.assertEqual(self.look('nizho'), [])
+
+    # The desktop of the VM test of 28 December, where the wall lay over these two.
+    OWN = (('org.nizho.widget.world', 464, 416, 160, 160, {'size': 'S', 'timeZones': 'Asia/Tokyo'}), ('org.nizho.widget.clock', 1024, 416, 160, 160, {'size': 'S'}))
+
+    def test_own_widgets_are_never_covered_moved_or_removed(self):
+        left = [(self.CLOCK, 16, 16, 160, 160), ('org.nizho.widget.analog', 16, 192, 160, 160), ('org.nizho.widget.calendar', 16, 368, 336, 160),
+                ('org.nizho.widget.battery', 16, 544, 160, 160), ('org.nizho.widget.toggles', 1048, 400, 336, 160)]
+        for name, size, own in (('vm', [1440, 900], self.OWN), ('left', [1440, 900], left), ('left', [1920, 1080], left), ('left', [2560, 1440], left),
+                                ('middle', [1920, 1080], [('org.kde.plasma.notes', 700, 300, 400, 300)]),
+                                ('two at the corner', [1440, 900], [left[0], ('org.nizho.widget.timer', 192, 16, 160, 160)]),
+                                ('a larger clock', [1440, 900], [(self.CLOCK, 16, 16, 336, 160, {'size': 'M'})]),
+                                ('small screen', [1366, 768], left[:4])):
+            with self.subTest(name=name, size=size):
+                self.desk(size, *own)
+                before = self.widgets()
+                there = self.look('dot')
+                self.assertEqual([w for w in there if w not in self.dot(there)], before)
+                self.assertIn('org.nizho.dotclock', [w['type'] for w in there])
+                self.assertGreaterEqual(len(self.dot(there)), 6)
+                self.assert_apart(there, size)
+                # All on one grid of 16 px.
+                self.assertEqual(len({(w['box'][0] % 208, w['box'][1] % 208) for w in self.dot(there)}), 1)
+                self.assertTrue(all(v % 16 == 0 for w in self.dot(there) for v in w['box']))
+                self.assertEqual(self.look('dot', 'light'), there)
+                self.assertEqual(self.look('nizho', 'light'), before)
+
+    def test_what_finds_no_place_is_not_added(self):
+        for size, own in (([1440, 900], [('org.kde.plasma.folder', 0, 0, 1440, 864)]), ([1800, 200], [])):
+            with self.subTest(size=size):
+                self.desk(size, *own)
+                before = self.widgets()
+                self.assertEqual(self.look('dot'), before)
+                self.assertTrue(self.mark(self.CLOCK_MARK).exists() and self.mark(self.TILES_MARK).exists())
+                self.assertEqual(self.look('nizho'), before)
+        # 600 px high: two rows.
+        self.desk([1800, 600])
+        self.assertEqual([w['type'] for w in self.look('dot')], self.WALL[:8])
+
+    def test_a_dot_widget_the_person_added_stays(self):
+        self.desk([1440, 900], ('org.nizho.dot.timer', 1000, 80, 400, 192, {'minutes': '5'}))
+        before = self.widgets()
+        there = self.look('dot')
+        self.assertEqual([w['type'] for w in there].count('org.nizho.dot.timer'), 1)
+        self.assert_apart([w for w in there if w not in before] , [1440, 900])
+        # One added while in Dot is theirs too, one they removed stays removed.
+        import json
+        desk = json.loads(self.desk_file.read_text())
+        desk['widgets'] = [w for w in desk['widgets'] if w['type'] != 'org.nizho.dot.battery']
+        desk['widgets'].append({'id': 90, 'type': 'org.nizho.dot.analogclock', 'box': [16, 600, 192, 192], 'conf': {}})
+        self.desk_file.write_text(json.dumps(desk))
+        self.assertEqual(self.look('dot', 'light'), desk['widgets'])
+        self.assertEqual([w['id'] for w in self.look('nizho')], [before[0]['id'], 90])
+
+    def test_a_dot_widget_with_the_number_of_a_removed_tile_stays(self):
+        # Plasma counts anew at each sign-in: the next widget can get the number that a removed tile had.
+        import json
+        self.desk([1440, 900], *self.OWN)
+        before = self.widgets()
+        there = self.look('dot')
+        last = self.dot(there)[-1]
+        own = {'id': last['id'], 'type': 'org.nizho.dot.analogclock', 'box': [16, 600, 192, 192], 'conf': {}}
+        desk = json.loads(self.desk_file.read_text())
+        desk['widgets'] = [w for w in there if w != last] + [own]
+        self.desk_file.write_text(json.dumps(desk))
+        self.assertEqual(self.look('nizho'), before + [own])
+
+    def test_the_clock_comes_back_only_to_a_free_place(self):
+        import json
+        note = 'org.kde.plasma.notes'
+        for name, size, start, box, back in (
+                ('free', [1440, 900], 16, [192, 16, 160, 160], [16, 16, 160, 160]),
+                ('taken', [1440, 900], 16, [16, 16, 160, 160], [16, 192, 160, 160]),
+                ('partly', [1440, 900], 32, [100, 100, 300, 80], [32, 208, 160, 160]),
+                ('column', [1440, 900], 16, [16, 16, 160, 720], [192, 16, 160, 160]),
+                ('full', [1280, 800], 16, [0, 0, 1280, 764], None)):
+            with self.subTest(name=name):
+                self.desk(size, (self.CLOCK, start, start, 160, 160))
+                self.look('dot')
+                desk = json.loads(self.desk_file.read_text())
+                desk['widgets'].append({'id': 90, 'type': note, 'box': box, 'conf': {}})
+                self.desk_file.write_text(json.dumps(desk))
+                there = self.look('nizho')
+                self.assertEqual([w['box'] for w in there if w['type'] == note], [box])
+                self.assertEqual([w['box'] for w in there if w['type'] == self.CLOCK], [back] if back else [])
+
+    def test_a_desktop_that_an_older_version_put_in_dot_comes_back(self):
+        # Its markers name no numbers.
+        self.desk([1440, 900], *self.OWN, ('org.nizho.dotclock', 64, 80, 400, 192), ('org.nizho.dot.battery', 480, 80, 192, 192),
+                  ('org.nizho.dot.date', 688, 80, 192, 192))
+        before = self.widgets()
+        for clock, back in (('\n', 2), ('nizho-clock\n', 1)):
+            with self.subTest(clock=clock):
+                self.desk_file.write_text(self.desk_file.read_text() if back == 2 else self.fresh([1440, 900], before[2:]))
+                self.mark('x').parent.mkdir(parents=True, exist_ok=True)
+                self.mark(self.CLOCK_MARK).write_text(clock)
+                self.mark(self.TILES_MARK).write_text('org.nizho.dot.battery\norg.nizho.dot.date\n')
+                self.assertEqual(len(self.look('dot')), len(before) if back == 2 else 3)
+                there = self.look('nizho')
+                self.assertEqual([w['type'] for w in there], ['org.nizho.widget.world', self.CLOCK] if back == 2 else [self.CLOCK])
+                self.assertEqual(there[-1]['box'], [1024, 416, 160, 160] if back == 2 else [16, 16, 160, 160])
+
+    def fresh(self, size, widgets):
+        import json
+        return json.dumps({'size': size, 'next': 50, 'widgets': widgets})
+
+    def test_a_run_whose_answer_got_lost_adds_nothing_twice(self):
+        self.desk([1440, 900], *self.OWN)
+        there = self.look('dot')
+        self.mark(self.CLOCK_MARK).unlink(); self.mark(self.TILES_MARK).unlink()
+        self.assertEqual(self.look('dot'), there)
+        self.assertEqual(self.dot(self.look('nizho')), [])
+
+    def test_the_widgets_are_only_touched_when_the_style_changes(self):
+        self.assertEqual(self.run_look('--style', 'dot', 'dark').returncode, 0)
+        self.assertEqual(len(self.widget_scripts()), 2)
+        for args in (['light'], ['--style', 'nizho', 'light'], ['dark']):
+            (self.root / 'calls').unlink()
+            self.assertEqual(self.run_look(*args).returncode, 0)
+            self.assertEqual(len(self.widget_scripts()) + len(self.removal_scripts()), 1 if args[-2:] == ['nizho', 'light'] else 0, args)
+
+    def removal_scripts(self):
+        return [a for c in self.calls('dbus-send') for a in c if 'var mine = ' in a]
 
     def test_the_dot_tiles_are_retried_when_plasma_was_not_ready(self):
         mark = self.root / 'home/alice/.config/nizho/dot-desktop-tiles'
@@ -1312,17 +1370,17 @@ class ApplyLookTests(unittest.TestCase):
         self.assertFalse(mark.exists())
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('light').returncode, 0)
-        self.assertEqual(len(self.tile_scripts()), 1)
+        self.assertEqual(len(self.widget_scripts()), 2)
         self.assertTrue(mark.exists())
 
     def test_a_plasma_that_is_not_ready_gets_the_clock_on_the_next_run(self):
         mark = self.root / 'home/alice/.config/nizho/dot-desktop-clock'
         self.assertEqual(self.run_look('--style', 'dot', 'dark', PLASMA_NOT_READY='1', NIZHO_LOOK_TRIES='2').returncode, 1)
-        self.assertEqual(self.widget_scripts(), [])
+        self.assertFalse(any('addWidget' in s for s in self.widget_scripts()))
         self.assertFalse(mark.exists())
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('light').returncode, 0)
-        self.assertEqual(len(self.widget_scripts()), 1)
+        self.assertEqual(len(self.widget_scripts()), 2)
         self.assertTrue(mark.exists())
         # A removal Plasma didn't confirm is tried again too.
         (self.root / 'calls').unlink()
@@ -1330,7 +1388,7 @@ class ApplyLookTests(unittest.TestCase):
         self.assertTrue(mark.exists())
         (self.root / 'calls').unlink()
         self.assertEqual(self.run_look('light').returncode, 0)
-        self.assertIn(".remove()", self.widget_scripts()[0])
+        self.assertIn(".remove()", self.removal_scripts()[0])
         self.assertFalse(mark.exists())
 
     def test_a_kde_accent_picked_in_dot_survives_a_light_dark_switch(self):

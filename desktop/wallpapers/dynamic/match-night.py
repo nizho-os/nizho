@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-# match-night.py NIGHT.png NIGHT-x4.png SUNRISE.png MORNING.png DAY.png EVENING.png OUTDIR
+# match-night.py EMERALD.png EMERALD-x4.png SUNRISE.png MORNING.png DAY.png EVENING.png OUTDIR
 #
-# The night picture (Emerald Waves, 1672x941, and the same enlarged 4x) is its own artwork: its lower ribbon and
-# grey curve run a little beside those of the daytime ribbon, so the evening and dawn blends would show two of
-# each. This bends the whole night picture gently until those two edges lie on the Day picture's, and shifts
+# The wallpaper of the dark look (Emerald Waves, a night picture, 1672x941, and the same enlarged 4x) is its own
+# artwork: its lower ribbon and grey curve run a little beside those of the daytime ribbon, and the opening after a
+# start knows only Day's lines (../reveal/make-edges.py). This bends the whole night picture gently until those two edges lie on the Day picture's, and shifts
 # Sunrise, Morning and Evening the same careful way. Each move is one low-order polynomial over the whole picture,
-# never a local tug, so the drawn curves stay smooth. Colours are not touched. Writes Night, Sunrise, Morning and
+# never a local tug, so the drawn curves stay smooth. Colours are not touched. Writes Emerald, Sunrise, Morning and
 # Evening (3840x2160) to OUTDIR. Needs opencv-python and numpy.
 import sys
 
@@ -173,10 +173,10 @@ def nudge(name, img, day):
 
 def main():
     if len(sys.argv) != 8:
-        sys.exit("usage: match-night.py NIGHT NIGHT-x4 SUNRISE MORNING DAY EVENING OUTDIR")
+        sys.exit("usage: match-night.py EMERALD EMERALD-x4 SUNRISE MORNING DAY EVENING OUTDIR")
     small, big, sunrise, morning, day, evening = map(read, sys.argv[1:7])
     out = sys.argv[7]
-    cv2.imwrite(f"{out}/Night.png", match_night(small, big, day))
+    cv2.imwrite(f"{out}/Emerald.png", match_night(small, big, day))
     for name, img in (("Sunrise", sunrise), ("Morning", morning), ("Evening", evening)):
         cv2.imwrite(f"{out}/{name}.png", nudge(name, img, day))
 

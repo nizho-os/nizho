@@ -4,8 +4,8 @@
     python3 make-edges.py DAY.png edges.png [CHECK.png]     # DAY.png: the Day picture of nizho-ribbon.avif
 
 Points are in a 1920x1080 frame of the artwork. The edges are snapped to the strongest vertical step
-in the Day picture. The Night picture shares the dome and front edges; its upper strands are light with
-no edge of their own, so they need none here.
+in the Day picture; make-dynamic.sh lines the others up with it. Emerald Waves shares the dome and front
+edges; its upper strands are light with no edge of their own, so they need none here.
 edges.png: 1024 columns, 4 rows (dome, front, fold, thin sheet), each value the
 edge's height in the frame divided by 1.5 (the dome leaves the frame at the foot), as 16 bits in red (high) and green (low).
 """
@@ -65,17 +65,20 @@ def snap(c, lum, reach=7, lo=0, hi=W):
     return c + smooth * fade
 
 
-def main():
-    day = Image.open(sys.argv[1]).convert('L').resize((W, H), Image.LANCZOS)
-    lum = np.asarray(day, float) / 255
+def strands(day):
+    """The four drawn lines of the Day picture: dome, front, fold, thin sheet (y for each of 1920 columns)."""
+    lum = np.asarray(day.convert('L').resize((W, H), Image.LANCZOS), float) / 255
     dome = snap(curve(DOME), lum, lo=740)
     front = snap(curve(FRONT), lum, hi=1600)
     fold = snap(curve(FOLD), lum, reach=6)
     thin = snap(curve(THIN), lum, reach=6, hi=600)
     thin[630:] = fold[630:]     # the sheet goes behind the fold here
+    return dome, front, fold, thin
+
+
+def main():
     # 2 px above each drawn line, so a strand's rim travels with the strand it belongs to
-    dome, front, fold, thin = dome - 2, front - 2, fold - 2, thin - 2
-    rows = [dome, front, fold, thin]
+    rows = [c - 2 for c in strands(Image.open(sys.argv[1]))]
     # Where a strand is hidden its edge runs on below the one in front, smoothly: reveal.frag treats that
     # as no height, and a clamp here would put a corner into the moving outline.
     out = np.zeros((len(rows), N, 3), np.uint8)

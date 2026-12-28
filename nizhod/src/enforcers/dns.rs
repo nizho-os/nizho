@@ -949,6 +949,7 @@ impl DnsEnforcer {
                 // check sees it.
                 for attempt in 0..10 {
                     if attempt > 0 { tokio::time::sleep(Duration::from_millis(200)).await; }
+                    if attempt == 5 { tell_resolver_again(tools.nmcli).await; }
                     if let Some(after) = resolver_status(tools).await { text = after; }
                     in_effect = link(&text, &n.dev).is_none_or(|s| shown(&s));
                     if in_effect { break; }
@@ -994,6 +995,13 @@ impl DnsEnforcer {
         } else {
             read_status_with_typed(tools.nmcli, self.probe.as_ref(), &text, (normal || vpn_form) && stub, &vpn, &typed).await
         };
+        // Where nizhod turned encryption off for a server typed in there, a "no" of the running
+        // connection is no pause. The resolver then shows another server that could not be taken back.
+        let ours = |dev: &String| networks.iter().any(|n| n.dev == *dev && n.alone.as_ref().is_some_and(|t| t.tls == "no"));
+        if !r.paused.is_empty() {
+            r.paused.retain(|_, dev| !ours(dev));
+            if r.paused.is_empty() { r.status = DnsStatus::Degraded; }
+        }
         // `vpn` has names only while the resolver file is in the VPN form. What is written to
         // the event log comes from the running resolver's status, not from the file: an allowed
         // network or a pause for a sign-in page changes the status above, not where the VPN's
@@ -1747,6 +1755,16 @@ async fn user_exception_connections(nmcli: &str, resolvectl: &str) -> Option<BTr
     links.paused.is_empty().then_some(links.excepted)
 }
 
+/// Has NetworkManager give the resolver its DNS settings again. By itself it does so only when a
+/// connection's settings differ from those it gave last. After a change made past it, as with
+/// `resolvectl`, they do not, and neither "device modify" nor "device reapply" brings them back
+/// (seen with NetworkManager 1.56.1). No connection is interrupted.
+async fn tell_resolver_again(nmcli: &str) {
+    if crate::command::run(nmcli, &["general", "reload", "dns-rc"]).await.is_err() {
+        tracing::warn!("NetworkManager could not be asked to give the resolver its DNS settings again");
+    }
+}
+
 /// Runs `route_user_exceptions` until it has succeeded once, then leaves `marker` so it
 /// never runs again: after that the dashboard sets the domain together with the exception,
 /// and a domain the user removes by hand stays removed.
@@ -2056,7 +2074,7 @@ mod tests {
         fn with_servers(table: &[(&str, &str, &str)], search: &str, typed: &str) -> Self { Self::acting(table, search, typed, None) }
         /// `acts`: a folder in which "device modify" and "device reapply" write what they were called with
         /// to nm-calls and put the file links-modify or links-reapply in place of links, as the resolver
-        /// sees it afterwards.
+        /// sees it afterwards. "general reload" does the same with links-reload.
         fn acting(table: &[(&str, &str, &str)], search: &str, typed: &str, acts: Option<&Path>) -> Self {
             Self::full(table, search, typed, ["no", "no"], ["auto", "auto"], acts)
         }
@@ -2075,7 +2093,7 @@ mod tests {
             // As the real one, -g writes a ":" in a name as "\:".
             let mut script = String::from("#!/bin/sh\n");
             if let Some(dir) = acts.map(Path::display) {
-                script.push_str(&format!("[ \"$1\" = device ] && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
+                script.push_str(&format!("case \"$1\" in device|general) true ;; *) false ;; esac && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
             }
             script.push_str("case \"$2|$5|$6\" in\n");
             for (dev, conn, value) in table {
@@ -3208,6 +3226,50 @@ mod tests {
         b.links(HAND);
         b.check(nm.path()).await;
         assert_eq!(told(), []);
+    }
+
+    #[tokio::test]
+    async fn a_dns_server_changed_by_hand_is_set_back_when_networkmanager_sees_no_change() {
+        let mut b = ResolvedBench::new("handsame");
+        let (_, told) = b.hand("boot-1");
+        let nm = FakeNmcli::full(HOME, "", "10.0.2.53", ["yes", "no"], ["auto", "auto"], Some(&b.dir));
+        b.links(OWN);
+        for _ in 0..2 { b.check(nm.path()).await; }
+        // resolvectl dns enp1s0 1.1.1.1. NetworkManager has the right server all the time, so setting it
+        // again tells the resolver nothing.
+        b.links(HAND);
+        b.after(HAND, HAND);
+        std::fs::write(b.dir.join("links-reload"), OWN).unwrap();
+        for _ in 0..2 { assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext); }
+        assert_eq!(b.nm_calls().len(), 2, "{:?}", b.nm_calls());
+        assert_eq!(b.nm_calls()[1], "general reload dns-rc");
+        assert_eq!(*told.lock().unwrap(), [(HAND_LINE.to_string(), Some(HAND_SAY.to_string()))]);
+    }
+
+    #[tokio::test]
+    async fn a_typed_server_that_is_not_set_back_is_no_pause_for_a_sign_in_page() {
+        struct Off;
+        #[async_trait::async_trait]
+        impl NmProbe for Off {
+            async fn applied_dns_over_tls(&self, _: &str) -> Option<i32> { Some(0) }
+            async fn device_connectivity(&self, _: &str) -> Option<(u32, u32)> { None }
+            async fn connectivity(&self) -> Option<NmReading> { None }
+            async fn check_uri(&self) -> Option<String> { None }
+        }
+        let mut b = ResolvedBench::new("handpause");
+        b.e.probe = Arc::new(Off);
+        b.links(HAND);
+        b.after(HAND, HAND);
+        let typed = FakeNmcli::full(HOME, "", "10.0.2.53", ["yes", "no"], ["auto", "auto"], Some(&b.dir));
+        for _ in 0..2 {
+            let r = b.read(typed.path()).await;
+            assert_eq!((r.status, r.paused.len()), (DnsStatus::Degraded, 0));
+            assert_ne!(r.entries[0].map()["here"], "paused");
+        }
+        // Nothing typed in: a pause, as before.
+        let usual = FakeNmcli::full(HOME, "", "", ["no", "no"], ["auto", "auto"], Some(&b.dir));
+        let r = b.read(usual.path()).await;
+        assert_eq!((r.status, r.paused.len()), (DnsStatus::PausedForSignIn, 1));
     }
 
     #[tokio::test]

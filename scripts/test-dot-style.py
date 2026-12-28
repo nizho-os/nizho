@@ -577,13 +577,14 @@ class DotTimeWidgets(unittest.TestCase):
     def test_apply_look_places_only_existing_dot_tiles_once(self):
         s = pathlib.Path(ROOT, 'system/nizho-apply-look').read_text()
         self.assertIn('dot-desktop-tiles', s)
+        # A version without the Dot widgets adds no stand-in and writes no marker.
+        self.assertIn('if [ "$STYLE" = dot ] && dot_widgets_here; then', s)
         ids = re.search(r'DOT_TILE_IDS="([^"]+)"', s).group(1).split()
         names = sorted(i.split(':')[0] for i in ids)
         shipped = sorted(d.name[len('plasma-dot-'):] for d in pathlib.Path(ROOT, 'desktop').glob('plasma-dot-*')
                          if (d / 'metadata.json').exists())
         # The analog face is in Plasma's list, not placed: the approved wall has no room for a second clock.
         self.assertEqual(sorted(names + ['analogclock']), shipped)
-        self.assertIn('dot_tile_list_js analogclock:1', s)
         # Six columns and three rows, with the two-wide clock, leave no hole.
         self.assertEqual(2 + sum(int(i.split(':')[1]) for i in ids), 18)
         self.assertIn('media', names)
@@ -1073,12 +1074,7 @@ class DotWidgetCommon(unittest.TestCase):
         self.assertNotIn("icons", copy[0])
         self.assertNotIn("/usr/share/nizho/dot-glyphs", text)
         self.assertIn("COPY desktop/plasma-dot-common/icons/LICENSE /usr/share/licenses/nizho-dot-widgets/PIXELARTICONS-LICENSE.txt\n", text)
-        self.assertIn("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS,target=/tmp/dot-imports", text)
-        run = text[text.index("RUN --mount=type=bind,source=desktop/plasma-dot-common/IMPORTS"):]
-        run = run[:run.index("\n# ")] if "\n# " in run else run
-        self.assertIn("/usr/lib64/qt6/qml/$m/qmldir", run)
-        self.assertIn("exit 1", run)
-        self.assertIn("/usr/share/dbus-1/services/org.kde.kscreen.osdService.service", run)
+        self.assertRegex(text, r"nizho-part try dot-widgets -- .*check-dot-imports /tmp/dot/IMPORTS /tmp/dot/QMLTYPES")
 
 
 class DotDataWidgets(unittest.TestCase):
@@ -1116,14 +1112,6 @@ class DotDataWidgets(unittest.TestCase):
 
     def test_the_build_checks_every_qmltypes_line(self):
         text = (self.ROOT / "Containerfile").read_text()
-        self.assertIn("--mount=type=bind,source=desktop/plasma-dot-common/QMLTYPES,target=/tmp/dot-qmltypes", text)
-        run = text[text.index("target=/tmp/dot-qmltypes"):]
-        run = run[:run.index("\n# ")]
-        self.assertIn("done < /tmp/dot-qmltypes", run)
-        self.assertIn("/usr/lib64/qt6/qml/$path/*.qmltypes", run)
-        self.assertIn('name: \\"$type\\"', run)
-        self.assertIn('name: \\"$member\\"', run)
-        self.assertIn("exit 1", run)
         listed = set((self.COMMON / "IMPORTS").read_text().split())
         for (path, typ), members in self.qmltypes().items():
             self.assertIn(path, listed)

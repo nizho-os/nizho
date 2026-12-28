@@ -77,6 +77,17 @@ TestCase {
         verify(Math.abs(g.x - 865) <= 1 / data.dpr + 1e-6 && Math.abs(g.y - 302) <= 1 / data.dpr + 1e-6 && whole(icons(gear())[0]), "gear " + g.x + ", " + g.y)
     }
 
+    // A screen reader does the first action a tab offers: that is the press only while the tab takes no focus of its own.
+    function test_a_screen_reader_opens_a_page() {
+        tabs().forEach(function (t, i) {
+            compare(t.Accessible.role, Accessible.PageTab)
+            compare(t.Accessible.focusable, false, "tab " + i + " offers a focus action before the press")
+            t.Accessible.pressAction()
+            compare(stand.openPage, i)
+            compare(t.Accessible.selected, true)
+        })
+    }
+
     function test_the_hill_stands_under_the_open_page() {
         for (var n = 0; n < 3; n++) {
             stand.openPage = n; stand.page.land()

@@ -1,0 +1,17 @@
+[Unit]
+Description=Show the wallpaper until the desktop has loaded
+After=plasma-kwin_wayland.service
+# Beside plasmashell: nothing waits for this.
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/nizho-first-picture
+# Once in a session: KWin starting again after a crash must not bring it back over a desktop that is there.
+RemainAfterExit=yes
+Slice=session.slice
+MemoryMax=512M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=plasma-kwin_wayland.service

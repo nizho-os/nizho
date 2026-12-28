@@ -43,6 +43,8 @@ Item {
         function add(plugin, size, r) { if (slow) waiting.push([plugin, plugin, size, r.x, r.y]); else put(plugin, plugin, size, r.x, r.y) }
     }
     Item { id: desktop; anchors.fill: parent }
+    // The desktop behind: a key that gets here opens Plasma's own search, which ends the editing.
+    Keys.onPressed: tc.escaped++
     Loader { id: stage; anchors.fill: parent; active: false; focus: true
              sourceComponent: EditLayer { desk: board; dockRoom: 88; dockTop: 99; focus: true; onFinished: tc.ended++ } }
 
@@ -51,12 +53,13 @@ Item {
         name: "EditLayer"
         when: windowShown
         property int ended: 0
+        property int escaped: 0
         property var sheet
         property var clock
         property var battery
 
         function init() {
-            ended = 0
+            ended = 0; escaped = 0
             board.entries.forEach(function (e) { e.item.destroy() })
             board.entries = []
             board.icons = []
@@ -66,6 +69,26 @@ Item {
             sheet = stage.item
             sheet.start()
             wait(0)
+            verify(chip("search").activeFocus, "a word can be typed at once")
+            frame(0).forceActiveFocus()
+        }
+        function test_typing_goes_to_the_search_and_never_to_the_desktop() {
+            chip("search").forceActiveFocus()
+            keyClick(Qt.Key_W); keyClick(Qt.Key_O); compare(chip("search").text, "wo")
+            // Also while a widget, the list or the button is selected.
+            ;["frame", "list", "done"].forEach(function (name) {
+                chip("search").text = "b"
+                if (name === "frame") frame(1).forceActiveFocus(); else chip(name).forceActiveFocus()
+                keyClick(Qt.Key_A)
+                verify(chip("search").activeFocus, name); compare(chip("search").text, "ba", name)
+            })
+            compare(chip("panel").found.map(function (w) { return w.name }), ["Battery"])
+            // Keys that do nothing here do nothing to the files on the desktop behind either.
+            chip("search").text = ""
+            keyClick(Qt.Key_Delete); keyClick(Qt.Key_Backspace); keyClick(Qt.Key_Left); keyClick(Qt.Key_F2)
+            frame(0).forceActiveFocus()
+            keyClick(Qt.Key_A, Qt.ControlModifier); keyClick(Qt.Key_F2)
+            compare(chip("search").text, ""); compare(board.entries.length, 2); compare(escaped, 0)
         }
         function at(item) { return [item.x, item.y, item.width, item.height].join(",") }
         function crossAt(i) {

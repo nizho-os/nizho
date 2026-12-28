@@ -1,0 +1,17 @@
+# The start logo's opening is 153 pictures, which Plymouth reads one by one as it shows them. Once the real system is
+# there it reads them from the disk, while everything else starts, and on a USB stick one late picture held the opening
+# up for 0.2 s (seen on a laptop). Reading all of them (14 MB) at once, before that, keeps them in memory.
+[Unit]
+Description=Read the start logo's pictures ahead
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/run/plymouth/pid
+
+[Service]
+Type=exec
+ExecStart=/bin/sh -c 'exec cat /usr/share/plymouth/themes/nizho/*.png'
+StandardOutput=null
+
+[Install]
+WantedBy=sysinit.target

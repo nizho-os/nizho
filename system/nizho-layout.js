@@ -26,13 +26,20 @@ function desktopOnScreen(screen) {
     return null;
 }
 
-// A new account's desktop starts on the Ribbon that changes through the day. Set later, by the first-login
+// A widget of ours that did not fit this version of Plasma: a stand-in has its place (docs/LEFT-OUT-PARTS.md).
+function leftOut(widget) {
+    return fileExists('/usr/share/plasma/plasmoids/' + widget + '/contents/left-out');
+}
+
+// A new account's desktop starts on its look's wallpaper: the Ribbon that changes through the day in Light,
+// Emerald Waves in Dark. Set later, by the first-login
 // script, the global theme's plain picture showed first and changed about six seconds after sign-in
-// (Nokia, 23 December). nizho-wallpaper prepare wrote the place just before Plasma started. Only a desktop
+// (Nokia, 23 December). nizho-wallpaper prepare wrote the place and the picture just before Plasma started. Only a desktop
 // still on the theme's picture (no picture of its own saved) is changed.
 var RIBBON = '/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif';
+var EMERALD = 'file://' + RIBBON + '#emerald';
 var RIBBON_PLUGIN = 'com.github.zzag.dynamic';
-function startOnRibbon(desk) {
+function startOnNizho(desk) {
     if (desk.wallpaperPlugin != 'org.kde.image' || !fileExists(RIBBON)
         || !fileExists('/usr/share/plasma/wallpapers/' + RIBBON_PLUGIN + '/metadata.json')) {
         return;
@@ -41,12 +48,17 @@ function startOnRibbon(desk) {
     if (String(desk.readConfig('Image', '')) != '') {
         return;
     }
+    var image = String(ConfigFile('nizhowallpaperrc', 'Default').readEntry('Image'));
+    if (image != EMERALD) {
+        image = 'file://' + RIBBON;
+    }
     var place = ConfigFile('nizhowallpaperrc', 'Location');
     var lat = String(place.readEntry('Latitude')), lon = String(place.readEntry('Longitude'));
     var number = /^-?[0-9]{1,3}\.[0-9]{2}$/;
     desk.wallpaperPlugin = RIBBON_PLUGIN;
     desk.currentConfigGroup = ['Wallpaper', RIBBON_PLUGIN, 'General'];
-    desk.writeConfig('Image', 'file://' + RIBBON);
+    desk.writeConfig('Image', image);
+    desk.writeConfig('NizhoDefault', image);   // ours, so it changes with the look (nizho-wallpaper)
     desk.writeConfig('FillMode', 2);
     desk.writeConfig('AutoDetectLocation', false);
     if (number.test(lat) && number.test(lon)) {
@@ -61,7 +73,7 @@ function startOnRibbon(desk) {
 // that gets its first desktop: firstrun, which reshapes one that is already there, sets nizhoReshape.
 var CLOCK = 'org.nizho.widget.clock';
 function addDesktopClock(desk) {
-    if (!fileExists('/usr/share/plasma/plasmoids/' + CLOCK + '/metadata.json') || desk.widgets(CLOCK).length > 0) {
+    if (!fileExists('/usr/share/plasma/plasmoids/' + CLOCK + '/metadata.json') || leftOut(CLOCK) || desk.widgets(CLOCK).length > 0) {
         return;
     }
     desk.currentConfigGroup = ['General'];
@@ -207,7 +219,7 @@ for (var s = 0; s < screenCount; s++) {
         continue;
     }
     if (!keepPanels) {
-        startOnRibbon(desk);
+        startOnNizho(desk);
         if (s == 0 && typeof nizhoReshape === 'undefined') {
             addDesktopClock(desk);
         }
@@ -441,6 +453,8 @@ for (var dq = 0; keepPanels && dq < all.length; dq++) {
 // icons of notifications and clipboard are switched off (the entries stay). An entry the user set to
 // always show stays. One added back afterwards stays too, as the screen's desktop remembers this was done.
 // The button moves beside the clock only if it is still where it was put, right after the status pill.
+// A version of Nizho without the menu has only an empty stand-in for the button: that counts as no button.
+var noMenu = leftOut('org.nizho.quicksettings');
 function useMenu(box) {
     var keep = listOf(box, 'shownItems');
     var gone = without(MENU_REPLACES, keep);
@@ -491,7 +505,7 @@ function trays(panel) {
         .map(trayItems).filter(function (box) { return !!box; });
 }
 
-for (var q7 = 0; keepPanels && q7 < all.length; q7++) {
+for (var q7 = 0; keepPanels && !noMenu && q7 < all.length; q7++) {
     var bar7 = all[q7];
     var desk7 = desktopOnScreen(bar7.screen);
     if (bar7.location != 'top' || !desk7 || indexOfType(bar7, 'org.nizho.quicksettings') < 0) {
@@ -509,7 +523,7 @@ for (var q7 = 0; keepPanels && q7 < all.length; q7++) {
 // A screen is marked only once it has the button: a bar that gets it back later still loses the duplicates.
 var menuScreens = panels().filter(function (p) { return indexOfType(p, 'org.nizho.quicksettings') >= 0; })
     .map(function (p) { return p.screen; });
-for (var n7 = 0; n7 < screenCount; n7++) {
+for (var n7 = 0; !noMenu && n7 < screenCount; n7++) {
     var madeDesk7 = desktopOnScreen(n7);
     if (madeDesk7 && menuScreens.indexOf(n7) >= 0) {
         madeDesk7.currentConfigGroup = ['General'];
@@ -518,14 +532,14 @@ for (var n7 = 0; n7 < screenCount; n7++) {
 }
 
 // --- No menu button anywhere ----------------------------------------------------
-// Someone removed it: the tray gets back what this script took out of it, and the icons it switched off,
+// Someone removed it, or this version comes without it: the tray gets back what this script took out of it, and the icons it switched off,
 // or the bar would have no network, sound, battery or clipboard history. Only what this script did. The
 // screens are no longer marked done, so adding the button back takes the duplicates out again.
 var panelsNow = panels();
-var hasMenu = panelsNow.some(function (p) {
+var hasMenu = !noMenu && panelsNow.some(function (p) {
     return p.widgets().some(function (w) { return w.type == 'org.nizho.quicksettings'; });
 });
-for (var g = 0; keepPanels && !hasMenu && g < panelsNow.length; g++) {
+for (var g = 0; (keepPanels || noMenu) && !hasMenu && g < panelsNow.length; g++) {
     trays(panelsNow[g]).forEach(function (box) {
         var took = listOf(box, 'nizhoMenuTook');
         if (took.length > 0) {
@@ -539,7 +553,7 @@ for (var g = 0; keepPanels && !hasMenu && g < panelsNow.length; g++) {
         }
     });
 }
-for (var u = 0; keepPanels && !hasMenu && u < screenCount; u++) {
+for (var u = 0; (keepPanels || noMenu) && !hasMenu && u < screenCount; u++) {
     var bare = desktopOnScreen(u);
     if (bare) {
         bare.currentConfigGroup = ['General'];

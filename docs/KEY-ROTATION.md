@@ -51,7 +51,7 @@ The rule with two keys:
 list instead: all entries must hold, so that would ask for both signatures
 ([containers-policy.json(5)](https://github.com/containers/container-libs/blob/main/image/docs/containers-policy.json.5.md)).
 
-## Planned: three keys, before 1.0
+## Planned: three keys, before the first download
 
 1. Make two new keys on a computer that is not GitHub's, each with its own passphrase: **release-2** for GitHub, and
    **backup**, which never goes there.
@@ -64,7 +64,7 @@ list instead: all entries must hold, so that would ask for both signatures
    any more, and older versions cannot be put back.
 5. Put release-2 into the environment `release`. For a time, sign each image with both keys. A computer with the old rule
    accepts it through the old signature.
-6. The 1.0 installer trusts release-2 and backup only.
+6. The published installer trusts release-2 and backup only.
 7. Later: stop signing with the old key, then publish a rule without it.
 
 The order matters. Signing with only the new key first locks out every computer that has not learned it. That happened to

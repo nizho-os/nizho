@@ -37,6 +37,7 @@ if [ "$1" = status ]; then
   exit 0
 fi
 if [ "$2" = --check ] && [ -e "$FAKE_DIR/check.txt" ]; then cat "$FAKE_DIR/check.txt"; fi
+if [ "$1" = rollback ] && [ -e "$FAKE_DIR/state/record.json" ]; then cp "$FAKE_DIR/state/record.json" "$FAKE_DIR/record-at-rollback.json"; fi
 exit "${FAKE_EXIT:-0}"
 """
 OTHER = """#!/bin/sh
@@ -98,6 +99,18 @@ class UpgradeTest(unittest.TestCase):
                  "systemctl start --no-block nizho-bootc-status.service")
         # The number of the pipe for bootc's progress is a new one each time.
         return [re.sub(r" --progress-fd=\d+$", "", l) for l in self.log.read_text().splitlines() if l not in quiet]
+
+    def test_status_names_the_missing_parts_and_runs_nothing(self):
+        file = self.dir / "left-out.tsv"
+        for text, code, words in ((None, 1, "no list"), ("", 0, "Nothing is missing"),
+                                  ("wheel\tThe format wheel\tRight-click a file.\terror: main.cpp:3\n", 0,
+                                   "\nThe format wheel (wheel)\n  Right-click a file.\n  Reason: error: main.cpp:3\n")):
+            if text is not None:
+                file.write_text(text)
+            done = self.run_helper("status", NIZHO_UPGRADE_LEFT_OUT=str(file))
+            self.assertEqual((done.returncode, done.stderr), (code, ""))
+            self.assertIn(words, done.stdout)
+        self.assertFalse(self.log.exists() and self.log.read_text())
 
     def test_plain_system_uses_bootc(self):
         self.status(deployment(booted=True, **{"requested-packages": [], "requested-local-packages": []}))
@@ -171,6 +184,17 @@ class UpgradeTest(unittest.TestCase):
         self.assertIn('["pkexec", HELPER]', text)
         self.assertNotIn("sudo", text)
         self.assertNotIn("bootc upgrade", text.replace("//", "\n"))
+        # Every line of the helper that the app reads is one the helper really prints.
+        lines = re.findall(r'pub const [A-Z_]+: &str = "(nizho-upgrade: [^"]+)";', text)
+        self.assertEqual(len(lines), 8, lines)
+        for line in lines:
+            self.assertIn('"' + line, SCRIPT.read_text(), line)
+
+    def test_settings_shows_the_helper_for_going_back_and_not_plain_bootc(self):
+        # `bootc rollback` is a switch, and it leaves the version to be downloaded again the same day.
+        text = (ROOT / "nizho-shell/nizho-settings/src/more.rs").read_text()
+        self.assertIn('command("Go back to the previous version, then restart", "sudo /usr/libexec/nizho-upgrade rollback")', text)
+        self.assertNotIn('"sudo bootc rollback"', text)
 
     def test_only_checking_and_downloading_in_an_active_local_session_ask_no_password(self):
         seen = {}
@@ -179,7 +203,7 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual(notes["path"], "/usr/libexec/nizho-upgrade")
             seen[notes["argv1"]] = [action.find(f"defaults/allow_{who}").text for who in ("any", "inactive", "active")]
         ask, free = ["auth_admin"] * 3, ["auth_admin", "auth_admin", "yes"]
-        self.assertEqual(seen, {"check": free, "upgrade": free, "retry": ask, "rollback": ask})
+        self.assertEqual(seen, {"check": free, "upgrade": free, "retry": ask, "rollback": ask, "again": ask})
 
     def test_what_asks_no_password_takes_nothing_from_its_caller(self):
         """`check` and `upgrade` run a fixed command whatever else is on the command line, in the environment,
@@ -862,6 +886,286 @@ print(seen)
         for args in (["check", "--quiet"], ["rollback", "--quiet"], ["retry", "--quiet"], ["upgrade", "--retry"]):
             self.assertEqual(self.run_helper(*args).returncode, 2, args)
         self.assertEqual(self.runs(), [])
+
+
+class WentBackTest(unittest.TestCase):
+    """A version the person went back from: held back until a newer one comes, in the same record, never for ever."""
+
+    environment = UpgradeTest.environment
+    setUp, run_helper, runs = UpgradeTest.setUp, UpgradeTest.run_helper, UpgradeTest.runs
+    start, record, offer = FailedUpdateTest.start, FailedUpdateTest.record, FailedUpdateTest.offer
+    BUILT = {OLD: "2026-12-14T03:00:00Z", NEW: "2026-12-21T03:00:00Z", NEWER: "2026-12-28T03:00:00Z"}
+
+    def bootc(self, booted, staged=None, rollback=None, queued=False):
+        """`queued`: the version that is not running is the one that starts by itself."""
+        one = lambda digest: image(digest, self.BUILT[digest]) if digest else None
+        status = {"booted": one(booted), "staged": one(staged), "rollback": one(rollback), "rollbackQueued": queued}
+        (self.dir / "bootc.json").write_text(json.dumps({"status": status}))
+
+    def go_back(self):
+        """NEW runs. The person chooses the previous version in Updates and restarts: OLD runs, NEW is the other one."""
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        result = self.run_helper("rollback")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.start("two")
+        self.bootc(OLD, rollback=NEW)
+        self.run_helper("record")
+        self.log.write_text("")
+        return result
+
+    def test_the_version_that_was_left_is_not_downloaded_again(self):
+        said = self.go_back().stdout
+        self.assertIn("nizho-upgrade: held back the version you went back from, until a newer one comes", said)
+        left = self.record()["left"]
+        self.assertEqual({k: left[k] for k in ("digest", "version", "built")},
+                         {"digest": NEW, "version": "44.2", "built": self.BUILT[NEW]})
+        self.assertRegex(left["since"], r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.offer(NEW)
+        result = self.run_helper("upgrade", "--quiet")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("nizho-upgrade: held the version you went back from", result.stdout)
+        self.assertEqual(self.runs(), ["bootc upgrade --check"])
+        self.assertIn("held the version you went back from", self.run_helper("check").stdout)
+
+    def test_the_version_started_from_the_start_menu_can_be_kept(self):
+        # After a bad update: "Previous version" in the start menu. bootc then calls the newer one the rollback, and
+        # says it is queued. One more `bootc rollback` puts the running one first.
+        self.start("one")
+        self.bootc(OLD, rollback=NEW, queued=True)
+        self.run_helper("record")
+        self.assertEqual(self.record(), {})                 # a look from the start menu holds nothing
+        result = self.run_helper("rollback")
+        self.assertEqual(self.runs(), ["bootc rollback"])
+        self.assertIn("nizho-upgrade: the version in use starts from now on", result.stdout)
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+        self.bootc(OLD, rollback=NEW)
+        self.offer(NEW)
+        self.log.write_text("")
+        self.run_helper("upgrade", "--quiet")
+        self.assertEqual(self.runs(), ["bootc upgrade --check"])
+        # The same command once more must not bring the newer one back.
+        result = self.run_helper("rollback")
+        self.assertIn("nothing was changed. The version in use is the earlier one", result.stdout)
+        self.assertEqual((result.returncode, self.runs()), (0, ["bootc upgrade --check"]))
+
+    def test_a_newer_version_downloads_and_ends_the_hold_once_it_started(self):
+        self.go_back()
+        self.offer(NEWER)
+        self.bootc(OLD, staged=NEWER, rollback=NEW)         # what the status says after the download
+        result = self.run_helper("upgrade", "--quiet")
+        self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade --quiet"])
+        self.assertNotIn("held", result.stdout)
+        self.assertEqual(self.record()["left"]["digest"], NEW)      # still there, so the apps can say it was skipped
+        self.start("three")
+        self.bootc(NEWER, rollback=OLD)
+        self.run_helper("record")
+        self.run_helper("record-good")
+        self.assertEqual(self.record(), {})
+
+    def test_the_same_version_under_another_digest_counts_as_a_newer_one(self):
+        self.go_back()
+        self.offer("sha256:" + "d" * 64)
+        self.run_helper("upgrade", "--quiet")
+        self.assertIn("bootc upgrade --quiet", self.runs())
+
+    def test_using_it_again_ends_the_hold(self):
+        self.go_back()
+        result = self.run_helper("again")                    # on OLD: NEW is the other version on this computer
+        self.assertIn("nizho-upgrade: the version you went back from starts after the next restart", result.stdout)
+        self.assertEqual((self.runs(), self.record()), (["bootc rollback"], {}))
+        self.go_back()
+        self.bootc(OLD)                                      # NEW is no longer on this computer
+        self.assertEqual(self.run_helper("again").returncode, 0)
+        self.assertEqual(self.runs(), ["bootc upgrade"])
+        self.assertEqual(self.record(), {})
+
+    def test_again_before_the_restart_keeps_the_version_in_use(self):
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("rollback")
+        self.bootc(NEW, rollback=OLD, queued=True)
+        self.log.write_text("")
+        result = self.run_helper("again")
+        self.assertIn("the version in use starts from now on", result.stdout)
+        self.assertEqual((self.runs(), self.record()), (["bootc rollback"], {}))
+
+    def test_again_without_a_left_version_changes_nothing(self):
+        self.start("one")
+        for running, other, queued in ((NEW, OLD, False), (OLD, NEW, True)):
+            self.bootc(running, rollback=other, queued=queued)
+            result = self.run_helper("again")
+            self.assertIn("nothing was changed. No version you went back from is held back.", result.stdout)
+        self.assertEqual((result.returncode, self.runs(), self.record()), (0, [], {}))
+        self.assertEqual(self.run_helper("again", "--quiet").returncode, 2)
+
+    def test_again_gives_a_version_that_did_not_start_a_new_try_when_it_is_still_here(self):
+        self.start("one")
+        self.bootc(OLD, staged=NEW)
+        self.run_helper("record")
+        self.start("two")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("record")
+        self.run_helper("record-bad")
+        self.start("three")
+        self.bootc(OLD, rollback=NEW)
+        self.run_helper("record")
+        self.assertEqual(self.record()["failed"]["digest"], NEW)
+        self.log.write_text("")
+        self.assertIn("nothing was changed", self.run_helper("rollback").stdout)     # going back never brings it
+        self.assertEqual(self.runs(), [])
+        result = self.run_helper("again")
+        self.assertIn("the version that did not finish starting starts after the next restart", result.stdout)
+        self.assertEqual(self.runs(), ["bootc rollback"])
+        self.assertEqual(self.record()["pending"]["digest"], NEW)
+
+    def test_going_back_twice_does_not_undo_itself(self):
+        # `bootc rollback` is a switch. Typed after the button was pressed, it would start the broken version again.
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("rollback")
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+        self.bootc(NEW, rollback=OLD, queued=True)
+        result = self.run_helper("rollback")
+        self.assertIn("nizho-upgrade: nothing was changed. The previous version already starts after the next restart.", result.stdout)
+        self.assertEqual((result.returncode, self.runs()), (0, ["bootc rollback"]))
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+        self.start("two")
+        self.bootc(OLD, rollback=NEW)                        # after the restart
+        self.run_helper("record")
+        result = self.run_helper("rollback")
+        self.assertIn("nizho-upgrade: nothing was changed. The version in use is the earlier one, and it already starts by itself.", result.stdout)
+        self.assertEqual((result.returncode, self.runs()), (0, ["bootc rollback"]))
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+
+    def test_a_look_at_the_newer_version_from_the_start_menu_is_kept_only_by_again(self):
+        self.start("one")
+        self.bootc(NEW, rollback=OLD, queued=True)           # NEW runs, OLD is the one that starts
+        result = self.run_helper("rollback")
+        self.assertIn("nothing was changed. The previous version already starts after the next restart.", result.stdout)
+        self.assertEqual((self.runs(), self.record()), ([], {}))
+        result = self.run_helper("again")
+        self.assertIn("the version in use starts from now on", result.stdout)
+        self.assertEqual((self.runs(), self.record()), (["bootc rollback"], {}))
+
+    def test_the_hold_notes_the_start_it_was_chosen_in(self):
+        # So that Updates says "You chose that here" only until the restart.
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("rollback")
+        self.assertEqual(self.record()["left"]["boot"], "one")
+
+    def test_going_back_never_brings_the_newer_version(self):
+        self.start("one")
+        self.bootc(OLD, rollback=NEW)                        # no record: read from the days they were built
+        result = self.run_helper("rollback")
+        self.assertIn("nothing was changed", result.stdout)
+        self.assertEqual((self.runs(), self.record()), ([], {}))
+
+    def test_the_hold_is_written_before_the_order_changes_and_taken_back_when_bootc_refuses(self):
+        # A power cut between the two must not leave the new order without the hold.
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        self.assertEqual(self.run_helper("rollback").returncode, 0)
+        self.assertEqual(json.loads((self.dir / "record-at-rollback.json").read_text())["left"]["digest"], NEW)
+        (self.dir / "state/record.json").unlink()
+        result = self.run_helper("rollback", FAKE_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.record(), {})
+        self.assertNotIn("held back", result.stdout)
+
+    def test_a_hold_whose_change_of_order_never_happened_ends_by_itself(self):
+        # The power went between the record and bootc: NEW is still the one that starts, and it runs.
+        self.go_back()
+        self.start("three")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("record")
+        self.assertEqual(self.record(), {})
+
+    def test_a_look_at_it_from_the_start_menu_does_not_end_the_hold(self):
+        self.go_back()
+        self.start("three")
+        self.bootc(NEW, rollback=OLD, queued=True)
+        self.run_helper("record")
+        self.run_helper("record-good")
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+
+    def test_bringing_it_back_by_hand_ends_the_hold(self):
+        self.go_back()
+        self.bootc(OLD, staged=NEW)                          # `bootc upgrade` in a terminal
+        self.run_helper("record")
+        self.assertNotIn("left", self.record())
+
+    def test_without_a_previous_version_nothing_is_held(self):
+        self.start("one")
+        self.bootc(NEW)
+        self.assertEqual(self.run_helper("rollback", FAKE_EXIT="1").returncode, 1)     # bootc: no rollback available
+        self.assertEqual(self.record(), {})
+
+    def test_without_internet_nothing_is_downloaded_and_the_reason_is_said(self):
+        self.go_back()
+        result = self.run_helper("upgrade", "--quiet", FAKE_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.runs(), ["bootc upgrade --check"])
+        self.assertIn("Nothing was downloaded, because the version you went back from is held back.", result.stdout)
+
+    def test_an_offer_that_is_on_the_computer_already_is_not_used_while_one_is_held(self):
+        self.go_back()
+        (self.dir / "check.txt").write_text("No changes in: docker://x\n")
+        result = self.run_helper("upgrade", "--quiet")
+        self.assertEqual((result.returncode, self.runs()), (0, ["bootc upgrade --check"]))
+
+    def test_going_back_by_itself_uses_the_same_record_and_ends_the_hold(self):
+        self.go_back()
+        self.bootc(OLD, staged=NEWER, rollback=NEW)
+        self.run_helper("record")
+        self.start("three")
+        self.bootc(NEWER, rollback=OLD)
+        self.run_helper("record")
+        self.run_helper("record-bad")
+        self.start("four")
+        self.bootc(OLD, rollback=NEWER)
+        self.run_helper("record")
+        self.assertEqual(sorted(self.record()), ["failed"])
+        self.assertEqual(self.record()["failed"]["digest"], NEWER)
+        self.assertEqual(os.listdir(self.dir / "state"), ["record.json"])
+
+    def test_a_damaged_hold_never_stops_a_download(self):
+        (self.dir / "state").mkdir()
+        self.bootc(OLD, rollback=NEW)
+        for text in ('{"left": {"version": "1"}}', '{"left": {"digest": null}}', '{"left": "sha256:1"}', '{"left": {"digest": "x"}}'):
+            with self.subTest(text=text):
+                (self.dir / "state/record.json").write_text(text)
+                self.log.write_text("")
+                result = self.run_helper("upgrade", "--quiet")
+                self.assertEqual((result.returncode, self.runs()), (0, ["bootc upgrade --quiet"]))
+
+    def test_every_place_tells_of_it_in_the_same_words(self):
+        read = lambda path: re.sub(r"\\\n\s*", "", (ROOT / path).read_text())     # a Rust string goes on after a backslash
+        app, said, recovery = (read(f"nizho-shell/nizho-update/src/{name}.rs") for name in ("status", "operation")), None, read("docs/RECOVERY.md")
+        status, operation = app
+        helper = SCRIPT.read_text()
+        for words in ("until a newer one comes", "you went back from"):
+            for name, text in (("status.rs", status), ("operation.rs", operation), ("nizho-upgrade", helper), ("RECOVERY.md", recovery)):
+                self.assertIn(words, text, (words, name))
+        for button in ('"Keep this version"', '"Use it again"'):
+            self.assertIn(button, status)
+            self.assertIn(button, recovery)
+        # The dashboard and the Updates window take the sentence from the one place.
+        for path in ("nizho-shell/nizho-dashboard/src/ui.rs", "nizho-shell/nizho-update/src/main.rs"):
+            self.assertIn("nizho_update::status::back_words(", read(path), path)
+        self.assertIn("sudo /usr/libexec/nizho-upgrade again", recovery)
+        self.assertNotIn("\u2014", status + operation + recovery)
+
+    def test_a_computer_that_cannot_write_the_record_still_goes_back(self):
+        # A full disk: going back matters more than the hold, and the helper says what is missing.
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        (self.dir / "state").write_text("")                  # a file where the folder should be
+        result = self.run_helper("rollback")
+        self.assertEqual((result.returncode, self.runs()), (0, ["bootc rollback"]))
+        self.assertIn("could not write the update record", result.stderr)
+        self.assertNotIn("held back", result.stdout)
 
 
 if __name__ == "__main__":

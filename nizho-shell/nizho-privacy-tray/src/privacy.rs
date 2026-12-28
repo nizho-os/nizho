@@ -350,12 +350,12 @@ impl Notifier {
     }
 }
 
-/// The notice for choices nizhod saw for the first time and for what it changed back, and the time up to which they are told.
+/// The notice for choices nizhod saw for the first time, for what it changed back and for what a new version opened, and the time up to which they are told.
 /// nizhod writes each of them once (nizhod/src/record.rs), so none is repeated here, and none waits
 /// for `NOTIFY_MIN_GAP_SECS`. Events of the running second stay for the next look: another one can
 /// still be written in it.
 pub fn choice_notice(events: &[Event], told_until: u64, now: u64) -> Option<(Notification, u64)> {
-    let new: Vec<&Event> = events.iter().filter(|e| matches!(e.ev.as_str(), "choice" | "put-back") && e.ts > told_until && e.ts < now && e.say.is_some()).collect();
+    let new: Vec<&Event> = events.iter().filter(|e| matches!(e.ev.as_str(), "choice" | "put-back" | "opened") && e.ts > told_until && e.ts < now && e.say.is_some()).collect();
     let last = new.iter().map(|e| e.ts).max()?;
     let body = new.iter().filter_map(|e| e.say.clone()).collect::<Vec<_>>().join("\n");
     let summary = match new[..] {
@@ -516,6 +516,11 @@ mod tests {
         for page in ["Wi-Fi", "Privacy/dns"] {
             assert_eq!(told(&back.replace("Advanced", page)).page.as_deref(), Some(page));
         }
+        // A port the version itself opened. Without sentences it is only a line in the list.
+        let opened = back.replace("put-back", "opened").replace("Advanced", "Privacy/firewall");
+        let n = told(&opened);
+        assert_eq!((n.body.as_str(), n.page.as_deref()), ("Nizho closed it.", Some("Privacy/firewall")));
+        assert_eq!(choice_notice(&parse_log(&opened.replace(r#","say":"Nizho closed it.""#, ""), 60), 0, 300), None);
         // Only a page of Settings is opened, whatever the log says.
         for page in ["--help", "-Wi",  "/bin/sh", "Devices phone", ""] {
             assert_eq!(told(&back.replace("Advanced", page)).page, None, "{page}");

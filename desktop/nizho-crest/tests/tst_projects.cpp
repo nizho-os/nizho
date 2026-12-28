@@ -205,6 +205,32 @@ private slots:
         git(sparse, {QStringLiteral("sparse-checkout"), QStringLiteral("set"), QStringLiteral("--cone"), QStringLiteral("--sparse-index"), QStringLiteral("in")});
         QVERIFY(!QFile::exists(sparse + QStringLiteral("/out/b")));
         QCOMPARE(ask(sparse)[QStringLiteral("files")].toInt(), 0);
+        QCOMPARE(ask(sparse)[QStringLiteral("state")].toString(), QStringLiteral("ok"));
+        // many folders left out, as in a large project, and settings that would run a program
+        const QString large = repo(QStringLiteral("large"));
+        for (int i = 0; i < 300; ++i) write(large + QStringLiteral("/out%1/b").arg(i), QByteArray::number(i));
+        write(large + QStringLiteral("/.gitattributes"), "* filter=bad\n");
+        git(large, {QStringLiteral("add"), QStringLiteral(".")});
+        commit(large, QStringLiteral("in/a"), 0);
+        git(large, {QStringLiteral("sparse-checkout"), QStringLiteral("set"), QStringLiteral("--cone"), QStringLiteral("--sparse-index"), QStringLiteral("in")});
+        QVERIFY(!QFile::exists(large + QStringLiteral("/out299")));
+        const QString marks = in(QStringLiteral("sparse-marks")), trap = in(QStringLiteral("sparse-trap"));
+        QVERIFY(QDir().mkpath(marks));
+        write(trap, "#!/bin/sh\n: > " + marks.toUtf8() + "/$1\ncat 2>/dev/null\n", true);
+        for (const char *hook : {"post-index-change", "reference-transaction"})
+            write(large + QStringLiteral("/.git/hooks/") + QLatin1String(hook), "#!/bin/sh\nexec " + trap.toUtf8() + " hook\n", true);
+        for (const char *key : {"core.fsmonitor", "filter.bad.clean", "filter.bad.smudge"})
+            git(large, {QStringLiteral("config"), QLatin1String(key), trap + QLatin1Char(' ') + QLatin1String(key)});
+        const utimbuf old{1, 1};
+        QVERIFY(::utime(QFile::encodeName(large + QStringLiteral("/in/a")).constData(), &old) == 0);
+        const QByteArray before = all(large);
+        row = ask(large);
+        QCOMPARE(row[QStringLiteral("state")].toString(), QStringLiteral("ok"));
+        QCOMPARE(row[QStringLiteral("files")].toInt(), 0);
+        QVERIFY(QDir(marks).isEmpty());
+        QCOMPARE(all(large), before);
+        git(large, {QStringLiteral("status")}, {}, true);
+        QVERIFY(QFile::exists(marks + QStringLiteral("/core.fsmonitor")) && QFile::exists(marks + QStringLiteral("/filter.bad.clean")));   // the traps work
     }
     void whatIsNotRead()
     {

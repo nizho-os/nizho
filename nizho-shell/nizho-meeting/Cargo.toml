@@ -10,6 +10,7 @@ path = "src/main.rs"
 # Meeting mode agent: holds Do Not Disturb, screen and power inhibits for as long
 # as it runs, and publishes org.nizho.Meeting1 on the session bus while it does.
 [dependencies]
+nizho-shell-common = { path = "../nizho-shell-common", default-features = false, features = ["bus"] }
 zbus = { version = "5", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "macros", "signal", "time"] }
 futures-util = "0.3"

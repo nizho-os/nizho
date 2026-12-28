@@ -376,6 +376,161 @@ fn begin_writing(planned: &disk::Disk, now: Result<(u64, Option<String>), String
     Ok(())
 }
 
+/// What is asked of the machine around the first write. The tests put a made-up one in its place.
+trait Machine {
+    /// The size and the serial number of the disk that is at `disk` now.
+    fn now(&self, disk: &str) -> Result<(u64, Option<String>), String>;
+    /// The disk's partitions that the kernel has (sda1, ...).
+    fn parts(&self, disk: &str) -> Vec<String>;
+    /// The partitions in the table that is on the disk.
+    fn table(&self, disk: &str) -> Vec<String>;
+    /// What stands directly on the disk, not on a partition of it (LVM, an open LUKS volume, RAID).
+    fn holders(&self, disk: &str) -> Vec<String>;
+    /// Whether nothing on the disk is in use: neither the whole disk nor a partition of it.
+    fn unused(&self, disk: &str) -> bool;
+    fn run(&self, prog: &str, args: &[&str]) -> Result<run::Output, String>;
+    fn pause(&self);
+}
+
+struct Computer;
+
+impl Computer {
+    fn sys(disk: &str) -> std::path::PathBuf {
+        let real = std::fs::canonicalize(disk).unwrap_or_else(|_| disk.into());
+        std::path::Path::new("/sys/class/block").join(real.file_name().unwrap_or_default())
+    }
+    fn names(dir: &std::path::Path, keep: impl Fn(&std::path::Path) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| keep(&e.path())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+}
+
+impl Machine for Computer {
+    fn now(&self, disk: &str) -> Result<(u64, Option<String>), String> {
+        disk_now(disk)
+    }
+    fn parts(&self, disk: &str) -> Vec<String> {
+        Self::names(&Self::sys(disk), |p| p.join("partition").exists())
+    }
+    fn table(&self, disk: &str) -> Vec<String> {
+        let o = run::capture("sfdisk", &["--json", disk]).ok().filter(|o| o.ok);
+        let t = o.and_then(|o| disk::parse_sfdisk(&o.stdout).ok());
+        t.iter().flat_map(|t| &t.partitions).map(|p| p.node.trim_start_matches("/dev/").to_string()).collect()
+    }
+    fn holders(&self, disk: &str) -> Vec<String> {
+        Self::names(&Self::sys(disk).join("holders"), |_| true)
+    }
+    /// The kernel lets a disk be opened "exclusively" only when no mount, swap, LVM, LUKS or RAID holds it
+    /// or a partition of it. Opened for reading, and closed again at once.
+    fn unused(&self, disk: &str) -> bool {
+        const O_EXCL: i32 = 0o200;
+        let r = std::fs::OpenOptions::new().read(true).custom_flags(O_EXCL).open(disk);
+        if let Err(e) = &r {
+            log(&format!("{disk} is not free: {e}"));
+        }
+        r.is_ok()
+    }
+    fn run(&self, prog: &str, args: &[&str]) -> Result<run::Output, String> {
+        run::capture(prog, args)
+    }
+    fn pause(&self) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// Why a disk that is in use is refused, and what the person can do. `so` is what follows from it.
+/// Volumes that are in use are never stopped here: something in this session uses them.
+fn in_use(disk: &str, m: &dyn Machine, so: &str) -> String {
+    let on_it = m.run("lsblk", &["-nro", "TYPE,NAME,MOUNTPOINTS", disk]).map(|o| o.stdout).unwrap_or_default();
+    log(&format!("{disk} is in use:\n{}", on_it.trim_end()));
+    let kind = |k: &str| on_it.lines().any(|l| l.starts_with(k));
+    let what = if kind("raid") || kind("md ") || kind("container") {
+        "RAID"
+    } else if kind("lvm") {
+        "LVM"
+    } else {
+        return format!("{disk} is in use, so {so}. Restart from the stick and try again.");
+    };
+    // The live system does not start them by itself (system/installer/live/Containerfile).
+    format!("{disk} holds {what} volumes that are in use, so {so}. Restart from the stick and try again. If they are in use again, pick another disk.")
+}
+
+/// For the plan of an install that takes the whole disk: a disk that is in use is refused when it is
+/// picked, not only after everything has been typed in. Nothing is changed.
+pub fn not_in_use(disk: &str) -> Result<(), String> {
+    can_be_taken(disk, &Computer)
+}
+
+fn can_be_taken(disk: &str, m: &dyn Machine) -> Result<(), String> {
+    for n in 0..5 {
+        if n > 0 {
+            // Another plan, or a mount that just ended, can hold the disk for a moment.
+            m.pause();
+        }
+        if m.unused(disk) {
+            return Ok(());
+        }
+    }
+    Err(in_use(disk, m, "it cannot be erased now"))
+}
+
+/// Makes the kernel drop the old partitions of a disk that is about to be erased. The disk itself is
+/// not written. systemd-repart writes everything first and only then hands the kernel the new
+/// partitions one by one; the kernel refuses one that overlaps an old partition it still has ("Device
+/// or resource busy"), and the install would stop on a disk that is already erased. systemd-repart also
+/// writes to a disk that is in use as a whole; that is refused here, before the first write.
+fn let_go(disk: &str, m: &dyn Machine) -> Result<(), String> {
+    for _ in 0..5 {
+        let _ = m.run("udevadm", &["settle", "--timeout=5"]);
+        let left = !m.parts(disk).is_empty();
+        if !left && m.unused(disk) {
+            return Ok(());
+        }
+        // udev or a mount that just ended can hold the disk for a moment.
+        if !left || !m.run("partx", &["--delete", disk])?.ok {
+            m.pause();
+        }
+    }
+    if m.parts(disk).is_empty() && m.unused(disk) {
+        return Ok(());
+    }
+    Err(in_use(disk, m, "nothing was written"))
+}
+
+/// Gives the kernel the partitions back that are on the disk, after an install that stopped: without
+/// them the next plan cannot look inside (it would not see Windows). partx says nothing when the kernel
+/// refuses one, so what counts is what the kernel has afterwards. Returns what to add to the message.
+fn take_back(disk: &str, m: &dyn Machine) -> &'static str {
+    let said = m.run("partx", &["--update", disk]);
+    let _ = m.run("udevadm", &["settle", "--timeout=5"]);
+    let have = m.parts(disk);
+    let missing: Vec<String> = m.table(disk).into_iter().filter(|p| !have.contains(p)).collect();
+    if missing.is_empty() {
+        log(&format!("partitions of {disk} the system has again: {}", if have.is_empty() { "none, and none are on the disk".into() } else { have.join(" ") }));
+        return "";
+    }
+    let why = said.map_or_else(|e| e, |o| o.stderr.trim().to_string());
+    log(&format!("partitions of {disk} the system does not have again: {} ({why})", missing.join(" ")));
+    " Restart from the stick before you try again: until then the installer cannot see everything that is on this disk."
+}
+
+/// Everything between the last check and the first write. The disk is looked at twice: before the kernel
+/// is told anything about it, so that another disk under this name is left alone, and right before the
+/// first write.
+fn start_writing(p: &Plan, m: &dyn Machine, say: impl FnOnce(&str)) -> Result<(), String> {
+    let path = p.disk.path.as_str();
+    still_the_disk(path, p.disk.size_bytes, p.disk.serial.as_deref(), &m.now(path)?)?;
+    if p.mode == Mode::Free {
+        // Partitions beside the free space may be in use; the whole disk may not.
+        if !m.holders(path).is_empty() {
+            return Err(in_use(path, m, "nothing was written"));
+        }
+        return begin_writing(&p.disk, m.now(path), say);
+    }
+    let_go(path, m).and_then(|()| begin_writing(&p.disk, m.now(path), say)).map_err(|e| e + take_back(path, m))
+}
+
 pub fn apply(p: &Plan) -> Result<Outcome, String> {
     if !run::is_root() {
         return Err("nizho-install apply must run as root. Run it with sudo, or install through Install Nizho.".into());
@@ -427,7 +582,7 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         None
     };
 
-    begin_writing(&p.disk, disk_now(&p.disk.path), step)?;
+    start_writing(p, &Computer, step)?;
     let defs = format!("--definitions={}", defs_dir.path().display());
     let empty = format!("--empty={}", p.empty_arg);
     // --seed=random: partition and volume IDs must differ between installs (by default repart
@@ -438,7 +593,9 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         args.push(&keyarg);
     }
     args.push(&p.disk.path);
-    let out = run::stdout("systemd-repart", &args)?;
+    // It can also stop before it writes anything: then the old system is still there, and the next plan
+    // must be able to say so.
+    let out = run::stdout("systemd-repart", &args).map_err(|e| if p.mode == Mode::Free { e } else { e + take_back(&p.disk.path, &Computer) })?;
     let done: Vec<Row> = serde_json::from_str(out.trim()).map_err(|e| format!("could not read repart's result: {e}"))?;
     let _ = run::capture("udevadm", &["settle"]);
 
@@ -929,6 +1086,7 @@ mod tests {
     }
 
     use super::*;
+    use std::cell::RefCell;
 
     /// A computer's list of start options, as efibootmgr shows and changes it.
     struct Firmware { entries: Vec<(String, String, String, String)>, order: Vec<String>, refuse: &'static str, calls: Vec<String> }
@@ -1271,5 +1429,203 @@ mod tests {
         for now in [Ok((500_107_862_016, Some("S3Z9NB0K".into()))), Ok((250_059_350_016, Some("OTHER".into()))), Ok((250_059_350_016, None)), Err("lsblk failed (exit 32)".into())] {
             assert_eq!(said(now), (false, vec![]), "the window would say that the disk may hold unfinished partitions");
         }
+    }
+
+    /// A made-up machine with one disk: what the kernel has of it, what is in use, and every command.
+    struct Kernel {
+        parts: RefCell<BTreeMap<u64, (u64, u64)>>,
+        table: Vec<u64>,
+        /// A partition in use; 0 stands for the whole disk.
+        used: Option<u64>,
+        lsblk: &'static str,
+        /// What the disk says at each look; the last answer stays.
+        serials: RefCell<Vec<&'static str>>,
+        /// partx --update gives nothing back (it says nothing about that).
+        stuck: bool,
+        ran: RefCell<Vec<String>>,
+    }
+
+    /// Windows' partitions on the live ISO test's disk, where the install stopped on 27 December 2026.
+    const WINDOWS: [(u64, (u64, u64)); 4] = [(1, (1, 260)), (2, (261, 16)), (3, (277, 24576)), (4, (80895, 1025))];
+
+    impl Kernel {
+        fn windows() -> Self {
+            Kernel { parts: RefCell::new(WINDOWS.into()), table: vec![1, 2, 3, 4], used: None, lsblk: "disk vdb \n", serials: RefCell::new(vec!["NIZHOTEST1"]), stuck: false, ran: Default::default() }
+        }
+        /// A disk that is LVM, LUKS or a filesystem as a whole.
+        fn whole(lsblk: &'static str) -> Self {
+            Kernel { parts: Default::default(), table: vec![], used: Some(0), lsblk, ..Self::windows() }
+        }
+        /// How often the kernel was told something about the disk.
+        fn told(&self) -> usize {
+            self.ran.borrow().iter().filter(|c| c.starts_with("partx")).count()
+        }
+        /// systemd 259's reread_partition_table() with the kernel's rules: a new or larger partition may
+        /// not overlap another one the kernel has, and leftovers go only when all of that worked.
+        fn reread(&self, table: &[(u64, (u64, u64))]) -> Result<(), &'static str> {
+            let mut k = self.parts.borrow_mut();
+            let mut r = Ok(());
+            for &(n, want) in table {
+                let have = k.get(&n).copied();
+                if have == Some(want) {
+                    continue;
+                }
+                if have.is_some_and(|h| h.0 != want.0) {
+                    k.remove(&n);
+                }
+                if k.iter().any(|(o, h)| *o != n && want.0 < h.0 + h.1 && want.0 + want.1 > h.0) {
+                    r = Err("Device or resource busy");
+                } else {
+                    k.insert(n, want);
+                }
+            }
+            if r.is_ok() {
+                k.retain(|n, _| table.iter().any(|t| t.0 == *n));
+            }
+            r
+        }
+    }
+
+    impl super::Machine for Kernel {
+        fn now(&self, _: &str) -> Result<(u64, Option<String>), String> {
+            let mut s = self.serials.borrow_mut();
+            let now = if s.len() > 1 { s.remove(0) } else { s[0] };
+            Ok((85_899_345_920, Some(now.into())))
+        }
+        fn parts(&self, _: &str) -> Vec<String> {
+            self.parts.borrow().keys().map(|n| format!("vdb{n}")).collect()
+        }
+        fn table(&self, _: &str) -> Vec<String> {
+            self.table.iter().map(|n| format!("vdb{n}")).collect()
+        }
+        fn holders(&self, _: &str) -> Vec<String> {
+            self.used.filter(|n| *n == 0).map(|_| "dm-0".to_string()).into_iter().collect()
+        }
+        fn unused(&self, _: &str) -> bool {
+            self.used.is_none()
+        }
+        fn run(&self, prog: &str, args: &[&str]) -> Result<crate::run::Output, String> {
+            self.ran.borrow_mut().push(format!("{prog} {}", args.join(" ")));
+            let mut ok = true;
+            match (prog, args[0]) {
+                ("partx", "--delete") => {
+                    self.parts.borrow_mut().retain(|n, _| Some(*n) == self.used);
+                    ok = self.parts.borrow().is_empty();
+                }
+                ("partx", "--update") if !self.stuck => *self.parts.borrow_mut() = WINDOWS.into_iter().filter(|w| self.table.contains(&w.0)).collect(),
+                _ => {}
+            }
+            Ok(crate::run::Output { ok, code: Some(!ok as i32), stdout: if prog == "lsblk" { self.lsblk.into() } else { String::new() }, stderr: String::new() })
+        }
+        fn pause(&self) {}
+    }
+
+    fn plan_of(mode: &str) -> Plan {
+        let disk: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        let mut p: Plan = serde_json::from_value(serde_json::json!({
+            "version": 1, "mode": mode, "encrypt": true, "tpm": true, "keymap": "us", "image": "", "target_imgref": "", "empty_arg": "force",
+            "disk": disk, "rows": [], "kept": [], "esp_node": null, "esp_choice": null, "entry_label": "Nizho", "replaces_entries": [],
+            "warnings": [], "review": [], "windows_view": "", "firmware_before": [], "boot_order_before": "", "efi_vendor": ""
+        }))
+        .expect("a plan");
+        p.disk.path = "/dev/vdb".into();
+        (p.disk.size_bytes, p.disk.serial) = (85_899_345_920, Some("NIZHOTEST1".into()));
+        p
+    }
+
+    fn start(k: &Kernel, mode: &str) -> (Result<(), String>, Vec<String>) {
+        let mut steps = vec![];
+        let r = super::start_writing(&plan_of(mode), k, |s| steps.push(s.to_string()));
+        (r, steps)
+    }
+
+    /// The disk was refused before the step that writes; the message.
+    fn refused(k: &Kernel, mode: &str) -> String {
+        let (r, steps) = start(k, mode);
+        assert_eq!(steps, Vec::<String>::new(), "it said that it writes");
+        r.expect_err("the disk was not refused")
+    }
+
+    #[test]
+    fn an_erased_windows_disk_takes_the_new_partitions() {
+        let new = [(1, (1, 600)), (2, (601, 2048)), (3, (2649, 79270))];
+        // Without letting go first: busy, and busy again on every later try.
+        let k = Kernel::windows();
+        assert_eq!([k.reread(&new), k.reread(&new), k.reread(&new)], [Err("Device or resource busy"); 3]);
+        assert_eq!(start(&k, "erase"), (Ok(()), vec!["partition".to_string()]));
+        assert_eq!(k.reread(&new), Ok(()));
+        assert_eq!(k.parts.borrow().len(), 3);
+    }
+
+    const RESTART: &str = "/dev/vdb is in use, so nothing was written. Restart from the stick and try again.";
+
+    #[test]
+    fn a_partition_in_use_is_refused_before_the_first_write() {
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(refused(&k, "erase"), RESTART);
+        assert_eq!(k.parts.borrow().len(), 4, "the disk cannot be planned again without its partitions");
+    }
+
+    #[test]
+    fn a_disk_in_use_as_a_whole_is_refused_before_the_first_write() {
+        for mode in ["erase", "empty", "free"] {
+            // A filesystem on the whole disk, mounted; an open LUKS volume.
+            for lsblk in ["disk vdb \ncrypt luks-1 /mnt\n", "disk vdb /run/media/data\n"].into_iter().take(if mode == "free" { 1 } else { 2 }) {
+                assert_eq!(refused(&Kernel::whole(lsblk), mode), RESTART, "{mode}");
+            }
+            // LVM and RAID are named: nothing else on the screen says why the disk is in use.
+            for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID"), ("disk vdb \nraid1 md127 \nlvm vg-root \n", "RAID")] {
+                let why = refused(&Kernel::whole(lsblk), mode);
+                assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so nothing was written. Restart from the stick")) && why.ends_with("pick another disk."), "{mode}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_in_use_is_refused_when_it_is_picked() {
+        let k = Kernel::windows();
+        assert_eq!(super::can_be_taken("/dev/vdb", &k), Ok(()));
+        assert!(k.ran.borrow().is_empty(), "a free disk is only looked at");
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(super::can_be_taken("/dev/vdb", &k).unwrap_err(), "/dev/vdb is in use, so it cannot be erased now. Restart from the stick and try again.");
+        // Its partitions stay with the kernel: nothing is changed for a plan.
+        assert_eq!((k.told(), k.parts.borrow().len()), (0, 4));
+        for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID")] {
+            let why = super::can_be_taken("/dev/vdb", &Kernel::whole(lsblk)).unwrap_err();
+            assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so it cannot be erased now.")), "{why}");
+        }
+    }
+
+    #[test]
+    fn another_disk_under_the_same_name_is_left_alone() {
+        for mode in ["erase", "empty", "free"] {
+            let k = Kernel { serials: RefCell::new(vec!["NIZHOTEST3"]), ..Kernel::windows() };
+            assert!(refused(&k, mode).contains("is no longer the disk that was planned"));
+            assert_eq!((k.told(), k.parts.borrow().len()), (0, 4), "{mode}");
+        }
+        // It took the name after the first look: seen before the first write, and it has its partitions.
+        let k = Kernel { serials: RefCell::new(vec!["NIZHOTEST1", "NIZHOTEST3"]), ..Kernel::windows() };
+        assert!(refused(&k, "erase").ends_with("Nothing was written; plan again."));
+        assert_eq!(k.parts.borrow().len(), 4);
+    }
+
+    #[test]
+    fn partitions_that_do_not_come_back_are_named() {
+        let k = Kernel { used: Some(3), stuck: true, ..Kernel::windows() };
+        let why = refused(&k, "erase");
+        assert!(why.starts_with(RESTART) && why.ends_with("until then the installer cannot see everything that is on this disk."), "{why}");
+        // systemd-repart stopped: before it wrote, or after it left a disk without a table.
+        let k = Kernel::windows();
+        k.parts.borrow_mut().clear();
+        assert_eq!((super::take_back("/dev/vdb", &k), k.parts.borrow().len()), ("", 4));
+        assert_eq!(super::take_back("/dev/vdb", &Kernel { used: None, ..Kernel::whole("") }), "");
+    }
+
+    #[test]
+    fn beside_windows_no_partition_is_let_go() {
+        // A partition beside the free space may be in use.
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(start(&k, "free"), (Ok(()), vec!["partition".to_string()]));
+        assert_eq!((k.parts.borrow().len(), k.told()), (4, 0));
     }
 }

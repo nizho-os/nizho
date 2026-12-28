@@ -51,29 +51,29 @@ jobs:
           cosign-release: v2.4.1
 
       # Tags starting with candidate are signed with the candidate test key, which installed
-      # machines refuse; every other tag must be signed by the Nizho key in cosign.pub.
+      # machines refuse; every other tag must be signed with a key installed machines trust.
       - name: Check the image signature
         env:
           TAG: ${{ inputs.tag }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CANDIDATE_PUB: ${{ vars.CANDIDATE_PUB }}
         run: |
-          verify_key=cosign.pub
-          if [[ $TAG == candidate* ]]; then
-            if [ -z "$CANDIDATE_PUB" ]; then
-              echo "::error::CANDIDATE_PUB is not set; cannot verify a candidate image"
-              exit 1
-            fi
-            printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
-            verify_key="$RUNNER_TEMP/candidate.pub"
-          fi
           cosign login ghcr.io -u "${{ github.actor }}" -p "$TOKEN"
           # Resolve the tag once and use that digest from here on, so a tag moved after this
           # check can't change what goes on the stick.
           skopeo inspect --raw "docker://$IMAGE:$TAG" > "$RUNNER_TEMP/manifest"
           digest=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
           [[ $digest == sha256:* ]] || { echo "::error::could not resolve $IMAGE:$TAG"; exit 1; }
-          cosign verify --key "$verify_key" "$IMAGE@$digest" > /dev/null
+          if [[ $TAG == candidate* ]]; then
+            if [ -z "$CANDIDATE_PUB" ]; then
+              echo "::error::CANDIDATE_PUB is not set; cannot verify a candidate image"
+              exit 1
+            fi
+            printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
+            cosign verify --key "$RUNNER_TEMP/candidate.pub" "$IMAGE@$digest" > /dev/null
+          else
+            DIGEST="$digest" python3 -I scripts/release/release.py check-signature
+          fi
           echo "REF=$IMAGE@$digest" >> "$GITHUB_ENV"
           echo "Signature OK for $IMAGE:$TAG ($digest)"
 

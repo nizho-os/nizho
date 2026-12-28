@@ -7,15 +7,19 @@ edition = "2021"
 name = "nizho-priority"
 path = "src/main.rs"
 
-# Marks the app in front so uresourced gives it a larger share of processor and disk.
+# Marks the app in front so uresourced gives it a larger share of processor and disk, runs the
+# battery saver, and starts the screen saver when the computer is not being used.
 [dependencies]
+nizho-shell-common = { path = "../nizho-shell-common", default-features = false, features = ["bus"] }
 zbus = { version = "5", features = ["tokio"] }
-tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync"] }
+tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync", "net"] }
 libc = "0.2"
 serde_json = "1"
 futures-util = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

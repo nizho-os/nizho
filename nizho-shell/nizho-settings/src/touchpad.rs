@@ -173,6 +173,7 @@ impl Backend for System {
 
 const NATURAL: &str = "The page moves the way your fingers move.";
 const SPEED: &str = "Some apps scroll faster or slower than others.";
+const NO_SWIPES: &str = "This version of Nizho comes without its own swipes for three and four fingers, so KDE's are used. What you chose for them here is kept until a version has them again.";
 const TWO_ONLY: &str = "This touchpad reports only two fingers, so gestures with three or four are not shown. Use the keys on this page instead.";
 const ONE_ONLY: &str = "This touchpad reports only one finger, so gestures are not shown. Use the keys on this page instead.";
 const NO_PAD: &str = "No touchpad was found on this computer. Windows and desktops also work from the keyboard.";
@@ -566,8 +567,12 @@ impl Page {
         self.inner.shown.replace(Shown::default());
         columns.clear();
         columns.add(&self.inner.trouble, Place::Across);
-        let most = shape.touchpads.iter().map(|t| t.fingers).max().unwrap_or(0);
+        let reports = shape.touchpads.iter().map(|t| t.fingers).max().unwrap_or(0);
+        // Without our swipes the page is that of a touchpad with two fingers.
+        let without = reports > 2 && nizho_shell_common::left_out::is_out("swipes");
+        let most = if without { 2 } else { reports };
         let intro = match most {
+            _ if without => Some(NO_SWIPES),
             0 => Some(NO_PAD),
             1 => Some(ONE_ONLY),
             2 => Some(TWO_ONLY),
@@ -592,7 +597,7 @@ impl Page {
             columns.add(&keys("More keys", MORE_KEYS), if most == 0 { Place::First } else { Place::Second });
         }
         if most > 0 {
-            columns.add(&self.about(shape, most), Place::First);
+            columns.add(&self.about(shape, reports), Place::First);
         }
         if most > 2 {
             columns.add(&keys("The same from the keyboard", SAME_KEYS), Place::First);
@@ -961,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_page_for_desktops_never_calls_them_anything_else() {
-        let texts = [NATURAL, SPEED, TWO_ONLY, ONE_ONLY, NO_PAD, NOT_READ, NOT_SAVED, RESET_ASK, RESET_ALL, hand(3, 1), hand(4, 1)];
+        let texts = [NATURAL, SPEED, NO_SWIPES, TWO_ONLY, ONE_ONLY, NO_PAD, NOT_READ, NOT_SAVED, RESET_ASK, RESET_ALL, hand(3, 1), hand(4, 1)];
         let named = MENU.iter().flat_map(|s| s.iter()).map(|g| g.0).chain(ACTIONS.iter().map(|a| a.2)).chain(SAME_KEYS.iter().chain(DESKTOP_KEYS).map(|k| k.0));
         for text in texts.into_iter().chain(named) {
             assert!(!text.to_lowercase().contains("space") && !text.contains("workspace"), "{text}");

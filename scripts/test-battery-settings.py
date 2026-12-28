@@ -25,13 +25,6 @@ balanced=balanced-battery
 """
 
 
-def run_step(start):
-    """The shell command of the one RUN step that begins with `start`."""
-    steps = [m for m in re.findall(r"^RUN (.*(?:(?<=\\)\n.*)*)", CONTAINERFILE, re.M) if m.startswith(start)]
-    assert len(steps) == 1, f"expected one RUN step starting with {start!r}, found {len(steps)}"
-    return steps[0].replace("\\\n", " ")
-
-
 def read_ini(text):
     parser = configparser.ConfigParser(delimiters=("=",), inline_comment_prefixes=("#",))
     parser.optionxform = str
@@ -98,59 +91,60 @@ class BuildSteps(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def step(self, start, missing=""):
-        command = run_step(start).replace("/etc/", f"{self.root}/etc/").replace("/usr/", f"{self.root}/usr/")
-        env = {"PATH": f"{self.root}/bin:{os.environ['PATH']}", "MISSING": missing}
-        return subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=20).returncode
+    def step(self, part, missing=""):
+        """The step as nizho-part runs it: not 0 means that the image keeps Fedora's file and says so."""
+        env = {"PATH": f"{self.root}/bin:{os.environ['PATH']}", "MISSING": missing, "NIZHO_ROOT": str(self.root)}
+        self.assertRegex((ROOT / "Containerfile").read_text(), rf"nizho-part try {part} .*-- bash /tmp/part/fedora-changes {part}\n")
+        return subprocess.run(["bash", str(ROOT / "system/build/fedora-changes"), part], env=env, capture_output=True, text=True, timeout=20).returncode
 
     def ppd(self):
         return read_ini((self.root / "etc/tuned/ppd.conf").read_text())
 
     def test_only_the_battery_section_changes(self):
         before = self.ppd()
-        self.assertEqual(self.step("sed -i '/^\\[battery"), 0)
+        self.assertEqual(self.step("battery-profiles"), 0)
         after = self.ppd()
         self.assertEqual(after.pop("battery"), {"balanced": "nizho-balanced-battery", "power-saver": "nizho-powersave"})
         before.pop("battery")
         self.assertEqual(after, before)
 
-    def test_build_stops_when_fedoras_line_changed(self):
+    def test_left_out_when_fedoras_line_changed(self):
         self.write("etc/tuned/ppd.conf", PPD.replace("balanced=balanced-battery", "balanced=something-else"))
-        self.assertNotEqual(self.step("sed -i '/^\\[battery"), 0)
+        self.assertNotEqual(self.step("battery-profiles"), 0)
 
-    def test_build_stops_when_fedora_maps_power_saver_on_battery_itself(self):
+    def test_left_out_when_fedora_maps_power_saver_on_battery_itself(self):
         self.write("etc/tuned/ppd.conf", PPD + "power-saver=something-else\n")
-        self.assertNotEqual(self.step("sed -i '/^\\[battery"), 0)
+        self.assertNotEqual(self.step("battery-profiles"), 0)
 
-    def test_build_stops_when_a_base_profile_is_gone(self):
+    def test_left_out_when_a_base_profile_is_gone(self):
         for base in ("balanced-battery", "powersave"):
             with self.subTest(base=base):
                 self.write("etc/tuned/ppd.conf", PPD)
                 path = self.root / f"usr/lib/tuned/profiles/{base}/tuned.conf"
                 text = path.read_text()
                 path.unlink()
-                self.assertNotEqual(self.step("sed -i '/^\\[battery"), 0)
+                self.assertNotEqual(self.step("battery-profiles"), 0)
                 path.write_text(text)
 
-    def test_build_stops_when_something_turns_the_watchdog_on(self):
+    def test_left_out_when_something_turns_the_watchdog_on(self):
         for name, line in (("usr/lib/sysctl.d/99-other.conf", "kernel.nmi_watchdog = 1\n"),
                            ("etc/sysctl.d/99-other.conf", "-kernel/nmi_watchdog=1\n"),
                            ("usr/lib/tuned/profiles/other/tuned.conf", "[sysctl]\nkernel.nmi_watchdog=1\n")):
             with self.subTest(name=name):
                 self.write("etc/tuned/ppd.conf", PPD)
                 self.write(name, line)
-                self.assertNotEqual(self.step("sed -i '/^\\[battery"), 0)
+                self.assertNotEqual(self.step("battery-profiles"), 0)
                 (self.root / name).unlink()
 
     def test_power_parts_present(self):
-        self.assertEqual(self.step("rpm -q tuned-ppd "), 0)
+        self.assertEqual(self.step("power-programs"), 0)
 
-    def test_build_stops_when_a_power_part_is_missing(self):
+    def test_left_out_when_a_power_part_is_missing(self):
         for package in ("tuned-ppd", "intel-lpmd", "thermald", "libva-intel-media-driver"):
             with self.subTest(package=package):
-                self.assertNotEqual(self.step("rpm -q tuned-ppd ", missing=package), 0)
+                self.assertNotEqual(self.step("power-programs", missing=package), 0)
         (self.root / "usr/lib/udev/hwdb.d/60-autosuspend-chromiumos.hwdb").unlink()
-        self.assertNotEqual(self.step("rpm -q tuned-ppd "), 0)
+        self.assertNotEqual(self.step("power-programs"), 0)
 
 
 if __name__ == "__main__":

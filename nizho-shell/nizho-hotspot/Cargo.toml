@@ -15,6 +15,7 @@ path = "src/main.rs"
 # hotspot on and off through NetworkManager, turns it off when no device has been joined for the
 # chosen time or the computer goes to sleep, and exits when the hotspot is off.
 [dependencies]
+nizho-shell-common = { path = "../nizho-shell-common", default-features = false, features = ["bus"] }
 zbus = { version = "5", features = ["tokio"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "net"] }
 futures-util = "0.3"

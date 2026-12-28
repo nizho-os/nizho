@@ -71,6 +71,12 @@ class RibbonWidgetPackages(unittest.TestCase):
         for kind, name in want.items():
             plugin = json.loads((DESKTOP / ("plasma-widget-" + kind) / "metadata.json").read_text())["KPlugin"]
             self.assertEqual((plugin["Name"], plugin["Icon"]), (name, "nizho-widget-" + kind))
+            # On the desktop, and in the notice after removing one, it has the name of the "Add widgets" panel.
+            if name.startswith("Ribbon "):
+                plain = name[len("Ribbon "):].capitalize()
+                main = (DESKTOP / ("plasma-widget-" + kind) / "contents/ui/main.qml").read_text()
+                self.assertIn('Plasmoid.title: i18n("%s")' % plain, main)
+                self.assertIn('msg("%s")' % plain, (DESKTOP / "plasma-desktop-edit/Catalog.js").read_text())
             icon = ET.parse(DESKTOP / "nizho-icons/scalable/apps" / (plugin["Icon"] + ".svg")).getroot()
             self.assertEqual(icon.get("viewBox"), "0 0 256 256")
 

@@ -13,6 +13,9 @@
 # overwrites the saved choice: it writes its own marker, runs at most once per sign-in, and never
 # switches back to Ribbon. Settings reads the marker and offers "Try Ribbon again".
 #
+# A version of Nizho can come without the Ribbon Dock (docs/LEFT-OUT-PARTS.md). An account that chose it then gets
+# Classic through the fallback at once, and its choice is kept for the version that has the Ribbon again.
+#
 # Restart: a dock reads its colours and its place when it starts, so a change of them restarts it. "restart" asks
 # nizho-dock-restart.service, which waits a moment and starts over when it is asked again: quick changes end in one
 # restart, with the last values. Such a wanted restart clears systemd's start count first, so only crashes add up
@@ -37,15 +40,20 @@ FALLBACK_MARK=$STATE/nizho/dock-fallback           # why Classic is on, for Sett
 SPACES_DONE=$CFG/nizho/dock-spaces-done             # nizho-dock-spaces has taken the switcher out for this account
 FALLBACK_DONE=$RUN/nizho-dock-fallback-done        # the sign-in in which the fallback ran, see fell_back()
 COUNTED=$RUN/nizho-dock-sign-in                    # the sign-in whose starts systemd is counting, see should_run()
+BAR_SHOWN=$RUN/nizho-bar-shown.ini                 # the name in the top bar says that the bar is there (plasma-brand)
 LOCK=$RUN/nizho-dock-switch.lock
 RIBBON=nizho-ribbon-dock.service
 CLASSIC=nizho-crystal-dock.service
 RESTART=nizho-dock-restart.service
+FALLBACK=nizho-dock-fallback.service
 SYSTEMCTL=${NIZHO_SYSTEMCTL:-systemctl}
+LEFT_OUT=${NIZHO_LEFT_OUT:-/usr/share/nizho/left-out.tsv}
 
 say() { printf '%s\n' "$*"; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
 sc() { "$SYSTEMCTL" --user "$@"; }
+
+no_ribbon() { grep -qs '^ribbon-dock	' "$LEFT_OUT"; }
 
 current() { v=$(cat "$CHOICE" 2>/dev/null); case $v in ribbon) echo ribbon ;; *) echo classic ;; esac; }
 
@@ -58,7 +66,8 @@ running() {
 
 # The fallback ran in this sign-in. The runtime directory can outlive a sign-in (signing in again at once, or a second
 # session), so the mark holds the id systemd gives each start of the graphical session, and only counts for that one.
-sign_in() { sc show graphical-session.target -p InvocationID --value 2>/dev/null; }
+# The target that comes first in it: a dock starts before graphical-session.target itself is reached.
+sign_in() { sc show graphical-session-pre.target -p InvocationID --value 2>/dev/null; }
 fell_back() { [ -e "$FALLBACK_DONE" ] && [ "$(cat "$FALLBACK_DONE")" = "$(sign_in)" ]; }
 
 # Ids from a launchers="a;b;c" line that resolve to an installed .desktop file, in order, without repeats.
@@ -121,6 +130,7 @@ lock() {
 
 switch() {
     to=$1      # apply() uses $want itself
+    if [ "$to" = ribbon ] && no_ribbon; then die "This version of Nizho comes without the Ribbon dock."; fi
     prev=$(current)
     was=$(running)
     # after a fallback Classic already runs with its own pins: choosing it then only changes the saved choice
@@ -192,10 +202,26 @@ should_run() {
         sc reset-failed "$RIBBON" "$CLASSIC" >/dev/null 2>&1
     fi
     case ${1:-} in
-        ribbon) [ "$(current)" = ribbon ] && ! fell_back ;;
+        ribbon)
+            [ "$(current)" = ribbon ] && ! fell_back || return 1
+            no_ribbon || return 0
+            sc --no-block start "$FALLBACK" >/dev/null 2>&1
+            return 1 ;;
         classic) [ "$(current)" = classic ] || fell_back ;;
         *) return 2 ;;
-    esac
+    esac || return
+    with_the_bar
+}
+
+# At sign-in the dock and the top bar come on together, after the wallpaper. Not without Plasma, not with a bar that
+# has no Nizho name in it, and never for more than 8 seconds; once in a sign-in, so a restart is not held up.
+with_the_bar() {
+    [ ! -e "$BAR_SHOWN" ] && [ "$(sc is-active plasma-plasmashell.service 2>/dev/null)" = active ] || return 0
+    saved=$CFG/plasma-org.kde.plasma.desktop-appletsrc
+    if [ -s "$saved" ] && ! grep -qx 'plugin=org.nizho.brand' "$saved"; then return 0; fi
+    i=0
+    while [ "$i" -lt 160 ] && [ ! -e "$BAR_SHOWN" ]; do i=$((i + 1)); sleep 0.05; done
+    [ -e "$BAR_SHOWN" ] || : > "$BAR_SHOWN"
 }
 
 ribbon_position() { v=$(sed -n 's/^Position=//p' "$RC" 2>/dev/null | head -n 1); case $v in Left | left) echo left ;; *) echo centre ;; esac; }
@@ -261,6 +287,7 @@ status() {
     say "classic_position=$(classic_position)"
     say "running=$(running)"
     if [ -f "$FALLBACK_MARK" ]; then say "fallback=yes"; else say "fallback=no"; fi
+    if no_ribbon; then say "ribbon=missing"; fi
 }
 
 case "${1:-}" in

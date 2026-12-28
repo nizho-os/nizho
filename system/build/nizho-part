@@ -1,0 +1,171 @@
+#!/bin/sh
+# nizho-part: a part of ours that does not fit what Fedora ships today is left out of the image, as a whole, and the
+# image is built with KDE's or Fedora's own part instead. One failed step would stop every update, Firefox's too.
+#
+#   nizho-part try ID [PATH...] -- COMMAND...
+#       In the image. Runs COMMAND. When it fails, each PATH (file or folder) is put back exactly as it was before,
+#       or taken away if it was not there, and ID is left out.
+#   nizho-part make ID OUT [SOURCE...] -- COMMAND...
+#       In a builder stage. COMMAND fills the folder OUT, whose contents go into the image as they are. When it fails
+#       twice (the first time may be a full memory), OUT holds nothing but the note that ID is left out.
+#   nizho-part out ID REASON...       leave ID out (for a check that COMMAND cannot do)
+#   nizho-part take DIR               the notes of a builder stage, from its folder OUT
+#   nizho-part is-out ID              exit 0 when ID is left out
+#   nizho-part finish                 after every step that adds files: takes away what belongs to the parts that are left out
+#                                     (leave-out.sh) and writes the list that Settings and nizho-upgrade read
+#
+# Which parts there are, and what people read about each, is in parts.tsv. What must never be left out, because it
+# keeps something private or keeps updates working, does not go through this program: there the build stops.
+#
+# NIZHO_BREAK="ID ID" (a build argument, only for tests, never on main) spoils each PATH or SOURCE of these parts
+# before COMMAND runs, as a changed file of Plasma's would. "all" spoils every part.
+#
+# Tests: NIZHO_ROOT is put before the image's own folders.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+root=${NIZHO_ROOT:-}
+notes=$root/usr/share/nizho/left-out
+list=$root/usr/share/nizho/left-out.tsv
+
+stop() { printf 'nizho-part: %s\n' "$*" >&2; exit 2; }
+known() { grep -q "^$1	" "$here/parts.tsv" || stop "$1 is not in parts.tsv"; }
+broken() { case " ${NIZHO_BREAK:-} " in *" $1 "* | *" all "*) return 0 ;; esac; return 1; }
+
+# One plain line: this is shown on GitHub and kept in the image.
+one_line() { tr -d '\000-\010\013-\037\177' | tr '\t\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-300; }
+
+note() {  # FOLDER ID REASON
+    mkdir -p "$1"
+    printf '%s\n' "$3" | one_line > "$1/$2"
+    echo "::warning::left out of this image: $2 ($(cat "$1/$2"))"
+}
+
+# What went wrong, from the output: the first line of a compiler, dnf or a check that names an error, else the last one.
+reason() {
+    why=$(grep -E '(^|[^A-Za-z])([Ee]rror|ERROR):|^FAIL ' "$1" | head -n 1 || true)
+    [ -n "$why" ] || why=$(grep . "$1" | tail -n 1 || true)
+    printf '%s' "${why:-the step failed without a message}"
+}
+
+# As if somebody else had changed the file: text gets one more space before every line, C++ no longer compiles.
+spoil() {
+    for path in "$@"; do
+        [ -e "$path" ] || continue
+        find "$path" -type f | while IFS= read -r file; do
+            grep -Iq . "$file" || continue
+            case $file in
+                *.c | *.cpp | *.h) sed -i '1i #error "spoiled on purpose (NIZHO_BREAK)"' "$file" ;;
+                *) sed -i 's/^/ /' "$file" ;;
+            esac
+        done
+    done
+}
+
+run() {  # LOG COMMAND...: the output goes to the build's log too
+    log=$1; shift
+    code=0
+    "$@" > "$log" 2>&1 < /dev/null || code=$?
+    cat "$log"
+    return "$code"
+}
+
+action=${1:-}
+[ $# -eq 0 ] || shift
+case $action in
+try)
+    id=${1:-}; known "$id"; shift
+    keep=$(mktemp -d)
+    n=0
+    : > "$keep/paths"
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do
+        case $1 in /*) ;; *) stop "$1 is not a full path" ;; esac
+        n=$((n + 1))
+        printf '%s\n' "$1" >> "$keep/paths"
+        if [ -e "$1" ] || [ -L "$1" ]; then cp -a "$1" "$keep/$n"; fi
+        shift
+    done
+    if [ "${1:-}" != -- ] || [ $# -lt 2 ]; then stop "no command for $id"; fi
+    shift
+    if broken "$id"; then
+        while IFS= read -r path; do spoil "$path"; done < "$keep/paths"
+        [ "$n" -gt 0 ] || set -- sh -c 'echo "error: broken on purpose (NIZHO_BREAK)"; exit 1'
+    fi
+    if run "$keep/log" "$@"; then rm -rf "$keep"; exit 0; fi
+    why=$(reason "$keep/log")
+    n=0
+    while IFS= read -r path; do
+        n=$((n + 1))
+        rm -rf "$path"
+        if [ -e "$keep/$n" ] || [ -L "$keep/$n" ]; then cp -a "$keep/$n" "$path"; fi
+    done < "$keep/paths"
+    rm -rf "$keep"
+    note "$notes" "$id" "$why"
+    ;;
+make)
+    id=${1:-}; known "$id"; out=${2:-}
+    case $out in /?*) ;; *) stop "the folder for $id is not a full path" ;; esac
+    shift 2
+    if broken "$id"; then breaking=1; else breaking=; fi
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do [ -z "$breaking" ] || spoil "$1"; shift; done
+    if [ "${1:-}" != -- ] || [ $# -lt 2 ]; then stop "no command for $id"; fi
+    shift
+    log=$(mktemp)
+    for round in 1 2; do
+        rm -rf "$out"; mkdir -p "$out"
+        if run "$log" "$@"; then
+            # A command that ends well and leaves nothing would lose the part without a word.
+            [ -n "$(ls -A "$out" 2>/dev/null)" ] || stop "$id: the command left nothing in $out"
+            rm -f "$log"; exit 0
+        fi
+        echo "nizho-part: $id failed (try $round of 2)"
+    done
+    rm -rf "$out"
+    note "$out/usr/share/nizho/left-out" "$id" "$(reason "$log")"
+    rm -f "$log"
+    ;;
+out)
+    id=${1:-}; known "$id"; shift
+    [ $# -gt 0 ] || stop "no reason for $id"
+    note "$notes" "$id" "$*"
+    ;;
+take)
+    [ $# -eq 1 ] || stop "usage: nizho-part take DIR"
+    [ -d "$1/usr/share/nizho/left-out" ] || exit 0
+    mkdir -p "$notes"
+    cp "$1/usr/share/nizho/left-out/"* "$notes/"
+    ;;
+is-out)
+    [ $# -eq 1 ] || stop "usage: nizho-part is-out ID"
+    known "$1"
+    # "finish" turns the notes into the list.
+    [ -e "$notes/$1" ] || grep -qs "^$1	" "$list"
+    ;;
+finish)
+    # Taking a part away can leave out another one that needs it, so go on until nothing is new.
+    done_ids=" "
+    again=1
+    while [ -n "$again" ]; do
+        again=
+        [ -d "$notes" ] || break
+        for file in "$notes"/*; do
+            [ -f "$file" ] || continue
+            id=${file##*/}; known "$id"
+            case $done_ids in *" $id "*) continue ;; esac
+            NIZHO_ROOT=$root NIZHO_PART=$here/nizho-part sh "$here/leave-out.sh" "$id" || stop "could not take $id away"
+            done_ids="$done_ids$id "
+            again=1
+        done
+    done
+    # Always there, so that a reader can tell "nothing is left out" from "not known". In the order of parts.tsv.
+    mkdir -p "$(dirname "$list")"
+    : > "$list"
+    grep -v '^#' "$here/parts.tsv" | while IFS='	' read -r id name instead; do
+        [ -f "$notes/$id" ] || continue
+        printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$instead" "$(cat "$notes/$id")" >> "$list"
+    done
+    rm -rf "$notes"
+    chmod 644 "$list"
+    if [ -s "$list" ]; then echo "Left out of this image:"; cut -f 1,2 "$list"; else echo "Every part is in this image."; fi
+    ;;
+*) stop "usage: nizho-part try | make | out | take | is-out | finish" ;;
+esac

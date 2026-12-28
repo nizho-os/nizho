@@ -5,6 +5,10 @@
 The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ### Added
+- Printers on the network are found, on networks you marked as home only. For that the firewall now lets in the
+  messages by which printers and other devices are found (mDNS) there, also on networks you marked before this
+  version. You are told once after the update. `docs/PORTS.md` says how to take it out again. Tried in a virtual
+  machine with a pretend printer; printing was not tried.
 - Ten desktop widgets in Nizho's own look: Clock, analog clock, calendar, world clock, Battery, Power mode,
   Quick toggles, timer, Media and Privacy. A new account starts with the clock on its desktop, and files on
   that desktop line up from the right. Nothing changes on the desktop of an account you already have; the
@@ -14,6 +18,23 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   desktop's widgets on a grid, with the pointer or the keyboard. The places are kept for each screen size.
   If it does not fit a new Plasma or does not load, the account has Plasma's own desktop. Tried in a hidden session
   on a development computer, not yet in a Nizho image.
+- In Dark, the wallpaper is now Emerald Waves; in Light it is the Ribbon that changes through the day, dark blue at
+  night. It changes with the look. A wallpaper you chose stays; an account that never chose one gets Emerald Waves
+  in Dark at the next sign-in. The Ribbon chosen in Plasma's own window before this version counts as Nizho's own
+  and changes once. Tried in hidden sessions on a development computer, not yet in a Nizho image.
+- After sign-in the wallpaper comes first, then the top bar and the dock together. It is the Ribbon at the light of the
+  hour, Emerald Waves, the Dot style's or your own picture; with a slide show, a colour, or different wallpapers
+  on two screens the start looks as before. Tried in hidden sessions on a development computer, not yet in a Nizho
+  image. The Nizho logo is meant to stay until the sign-in page or the desktop is there. Not yet seen on a real screen.
+- A screen saver, on from the start: after 3 minutes without use, while plugged in, the Nizho mark and slow light cover
+  every screen, and any input ends it. It is not a lock. Settings, Appearance has a switch for it. Tried in hidden
+  sessions on a development computer, not yet in a Nizho image or on a real screen.
+- Updates holds back a version you went back from until a newer one comes, and "Use it again" brings it back. Tested with
+  stand-in programs, not yet tried in a Nizho image.
+- `docs/FIX-IT.md` says what to do when something doesn't work, sorted by what you see, and `docs/PRINT-THIS.md` is two
+  lists for paper. Checked against Nizho's own files; the steps with Windows have not been tried on a real computer.
+- GitHub is meant to keep a public record of the commit and workflow that built each system image and installer.
+  `docs/BUILD-ATTESTATION.md` says how to look it up. Not yet run on GitHub.
 - Dot style, off unless you choose it in Settings, Appearance: black and white with a signal-orange or Nizho-green
   mark, the ribbon wallpaper drawn in dots, pixel icons, a dot-matrix clock in the top bar and thirteen widgets of its
   own. Going back to Nizho brings back your accent, icons, wallpaper and top bar clock and takes only its own

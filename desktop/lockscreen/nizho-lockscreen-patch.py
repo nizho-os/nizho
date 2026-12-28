@@ -4,7 +4,7 @@
 While idle the clock is large, light and to the left, as on the Nizho login screen; when the password
 field appears it moves back above the account, where KDE puts it. Only the clock block, its shadow and
 a darkening over the wallpaper change. If Plasma's files no longer contain the exact blocks
-and names below, this exits non-zero and the image build stops, so a changed upstream file can never ship
+and names below, this exits non-zero and nizho-part puts KDE's own lock screen back, so a changed upstream file can never ship
 half-patched, and a renamed one can never keep Enter from signing in. kscreenlocker falls back to its
 built-in locker if the QML fails to load. A mistake that still loads can block unlocking, so after a
 change here test sleep with the field showing, a wrong password and two screens.

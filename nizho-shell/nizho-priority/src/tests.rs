@@ -304,3 +304,74 @@ async fn the_log_shows_who_was_refused_and_who_was_accepted() {
     assert_eq!(text.matches("refused \"kwin_wayland_wr\"").count(), 1, "{text}");
     assert_eq!(text.matches("the window manager (process 61)").count(), 1, "{text}");
 }
+
+mod screen_saver {
+    use crate::idle::*;
+    use std::time::Duration;
+
+    fn plugged_in() -> Idle {
+        let mut idle = Idle::new(true, 3);
+        idle.charger = true;
+        idle
+    }
+
+    #[test]
+    fn idle_starts_it_once_and_input_stops_it() {
+        let mut idle = plugged_in();
+        assert_eq!(idle.event(Event::Input), None);
+        assert_eq!(idle.event(Event::Idle), Some(Action::Start));
+        assert_eq!(idle.event(Event::Idle), None, "one attempt for each idle period");
+        assert_eq!(idle.event(Event::Input), Some(Action::Stop));
+        assert_eq!(idle.event(Event::Idle), Some(Action::Start));
+    }
+
+    #[test]
+    fn no_start_on_battery_in_a_meeting_or_switched_off_and_each_stops_it() {
+        let changes: [fn(&mut Idle); 3] = [|i| i.charger = false, |i| i.meeting = true, |i| i.switch = false];
+        for change in changes {
+            let mut idle = plugged_in();
+            change(&mut idle);
+            assert!(!idle.watching());
+            assert_eq!(idle.event(Event::Idle), None);
+            assert_eq!(idle.settle(), None, "nothing to stop");
+            let mut idle = plugged_in();
+            assert_eq!(idle.event(Event::Idle), Some(Action::Start));
+            assert_eq!(idle.settle(), None, "still watching");
+            change(&mut idle);
+            assert_eq!(idle.settle(), Some(Action::Stop));
+            assert_eq!(idle.settle(), None);
+        }
+        // Power not known counts as battery.
+        assert!(!Idle::new(true, 3).watching());
+    }
+
+    #[test]
+    fn only_the_seven_times_are_kept_and_anything_else_means_three_minutes() {
+        let dir = std::env::temp_dir().join(format!("nizho-idle-{}", std::process::id()));
+        let file = dir.join("screen-saver-minutes");
+        assert_eq!(load_minutes(&file), 3);
+        for m in MINUTES {
+            save(&file, &m.to_string()).unwrap();
+            assert_eq!(load_minutes(&file), m);
+        }
+        for bad in ["0", "4", "31", "-5", "10 minutes", "", "999999999999"] {
+            save(&file, bad).unwrap();
+            assert_eq!(load_minutes(&file), 3, "{bad:?}");
+        }
+        let switch = dir.join("screen-saver");
+        assert!(load_switch(&switch), "on until someone turns it off");
+        save(&switch, "off").unwrap();
+        assert!(!load_switch(&switch));
+        save(&switch, "on").unwrap();
+        assert!(load_switch(&switch));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_test_override_has_a_floor() {
+        assert_eq!(wait_for(3, None), Duration::from_secs(180));
+        assert_eq!(wait_for(30, Some("junk")), Duration::from_secs(1800));
+        assert_eq!(wait_for(30, Some("20")), Duration::from_secs(20));
+        assert_eq!(wait_for(30, Some("1")), Duration::from_secs(5));
+    }
+}

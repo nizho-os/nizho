@@ -42,7 +42,9 @@ mod permissions;
 mod phone;
 mod privacy;
 mod restore_browser;
+mod saver_times;
 mod screen_rate;
+mod screen_saver;
 mod share;
 mod shell;
 mod sign_in;
@@ -85,7 +87,7 @@ const PAGES: &[Page] = &[
     Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
     Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
     Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link", group_start: false },
-    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock", group_start: true },
+    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock screen saver screensaver", group_start: true },
     Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing", group_start: false },
     Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy drive external usb key schedule", group_start: false },
@@ -261,7 +263,6 @@ fn build_ui(app: &adw::Application) {
     stack.add_named(&page_appearance(&window), Some("Appearance"));
     stack.add_named(&page_devices(&window), Some("Devices"));
     stack.add_named(&page_updates(),    Some("Updates"));
-    stack.add_named(&page_backup(&window), Some("Backup"));
     stack.add_named(&meeting::page(),   Some("Meeting mode"));
     stack.add_named(&page_developer(),  Some("Developer tools"));
     stack.add_named(&page_advanced(&window), Some("Advanced"));
@@ -291,6 +292,7 @@ fn build_ui(app: &adw::Application) {
     shell.add("Desktop", desktop_page::page(desktop_page::system(|| {
         let _ = Command::new("systemsettings").arg("kcm_keys").spawn();
     })).widget());
+    shell.add("Backup", &page_backup(&window));
     let to_bluetooth = app.downgrade();
     shell.sound.on_open_bluetooth(move || {
         if let Some(app) = to_bluetooth.upgrade() {
@@ -632,7 +634,7 @@ fn current_accent() -> &'static str {
     accent_name_from_kdeglobals(&std::fs::read_to_string(p).unwrap_or_default())
 }
 
-/// The default Nizho wallpaper for a look: the Plasma wallpaper package folder (Nizho-Light /
+/// The plain picture of a look's default wallpaper: the Plasma wallpaper package folder (Nizho-Light /
 /// Nizho-Dark), from which Plasma picks the image for each screen. It is the same for every
 /// accent, as in nizho-apply-look; the old -blue pictures stay installed but are not used.
 fn default_wallpaper(style: &str, look: &str) -> String {
@@ -666,7 +668,7 @@ fn gallery_lists(id: &str) -> bool {
     !["Nizho-Light", "Nizho-Dark", "Nizho-Dot-"].iter().any(|d| id.starts_with(d))
 }
 
-/// The wallpaper picked here: a file, RIBBON, or empty for the Nizho one that follows the look.
+/// The wallpaper picked here: a file, RIBBON, EMERALD, or empty for the Nizho one that follows the look.
 fn recorded_wallpaper() -> String {
     let p = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
     let r = std::fs::read_to_string(p).unwrap_or_default();
@@ -678,15 +680,20 @@ fn recorded_wallpaper() -> String {
 /// so nizho-apply-look and nizho-wallpaper leave the choice alone when the look changes.
 const RIBBON: &str = "ribbon";
 const RIBBON_LABEL: &str = "Nizho Ribbon, lit for the time of day";
+/// The same for Emerald Waves, the picture of the dark look.
+const EMERALD: &str = "emerald";
+const EMERALD_LABEL: &str = "Emerald Waves";
+/// It as a plain picture, in the wallpaper folder.
+const EMERALD_PICTURE: &str = "Nizho-Dark/contents/images/3840x2160.jpg";
 
-/// What Settings shows for the Nizho wallpaper: the dynamic Ribbon when the plugin is installed,
-/// otherwise the package path as before.
+/// What Settings shows for the Nizho wallpaper: the Ribbon that changes through the day in the light
+/// look and Emerald Waves in the dark one when the plugin is installed, otherwise the package path.
 /// In the Dot style it is the dotted Ribbon package for the look.
 fn default_wallpaper_label(style: &str, look: &str) -> String {
     if style == "dot" {
         default_wallpaper("dot", look)
     } else if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
-        RIBBON_LABEL.to_string()
+        (if look == "light" { RIBBON_LABEL } else { EMERALD_LABEL }).to_string()
     } else {
         default_wallpaper("nizho", look)
     }
@@ -698,6 +705,7 @@ fn wallpaper_now() -> Now {
     let recorded = match recorded_wallpaper() {
         r if r.is_empty() => None,
         r if r == RIBBON => Some(Now::Ribbon),
+        r if r == EMERALD => Some(Now::Emerald),
         r => Some(Now::Picture(r)),
     };
     let since = std::fs::metadata(file).and_then(|m| m.modified()).ok();
@@ -707,7 +715,7 @@ fn wallpaper_now() -> Now {
 /// True when the desktop has Nizho's own wallpaper and nobody picked one: it changes with the look.
 fn wallpaper_follows_look() -> bool {
     recorded_wallpaper().is_empty() && match wallpaper_now() {
-        Now::Ribbon => true,
+        Now::Ribbon | Now::Emerald => wallpaper_now::set_by_nizho(),
         Now::Picture(p) => is_default_wallpaper(&p),
         Now::Other | Now::Unknown => false,
     }
@@ -716,6 +724,7 @@ fn wallpaper_follows_look() -> bool {
 fn wallpaper_now_label() -> String {
     match wallpaper_now() {
         Now::Ribbon => RIBBON_LABEL.to_string(),
+        Now::Emerald => EMERALD_LABEL.to_string(),
         Now::Picture(p) => wallpaper_label(&p),
         Now::Other => "Another kind of wallpaper, set in Plasma's own settings".to_string(),
         Now::Unknown => "Couldn't be read from the desktop".to_string(),
@@ -725,12 +734,16 @@ fn wallpaper_now_label() -> String {
 /// After the desktop got the wallpaper that goes with `look`.
 fn set_default_wallpaper(row: &adw::ActionRow, look: &str) {
     let label = default_wallpaper_label(style::current(), look);
-    wallpaper_now::set_here(if label == RIBBON_LABEL { Now::Ribbon } else { Now::Picture(label.clone()) });
+    wallpaper_now::set_here(match label.as_str() {
+        RIBBON_LABEL => Now::Ribbon,
+        EMERALD_LABEL => Now::Emerald,
+        _ => Now::Picture(label.clone()),
+    });
     row.set_subtitle(&label);
 }
 
 fn reset_note(style: &str) -> &'static str {
-    if style == "dot" { "The Ribbon drawn in dots, one for Light and one for Dark." } else { "The Ribbon that changes through the day, the same for Light and Dark." }
+    if style == "dot" { "The Ribbon drawn in dots, one for Light and one for Dark." } else { "The Ribbon that changes through the day in Light, Emerald Waves in Dark." }
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
@@ -796,12 +809,17 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     }
     // Both work with the plugin of the changing Ribbon, so only with it.
     if std::path::Path::new("/usr/share/plasma/wallpapers/com.github.zzag.dynamic").is_dir() {
-        group.add(&lock_row::row(window, &wp_row, || match recorded_wallpaper().as_str() {
-            "" if style::current() == "dot" => format!("file://{}", default_wallpaper("dot", current_look())),
-            "" | RIBBON => RIBBON.to_string(),
-            file => gtk4::gio::File::for_path(file).uri().to_string(),
+        group.add(&lock_row::row(window, &wp_row, || match wallpaper_now() {
+            Now::Ribbon => RIBBON.to_string(),
+            Now::Emerald => EMERALD.to_string(),
+            Now::Picture(file) => gtk4::gio::File::for_path(file).uri().to_string(),
+            Now::Other | Now::Unknown => match (style::current(), current_look()) {
+                ("dot", look) => format!("file://{}", default_wallpaper("dot", look)),
+                (_, "light") => RIBBON.to_string(),
+                _ => EMERALD.to_string(),
+            },
         }));
-        group.add(&reveal_row());
+        if !nizho_shell_common::left_out::is_out("wallpaper-opening") { group.add(&reveal_row()); }
     }
     let gallery = wallpaper_gallery(&wp_row);
 
@@ -1042,6 +1060,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     b.append(&group);
     b.append(&motion_group);
     b.append(&night_group);
+    b.append(&screen_saver::group(&motion_row));
     b.append(&dock_group);
     add_all(&b, more::appearance());
     b.upcast()
@@ -1382,7 +1401,7 @@ fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
             touchpad.take().inspect(|row| group.add(row));
         }
         group.add(&plasma_row(d));
-        if d.module == "kcm_keyboard" { group.add(&typing::row()); }
+        if d.module == "kcm_keyboard" && !nizho_shell_common::left_out::is_out("typing") { group.add(&typing::row()); }
     }
     touchpad.inspect(|row| group.add(row));
 
@@ -1658,6 +1677,8 @@ fn page_updates() -> gtk4::Widget {
         let step = read.as_ref().map_or(NextStep::Check, |r| next_step(&r.0, nizho_update::status::read_failed().as_ref(), false));
         next.set_label(step.words());
         update_row.set_subtitle(match step {
+            // After "Previous version" in the start menu the other one is the newer one.
+            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued && r.0.other_is_newer()) => "The newer version starts after a restart. You are asked first.",
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued) => "The previous version starts after a restart. You are asked first.",
             NextStep::Restart => "A downloaded version takes over after a restart. You are asked first.",
             NextStep::Download => "Opens the Updates app, where you can download it.",
@@ -2364,7 +2385,7 @@ fn reveal_row() -> adw::SwitchRow {
 }
 
 /// Forget the picked wallpaper and set the default for the current look: in the Nizho style
-/// nizho-wallpaper sets the Ribbon, in the Dot style the dotted Ribbon package is applied.
+/// nizho-wallpaper sets the Ribbon or Emerald Waves, in the Dot style the dotted Ribbon package is applied.
 fn reset_wallpaper(row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let look = current_look();
@@ -2406,8 +2427,9 @@ struct Wall {
 }
 
 /// Nizho's own wallpapers in `dir`: the Ribbon that changes through the day (when `through_day`:
-/// its Plasma plugin is here), its six pictures, then the other Nizho ones by name. The
-/// Light and Dark defaults are left out: they are what Reset gives back.
+/// its Plasma plugin is here), its six pictures, Emerald Waves (with that plugin too), then the
+/// other Nizho ones by name. The plain Light and Dark defaults are left out: they are what Reset
+/// gives back without the plugin.
 fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
     // Folder suffix, name people see, in the order of the day.
     const MOODS: [(&str, &str); 6] = [("Sunrise", "Sunrise"), ("Morning", "Morning"), ("Day", "Day"), ("Afternoon", "Afternoon"),
@@ -2425,6 +2447,9 @@ fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
     let moods: Vec<Wall> = MOODS.iter()
         .filter_map(|(id, label)| picture(&format!("Nizho-Ribbon-{id}")).map(|p| Wall { name: format!("Ribbon, {}", label.to_lowercase()), pick: p.clone(), shows: vec![p] }))
         .collect();
+    let emerald = dir.join(EMERALD_PICTURE);
+    let emerald = (through_day && dir.join("Nizho-Ribbon/contents/images/emerald-waves.avif").exists() && emerald.exists())
+        .then(|| Wall { name: EMERALD_LABEL.into(), pick: EMERALD.into(), shows: vec![emerald.to_string_lossy().into_owned()] });
     if through_day && moods.len() == MOODS.len() && dir.join("Nizho-Ribbon/contents/images/dynamic.avif").exists() {
         walls.push(Wall {
             name: "Ribbon, through the day".into(),
@@ -2433,6 +2458,7 @@ fn nizho_wallpapers(dir: &std::path::Path, through_day: bool) -> Vec<Wall> {
         });
     }
     walls.extend(moods);
+    walls.extend(emerald);
     let mut rest: Vec<Wall> = std::fs::read_dir(dir).into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|id| id.starts_with("Nizho-") && !id.starts_with("Nizho-Ribbon")
@@ -2494,6 +2520,7 @@ fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
             for (pick, b) in tiles.iter() {
                 let on = match &now {
                     Now::Ribbon => pick == RIBBON,
+                    Now::Emerald => pick == EMERALD,
                     Now::Picture(p) => wallpaper_now::is_pick(p, pick),
                     Now::Other | Now::Unknown => false,
                 };
@@ -2536,7 +2563,11 @@ fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
         b.update_property(&[gtk4::accessible::Property::Label(&w.name)]);
         let (pick, row) = (w.pick.clone(), row.clone());
         b.connect_clicked(move |_| {
-            if pick == RIBBON { apply_ribbon(row.clone()) } else { apply_wallpaper(pick.clone(), row.clone()) }
+            match pick.as_str() {
+                RIBBON => pick_ours(RIBBON, Now::Ribbon, row.clone()),
+                EMERALD => pick_ours(EMERALD, Now::Emerald, row.clone()),
+                _ => apply_wallpaper(pick.clone(), row.clone()),
+            }
         });
         flow.append(b);
     }
@@ -2558,13 +2589,12 @@ fn wallpaper_gallery(row: &adw::ActionRow) -> adw::PreferencesGroup {
     group
 }
 
-/// Set the Ribbon that changes through the day, and remember it as a choice.
-fn apply_ribbon(row: adw::ActionRow) {
+/// Set the Ribbon that changes through the day or Emerald Waves, and remember it as a choice.
+fn pick_ours(name: &'static str, now: Now, row: adw::ActionRow) {
     glib::spawn_future_local(async move {
-        let look = current_look();
         let ok = gtk4::gio::spawn_blocking(move || {
             Command::new("timeout")
-                .args(["30", "/usr/libexec/nizho-wallpaper", "apply", "--force", look])
+                .args(["30", "/usr/libexec/nizho-wallpaper", "pick", name])
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
@@ -2572,9 +2602,9 @@ fn apply_ribbon(row: adw::ActionRow) {
         if ok {
             let conf = gtk4::glib::user_config_dir().join("nizho");
             let _ = std::fs::create_dir_all(&conf);
-            let _ = std::fs::write(conf.join("wallpaper"), RIBBON);
-            wallpaper_now::set_here(Now::Ribbon);
-            row.set_subtitle(RIBBON_LABEL);
+            let _ = std::fs::write(conf.join("wallpaper"), name);
+            wallpaper_now::set_here(now);
+            row.set_subtitle(&wallpaper_now_label());
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -2652,6 +2682,7 @@ mod accent_tests {
         assert!(is_default_wallpaper("/usr/share/nizho/wallpapers/default-light-blue.png"));
         assert!(!is_default_wallpaper("/usr/share/wallpapers/Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
         assert!(!is_default_wallpaper("ribbon"));
+        assert!(!is_default_wallpaper("emerald"));
         assert!(!is_default_wallpaper("/home/ram/Pictures/me.png"));
         assert!(!is_default_wallpaper(""));
     }
@@ -2714,7 +2745,7 @@ mod sidebar_tests {
     #[test]
     fn the_words_people_type_find_their_page() {
         for (word, page) in [("internet", "Wi-Fi"), ("qr code", "Wi-Fi"), ("cable", "Wi-Fi"), ("earbuds", "Bluetooth"), ("kde connect", "Devices"), ("music", "Sound"), ("resolution", "Devices"),
-                             ("background", "Appearance"), ("dock", "Appearance"), ("convert", "Desktop"), ("firefox", "Privacy"), ("usb", "Backup"),
+                             ("background", "Appearance"), ("dock", "Appearance"), ("screen saver", "Appearance"), ("screensaver", "Appearance"), ("convert", "Desktop"), ("firefox", "Privacy"), ("usb", "Backup"),
                              ("automatic", "Updates"), ("saver", "Battery"), ("cpu", "General"), ("python", "Developer tools"), ("tpm", "Advanced")] {
             assert!(hits(word).contains(&page), "{word}: {:?}", hits(word));
         }
@@ -3376,7 +3407,7 @@ mod sidebar_tests {
 
 #[cfg(test)]
 mod wallpaper_tests {
-    use super::{nizho_wallpapers, RIBBON};
+    use super::{nizho_wallpapers, EMERALD, RIBBON};
 
     #[test]
     fn the_changing_one_comes_first_and_needs_its_plugin() {
@@ -3390,6 +3421,8 @@ mod wallpaper_tests {
             add(&format!("Nizho-Ribbon-{m}"), "3840x2160.jpg");
         }
         add("Nizho-Ribbon", "dynamic.avif");
+        add("Nizho-Ribbon", "emerald-waves.avif");
+        add("Nizho-Dark", "3840x2160.jpg");
         add("Nizho-Light", "3840x2160.jpg");
         add("Nizho-Dark-Blue", "3840x2160.png");
         add("Nizho-Lake-Dusk", "2880x1620.jpg");
@@ -3401,7 +3434,10 @@ mod wallpaper_tests {
         assert_eq!(walls[0].shows.len(), 6);
         assert!(walls[1].pick.ends_with("Nizho-Ribbon-Sunrise/contents/images/3840x2160.jpg"));
         assert_eq!(names(true), ["Ribbon, through the day", "Ribbon, sunrise", "Ribbon, morning", "Ribbon, day", "Ribbon, afternoon",
-                                 "Ribbon, evening", "Ribbon, night", "Lake Dusk"]);
+                                 "Ribbon, evening", "Ribbon, night", "Emerald Waves", "Lake Dusk"]);
+        assert_eq!(walls[7].pick, EMERALD);
+        assert!(walls[7].shows[0].ends_with("Nizho-Dark/contents/images/3840x2160.jpg"));
+        assert!(!names(false).contains(&"Emerald Waves".to_string()), "it needs the plugin too");
         assert_eq!(names(false)[0], "Ribbon, sunrise");
         assert!(nizho_wallpapers(&dir.join("none"), true).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();

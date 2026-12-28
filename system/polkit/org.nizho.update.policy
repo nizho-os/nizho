@@ -9,7 +9,8 @@
        is used only after a restart. Someone who is signed in only remotely, or in a session that is not in front,
        needs an administrator's password for both. If the same person is signed in at the computer too, polkit can
        count their remote programs as local, and then nothing is asked. Going back to the previous version, or
-       downloading one that did not finish starting, needs the password every time. -->
+       downloading one that did not finish starting, or taking the version you went back from again, needs the
+       password every time. -->
   <action id="org.nizho.update.check">
     <description>Check for a new version of Nizho</description>
     <message>Administrator authentication is required to check for updates.</message>
@@ -53,5 +54,16 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-upgrade</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">rollback</annotate>
+  </action>
+  <action id="org.nizho.update.again">
+    <description>Use the version of Nizho you went back from again</description>
+    <message>Administrator authentication is required to use the version you went back from again.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/nizho-upgrade</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">again</annotate>
   </action>
 </policyconfig>

@@ -1,0 +1,77 @@
+#!/bin/bash
+# fedora-changes NAME: a small change to one of Fedora's files, or a look whether something of Fedora's is as we need
+# it. Run through nizho-part, which puts Fedora's file back and leaves the part of that name out when this fails.
+# None of these keeps anything private; a change that does stays in the Containerfile, where a failure stops the build.
+# Tests: NIZHO_ROOT is put before the image's own folders.
+set -euo pipefail
+r=${NIZHO_ROOT:-}
+fail() { echo "error: $*" >&2; exit 1; }
+
+case ${1:-} in
+calendar-memory)
+    # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database (about
+    # 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer or Kontact.
+    f=$r/etc/xdg/autostart/org.kde.kalendarac.desktop
+    [ -f "$f" ] || fail "$f is missing"
+    sed -i -E 's|^Exec=kalendarac( .*)?$|Exec=/usr/libexec/nizho-kalendarac-if-used\1|' "$f"
+    grep -q '^Exec=/usr/libexec/nizho-kalendarac-if-used' "$f" || fail "the calendar reminder's Exec line has changed"
+    ;;
+battery-profiles)
+    # On battery, "Balanced" and "Power Saver" use Nizho's tuned profiles. Performance and everything on the charger
+    # stay Fedora's. Not when Fedora's ppd.conf no longer has the line or already maps Power Saver on battery, when a
+    # profile ours build on is gone, or when a sysctl file or tuned profile turns the NMI watchdog back on.
+    f=$r/etc/tuned/ppd.conf
+    [ -f "$f" ] || fail "$f is missing"
+    sed -i '/^\[battery\]$/,$ s/^balanced=balanced-battery$/balanced=nizho-balanced-battery\npower-saver=nizho-powersave/' "$f"
+    battery=$(sed -n '/^\[battery\]$/,$p' "$f")
+    grep -qx 'balanced=nizho-balanced-battery' <<< "$battery" || fail "the line for Balanced on battery has changed"
+    [ "$(grep '^power-saver[ =]' <<< "$battery")" = 'power-saver=nizho-powersave' ] || fail "Fedora has its own Power Saver on battery now"
+    for base in balanced-battery powersave; do
+        [ -f "$r/usr/lib/tuned/profiles/$base/tuned.conf" ] || fail "tuned's profile $base is missing"
+    done
+    ! grep -rhE '^[[:space:]]*-?[[:space:]]*kernel[./]nmi_watchdog[[:space:]]*=[[:space:]]*[^0[:space:]]' \
+        "$r/usr/lib/sysctl.d" "$r/etc/sysctl.d" "$r/usr/lib/tuned/profiles" || fail "something turns the NMI watchdog on"
+    ;;
+power-programs)
+    # Parts that save power and come from Fedora's KDE groups and systemd, not from a line of ours. The files are
+    # systemd's USB and PCI autosuspend rule and its device list.
+    for package in tuned-ppd intel-lpmd thermald libva-intel-media-driver; do
+        rpm -q "$package" > /dev/null || fail "$package is not installed"
+    done
+    for f in rules.d/60-autosuspend.rules hwdb.d/60-autosuspend-chromiumos.hwdb; do
+        [ -f "$r/usr/lib/udev/$f" ] || fail "$f is missing"
+    done
+    ;;
+hotspot-refuse)
+    # wpa_supplicant gets "-O /run/wpa_supplicant", so each Wi-Fi card NetworkManager hands it has a control socket
+    # there (root only). nizho-hotspot-devices uses it to disconnect a blocked address and refuse it. "-g" is not
+    # used: with a missing folder wpa_supplicant would not start at all, which would end all Wi-Fi.
+    unit=$r/usr/lib/systemd/system/wpa_supplicant.service
+    f=$r/etc/sysconfig/wpa_supplicant
+    { grep -q '^EnvironmentFile=-\?/etc/sysconfig/wpa_supplicant' "$unit" && grep -q 'OTHER_ARGS' "$unit"; } ||
+        fail "wpa_supplicant's service no longer reads OTHER_ARGS"
+    grep -q '^OTHER_ARGS="[^"]*"$' "$f" || fail "the OTHER_ARGS line of wpa_supplicant has changed"
+    sed -i 's|^OTHER_ARGS="\([^"]*\)"$|OTHER_ARGS="\1 -O /run/wpa_supplicant"|' "$f"
+    grep -q '^OTHER_ARGS=".* -O /run/wpa_supplicant"$' "$f"
+    ;;
+crash-limits)
+    # systemd reads our limits for crash dumps, and nothing in /etc sets its own.
+    conf=$(systemd-analyze ${r:+--root="$r"} cat-config systemd/coredump.conf)
+    for want in ProcessSizeMax=2G ExternalSizeMax=2G MaxUse=1G KeepFree=4G; do
+        grep -qx "$want" <<< "$conf" || fail "coredump limit missing: $want"
+    done
+    ! grep -rsqE '^(ProcessSizeMax|ExternalSizeMax|MaxUse|KeepFree|Storage)=' "$r/etc/systemd/coredump.conf" "$r/etc/systemd/coredump.conf.d" ||
+        fail "a file in /etc sets its own coredump limits"
+    ;;
+typing)
+    # fcitx5 and the m17n tables that nizho-typing names.
+    for f in applications/fcitx5-wayland-launcher.desktop m17n/ta-tamil99.mim m17n/hi-itrans.mim m17n/hi-inscript2.mim; do
+        [ -f "$r/usr/share/$f" ] || fail "$f is missing"
+    done
+    ;;
+typing-password)
+    grep -q '^ExecStart=.*polkit-kde-authentication-agent-1' "$r/usr/lib/systemd/user/plasma-polkit-agent.service" ||
+        fail "the service of the administrator's password window is missing or has changed"
+    ;;
+*) fail "no change called ${1:-nothing}" ;;
+esac

@@ -9,6 +9,7 @@ Item {
 
     property Item sourceItem
     property string style: "expand"     // "expand": from the middle outwards; "wave": left to right
+    property bool emerald: false        // the picture is Emerald Waves
     property real time: 0               // seconds since it began to open
     property real dim: 0.45             // darkens the resting picture, clears while it opens
 
@@ -60,6 +61,7 @@ Item {
         // The window's scale: the screen's is a whole number on Wayland (2 on a screen at 125 %).
         property real pixel: 1 / Math.max(1, height * (Window.window ? Window.window.devicePixelRatio : 1))
         property real dim: reveal.dim
+        property real emerald: reveal.emerald ? 1 : 0
 
         fragmentShader: Qt.resolvedUrl("reveal.frag.qsb")
     }

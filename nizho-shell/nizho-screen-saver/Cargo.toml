@@ -1,0 +1,24 @@
+[package]
+name = "nizho-screen-saver"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "nizho-screen-saver"
+path = "src/main.rs"
+
+# Decides whether the screen saver may show, runs the program that draws it, ends it when it
+# must, and gives the keyboard back. Runs only while the saver shows.
+[dependencies]
+nizho-sensors = { path = "../nizho-sensors" }
+nizho-shell-common = { path = "../nizho-shell-common", default-features = false, features = ["bus"] }
+zbus = { version = "5", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "signal", "time", "sync", "process"] }
+futures-util = "0.3"
+serde_json = "1"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }

@@ -1,5 +1,5 @@
 //! Preview only, never installed: the Overview page with made-up values.
-//! Pictures: NIZHO_SHOT=out.png DEMO_SIZE=1200x800 DEMO_VIEW=good|stale|attention|desktop|unread
+//! Pictures: NIZHO_SHOT=out.png DEMO_SIZE=1200x800 DEMO_VIEW=good|stale|attention|desktop|no-sensor|unread
 //! cargo run -p nizho-settings --example overview_demo
 
 #![allow(dead_code)]
@@ -64,7 +64,7 @@ fn build(app: &adw::Application) {
         .unwrap_or((1200, 840));
     let view = std::env::var("DEMO_VIEW").unwrap_or_else(|_| "good".into());
     let privacy = Arc::new(fake::Privacy::new(if view == "attention" || view == "stale" { &view } else if view == "unread" { "unavailable" } else { "good" }));
-    let health = Arc::new(fake::Health::new(if view == "desktop" || view == "unread" { "unavailable" } else { "good" }));
+    let health = Arc::new(fake::Health::new(if view == "desktop" || view == "unread" { "unavailable" } else if view == "no-sensor" { &view } else { "good" }));
     let page = overview::Overview::new(privacy, health, Arc::new(fake_machine::Machine::new(&view)));
 
     let outer = side::beside("Overview", page.widget());

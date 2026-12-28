@@ -7,8 +7,9 @@
     release.py pause          open the issue that stops publishing
     release.py put-back       move `latest` to that version
     release.py watch          retry a failed weekly run once; open or close the alarm issue
+    release.py check-signature   is the image DIGEST signed with a key installed computers trust?
 
-Called by image.yml, put-back.yml and watch.yml, see docs/RELEASE-GATE.md. All input comes in as environment
+Called by image.yml, disk.yml, put-back.yml and watch.yml, see docs/RELEASE-GATE.md. All input comes in as environment
 variables and is checked here, so nothing a person typed ever becomes part of a shell line. Whatever cannot be
 found out (registry or GitHub does not answer) is an error, never a yes. The decide_* functions are pure; the
 tests are in scripts/test-release.py.
@@ -33,6 +34,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 IMAGE = "ghcr.io/nizho-os/nizho"
 REPOSITORY = "nizho-os/nizho"
+# The public keys installed computers trust. Either one is enough. The second is the spare key, see docs/KEY-ROTATION.md;
+# without that file there is one key.
+KEYS = ("cosign.pub", "cosign-backup.pub")
 PAUSED = "updates-paused"
 ALARM = "updates-alarm"
 LABELS = {PAUSED: ("d93f0b", "While an issue with this label is open, no update is published"),
@@ -205,7 +209,18 @@ def image_at(tag):
 
 
 def check_signature(digest):
-    tool("cosign", "verify", "--key", str(ROOT / "cosign.pub"), f"{IMAGE}@{digest_of(digest)}")
+    """Stops unless one of the trusted keys signed this image."""
+    keys = [ROOT / name for name in KEYS if (ROOT / name).exists()]
+    for left in range(2, -1, -1):
+        for key in keys:
+            try:
+                tool("cosign", "verify", "--key", str(key), f"{IMAGE}@{digest_of(digest)}", tries=1)
+                return key.name
+            except Stop as e:
+                why = e
+        if left:
+            time.sleep(float(os.environ.get("NIZHO_RELEASE_WAIT", "15")))
+    raise Stop(f"no good signature with {' or '.join(k.name for k in keys)}: {why}")
 
 
 def point(tag, digest):
@@ -289,6 +304,11 @@ def utc_now():
 
 
 # ---- commands ---------------------------------------------------------------------------------
+
+def show_signature():
+    digest = digest_of(env("DIGEST"))
+    print(f"{IMAGE}@{digest} is signed with {check_signature(digest)}")
+
 
 def names():
     fedora = re.search(r"^ARG FEDORA_VERSION=([0-9]+)$", (ROOT / "Containerfile").read_text(), re.M)
@@ -413,7 +433,7 @@ def watch():
 
 
 COMMANDS = {"names": names, "publish": publish, "find-version": find_version, "pause": pause,
-            "put-back": put_back, "watch": watch}
+            "put-back": put_back, "watch": watch, "check-signature": show_signature}
 
 
 def main(argv):

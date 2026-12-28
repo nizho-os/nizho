@@ -339,7 +339,7 @@ pub struct Health {
 }
 
 impl Health {
-    /// `good`, `estimate` or `unavailable`.
+    /// `good`, `estimate`, `no-sensor` (nothing tells the temperature) or `unavailable`.
     pub fn new(view: &str) -> Health {
         Health { view: view.into() }
     }
@@ -357,7 +357,7 @@ impl HealthBackend for Health {
                 summary: if estimate.is_some() { "Memory use is high." } else { "No monitored check needs attention." }.into(),
                 cpu_util: 7.0,
                 mem_pct: if estimate.is_some() { 86.0 } else { 41.0 },
-                temp_max: 48.0,
+                temp_max: if self.view == "no-sensor" { f64::NAN } else { 48.0 },
                 prediction: estimate,
                 sampled_at: now_secs() - 4,
             }

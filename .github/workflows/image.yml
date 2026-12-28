@@ -6,12 +6,13 @@ name: Image
 # Then a virtual machine updates to it (start-test). Installed systems follow the tag
 # `latest`; only the job "publish" moves it, on Mondays, on Thursdays, or when a run is
 # started by hand with "publish now", and only to the image that passed in the same run.
-# See docs/RELEASE-GATE.md. Installed systems only accept images signed
-# with the key whose public half is cosign.pub (see system/containers/).
+# See docs/RELEASE-GATE.md. The job "attest" publishes a record of which commit and workflow built the
+# image that passed; nothing waits for it (docs/BUILD-ATTESTATION.md). Installed systems only accept images signed
+# with a key whose public half is cosign.pub, or cosign-backup.pub when that file is there (see system/containers/).
 # Two signing keys, kept in two GitHub environments: "release" (main only) holds
 # the production key; "candidate" (test/** only) holds a test key whose public half
 # is the repo variable CANDIDATE_PUB. Candidate images are signed with that test key,
-# which installed machines refuse: their policy trusts only cosign.pub.
+# which installed machines refuse: their policy does not trust it.
 
 on:
   pull_request:
@@ -40,6 +41,10 @@ on:
         description: "Publish now: give this version to everyone if it passes the start test (main only)"
         type: boolean
         default: false
+      break_parts:
+        description: "Test branches only: parts to break on purpose, such as dock wheel, or all (docs/LEFT-OUT-PARTS.md)"
+        type: string
+        default: ""
 
 # A new run takes the place of one that waits in the same group. A merge must never push out a waiting weekly
 # run, so on main only merges share a group; every other run on main has its own.
@@ -63,6 +68,7 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest || steps.push-candidate.outputs.digest }}
       tag: ${{ steps.names.outputs.version || steps.push-candidate.outputs.tag }}
+      left_out: ${{ steps.left-out.outputs.left_out }}
     # main -> release, test/** -> candidate, anything else (pull requests, other
     # branches) -> no environment, so no signing key is reachable.
     environment: ${{ github.ref == 'refs/heads/main' && 'release' || (startsWith(github.ref, 'refs/heads/test/') && 'candidate' || '') }}
@@ -88,21 +94,52 @@ jobs:
         with:
           persist-credentials: false
 
+      # The run's number, and its attempt when it was started again, are part of both names, so no
+      # later build can take them. The step stops if a name is in use all the same. It comes before the build, because the
+      # image carries the first name: Settings and Updates show it, and "Put a version back" asks for it.
+      - name: Name this version
+        id: names
+        if: github.ref == 'refs/heads/main'
+        run: python3 -I scripts/release/release.py names
+
       - name: Build
         # Quick Share in Phone Transfer is only in the images of test branches (Containerfile, NIZHO_QUICK_SHARE).
+        # Other images than main's keep the label of the Fedora image they are built on.
+        env:
+          VERSION: ${{ steps.names.outputs.version }}
+          BREAK_PARTS: ${{ inputs.break_parts }}
         run: |
           quick=0
+          broken=()
           case "$GITHUB_REF" in refs/heads/test/*) quick=1 ;; esac
+          named=()
+          [ -z "$VERSION" ] || named=(--label "org.opencontainers.image.version=$VERSION")
+          if [ -n "$BREAK_PARTS" ]; then
+            [ "$quick" = 1 ] || { echo "::error::parts are broken on purpose only on test branches"; exit 1; }
+            [[ $BREAK_PARTS =~ ^[a-z\ -]+$ ]] || { echo "::error::break_parts: names of parts with spaces between them"; exit 1; }
+            broken=(--build-arg "NIZHO_BREAK=$BREAK_PARTS")
+          fi
           sudo podman build --pull=newer \
-            --build-arg NIZHO_QUICK_SHARE="$quick" \
+            --build-arg NIZHO_QUICK_SHARE="$quick" "${broken[@]}" \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
+            "${named[@]}" \
             -t localhost/nizho:build .
+
+      # A part of ours that no longer fits Fedora is left out, and the build goes on (docs/LEFT-OUT-PARTS.md).
+      - name: What was left out
+        id: left-out
+        run: |
+          if sudo podman run --rm --network=none localhost/nizho:build cat /usr/share/nizho/left-out.tsv > "$RUNNER_TEMP/left-out.tsv"; then
+            python3 -I scripts/release/left_out.py summary "$RUNNER_TEMP/left-out.tsv"
+          else
+            echo "::warning::the image has no list of the parts that were left out"
+          fi
 
       # On test branches the Live ISO workflow puts this same image in its ISO instead of
       # building it a second time (see live-iso.yml). Compressed, it is about a third the size.
       - name: Hand the image to the Live ISO workflow
-        if: startsWith(github.ref, 'refs/heads/test/')
+        if: startsWith(github.ref, 'refs/heads/test/') && !inputs.break_parts
         run: |
           sudo mkdir -p /mnt/handoff
           sudo skopeo copy --dest-compress-format zstd containers-storage:localhost/nizho:build \
@@ -111,7 +148,7 @@ jobs:
           ls -l /mnt/handoff
 
       - name: Keep the image for the Live ISO workflow
-        if: startsWith(github.ref, 'refs/heads/test/')
+        if: startsWith(github.ref, 'refs/heads/test/') && !inputs.break_parts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
         with:
           name: nizho-build-image
@@ -128,6 +165,7 @@ jobs:
       # what is in each piece, which the next build needs; podman's own storage drops them.
       - name: Split into small layers
         env:
+          VERSION: ${{ steps.names.outputs.version }}
           BEFORE: ${{ startsWith(github.ref, 'refs/heads/test/') && 'candidate' || 'latest' }}
         run: |
           split() {
@@ -147,14 +185,9 @@ jobs:
           }
           sudo podman rmi localhost/nizho:build
           sudo skopeo inspect oci:/var/lib/containers/chunked --format '{{len .Layers}} layers'
+          kept=$(sudo skopeo inspect oci:/var/lib/containers/chunked --format '{{index .Labels "org.opencontainers.image.version"}}' || true)
+          [ -z "$VERSION" ] || [ "$kept" = "$VERSION" ] || echo "::warning::the image calls itself $kept, not $VERSION"
           sudo du -sh /var/lib/containers/chunked
-
-      # The run's number, and its attempt when it was started again, are part of both names, so no
-      # later build can take them. The step stops if a name is in use all the same.
-      - name: Name this version
-        id: names
-        if: github.ref == 'refs/heads/main'
-        run: python3 -I scripts/release/release.py names
 
       # latest is not touched in this job.
       - name: Push
@@ -174,29 +207,35 @@ jobs:
       # into a disk (Stick image, tag: candidate) and booted before it is merged. Installed machines
       # follow latest and never move to a candidate on their own,
       # and refuse one: candidates carry the candidate key's signature.
+      # An image with parts broken on purpose gets a tag of its own, so it never takes the place of a good candidate.
       - name: Push candidate
         id: push-candidate
         if: startsWith(github.ref, 'refs/heads/test/')
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
+          BREAK_PARTS: ${{ inputs.break_parts }}
         run: |
+          tags=(candidate "candidate-${GITHUB_SHA::7}")
+          [ -z "$BREAK_PARTS" ] || tags=("candidate-broken-${GITHUB_SHA::7}")
           echo "$TOKEN" | sudo skopeo login ghcr.io -u "$ACTOR" --password-stdin
-          sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:candidate"
-          sudo skopeo copy --preserve-digests oci:/var/lib/containers/chunked "docker://$IMAGE:candidate-${GITHUB_SHA::7}"
+          for tag in "${tags[@]}"; do
+            sudo skopeo copy --preserve-digests --digestfile digest oci:/var/lib/containers/chunked "docker://$IMAGE:$tag"
+          done
           echo "DIGEST=$(sudo cat digest)" >> "$GITHUB_ENV"
           echo "digest=$(sudo cat digest)" >> "$GITHUB_OUTPUT"
-          echo "tag=candidate-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/')
         with:
           cosign-release: v2.4.1
 
-      # main is signed with the production key (environment release) and verified against
-      # cosign.pub. test/** is signed with the candidate test key (environment candidate)
-      # and verified against CANDIDATE_PUB; installed machines refuse such an image. If the
-      # production key ever ends up in the candidate environment, the job stops before signing.
+      # main is signed with the key in the environment release. That is the everyday key (cosign.pub), or the spare one
+      # (cosign-backup.pub) after a change, docs/KEY-ROTATION.md; with any other key the job stops before signing,
+      # because no computer would take the image. test/** is signed with the candidate test key (environment candidate)
+      # and verified against CANDIDATE_PUB; installed machines refuse such an image. If a key that computers trust ever
+      # ends up in the candidate environment, the job stops before signing.
       - name: Sign and verify
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/')
         env:
@@ -207,20 +246,21 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          verify_key=cosign.pub
+          fp() { openssl pkey -pubin -outform DER | sha256sum; }
+          mine=$(cosign public-key --key env://COSIGN_PRIVATE_KEY | fp) || { echo "::error::could not read the signing key; is SIGNING_PASSWORD the one that belongs to it?"; exit 1; }
+          trusted=""
+          for key in cosign.pub cosign-backup.pub; do
+            if [ -e "$key" ] && [ "$mine" = "$(fp < "$key")" ]; then trusted=$key; fi
+          done
           if [[ $GITHUB_REF == refs/heads/test/* ]]; then
             if [ -z "$CANDIDATE_PUB" ]; then
               echo "::error::CANDIDATE_PUB is not set; cannot verify a candidate signature"
               exit 1
             fi
+            [ -z "$trusted" ] || { echo "::error::a production signing key ($trusted) is in the candidate environment; refusing to sign"; exit 1; }
             printf '%s\n' "$CANDIDATE_PUB" > "$RUNNER_TEMP/candidate.pub"
-            verify_key="$RUNNER_TEMP/candidate.pub"
-            fp() { openssl pkey -pubin -outform DER | sha256sum; }
-            cand_fp=$(cosign public-key --key env://COSIGN_PRIVATE_KEY | fp)
-            prod_fp=$(fp < cosign.pub)
-            empty_fp=$(printf '' | sha256sum)
-            [ "$cand_fp" != "$empty_fp" ] || { echo "::error::could not read the candidate key"; exit 1; }
-            [ "$cand_fp" != "$prod_fp" ] || { echo "::error::the production signing key is in the candidate environment; refusing to sign"; exit 1; }
+          else
+            [ -n "$trusted" ] || { echo "::error::computers do not trust the key in the environment release; refusing to sign"; exit 1; }
           fi
           cosign login ghcr.io -u "$ACTOR" -p "$TOKEN"
           signed=0
@@ -229,7 +269,11 @@ jobs:
             echo "signing failed (try $try)"; sleep 60
           done
           [ "$signed" = 1 ] || { echo "::error::signing failed"; exit 1; }
-          cosign verify --key "$verify_key" "$IMAGE@$DIGEST" > /dev/null
+          if [ -z "$trusted" ]; then
+            cosign verify --key "$RUNNER_TEMP/candidate.pub" "$IMAGE@$DIGEST" > /dev/null
+          else
+            python3 -I scripts/release/release.py check-signature
+          fi
           echo "Signed: $IMAGE@$DIGEST"
 
       - name: Give the signed image its second name
@@ -241,6 +285,29 @@ jobs:
           sudo skopeo copy --preserve-digests "docker://$IMAGE@$DIGEST" "docker://$IMAGE:$SHA_TAG"
           printf '### Built %s\nAlso `%s`, `%s`. Not published: that is the job "publish".\n' "$VERSION" "$SHA_TAG" "$DIGEST" \
             >> "$GITHUB_STEP_SUMMARY"
+
+  # One issue for each part of ours that main's newest image came without. The job holds no secret and runs nothing from
+  # the image; the reasons in the list are text nobody checked and come in as a variable.
+  left-out:
+    needs: build
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main' && !inputs.break_parts && needs.build.outputs.left_out != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: left-out-issues
+      queue: max
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
+      - name: Open, update or close the issues
+        env:
+          LEFT_OUT: ${{ needs.build.outputs.left_out }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release/left_out.py issues
 
   # Installs the version people have now in a virtual machine, updates it to the image from the job above, signs in,
   # checks, goes back, and lets it update to a version after that one (scripts/start-test/). That later version is made
@@ -299,12 +366,12 @@ jobs:
             sleep 30
           done
 
-      # `latest` is read once, and checked with the key installed computers trust.
+      # `latest` is read once, and checked with the keys installed computers trust.
       - name: Install the version people have now
         run: |
           skopeo inspect --raw "docker://$IMAGE:latest" > "$RUNNER_TEMP/manifest"
           old=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
-          cosign verify --key cosign.pub "$IMAGE@$old" > /dev/null
+          DIGEST="$old" python3 -I scripts/release/release.py check-signature
           echo "OLD_DIGEST=$old" >> "$GITHUB_ENV"
           sudo bash scripts/start-test/install-disk.sh "$IMAGE@$old" /mnt/disk/nizho.raw
 
@@ -350,11 +417,58 @@ jobs:
           path: /mnt/start-test/
           retention-days: 14
 
+  # A public record of where the image that was built, signed and started comes from: this repository, this workflow,
+  # this commit. Anyone can look it up (docs/BUILD-ATTESTATION.md). Installed computers do not read it, and the job
+  # "publish" does not wait for it: if it fails, the run is red and `latest` moves by its own rules all the same.
+  # The record goes to GitHub, not to the registry, so nothing is added beside the image and its signature.
+  # A job of its own, because the build and the start test run a lot of code that must not get these rights.
+  attest:
+    needs: [build, start-test]
+    if: github.repository == 'nizho-os/nizho' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/test/start-'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write       # a signing certificate for this run, valid for minutes
+      attestations: write   # keep the record in this repository
+    env:
+      BUILT: ${{ needs.build.outputs.digest }}
+      TESTED: ${{ needs.start-test.outputs.tested }}
+    steps:
+      - name: Take only the image that was built and started
+        run: |
+          if ! [[ $TESTED =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$TESTED" != "$BUILT" ]; then
+            echo "::error::the image that was started is not the one that was built; no record is made"
+            exit 1
+          fi
+
+      - name: Make the record
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4 (v4.2.2)
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.TESTED }}
+
+      # The same question docs/BUILD-ATTESTATION.md tells people to ask.
+      - name: Look it up as anyone can
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for try in 1 2 3; do
+            if gh attestation verify "oci://$IMAGE@$TESTED" --repo "$GITHUB_REPOSITORY" \
+                 --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/image.yml" \
+                 --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners; then
+              echo "The record of $TESTED can be looked up." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "not found yet (try $try)"; sleep 20
+          done
+          echo "::error::the build record of $TESTED cannot be looked up"
+          exit 1
+
   # The only place where an update is given to everyone. The rules are in scripts/release/release.py.
   # If the start test fails, is skipped or runs out of time, GitHub does not start this job.
   publish:
     needs: [build, start-test]
-    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_now))
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main' && !inputs.break_parts && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_now))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

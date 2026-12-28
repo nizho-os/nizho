@@ -137,7 +137,9 @@ because this computer has to hear the phone's answer.
   as the code waits and 11 minutes at most. The rules above hold for it too: one
   opening at a time, no password for a program of the active user, named in the
   state file while the helper runs. No TCP port is opened. This computer connects
-  to the phone.
+  to the phone. On home networks the firewall lets these messages in anyway, all
+  the time, for finding printers. The helper's own rule matters only where somebody
+  took that out.
 - Two runs of `/usr/libexec/nizho-send-quick` read what comes from the network,
   each in its own bubblewrap sandbox with a system call filter and no network of
   its own. One has the two sockets of the search and never the file. The other
@@ -433,7 +435,10 @@ Nizho does not set it again.
   Activity page records the start and the end. nizhod does not check the VPN's server
   or whether the VPN carries all traffic. It notices a WireGuard VPN that NetworkManager
   starts within a few seconds, and any other start or stop at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
-  to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
+  to both Quad9 and the VPN's server. On a network where you allowed unencrypted
+  DNS, that network's server can get these names too, in plain text. In a virtual machine on
+  28 December 2026, names still went to the server used before for up to 2.8 seconds after a VPN
+  started; up to 60 seconds are possible. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
   that claims only its own domains, changes nothing. Nor does a VPN device that is still
@@ -521,8 +526,18 @@ Nizho does not set it again.
   nizhod checks the saved static hostname, not every discovery
   protocol or application for personal information leaks. Two discovery
   protocols are set not to announce it: avahi (mDNS) is set to browse only
-  (`disable-publishing=yes`, so it still asks for printers, but the firewall turns the answers away), and LLMNR is off
-  in the resolver file. Not covered: while the phone link is on, KDE Connect
+  (`disable-publishing=yes`), and LLMNR is off
+  in the resolver file. Printers and other devices are found on networks marked as home
+  only: there the firewall lets in UDP 5353 to the mDNS group addresses, so anyone on
+  that network can send such messages to avahi, which has nothing to announce, to
+  KDE Connect while the phone link is on, and to any other program that listens there.
+  A device on that network can offer a printer under any name, and what you print to it
+  goes to that device. It can answer for names ending in `.local`. It can also stop
+  avahi while a program looks for devices: version 0.9~rc2-8, the one in Fedora 44, has
+  known faults for that (CVE-2025-68468, CVE-2025-68471, CVE-2026-24401). Fedora 44 had
+  no corrected package on 27 December 2026. avahi runs as its own user and starts again
+  when a program asks for it. `docs/PORTS.md` says how to take this out. On every other
+  network the question still goes out, and the firewall turns the answers away. Not covered: while the phone link is on, KDE Connect
   announces itself, with its device name, by its own mDNS on every network
   (`docs/PHONE-LINK.md`), and other programs can announce what they like. Checked in source and by `scripts/test-local-names.py`, not yet in a
   booted image.

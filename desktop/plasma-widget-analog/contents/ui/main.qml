@@ -8,6 +8,8 @@ import org.nizho.widgets as Widgets
 PlasmoidItem {
     id: root
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground
+    // Its name on the desktop. In Plasma's own list it says "Ribbon", because Plasma has one with the plain name.
+    Plasmoid.title: i18n("Analog clock")
     preferredRepresentation: fullRepresentation
 
     Widgets.WidgetScene { id: scene; desktop: Plasmoid.containment }

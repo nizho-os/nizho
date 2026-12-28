@@ -11,6 +11,7 @@
 //! run any number of times.
 
 use futures_util::stream::{select_all, StreamExt};
+use nizho_shell_common::bus::answers;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -526,7 +527,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
         )
         .await?;
-    if let Err(e) = conn.request_name(BUS_NAME).await {
+    let named = match answers(&conn).await {
+        Ok(()) => conn.request_name(BUS_NAME).await,
+        lost => lost,
+    };
+    if let Err(e) = named {
         tracing::error!("could not take {BUS_NAME}: {e}");
         release_all(&conn, &held).await;
         blocking(|| restore_with(marker_dir().as_deref(), None)).await;

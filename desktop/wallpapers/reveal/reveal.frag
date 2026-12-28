@@ -19,6 +19,7 @@ layout(std140, binding = 0) uniform buf {
     float pixel;     // one device pixel, as a fraction of the height
     float dim;       // darkens the resting picture; clears while it opens
     float fade;      // how long that takes, in seconds
+    float emerald;   // 1: Emerald Waves, whose two upper strands are light, not sheets
 } u;
 
 layout(binding = 1) uniform sampler2D source;   // the wallpaper as it is on screen
@@ -80,7 +81,7 @@ vec3 daySky(float x, float y) {
     c += art(0.30, 0.44) * (dot(a, vec3(0.01079, -0.33905, -1.03646)) + dot(b, vec3(0.15566, 5.40332, 1.57052)));
     return c;
 }
-vec3 nightSky(float x, float y) {
+vec3 emeraldSky(float x, float y) {
     vec3 a = vec3(1.0, x, y);
     vec3 b = vec3(x * x, x * y, y * y);
     vec3 c = vec3(0.0);
@@ -144,7 +145,7 @@ float upTo(float v, float m) {
 }
 
 // The picture at screen row y: the strands, and over them the sky.
-vec3 pick(float x, float y, int count, float night) {
+vec3 pick(float x, float y, int count, bool lights) {
     float rate;
     if (y >= outline) {
         float sy = rowAt(y, count, rate);
@@ -156,15 +157,15 @@ vec3 pick(float x, float y, int count, float night) {
     float artY = u.crop.y + y * u.crop.w;
     float d = max(outline - y, 0.0);
     vec3 near = texture(source, vec2(x, clamp(skyRow - d, 0.0, 1.0))).rgb;
-    if (night > 0.5) {
-        // Night's upper strands are light, not sheets: the glow rides on the bright edge and its
+    if (lights) {
+        // Emerald Waves' upper strands are light, not sheets: the glow rides on the bright edge and its
         // reach grows softly upwards until the whole sky is the picture's own.
         float reach = 0.04 + 0.22 * grown[2] + 3.2 * grown[3] * grown[3] * grown[3] * grown[3];
         float glow = (1.0 - smoothstep(0.3 * reach, reach, d))
                      * smoothstep(0.1, 0.4, grown[1]);      // no glow before its strand is there
-        return mix(nightSky(artX, upTo(artY, 0.22)), near, glow);
+        return mix(emeraldSky(artX, upTo(artY, 0.22)), near, glow);
     }
-    // Day: the smooth stand-in, and the sky's own pixels along the top strand's edge as it arrives (the
+    // The day's Ribbon: the smooth stand-in, and the sky's own pixels along the top strand's edge as it arrives (the
     // rows above a lower strand's edge are other strands, not sky).
     // (only from above the sheets' real edges, or a sheet shows through before it arrives)
     float skyFrom = min(skyRow, min(rest[2], rest[3]) - 0.004);
@@ -183,10 +184,10 @@ void main() {
     float y = qt_TexCoord0.y;
     float artX = u.crop.x + x * u.crop.z;
 
-    // Night's two upper strands are not sheets like the day's; a dark sky above means night.
+    // The sky is asked as well, so a daytime picture in the file of the dark look opens like the day's.
     float sky = dot(texture(source, vec2(0.5, 0.02)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    float night = 1.0 - smoothstep(0.18, 0.40, sky);
-    int count = night > 0.5 ? 2 : 4;
+    bool lights = u.emerald > 0.5 && sky < 0.29;
+    int count = lights ? 2 : 4;
 
     rest[0] = edgeAt(artX, 0.0);
     rest[1] = edgeAt(artX, 1.0);
@@ -225,8 +226,8 @@ void main() {
         if (abs(y - now[i]) < u.pixel && grown[i] < 0.999)
             near = true;
     }
-    vec3 colour = near ? 0.5 * (pick(x, y - 0.25 * u.pixel, count, night) + pick(x, y + 0.25 * u.pixel, count, night))
-                       : pick(x, y, count, night);
+    vec3 colour = near ? 0.5 * (pick(x, y - 0.25 * u.pixel, count, lights) + pick(x, y + 0.25 * u.pixel, count, lights))
+                       : pick(x, y, count, lights);
 
     // The picture comes up from the lock screen's darkening, so the first frame is the lock's picture.
     colour *= 1.0 - u.dim * (1.0 - smoothstep(0.0, u.fade, u.time));

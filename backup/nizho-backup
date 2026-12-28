@@ -257,7 +257,8 @@ def process_start(pid):
     """When process PID started, or None if there is none. Tells it apart from a later one with its number."""
     try:
         with open(f"/proc/{pid}/stat") as f:
-            return f.read().rpartition(")")[2].split()[19]
+            stat = f.read().rpartition(")")[2].split()
+        return stat[19] if stat[0] not in "ZX" else None  # ended, only nobody has asked for its result yet
     except (OSError, IndexError):
         return None
 
@@ -1190,8 +1191,9 @@ MISSING_LIST = "Missing files.txt"
 ONLY_LOOKS = ("lchown ", "chown ", "chmod ", "lchmod ", "xattr", "failed to restore timestamp", "utimens", "chtimes ")
 
 
-def not_restored(stderr, staging):
-    """What restic could not bring back, as {path in the backup: why}, or None if it did not say so of each."""
+def not_restored(stderr, staging, known=lambda paths: set()):
+    """What restic could not bring back, as {path in the backup: why}, or None if it did not say so of each.
+    KNOWN says which of some paths are in the backup."""
     total = re.findall(r"There were (\d+) errors", stderr)
     found, lines = {}, 0
     for line in stderr.splitlines():
@@ -1200,13 +1202,28 @@ def not_restored(stderr, staging):
         lines += 1
         parts = line[len("ignoring error for "):].split(": ")
         cuts = [(": ".join(parts[:i]), ": ".join(parts[i:])) for i in range(1, len(parts))]
-        # A name can hold ": " too. The longest one that is there is meant; restic makes the file before it fills it.
-        path, why = next(((p, w) for p, w in reversed(cuts) if os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
+        # A name can hold ": " too. The longest one that is in the backup is meant. On the disk it is not always there:
+        # restic makes a file when it has the first part of it that is good.
+        there = known([p for p, _ in cuts]) if len(cuts) > 1 else ()
+        path, why = next(((p, w) for p, w in reversed(cuts) if p in there or os.path.lexists(staging + p)), cuts[0] if cuts else (None, ""))
         if not path or not path.startswith("/"):
             return None
         if not why.startswith(ONLY_LOOKS):
             found[path] = why
     return found if total and int(total[-1]) == lines else None
+
+
+def in_backup(cfg, snap, paths):
+    """Those of PATHS that SNAP has."""
+    try:
+        out = read_restic(cfg, ["ls", "--json", snap["id"], "--"] + sorted({os.path.dirname(p) for p in paths if p.startswith("/")}))
+    except Fail:
+        return set()
+    found = set()
+    for line in out.splitlines():
+        with contextlib.suppress(ValueError, AttributeError):
+            found.add(json.loads(line).get("path"))
+    return found & set(paths)
 
 
 def clear(folder):
@@ -1298,7 +1315,7 @@ def cmd_restore(a):
         try:
             read_restic(cfg, ["restore", snap["id"], "--target", staging] + includes)
         except ResticFail as e:
-            lost = not_restored(e.stderr, staging)
+            lost = not_restored(e.stderr, staging, lambda paths: in_backup(cfg, snap, paths))
             if lost is None or any(not p.startswith(base + "/") for p in lost):
                 raise
             for path in lost:

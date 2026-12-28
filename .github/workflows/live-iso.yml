@@ -7,6 +7,11 @@ name: Live ISO
 # On test/* branches the image is the one the Image workflow built from the same commit
 # (handed over as an artifact, so it is built once, not twice; it is not published), and the
 # ISO is kept as a downloadable artifact for a few days. Not yet run on main.
+#
+# The ISO for people is made by hand on main: "Run workflow" with the version that is out (docs/MAINTAINER.md, "A new
+# installer"). It then holds that published image itself, not a new build, so a computer installed from it has what the
+# others have. After all install tests the job "sign" signs its SHA-256.
+# The job "attest" publishes a record of which commit and workflow built the ISO (docs/BUILD-ATTESTATION.md).
 
 on:
   push:
@@ -19,7 +24,11 @@ on:
   workflow_dispatch:
     inputs:
       layouts:
-        description: "Disk layouts to test, separated by commas (default: all eight; -sboff = Secure Boot off)"
+        description: "Disk layouts to test, separated by commas (default: all twelve; -sboff = Secure Boot off)"
+        required: false
+        default: ""
+      version:
+        description: "Only for the ISO people download: the published version to put on it, like 44.20270115.390"
         required: false
         default: ""
 
@@ -37,14 +46,19 @@ jobs:
     timeout-minutes: 300
     outputs:
       layouts: ${{ steps.layouts.outputs.json }}
+      sha256: ${{ steps.sum.outputs.sha256 }}
+      bytes: ${{ steps.iso.outputs.bytes }}
+      name: ${{ steps.name.outputs.name }}
+      published: ${{ steps.published.outputs.ref }}
     steps:
-      # The disk layouts the test job runs on (scripts/esp/layouts.sh describes them).
+      # The disk layouts the test job runs on (scripts/esp/layouts.sh describes them; erase, erase-plain and window:
+      # scripts/live-iso/whole-disk.sh).
       - name: Choose the disk layouts to test
         id: layouts
         env:
           ASKED: ${{ github.event.inputs.layouts }}
         run: |
-          all='hp100 win260 win512 small100-room two-esp hp100-endgap hp100-sboff win260-sboff'
+          all='hp100 win260 win512 win-last small100-room two-esp hp100-endgap hp100-sboff win260-sboff erase erase-plain window'
           pick=$all
           if [ -n "$ASKED" ]; then
             pick=""
@@ -64,10 +78,37 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
 
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        if: github.event.inputs.version != ''
+        with:
+          cosign-release: v2.4.1
+
+      # The version must have passed the start test, been cleared for everybody, and carry a signature computers accept.
+      - name: Look up the published version
+        id: published
+        if: github.event.inputs.version != ''
+        env:
+          IMAGE: ghcr.io/nizho-os/nizho
+          VERSION: ${{ github.event.inputs.version }}
+          LAYOUTS: ${{ github.event.inputs.layouts }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::the ISO for people is made on main only"; exit 1; }
+          [ -z "${LAYOUTS:-}" ] || { echo "::error::the ISO for people is tested on every disk layout: leave the first box empty"; exit 1; }
+          [[ $VERSION =~ ^[0-9]{2}\.20[0-9]{6}\.[0-9]{1,7}(\.[0-9]{1,2})?$ ]] || { echo "::error::this is not a version"; exit 1; }
+          for tag in "$VERSION" "published-$VERSION"; do
+            skopeo inspect --raw "docker://$IMAGE:$tag" > "$RUNNER_TEMP/$tag" || { echo "::error::there is no $tag"; exit 1; }
+          done
+          digest=$(skopeo manifest-digest "$RUNNER_TEMP/$VERSION")
+          cleared=$(skopeo manifest-digest "$RUNNER_TEMP/published-$VERSION")
+          [ "$digest" = "$cleared" ] || { echo "::error::$VERSION and published-$VERSION are two images"; exit 1; }
+          DIGEST=$digest python3 -I scripts/release/release.py check-signature
+          echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+
       # When only scripts/live-iso changed since an ISO this branch already built, test that
       # ISO instead of building the same one again (about 12 minutes instead of 33).
       - name: Look for an ISO already built from the same sources
         id: reuse
+        if: steps.published.outputs.ref == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -160,18 +201,31 @@ jobs:
           sudo rm -rf /mnt/handoff
 
       - name: Build the Nizho image from this branch
-        if: steps.reuse.outputs.run == '' && steps.image.outputs.run == ''
+        if: steps.reuse.outputs.run == '' && steps.image.outputs.run == '' && steps.published.outputs.ref == ''
         run: sudo podman build --network=host --pull=newer -t localhost/nizho:build .
 
       - name: Save it as an OCI directory and read its release name and EFI folder
+        id: name
         if: steps.reuse.outputs.run == ''
+        env:
+          PUBLISHED: ${{ steps.published.outputs.ref }}
+          VERSION: ${{ github.event.inputs.version }}
         run: |
           set -o pipefail
           ctx=$HOME/live-ctx
           mkdir -p "$ctx"
           cp system/installer/live/Containerfile system/installer/live/dracut-live.conf \
              system/installer/live/live-profile system/installer/live/49-nizho-install-live.rules "$ctx/"
-          sudo skopeo copy containers-storage:localhost/nizho:build "oci:$ctx/image"
+          if [ -n "$PUBLISHED" ]; then
+            sudo skopeo copy --preserve-digests "docker://$PUBLISHED" "oci:$ctx/image"
+            sudo skopeo copy "oci:$ctx/image" containers-storage:localhost/nizho:build
+            # The name people see: nizho-VERSION-DAY.iso, with the version from the image itself
+            number=$(sudo podman run --rm --net=none --entrypoint cat localhost/nizho:build /usr/lib/nizho-release)
+            day=${VERSION#*.}
+            echo "name=nizho-$number-${day%%.*}.iso" >> "$GITHUB_OUTPUT"
+          else
+            sudo skopeo copy containers-storage:localhost/nizho:build "oci:$ctx/image"
+          fi
           sudo podman run --rm --net=none --entrypoint cat localhost/nizho:build /etc/system-release \
             | sudo tee "$ctx/image.system-release"
           # where the image keeps its shim: its folder name is the EFI/ folder the boot files go to
@@ -199,6 +253,16 @@ jobs:
             -v "$PWD/system/installer/live/build-iso.sh:/build-iso.sh:ro" \
             -v /mnt/out:/output -v "$HOME/iso-work:/work" \
             quay.io/fedora/fedora:44 bash /build-iso.sh
+          echo "bytes=$(stat -c %s /mnt/out/nizho-live.iso)" >> "$GITHUB_OUTPUT"
+
+      # Only for an ISO this run built itself. One that was taken over from an earlier run has its record from there.
+      - name: Note its SHA-256
+        id: sum
+        if: steps.reuse.outputs.run == ''
+        run: |
+          sum=$(cut -d' ' -f1 /mnt/out/nizho-live.iso.sha256)
+          [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no SHA-256 for the ISO"; exit 1; }
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
 
       # Kept even when a test fails, and handed to the test jobs. When this run reused an
       # earlier ISO it is uploaded again, so the test jobs always take it from here.
@@ -208,12 +272,30 @@ jobs:
         with:
           name: nizho-live-iso
           path: /mnt/out/
-          retention-days: 3
+          retention-days: ${{ steps.published.outputs.ref != '' && 14 || 3 }}
           compression-level: 0
+
+  # A public record of which commit and workflow built this ISO. It says nothing about the tests below: they do not
+  # wait for it, and it is there for an ISO that fails them too. If the record cannot be made, this job and the run are red.
+  attest:
+    needs: iso
+    if: github.repository == 'nizho-os/nizho' && needs.iso.outputs.sha256 != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write       # a signing certificate for this run, valid for minutes
+      attestations: write   # keep the record in this repository
+    steps:
+      - name: Make the record
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4 (v4.2.2)
+        with:
+          subject-name: nizho-live.iso
+          subject-digest: sha256:${{ needs.iso.outputs.sha256 }}
 
   # One job per disk layout: install into it with Secure Boot on, and check Windows is untouched,
   # starts through the firmware and GRUB entries, and still starts after Nizho's partitions are
-  # deleted (scripts/live-iso/run.sh).
+  # deleted (scripts/live-iso/run.sh). erase, erase-plain and window instead erase the whole disk beside a second one that must
+  # not change; window does it through the installer's own window.
   test:
     needs: iso
     runs-on: ubuntu-24.04
@@ -281,3 +363,42 @@ jobs:
           name: live-iso-test-${{ matrix.layout }}
           path: /mnt/test-out/
           retention-days: 7
+
+  # The SHA-256 people compare their download with, signed with the key that also signs the image. Only for a published
+  # version, after every install test. The ISO itself is not needed here: its SHA-256 comes from the job that made it.
+  sign:
+    needs: [iso, test]
+    if: github.repository == 'nizho-os/nizho' && github.ref == 'refs/heads/main' && needs.iso.outputs.published != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3 (v3.9.1)
+        with:
+          cosign-release: v2.4.1
+
+      - name: Write and sign the SHA-256
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          COSIGN_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          NAME: ${{ needs.iso.outputs.name }}
+          SHA256: ${{ needs.iso.outputs.sha256 }}
+          BYTES: ${{ needs.iso.outputs.bytes }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          python3 -I scripts/release/downloads.py note
+          cosign sign-blob -y --tlog-upload=false --key env://COSIGN_PRIVATE_KEY \
+            --output-signature downloads/SHA256SUMS.sig downloads/SHA256SUMS > /dev/null
+          python3 -I scripts/release/downloads.py signature
+          { echo "### The installer"; echo '```'; cat downloads/SHA256SUMS downloads/downloads.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the signed SHA-256
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (v4.6.2)
+        with:
+          name: nizho-downloads
+          path: downloads/
+          retention-days: 90

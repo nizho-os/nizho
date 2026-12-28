@@ -4,11 +4,15 @@
     nizho-upgrade upgrade [--quiet]              download the newest version (root)
     nizho-upgrade retry                          the same, also when that version did not finish starting (root)
     nizho-upgrade check                          is there a newer one? (root)
-    nizho-upgrade rollback                       use the previous version after a restart (root)
+    nizho-upgrade rollback                       from now on start the earlier version: the previous one, or the
+                                                 one in use after "Previous version" in the start menu. Does
+                                                 nothing, and says so, when that is already set (root)
+    nizho-upgrade again                          take the version you went back from again (root)
     nizho-upgrade record [--published]           note what is staged, and whether an update failed (root)
     nizho-upgrade record-good                    this start passed greenboot's checks (root)
     nizho-upgrade record-bad                     a required greenboot check failed in this start (root)
     nizho-upgrade notice                         tell the user once that an update failed (the user)
+    nizho-upgrade status                         which parts this version of Nizho comes without (anyone)
 
 Download. Normally this is `bootc upgrade`. Once packages have been added to the system image (nizho-dev
 system-add, which uses rpm-ostree install), the booted or the staged deployment lists them under
@@ -28,10 +32,23 @@ starts well does (`retry`, or choosing it with `rollback`). When it cannot be to
 downloaded, and the timer tries again at its next run. This needs image digests from `bootc status`, so it does not
 cover a system with added packages.
 
+Going back by hand. `bootc rollback` swaps the two versions on the computer, so run twice it undoes itself.
+`rollback` here does not: it makes the earlier version the one that starts, and when that is already so it changes
+nothing and says so. After "Previous version" in the start menu the newer one still starts next, and bootc reports
+that as a queued rollback: `rollback` then keeps the version in use. The version the person goes back from is noted
+in the same record ("left", with the day), and `upgrade` does not download that image again either. It is not a
+failure and nothing is told. The hold ends when a newer image is offered (it downloads as usual, and the apps say
+that the left one was skipped until the newer one has started), when the person takes the version again (`again`,
+or by hand), or when it runs and is the one that starts. `again` is the only way here to the left version: it
+selects it if it is still on the computer, and downloads it if not. The record is written before the order changes
+and taken back if bootc refuses, so a power cut cannot leave the new order without it. Which of two versions is the
+earlier one is read from the record first and from the days they were built second; when neither tells, the one in
+use counts as the newer one.
+
 Who may run it. `check` and `upgrade` ask no password of the person signed in at the computer
 (system/polkit/org.nizho.update.policy), so nothing here may depend on what the caller can choose: the arguments are
 fixed words, pkexec clears the environment and moves to root's home, and the umask is set below because pkexec passes
-the caller's on. `retry` keeps the password: it sets aside the hold on a version that did not start.
+the caller's on. `retry` keeps the password: it sets aside the hold on a version that did not start. So do `rollback` and `again`.
 bootc holds the system's lock while it works. So that a caller cannot hold it by stopping this process or by not
 reading its output, what pkexec starts only watches: the work runs in a system service of its own and goes on to the
 end without the caller. There is no time limit on the download, because bootc must not be stopped while it writes.
@@ -70,6 +87,8 @@ STATE_DIR = "/var/lib/nizho-update"
 # `bootc status`, as nizho-bootc-status.service has just published it.
 PUBLISHED = "/run/nizho/bootc-status.json"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
+# Written by the image build (system/build/nizho-part): id, name, what is there instead, why. Empty when all fits.
+LEFT_OUT = "/usr/share/nizho/left-out.tsv"
 TESTING = os.environ.get("NIZHO_UPGRADE_TEST") == "1" and os.geteuid() != 0
 if TESTING:
     RPM_OSTREE = os.environ.get("NIZHO_UPGRADE_RPMOSTREE", RPM_OSTREE)
@@ -80,11 +99,26 @@ if TESTING:
     STATE_DIR = os.environ.get("NIZHO_UPGRADE_STATE", "/nonexistent")
     BOOT_ID = os.environ.get("NIZHO_UPGRADE_BOOT_ID", BOOT_ID)
     PUBLISHED = os.environ.get("NIZHO_UPGRADE_PUBLISHED", "/nonexistent")
+    LEFT_OUT = os.environ.get("NIZHO_UPGRADE_LEFT_OUT", "/nonexistent")
 
 # The Updates app reads this line: the only newer version is the one that failed.
 HELD = "nizho-upgrade: held the version that did not finish starting"
+# And this one: the only newer version is the one the person went back from.
+HELD_LEFT = "nizho-upgrade: held the version you went back from"
 NOT_KNOWN = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
              "because an earlier version did not finish starting. Try again later.")
+NOT_KNOWN_LEFT = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
+                  "because the version you went back from is held back. Try again later.")
+# What `rollback` did, for the Updates app and for someone at a terminal.
+KEPT = "nizho-upgrade: the version in use starts from now on"
+AGAIN = "nizho-upgrade: the version you went back from starts after the next restart"
+EARLIER = "nizho-upgrade: the previous version starts after the next restart"
+ALREADY = "nizho-upgrade: nothing was changed. The previous version already starts after the next restart."
+ALREADY_IN_USE = "nizho-upgrade: nothing was changed. The version in use is the earlier one, and it already starts by itself."
+AGAIN_UNFINISHED = "nizho-upgrade: the version that did not finish starting starts after the next restart"
+NOTHING_LEFT = "nizho-upgrade: nothing was changed. No version you went back from is held back."
+NOW_HELD = ("nizho-upgrade: held back the version you went back from, until a newer one comes. "
+            "Updates shows it and can bring it back.")
 # The Updates app reads this line too.
 BUSY = "nizho-upgrade: this is already running"
 # And this one: everything is downloaded, and bootc puts the new version together from it.
@@ -179,6 +213,8 @@ def observe(record, status, boot_id):
             record.pop("failed", None)
             record.pop("again", None)
             record["failed" if second or "check_failed" in mark else "again"] = mark
+            # One thing is said at a time, and a later version than the left one has come by now.
+            record.pop("left", None)
         del record["pending"]
     staged = image_of(status, "staged")
     try:
@@ -187,6 +223,23 @@ def observe(record, status, boot_id):
         download_only = False
     if staged and not download_only:
         record["pending"] = dict(staged, boot_id=boot_id)
+    return in_use_again(record, status)
+
+
+def in_use_again(record, status):
+    """The record without the hold on a left version, once that version is what this computer uses again: it runs
+    and starts by itself, or it waits for the restart. A look at it from the start menu is neither."""
+    left = record.get("left")
+    if not left:
+        return record
+    booted, staged = image_of(status, "booted"), image_of(status, "staged")
+    runs = booted and booted["digest"] == left.get("digest") and not other_one_starts(status)
+    try:
+        waits = staged and staged["digest"] == left.get("digest") and status["status"]["staged"].get("downloadOnly") is not True
+    except (KeyError, TypeError, AttributeError):
+        waits = False
+    if runs or waits:
+        record = {key: value for key, value in record.items() if key != "left"}
     return record
 
 
@@ -202,12 +255,13 @@ def passed(record, status):
         # A newer version started properly, or the failed one did after all.
         record.pop("failed", None)
         record.pop("again", None)
+        record.pop("left", None)
     elif unfinished(record).get("digest") == booted["digest"] and not other_one_starts(status):
         # Not after a mere choice in the start menu: outside a trial Nizho's checks pass a broken version too
         # (system/greenboot/nizho-greenboot-unit-check), and it would be downloaded again.
         record.pop("failed", None)
         record.pop("again", None)
-    return record
+    return in_use_again(record, status)
 
 
 def check_failed(record, status):
@@ -231,12 +285,12 @@ def load_record():
         return {}
     if not isinstance(record, dict):
         return {}
-    return {k: v for k, v in record.items() if k in ("pending", "failed", "again") and isinstance(v, dict)
+    return {k: v for k, v in record.items() if k in ("pending", "failed", "again", "left") and isinstance(v, dict)
             and isinstance(v.get("digest"), str) and v["digest"].startswith("sha256:")}
 
 
 def save_record(record):
-    """World-readable: it holds image digests and dates, and the apps run without privileges."""
+    """World-readable: it holds image digests and dates, and the apps run without privileges. True when written."""
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         os.chmod(STATE_DIR, 0o755)
@@ -247,8 +301,10 @@ def save_record(record):
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, record_path())
+        return True
     except OSError as error:
         print(f"nizho-upgrade: could not write the update record: {error}", file=sys.stderr)
+        return False
 
 
 def capture(argv, timeout):
@@ -410,24 +466,29 @@ def publish_status():
 def upgrade(quiet, retry):
     record = note_staged()
     failed = None if retry else record.get("failed")
+    left = None if retry else record.get("left")
+    not_known = NOT_KNOWN if failed else NOT_KNOWN_LEFT
     argv = command("upgrade", quiet)
-    if failed and argv[0] == BOOTC:
+    if (failed or left) and argv[0] == BOOTC:
         look = capture([BOOTC, "upgrade", "--check"], 600)
         if look is None or look.returncode != 0:
             if look is not None:
                 say((look.stdout + look.stderr).rstrip("\n"))
-            say(NOT_KNOWN)
+            say(not_known)
             return 1
         offered = offered_digest(look.stdout, bootc_status())
-        if offered == failed.get("digest"):
+        if failed and offered == failed.get("digest"):
             say(HELD)
             return 0
+        if left and offered == left.get("digest"):
+            say(HELD_LEFT)
+            return 0
         if offered is None:
-            # "No changes in": what is offered is on this computer already, and that can be the failed one.
+            # "No changes in": what is offered is on this computer already, and that can be the held one.
             say(look.stdout.rstrip("\n"))
             if "No changes in" in look.stdout:
                 return 0
-            say(NOT_KNOWN)
+            say(not_known)
             return 1
     # The timer's quiet run keeps the plain form; with someone watching, the output is passed on.
     if quiet:
@@ -436,34 +497,121 @@ def upgrade(quiet, retry):
         code = upgrade_and_tell(argv) if argv[0] == BOOTC else stream(argv)[0]
     if code == 0:
         record = note_staged()
-        if retry and record.get("failed"):
-            record["again"] = record.pop("failed")      # the one more try, now asked for
+        if retry and (record.get("failed") or record.get("left")):
+            if record.get("failed"):
+                record["again"] = record.pop("failed")      # the one more try, now asked for
+            record.pop("left", None)                        # whatever is newest was asked for
             save_record(record)
     return code
 
 
 def check():
     code, output = stream(command("check", False))
-    failed = load_record().get("failed")
-    if code == 0 and failed and offered_digest(output, bootc_status()) == failed.get("digest"):
+    record = load_record()
+    failed, left = record.get("failed"), record.get("left")
+    offered = offered_digest(output, bootc_status()) if code == 0 and (failed or left) else None
+    if failed and offered == failed.get("digest"):
         say(HELD)
+    elif left and offered == left.get("digest"):
+        say(HELD_LEFT)
+    return code
+
+
+def built_at(version):
+    try:
+        return datetime.datetime.fromisoformat(str(version["built"]).replace("Z", "+00:00")).timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def newer(one, other):
+    """True when both days are known and `one` was built after `other`."""
+    first, second = built_at(one), built_at(other)
+    return first is not None and second is not None and first > second
+
+
+def went_back_from(left, chosen):
+    """True when choosing `chosen` leaves `left` behind as the newer one, or when the days do not tell."""
+    if not left or not chosen or left["digest"] == chosen["digest"]:
+        return False
+    return newer(left, chosen) or built_at(left) is None or built_at(chosen) is None
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def swap(record, old, said, *more):
+    """Write the record, then let bootc swap the two versions. Written first: a power cut after bootc's change must
+    not leave the new order without the hold, and a hold whose change never came ends by itself (in_use_again)."""
+    written = record == old or save_record(record)
+    code = stream([BOOTC, "rollback"])[0]
+    if code != 0:
+        if record != old and written:
+            save_record(old)
+        return code
+    say(said)
+    if written and record.get("left") and record.get("left") != old.get("left"):
+        say(NOW_HELD)
     return code
 
 
 def rollback():
+    """From now on start the earlier version. Never the way to the newer one: that is `again`."""
+    # When the days do not tell and nothing is noted, the other version counts as the earlier one, as bootc has it.
     status = bootc_status()
-    code = stream([BOOTC, "rollback"])[0]
-    if code == 0:
-        # The user's own choice to go back must not be read as a failed update.
-        old = load_record()
-        record = {key: value for key, value in old.items() if key != "pending"}
+    booted, other = image_of(status, "booted"), image_of(status, "rollback")
+    # The user's own choice to go back must not be read as a failed update.
+    old = load_record()
+    record = {key: value for key, value in old.items() if key != "pending"}
+    left = record.get("left") or {}
+    if other_one_starts(status):
+        # Chosen before and waiting for the restart, or a look at the newer one from the start menu.
+        if booted and (booted["digest"] == left.get("digest") or newer(booted, other)):
+            say(ALREADY)
+            return 0
+        # "Previous version" in the start menu: the one in use is to stay, and the other one is left.
+        if booted and other and other["digest"] != booted["digest"]:
+            record["left"] = dict(other, since=now(), boot=boot_id())
         # Unless it is the version that did not start: then this is a new try.
-        chosen = image_of(status, "booted" if other_one_starts(status) else "rollback")
-        if chosen and chosen["digest"] == unfinished(record).get("digest"):
-            record["pending"] = dict(chosen, boot_id=boot_id())
-        if record != old:
-            save_record(record)
-    return code
+        if booted and booted["digest"] == unfinished(record).get("digest"):
+            record["pending"] = dict(booted, boot_id=boot_id())
+        return swap(record, old, KEPT)
+    if other and (other["digest"] == left.get("digest") or newer(other, booted)):
+        say(ALREADY_IN_USE)     # the other one is the newer one: going back again must not bring it
+        return 0
+    if went_back_from(booted, other):
+        record["left"] = dict(booted, since=now(), boot=boot_id())
+    if other and other["digest"] == unfinished(record).get("digest"):
+        record["pending"] = dict(other, boot_id=boot_id())
+    return swap(record, old, EARLIER)
+
+
+def again(quiet):
+    """Take the version the person went back from: select it if it is on this computer, else download it."""
+    status = bootc_status()
+    old = load_record()
+    booted, other = image_of(status, "booted"), image_of(status, "rollback")
+    queued = other_one_starts(status)
+    left = old.get("left") or {}
+    record = {key: value for key, value in old.items() if key != "pending"}
+    # A version that did not finish starting gets a new try when it is taken from this computer, as with `retry`.
+    retried = lambda version: dict(record, pending=dict(version, boot_id=boot_id())) \
+        if version["digest"] == unfinished(record).get("digest") else record
+    if queued and booted and (booted["digest"] == left.get("digest") or newer(booted, other)):
+        # The newer one runs, by a choice not yet followed by a restart or from the start menu: it stays.
+        if booted["digest"] == left.get("digest"):
+            del record["left"]
+        return swap(retried(booted), old, KEPT)
+    if not queued and other and other["digest"] == left.get("digest"):
+        del record["left"]
+        return swap(record, old, AGAIN)
+    if not left:
+        if not queued and other and other["digest"] == unfinished(old).get("digest"):
+            return swap(retried(other), old, AGAIN_UNFINISHED)
+        say(NOTHING_LEFT)
+        return 0
+    return upgrade(quiet, True)
 
 
 # ---- telling the user ------------------------------------------------------
@@ -525,15 +673,33 @@ def wait_and_notice(tries, pause):
             return
 
 
+def left_out():
+    """Print the parts this version was built without. Settings > General shows the same list."""
+    try:
+        with open(LEFT_OUT, encoding="utf-8", errors="replace") as f:
+            parts = [line.rstrip("\n").split("\t") for line in f if line.count("\t") == 3]
+    except OSError:
+        print("This version has no list of missing parts.")
+        return 1
+    if not parts:
+        print("Nothing is missing from this version.")
+        return 0
+    print("This version of Nizho comes without these parts, because they did not fit Fedora or KDE as they are now.\n"
+          "They return with a later update, once they fit again.")
+    for part, name, instead, why in parts:
+        print(f"\n{name} ({part})\n  {instead}\n  Reason: {why}")
+    return 0
+
+
 def main(argv):
     quiet = "--quiet" in argv
     published = "--published" in argv
     rest = [a for a in argv if a not in ("--quiet", "--published")]
-    actions = ("check", "upgrade", "retry", "rollback", "record", "record-good", "record-bad", "notice")
+    actions = ("check", "upgrade", "retry", "rollback", "again", "record", "record-good", "record-bad", "notice", "status")
     if len(rest) != 1 or rest[0] not in actions or (quiet and rest[0] != "upgrade") \
             or (published and rest[0] != "record"):
-        print("Usage: nizho-upgrade upgrade [--quiet] | retry | check | rollback | record [--published] | "
-              "record-good | record-bad | notice",
+        print("Usage: nizho-upgrade upgrade [--quiet] | retry | check | rollback | again | record [--published] | "
+              "record-good | record-bad | notice | status",
               file=sys.stderr)
         return 2
     action = rest[0]
@@ -543,6 +709,8 @@ def main(argv):
         # pkexec always sets this. The service does not have it, nor does the timer.
         if "PKEXEC_UID" in os.environ:
             return in_a_service(argv)
+        if action == "status":
+            return left_out()
         if action == "record":
             # The status unit has no time for a second `bootc status`: it passes on what it published.
             note_staged(published_status if published else None)
@@ -556,7 +724,8 @@ def main(argv):
         if action == "notice":
             wait_and_notice(1 if TESTING else 30, 6)
             return 0
-        code = upgrade(quiet, action == "retry") if action in ("upgrade", "retry") else check() if action == "check" else rollback()
+        code = upgrade(quiet, action == "retry") if action in ("upgrade", "retry") else check() if action == "check" \
+            else again(quiet) if action == "again" else rollback()
         if action != "check":
             publish_status()
         return code

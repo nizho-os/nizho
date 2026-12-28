@@ -49,6 +49,16 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ]),
 ];
 
+/// What a key does in this version of Nizho; None when the part it opens is missing from it.
+fn here<'a>(key: &str, desc: &'a str, missing: &[String]) -> Option<&'a str> {
+    let out = |id: &str| missing.iter().any(|m| m == id);
+    match key {
+        "Meta + Alt + C" | "Meta + Alt + E" if out("wheel") => None,
+        "Meta + V" if out("clipboard-paste") || out("paste-program") => Some("Clipboard history; pick an item to copy it again"),
+        _ => Some(desc),
+    }
+}
+
 /// How the page is shared out from a window width on: that width, the side margin (as on the wide
 /// pages of Settings) and which sections stand in each column. Two columns never get wider than 900.
 type Layout = (i32, i32, &'static [&'static [usize]]);
@@ -180,10 +190,12 @@ fn build_ui(app: &adw::Application) {
     let mut beside = Vec::new();
     let mut under = Vec::new();
 
+    let missing: Vec<String> = nizho_shell_common::left_out::list().into_iter().map(|part| part.id).collect();
     for (section, binds) in HOTKEYS {
         let group = adw::PreferencesGroup::new();
         group.set_title(section);
         for (key, desc) in *binds {
+            let Some(desc) = here(key, desc, &missing) else { continue };
             let row = adw::ActionRow::new();
             row.set_use_markup(false);
             row.set_title(desc);
@@ -278,6 +290,21 @@ mod tests {
         for (from, _, sides) in WIDE.into_iter().chain([NARROW]) {
             let all: Vec<usize> = sides.iter().flat_map(|s| s.iter().copied()).collect();
             assert_eq!(all, (0..HOTKEYS.len()).collect::<Vec<_>>(), "from {from}");
+        }
+    }
+
+    #[test]
+    fn keys_of_a_missing_part_are_not_listed() {
+        let shown = |missing: &[&str]| -> Vec<(&str, &str)> {
+            let missing: Vec<String> = missing.iter().map(|m| m.to_string()).collect();
+            HOTKEYS.iter().flat_map(|(_, binds)| binds.iter()).filter_map(|(key, desc)| here(key, desc, &missing).map(|d| (*key, d))).collect()
+        };
+        let all = shown(&[]);
+        assert_eq!(all.len(), HOTKEYS.iter().map(|(_, binds)| binds.len()).sum::<usize>());
+        assert_eq!(shown(&["dock", "crest"]), all);
+        assert_eq!(shown(&["wheel"]), all.iter().filter(|(_, d)| !d.contains("wheel")).copied().collect::<Vec<_>>());
+        for part in ["clipboard-paste", "paste-program"] {
+            assert!(shown(&[part]).contains(&("Meta + V", "Clipboard history; pick an item to copy it again")));
         }
     }
 

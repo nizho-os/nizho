@@ -101,9 +101,9 @@ computer, and those packets are rejected while the ports are closed.
 The computer also stays quiet there: a firewalld policy, `nizho-away-quiet`, drops the discovery
 packets KDE Connect sends to UDP port 1716 on networks in the zone `nizho`. Not covered: KDE
 Connect 26.08, the version in the image, also announces itself by mDNS (port 5353), and that is not
-blocked. KDE Connect has no setting to turn its mDNS off, and dropping port 5353 would also stop
-every other program from asking those networks for local devices. While the link is on, devices on any
-network can therefore see that this computer runs KDE Connect, though they cannot connect to it.
+blocked. KDE Connect has no setting to turn its mDNS off, and no rule of ours drops it. While the
+link is on, devices on any network can therefore see that this computer runs KDE Connect, though on
+networks not marked as home they cannot connect to it.
 
 On a home network everyone on it can reach the ports. Mark a network as home only if you trust
 everyone on it.

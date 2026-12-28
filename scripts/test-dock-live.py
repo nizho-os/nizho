@@ -57,7 +57,7 @@ class Live(unittest.TestCase):
         r = self.r = Path(tempfile.mkdtemp(prefix="ndock.", dir="/tmp"))
         self.addCleanup(self.stop)
         units, lib, home = r / "units", r / "lib", r / "home"
-        for d in (units / "graphical-session.target.wants", lib, r / "bin", home / ".config/crystal-dock"):
+        for d in (units / "graphical-session.target.wants", units / "plasma-plasmashell.service.wants", lib, r / "bin", home / ".config/crystal-dock"):
             d.mkdir(parents=True)
         for d in ("KDE", "generic"):
             shutil.copytree(SRC / "desktop/crystal-dock", home / ".config/crystal-dock" / d, ignore=lambda _, n: [f for f in n if not f.endswith(".conf")])
@@ -79,7 +79,8 @@ class Live(unittest.TestCase):
             if f.name != "nizho-dock-spaces.service":      # that one talks to plasmashell
                 put(f, units / f.name)
         for u in (RIBBON, CLASSIC):
-            (units / "graphical-session.target.wants" / u).symlink_to(units / u)
+            by = re.search(r"(?m)^WantedBy=(.+)$", (units / u).read_text())[1]      # as "systemctl --global enable" does
+            (units / f"{by}.wants" / u).symlink_to(units / u)
         (lib / "dock").write_text(DOCK)
         # what nizho-apply-look calls besides, so that nothing of the real desktop is asked
         for name, body in (("plasma-apply-colorscheme", ""), ("plasma-apply-desktoptheme", ""), ("plasma-apply-wallpaperimage", ""),
@@ -88,8 +89,15 @@ class Live(unittest.TestCase):
         (lib / "nizho-wallpaper").write_text("#!/bin/sh\nexit 0\n")
         for f in [lib / "dock", lib / "nizho-wallpaper", *(r / "bin").iterdir()]:
             f.chmod(0o755)
-        for t in ("exit", "shutdown", "basic", "default", "graphical-session"):
+        for t in ("exit", "shutdown", "basic", "default"):
             (units / f"{t}.target").write_text(f"[Unit]\nDescription={t}\n")
+        # As in Plasma's session: plasmashell, and beside it services that take their time (a test can hold them back).
+        (units / "graphical-session-pre.target").write_text("[Unit]\nStopWhenUnneeded=yes\n")
+        (units / "graphical-session.target").write_text("[Unit]\nWants=graphical-session-pre.target plasma-plasmashell.service slow.service\n"
+                                                        "After=graphical-session-pre.target plasma-plasmashell.service slow.service\n")
+        (units / "slow.service").write_text(f"[Service]\nType=oneshot\nExecStart=/bin/sh -c 'if [ -e {r}/slow ]; then sleep 6; fi'\n")
+        (units / "plasma-plasmashell.service").write_text("[Unit]\nPartOf=graphical-session.target\n[Service]\nType=exec\n"
+                                                          f"ExecStartPre=/bin/sh -c '! test -e {r}/no-plasmashell'\nExecStart=/bin/sh -c 'test -e {r}/no-bar || touch {r}/nizho-bar-shown.ini; exec sleep infinity'\n")
         (r / "bus.conf").write_text(BUS)
         # Type=dbus needs a bus that this manager started itself
         (units / "dbus.socket").write_text(f"[Socket]\nListenStream={r}/bus\n")
@@ -213,6 +221,70 @@ class Live(unittest.TestCase):
             self.assertEqual(last[2], place)
         if colour:
             self.assertEqual(last[3], colour)
+
+    # ---- signing in
+    def sign_in_with(self, mark, dock):
+        self.sign_out()
+        self.sc("reset-failed")
+        (self.r / mark).touch()
+        before = len(self.starts())
+        p = subprocess.Popen(["systemctl", "--user", "start", "graphical-session.target"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.until(lambda: len(self.starts()) > before, f"{dock} with {mark}", 4)
+        state = self.sc("is-active", "graphical-session.target")
+        p.wait(30)
+        self.quiet()
+        self.assertDock(dock)
+        return state
+
+    def test_the_dock_comes_with_the_desktop_not_after_the_whole_session(self):
+        for dock in ("classic", "ribbon"):
+            self.switch(dock)
+            self.assertNotEqual(self.sign_in_with("slow", dock), "active")
+            (self.r / "slow").unlink()
+
+    def test_the_dock_comes_with_the_bar(self):
+        for dock in ("classic", "ribbon"):
+            self.sign_out()
+            (self.r / "nizho-bar-shown.ini").unlink(missing_ok=True)
+            (self.r / "no-bar").touch()
+            self.switch(dock)
+            self.sign_out()
+            (self.r / "docks").unlink(missing_ok=True)
+            self.sc("--no-block", "start", "graphical-session.target")
+            self.until(lambda: self.sc("is-active", "plasma-plasmashell.service") == "active", "plasmashell")
+            time.sleep(1.5)
+            self.assertFalse((self.r / "docks").exists(), f"{dock} was there before the bar")
+            (self.r / "nizho-bar-shown.ini").touch()
+            self.until(lambda: self.running() == dock, f"{dock} with the bar", 3)
+            (self.r / "no-bar").unlink()
+
+    def test_a_bar_that_never_says_so_holds_the_dock_up_once(self):
+        self.sign_out()
+        (self.r / "nizho-bar-shown.ini").unlink(missing_ok=True)
+        (self.r / "no-bar").touch()
+        start = time.monotonic()
+        self.sign_in()
+        self.until(lambda: self.running() == "classic", "the dock without a word from the bar", 12)
+        self.assertGreater(time.monotonic() - start, 6)
+        start = time.monotonic()
+        self.sc("restart", CLASSIC)
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_the_dock_comes_without_plasmashell(self):
+        for dock in ("classic", "ribbon"):
+            self.switch(dock)
+            self.sign_in_with("no-plasmashell", dock)
+            (self.r / "no-plasmashell").unlink()
+
+    def test_a_dock_that_hangs_holds_nothing_else_up(self):
+        self.switch("ribbon")
+        self.sign_out()
+        lib = self.r / "lib" / "dock"
+        lib.write_text(DOCK.replace("import ctypes", "import time, ctypes").replace("kind, home", "time.sleep(8 if sys.argv[1] == 'ribbon' else 0)\nkind, home", 1))
+        began = time.monotonic()
+        self.sc("start", "graphical-session.target")
+        self.assertLess(time.monotonic() - began, 4)
+        self.until(lambda: self.running() == "ribbon", "the Ribbon, late")
 
     # ---- quick changes
     def test_ten_accents_in_ten_seconds_with_classic(self):

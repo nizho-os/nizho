@@ -1,5 +1,7 @@
 # Recovery: going back to the previous version
 
+Looking for steps, sorted by what you see on the screen? They are in [FIX-IT.md](FIX-IT.md).
+
 Status on 2026-11-10. Read this before trusting any line below.
 
 - The automatic rollback tests in [RELEASE-VALIDATION.md](RELEASE-VALIDATION.md) were run in
@@ -105,13 +107,21 @@ those starts asks for it.
 Open Updates to see which version is installed. Your files are as you left them.
 
 **The computer works but something is wrong since the update.** Open Updates and choose "Use the
-previous version after restart", then restart. Updates asks for an administrator's password. Restart soon:
-a download before the restart, also the daily one, can put the newest version in place of your
-choice. In a terminal the same thing is:
+previous version after restart", then restart. Updates asks for an administrator's password. Until the
+restart Updates says which version starts next, and "Keep this version" takes the choice back. In a
+terminal the same thing is:
 
     sudo /usr/libexec/nizho-upgrade rollback
 
-Then restart. Updates does the other two steps without a terminal as well. In a terminal they are
+Then restart. Run a second time, the command changes nothing and says so. Do not use `sudo bootc rollback`
+for this: run twice it undoes itself, and the version you left is downloaded again.
+
+The version you went back from is then held back until a newer one comes: Nizho does not download it again
+by itself. Updates shows it with the day you went back, and "Use it again" takes it back (in a terminal:
+`sudo /usr/libexec/nizho-upgrade again`). A newer version downloads as usual, also before you restart.
+Updates then says that the held one is skipped.
+
+Updates does the other two steps without a terminal as well. In a terminal they are
 `sudo /usr/libexec/nizho-upgrade check` and `sudo /usr/libexec/nizho-upgrade upgrade`. In
 Updates these two ask for no password when you are signed in at the computer.
 
@@ -123,8 +133,9 @@ alone is no fault.
 2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. It is the second
    line, which can also say "Another version" or, in a plain text menu, have a longer name.
    If no menu appears, turn the computer on again and press Esc several times as soon as it starts.
-3. If the previous version starts, sign in if it asks you to, open Updates and choose "Use the previous version after
-   restart". Without this step the next start uses the broken version again.
+3. If the previous version starts, sign in if it asks you to, open Updates and choose "Keep this version".
+   Updates says there that the version in use is not the one that starts next. Without this step the next
+   start uses the broken version again. In a terminal: `sudo /usr/libexec/nizho-upgrade rollback`.
 
 Step 2 depends on the start menu showing both versions. This path has not been written up as tested
 on a Nizho install.
@@ -212,6 +223,10 @@ cover a system with added packages (`nizho-dev system-add`): there the failed ve
 If you add a package after such a failure, Updates can go on saying that the version will not be downloaded
 again, and that is then not true. Going back with `bootc rollback` yourself before the new
 version has passed its health checks counts as a start that was not finished.
+
+Going back by hand uses the same record. It is tested with stand-in `bootc` output only as well, and it does not
+cover a system with added packages either. The same version published again with another digest counts as a
+newer one. Which of two versions is the earlier one is read from the record and from the days they were built.
 
 ## For developers
 

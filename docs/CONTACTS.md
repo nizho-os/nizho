@@ -100,8 +100,9 @@ These do not go to the internet, but others on the same network can see them.
 - **An address for this computer (DHCP).** Asked when a network connects. The question carries the network card's address,
   which on Nizho is a made-up one unless you chose the real one. The computer's name is not sent. Seen in a test
   on 24 December 2026, in a virtual machine.
-- **Printers.** A program that lists printers can ask the network which ones are there (mDNS). Read in the code. No question
-  for printers was in the captures of 22 and 24 December 2026 that we went through again.
+- **Printers.** When you add a printer, the computer asks the network which ones are there (mDNS), on every network. The answers
+  get through only on a network you marked as home, so printers are found only there. Seen in a test on 27 December 2026, in a virtual
+  machine with a pretend printer; printing was not tried. No question for printers was in the quiet captures of 22 and 24 December 2026.
 
 ## Firefox
 

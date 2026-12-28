@@ -4,7 +4,7 @@ These are observations and architectural considerations — a parking lot so ide
 aren't lost.
 
 **Nothing in this document is committed to any release.** The scope of future
-releases is determined independently, from real daily-driving experience (see
+releases is determined independently, from real daily use (see
 `docs/FIELD-NOTES.md`), not from this list. Presence here is not a promise.
 
 > DP1 answered *design*. The next unknowns are *hardware* and *deployment*.
@@ -48,7 +48,7 @@ laptop (see [HARDWARE.md](HARDWARE.md)). Every other item above is still unteste
 ## Compatibility
 
 [HARDWARE.md](HARDWARE.md) is that page. It lists the one tested machine, what is
-untested, and how to send a report with `nizho-hwreport`. Before 1.0 it needs more
+untested, and how to send a report with `nizho-hwreport`. Before Nizho stops being a preview it needs more
 machines. The list below is an example of the shape, not claims:
 
 ```
@@ -67,12 +67,12 @@ This page becomes one of the most valuable things in the project.
 
 ## Security
 
-- **Full-disk encryption — required before 1.0.** The installer ISO already
+- **Full-disk encryption — required before Nizho stops being a preview.** The installer ISO already
   encrypts the disk with LUKS2 and a passphrase by default (VM-tested, not on
   hardware; see [FEATURES.md](FEATURES.md)). What is still open is TPM-sealed
   unlocking, which needs real TPM hardware to prove, and a test on real hardware.
   A privacy-by-default OS where a stolen laptop's SSD reads clean needs this
-  before 1.0.
+  before it stops being a preview.
 - Secure Boot chain, production story:
   `firmware → Secure Boot → signed bootloader → signed kernel → measured boot → TPM`.
   Measured-boot work exists but PCR 11–15 are blocked on platform bits only

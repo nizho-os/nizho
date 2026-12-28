@@ -67,10 +67,10 @@ class CoredumpLimits(unittest.TestCase):
 
     def test_the_image_installs_it_and_checks_what_systemd_reads(self):
         self.assertIn("COPY system/coredump/50-nizho-limits.conf /usr/lib/systemd/coredump.conf.d/50-nizho-limits.conf\n", CONTAINERFILE)
-        self.assertRegex(CONTAINERFILE, r"systemd-analyze cat-config systemd/coredump\.conf")
+        self.assertIn("cat-config systemd/coredump.conf", (ROOT / "system/build/fedora-changes").read_text())
         copy = CONTAINERFILE.index("COPY system/coredump/50-nizho-limits.conf")
         final_stage = CONTAINERFILE.index("\nFROM quay.io/fedora/fedora-bootc")
-        check = CONTAINERFILE.index("systemd-analyze cat-config systemd/coredump.conf")
+        check = CONTAINERFILE.index("fedora-changes crash-limits")
         self.assertLess(copy, final_stage)
         self.assertGreater(check, CONTAINERFILE.index("\nCOPY --from=files / /"), "checked after the file is in the image")
 

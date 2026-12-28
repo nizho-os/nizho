@@ -21,6 +21,7 @@ NODE = shutil.which("node")
 AVIF = "/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif"
 META = "/usr/share/plasma/wallpapers/com.github.zzag.dynamic/metadata.json"
 RIBBON = "com.github.zzag.dynamic"
+EMERALD = "file://" + AVIF + "#emerald"
 
 HARNESS = r"""
 const vm = require('vm'), fs = require('fs');
@@ -45,7 +46,7 @@ function Panel() {
 }
 const context = { screenCount: desks.length, desktops: () => desks, desktopById: () => null, panels: () => panels, Panel,
     fileExists: f => input.files.includes(f),
-    ConfigFile: (file, group) => ({ readEntry: k => file === 'nizhowallpaperrc' && group === 'Location' ? input.place[k] || '' : '' }) };
+    ConfigFile: (file, group) => ({ readEntry: k => file !== 'nizhowallpaperrc' ? '' : (group === 'Location' ? input.place[k] : group === 'Default' && k === 'Image' ? input.image : '') || '' }) };
 if (input.keep) context.nizhoKeepPanels = true;
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), vm.createContext(context));
 console.log(JSON.stringify(desks.map(d => ({ plugin: d.wallpaperPlugin, set: d.config['Wallpaper/com.github.zzag.dynamic/General'] || null }))));
@@ -54,8 +55,8 @@ console.log(JSON.stringify(desks.map(d => ({ plugin: d.wallpaperPlugin, set: d.c
 
 @unittest.skipUnless(NODE, "node not installed")
 class NewDesktop(unittest.TestCase):
-    def layout(self, desks=None, place=None, files=(AVIF, META), keep=False):
-        data = {"desks": desks or [{"plugin": "org.kde.image"}], "files": list(files), "keep": keep,
+    def layout(self, desks=None, place=None, files=(AVIF, META), keep=False, image="file://" + AVIF):
+        data = {"image": image, "desks": desks or [{"plugin": "org.kde.image"}], "files": list(files), "keep": keep,
                 "place": {"Latitude": "-33.87", "Longitude": "151.21"} if place is None else place}
         out = subprocess.run([NODE, "-e", HARNESS, str(LAYOUT), json.dumps(data)],
                              capture_output=True, text=True, timeout=30)
@@ -63,9 +64,15 @@ class NewDesktop(unittest.TestCase):
         return json.loads(out.stdout)
 
     def test_starts_on_the_ribbon_at_the_known_place(self):
-        want = {"plugin": RIBBON, "set": {"Image": "file://" + AVIF, "FillMode": 2, "AutoDetectLocation": False,
+        want = {"plugin": RIBBON, "set": {"Image": "file://" + AVIF, "NizhoDefault": "file://" + AVIF, "FillMode": 2, "AutoDetectLocation": False,
                                           "ManualLatitude": -33.87, "ManualLongitude": 151.21}}
         self.assertEqual(self.layout([{"plugin": "org.kde.image"}] * 2), [want, want])
+
+    def test_dark_starts_on_emerald_waves(self):
+        got = self.layout(image=EMERALD)[0]
+        self.assertEqual((got["plugin"], got["set"]["Image"], got["set"]["NizhoDefault"]), (RIBBON, EMERALD, EMERALD))
+        for odd in ("", "file:///home/u/x.png"):     # prepare did not get there, or a damaged file
+            self.assertEqual(self.layout(image=odd)[0]["set"]["Image"], "file://" + AVIF)
 
     def test_without_a_place_it_writes_no_coordinates(self):
         for place in ({}, {"Latitude": "x", "Longitude": "1.00"}, {"Latitude": "1.00"}):
@@ -98,7 +105,15 @@ class Wiring(unittest.TestCase):
 
     def test_the_layout_and_the_helper_name_the_same_picture(self):
         self.assertIn("'" + AVIF + "'", LAYOUT.read_text())
-        self.assertIn("AVIF=" + AVIF + "\n", (ROOT / "system" / "nizho-wallpaper").read_text())
+        helper = (ROOT / "system" / "nizho-wallpaper").read_text()
+        self.assertIn("AVIF=" + AVIF + "\n", helper)
+        self.assertIn("EMERALD=$AVIF#emerald\n", helper)
+        self.assertIn("var EMERALD = 'file://' + RIBBON + '#emerald';", LAYOUT.read_text())
+        folder, image = ROOT / "desktop" / "wallpapers" / "dynamic", (ROOT / "Containerfile").read_text()
+        for name in ("nizho-ribbon.avif", "emerald-waves.avif"):
+            self.assertIn(b"plasma:dynamic-wallpaper-solar", (folder / name).read_bytes())
+            self.assertIn("desktop/wallpapers/dynamic/" + name, image)
+        self.assertIn('#emerald$/, ', (ROOT / "desktop" / "wallpapers" / "dynamic" / "patch-location.py").read_text())
 
 
 if __name__ == "__main__":

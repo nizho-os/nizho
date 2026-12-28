@@ -364,7 +364,7 @@ fn updates(computer: &Computer) -> Part {
     };
     let step = next_step(status, computer.failed.as_ref(), false);
     part.headline = match step {
-        NextStep::Restart if status.rollback_queued => "The previous version starts after a restart",
+        NextStep::Restart if status.rollback_queued => nizho_update::status::other_starts_words(status),
         NextStep::Restart => "Restart to finish an update",
         NextStep::Download => "An update can be downloaded",
         // Downloaded, but it did not finish starting before: it is not offered again.
@@ -534,7 +534,7 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
     if let Some(Ok((status, _))) = &known.computer.updates {
         if next_step(status, known.computer.failed.as_ref(), false) == NextStep::Restart {
             let (title, sub) = if status.rollback_queued {
-                ("The previous version starts after a restart", "You are asked first.".to_string())
+                (nizho_update::status::other_starts_words(status), "You are asked first.".to_string())
             } else {
                 let what = status.staged.as_ref().map(version).unwrap_or_else(|| "The update".into());
                 ("An update waits for a restart", format!("{what} takes over after a restart. You are asked first."))
@@ -723,6 +723,10 @@ impl Overview {
         columns.append(&left);
         let held = adw::Clamp::builder().child(&right).hexpand(false).build();
         columns.append(&held);
+        // The head and the column are one grey field: what needs more room widens both.
+        let grey = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
+        grey.add_widget(&right_bar);
+        grey.add_widget(&held);
         let scroll = gtk4::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -1189,7 +1193,10 @@ impl Overview {
                 three.set_homogeneous(true);
                 for (name, value) in values {
                     let one = gtk4::Box::new(Orientation::Vertical, 0);
-                    one.append(&wrapping(value, "ov-value"));
+                    let value = wrapping(value, "ov-value");
+                    // "No sensor reading" may break anywhere: kept together, its end is wider than a third of the column.
+                    value.set_attributes(None);
+                    one.append(&value);
                     one.append(&text(name, "ov-t12"));
                     three.append(&one);
                 }
@@ -1410,7 +1417,7 @@ mod tests {
 
     fn status() -> UpdateStatus {
         let d = Deployment { version: Some("44.1".into()), image: None, download_only: false };
-        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None }
+        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None, running_digest: None, running_built: None, previous_built: None }
     }
 
     fn known(free: u64) -> Known {

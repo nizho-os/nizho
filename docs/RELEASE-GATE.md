@@ -23,6 +23,10 @@ Installed computers follow the tag `latest`. They download it in the background 
    The job holds no secret and may not write to the registry.
 3. **Publish** (job `publish`). Moves `latest` to exactly the image that passed, if the rules below allow it.
 
+Beside the last step, the job `attest` stores a public record of which commit and workflow built the image that passed
+([BUILD-ATTESTATION.md](BUILD-ATTESTATION.md)). Nothing waits for it. If it fails, the run is red, and `latest` still
+moves by the rules here. "Re-run failed jobs" then makes the record without a new build.
+
 | Run | Built | Start test | Published |
 |---|---|---|---|
 | Monday and Thursday (03:17 UTC; GitHub often starts it hours later) | yes | yes | yes |

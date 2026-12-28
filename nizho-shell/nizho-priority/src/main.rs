@@ -24,11 +24,12 @@
 //! Only the unit directly under `app.slice` whose name starts with `app-` and ends in `.scope` or `.service`
 //! is touched; desktop pieces (Plasma, xdg portals, KWin, the Nizho shell) are never marked.
 //!
-//! The same service also runs the battery saver, see `battery.rs`, and what follows the power source,
-//! see `watch.rs`.
+//! The same service also runs the battery saver, see `battery.rs`, what follows the power source, see
+//! `watch.rs`, and starts the screen saver, see `idle.rs`.
 
 use std::ffi::CString;
 mod battery;
+mod idle;
 mod screen;
 mod sleepfail;
 mod wake;
@@ -37,12 +38,13 @@ mod watch;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use battery::{Applier, Backend, Saver};
 use futures_util::stream::{self, select_all, Stream, StreamExt};
+use nizho_shell_common::bus::answers;
 use tokio::sync::mpsc;
 use zbus::zvariant::Value;
 use zbus::{interface, Connection};
@@ -315,6 +317,19 @@ struct Priority {
     manual: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     can_manual: Arc<AtomicBool>,
+    idle_tx: mpsc::UnboundedSender<IdleSetting>,
+    idle_on: Arc<AtomicBool>,
+    idle_minutes: Arc<AtomicU32>,
+}
+
+/// A change to the screen saver's two settings.
+enum IdleSetting {
+    Switch(bool),
+    Minutes(u32),
+}
+
+fn not_saved(e: std::io::Error) -> zbus::fdo::Error {
+    zbus::fdo::Error::Failed(format!("not saved: {e}"))
 }
 
 #[interface(name = "org.nizho.Priority")]
@@ -366,6 +381,37 @@ impl Priority {
     #[zbus(property)]
     async fn active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
+    }
+
+    /// The screen saver switch.
+    #[zbus(property)]
+    async fn screen_saver(&self) -> bool {
+        self.idle_on.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    async fn set_screen_saver(&mut self, on: bool) -> zbus::fdo::Result<()> {
+        idle::save(&idle::switch_path(), if on { "on" } else { "off" }).map_err(not_saved)?;
+        self.idle_on.store(on, Ordering::Relaxed);
+        let _ = self.idle_tx.send(IdleSetting::Switch(on));
+        Ok(())
+    }
+
+    /// Minutes without use before it starts: 3, 5, 10, 15, 20, 25 or 30.
+    #[zbus(property)]
+    async fn screen_saver_minutes(&self) -> u32 {
+        self.idle_minutes.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    async fn set_screen_saver_minutes(&mut self, minutes: u32) -> zbus::fdo::Result<()> {
+        if !idle::MINUTES.contains(&minutes) {
+            return Err(zbus::fdo::Error::InvalidArgs("3, 5, 10, 15, 20, 25 or 30".into()));
+        }
+        idle::save(&idle::minutes_path(), &minutes.to_string()).map_err(not_saved)?;
+        self.idle_minutes.store(minutes, Ordering::Relaxed);
+        let _ = self.idle_tx.send(IdleSetting::Minutes(minutes));
+        Ok(())
     }
 }
 
@@ -499,6 +545,9 @@ struct Daemon {
     last_manual: bool,
     last_active: bool,
     recorded: std::collections::BTreeSet<String>,
+    idle: idle::Idle,
+    /// The time KWin is asked for, or nothing while the screen saver may not start.
+    idle_wanted: tokio::sync::watch::Sender<Option<Duration>>,
 }
 
 impl Daemon {
@@ -511,12 +560,24 @@ impl Daemon {
         }
     }
 
+    /// Ends a saver that may no longer run, and asks KWin for the right notices.
+    async fn update_idle(&mut self) {
+        if let Some(action) = self.idle.settle() {
+            idle::carry_out(&self.backend.session, action).await;
+        }
+        let test = std::env::var("NIZHO_SAVER_IDLE_SECS").ok();
+        let time = self.idle.watching().then(|| idle::wait_for(self.idle.minutes, test.as_deref()));
+        self.idle_wanted.send_if_modified(|old| std::mem::replace(old, time) != time);
+    }
+
     async fn refresh(&mut self) {
         let meeting = match "org.nizho.Meeting1".try_into() {
             Ok(name) => self.dbus.name_has_owner(name).await.unwrap_or(false),
             Err(_) => false,
         };
         self.saver.set_meeting(meeting);
+        self.idle.meeting = meeting;
+        self.update_idle().await;
         self.saver.set_units(list_units(&self.app_slice));
         let actions = self.saver.step();
         self.record_capped();
@@ -557,6 +618,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manual = Arc::new(AtomicBool::new(battery::load_manual(&manual_path)));
     let active = Arc::new(AtomicBool::new(false));
     let can_manual = Arc::new(AtomicBool::new(true));
+    let (idle_set_tx, mut idle_set_rx) = mpsc::unbounded_channel();
+    let idle_on = Arc::new(AtomicBool::new(idle::load_switch(&idle::switch_path())));
+    let idle_minutes = Arc::new(AtomicU32::new(idle::load_minutes(&idle::minutes_path())));
 
     let (screen_tx, screen_rx) = mpsc::unbounded_channel();
     let conn: Connection = Connection::session().await?;
@@ -571,9 +635,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 manual: manual.clone(),
                 active: active.clone(),
                 can_manual: can_manual.clone(),
+                idle_tx: idle_set_tx,
+                idle_on: idle_on.clone(),
+                idle_minutes: idle_minutes.clone(),
             },
         )
         .await?;
+    answers(&conn).await?;
     conn.request_name(BUS_NAME).await?;
     tracing::info!("ready");
 
@@ -629,11 +697,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     clear_stale(&app_slice, monotonic_micros());
 
     let mut saver = Saver::new(manual.load(Ordering::Relaxed));
+    let mut idle = idle::Idle::new(idle_on.load(Ordering::Relaxed), idle_minutes.load(Ordering::Relaxed));
     if let Some(sys) = &system {
         if let Some((b, p)) = read_power(sys).await {
             saver.set_power(b, p);
+            idle.charger = !b;
         }
     }
+    let (idle_wanted, wanted) = tokio::sync::watch::channel(None);
+    let (idle_tx, mut idle_rx) = mpsc::unbounded_channel();
+    tokio::spawn(idle::watch_kwin(wanted, idle_tx));
     let iface = conn.object_server().interface::<_, Priority>(OBJ_PATH).await?;
     let mut d = Daemon {
         backend,
@@ -650,6 +723,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         last_manual: false,
         last_active: false,
         recorded: Default::default(),
+        idle,
+        idle_wanted,
     };
     d.refresh().await;
 
@@ -693,7 +768,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ = power.next() => {
                 if let Some(sys) = &system {
-                    if let Some((b, p)) = read_power(sys).await {
+                    let power = read_power(sys).await;
+                    // Not known counts as battery.
+                    d.idle.charger = matches!(power, Some((false, _)));
+                    if let Some((b, p)) = power {
                         d.saver.set_power(b, p);
                     }
                 }
@@ -709,6 +787,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+            }
+            Some(event) = idle_rx.recv() => {
+                if let Some(action) = d.idle.event(event) {
+                    idle::carry_out(&d.backend.session, action).await;
+                }
+            }
+            Some(change) = idle_set_rx.recv() => {
+                let iface = d.iface.get().await;
+                match change {
+                    IdleSetting::Switch(on) => {
+                        d.idle.switch = on;
+                        let _ = iface.screen_saver_changed(d.iface.signal_emitter()).await;
+                    }
+                    IdleSetting::Minutes(minutes) => {
+                        d.idle.minutes = minutes;
+                        let _ = iface.screen_saver_minutes_changed(d.iface.signal_emitter()).await;
+                    }
+                }
+                drop(iface);
+                d.update_idle().await;
             }
             _ = rescan => d.refresh().await,
         }

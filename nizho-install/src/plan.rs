@@ -303,6 +303,10 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
             }
         }
         Mode::Free => {
+            // Its partitions can be seen, but they belong to the set: writing here changes one copy or one half.
+            if d.fs.as_deref().is_some_and(|f| f.ends_with("_raid_member")) {
+                return Err("This disk is part of a RAID set, so Nizho cannot be installed next to what is on it. Pick another disk.".into());
+            }
             if d.table.as_deref() != Some("gpt") {
                 return Err("This disk is set up the old way (MBR), and Nizho can't share it. To keep what is on it, pick another disk. Or back it up and convert it to GPT in Windows (Microsoft's tool is MBR2GPT).".into());
             }
@@ -757,6 +761,9 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to. If it was unplugged, plug it in, then go back and read the disks again.", req.disk)))?;
     let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(image_err)? } else { String::new() };
     check_mode(&d, req.mode, &vendor).map_err(r)?;
+    if req.mode != Mode::Free {
+        crate::apply::not_in_use(&d.path).map_err(r)?;
+    }
 
     let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };
@@ -793,6 +800,9 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
 
     let mut warnings = Vec::new();
     warnings.extend(erase_warning(&d, req.mode));
+    if req.mode == Mode::Erase {
+        warnings.extend(other_disks_note(&d).map(String::from));
+    }
     if !d.bitlocker.is_empty() && req.mode == Mode::Free {
         warnings.push("Windows locks this disk with BitLocker. Have the BitLocker recovery key written down before you install: Windows can ask for it when it starts, perhaps more than once, above all from the Nizho menu. If Windows asks and you don't have it, you can't open Windows or its files.".into());
     }
@@ -910,6 +920,14 @@ pub fn windows_menu(d: &Disk, mode: Mode, others: &[&Disk]) -> (bool, Option<Str
             "Windows starts from more than one disk ({}). The Nizho menu has one Windows entry and starts one of them. Start the other from {BOOT_MENU}.",
             more.join("; ")
         ))),
+    }
+}
+
+/// Erasing this disk can take files with it that are on other disks. Pure.
+fn other_disks_note(d: &Disk) -> Option<&'static str> {
+    match d.volumes()? {
+        "RAID" => Some("This disk is part of a RAID set. Files on the set's other disks can be lost with it."),
+        _ => Some("This disk holds LVM volumes. If one of them also uses another disk, its files there can be lost too."),
     }
 }
 
@@ -1296,6 +1314,32 @@ mod tests {
         assert!(check_mode(&d, Mode::Erase, fed).is_err());
     }
 
+    #[test]
+    fn a_disk_that_is_lvm_or_raid_as_a_whole_can_only_be_erased() {
+        let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        d.gaps[0].size = 50 * GIB;
+        assert_eq!((check_mode(&d, Mode::Free, "fedora"), other_disks_note(&d)), (Ok(()), None));
+        // One disk of a mirror: Windows and the free area can be seen, but the set's other disk has them too.
+        d.fs = Some("isw_raid_member".into());
+        assert!(check_mode(&d, Mode::Free, "fedora").unwrap_err().starts_with("This disk is part of a RAID set"));
+        assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+        (d.partitions, d.table) = (vec![], None);
+        for (fs, note) in [("LVM2_member", "LVM volumes"), ("linux_raid_member", "RAID set")] {
+            d.fs = Some(fs.into());
+            assert!(check_mode(&d, Mode::Empty, "fedora").unwrap_err().starts_with(&format!("This disk holds data ({})", signature_name(fs))));
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert!(other_disks_note(&d).unwrap().contains(note));
+            assert!(review_for(&d, Mode::Erase, true, &[], None).iter().any(|l| l.contains(&format!("it holds data ({})", signature_name(fs)))));
+        }
+        d.fs = None;
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        // In a partition it is named too.
+        let mut d = disk_with("win512", Some("linux_raid_member"));
+        assert!(other_disks_note(&d).unwrap().contains("RAID set"));
+        d.partitions.clear();
+        assert_eq!(other_disks_note(&d), None);
+    }
+
     fn choice(layout: &str) -> Result<EspChoice, String> {
         choose_esp(&disk::testfx::esps(layout), disk::testfx::largest_gap(layout), "fedora")
     }
@@ -1316,6 +1360,7 @@ mod tests {
         shared("/dev/vda1", &choice("small100-room"));
         shared("/dev/vda1", &choice("win260"));
         shared("/dev/vda1", &choice("win512"));
+        shared("/dev/vda1", &choice("win-last"));
         new(&choice("two-esp"));
         shared("/dev/vda1", &choice("two-esp-roomy"));
     }
@@ -1492,9 +1537,19 @@ mod tests {
 
     #[test]
     fn validate_accepts_the_recorded_layouts() {
-        for l in ["hp100", "small100-room", "win260", "win512", "two-esp", "two-esp-roomy"] {
+        for l in ["hp100", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy"] {
             vlayout(l, &layout_rows(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
         }
+    }
+
+    #[test]
+    fn a_plan_that_leaves_the_free_area_is_refused_at_the_end_of_the_disk_too() {
+        // Windows without a recovery partition: the free area ends where the disk's usable part ends.
+        let mut r = layout_rows("win-last");
+        vlayout("win-last", &r).unwrap();
+        let root = r.iter_mut().find(|r| r.label.as_deref() == Some("nizho-root")).unwrap();
+        root.raw_size = root.raw_size.map(|n| n + disk::GRAIN_BYTES);
+        assert!(vlayout("win-last", &r).unwrap_err().contains("put nizho-root elsewhere"));
     }
 
     #[test]

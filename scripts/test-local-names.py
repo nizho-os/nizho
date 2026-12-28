@@ -70,7 +70,7 @@ class Avahi(unittest.TestCase):
         added = [line for line in text.splitlines() if line not in STOCK.splitlines()]
         self.assertEqual(added, ["disable-publishing=yes"])
         self.assertEqual([line for line in STOCK.splitlines() if line not in text.splitlines()], [])
-        # Finding printers is browsing, which stays: the daemon itself is not disabled or masked here.
+        # Finding printers on home networks is browsing, which stays: the daemon itself is not disabled or masked here.
         self.assertNotIn("enable-dbus=no", text)
 
     def test_a_file_that_already_allows_publishing_is_changed_once(self):

@@ -38,6 +38,7 @@ const fs = require('fs');
 const source = fs.readFileSync(process.argv[1], 'utf8');
 const input = JSON.parse(process.argv[2]);
 let nextId = 1;
+const LEFT_OUT = '/usr/share/plasma/plasmoids/org.nizho.quicksettings/contents/left-out';
 
 function configured(o, config) {
     o.config = config || {};
@@ -109,11 +110,14 @@ for (const step of input.steps) {
     else if (step === 'remove menu')
         panels.forEach(p => p.list.filter(w => w.type === 'org.nizho.quicksettings').forEach(w => w.remove()));
     else if (step === 'add menu') panels.forEach(p => p.addWidget('org.nizho.quicksettings', {}));
+    else if (step === 'version without menu') input.files = [...(input.files || []), LEFT_OUT];
+    else if (step === 'version with menu') input.files = input.files.filter(f => f !== LEFT_OUT);
     else if (step === 'add network') {
         panels.forEach(p => p.list.filter(w => w.type === 'org.kde.plasma.systemtray')
             .forEach(w => w.config.extraItems.push('org.kde.plasma.networkmanagement')));
     }
-    out.push(input.askDesktop ? desks.map(d => ({ widgets: d.list.map(w => [w.type, w.place || null]), config: d.config })) : state());
+    // A copy: the settings of a tray are one object that the next step changes.
+    out.push(JSON.parse(JSON.stringify(input.askDesktop ? desks.map(d => ({ widgets: d.list.map(w => [w.type, w.place || null]), config: d.config })) : state())));
 }
 console.log(JSON.stringify(out));
 """
@@ -277,6 +281,29 @@ class Layout(unittest.TestCase):
         state = run(["login", "login"], [bar(0, without), bar(1)], screens=2)
         second = [p for p in state[1] if p["screen"] == 1][0]
         self.assertEqual(second["tray"]["disabledStatusNotifiers"], OFF)
+
+    def test_a_version_without_the_menu_shows_kdes_icons_until_it_is_back(self):
+        state = run(["login", "version without menu", "login", "login", "version with menu", "login"], [bar()])
+        [panel] = state[2]
+        self.assertEqual(sorted(panel["tray"]["extraItems"]), sorted(ENTRIES + ["org.example.added"]))
+        self.assertEqual(panel["tray"]["disabledStatusNotifiers"], [])
+        self.assertIn("org.nizho.quicksettings", panel["order"], "the empty stand-in keeps the button's place")
+        self.assertEqual(state[3], state[2])
+        [panel] = state[5]
+        self.assertEqual(panel["tray"]["extraItems"], KEPT + ["org.example.added"])
+        self.assertEqual(panel["tray"]["disabledStatusNotifiers"], OFF)
+        self.assertEqual(panel["order"], state[0][0]["order"])
+
+    def test_a_new_account_on_a_version_without_the_menu(self):
+        state = run(["version without menu", "first", "login", "version with menu", "login"], marks={})
+        for step in (1, 2):
+            self.assertEqual(sorted(state[step][0]["tray"]["extraItems"]), sorted(ENTRIES), "at once, not at the next sign-in")
+            self.assertEqual(state[step][0]["tray"]["disabledStatusNotifiers"], [])
+        self.assertEqual(sorted(state[4][0]["tray"]["extraItems"]), sorted(KEPT))
+
+    def test_a_new_account_gets_no_empty_clock(self):
+        left_out = self.CLOCK_FILE.replace("metadata.json", "contents/left-out")
+        self.assertEqual(self.desktops(["first"], marks={}, files=[self.CLOCK_FILE, left_out])[0][0]["widgets"], [])
 
     def test_a_persons_own_switched_off_notifications_stay_off(self):
         widgets = [t for t in TODAY if t != "org.nizho.quicksettings"]

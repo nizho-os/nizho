@@ -1,9 +1,10 @@
 #!/bin/sh
 # nizho-home-network list | set <uuid> on|off | check: mark a saved network as home.
 #
-# A home network uses the firewall zone "nizho-home" instead of the default "nizho". The two zones have the
-# same rules until the user turns on phone linking or remote login: those open their ports in "nizho-home"
-# only, so they never open on café Wi-Fi or any other network not marked home (see docs/HOME-NETWORKS-PLAN.md).
+# A home network uses the firewall zone "nizho-home" instead of the default "nizho". It also lets in the messages
+# by which printers and other devices are found (mDNS). When the user turns on phone linking or remote login, those
+# open their ports in "nizho-home" only, so they never open on café Wi-Fi or any other network not marked home (see
+# docs/HOME-NETWORKS-PLAN.md).
 #
 # list  any user. One line per saved Wi-Fi or wired connection this computer joins (not one it shares), tab-separated: uuid, type (wifi|ethernet),
 #       home (yes|no), active (yes|no), can be home, counts, name. The name is last because it may contain

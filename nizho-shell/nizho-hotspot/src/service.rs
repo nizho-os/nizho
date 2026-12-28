@@ -9,6 +9,7 @@ use crate::nm::{Change, Device, Nm, Sleep};
 use crate::secret::Password;
 use crate::Error;
 use futures_util::StreamExt;
+use nizho_shell_common::bus::answers;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -562,6 +563,7 @@ pub async fn run<C: Clock>(session: Connection, system: Connection, deps: Deps<C
         book: deps.book.clone(), blocked: deps.blocked.clone(), held: deps.held.clone(), known: Default::default(), busy: busy.clone(),
     };
     session.object_server().at(PATH, hotspot).await.map_err(|_| Error::Bus("the session bus"))?;
+    answers(&session).await.map_err(|_| Error::Bus("the session bus"))?;
     let flags = zbus::fdo::RequestNameFlags::DoNotQueue;
     session.request_name_with_flags(BUS_NAME, flags.into()).await.map_err(|_| Error::Bus("the session bus (the hotspot service is already running)"))?;
 

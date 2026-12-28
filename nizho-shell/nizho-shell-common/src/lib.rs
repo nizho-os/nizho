@@ -2,6 +2,8 @@
 mod announce;
 #[cfg(feature = "adw")]
 pub mod app;
+#[cfg(feature = "bus")]
+pub mod bus;
 pub mod commit_identity;
 pub mod disk_unlock;
 pub mod dns;
@@ -11,6 +13,7 @@ pub mod focus;
 #[cfg(feature = "gtk")]
 pub mod gesture_art;
 pub mod gestures;
+pub mod left_out;
 #[cfg(feature = "gtk")]
 pub mod a11y;
 #[cfg(feature = "adw")]
@@ -53,7 +56,7 @@ pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address fo
 pub const COMPUTER_NAME_WORDS: &str = "Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.";
 
 /// The same for "Firewall". Said through `send_port::rejects`.
-pub const FIREWALL_WORDS: &str = "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on. A port opened with another program can stay open.";
+pub const FIREWALL_WORDS: &str = "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on. A port opened with another program can stay open. At home it also lets in the messages by which printers and other devices are found.";
 
 #[cfg(test)]
 mod plain_text_tests {

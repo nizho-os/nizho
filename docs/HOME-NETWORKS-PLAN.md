@@ -14,7 +14,8 @@ that needs an open port opens it only on networks the user marks as *home*, neve
 ## Design
 
 1. **A second zone, `nizho-home`** (`/usr/lib/firewalld/zones/nizho-home.xml`): the same as `nizho`
-   (REJECT, `dhcpv6-client`). Phone link and remote login add their service to this zone only.
+   (REJECT, `dhcpv6-client`), plus `mdns` since 27 December 2026, so that printers are found. Phone link and
+   remote login add their service to this zone only.
 2. **Marking a network as home.** Each saved connection on Settings › Wi-Fi has a
    "Home network" switch. Wi-Fi without a password (or with WEP) can't be marked: anyone nearby
    could copy it. One that is marked already, or loses its password later, is unmarked when a connection
@@ -34,8 +35,8 @@ that needs an open port opens it only on networks the user marks as *home*, neve
    second switch with its own warning. Optional "Turn off after 1 hour" (a transient timer).
    Keys: Settings shows `~/.ssh/authorized_keys` count and a "Add a key…" field.
 5. **nizhod.** `only_zone_active` accepts `nizho` and `nizho-home`. `restrictive_zone` gets the
-   allowed set per zone: `nizho` = {dhcpv6-client}; `nizho-home` = {dhcpv6-client} + kdeconnect
-   iff phone on + ssh iff remote login on (flag file `/etc/nizho/remote-login`). Anything else in
+   allowed set per zone: `nizho` = {dhcpv6-client}; `nizho-home` = {dhcpv6-client}, mdns (may be
+   missing) + kdeconnect iff phone on + ssh iff remote login on (flag file `/etc/nizho/remote-login`). Anything else in
    either zone is drift and is removed, as today.
 6. **Honest status.** The pill and dashboard count a scoped exception separately:
    "6 of 6 settings in place · phone link on at home". Never "6 of 6" with a protection off.

@@ -220,6 +220,106 @@ Item {
             desk.width = 1366; desk.height = 720; keeper.size = "1366x768"
             tryCompare(keeper, "settling", false, 5000)
         }
+        function test_the_places_are_kept_again_after_the_dot_style() {
+            // The desktop starts while the Dot style's tiles are there, and they leave later.
+            var c = put(1, 16, 16), tile = put(2, 480, 80)
+            keeper = null; show(1440, 900); plasma.stop()
+            var dot = true
+            var saved = JSON.stringify({ sizes: { "1440x900": { at: 1, cards: { "1": [0, 16, 16, 160, 160] } } } })
+            keeper = making.createObject(screen, { size: "1440x900", saved: saved, ours: function () { return !dot } })
+            wait(500)
+            dot = false; tile.parent = null; tile.destroy()
+            wait(800); writes = 0
+            c.x = 192
+            tryCompare(tc, "writes", 1, 2000)
+            compare(Places.parse(keeper.saved).sizes["1440x900"].cards["1"], [0, 192, 16, 160, 160])
+        }
+        // Plasma starts with the Dot style's tiles on the desktop and the widgets where they stand by then; the tiles
+        // leave later. sizes: what was written down before.
+        function backFromDot(w, h, sizes) {
+            var there = desk.all(), tile = put(99, 480, 560), dot = true, plain = JSON.stringify({ sizes: sizes })
+            keeper = null; show(w, h); plasma.stop()
+            keeper = making.createObject(screen, { size: w + "x" + h, saved: plain, ours: function () { return !dot } })
+            wait(500)
+            compare(Places.parse(keeper.saved), { sizes: Places.parse(plain).sizes, missed: true })
+            dot = false; tile.parent = null; tile.destroy()
+            tryVerify(function () { return !keeper.settling }, 2000)
+            wait(800)
+            verify(!Places.parse(keeper.saved).missed)
+            return there.map(at)
+        }
+        function test_the_tiles_leave_before_this_has_looked() {
+            // Going back starts Plasma anew and takes the tiles away at once.
+            var c = put(1, 16, 16), dot = false
+            keeper = null; show(1440, 900); plasma.stop()
+            var saved = JSON.stringify({ sizes: { "1440x900": { at: 1, cards: { "1": [0, 16, 16, 160, 160] } } } })
+            keeper = making.createObject(screen, { size: "1440x900", saved: saved, ours: function () { return !dot } })
+            tryVerify(function () { return !keeper.settling }, 2000)
+            dot = true
+            var tile = put(99, 480, 560)
+            wait(800)
+            saved = keeper.saved; keeper.destroy()
+            c.x = 960; c.y = 400; tile.parent = null; tile.destroy()
+            keeper = making.createObject(screen, { size: "1440x900", saved: saved })
+            tryVerify(function () { return !keeper.settling }, 2000)
+            compare(at(c), "960,400,160,160")
+            // The next start leaves it there too.
+            keeper.destroy(); c.x = 968
+            keeper = making.createObject(screen, { size: "1440x900", saved: keeper.saved })
+            tryVerify(function () { return !keeper.settling }, 2000)
+            compare(at(c), "960,400,160,160")
+        }
+        function test_a_widget_moved_in_the_dot_style_stays_there() {
+            var old = { "1920x1080": { at: 1, cards: { "1": [0, 32, 32, 160, 160] } },
+                        "1440x900": { at: 2, cards: { "1": [0, 16, 16, 160, 160], "2": [0, 192, 16, 160, 160] } } }
+            put(1, 960, 400); put(2, 192, 16)
+            compare(backFromDot(1440, 900, old), ["960,400,160,160", "192,16,160,160"])
+            // Written down for this screen only.
+            var kept = Places.parse(keeper.saved).sizes
+            compare(kept["1440x900"].cards["2"], [0, 192, 16, 160, 160])
+            compare(kept["1440x900"].cards["1"].slice(1, 3), [1440 - 960 - 160, 852 - 99 - 400 - 160])
+            compare(kept["1920x1080"].cards, { "1": [0, 32, 32, 160, 160] })
+        }
+        function test_the_top_bar_comes_later_than_the_widgets() {
+            // Plasma starts with a desktop as high as the screen; the bar takes its part half a second later.
+            var c = put(1, 1224, 568)
+            keeper = null; desk.width = 1440; desk.height = 900; plasma.stop()
+            keeper = making.createObject(screen, { size: "1440x900", saved: JSON.stringify({ missed: true, sizes: {
+                "1440x900": { at: 1, cards: { "1": [3, 256, 189, 160, 160] } } } }) })
+            wait(800)
+            desk.height = 864
+            tryVerify(function () { return !keeper.settling }, 2000)
+            compare(at(c), "1224,568,160,160")
+            compare(Places.parse(keeper.saved), { sizes: { "1440x900": { at: 2, cards: { "1": [3, 56, 37, 160, 160] } } } })
+        }
+        function test_two_that_changed_places_in_the_dot_style() {
+            put(1, 192, 16); put(2, 16, 16)
+            compare(backFromDot(1440, 900, { "1440x900": { at: 1, cards: { "1": [0, 16, 16, 160, 160], "2": [0, 192, 16, 160, 160] } } }),
+                    ["192,16,160,160", "16,16,160,160"])
+        }
+        function test_moved_in_the_dot_style_on_a_screen_without_places() {
+            // The places there were worked out from another screen, and none was written down.
+            put(1, 640, 304); put(2, 16, 192)
+            compare(backFromDot(1920, 1080, { "1440x900": { at: 1, cards: { "1": [0, 16, 16, 160, 160], "2": [0, 16, 192, 160, 160] } } }),
+                    ["640,304,160,160", "16,192,160,160"])
+            verify(Places.parse(keeper.saved).sizes["1920x1080"])
+        }
+        function test_nothing_moved_in_the_dot_style() {
+            // Plasma rounds a place to its own cells when it starts.
+            var old = { "1440x900": { at: 1, cards: { "1": [3, 16, 16, 160, 160], "2": [0, 16, 16, 160, 160] } } }
+            put(1, 1264, 576); put(2, 16, 16)
+            compare(backFromDot(1440, 900, old), ["1264,577,160,160", "16,16,160,160"])
+            compare(Places.parse(keeper.saved).sizes, old)
+        }
+        function test_a_screen_first_seen_in_the_dot_style() {
+            // Plasma took the places of the larger screen over, from the top left, and moved the last one in.
+            var old = { "1920x1080": { at: 1, cards: { "1": [1, 16, 16, 160, 160], "2": [0, 16, 16, 160, 160], "3": [0, 16, 720, 160, 160] } } }
+            put(1, 1120, 16); put(2, 16, 16); put(3, 16, 592)
+            var now = backFromDot(1280, 800, old)
+            compare(now.slice(0, 2), ["1104,16,160,160", "16,16,160,160"])
+            verify(desk.all()[2].y + 160 <= 752 - 99, now[2])
+            compare(Places.parse(keeper.saved).sizes, old)
+        }
         function test_a_lower_area_moves_the_bottom_group() {
             var low = put(1, 16, 577), high = put(2, 16, 16)
             start(1440, 900)

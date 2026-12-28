@@ -10,10 +10,14 @@ default = []
 gtk = ["dep:gtk4"]
 # `adw` adds follow_look() for libadwaita apps.
 adw = ["gtk", "dep:libadwaita"]
+# `bus` adds bus::answers() for services that serve an object on D-Bus.
+bus = ["dep:zbus", "dep:tokio"]
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_14"], optional = true }
 libadwaita = { version = "0.7", optional = true }
+zbus = { version = "5", features = ["tokio"], optional = true }
+tokio = { version = "1", features = ["time"], optional = true }
 
 [[example]]
 name = "motion_probe"

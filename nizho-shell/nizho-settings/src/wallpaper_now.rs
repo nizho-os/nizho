@@ -9,11 +9,16 @@ use gtk4::{gio, glib, prelude::*};
 
 const DYNAMIC: &str = "com.github.zzag.dynamic";
 const RIBBON_FILE: &str = "/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif";
+const EMERALD_FILE: &str = "/usr/share/wallpapers/Nizho-Ribbon/contents/images/emerald-waves.avif";
+/// After the Ribbon's address: Emerald Waves, as nizho-wallpaper names it.
+const EMERALD_MARK: &str = "#emerald";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Now {
     /// The Ribbon that changes through the day.
     Ribbon,
+    /// Emerald Waves, the picture of the dark look.
+    Emerald,
     /// A picture's file, or the folder of a wallpaper package.
     Picture(String),
     /// A slide show, a plain colour or another kind.
@@ -44,16 +49,48 @@ pub fn now(recorded: Option<(SystemTime, Now)>) -> Now {
     newest([desktop, recorded, SET_HERE.with(|s| s.borrow().clone())])
 }
 
+/// Whether the picture on the desktop is one Nizho set, so that it changes with the look, and not one picked in
+/// Plasma's own page: nizho-wallpaper notes beside it which one it set.
+pub fn set_by_nizho() -> bool {
+    std::fs::read_to_string(plasma_file()).is_ok_and(|text| noted(&text))
+}
+
+fn noted(text: &str) -> bool {
+    match main_desktop(text) {
+        Some((DYNAMIC, Some(image), note)) => note == Some(image),
+        _ => false,
+    }
+}
+
 /// The most recent of what is known. Of two at the same moment the first counts.
 fn newest(known: [Option<(SystemTime, Now)>; 3]) -> Now {
     known.into_iter().flatten().reduce(|a, b| if b.0 > a.0 { b } else { a }).map_or(Now::Unknown, |k| k.1)
 }
 
-/// The wallpaper in plasma-org.kde.plasma.desktop-appletsrc: that of the main screen, else of the first desktop.
+/// The wallpaper in plasma-org.kde.plasma.desktop-appletsrc.
 fn on_desktop(text: &str) -> Now {
+    let Some((plugin, image, _)) = main_desktop(text) else { return Now::Unknown };
+    if plugin == DYNAMIC && image.is_some_and(|i| i.ends_with(EMERALD_MARK)) {
+        return Now::Emerald;
+    }
+    let image = image.map(plain_path).unwrap_or_default();
+    match plugin {
+        DYNAMIC if image.is_empty() || image == RIBBON_FILE => Now::Ribbon,
+        DYNAMIC if image == EMERALD_FILE => Now::Emerald,
+        // No picture named: Plasma shows its theme's own.
+        "" | "org.kde.image" if image.is_empty() => Now::Other,
+        DYNAMIC | "org.kde.image" => Now::Picture(image),
+        "" => Now::Unknown,
+        _ => Now::Other,
+    }
+}
+
+/// Of the main screen's desktop, else of the first: the wallpaper plugin, its picture and nizho-wallpaper's
+/// note.
+fn main_desktop(text: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
     let mut group = "";
     let mut desktops: Vec<(&str, bool, &str)> = Vec::new();   // group, on the main screen, wallpaper plugin
-    let mut images = std::collections::HashMap::new();
+    let (mut images, mut notes) = (std::collections::HashMap::new(), std::collections::HashMap::new());
     let mut is_desktop = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -76,19 +113,13 @@ fn on_desktop(text: &str) -> Now {
                 is_desktop = false;
             }
             "Image" => { images.insert(group, value); }
+            "NizhoDefault" => { notes.insert(group, value); }
             _ => {}
         }
     }
-    let Some((group, _, plugin)) = desktops.iter().find(|d| d.1).or(desktops.first()) else { return Now::Unknown };
-    let image = images.get(format!("{group}[Wallpaper][{plugin}][General]").as_str()).map(|v| plain_path(v)).unwrap_or_default();
-    match *plugin {
-        DYNAMIC if image.is_empty() || image == RIBBON_FILE => Now::Ribbon,
-        // No picture named: Plasma shows its theme's own.
-        "" | "org.kde.image" if image.is_empty() => Now::Other,
-        DYNAMIC | "org.kde.image" => Now::Picture(image),
-        "" => Now::Unknown,
-        _ => Now::Other,
-    }
+    let (group, _, plugin) = *desktops.iter().find(|d| d.1).or(desktops.first())?;
+    let settings = format!("{group}[Wallpaper][{plugin}][General]");
+    Some((plugin, images.get(settings.as_str()).copied(), notes.get(settings.as_str()).copied()))
 }
 
 /// `file:///a/my%20picture/` as `/a/my picture`.
@@ -132,6 +163,24 @@ mod tests {
         assert_eq!(on_desktop(&desktop(DYNAMIC, &format!("Image=file://{RIBBON_FILE}\nManualLatitude=13.08"))), Now::Ribbon);
         assert_eq!(on_desktop(&desktop(DYNAMIC, "ManualLatitude=13.08")), Now::Ribbon);
         assert_eq!(on_desktop(&desktop(DYNAMIC, "Image=file:///home/a/other.avif")), Now::Picture("/home/a/other.avif".into()));
+    }
+
+    #[test]
+    fn emerald_waves_is_told_from_the_ribbon() {
+        assert_eq!(on_desktop(&desktop(DYNAMIC, &format!("Image=file://{RIBBON_FILE}#emerald"))), Now::Emerald);
+        assert_eq!(on_desktop(&desktop(DYNAMIC, &format!("Image=file://{EMERALD_FILE}"))), Now::Emerald);
+    }
+
+    #[test]
+    fn only_a_noted_picture_is_nizhos_own() {
+        let (ribbon, emerald) = (format!("file://{RIBBON_FILE}"), format!("file://{RIBBON_FILE}#emerald"));
+        assert!(noted(&desktop(DYNAMIC, &format!("Image={ribbon}\nNizhoDefault={ribbon}"))));
+        assert!(noted(&desktop(DYNAMIC, &format!("Image={emerald}\nNizhoDefault={emerald}"))));
+        // The Ribbon picked in Plasma's page in the dark look, and one without a note.
+        assert!(!noted(&desktop(DYNAMIC, &format!("Image={ribbon}\nNizhoDefault={emerald}"))));
+        assert!(!noted(&desktop(DYNAMIC, &format!("Image={ribbon}"))));
+        assert!(!noted(&desktop("org.kde.image", "Image=file:///home/a/b.jpg")));
+        assert!(!noted(""));
     }
 
     #[test]

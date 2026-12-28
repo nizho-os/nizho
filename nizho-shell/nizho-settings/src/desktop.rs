@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub const WHEEL_FILE: &str = "nizho-wheel.desktop";
+
 /// A program Nizho starts at sign-in through an XDG autostart file.
 pub struct Auto {
     /// The autostart file name, the same in /etc/xdg/autostart and ~/.config/autostart.
@@ -39,7 +41,7 @@ pub const AUTOSTARTS: &[Auto] = &[
         own_file: Some("[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec=/usr/bin/nizho-privacy-tray\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n"),
     },
     Auto {
-        file: "nizho-wheel.desktop",
+        file: WHEEL_FILE,
         title: "Format wheel",
         subtitle: "For converting and editing files. Off, it does not run or start at sign-in.",
         start: &["nizho-wheel"],

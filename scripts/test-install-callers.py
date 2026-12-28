@@ -3,11 +3,12 @@
 
     python3 -I scripts/test-install-callers.py
 
-Without those options apply stops with its usage text (exit 2). The live ISO's test (scripts/live-iso/run.sh) is
+Without those options apply stops with its usage text (exit 2). The live ISO's test (scripts/live-iso) is
 the only automatic install onto a disk, and its workflow does not run on a push to main. Nothing is installed here.
 """
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -42,7 +43,8 @@ class Callers(unittest.TestCase):
         want = needed()
         self.assertEqual(want, ["--plan", "--disk", "--size", "--mode", "--encrypt"])
         found = list(calls())
-        self.assertIn("scripts/live-iso/run.sh", [place for place, _ in found])
+        for script in ("run.sh", "whole-disk.sh"):
+            self.assertIn(f"scripts/live-iso/{script}", [place for place, _ in found])
         for place, call in found:
             with self.subTest(place=place):
                 self.assertEqual([o for o in want if not re.search(rf"{o}(?![a-z-])", call)], [], call)
@@ -62,6 +64,27 @@ class Callers(unittest.TestCase):
         self.assertEqual(self.words("85899345920", "", "shared"), plain + ["--shares", "/dev/vda1"])
         odd = "WD 1; $(x) 'y'"
         self.assertEqual(self.words("85899345920", odd, "new"), plain + ["--serial", odd])
+
+    def test_a_stopped_install_is_named_before_a_missing_key(self):
+        """27 December 2026: an install that stopped while partitioning was reported as a missing TPM key."""
+        text = (ROOT / "scripts/live-iso/whole-disk.sh").read_text()
+        block = re.search(r'^if \[ "\$ENC" = yes \]; then\n  if grep -rqF -e "\$PIN".*?(?=^if grep -q "verify FAILED")', text, re.S | re.M)
+        self.assertIsNotNone(block, "whole-disk.sh does not look at the install log")
+
+        def said(rc, log):
+            with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as w:
+                Path(d, "install.log").write_text(log)
+                Path(d, "window.err").write_text("Device or resource busy")
+                script = 'fail() { echo "$1"; exit 1; }\npass() { :; }\n' + block[0] + "echo fine"
+                Path(w, "recovery-key").write_text("cbdefghi-jklnrtuv")
+                env = {"PATH": "/usr/bin:/bin", "BASE": "window", "ENC": "yes", "PIN": "482915", "OUT": d, "W": w, "rc": str(rc)}
+                return subprocess.run(["bash", "-euc", script], env=env, capture_output=True, text=True).stdout.strip()
+
+        tried = "$ NEWPIN=… systemd-cryptenroll --tpm2-with-pin=yes /dev/vdb3\n"
+        self.assertEqual(said(1, "== partition\n"), "the install did not go as expected (exit 1): Device or resource busy")
+        self.assertEqual(said(0, tried), "no TPM key with a PIN was added")
+        self.assertEqual(said(0, tried + "added a TPM key that needs the PIN (bound to PCR 7)\n"), "fine")
+        self.assertEqual(said(1, "482915\n"), "the PIN is in the install log")
 
 
 if __name__ == "__main__":

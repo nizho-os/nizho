@@ -4,6 +4,11 @@ on:
   push:
     paths:
       - "scripts/test-build-context.py"
+      - "system/build/**"
+      - "scripts/test-left-out-parts.py"
+      - "scripts/test-left-out-issues.py"
+      - "scripts/test-wallpaper-still.py"
+      - "system/nizho-wallpaper-still"
       - "scripts/test-dot-wallpaper.py"
       - "scripts/test-dot-style.py"
       - "desktop/NizhoDot.colors"
@@ -12,10 +17,17 @@ on:
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
+      - "scripts/test-downloads.py"
+      - "downloads/**"
+      - ".github/workflows/downloads.yml"
+      - "VERSION"
+      - "scripts/test-version.py"
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/release/**"
       - "scripts/test-release.py"
+      - "scripts/test-attestation.py"
+      - "docs/BUILD-ATTESTATION.md"
       - "scripts/start-test/**"
       - "scripts/test-start-test.py"
       - "scripts/live-iso/qmp.py"
@@ -39,6 +51,7 @@ on:
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
+      - ".github/workflows/live-iso.yml"
       - ".github/workflows/pages.yml"
       - "nizhod/**"
       - "nizho-pulse/**"
@@ -54,6 +67,9 @@ on:
       - "scripts/test-send-quick.py"
       - "scripts/quick-vectors.py"
       - "scripts/quick_phone.py"
+      - "desktop/screen-saver/**"
+      - "system/systemd/nizho-screen-saver.service"
+      - "scripts/test-screen-saver-*.py"
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
@@ -162,6 +178,14 @@ on:
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
+      - "scripts/test-start-handover.py"
+      - "desktop/first-picture/**"
+      - "desktop/wallpapers/dynamic/**"
+      - "scripts/test-first-picture.py"
+      - "scripts/test-qml-cache.py"
+      - "scripts/make-qml-cache.sh"
+      - "system/nizho-logo-end"
+      - "system/systemd/**"
       - "system/plasma-env/nizho-wallpaper.sh"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
@@ -175,7 +199,7 @@ on:
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
-      - "scripts/live-iso/run.sh"
+      - "scripts/live-iso/**"
       - "nizho-install/src/main.rs"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
@@ -264,6 +288,11 @@ on:
   pull_request:
     paths:
       - "scripts/test-build-context.py"
+      - "system/build/**"
+      - "scripts/test-left-out-parts.py"
+      - "scripts/test-left-out-issues.py"
+      - "scripts/test-wallpaper-still.py"
+      - "system/nizho-wallpaper-still"
       - "scripts/test-dot-wallpaper.py"
       - "scripts/test-dot-style.py"
       - "desktop/NizhoDot.colors"
@@ -272,10 +301,17 @@ on:
       - "scripts/copy-map.py"
       - ".containerignore"
       - "cosign.pub"
+      - "scripts/test-downloads.py"
+      - "downloads/**"
+      - ".github/workflows/downloads.yml"
+      - "VERSION"
+      - "scripts/test-version.py"
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/release/**"
       - "scripts/test-release.py"
+      - "scripts/test-attestation.py"
+      - "docs/BUILD-ATTESTATION.md"
       - "scripts/start-test/**"
       - "scripts/test-start-test.py"
       - "scripts/live-iso/qmp.py"
@@ -299,6 +335,7 @@ on:
       - "desktop/clipboard/**"
       - "scripts/test-clipboard-popup.py"
       - ".github/workflows/image.yml"
+      - ".github/workflows/live-iso.yml"
       - ".github/workflows/pages.yml"
       - "nizhod/**"
       - "nizho-pulse/**"
@@ -314,6 +351,9 @@ on:
       - "scripts/test-send-quick.py"
       - "scripts/quick-vectors.py"
       - "scripts/quick_phone.py"
+      - "desktop/screen-saver/**"
+      - "system/systemd/nizho-screen-saver.service"
+      - "scripts/test-screen-saver-*.py"
       - "system/nizho-oobe-apply"
       - "system/nizho-firstboot"
       - "system/nizho-plasma-firstrun"
@@ -422,6 +462,14 @@ on:
       - "scripts/test-shell-run.py"
       - "scripts/test-nizho-wallpaper.py"
       - "scripts/test-first-wallpaper.py"
+      - "scripts/test-start-handover.py"
+      - "desktop/first-picture/**"
+      - "desktop/wallpapers/dynamic/**"
+      - "scripts/test-first-picture.py"
+      - "scripts/test-qml-cache.py"
+      - "scripts/make-qml-cache.sh"
+      - "system/nizho-logo-end"
+      - "system/systemd/**"
       - "system/plasma-env/nizho-wallpaper.sh"
       - "system/nizho-wallpaper"
       - "system/nizho-kalendarac-if-used"
@@ -435,7 +483,7 @@ on:
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
-      - "scripts/live-iso/run.sh"
+      - "scripts/live-iso/**"
       - "nizho-install/src/main.rs"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
@@ -537,8 +585,14 @@ jobs:
           cosign-release: v2.4.1
       - name: Test image signing and verification
         run: python3 -I scripts/test-signing.py
+      - name: Test the check of the published installer
+        run: python3 -I scripts/test-downloads.py
+      - name: Test that the version is written in one place
+        run: python3 -I scripts/test-version.py
       - name: Test when an update is published, put back or paused, against a made-up registry
         run: python3 -I scripts/test-release.py
+      - name: Test that the public build record names the image that was built, signed and started
+        run: python3 -I scripts/test-attestation.py
       - name: Test that the start test stops a broken image, with a made-up machine
         run: shellcheck scripts/start-test/guest-facts.sh scripts/start-test/install-disk.sh && python3 -I scripts/test-start-test.py
       - name: Test the Meta+D Show Desktop that keeps the dock
@@ -552,6 +606,14 @@ jobs:
         run: python3 -I scripts/test-crest-cover.py
       - name: Test that old dock pins are renamed so one app shows one icon
         run: python3 -I scripts/test-dock-start.py
+      - name: Check that the desktop's QML is compiled into the image, last
+        run: shellcheck scripts/make-qml-cache.sh && python3 -I scripts/test-qml-cache.py
+      - name: Test which picture is shown until the desktop has loaded
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y gcc libwayland-dev libwayland-bin wayland-protocols libjpeg-dev libpng-dev
+          shellcheck desktop/first-picture/build.sh desktop/first-picture/make-pictures.sh && python3 -I scripts/test-first-picture.py
+      - name: Check that the logo stays until the desktop draws
+        run: shellcheck system/nizho-logo-end && python3 -I scripts/test-start-handover.py
       - name: Test the dock switch (Ribbon or Classic, positions, fallback once per sign-in)
         run: shellcheck system/nizho-dock-switch && sh -n system/nizho-dock-switch && python3 -I scripts/test-dock-switch.py
       - name: Test that the Ribbon Dock takes the spaces switcher out of the top bar and Classic puts it back
@@ -568,6 +630,12 @@ jobs:
         run: python3 -I scripts/test-plain-names.py
       - name: Test the check that the image's Plasma modules have the names the menu uses
         run: python3 -I scripts/test-plasma-api.py
+      - name: Test that a part that does not fit is left out whole and the build goes on
+        run: >-
+          shellcheck system/build/nizho-part system/build/leave-out.sh system/build/check-dot-imports system/build/fedora-changes desktop/crystal-dock/build-rpm.sh
+          && python3 -I scripts/test-left-out-parts.py && python3 -I scripts/test-left-out-issues.py
+      - name: Test the still wallpaper of a version without the moving one
+        run: shellcheck system/nizho-wallpaper-still && python3 -I scripts/test-wallpaper-still.py
       - name: Test that the repository layout matches what the image build copies
         run: python3 -I scripts/test-build-context.py
       - name: Test that the start-up menu lists Windows right after Nizho
@@ -920,3 +988,10 @@ jobs:
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
         run: NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit python3 scripts/test-edit-window.py
+      - name: Build the screen saver's picture from shaders that match their sources
+        # The .qsb files are built by hand (build-shaders.sh), which also writes the checksums of both.
+        # Its picture, overlay, gate and idle tests need a running KWin: docs/TESTING.md.
+        run: |
+          (cd desktop/screen-saver && sha256sum --check --strict --quiet shaders.sha256)
+          dnf install -y -q libkscreen-devel
+          cmake -S desktop/screen-saver -B /tmp/saver-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/saver-build -j"$(nproc)"

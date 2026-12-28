@@ -1,6 +1,6 @@
 #!/bin/bash
-# nizho-wallpaper — set the Nizho desktop wallpaper, including the dynamic one
-# (the Ribbon artwork that changes through the day). Runs as the user inside
+# nizho-wallpaper — set the Nizho desktop wallpaper: the Ribbon that changes
+# through the day in Light, Emerald Waves in Dark. Runs as the user inside
 # their Plasma session; changes only that user's desktop settings.
 #
 #   nizho-wallpaper coords                    print "LAT LON": the chosen place, else the time zone
@@ -9,10 +9,11 @@
 #   nizho-wallpaper place                     print the chosen place's name, then "LAT LON" (exit 1: none)
 #   nizho-wallpaper place set LAT LON NAME    use this place for sunrise and sunset, then location
 #   nizho-wallpaper place clear               go back to the time zone, then location
-#   nizho-wallpaper apply [--force] light|dark
+#   nizho-wallpaper apply [--force] light|dark  the wallpaper that goes with the look
+#   nizho-wallpaper pick ribbon|emerald       one of the two chosen by hand: it stays when the look changes
 #   nizho-wallpaper lock                      give the lock screen the desktop's picture, unless the user chose its own
 #   nizho-wallpaper lock status               print "desktop" or the lock screen's own picture, then the desktop's picture
-#   nizho-wallpaper lock desktop [PICTURE]    show the desktop's picture (ribbon, a file) from now on
+#   nizho-wallpaper lock desktop [PICTURE]    show the desktop's picture (ribbon, emerald, a file) from now on
 #   nizho-wallpaper lock follow PICTURE       the desktop's picture changed: the same, if it follows the desktop
 #   nizho-wallpaper lock own file:///PATH     show this picture from now on
 #   nizho-wallpaper reveal [on|off]           the Ribbon opening after a start (no argument: print it)
@@ -31,11 +32,16 @@
 # settings are left alone until they choose a place in Settings.
 #
 # Without --force, apply keeps a wallpaper the user picked, and only replaces
-# one that is still a Nizho default. NIZHO_WALLPAPER_DRY_RUN=1 works like
-# --print-js.
+# one that is still a Nizho default. The desktop's own settings say which it is:
+# NizhoDefault names the file we set there, and a file picked in Plasma's own
+# dialog is another one. NIZHO_WALLPAPER_DRY_RUN=1 works like --print-js.
 set -u
 
 AVIF=/usr/share/wallpapers/Nizho-Ribbon/contents/images/dynamic.avif
+# Emerald Waves is the file emerald-waves.avif beside it. Its name in the settings is the Ribbon's with a mark, which
+# patch-location.py turns into the file: a version of the system without that file, after a rollback, then shows
+# the Ribbon instead of an error.
+EMERALD=$AVIF#emerald
 PLUGIN_DIR=${NIZHO_WALLPAPER_PLUGIN_DIR:-/usr/share/plasma/wallpapers/com.github.zzag.dynamic}
 STAMP=${HOME:-}/.config/nizhowallpaperrc
 APPLETSRC=${HOME:-}/.config/plasma-org.kde.plasma.desktop-appletsrc
@@ -47,8 +53,36 @@ DRY=${NIZHO_WALLPAPER_DRY_RUN:-0}
 if [ "${1:-}" = "--print-js" ]; then DRY=1; shift; fi
 [ "$DRY" = 1 ] || DRY=0
 
+# The file:// address of the wallpaper that goes with a look. This is the only place that says so.
+default_for() {
+    if [ "$1" = light ]; then echo "file://$AVIF"; else echo "file://$EMERALD"; fi
+}
+
+# The same as "ribbon" or "emerald", as the lock commands and Settings name them.
+kind_of() {
+    case "$1" in "file://$AVIF") echo ribbon ;; "file://$EMERALD"|"file://${AVIF%/*}/emerald-waves.avif") echo emerald ;; *) printf '%s\n' "$1" ;; esac
+}
+
+current_look() {
+    if [ "$(cat "${HOME:-}/.config/nizho-look" 2>/dev/null)" = light ]; then echo light; else echo dark; fi
+}
+
+# A wallpaper the user picked, recorded by Settings. Empty or one of the Nizho defaults means not picked. The
+# Ribbon or Emerald Waves picked by hand is recorded as "ribbon" or "emerald", which is not a default either.
+picked_in_settings() {
+    case "$(cat "${HOME:-}/.config/nizho/wallpaper" 2>/dev/null || true)" in
+        ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-Light*|/usr/share/wallpapers/Nizho-Dark*|/usr/share/wallpapers/Nizho-Dot-*) return 1 ;;
+    esac
+}
+
+# 1 until "prepare" has been through the settings of an account from before NizhoDefault: there the Ribbon
+# without that note is what we set.
+before_notes() {
+    if [ "$(kreadconfig6 --file "$STAMP" --group Default --key Noted 2>/dev/null)" = true ]; then echo 0; else echo 1; fi
+}
+
 usage() {
-    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark | apply-image PATH" >&2
+    echo "usage: nizho-wallpaper coords | location | prepare | lock [status | desktop [PICTURE] | follow PICTURE | own URI] | reveal [on|off] | place [set LAT LON NAME | clear] | apply [--force] light|dark | pick ribbon|emerald | apply-image PATH" >&2
     exit 2
 }
 
@@ -190,14 +224,28 @@ location_js() {
     printf '\n'
 }
 
-# The rule of location_js, for the settings file Plasma reads when it starts: print the file $1
-# with $2 $3 as coordinates wherever the dynamic wallpaper holds ours ($4 $5) or none. Desktops
-# with automatic location, coordinates typed by hand or another wallpaper come out unchanged.
+# The rules of location_js and apply_js, for the settings file Plasma reads when it starts: print the
+# file $1 with $2 $3 as coordinates (empty: no place known) wherever the dynamic wallpaper holds ours
+# ($4 $5) or none, and with the picture $6 (empty: leave it) wherever it holds one we set. $7 as from
+# before_notes. Desktops with automatic location, coordinates typed by hand, a picture chosen by the
+# user or another wallpaper come out unchanged.
 saved_settings() {
-    LC_ALL=C awk -v lat="$2" -v lon="$3" -v olat="$4" -v olon="$5" '
+    LC_ALL=C awk -v lat="$2" -v lon="$3" -v olat="$4" -v olon="$5" -v want="$6" -v old="$7" -v ribbon="file://$AVIF" '
         function near(a, b) { return a - b < 0.005 && b - a < 0.005 }
+        function picture(   i, img, note) {
+            for (i = 1; i <= n; i++) {
+                if (line[i] ~ /^Image=/) img = substr(line[i], 7)
+                else if (line[i] ~ /^NizhoDefault=/) note = substr(line[i], 14)
+            }
+            if (want == "" || img == "" || !(note == img || (old && note == "" && img == ribbon)) || (img == want && note == want)) return
+            for (i = 1; i <= n; i++) {
+                if (line[i] ~ /^Image=/) line[i] = "Image=" want (note == "" ? "\nNizhoDefault=" want : "")
+                else if (line[i] ~ /^NizhoDefault=/) line[i] = "NizhoDefault=" want
+            }
+        }
         function flush(   i, a, b, auto, locked, last, ours) {
             if (!n) return
+            picture()
             for (i = 1; i <= n; i++) {
                 if (line[i] ~ /^ManualLatitude=/) a = substr(line[i], 16) + 0
                 else if (line[i] ~ /^ManualLongitude=/) b = substr(line[i], 17) + 0
@@ -205,7 +253,7 @@ saved_settings() {
                 else if (line[i] ~ /^(Manual|AutoDetect)[A-Za-z]*\[/) locked = 1
                 if (line[i] != "") last = i
             }
-            ours = !auto && !locked && !(near(a, lat) && near(b, lon)) && ((near(a, 0) && near(b, 0)) || (near(a, olat) && near(b, olon)))
+            ours = lat != "" && !auto && !locked && !(near(a, lat) && near(b, lon)) && ((near(a, 0) && near(b, 0)) || (near(a, olat) && near(b, olon)))
             for (i = 1; i <= n; i++) {
                 if (!ours || line[i] !~ /^Manual(Latitude|Longitude)=/) print line[i]
                 if (ours && i == last) printf "ManualLatitude=%s\nManualLongitude=%s\n", lat, lon
@@ -228,11 +276,30 @@ reveal_value() {
     fi
 }
 
-# The desktop's picture, from Plasma's saved settings: "ribbon", a file, or nothing for a kind of
+# The desktop's picture, from Plasma's saved settings: "ribbon", "emerald", a file, or nothing for a kind of
 # wallpaper the lock screen is not given (a slideshow, a colour).
 desktop_picture() {
-    [ -s "$APPLETSRC" ] || { echo ribbon; return 0; }
-    awk -v ribbon="file://$AVIF" '
+    [ -s "$APPLETSRC" ] || { kind_of "$(default_for "$(current_look)")"; return 0; }
+    kind_of "$(desktop_saved)"
+}
+
+# True when that picture is one we set, so it changes with the look.
+desktop_ours() {
+    local now
+    [ -s "$APPLETSRC" ] || return 0
+    now=$(desktop_saved)
+    case "$now" in
+        "") return 1 ;;
+        "file://$AVIF"|"file://$EMERALD")
+            [ "$(desktop_saved note)" = "$now" ] || { [ "$(before_notes)" = 1 ] && [ -z "$(desktop_saved note)" ] && [ "$now" = "file://$AVIF" ]; } ;;
+        */usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Light*|*/usr/share/wallpapers/Nizho-Dark*|*/usr/share/wallpapers/Nizho-Dot-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The address of the picture on the main screen's desktop, or with "note" what NizhoDefault says there.
+desktop_saved() {
+    awk -v ribbon="file://$AVIF" -v emerald="file://$EMERALD" -v note="${1:-}" '
         /^\[/ { split($0, p, /\]\[|\[|\]/); id = p[2] == "Containments" ? p[3] : ""; part = $0; sub(/^\[Containments\]\[[0-9]+\]/, "", part); next }
         id == "" { next }
         part == "" && /^wallpaperplugin=/ { kind[id] = substr($0, 17) }
@@ -242,10 +309,12 @@ desktop_picture() {
             if (part == "[Wallpaper][org.kde.image][General]") still[id] = substr($0, 7)
             if (part == "[Wallpaper][com.github.zzag.dynamic][General]") moving[id] = substr($0, 7)
         }
+        /^NizhoDefault=/ && part == "[Wallpaper][com.github.zzag.dynamic][General]" { ours[id] = substr($0, 14) }
         END {
             for (i = 1; i <= n; i++) if (first[order[i]]) { id = order[i]; break }
-            if (i > n) { if (!n) { print "ribbon"; exit } id = order[1] }
-            if (kind[id] == "com.github.zzag.dynamic") { if (moving[id] == ribbon) print "ribbon" }
+            if (i > n) { if (!n) { print ribbon; exit } id = order[1] }
+            if (note != "") { print ours[id]; exit }
+            if (kind[id] == "com.github.zzag.dynamic") { if (moving[id] == ribbon || moving[id] == emerald || moving[id] ~ /\/Nizho-Ribbon\/contents\/images\/emerald-waves\.avif$/) print moving[id] }
             else if (kind[id] == "org.kde.image" && still[id] != "") print still[id]
         }' "$APPLETSRC"
 }
@@ -268,7 +337,7 @@ lock_follows() {
     local now
     now=$(lock_picture)
     case "$now" in
-        ""|"file://$AVIF"|file:///usr/share/wallpapers/Fedora/|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
+        ""|"file://$AVIF"|"file://$EMERALD"|file:///usr/share/wallpapers/Fedora/|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Ribbon-Night/) return 0 ;;
     esac
     [ "$now" = "$(kreadconfig6 --file "$STAMP" --group Lock --key Image 2>/dev/null)" ]
 }
@@ -278,11 +347,12 @@ lock_set() {
     [ -d "$PLUGIN_DIR" ] && [ -n "${HOME:-}" ] && [ -n "$1" ] || return 0
     [ "$DRY" = 1 ] && return 0
     mkdir -p "$HOME/.config"
-    if [ "$1" != ribbon ]; then
-        lock_still "$1" && put Lock Image "$1"
-        return
-    fi
-    lock_put Image "file://$AVIF" && lock_put FillMode 2 && lock_put AutoDetectLocation false || return 1
+    case "$1" in
+        ribbon) c=$AVIF ;;
+        emerald) c=$EMERALD ;;
+        *) lock_still "$1" && put Lock Image "$1"; return ;;
+    esac
+    lock_put Image "file://$c" && lock_put FillMode 2 && lock_put AutoDetectLocation false || return 1
     if c=$(coords); then
         lock_put ManualLatitude "${c% *}" && lock_put ManualLongitude "${c#* }" || return 1
     fi
@@ -308,7 +378,7 @@ cmd_lock() {
             [ $# -eq 1 ] || usage
             if lock_follows; then echo desktop; else lock_picture; fi
             now=$(desktop_picture); echo "${now:-other}" ;;
-        desktop) [ $# -le 2 ] || usage; now=${2:-$(desktop_picture)}; lock_set "${now:-ribbon}" ;;
+        desktop) [ $# -le 2 ] || usage; now=${2:-$(desktop_picture)}; lock_set "${now:-$(kind_of "$(default_for "$(current_look)")")}" ;;
         follow) [ $# -eq 2 ] || usage; lock_apply "$2" ;;
         own)
             [ $# -eq 2 ] || usage
@@ -354,32 +424,33 @@ cmd_reveal() {
     exit 0
 }
 
-# Plasma script for apply. $1 force (0|1), $2 plugin (dynamic|image),
-# $3 image URL (image plugin only), $4 and $5 coordinates or empty.
+# Plasma script for apply and pick. $1 force (0|1), $2 plugin (dynamic|image), $3 the picture's
+# file:// address, $4 and $5 coordinates or empty, $6 "picked" when the user chose this picture.
 apply_js() {
-    local force=$1 kind=$2 url=$3 lat=$4 lon=$5 set
+    local force=$1 kind=$2 url=$3 lat=$4 lon=$5 note=$3 set moving
     local gd="['Wallpaper','com.github.zzag.dynamic','General']"
     local gi="['Wallpaper','org.kde.image','General']"
-    # A desktop already on the dynamic wallpaper keeps it when we set the dynamic one again
-    # (already dynamic, leave it: its coordinates and automatic-location choice may be the
-    # user's own; only --force rewrites them). When switching to a plain image it is replaced.
-    local dynmine="(img===''||img==='file://$AVIF')"
-    [ "$kind" = dynamic ] && dynmine=false
+    [ "${6:-}" = picked ] && note=
     if [ "$kind" = dynamic ]; then
-        set="d.wallpaperPlugin='com.github.zzag.dynamic';d.currentConfigGroup=$gd;d.writeConfig('Image','file://$AVIF');d.writeConfig('FillMode',2);d.writeConfig('AutoDetectLocation',false);"
+        set="d.wallpaperPlugin='com.github.zzag.dynamic';d.currentConfigGroup=$gd;d.writeConfig('Image','$url');d.writeConfig('NizhoDefault','$note');d.writeConfig('FillMode',2);d.writeConfig('AutoDetectLocation',false);"
         set="${set}d.writeConfig('NizhoReveal',$(reveal_value));"
         [ -n "$lat" ] && set="${set}d.writeConfig('ManualLatitude',$lat);d.writeConfig('ManualLongitude',$lon);"
         set="${set}d.reloadConfig();"
+        # A desktop that already has a picture we set only changes the picture: its coordinates and
+        # automatic-location choice may be the user's own. Only --force rewrites them.
+        moving="if(ours&&(img!=='$url'||note!=='$note')){d.writeConfig('Image','$url');d.writeConfig('NizhoDefault','$note');d.reloadConfig();}"
     else
-        set="d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=$gi;d.writeConfig('Image','$url');d.reloadConfig();"
+        set="d.currentConfigGroup=$gd;d.writeConfig('NizhoDefault','');d.wallpaperPlugin='org.kde.image';d.currentConfigGroup=$gi;d.writeConfig('Image','$url');d.reloadConfig();"
+        moving="mine=ours;"
     fi
-    printf '%s' "var force=$force;var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];var p=String(d.wallpaperPlugin);var mine=force===1;" \
+    printf '%s' "var force=$force;var old=$(before_notes);var ds=desktops();for(var i=0;i<ds.length;i++){var d=ds[i];var p=String(d.wallpaperPlugin);var mine=force===1;" \
         "if(!mine){" \
         "var img='';" \
         "if(p==='org.kde.image'){d.currentConfigGroup=$gi;var v=d.readConfig('Image');img=(v===undefined||v===null)?'':String(v);" \
         "mine=(img===''||img.indexOf('/usr/share/nizho/wallpapers/default')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Dark')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Light')>=0||img.indexOf('/usr/share/wallpapers/Nizho-Dot-')>=0);}" \
         "else if(p==='com.github.zzag.dynamic'){d.currentConfigGroup=$gd;var w=d.readConfig('Image');img=(w===undefined||w===null)?'':String(w);" \
-        "mine=$dynmine;}}" \
+        "var k=d.readConfig('NizhoDefault');var note=(k===undefined||k===null)?'':String(k);" \
+        "var ours=img!==''&&(note===img||(old===1&&note===''&&img==='file://$AVIF'));$moving}}" \
         "if(mine){$set}}"
     printf '\n'
 }
@@ -411,35 +482,29 @@ cmd_location() {
     exit 0
 }
 
-# Before Plasma starts (sourced from its env folder): put today's place in the saved settings, so
-# the first picture is already the right one. Doing this in the running session showed the old
-# place's picture first and changed it seconds later. A new account has no settings yet;
-# nizho-layout.js takes the coordinates from the stamp written here.
+# Before Plasma starts (sourced from its env folder): put today's place and the look's wallpaper in the
+# saved settings, so the first picture is already the right one. Doing this in the running session showed
+# the old place's picture first and changed it seconds later. A new account has no settings yet;
+# nizho-layout.js takes the coordinates and the picture from the stamp written here.
 cmd_prepare() {
-    local c lat lon slat slon file pic tmp=""
+    local c lat="" lon="" slat slon file pic look want="" tmp=""
     [ -n "${HOME:-}" ] && [ -d "$PLUGIN_DIR" ] || exit 0
     [ "$DRY" = 1 ] || start_note
-    c=$(coords) || exit 0
-    lat=${c% *}
-    lon=${c#* }
+    if c=$(coords); then lat=${c% *}; lon=${c#* }; fi
     slat=$(kreadconfig6 --file "$STAMP" --group Location --key Latitude 2>/dev/null)
     slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
     valid_coords "$slat" "$slon" || { slat=1000; slon=1000; }
-    if [ "$DRY" = 1 ]; then printf 'prepare %s %s\n' "$lat" "$lon"; exit 0; fi
-    # The lock screen too: after a journey, or a wallpaper set in System Settings.
-    pic=$(desktop_picture)
-    if [ "$pic" = ribbon ]; then
-        grep -qsF "ManualLatitude=$lat" "$HOME/.config/$RC" && grep -qsx "WallpaperPlugin=com.github.zzag.dynamic" "$HOME/.config/$RC"
-    else
-        grep -qsxF "Image=$pic" "$HOME/.config/$RC"
-    fi || lock_apply "$pic"
+    if [ "$DRY" = 1 ]; then [ -z "$lat" ] || printf 'prepare %s %s\n' "$lat" "$lon"; exit 0; fi
+    look=$(default_for "$(current_look)")
+    # The Dot style has its own pictures.
+    picked_in_settings || [ "$(cat "$HOME/.config/nizho-style" 2>/dev/null)" = dot ] || want=$look
     if [ -s "$APPLETSRC" ]; then
         # The caller stops this after a few seconds: take the unfinished copy along.
         trap '[ -z "$tmp" ] || rm -f "$tmp"; exit 0' TERM INT HUP
         # A copy in the same folder, renamed into place: a power cut leaves the old file or the new.
         # On any failure the stamp stays as it is too, so the next sign-in still knows what is ours.
         file=$(readlink -f "$APPLETSRC") && tmp=$(mktemp "$file.nizho-XXXXXX") || exit 0
-        if ! saved_settings "$file" "$lat" "$lon" "$slat" "$slon" > "$tmp"; then rm -f "$tmp"; exit 0; fi
+        if ! saved_settings "$file" "$lat" "$lon" "$slat" "$slon" "$want" "$(before_notes)" > "$tmp"; then rm -f "$tmp"; exit 0; fi
         if cmp -s "$file" "$tmp"; then
             rm -f "$tmp"
         elif ! { chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; }; then
@@ -447,32 +512,48 @@ cmd_prepare() {
             exit 0
         fi
     fi
-    [ "$slat $slon" = "$lat $lon" ] || write_stamp "$lat" "$lon"
+    [ -z "$lat" ] || [ "$slat $slon" = "$lat $lon" ] || write_stamp "$lat" "$lon"
+    mkdir -p "$HOME/.config"
+    [ "$(kreadconfig6 --file "$STAMP" --group Default --key Image 2>/dev/null)" = "$look" ] || put Default Image "$look"
+    [ "$(before_notes)" = 0 ] || put Default Noted true
+    # The lock screen too: after a journey, or a wallpaper set in System Settings.
+    pic=$(desktop_picture)
+    case "$pic" in
+        ribbon) pic=file://$AVIF ;;
+        emerald) pic=file://$EMERALD ;;
+        *) grep -qsxF "Image=$pic" "$HOME/.config/$RC" || lock_apply "$pic"; exit 0 ;;
+    esac
+    if grep -qsxF "Image=$pic" "$HOME/.config/$RC" && grep -qsx "WallpaperPlugin=com.github.zzag.dynamic" "$HOME/.config/$RC" &&
+        { [ -z "$lat" ] || grep -qsF "ManualLatitude=$lat" "$HOME/.config/$RC"; }; then exit 0; fi
+    lock_apply "$(kind_of "$pic")"
     exit 0
 }
 
 cmd_apply() {
-    local force=0 look custom pkg js c lat="" lon="" slat slon sent=0 was_dot=0
+    local force=0 look pkg
     if [ "${1:-}" = "--force" ]; then force=1; shift; fi
     look=${1:-}
     case "$look" in light|dark) ;; *) usage ;; esac
     [ $# -eq 1 ] || usage
-
-    # A wallpaper the user picked (recorded by Settings) is kept. Empty or one of the
-    # Nizho defaults means not picked. The dynamic Ribbon picked by hand is recorded as
-    # "ribbon", which is not a default either, so a look switch leaves it alone.
-    if [ "$force" = 0 ]; then
-        custom=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
-        case "$custom" in
-            ""|/usr/share/nizho/wallpapers/default*|/usr/share/wallpapers/Nizho-Light*|/usr/share/wallpapers/Nizho-Dark*|/usr/share/wallpapers/Nizho-Dot-*) ;;
-            *) exit 0 ;;
-        esac
-    fi
-
+    # A wallpaper the user picked is kept.
+    if [ "$force" = 0 ] && picked_in_settings; then exit 0; fi
     if [ "$look" = light ]; then pkg=/usr/share/wallpapers/Nizho-Light; else pkg=/usr/share/wallpapers/Nizho-Dark; fi
+    set_wallpaper "$force" "$(default_for "$look")" "$pkg"
+}
 
-    # The dynamic Ribbon is the same for every accent and for Light and Dark: the look only
-    # picks the plain picture used when the plugin is not installed.
+# Settings records the pick; without the note in the desktop's settings it is the user's.
+cmd_pick() {
+    [ $# -eq 1 ] || usage
+    case "$1" in
+        ribbon) set_wallpaper 1 "file://$AVIF" /usr/share/wallpapers/Nizho-Light picked ;;
+        emerald) set_wallpaper 1 "file://$EMERALD" /usr/share/wallpapers/Nizho-Dark picked ;;
+        *) usage ;;
+    esac
+}
+
+# $1 force, $2 the picture's address, $3 the plain picture used when the plugin is not installed, $4 "picked".
+set_wallpaper() {
+    local force=$1 url=$2 pkg=$3 js c lat="" lon="" slat slon sent=0 ours=0
     if [ -d "$PLUGIN_DIR" ]; then
         if c=$(coords); then lat=${c% *}; lon=${c#* }; fi
         # A non-forced apply writes the stamp's coordinates when there is a stamp, so the next
@@ -482,16 +563,16 @@ cmd_apply() {
             slon=$(kreadconfig6 --file "$STAMP" --group Location --key Longitude 2>/dev/null)
             if [[ $slat =~ ^-?[0-9]{1,3}\.[0-9]{2}$ && $slon =~ ^-?[0-9]{1,3}\.[0-9]{2}$ ]]; then lat=$slat; lon=$slon; fi
         fi
-        js=$(apply_js "$force" dynamic "" "$lat" "$lon")
+        js=$(apply_js "$force" dynamic "$url" "$lat" "$lon" "${4:-}")
         if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
         wait_bus || exit 0
-        # Coming back from the Dot style: the lock screen follows the desktop to the Ribbon again.
-        case "$(desktop_picture)" in */usr/share/wallpapers/Nizho-Dot-*) was_dot=1 ;; esac
+        # Read before Plasma saves the change: a lock screen that follows the desktop goes along with it.
+        [ "$force" = 1 ] || ! desktop_ours || ours=1
         if send_js_retry "$js"; then
-            [ "$was_dot" = 0 ] || lock_apply ribbon
-            # A non-forced apply leaves desktops that were already dynamic alone, so it must not
-            # move the stamp that tells location which values are ours; set it only if absent.
-            if [ -n "$lat" ] && { [ "$force" = 1 ] || [ ! -s "$STAMP" ]; }; then write_stamp "$lat" "$lon"; fi
+            [ "$ours" = 0 ] || lock_apply "$(kind_of "$url")"
+            # A non-forced apply leaves the coordinates of desktops that were already dynamic alone, so it
+            # must not move the stamp that tells location which values are ours; set it only if absent.
+            if [ -n "$lat" ] && { [ "$force" = 1 ] || [ -z "$slat" ]; }; then write_stamp "$lat" "$lon"; fi
             exit 0
         fi
     else
@@ -549,7 +630,7 @@ cmd_place() {
 # user picked in Plasma's own dialog is left alone. PATH is an absolute path of plain characters only, because
 # it goes into the Plasma script.
 cmd_apply_image() {
-    local path=${1:-} js was
+    local path=${1:-} js ours=0
     [ $# -eq 1 ] || usage
     [[ $path =~ ^/[A-Za-z0-9._/+-]+$ ]] || usage
     js=$(apply_js 0 image "file://$path" "" "")
@@ -557,12 +638,9 @@ cmd_apply_image() {
     wait_bus || exit 0
     # Read before Plasma saves the change: a desktop on Nizho's own picture gets the new one, and so does a
     # lock screen that follows the desktop.
-    was=$(desktop_picture)
+    ! desktop_ours || ours=1
     if send_js_retry "$js"; then
-        case "$was" in
-            ribbon|*/usr/share/nizho/wallpapers/default*|*/usr/share/wallpapers/Nizho-Light*|*/usr/share/wallpapers/Nizho-Dark*|*/usr/share/wallpapers/Nizho-Dot-*)
-                lock_apply "file://$path" ;;
-        esac
+        [ "$ours" = 0 ] || lock_apply "file://$path"
     fi
     exit 0
 }
@@ -573,6 +651,7 @@ case "${1:-}" in
     location) [ $# -eq 1 ] || usage; cmd_location ;;
     prepare) [ $# -eq 1 ] || usage; cmd_prepare ;;
     apply) shift; cmd_apply "$@" ;;
+    pick) shift; cmd_pick "$@" ;;
     lock) shift; cmd_lock "$@" || exit 1 ;;
     reveal) shift; cmd_reveal "$@" ;;
     apply-image) shift; cmd_apply_image "$@" ;;

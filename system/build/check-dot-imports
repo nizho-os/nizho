@@ -1,0 +1,20 @@
+#!/bin/sh
+# check-dot-imports IMPORTS QMLTYPES [IMAGE'S ROOT]: is everything of Plasma's that the Dot widgets use in the image?
+# IMPORTS has one QML module folder a line. QMLTYPES lines are "<module path> <Type> <member>...", looked up in the
+# module's .qmltypes. Names the first one that is missing.
+set -eu
+root=${3:-}
+qml=$root/usr/lib64/qt6/qml
+while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    [ -f "$qml/$m/qmldir" ] || { echo "Dot widgets: QML module $m is missing (no $qml/$m/qmldir)" >&2; exit 1; }
+done < "$1"
+while read -r path type members; do
+    [ -n "$path" ] || continue
+    cat "$qml/$path/"*.qmltypes 2>/dev/null | grep -F "name: \"$type\"" >/dev/null || { echo "Dot widgets: $path has no type $type" >&2; exit 1; }
+    for member in $members; do
+        cat "$qml/$path/"*.qmltypes | grep -F "name: \"$member\"" >/dev/null || { echo "Dot widgets: $path $type has no member $member" >&2; exit 1; }
+        echo "Dot widgets: $path $type $member ok"
+    done
+done < "$2"
+[ -f "$root/usr/share/dbus-1/services/org.kde.kscreen.osdService.service" ] || { echo "Dot widgets: D-Bus service org.kde.kscreen.osdService is missing" >&2; exit 1; }

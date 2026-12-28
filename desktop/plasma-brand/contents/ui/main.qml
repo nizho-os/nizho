@@ -5,6 +5,7 @@
     SPDX-License-Identifier: GPL-3.0-or-later
 */
 
+import QtCore
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.plasmoid
@@ -30,6 +31,14 @@ PlasmoidItem {
         implicitHeight: row.implicitHeight
         Accessible.role: Accessible.Button
         Accessible.name: "Nizho" + (Plasmoid.configuration.showTagline ? ", " + Plasmoid.configuration.tagline : "")
+
+        // The bar is on the screen: the dock waits for this at sign-in (nizho-dock-switch), so that they come together.
+        readonly property bool shown: !!Window.window && Window.window.visible
+        onShownChanged: if (shown && Qt.application.name === "plasmashell") {
+            barNote.setValue("shown", true);
+            barNote.sync();
+        }
+        Settings { id: barNote; location: StandardPaths.writableLocation(StandardPaths.RuntimeLocation) + "/nizho-bar-shown.ini" }
 
         RowLayout {
             id: row

@@ -46,16 +46,29 @@ Item {
         function onWidthChanged() { keeper.changed() }
         function onHeightChanged() { keeper.changed() }
         function onRelayoutLockChanged() { keeper.changed() }
-        function onChildrenChanged() { watch.refresh(); look.restart() }
+        function onChildrenChanged() {
+            watch.refresh(); look.restart()
+            // The desktop started with the Dot style's tiles on it: once they are gone the places are ours to keep again.
+            if (keeper.settling)
+                settle.restart()
+        }
     }
     // After Plasma's own arranging, which waits 100 ms.
     Timer { id: settle; interval: 300; onTriggered: keeper.arrange() }
 
     function plain(c) { return { id: c.id, x: c.item.x, y: c.item.y, width: c.width || c.item.width, height: c.height || c.item.height } }
     function arrange() {
+        if (!ours())
+            miss()
         if (!layout || !ours() || size === "" || layout.width <= 0 || area.height <= 0 || layout.relayoutLock === true)
             return
         if (carried()) {
+            settle.restart()
+            return
+        }
+        // Plasma starts with a desktop as high as the screen, and the top bar takes its part a moment later. New places are
+        // only written down after that, or they would be off by the bar. At most 20 seconds, for a desktop without a bar.
+        if (Places.parse(saved).missed && layout.height >= Number(size.split("x")[1]) && ++waits <= 66) {
             settle.restart()
             return
         }
@@ -74,6 +87,12 @@ Item {
             return
         }
         var where = Places.arrange(state, size, list.map(plain), area, layout.height, files())
+        if (state.missed) {
+            // What the person moved in the meantime stays there.
+            state = Places.caughtUp(state, size, list.map(plain), where, area, layout.height) || { sizes: state.sizes }
+            where = Places.arrange(state, size, list.map(plain), area, layout.height, files())
+            keep(JSON.stringify(state))
+        }
         var moves = [], gone = []
         list.forEach(function (c) {
             var r = where[c.id]
@@ -88,6 +107,14 @@ Item {
             put(moves)
         see()
         settling = false
+    }
+    // The places are not ours for a while. It is written down, because Plasma can start anew before they are again.
+    function miss() {
+        var state = Places.parse(saved)
+        if (state.missed || Places.latest(state).length === 0)
+            return
+        state.missed = true
+        keep(JSON.stringify(state))
     }
     // What stands where, as far as this knows.
     function see() {
@@ -119,6 +146,8 @@ Item {
         id: look
         interval: 600
         onTriggered: {
+            if (!keeper.ours())
+                keeper.miss()
             if (keeper.settling || !keeper.layout || !keeper.ours())
                 return
             if (keeper.carried()) {

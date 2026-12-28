@@ -147,6 +147,7 @@ pub struct Window {
     /// The cookie from the power service while sleep is held off.
     awake: Rc<Cell<Option<u32>>>,
     asked_awake: Cell<bool>,
+    busy: RefCell<Option<gio::ApplicationBusyGuard>>,
     announced_minute: Cell<bool>,
     /// A screen set up by hand for a picture: no clock, no programs.
     frozen: Cell<Option<f64>>,
@@ -330,6 +331,7 @@ impl Window {
             hold: RefCell::new(Some(app.hold())),
             awake: Rc::new(Cell::new(None)),
             asked_awake: Cell::new(false),
+            busy: RefCell::new(None),
             announced_minute: Cell::new(false),
             frozen: Cell::new(None),
         });
@@ -489,6 +491,7 @@ impl Window {
                 Effect::Hide => {
                     self.window.set_visible(false);
                     self.keep_awake(false);
+                    self.busy(false);
                     self.quit_if_done();
                 }
             }
@@ -599,6 +602,14 @@ impl Window {
         }
     }
 
+    /// The application says "busy" on the bus while a code is up or the file is going: the screen saver waits.
+    fn busy(&self, on: bool) {
+        let mut guard = self.busy.borrow_mut();
+        if on != guard.is_some() {
+            *guard = on.then(|| self.app.mark_busy());
+        }
+    }
+
     fn set_narrow(&self, narrow: bool) {
         self.narrow.set(narrow);
         if let Some(columns) = &*self.columns.borrow() {
@@ -627,12 +638,12 @@ impl Window {
     /// Bring the window up to date: in place while the screen stays the same, so that focus and
     /// the screen reader are not disturbed.
     fn render(self: &Rc<Self>) {
-        let (v, key, hidden, awake, remaining, live, waiting_for_network) = {
+        let (v, key, hidden, awake, busy, remaining, live, waiting_for_network) = {
             let s = self.state.borrow();
             let now = self.now();
             let m = &s.model;
             let key = (m.kind, m.look());
-            (view(m, now, &s.finished), key, m.hidden, m.keep_awake(), m.remaining(now),
+            (view(m, now, &s.finished), key, m.hidden, m.keep_awake(), m.kind.live(), m.remaining(now),
                 matches!(m.kind, Kind::Waiting | Kind::Found | Kind::Choose | Kind::TapDownload),
                 matches!(m.kind, Kind::NotHome | Kind::Offline))
         };
@@ -642,6 +653,7 @@ impl Window {
             return;
         }
         self.keep_awake(awake && self.frozen.get().is_none());
+        self.busy(busy && self.frozen.get().is_none());
         let same = self.parts.borrow().as_ref().map(|p| p.key);
         if same == Some(key) {
             self.update(&v);

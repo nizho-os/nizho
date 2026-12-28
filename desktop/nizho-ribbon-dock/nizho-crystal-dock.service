@@ -1,6 +1,8 @@
 [Unit]
 Description=Nizho Classic Dock (Crystal Dock)
-After=graphical-session.target
+# Beside the desktop, not after the whole session: that waits for the sound system and KDE's background services too.
+# plasmashell asks for it, so that the session's target does not wait for the dock; it runs without plasmashell as well.
+After=plasma-plasmashell.service
 PartOf=graphical-session.target
 # A dock that ends again and again is left off after five starts in a minute; choosing a dock in Settings starts it.
 StartLimitIntervalSec=60
@@ -13,4 +15,4 @@ Restart=on-failure
 RestartSec=2
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=plasma-plasmashell.service

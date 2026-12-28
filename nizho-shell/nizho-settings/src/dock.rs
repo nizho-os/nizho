@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 const ABOUT: &str = "Ribbon is Nizho's own dock. Classic is the earlier one, with icons that grow under the pointer.";
 const STOPPED: &str = "Ribbon dock stopped, so Classic is in use until you sign in again. Choose Classic to keep it, or Ribbon to try it now.";
+const MISSING: &str = "This version of Nizho comes without the Ribbon dock. If you had chosen it, it is on again in the version that brings it back.";
 const NONE: &str = "No dock is running. Choose one to start it.";
 /// The size of a card's picture; the files are twice as large, for sharp screens.
 pub const PICTURE: (i32, i32) = (220, 96);
@@ -44,6 +45,8 @@ struct Status {
     ribbon_position: String,
     classic_position: String,
     fallback: bool,
+    /// This version of Nizho has no Ribbon dock.
+    no_ribbon: bool,
 }
 
 /// Reads the `key=value` lines of `nizho-dock-switch status`.
@@ -60,6 +63,7 @@ fn parse(out: &str) -> Status {
         ribbon_position: get("ribbon_position", "centre"),
         classic_position: get("classic_position", "bottom"),
         fallback: get("fallback", "no") == "yes",
+        no_ribbon: get("ribbon", "here") == "missing",
     }
 }
 
@@ -102,6 +106,7 @@ impl Status {
             return Some(format!("{lead} {now}"));
         }
         match (self.active(), self.running.as_str()) {
+            (Some("classic"), _) if self.no_ribbon => Some(MISSING.to_string()),
             (Some("classic"), _) if self.choice == "ribbon" && self.fallback => Some(STOPPED.to_string()),
             (None, "none") => Some(NONE.to_string()),
             _ => None,
@@ -229,6 +234,8 @@ pub fn card_row(title: &str, cards: &[&gtk4::ToggleButton]) -> adw::PreferencesR
 struct Ui {
     line: adw::ActionRow,
     cards: Vec<Choice>,
+    /// The row with the cards: with one dock there is nothing to choose.
+    choice: adw::PreferencesRow,
     position: adw::ActionRow,
     ribbon: (gtk4::Box, Vec<Choice>),
     classic: (gtk4::Box, Vec<Choice>),
@@ -245,6 +252,7 @@ impl Ui {
         let line = st.line(failed);
         self.line.set_visible(line.is_some());
         self.line.set_title(line.as_deref().unwrap_or_default());
+        self.choice.set_visible(!st.no_ribbon);
         for (b, kind) in &self.cards {
             b.set_active(st.active() == Some(kind));
         }
@@ -313,7 +321,7 @@ pub fn group() -> adw::PreferencesGroup {
     }
     let group = adw::PreferencesGroup::new();
     group.set_title("Dock");
-    group.set_description(Some(ABOUT));
+    group.set_description((!nizho_shell_common::left_out::is_out("ribbon-dock")).then_some(ABOUT));
 
     let line = adw::ActionRow::new();
     line.add_prefix(&gtk4::Image::from_icon_name("nizho-info-symbolic"));
@@ -321,7 +329,8 @@ pub fn group() -> adw::PreferencesGroup {
     group.add(&line);
 
     let cards: Vec<Choice> = [("Ribbon", "ribbon"), ("Classic", "classic")].map(|(label, kind)| (card(label, move |dark| picture(kind, dark), None), kind)).into();
-    group.add(&card_row("Dock style", &cards.iter().map(|(b, _)| b).collect::<Vec<_>>()));
+    let choice = card_row("Dock style", &cards.iter().map(|(b, _)| b).collect::<Vec<_>>());
+    group.add(&choice);
 
     let position = adw::ActionRow::new();
     position.set_title("Dock position");
@@ -331,7 +340,7 @@ pub fn group() -> adw::PreferencesGroup {
     position.add_suffix(&classic.0);
     group.add(&position);
 
-    let ui = Rc::new(Ui { line, cards, position, ribbon, classic, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
+    let ui = Rc::new(Ui { line, cards, choice, position, ribbon, classic, setting: Cell::new(false), busy: Cell::new(false), waiting: RefCell::default() });
     for (b, kind) in &ui.cards {
         let (weak, kind) = (Rc::downgrade(&ui), *kind);
         b.connect_clicked(move |_| {
@@ -388,6 +397,9 @@ mod tests {
         assert_eq!(st("ribbon", "ribbon", "yes").line(None), None); // a mark left from an earlier sign-in
         assert_eq!(st("classic", "classic", "no").line(None), None);
         assert_eq!(st("classic", "none", "no").line(None).as_deref(), Some(NONE));
+        let without = parse("choice=ribbon\nrunning=classic\nfallback=yes\nribbon=missing\n");
+        assert_eq!((without.no_ribbon, without.line(None).as_deref()), (true, Some(MISSING)));
+        assert!(!st("ribbon", "classic", "yes").no_ribbon);
     }
 
     #[test]

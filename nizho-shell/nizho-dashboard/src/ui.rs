@@ -855,7 +855,14 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
                 None => "None".into(),
             });
             vals[2].set_text(if u.restart_needed { "Yes" } else { "No" });
-            vals[3].set_text(nizho_update::status::previous_words(&u, nizho_update::status::read_failed().as_ref()));
+            let left = nizho_update::status::read_left();
+            vals[3].set_text(nizho_update::status::previous_words_with(&u, nizho_update::status::read_failed().as_ref(), left.as_ref()));
+            // Which version starts next when it is not the one in use, or the version that is held back after
+            // going back: the sentence of the Updates app, where the button for it is.
+            if let Some(back) = nizho_update::status::back(&u, left.as_ref()) {
+                err.set_text(&nizho_update::status::back_words(&u, &back));
+                err.set_visible(true);
+            }
         }
         Err(e) => {
             stamp.set_text("");

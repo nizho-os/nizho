@@ -12,8 +12,8 @@ not. This list is not complete.
 - **`.deb` and AppImage files.** Nizho does not install them.
 - **Importing from Windows or macOS** has no window; it is the `nizho-import` command.
 - **AirPlay speakers** are not found; Nizho does not look for them.
-- **Printers on the network** are not found by themselves: the firewall turns the answers away. Seen in a
-  virtual machine on 27 December 2026 with a pretend printer.
+- **Printers on the network** are found only on a network you marked as home. On every other network the
+  firewall turns the answers away. Seen in a virtual machine on 27 December 2026 with a pretend printer.
 - **Shrinking Windows** to make room is not done by the installer.
 - **The NVIDIA driver and CUDA** are not included.
 - **Hibernate** is turned off by the kernel lockdown setting.

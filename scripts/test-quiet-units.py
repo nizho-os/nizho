@@ -94,6 +94,29 @@ class QuietUnits(unittest.TestCase):
             with self.subTest(unit):
                 self.assertGreater(step(unit)[1], desktop)
 
+    def test_cups_browsed_stays_off_also_when_fedora_starts_it(self):
+        """It would add every printer that anybody on a home network announces, without a question."""
+        steps = [s for s in re.findall(r"^RUN ((?:.*\\\n)*.*)$", CONTAINERFILE, re.M) if "cups.socket" in s and "is-enabled" in s]
+        self.assertEqual(len(steps), 1)
+        on = ["NetworkManager.service", "cups.socket", "cups.path"]
+        off = ["rsyslog.service", "atd.service", "ModemManager.service", "cups.service", "cups-browsed.service"]
+        for browsed in (False, True):
+            with tempfile.TemporaryDirectory(prefix="nizho-quiet-") as tmp:
+                root = Path(tmp)
+                units = root / "usr/lib/systemd/system"
+                for d in (units, root / "bin"):
+                    d.mkdir(parents=True)
+                (units / "multi-user.target").write_text("[Unit]\nDescription=x\n")
+                for unit in on + off:
+                    (units / unit).write_text("[Unit]\nDescription=x\n[Install]\nWantedBy=multi-user.target\n")
+                self.systemctl(root, "enable", *on, *["cups-browsed.service"] * browsed)
+                fake = root / "bin/systemctl"
+                fake.write_text(f"#!/bin/sh\nexec {shutil.which('systemctl')} --root='{root}' \"$@\"\n")
+                fake.chmod(0o755)
+                r = subprocess.run(["sh", "-c", steps[0].replace("/usr/lib/systemd/system/", f"{units}/")], env={"PATH": f"{root}/bin:/usr/bin:/bin"}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.state(root, "cups-browsed.service"), "disabled", f"on before: {browsed}")
+
     def test_the_root_key_must_come_with_the_image(self):
         root = self.image(ROOT_KEY)
         (root / "etc/unbound/dnssec-root.key").unlink()

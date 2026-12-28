@@ -15,8 +15,8 @@ set -euo pipefail
 out=${1:?usage: fallback-boot.sh OUT}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$here/../..
-OVMF_CODE=${OVMF_CODE:-/home/Ram/nizho/OVMF_CODE_4M_f42.qcow2}
-OVMF_VARS=${OVMF_VARS:-/home/Ram/nizho/OVMF_VARS_4M_f42.qcow2}
+OVMF_CODE=${OVMF_CODE:-$HOME/nizho/OVMF_CODE_4M_f42.qcow2}
+OVMF_VARS=${OVMF_VARS:-$HOME/nizho/OVMF_VARS_4M_f42.qcow2}
 mkdir -p "$out"
 BOOT_UUID=3f2b6c1e-8d4a-4b7e-9a10-5c6d7e8f9a0b
 ROOT_PARTUUID=a4a40000-0000-4000-8000-0000000000e6

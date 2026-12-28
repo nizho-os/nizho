@@ -29,7 +29,7 @@
 # the cursor and sounds stay. Icons: Nizho-Light / Nizho in the Nizho style,
 # Nizho-Dot / Nizho-Dot-Dark (monochrome tiles) in the Dot style. A wallpaper the user picked themselves (Settings
 # records it in ~/.config/nizho/wallpaper) is kept; otherwise the Nizho style gets the Ribbon that
-# changes through the day (nizho-wallpaper decides, and keeps a wallpaper chosen in Plasma's own
+# changes through the day in Light and Emerald Waves in Dark (nizho-wallpaper decides, and keeps a wallpaper chosen in Plasma's own
 # dialog) and the Dot style its dotted Ribbon. The login screen is system-wide and needs an
 # administrator, so it is not changed here.
 #
@@ -94,8 +94,8 @@ set_icons() {
 
 # A wallpaper the user picked in Settings is recorded here. Empty or one of the Nizho
 # defaults means not picked: nizho-wallpaper then sets the default (the Ribbon that changes
-# through the day, the same for every accent and for Light and Dark). The Ribbon picked by
-# hand is recorded as "ribbon" and the single moods as their picture, so those stay.
+# through the day in Light, Emerald Waves in Dark, the same for every accent). Either picked by
+# hand is recorded as "ribbon" or "emerald" and the single moods as their picture, so those stay.
 # The Dot style uses its own dotted Ribbon, a plain picture package for Light or Dark.
 if [ "$LOOK" = light ]; then DOT_WALL=/usr/share/wallpapers/Nizho-Dot-Light; else DOT_WALL=/usr/share/wallpapers/Nizho-Dot-Dark; fi
 CUSTOM=$(cat "$HOME/.config/nizho/wallpaper" 2>/dev/null || true)
@@ -215,8 +215,8 @@ else
     kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper false
 fi
 
-# The lock screen shows the Ribbon too, in both looks, unless the user chose its
-# picture in System Settings. Its clock is white: nizho-lockscreen-patch.py
+# The lock screen shows the desktop's picture, unless the user chose its own; when the
+# wallpaper changes with the look below, nizho-wallpaper takes it along. Its clock is white: nizho-lockscreen-patch.py
 # darkens the lock screen's wallpaper so it stays readable over the day sky.
 /usr/libexec/nizho-wallpaper lock >/dev/null 2>&1
 
@@ -263,76 +263,190 @@ fi
 # The same run tells the top-bar privacy pill which style it is in (its capture marks are pixel icons in Dot).
 if [ "$STYLE" = dot ]; then PILL_DOT=true; else PILL_DOT=false; fi
 plasma_script "var ps = panels(); for (var i = 0; i < ps.length; i++) { var ws = ps[i].widgets('org.kde.plasma.digitalclock'); for (var j = 0; j < ws.length; j++) { var w = ws[j]; w.currentConfigGroup = ['Appearance']; $CLOCK_SET w.reloadConfig(); } var sp = ps[i].widgets('org.nizho.statuspill'); for (var k = 0; k < sp.length; k++) { sp[k].currentConfigGroup = ['General']; sp[k].writeConfig('dotStyle', $PILL_DOT); sp[k].reloadConfig(); } } print('nizho-ok');" || failed=1
-# The Dot desktop clock (org.nizho.dotclock): added once, on the first screen, the first time Dot is applied,
-# and every one of them removed on the way back to Nizho. The marker file is written only once Plasma
-# confirmed the clock is there and deleted only once it confirmed the removal, so a Plasma that was not
-# ready is tried again on the next run. While in Dot the marker stays, so a clock the user removed stays
-# removed. The Nizho clock a new account starts with (nizho-layout.js) makes room for it, but only while it is
-# still where it was put and as large; the marker then says so and it is put back there on the way out. No other
-# widget is touched.
+# The Dot style's widgets on the first screen: its desktop clock (org.nizho.dotclock) and its tiles, in the order of the
+# approved wall, which fills six columns and three rows. A tile is 192 px and the gap 16 px. They are added once, the first
+# time Dot is applied, and only where nothing stands: the person's own widgets are never moved, covered or removed. Without
+# any, the wall stands 64 px from the left and 80 px below the top bar, in the widest of 6, 4 or 2 columns. With some,
+# or with the dock in the way, the whole wall moves on a 16 px grid to where most of its widgets fit; one that finds no
+# free place is not added.
+# The marker files say which ones were added, with Plasma's number of each. They are written only once Plasma confirmed the
+# run and deleted only once it confirmed the removal, so a Plasma that was not ready is tried again on the next run.
+# While in Dot they stay, so a widget the user removed is not added again. On the way back to Nizho only the ones with these
+# numbers are removed (all of that kind for a marker from before the numbers), and only with the note nizhoPlaced: Plasma
+# can give the number of a removed one to a widget the person adds later.
+# The Nizho clock a new account starts with (nizho-layout.js) makes room for the wall while it is the only widget, still
+# as it was put there; the marker then says where it stood. It is put back on the way out, in the nearest free place if
+# something of the person's stands there now, and not at all if there is none. Beside other widgets it is part of a
+# desktop the person made, and stays.
 DESK_CLOCK_MARK="$HOME/.config/nizho/dot-desktop-clock"
-if [ "$STYLE" = dot ] && [ ! -e "$DESK_CLOCK_MARK" ]; then
-    mkdir -p "$HOME/.config/nizho"
-    nizho_clock=
-    # 16 px from the corner, or 32 where it was made before (24 in test versions).
-    # Its own run: Plasma gives the space back only after the script has ended.
-    if plasma_script "var d = desktopForScreen(0); if (d) { var ws = d.widgets('org.nizho.widget.clock'); var moved = 0; for (var i = 0; i < ws.length; i++) { var g = ws[i].geometry; if ((g.x == 16 || g.x == 24 || g.x == 32) && g.y == g.x && g.width == 160 && g.height == 160) { ws[i].remove(); moved++; } } print('nizho-ok moved=' + moved + ';'); }"; then
-        case $PLASMA_REPLY in *"moved=1;"*) nizho_clock=nizho-clock ;; esac
-        if plasma_script "var d = desktopForScreen(0); if (d) { if (d.widgets('org.nizho.dotclock').length == 0) { d.addWidget('org.nizho.dotclock', 64, 80, 400, 192); } print('nizho-ok'); }"; then
-            printf '%s\n' "$nizho_clock" > "$DESK_CLOCK_MARK"
-        else
-            failed=1
-            [ -z "$nizho_clock" ] || plasma_script "var d = desktopForScreen(0); if (d) { d.addWidget('org.nizho.widget.clock', 16, 16, 160, 160); print('nizho-ok'); }" || true
-        fi
-    else
-        failed=1
-    fi
-elif [ "$STYLE" = nizho ] && [ -e "$DESK_CLOCK_MARK" ]; then
-    if plasma_script "var ds = desktops(); for (var i = 0; i < ds.length; i++) { var ws = ds[i].widgets('org.nizho.dotclock'); for (var j = 0; j < ws.length; j++) { ws[j].remove(); } } print('nizho-ok');"; then
-        DESK_CLOCK_BACK=$(cat "$DESK_CLOCK_MARK")
-        rm -f "$DESK_CLOCK_MARK"
-    else
-        failed=1
-    fi
-fi
-# The Dot widget tiles: placed once, after the clock (the grid's first tile), the first time Dot is applied, in the
-# order of the approved wall, which fills six columns and three rows. A tile is 192 px and the
-# gap 16 px (the widget wall's units); the grid uses the widest of 6, 4 or 2 columns that fits the first
-# screen with a 64 px margin on both sides. Only ids that Plasma knows are added (a missing one is skipped).
-# Like the clock, the marker is written only after Plasma confirmed the run and deleted only after it confirmed
-# the removal, and while in Dot it stays, so a tile the user removed is never added again. On the way back to
-# Nizho only these tiles are removed; the user's own widgets are not touched.
-DOT_TILE_IDS="battery:1 date:1 toggles:1 powermode:1 media:2 timer:2 worldclock:2 privacy:2 brightness:2 volume:1 wifi:1"
 DOT_TILES_MARK="$HOME/.config/nizho/dot-desktop-tiles"
+DOT_TILE_IDS="battery:1 date:1 toggles:1 powermode:1 media:2 timer:2 worldclock:2 privacy:2 brightness:2 volume:1 wifi:1"
+# A version of Nizho without the Dot widgets (docs/LEFT-OUT-PARTS.md) has only stand-ins for them: none is added, and
+# no marker is written, so a later version places them.
+dot_widgets_here() { [ ! -e "${NIZHO_PLASMOIDS:-/usr/share/plasma/plasmoids}/org.nizho.dotclock/contents/left-out" ]; }
 dot_tile_list_js() {
     printf '['
     sep=''
-    for item in $DOT_TILE_IDS "$@"; do
-        printf "%s['org.nizho.dot.%s', %s]" "$sep" "${item%%:*}" "${item##*:}"
+    for item in "$@"; do
+        printf "%s['%s', %s]" "$sep" "${item%%:*}" "${item##*:}"
         sep=', '
     done
     printf ']'
 }
-if [ "$STYLE" = dot ] && [ ! -e "$DOT_TILES_MARK" ]; then
-    mkdir -p "$HOME/.config/nizho"
-    if plasma_script "var d = desktopForScreen(0); if (d) { var g = screenGeometry(0); var W = g.width; var cols = 2; if (W >= 1360) { cols = 6; } else if (W >= 944) { cols = 4; } var maxRows = Math.floor((g.height - 64 - 80 + 16) / 208); var items = $(dot_tile_list_js); var c = 2; var r = 0; var placed = []; for (var i = 0; i < items.length; i++) { var span = items[i][1]; if (c + span > cols) { c = 0; r++; } if (r >= maxRows) { break; } if (d.widgets(items[i][0]).length == 0) { d.addWidget(items[i][0], 64 + c * 208, 80 + r * 208, span * 192 + (span - 1) * 16, 192); } placed.push(items[i][0]); c += span; } print('nizho-ok placed=' + placed.join(',') + ';'); }"; then
-        # Only the tiles that fit the screen are recorded as placed; the rest were skipped.
-        placed=${PLASMA_REPLY#*placed=}
-        placed=${placed%%;*}
-        printf '%s\n' "$placed" | tr ',' '\n' > "$DOT_TILES_MARK"
-    else
-        failed=1
-    fi
-elif [ "$STYLE" = nizho ] && [ -e "$DOT_TILES_MARK" ]; then
-    if plasma_script "var ids = $(dot_tile_list_js analogclock:1); var ds = desktops(); for (var i = 0; i < ds.length; i++) { for (var k = 0; k < ids.length; k++) { var ws = ds[i].widgets(ids[k][0]); for (var j = 0; j < ws.length; j++) { ws[j].remove(); } } } print('nizho-ok');"; then
-        rm -f "$DOT_TILES_MARK"
-    else
-        failed=1
-    fi
+# Where the widgets of a desktop stand, as Plasma saved it: from its top left, below the top bar. What geometry says is
+# counted from the screen's edge or from there, depending on how far Plasma has started; it is used only for a widget that
+# is not in the list, and then for both.
+WIDGET_BOXES_JS="function boxes(d) {
+    var g = screenGeometry(0), at = {}, out = [];
+    d.currentConfigGroup = [];
+    var said = String(d.readConfig('ItemGeometries-' + g.width + 'x' + g.height, '') || d.readConfig(g.width > g.height ? 'ItemGeometriesHorizontal' : 'ItemGeometriesVertical', ''));
+    said.split(';').forEach(function (s) {
+        var m = /^Applet-(\d+):(-?[\d.]+),(-?[\d.]+),([\d.]+),([\d.]+)/.exec(s);
+        if (m) { at[m[1]] = { x: +m[2], y: +m[3], w: +m[4], h: +m[5] }; }
+    });
+    d.widgets().forEach(function (w) {
+        var r = at[w.id], q = w.geometry;
+        out.push(r || { x: q.x, y: q.y - 36, w: q.width, h: q.height + 36 });
+    });
+    return out;
+}"
+# The wall: { type: [x, y, width, height] } for the widgets that found a place. The dock's height is EditGrid.js's.
+DOT_WALL_JS="function wall(items, taken) {
+    var g = screenGeometry(0), W = g.width, low = g.height - 36 - (g.height <= 800 ? 79 : 99);
+    var cap = W >= 1360 ? 6 : W >= 944 ? 4 : 2, best = null;
+    // The columns up to the files, which stand at the right.
+    function across(ox) { return Math.floor((W - 112 - ox + 16) / 208); }
+    function clear(x, y, w) {
+        return !taken.some(function (t) { return x < t.x + t.w + 16 && t.x < x + w + 16 && y < t.y + t.h + 16 && t.y < y + 208; });
+    }
+    function attempt(ox, oy, cols, far) {
+        var rows = Math.floor((low - oy + 16) / 208), used = {}, put = {}, size = 0;
+        items.forEach(function (item) {
+            for (var r = 0; r < rows; r++) {
+                for (var c = 0; c + item[1] <= cols; c++) {
+                    var x = ox + c * 208, y = oy + r * 208, w = item[1] * 208 - 16;
+                    if (used[r + ',' + c] || used[r + ',' + (c + item[1] - 1)] || !clear(x, y, w)) { continue; }
+                    for (var i = 0; i < item[1]; i++) { used[r + ',' + (c + i)] = true; }
+                    put[item[0]] = [x, y, w, 192];
+                    size += item[1];
+                    return;
+                }
+            }
+        });
+        if (!best || size > best.size || (size == best.size && far < best.far)) { best = { size: size, far: far, put: put }; }
+    }
+    attempt(64, 80, Math.min(cap, across(64)), 0);
+    if (Object.keys(best.put).length == items.length) { return best.put; }
+    for (var ox = 16; ox < 224; ox += 16) {
+        for (var oy = 16; oy < 224; oy += 16) {
+            var far = Math.abs(ox - 64) + Math.abs(oy - 80);
+            attempt(ox, oy, Math.min(cap, across(ox)), far);
+            // Beside widgets of one's own it may be wider.
+            if (taken.length > 0 && across(ox) > cap) { attempt(ox, oy, across(ox), far + 1000); }
+        }
+    }
+    return best.put;
+}"
+CLOCK_DUE='' TILES_DUE=''
+if [ "$STYLE" = dot ] && dot_widgets_here; then
+    [ -e "$DESK_CLOCK_MARK" ] || CLOCK_DUE=yes
+    [ -e "$DOT_TILES_MARK" ] || TILES_DUE=yes
 fi
-# The Nizho clock comes back once the Dot widgets have left its place, unless the user has added one meanwhile.
-if [ "${DESK_CLOCK_BACK:-}" = nizho-clock ]; then
-    plasma_script "var d = desktopForScreen(0); if (d) { if (d.widgets('org.nizho.widget.clock').length == 0) { d.addWidget('org.nizho.widget.clock', 16, 16, 160, 160); } print('nizho-ok'); }" || failed=1
+if [ -n "$CLOCK_DUE$TILES_DUE" ]; then
+    mkdir -p "$HOME/.config/nizho"
+    nizho_clock=
+    # 16 px from the corner, or 32 where it was made before (24 in test versions).
+    # Its own run: Plasma gives the space back only after the script has ended.
+    if [ -z "$CLOCK_DUE" ] || plasma_script "$WIDGET_BOXES_JS
+        var d = desktopForScreen(0);
+        if (d) {
+            var ws = d.widgets(), g = boxes(d)[0], moved = 0;
+            if (ws.length == 1 && ws[0].type == 'org.nizho.widget.clock' && (g.x == 16 || g.x == 24 || g.x == 32) && g.y == g.x && g.w == 160 && g.h == 160) {
+                ws[0].currentConfigGroup = ['General'];
+                if (ws[0].readConfig('size', 'S') == 'S') { ws[0].remove(); moved = g.x; }
+            }
+            print('nizho-ok moved=' + moved + ';');
+        }"; then
+        case $PLASMA_REPLY in *"moved=0;"*) ;; *"moved="*) nizho_clock=${PLASMA_REPLY#*moved=} nizho_clock=${nizho_clock%%;*} ;; esac
+        # shellcheck disable=SC2046,SC2086
+        if plasma_script "$WIDGET_BOXES_JS
+            $DOT_WALL_JS
+            var d = desktopForScreen(0);
+            if (d) {
+                var items = $(dot_tile_list_js ${CLOCK_DUE:+org.nizho.dotclock:2} $([ -z "$TILES_DUE" ] || printf 'org.nizho.dot.%s ' $DOT_TILE_IDS));
+                var placed = [];
+                // One that is there: added by a run whose answer got lost, or the person's own, which is left alone.
+                items = items.filter(function (item) {
+                    var there = d.widgets(item[0]);
+                    there.forEach(function (w) { w.currentConfigGroup = ['General']; if (String(w.readConfig('nizhoPlaced', '')) == 'true') { placed.push(item[0] + ' ' + w.id); } });
+                    return there.length == 0;
+                });
+                var put = wall(items, boxes(d));
+                items.forEach(function (item) {
+                    var p = put[item[0]], w = p ? d.addWidget(item[0], p[0], p[1], p[2], p[3]) : null;
+                    if (w) { w.currentConfigGroup = ['General']; w.writeConfig('nizhoPlaced', true); placed.push(item[0] + ' ' + w.id); }
+                });
+                print('nizho-ok placed=' + placed.join(',') + ';');
+            }"; then
+            # Only the widgets that found a place are recorded; the rest were left out.
+            placed=
+            case $PLASMA_REPLY in *placed=*) placed=${PLASMA_REPLY#*placed=} placed=${placed%%;*} ;; esac
+            [ -z "$TILES_DUE" ] || printf '%s\n' "$placed" | tr ',' '\n' | grep -v '^org\.nizho\.dotclock ' > "$DOT_TILES_MARK"
+            if [ -n "$CLOCK_DUE" ]; then
+                printf '%s\n' "${nizho_clock:+nizho-clock $nizho_clock}" "$(printf '%s\n' "$placed" | tr ',' '\n' | grep '^org\.nizho\.dotclock ' || echo none)" > "$DESK_CLOCK_MARK"
+            fi
+        else
+            failed=1
+            [ -z "$nizho_clock" ] || plasma_script "var d = desktopForScreen(0); if (d) { d.addWidget('org.nizho.widget.clock', $nizho_clock, $nizho_clock, 160, 160); print('nizho-ok'); }" || true
+        fi
+    else
+        failed=1
+    fi
+elif [ "$STYLE" = nizho ] && { [ -e "$DESK_CLOCK_MARK" ] || [ -e "$DOT_TILES_MARK" ]; }; then
+    # The numbers of the widgets that were added; for a marker without numbers, the kinds.
+    mine=$(cat "$DESK_CLOCK_MARK" "$DOT_TILES_MARK" 2>/dev/null | sed -n 's/^org\.nizho\.dot[a-z.]* \([0-9][0-9]*\)$/\1/p' | paste -sd,)
+    kinds=
+    if [ -e "$DESK_CLOCK_MARK" ] && ! grep -qE '^(org\.nizho\.dotclock [0-9]+|none)$' "$DESK_CLOCK_MARK"; then kinds="'org.nizho.dotclock'"; fi
+    if [ -e "$DOT_TILES_MARK" ] && grep -qE '^org\.nizho\.dot\.[a-z]+$' "$DOT_TILES_MARK"; then
+        kinds="${kinds:+$kinds, }$(sed -nE "s/^(org\.nizho\.dot\.[a-z]+)$/'\1'/p" "$DOT_TILES_MARK" | paste -sd,)"
+    fi
+    if plasma_script "var mine = [$mine], kinds = [$kinds];
+        desktops().forEach(function (d) {
+            d.widgets().forEach(function (w) {
+                if (!/^org\.nizho\.dot(clock$|\.)/.test(w.type)) { return; }
+                w.currentConfigGroup = ['General'];
+                if (kinds.indexOf(w.type) >= 0 || (mine.indexOf(Number(w.id)) >= 0 && String(w.readConfig('nizhoPlaced', '')) == 'true')) { w.remove(); }
+            });
+        });
+        print('nizho-ok');"; then
+        clock_back=$(sed -n '1s/^nizho-clock *//p' "$DESK_CLOCK_MARK" 2>/dev/null)
+        grep -q '^nizho-clock' "$DESK_CLOCK_MARK" 2>/dev/null && clock_back=${clock_back:-16}
+        [[ "$clock_back" =~ ^(16|24|32)?$ ]] || clock_back=16
+        rm -f "$DESK_CLOCK_MARK" "$DOT_TILES_MARK"
+        # The Nizho clock comes back once the Dot widgets have left its place, unless the user has added one meanwhile.
+        [ -z "$clock_back" ] || plasma_script "$WIDGET_BOXES_JS
+            var d = desktopForScreen(0);
+            if (d) {
+                if (d.widgets('org.nizho.widget.clock').length == 0) {
+                    var g = screenGeometry(0), low = g.height - 36 - (g.height <= 800 ? 79 : 99), taken = boxes(d), at = $clock_back, best = null;
+                    var free = function (x, y, gap) {
+                        return !taken.some(function (t) { return x < t.x + t.w + gap && t.x < x + 160 + gap && y < t.y + t.h + gap && t.y < y + 160 + gap; });
+                    };
+                    if (free(at, at, 0)) { best = { x: at, y: at }; }
+                    for (var x = at; !best || best.far; x += 16) {
+                        if (x + 160 > g.width - 112) { break; }
+                        for (var y = at; y + 160 <= low; y += 16) {
+                            var far = (x - at) * (x - at) + (y - at) * (y - at);
+                            if (free(x, y, 16) && (!best || far < best.far)) { best = { x: x, y: y, far: far }; }
+                        }
+                    }
+                    if (best) { d.addWidget('org.nizho.widget.clock', best.x, best.y, 160, 160); }
+                }
+                print('nizho-ok');
+            }" || failed=1
+    else
+        failed=1
+    fi
 fi
 if [ -n "$CUSTOM" ]; then
     [ ! -e "$CUSTOM" ] || plasma-apply-wallpaperimage "$CUSTOM" >/dev/null 2>&1 || failed=1

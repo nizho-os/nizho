@@ -46,6 +46,8 @@ elif cmd == "restart":   # nizho-dock-restart.service, without its wait
 elif cmd == "try-restart":
     for u in args[1:]:
         if active.get(u): active[u] = not limited(u); st.setdefault("log", []).append(["restart", u, active[u]])
+elif cmd == "start" and "fallback" in unit:
+    save(); sys.exit(subprocess.run([os.environ["SWITCH"], "classic", "--fallback"]).returncode)
 elif cmd == "start":
     which = "ribbon" if "ribbon" in unit else "classic"
     ok = not masked.get(unit) and unit not in st.get("fail", [])
@@ -259,6 +261,26 @@ class DockSwitch(unittest.TestCase):
         r = self.sw("ribbon")
         self.assertEqual(r.returncode, 1)
         self.assertIn("another dock switch", r.stderr)
+
+    def test_a_version_without_the_ribbon(self):
+        self.assertEqual(self.sw("ribbon").returncode, 0)
+        self.assertTrue(self.fake_state()["masked"]["nizho-crystal-dock.service"])
+        # The next version comes without it. At sign-in systemd asks for both; Classic's unit is still masked.
+        (self.root / "left-out.tsv").write_text("wheel\tx\ty\tz\nribbon-dock\tThe Ribbon Dock\tx\terror\n")
+        env = dict(self.env, NIZHO_LEFT_OUT=str(self.root / "left-out.tsv"))
+        st = self.fake_state(); st["active"], st["session"] = {}, "next"; self.fake.write_text(json.dumps(st))
+        self.assertEqual(self.sw("should-run", "ribbon", env=env).returncode, 1, "it is not started three times first")
+        out = dict(l.split("=") for l in self.sw("status", env=env).stdout.split())
+        self.assertEqual((out["running"], out["choice"], out["ribbon"]), ("classic", "ribbon", "missing"))
+        # Choosing it says why not, and changes nothing.
+        done = self.sw("ribbon", env=env)
+        self.assertEqual((done.returncode, done.stderr), (1, "This version of Nizho comes without the Ribbon dock.\n"))
+        self.assertEqual(dict(l.split("=") for l in self.sw("status", env=env).stdout.split()), out)
+        # A later version has it again: the choice counts.
+        st = self.fake_state(); st["active"], st["session"] = {}, "later"; self.fake.write_text(json.dumps(st))
+        self.assertEqual(self.sw("should-run", "ribbon").returncode, 0)
+        self.assertEqual(self.sw("should-run", "classic").returncode, 1)
+        self.assertNotIn("ribbon", self.status())
 
     def test_sign_in_condition(self):
         self.assertNotEqual(self.sw("should-run", "ribbon").returncode, 0)  # no choice yet: Classic is the default

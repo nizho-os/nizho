@@ -1,0 +1,26 @@
+# Started and stopped by nizho-priority when the computer has not been used for a while. It runs
+# only while the screen saver shows.
+[Unit]
+Description=Nizho screen saver
+PartOf=nizho-priority.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/nizho-screen-saver
+# Gives the keyboard back if the saver died before it could.
+ExecStopPost=/usr/libexec/nizho-screen-saver --restore-focus
+Slice=session.slice
+MemoryMax=300M
+NoNewPrivileges=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# Stopping tells only nizho-screen-saver, which lets the picture fade and, when a key ended it, keeps
+# what is typed from the window underneath for up to 3 s. SIGKILL after that is for all.
+KillMode=mixed
+TimeoutStopSec=5
+# Four hours: it counts from when the saver appears, whatever start time was chosen.
+RuntimeMaxSec=14400
+Restart=no
+# 3: no graphics card to draw with. 4: something is in the way.
+SuccessExitStatus=3 4

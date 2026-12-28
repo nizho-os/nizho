@@ -1,0 +1,16 @@
+#!/bin/sh
+# End Plymouth after sddm.service took the screen from it (sddm.service.d/10-nizho-keep-logo.conf).
+# When Plymouth ends, the kernel drops its last picture, so it waits until KWin (the sign-in page's or the
+# desktop's) has its socket and a few seconds more to draw. If none comes, it ends the logo all the same.
+run=${NIZHO_RUN:-/run/user} plymouth=${NIZHO_PLYMOUTH:-/usr/bin/plymouth}
+end=$(($(date +%s) + ${NIZHO_WAIT:-60}))
+while [ "$(date +%s)" -lt "$end" ]; do
+    for s in "$run"/*/wayland-0; do
+        [ -S "$s" ] || continue
+        sleep "${NIZHO_SETTLE:-5}"
+        "$plymouth" quit --retain-splash
+        exit
+    done
+    sleep 0.5
+done
+exec "$plymouth" quit

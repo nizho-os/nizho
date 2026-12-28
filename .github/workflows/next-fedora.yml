@@ -3,8 +3,8 @@ name: Next Fedora
 # Early warning only. Builds the Nizho image on the next Fedora releases (45 and the
 # rawhide-based 46 tag) so a break shows up weeks before a rebase is needed.
 # Nothing is pushed or signed, and no secrets are used.
-# Note: the KWin plugins (desktop/kwin-gestures, desktop/kwin-crest-edge) must rebuild for every KWin release; their
-# Containerfile stage and version guard fail this build when the next Fedora ships a different KWin.
+# A part of ours that does not fit the next Fedora is left out and the build goes on (docs/LEFT-OUT-PARTS.md), so a green
+# run does not mean that all of Nizho fits: the summary lists what is missing.
 
 on:
   schedule:
@@ -49,6 +49,10 @@ jobs:
         env:
           RESULT: ${{ steps.build.outcome }}
         run: |
+          if [ "$RESULT" = success ]; then
+            sudo podman run --rm --network=none localhost/nizho:next-${{ matrix.v }} cat /usr/share/nizho/left-out.tsv > "$RUNNER_TEMP/left-out.tsv" &&
+              python3 -I scripts/release/left_out.py summary "$RUNNER_TEMP/left-out.tsv"
+          fi
           {
             echo "### Fedora ${{ matrix.v }}: build $RESULT"
             echo

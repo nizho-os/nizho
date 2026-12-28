@@ -234,6 +234,10 @@ struct Kept {
     /// A system value Nizho set back (`Back`), and the start of the computer it was told for.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     back: BTreeMap<String, String>,
+    /// Whether the messages by which printers are found were seen let in on home networks (enforcers/firewall.rs):
+    /// on a computer that came from a version without them the person was told then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    printers: bool,
     /// "id scope" of a choice, and what it was.
     had: BTreeMap<String, Had>,
 }
@@ -315,6 +319,10 @@ impl Store {
             if r.kept.ports.len() != before { r.write(); }
         });
     }
+
+    pub fn printers_seen(&self) -> bool { self.with(|r| r.kept.printers) }
+
+    pub fn set_printers_seen(&self) { self.with(|r| { r.kept.printers = true; r.write(); }); }
 
     pub fn name_set(&self) -> Option<String> { self.with(|r| r.kept.name_set.clone()) }
 

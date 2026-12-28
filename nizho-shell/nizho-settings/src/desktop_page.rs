@@ -57,7 +57,8 @@ pub struct Desktop {
 
 /// What this computer has.
 pub fn system(change_key: impl Fn() + 'static) -> Desktop {
-    let programs = desktop::AUTOSTARTS.iter().map(|a| Switch {
+    let no_wheel = nizho_shell_common::left_out::is_out("wheel");
+    let programs = desktop::AUTOSTARTS.iter().filter(|a| !(no_wheel && a.file == desktop::WHEEL_FILE)).map(|a| Switch {
         title: a.title,
         subtitle: a.subtitle,
         get: Arc::new(move || desktop::is_on(a)),

@@ -1,0 +1,8 @@
+[Unit]
+Description=End the start logo once the desktop draws
+After=sddm.service
+ConditionPathExists=/usr/bin/plymouth
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/nizho-logo-end

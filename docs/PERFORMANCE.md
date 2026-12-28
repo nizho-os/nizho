@@ -108,8 +108,8 @@ it saves. The checks still needed are in the last list of this section.
   Intel graphics `power_saving` profile, so the battery saver at 20 %, or choosing Power Saver
   yourself, does not put the graphics back to `base`. On the charger Power Saver is Fedora's
   `powersave`. No saving was measured on Nizho.
-- **Power parts checked at build.** The image build stops if `tuned-ppd`, `intel-lpmd`,
-  `thermald`, the Intel video driver or systemd's autosuspend device list is missing. It checks
+- **Power parts checked at build.** The image says so ([LEFT-OUT-PARTS.md](LEFT-OUT-PARTS.md)) if `tuned-ppd`,
+  `intel-lpmd`, `thermald`, the Intel video driver or systemd's autosuspend device list is missing. The build checks
   that they are installed, not that they run, and no saving was measured on Nizho.
 
 Checks still needed in a VM or on a laptop:

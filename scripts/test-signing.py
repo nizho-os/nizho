@@ -97,15 +97,63 @@ class SetupTests(unittest.TestCase):
     def test_signing_uses_the_org_secret_and_checks_its_own_work(self):
         body = text(".github/workflows/image.yml")
         self.assertIn("COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}", body)
-        self.assertLess(body.index("cosign sign"), body.index('cosign verify --key "$verify_key"'),
-                        "the signature must be verified after it is made")
-        # The release key is checked against the public key installed systems trust; a
-        # candidate is checked against the candidate public key, never against cosign.pub.
-        self.assertIn("verify_key=cosign.pub", body)
-        self.assertIn('verify_key="$RUNNER_TEMP/candidate.pub"', body)
+        # Its own check looks with the public keys installed systems trust; a candidate is checked against
+        # the candidate public key only.
+        for check in ("release.py check-signature", 'cosign verify --key "$RUNNER_TEMP/candidate.pub"'):
+            self.assertLess(body.index("cosign sign -y"), body.index(check), "the signature must be verified after it is made")
 
     def test_this_check_runs_in_ci(self):
         self.assertIn("scripts/test-signing.py", text(".github/workflows/checks.yml"))
+
+
+class SignStepTests(unittest.TestCase):
+    """The signing step of image.yml, run with a pretend cosign and pretend release.py. The keys are real throwaway keys."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for name in ("everyday", "spare", "candidate", "other"):
+            subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out",
+                            str(self.dir / f"{name}.key")], capture_output=True, check=True)
+            subprocess.run(["openssl", "pkey", "-in", str(self.dir / f"{name}.key"), "-pubout", "-out",
+                            str(self.dir / f"{name}.pub")], capture_output=True, check=True)
+        shutil.copy(self.dir / "everyday.pub", self.dir / "cosign.pub")
+        (self.dir / "bin").mkdir()
+        for name, body in (("cosign", 'echo "$*" >> calls\ncase "$1" in public-key) cat "$COSIGN_PRIVATE_KEY.pub" ;; esac\n'),
+                           ("python3", 'echo "$*" >> calls\n'), ("sleep", "")):
+            (self.dir / "bin" / name).write_text("#!/bin/sh\n" + body)
+            (self.dir / "bin" / name).chmod(0o755)
+
+    def sign(self, ref, key):
+        body = text(".github/workflows/image.yml").split("      - name: Sign and verify\n")[1].split("        run: |\n")[1]
+        step = "".join(l[10:] or "\n" for l in re.match(r"(?:          .*\n|\n)+", body).group(0).splitlines(True))
+        (self.dir / "calls").write_text("")
+        done = subprocess.run(["bash", "-e", "-c", step], cwd=self.dir, capture_output=True, text=True,
+                              env={"PATH": f"{self.dir}/bin:/usr/bin:/bin", "GITHUB_REF": ref, "COSIGN_PRIVATE_KEY": key,
+                                   "CANDIDATE_PUB": (self.dir / "candidate.pub").read_text(), "RUNNER_TEMP": str(self.dir),
+                                   "TOKEN": "x", "ACTOR": "x", "IMAGE": "ghcr.io/nizho-os/nizho", "DIGEST": "sha256:" + "a" * 64})
+        calls = (self.dir / "calls").read_text()
+        self.assertEqual(done.returncode == 0, "sign -y" in calls, done.stdout + done.stderr)
+        return done.returncode == 0, calls
+
+    def test_main_signs_only_with_a_key_computers_trust(self):
+        signed, calls = self.sign("refs/heads/main", "everyday")
+        self.assertTrue(signed)
+        self.assertIn("release.py check-signature", calls)
+        self.assertFalse(self.sign("refs/heads/main", "spare")[0], "no cosign-backup.pub, so computers do not trust it")
+        shutil.copy(self.dir / "spare.pub", self.dir / "cosign-backup.pub")
+        self.assertTrue(self.sign("refs/heads/main", "spare")[0])
+        for key in ("other", "candidate", "no-such-key"):
+            self.assertFalse(self.sign("refs/heads/main", key)[0], key)
+
+    def test_a_test_branch_never_signs_with_a_key_computers_trust(self):
+        shutil.copy(self.dir / "spare.pub", self.dir / "cosign-backup.pub")
+        signed, calls = self.sign("refs/heads/test/x", "candidate")
+        self.assertTrue(signed)
+        self.assertIn(f"verify --key {self.dir}/candidate.pub", calls)
+        for key in ("everyday", "spare", "no-such-key"):
+            self.assertFalse(self.sign("refs/heads/test/x", key)[0], key)
 
 
 @unittest.skipUnless(shutil.which("cosign") and shutil.which("openssl"), "cosign is not installed")

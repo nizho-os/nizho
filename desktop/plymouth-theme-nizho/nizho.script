@@ -168,20 +168,39 @@ glint.sprite = sprite_at(4);
 global.acur = -1;
 global.gcur = -1;
 global.wcur = -1;
-for (i = 0; i < 5; i++) {
-    letter[i].src = Image("l" + i + ".png");
-    letter[i].sprite = sprite_at(5);
-}
+for (i = 0; i < 5; i++) letter[i].sprite = sprite_at(5);
 wglint.sprite = sprite_at(6);                 // the glint across the name
-line[0].src = Image("lineL.png");             // the horizon line, its left and right halves
-line[1].src = Image("lineR.png");
-line[0].sprite = sprite_at(3);
+line[0].sprite = sprite_at(3);                // the horizon line, its left and right halves
 line[1].sprite = sprite_at(3);
 global.line_w = -1;
-for (i = 0; i < global.TAG_N; i++) {          // OPERATING SYSTEM, a picture per glyph (none for the space)
-    if (global.TAG_HAS[i]) tag[i].src = Image("o" + i + ".png");
-    tag[i].sprite = sprite_at(5);
+for (i = 0; i < global.TAG_N; i++) tag[i].sprite = sprite_at(5);   // OPERATING SYSTEM, a picture per glyph
+
+// The pictures of the name, the line and the tagline. Shutting down shows none of them, so there
+// they are read only if a disk question comes up (see refresh_callback).
+global.named = 0;
+fun read_name() {
+    for (local.k = 0; local.k < 5; local.k++) global.letter[local.k].src = Image("l" + local.k + ".png");
+    global.line[0].src = Image("lineL.png");
+    global.line[1].src = Image("lineR.png");
+    for (local.k = 0; local.k < global.TAG_N; local.k++) {
+        if (global.TAG_HAS[local.k]) global.tag[local.k].src = Image("o" + local.k + ".png");   // none for the space
+    }
+    global.named = 1;
 }
+fun scale_name() {
+    for (local.k = 0; local.k < 5; local.k++) {
+        global.letter[local.k].image = scaled(letter[local.k].src, global.A);
+        letter[local.k].sprite.SetImage(global.letter[local.k].image);
+        put(letter[local.k].sprite, global.letter[local.k].image, 0, global.WORD_DY);
+    }
+    for (local.k = 0; local.k < global.TAG_N; local.k++) {
+        if (global.TAG_HAS[local.k]) {
+            global.tag[local.k].image = scaled(tag[local.k].src, global.A);
+            tag[local.k].sprite.SetImage(global.tag[local.k].image);
+        }
+    }
+}
+if (global.leaving == 0) read_name();
 
 // The opening frame for story time T, loaded only when it changes.
 fun show_frame(T, op) {
@@ -349,17 +368,7 @@ fun layout() {
     global.gcur = -1;
     global.wcur = -1;
     global.line_w = -1;
-    for (i = 0; i < 5; i++) {
-        global.letter[i].image = scaled(letter[i].src, global.A);
-        letter[i].sprite.SetImage(global.letter[i].image);
-        put(letter[i].sprite, global.letter[i].image, 0, global.WORD_DY);
-    }
-    for (i = 0; i < global.TAG_N; i++) {
-        if (global.TAG_HAS[i]) {
-            global.tag[i].image = scaled(tag[i].src, global.A);
-            tag[i].sprite.SetImage(global.tag[i].image);
-        }
-    }
+    if (global.named) scale_name();
     if (status.text != "") {
         global.status.image = label(status.text, 20, 0.85, 0.88, 0.92);
         status.sprite.SetImage(global.status.image);
@@ -410,7 +419,11 @@ fun story(t) {
 // them: a new screen size, a prompt coming or going, the opening and the leaving.
 global.settled = 0;
 fun rest(r) {
-    if (global.settled == 0) {
+    if (global.settled != 1) {
+        if (global.named == 0) {
+            read_name();
+            scale_name();
+        }
         show_frame(global.LAST, 1);
         show_line(1, 1);
         for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 1);
@@ -428,28 +441,38 @@ fun rest(r) {
 
 // --- shutting down or restarting ------------------------------------------------------------------
 // The whole mark, without the name: it fades in over 0.5 s, then breathes, one breath every 3 s.
+// Everything else on the computer is stopping at the same moment, so this does as little as it can:
+// the rest is hidden once, and only the brightness of one picture changes, 25 times a second (HZ).
+// Every change makes Plymouth put that picture together again without the graphics chip's help.
 fun leave(t) {
-    global.settled = 0;
-    show_tag(0);
-    show_line(0, 0);
-    for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 0);
-    show_wglint(-1);
-    show_glint(-1, 0);
+    if (global.settled != 2) {
+        if (global.named) {
+            show_tag(0);
+            show_line(0, 0);
+            for (local.k = 0; local.k < 5; local.k++) show_letter(local.k, 0);
+        }
+        show_wglint(-1);
+        show_glint(-1, 0);
+        global.settled = 2;
+    }
     local.b = Math.Max(0, t - 0.5);
     show_frame(global.LAST, ease(seg(t, 0, 0.5)) * (0.65 + 0.35 * Math.Cos(2 * Math.Pi * local.b / 3.0)));
     status.sprite.SetOpacity(seg(t, 0.2, 0.6));
 }
 
-// --- the refresh loop (50 times a second) --------------------------------------------------------------
+// --- the refresh loop (HZ times a second) --------------------------------------------------------------
 // Time is kept here, in global.tbase, and moved on by one of two clocks. Plymouth's boot clock
 // (the progress callback, about 30 times a second) is the first choice: it is real time, so the
-// opening keeps its pace when a slow machine draws fewer than 50 frames a second. But that clock
+// opening keeps its pace when a slow machine draws fewer frames than that. But that clock
 // stands still while Plymouth's progress is paused, which "plymouth ask-for-password" and "plymouth
 // pause-progress" do for as long as a prompt is up: the callback then keeps coming with the same
 // time. So whenever the boot clock has not moved, and before its first call, time goes on by
 // counting frames (the refresh function is called with no time of its own). Nothing here is ever
 // set from the boot clock's value, only moved on by its steps, so a prompt coming or going cannot
 // make the story jump or start again.
+global.HZ = 50;
+if (global.leaving) global.HZ = 25;
+Plymouth.SetRefreshRate(global.HZ);
 global.counter = 0;
 global.tbase = 0;      // story time at the last progress callback
 global.mark = 0;       // the frame count at that moment
@@ -459,7 +482,7 @@ global.tlast = 0;
 fun boot_progress_callback(duration, progress) {
     local.moved = (global.dur >= 0 && duration > global.dur);
     if (local.moved && global.stood == 0) global.tbase = global.tbase + duration - global.dur;
-    else global.tbase = global.tbase + (global.counter - global.mark) / 50.0;
+    else global.tbase = global.tbase + (global.counter - global.mark) / global.HZ;
     global.stood = 1;
     if (local.moved) global.stood = 0;
     global.mark = global.counter;
@@ -470,7 +493,7 @@ Plymouth.SetBootProgressFunction(boot_progress_callback);
 fun refresh_callback() {
     if (Window.GetWidth() != global.sw || Window.GetHeight() != global.sh) layout();
     global.counter++;
-    t = global.tbase + (global.counter - global.mark) / 50.0;
+    t = global.tbase + (global.counter - global.mark) / global.HZ;
     if (t < global.tlast) t = global.tlast;
     global.tlast = t;
     // A prompt wins over shutting down. systemd's boot battery check switches the splash to

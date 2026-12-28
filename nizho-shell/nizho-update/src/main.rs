@@ -3,7 +3,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 
 mod operation;
-use nizho_update::status::{next_step, NextStep};
+use nizho_update::status::{Back, NextStep};
 use operation::Operation;
 
 const APP_ID: &str = "org.nizho.update";
@@ -79,6 +79,21 @@ fn build_ui(app: &adw::Application) {
     retry_btn.set_halign(gtk4::Align::Start);
     failed_box.append(&retry_btn);
     col.append(&failed_box);
+
+    // Shown when the version in use is not the one that starts next, and while a version the person went back
+    // from is held back (status::back). One sentence and the one button that belongs to it.
+    let back_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    back_box.set_margin_top(16);
+    back_box.set_visible(false);
+    let back_text = label("", "up-warn");
+    back_box.append(&back_text);
+    let back_btn = gtk4::Button::with_label("Keep this version");
+    back_btn.add_css_class("up-quiet");
+    back_btn.set_halign(gtk4::Align::Start);
+    back_box.append(&back_btn);
+    col.append(&back_box);
+    // What that button asks for in the state shown.
+    let back_op = std::rc::Rc::new(std::cell::Cell::new(Operation::Keep));
 
     // Shown only when nothing new has come for two weeks (status::stopped).
     let stopped_text = label("", "up-warn");
@@ -206,6 +221,50 @@ fn build_ui(app: &adw::Application) {
     toolbar.set_content(Some(&scroll));
     window.set_content(Some(&toolbar));
 
+    // What is said about going back, from a status that was read. True when keeping the version in use is the
+    // step to make strong: it was started from the start menu, and a restart would start the other one.
+    type ShowBack = dyn Fn(&Result<nizho_update::status::UpdateStatus, String>, Option<&nizho_update::status::Failed>, Option<&nizho_update::status::Left>) -> bool;
+    let show_back: std::rc::Rc<ShowBack> = {
+        let (failed_box, back_box, back_text, back_btn, back_op) =
+            (failed_box.clone(), back_box.clone(), back_text.clone(), back_btn.clone(), back_op.clone());
+        let going_back = [back_h.clone().upcast::<gtk4::Widget>(), back_note.clone().upcast(), rb_btn.clone().upcast()];
+        std::rc::Rc::new(move |res, failed, left| {
+            // One thing at a time: which version starts next comes first, then a version that did not start.
+            let back = res.as_ref().ok().and_then(|u| Some((u, nizho_update::status::back(u, left)?)));
+            let starts_next = matches!(back, Some((_, Back::OtherStartsNext { .. })));
+            failed_box.set_visible(failed.is_some() && !starts_next);
+            let back = back.filter(|_| starts_next || failed.is_none());
+            back_box.set_visible(back.is_some());
+            // The part about going back is left out while the sentence above says it and its button could
+            // not be used: after going back, and while the other version waits for the restart.
+            let said_above = back.as_ref().is_some_and(|(u, _)| !nizho_update::status::can_go_back(u, left));
+            for part in &going_back {
+                part.set_visible(!said_above);
+            }
+            let keep_first = matches!(back, Some((_, Back::OtherStartsNext { chosen: false })));
+            if let Some((u, back)) = back {
+                let words = nizho_update::status::back_words(u, &back);
+                if back_text.label() != words {
+                    back_text.set_label(&words);
+                }
+                back_btn.set_visible(back.button().is_some());
+                back_btn.set_label(back.button().unwrap_or_default());
+                back_op.set(match back {
+                    // Keeping the newer one is the helper's `again`: its `rollback` only ever leads to the earlier one.
+                    Back::OtherStartsNext { .. } if u.running_is_newer()
+                        || left.is_some_and(|l| u.running_digest.as_deref() == Some(l.digest.as_str())) => Operation::KeepLeft,
+                    Back::OtherStartsNext { .. } => Operation::Keep,
+                    Back::Held { .. } | Back::Skipped(_) => Operation::Again,
+                });
+            }
+            keep_first
+        })
+    };
+    // Once before the window is shown, so that it opens as it will stay. The file is small and in memory.
+    if show_back(&read_status(), nizho_update::status::read_failed().as_ref(), nizho_update::status::read_left().as_ref()) {
+        back_btn.add_css_class("suggested-action");
+    }
+
     // A change the helper reported that the published status does not show yet; true once given up on.
     let unconfirmed: Unconfirmed = Default::default();
     // Set when a check made in this window said there is something newer.
@@ -215,13 +274,15 @@ fn build_ui(app: &adw::Application) {
         let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
         let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
         let (ref_warning, stopped_text) = (ref_warning.clone(), stopped_text.clone());
-        let (failed_box, failed_text) = (failed_box.clone(), failed_text.clone());
+        let failed_text = failed_text.clone();
+        let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
         std::rc::Rc::new(move || {
             let failed = nizho_update::status::read_failed();
-            failed_box.set_visible(failed.is_some());
-            if let Some(f) = failed {
-                failed_text.set_label(&failed_sentence(&f));
+            if let Some(f) = &failed {
+                failed_text.set_label(&failed_sentence(f));
             }
+            let left = nizho_update::status::read_left();
+            let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
             let unconfirmed = unconfirmed.clone();
             let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
@@ -232,8 +293,9 @@ fn build_ui(app: &adw::Application) {
             gtk4::glib::spawn_future_local(async move {
                 let res = gtk4::gio::spawn_blocking(read_status).await.unwrap_or_else(|_| Err("status reader crashed".into()));
                 let step = res.as_ref().map_or(NextStep::Check, |u| {
-                    next_step(u, nizho_update::status::read_failed().as_ref(), found.get())
+                    nizho_update::status::next_step_with(u, failed.as_ref(), left.as_ref(), found.get())
                 });
+                let keep_first = show_back(&res, failed.as_ref(), left.as_ref());
                 let words = res.as_ref().ok().and_then(|u| {
                     let now = gtk4::glib::DateTime::now_utc().ok()?.to_unix();
                     stopped_sentence(nizho_update::status::stopped(u, nizho_update::status::read_looked(), now)?)
@@ -245,7 +307,13 @@ fn build_ui(app: &adw::Application) {
                     stopped_text.set_label(&words);
                 }
                 emphasise(step, &check_btn, &update_btn, &strong_restart);
-                show_status(res, &vals, &restart_btn, &rb_btn, &unconfirmed);
+                if keep_first {
+                    strong_restart.remove_css_class("suggested-action");
+                    back_btn.add_css_class("suggested-action");
+                } else {
+                    back_btn.remove_css_class("suggested-action");
+                }
+                show_status(res, left.as_ref(), &vals, &restart_btn, &rb_btn, &unconfirmed);
                 if step != NextStep::Restart {
                     // Also when the version waiting is the one that failed.
                     strong_restart.set_visible(false);
@@ -265,8 +333,9 @@ fn build_ui(app: &adw::Application) {
 
     let ui = Ui {
         // Insensitive while something runs, so nothing is started twice.
-        controls: vec![actions.clone().upcast(), rb_btn.clone().upcast(), retry_btn.clone().upcast()],
+        controls: vec![actions.clone().upcast(), rb_btn.clone().upcast(), retry_btn.clone().upcast(), back_btn.clone().upcast()],
         column: col.clone(),
+        scroll: scroll.clone(),
         progress,
         status,
         bar,
@@ -289,6 +358,16 @@ fn build_ui(app: &adw::Application) {
                 ui.column.reorder_child_after(&ui.progress, Some(&below));
             }
             run(operation, &ui, &busy, refresh.clone());
+        });
+    }
+    {
+        // Under the buttons and their note: the rows above keep their place.
+        let (ui, refresh, busy, below) = (ui.clone(), refresh.clone(), busy.clone(), act_note.clone());
+        back_btn.connect_clicked(move |_| {
+            if !busy.get() {
+                ui.column.reorder_child_after(&ui.progress, Some(&below));
+            }
+            run(back_op.get(), &ui, &busy, refresh.clone());
         });
     }
     let (parent, said_in) = (window.clone(), ui.clone());
@@ -320,6 +399,7 @@ fn read_status() -> Result<nizho_update::status::UpdateStatus, String> {
 
 fn show_status(
     res: Result<nizho_update::status::UpdateStatus, String>,
+    left: Option<&nizho_update::status::Left>,
     vals: &[gtk4::Label],
     restart_btn: &gtk4::Button,
     rb_btn: &gtk4::Button,
@@ -330,24 +410,28 @@ fn show_status(
     };
     match res {
         Ok(u) => {
-            // Nizho's own version first; the image's version label is Fedora's base.
-            vals[0].set_text(&format!("{} (Fedora base {})", current_version(), ver(&u.installed)));
+            // Nizho's own version first, then the build: it is new each week, also when the version stays the same.
+            vals[0].set_text(&format!("{} (build {})", current_version(), ver(&u.installed)));
             vals[1].set_text(&match &u.staged {
                 Some(d) if d.download_only => format!("{} (downloaded, not yet applied)", ver(d)),
                 Some(d) => format!("{} (ready)", ver(d)),
                 None => "None".into(),
             });
             vals[2].set_text(if u.restart_needed { "Yes" } else { "No" });
-            vals[3].set_text(nizho_update::status::previous_words(&u, nizho_update::status::read_failed().as_ref()));
+            vals[3].set_text(nizho_update::status::previous_words_with(&u, nizho_update::status::read_failed().as_ref(), left));
             restart_btn.set_visible(u.restart_needed);
-            rb_btn.set_sensitive(u.rollback_available && !u.rollback_queued);
+            // Going back never leads to the newer version: that one has its own button above, when it was left.
+            rb_btn.set_sensitive(nizho_update::status::can_go_back(&u, left));
             // Never list "None" or "No" for something that has just been reported as done.
             if let Some((want, gave_up)) = unconfirmed.get() {
                 if want.shown_by(u.restart_needed, u.rollback_queued) {
                     unconfirmed.set(None);
                 } else {
                     let text = if gave_up { "Couldn't check" } else { "Checking…" };
-                    let rows = match want { operation::Confirm::Staged => [1, 2], operation::Confirm::RollbackQueued => [2, 3] };
+                    let rows = match want {
+                        operation::Confirm::Staged => [1, 2],
+                        operation::Confirm::RollbackQueued | operation::Confirm::RunningStarts => [2, 3],
+                    };
                     for row in rows { vals[row].set_text(text); }
                 }
             }
@@ -446,6 +530,7 @@ async fn confirmed(want: operation::Confirm, before: Option<std::time::SystemTim
 struct Ui {
     controls: Vec<gtk4::Widget>,
     column: gtk4::Box,
+    scroll: gtk4::ScrolledWindow,
     progress: gtk4::Box,
     status: gtk4::Label,
     bar: gtk4::ProgressBar,
@@ -460,6 +545,18 @@ impl Ui {
     fn say(&self, text: &str) {
         self.progress.set_visible(true);
         self.status.set_label(text);
+        // On a page that is longer than the window, what was said must not stay below its edge.
+        let (scroll, column, progress) = (self.scroll.clone(), self.column.clone(), self.progress.clone());
+        gtk4::glib::idle_add_local_once(move || {
+            let adjustment = scroll.vadjustment();
+            if let Some(bounds) = progress.compute_bounds(&column) {
+                let end = f64::from(bounds.y() + bounds.height()) + f64::from(column.margin_top() + column.margin_bottom());
+                let lowest = (end - adjustment.page_size()).min(adjustment.upper() - adjustment.page_size());
+                if adjustment.value() < lowest {
+                    adjustment.set_value(lowest);
+                }
+            }
+        });
     }
 
     fn set_busy(&self, on: bool) {
@@ -514,7 +611,7 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
     };
     glib::timeout_add_local(std::time::Duration::from_millis(120), pulse);
     let (started, running) = (std::time::Instant::now(), std::rc::Rc::new(std::cell::Cell::new(true)));
-    if matches!(operation, Operation::Upgrade | Operation::Retry) {
+    if matches!(operation, Operation::Upgrade | Operation::Retry | Operation::Again) {
         let (line, running) = (ui.line.clone(), running.clone());
         glib::timeout_add_seconds_local(1, move || {
             if !running.get() { return glib::ControlFlow::Break; }
@@ -560,7 +657,7 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         running.set(false);
         ui.set_busy(false);
         // A check or a download settles whether something newer is waiting to be fetched.
-        if operation != Operation::Rollback {
+        if matches!(operation, Operation::Check | Operation::Upgrade | Operation::Retry) {
             ui.found.set(operation::offers_update(result));
         }
         ui.say(result);
@@ -707,6 +804,155 @@ mod tests {
                 }
                 window.destroy();
             }
+        });
+        app.run_with_args::<&str>(&[]);
+    }
+
+    /// Two versions on the computer. Each is (digest, the day in December 2026 it was built).
+    fn two_versions(running: (&str, u32), other: (&str, u32), other_starts: bool, waiting: Option<(&str, u32)>) -> String {
+        let entry = |(digest, day): (&str, u32)| format!(r#"{{"image":{{"image":{{"image":"example.invalid/nizho"}},"version":"44.{day}","imageDigest":"{digest}","timestamp":"2026-12-{day}T03:00:00Z"}},"incompatible":false,"pinned":false}}"#);
+        format!(r#"{{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","status":{{"booted":{},"staged":{},"rollback":{},"rollbackQueued":{other_starts}}}}}"#,
+            entry(running), waiting.map_or("null".into(), entry), entry(other))
+    }
+
+    /// With a stand-in `pkexec` that notes what it was asked and prints what the helper prints.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_version_in_use_can_be_kept_and_a_left_one_is_shown_and_offered_again() {
+        use std::os::unix::fs::PermissionsExt;
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-update-back-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, ran, says) = (dir.join("pkexec"), dir.join("ran"), dir.join("says"));
+        std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" >> {}\n[ -e {1} ] && /usr/bin/cat {1}\nexit 0\n", ran.display(), says.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (file, record) = (dir.join("status.json"), dir.join("record.json"));
+        std::env::set_var("PATH", &dir);
+        std::env::set_var("NIZHO_BOOTC_STATUS", &file);
+        std::env::set_var("NIZHO_UPDATE_RECORD", &record);
+        let left = r#"{"left":{"digest":"sha256:2","version":"44.21","built":"2026-12-21T03:00:00Z","since":"2026-12-27T08:00:00Z"}}"#;
+        let app = adw::Application::builder().application_id("org.nizho.update.test").flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        app.connect_activate(move |app| {
+            let open = |status: String, record_text: &str| {
+                std::fs::write(&file, status).unwrap();
+                std::fs::write(&record, record_text).unwrap();
+                build_ui(app);
+                settle();
+                app.windows().into_iter().find(|w| w.is_visible()).expect("window")
+            };
+            let usable = |window: &gtk4::Window, label: &str| find(window.upcast_ref(), label).is_some_and(|b| b.is_mapped() && b.is_sensitive());
+            let shot = |window: &gtk4::Window, name: &str| if let Some(to) = std::env::var_os("NIZHO_TEST_SHOTS") {
+                let snapshot = gtk4::Snapshot::new();
+                gtk4::WidgetPaintable::new(Some(window)).snapshot(&snapshot, window.width() as f64, window.height() as f64);
+                let texture = window.renderer().unwrap().render_texture(snapshot.to_node().unwrap(), None);
+                texture.save_to_png(std::path::Path::new(&to).join(name)).unwrap();
+            };
+
+            // The usual way back. After the press the window says what was chosen, and offers to take it back.
+            let window = open(two_versions(("sha256:2", 21), ("sha256:1", 14), false, None), "{}");
+            assert!(usable(&window, "Use the previous version after restart"));
+            assert!(!usable(&window, "Keep this version") && !usable(&window, "Use it again"));
+            shot(&window, "0-before.png");
+            std::fs::write(&says, "Next boot: rollback deployment\nnizho-upgrade: the previous version starts after the next restart\n").unwrap();
+            find(window.upcast_ref(), "Use the previous version after restart").unwrap().emit_clicked();
+            settle();
+            std::fs::write(&file, two_versions(("sha256:2", 21), ("sha256:1", 14), true, None)).unwrap();
+            let start = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+            std::fs::write(&record, left.replace(r#""since""#, &format!(r#""boot":"{}","since""#, start.trim()))).unwrap();
+            for _ in 0..12 { settle(); }
+            assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade rollback\n");
+            assert!(has_words(window.upcast_ref(), "The version in use, built on 21 December 2026, is not the one that starts next. \
+                A restart starts the version built on 14 December 2026. You chose that here."));
+            assert!(has_words(window.upcast_ref(), "The previous version starts after the next restart."));
+            assert!(usable(&window, "Keep this version") && !usable(&window, "Use the previous version after restart"));
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Restart now"]);
+            shot(&window, "0-chosen.png");
+            // Taking it back asks for the left version, which is the one in use.
+            std::fs::write(&says, format!("Next boot: current deployment\n{}\n", operation::KEPT)).unwrap();
+            find(window.upcast_ref(), "Keep this version").unwrap().emit_clicked();
+            settle();
+            std::fs::write(&file, two_versions(("sha256:2", 21), ("sha256:1", 14), false, None)).unwrap();
+            std::fs::write(&record, "{}").unwrap();
+            for _ in 0..12 { settle(); }
+            assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade rollback\n/usr/libexec/nizho-upgrade again\n");
+            assert!(has_words(window.upcast_ref(), "This version starts from now on."));
+            assert!(usable(&window, "Use the previous version after restart") && !usable(&window, "Keep this version"));
+            std::fs::remove_file(&ran).unwrap();
+            window.destroy();
+
+            // "Previous version" was chosen in the start menu: the newer one still starts next.
+            let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), true, None), "{}");
+            assert!(has_words(window.upcast_ref(), "The version in use, built on 14 December 2026, is not the one that starts next. \
+                A restart starts the version built on 21 December 2026."), "the window does not say which version starts next");
+            assert!(has_words(window.upcast_ref(), "It is the newer one, and it starts at the next restart"));
+            assert!(usable(&window, "Keep this version"), "nothing offers to keep the version in use");
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Keep this version"], "a restart into the other version is pushed forward");
+            assert!(!usable(&window, "Use it again") && !usable(&window, "Use the previous version after restart"));
+            shot(&window, "1-other-starts-next.png");
+            std::fs::write(&says, format!("Next boot: current deployment\n{}\n{}\n", operation::KEPT, operation::NOW_HELD)).unwrap();
+            find(window.upcast_ref(), "Keep this version").unwrap().emit_clicked();
+            settle();
+            std::fs::write(&file, two_versions(("sha256:1", 14), ("sha256:2", 21), false, None)).unwrap();
+            std::fs::write(&record, left).unwrap();
+            for _ in 0..12 { settle(); }
+            assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade rollback\n");
+            assert!(has_words(window.upcast_ref(), "This version starts from now on. The other one is held back until a newer one comes."));
+            assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026."));
+            shot(&window, "2-kept.png");
+            window.destroy();
+
+            // Gone back, by the button or as above: the left version is held back, shown, and offered again.
+            std::fs::remove_file(&ran).unwrap();
+            let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, None), left);
+            assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026. \
+                It is held back until a newer one comes."));
+            assert!(has_words(window.upcast_ref(), "Available. You went back from it"));
+            assert!(usable(&window, "Use it again"));
+            assert!(!usable(&window, "Keep this version") && !usable(&window, "Use the previous version after restart"));
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Check for updates"]);
+            shot(&window, "3-held-back.png");
+            std::fs::write(&says, format!("Next boot: rollback deployment\n{}\n", operation::AGAIN)).unwrap();
+            find(window.upcast_ref(), "Use it again").unwrap().emit_clicked();
+            settle();
+            std::fs::write(&file, two_versions(("sha256:1", 14), ("sha256:2", 21), true, None)).unwrap();
+            std::fs::write(&record, "{}").unwrap();
+            for _ in 0..12 { settle(); }
+            assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade again\n");
+            assert!(has_words(window.upcast_ref(), "That version starts after the next restart, with the sign-in password it had when you last used it."));
+            window.destroy();
+
+            // A newer one has come and is downloaded: the left one is skipped, and nothing offers it any more.
+            let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, Some(("sha256:3", 28))), left);
+            assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026. \
+                It is skipped now: a newer version is downloaded and takes over when you restart."));
+            assert!(!usable(&window, "Use it again") && !usable(&window, "Keep this version"));
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Restart now"]);
+            shot(&window, "4-skipped.png");
+            window.destroy();
+
+            // It is no longer on this computer: bringing it back is a download.
+            std::fs::remove_file(&ran).unwrap();
+            let gone = two_versions(("sha256:1", 14), ("sha256:0", 7), false, None)
+                .replace(r#""pinned":false},"staged""#, r#""pinned":false,"cachedUpdate":{"version":"44.21","imageDigest":"sha256:2"}},"staged""#);
+            let window = open(gone, left);
+            assert!(usable(&window, "Use it again") && usable(&window, "Use the previous version after restart"));
+            assert!(has_words(window.upcast_ref(), "Available"));
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Check for updates"], "the held version is pushed forward as an update");
+            std::fs::write(&says, "").unwrap();
+            find(window.upcast_ref(), "Use it again").unwrap().emit_clicked();
+            for _ in 0..3 { settle(); }
+            assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade again\n");
+            window.destroy();
         });
         app.run_with_args::<&str>(&[]);
     }

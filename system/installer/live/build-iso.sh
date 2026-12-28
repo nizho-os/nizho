@@ -11,7 +11,8 @@
 set -euxo pipefail
 
 LABEL=NIZHO_LIVE
-ARGS="root=live:CDLABEL=$LABEL rd.live.image rd.live.overlay.overlayfs=1 enforcing=0 quiet rhgb"
+# rd.lvm=0 rd.md=0: the start from the stick needs no LVM or RAID, and leaves those on the disks alone.
+ARGS="root=live:CDLABEL=$LABEL rd.live.image rd.live.overlay.overlayfs=1 rd.lvm=0 rd.md=0 enforcing=0 quiet rhgb"
 W=/work
 
 dnf install -y -q squashfs-tools xorriso mtools dosfstools

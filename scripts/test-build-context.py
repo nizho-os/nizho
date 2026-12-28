@@ -104,7 +104,7 @@ class BuildContextTests(unittest.TestCase):
         self.assertEqual([f.name for f in workflows.glob("*.yml") if "QUICK_SHARE" in f.read_text()], ["image.yml"])
         text = (workflows / "image.yml").read_text()
         self.assertEqual(text.count("podman build"), 1)
-        step = re.search(r"      - name: Build\n(?:        #.*\n)*        run: \|\n((?:          .*\n)+)", text).group(1)
+        step = re.search(r"      - name: Build\n(?:        #.*\n)*(?:        env:\n(?:          .*\n)+)?        run: \|\n((?:          .*\n)+)", text).group(1)
         step = re.sub(r"\$\{\{.*?\}\}", "x", step)
         for ref, value in (("refs/heads/main", 0), ("refs/pull/12/merge", 0), ("refs/heads/feat/test/x", 0), ("refs/heads/tests", 0),
                            ("refs/tags/test/1", 0), ("refs/heads/test/nizho-30dec", 1), ("refs/heads/test/start-1", 1)):
@@ -112,9 +112,21 @@ class BuildContextTests(unittest.TestCase):
                 sudo = Path(folder) / "sudo"
                 sudo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
                 sudo.chmod(0o755)
-                said = subprocess.run(["bash", "-e", "-c", step], env={"PATH": f"{folder}:/usr/bin:/bin", "GITHUB_REF": ref},
-                                      capture_output=True, text=True, check=True).stdout.splitlines()
+                version = "44.20270120.400" if ref == "refs/heads/main" else ""
+                said = subprocess.run(["bash", "-e", "-c", step], capture_output=True, text=True, check=True,
+                                      env={"PATH": f"{folder}:/usr/bin:/bin", "GITHUB_REF": ref, "VERSION": version})
+                said = said.stdout.splitlines()
                 self.assertEqual([s for s in said if "QUICK_SHARE" in s], [f"NIZHO_QUICK_SHARE={value}"])
+                self.assertEqual([s for s in said if "image.version" in s],
+                                 ["org.opencontainers.image.version=" + version] if version else [])
+                self.assertNotIn("", said)
+                self.assertFalse([s for s in said if "NIZHO_BREAK" in s])
+                # Parts are broken on purpose only on test branches, and only parts with plain names.
+                for typed, good in (("dock wheel", True), ("all", True), ("$(id)", False), ("a\nb", False), ("x=1", False)):
+                    done = subprocess.run(["bash", "-e", "-c", step], capture_output=True, text=True,
+                                          env={"PATH": f"{folder}:/usr/bin:/bin", "GITHUB_REF": ref, "VERSION": version, "BREAK_PARTS": typed})
+                    self.assertEqual(done.returncode == 0, good and value == 1, (typed, done.stdout))
+                    self.assertEqual(f"NIZHO_BREAK={typed}" in done.stdout.splitlines(), good and value == 1)
 
     def test_the_paths_the_workflows_pass_to_shellcheck_exist(self):
         bad = []

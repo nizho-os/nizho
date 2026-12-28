@@ -277,7 +277,7 @@ mod tests {
     fn unread_versions_are_not_shown_as_none() {
         assert_eq!(versions(None, None).map(|v| v.1), ["Not read", "Not read", "Not read", "Not read"].map(String::from));
         let d = Deployment { version: Some("1.0".into()), image: None, download_only: false };
-        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: Some("sha256:1".into()), newest_built: None };
+        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: Some("sha256:1".into()), newest_built: None, running_digest: None, running_built: None, previous_built: None };
         assert_eq!(versions(Some(&u), None).map(|v| v.1), ["1.0", "None", "No", "Available"].map(String::from));
         let failed = Failed { digest: "sha256:1".into(), built: None, version: None, check_failed: false };
         assert_eq!(versions(Some(&u), Some(&failed))[3].1, "Available, but it did not finish starting");

@@ -253,7 +253,8 @@ pub fn advanced() -> Vec<gtk4::Box> {
         values("This computer", &started()),
         values("Commands for a terminal", &[
             command("Look for an update", "sudo bootc upgrade --check"),
-            command("Go back to the previous version, then restart", "sudo bootc rollback"),
+            // Not `bootc rollback`: run twice it undoes itself, and it leaves the version to be downloaded again.
+            command("Go back to the previous version, then restart", "sudo /usr/libexec/nizho-upgrade rollback"),
             command("Errors since the last start", "journalctl -b -p err"),
             command("Which services failed", "systemctl --failed"),
         ]),

@@ -20,7 +20,7 @@ const ZONE: &str = "nizho";
 
 /// The zone of networks the user marked as home (NetworkManager sets
 /// connection.zone; see nizho-home-network). The same rules as `nizho`, plus
-/// the exceptions below while the user has turned them on.
+/// `MDNS`, and the exceptions below while the user has turned them on.
 const HOME: &str = "nizho-home";
 
 /// The zone NetworkManager uses for a network this computer shares (a hotspot or a shared cable).
@@ -53,6 +53,19 @@ const KDECONNECT_PORTS: &[&str] = &["1714-1764/tcp", "1714-1764/udp"];
 const SSH: &str = "ssh";
 const SSH_PORTS: &[&str] = &["22/tcp"];
 
+/// firewalld's own service for finding printers and other devices: 5353 udp, to the two mDNS group addresses only.
+/// Always allowed on home networks, and never needed: somebody who takes it out keeps it out.
+const MDNS: &str = "mdns";
+/// The home zone's description in the file of the image, and the one it had before MDNS came in. firewalld saves
+/// the whole zone once something changed it, and the saved copy hides the file of the image.
+const HOME_TEXT: &str = "Networks marked as home. Rejects incoming connections this computer did not ask for, except phone linking and remote login while you have them on, and the messages by which printers and other devices are found (mDNS).";
+const HOME_TEXT_BEFORE: &str = "Networks marked as home. Rejects incoming connections this computer did not ask for, except phone linking and remote login while you have them on.";
+/// The line in the list of changes.
+const PRINTERS: &str = "Printers and other devices can be found on home networks now";
+
+const SET_UP: &str = "/var/lib/nizho-firstboot-done";
+const NETWORKS: &str = "/etc/NetworkManager/system-connections";
+
 /// (category, event, text, what the person is told and the page of Settings the notice opens)
 type EventLog = Arc<dyn Fn(&str, &str, &str, Option<(&str, &str)>) + Send + Sync>;
 
@@ -71,6 +84,8 @@ struct Found {
     seen: Option<String>,
     /// Nothing but the ports in `left` keeps it from being confirmed.
     rest: bool,
+    /// `MDNS` is let in on home networks now.
+    printers: bool,
 }
 
 /// The last full check: when it ran, what it found, and what the flag files and Phone Transfer allowed then.
@@ -166,6 +181,9 @@ pub struct FirewallEnforcer {
     exceptions: Vec<Exception>,
     send_port: SendPort,
     saved_zones: PathBuf,
+    /// The file that is there once setup is finished, and NetworkManager's saved networks.
+    set_up: PathBuf,
+    networks: PathBuf,
     log: EventLog,
     /// Set when firewalld reported a change; the next observation runs the full check.
     changed: Arc<AtomicBool>,
@@ -272,7 +290,7 @@ impl FirewallEnforcer {
         ];
         let send_port = SendPort::default();
         Self { firewall_cmd: firewall_cmd.into(), systemctl: "systemctl".into(), exceptions, send_port,
-               saved_zones: SAVED_ZONES.into(), log,
+               saved_zones: SAVED_ZONES.into(), set_up: SET_UP.into(), networks: NETWORKS.into(), log,
                changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
                watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY,
                by_hand: Mutex::default(), left: Mutex::default(), record: crate::record::store(),
@@ -465,6 +483,42 @@ impl FirewallEnforcer {
             .is_ok_and(|rules| rules.lines().map(str::trim).any(|l| is_send_rule(l) && Some(l) != running.as_deref()))
     }
 
+    /// Whether the home zone was saved from the file of a version without MDNS.
+    fn home_copy_is_older(&self) -> bool {
+        std::fs::read_to_string(self.saved_zones.join(format!("{HOME}.xml"))).is_ok_and(|text| text.contains(HOME_TEXT_BEFORE))
+    }
+
+    /// Adds MDNS to such a copy, in use and saved, once: the new description, which comes last, says that it is done.
+    async fn renew_home_copy(&self) -> Result<(), NizhodError> {
+        if !self.home_copy_is_older() { return Ok(()); }
+        let (home, add, text) = (format!("--zone={HOME}"), format!("--add-service={MDNS}"), format!("--set-description={HOME_TEXT}"));
+        if !lists_service(&self.zone_services(HOME, true).await?.join(" "), MDNS) { self.fw(&["--permanent", &home, &add]).await?; }
+        if !lists_service(&self.zone_services(HOME, false).await?.join(" "), MDNS) { self.fw(&[&home, &add]).await?; }
+        self.fw(&["--permanent", &home, &text]).await?;
+        if !self.tell_printers(true) { (self.log)("firewall", "opened", PRINTERS, None); }
+        Ok(())
+    }
+
+    /// The first time this version looks at the firewall: tells the person that home networks let in MDNS now.
+    /// Only where that is a change: on a computer that was set up before, with a network marked as home. On a new
+    /// one nizhod runs before setup is finished, and setup says it. Returns whether it was told.
+    fn tell_printers(&self, let_in: bool) -> bool {
+        if self.record.printers_seen() { return false; }
+        let tell = let_in && self.set_up.exists() && self.has_home_network();
+        if tell {
+            (self.log)("firewall", "opened", PRINTERS, Some(("Printers and other devices can now be found on networks you marked as home. For that the firewall lets in their messages there (mDNS).", "Privacy/firewall")));
+        }
+        self.record.set_printers_seen();
+        tell
+    }
+
+    /// Whether one of the saved networks is marked as home (nizho-home-network).
+    fn has_home_network(&self) -> bool {
+        let mark = format!("zone={HOME}");
+        std::fs::read_dir(&self.networks).into_iter().flatten().flatten()
+            .any(|file| std::fs::read_to_string(file.path()).is_ok_and(|text| text.lines().any(|line| line.trim() == mark)))
+    }
+
     /// What systemd says about firewalld: whether it runs, and the word for it.
     async fn firewalld(&self) -> Result<(bool, String), NizhodError> {
         let state = crate::command::run_any_exit(&self.systemctl, &["is-active", "firewalld"], Duration::from_secs(5)).await?;
@@ -640,7 +694,8 @@ impl FirewallEnforcer {
             // Also when an answer is missing: firewalld may be stopped, and enforce() starts it.
             _ => None,
         };
-        Found { confirmed: judged == Some(true), answered: judged.is_some(), seen, rest }
+        let printers = all.as_ref().is_ok_and(|all| lists_service(&all[2], MDNS));
+        Found { confirmed: judged == Some(true), answered: judged.is_some(), seen, rest, printers }
     }
 
     /// An exception whose ports are all open by their number on home networks is open there, whatever the
@@ -742,11 +797,14 @@ impl FirewallEnforcer {
     /// Whether the answers `check_against` collected (in its order) leave only what is allowed open.
     async fn judge(&self, allowed: &[&str], answers: &[String], opening: Option<&Opening>) -> Result<bool, NizhodError> {
         let [z, r, rh, d, t, p, h, perm, perm_home] = answers else { return Ok(false) };
+        // MDNS may be there on home networks, and only there.
+        let mut at_home = allowed.to_vec();
+        if lists_service(rh, MDNS) { at_home.push(MDNS); }
         // firewalld always lists the default zone, marked, also when no network is in it.
         let base = z.lines().any(|l| l == "nizho (default)")
             && only_zones_active(z, &[ZONE, HOME, SHARED])
             && restrictive_zone(r, &[])
-            && restrictive_zone(rh, allowed)
+            && restrictive_zone(rh, &at_home)
             && d.trim().is_empty()
             && t.trim().is_empty()
             && !has_inbound_policy(p)
@@ -764,6 +822,7 @@ impl FirewallEnforcer {
             let info = self.fw(&[&format!("--info-service={}", x.service)]).await?;
             if !service_is_narrow(&info, x.ports) { return Ok(false); }
         }
+        if [rh, perm_home].iter().any(|a| lists_service(a, MDNS)) && !mdns_service_is_narrow(&self.fw(&[&format!("--info-service={MDNS}")]).await?) { return Ok(false); }
         Ok(true)
     }
 }
@@ -777,7 +836,8 @@ impl AsyncEnforcer for FirewallEnforcer {
         self.changed.store(true, Ordering::SeqCst);
         self.enforce_zone().await?;
         self.enforce_exceptions().await?;
-        self.remove_send_leftovers().await
+        self.remove_send_leftovers().await?;
+        self.renew_home_copy().await
     }
 
     /// Closes the ports of Phone linking and Remote login on networks that are not marked as home, because
@@ -842,6 +902,8 @@ impl AsyncEnforcer for FirewallEnforcer {
             }
         };
         let (on, rest) = (last.found.confirmed, last.found.rest);
+        // An older copy of the home zone gets MDNS in the repair, which tells it then.
+        if last.found.answered && !self.home_copy_is_older() { self.tell_printers(last.found.printers); }
         // A check without an answer knows of no port.
         let left = if last.found.answered { self.left.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() };
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
@@ -861,8 +923,9 @@ impl AsyncEnforcer for FirewallEnforcer {
     }
 
     /// `judge` asks for a running firewalld, our default zone, each exception right in both zones, in the
-    /// rules in use and in the saved ones, and no rule left behind by Phone Transfer in either.
-    fn check_covers_repair(&self) -> bool { true }
+    /// rules in use and in the saved ones, and no rule left behind by Phone Transfer in either. A home zone
+    /// saved by an earlier version is not wrong, so `judge` says nothing about it.
+    fn check_covers_repair(&self) -> bool { !self.home_copy_is_older() }
 }
 
 /// `firewall-cmd --get-active-zones` lists each zone name on an unindented
@@ -931,6 +994,20 @@ fn dhcp_service_is_narrow(text: &str) -> bool {
     });
     field("ports") == Some("546/udp")
         && field("destination") == Some("ipv6:fe80::/64")
+        && ["protocols", "source-ports"].iter().all(|key| field(key) == Some(""))
+        && ["helpers", "modules", "includes"].iter().all(|key| field(key).unwrap_or("").is_empty())
+}
+
+// The same for MDNS: one port, and only packets sent to the two mDNS group addresses.
+fn mdns_service_is_narrow(text: &str) -> bool {
+    let field = |name: &str| text.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == name).then_some(value.trim())
+    });
+    let mut to: Vec<&str> = field("destination").unwrap_or("").split_whitespace().collect();
+    to.sort_unstable();
+    field("ports") == Some("5353/udp")
+        && to == ["ipv4:224.0.0.251", "ipv6:ff02::fb"]
         && ["protocols", "source-ports"].iter().all(|key| field(key) == Some(""))
         && ["helpers", "modules", "includes"].iter().all(|key| field(key).unwrap_or("").is_empty())
 }
@@ -1105,6 +1182,7 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
     // ---- exceptions: phone linking (KDE Connect) and remote login (SSH) ----
     fn zone_with(services: &str) -> String { CLOSED.replace("services: dhcpv6-client", &format!("services: dhcpv6-client{services}")) }
     const KDE_INFO: &str = "kdeconnect\n  ports: 1714-1764/tcp 1714-1764/udp\n  protocols: \n  source-ports: \n  helpers: \n  destination: \n  includes: \n";
+    const MDNS_INFO: &str = "mdns\n  ports: 5353/udp\n  protocols: \n  source-ports: \n  modules: \n  destination: ipv4:224.0.0.251 ipv6:ff02::fb\n  includes: \n  helpers: \n";
     const SSH_INFO: &str = "ssh\n  ports: 22/tcp\n  protocols: \n  source-ports: \n  helpers: \n  destination: \n  includes: \n";
 
     #[test]
@@ -1168,7 +1246,7 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
                 std::fs::create_dir_all(&dir).unwrap();
                 for (file, text) in [("nizho-runtime", runtime), ("nizho-permanent", permanent),
                                      ("nizho-home-runtime", home_runtime), ("nizho-home-permanent", home_permanent),
-                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO), ("invocation", "first\n"), ("uptime", "1000.57 4000.00\n"),
+                                     ("kdeconnect-info", KDE_INFO), ("ssh-info", SSH_INFO), ("mdns-info", MDNS_INFO), ("invocation", "first\n"), ("uptime", "1000.57 4000.00\n"),
                                      ("active-zones", "nizho (default)\n  interfaces: wlp2s0\n")] {
                     std::fs::write(dir.join(file), text).unwrap();
                 }
@@ -1218,6 +1296,8 @@ case "$*" in
   *--direct*) ;;
   *--info-service=dhcpv6-client*) printf 'dhcpv6-client\n  ports: 546/udp\n  protocols: \n  source-ports: \n  helpers: \n  destination: ipv6:fe80::/64\n  includes: \n' ;;
   *--info-service=*) s=${{1#--info-service=}}; cat "$d/$s-info" ;;
+  *--set-description=*) for a in "$@"; do case "$a" in --set-description=*) printf '<zone><description>%s</description></zone>\n' "${{a#--set-description=}}" > "$d/zones/$zone.xml" ;; esac; done ;;
+  *--permanent*--add-service=mdns*) [ ! -e "$d/home-stuck" ] || exit 1; echo mdns >> "$list" ;;
   *--add-service=*) for a in "$@"; do case "$a" in --add-service=*) echo "${{a#--add-service=}}" >> "$list" ;; esac; done ;;
   *--remove-service=*) for a in "$@"; do case "$a" in --remove-service=*) grep -vx "${{a#--remove-service=}}" "$list" > "$list.new"; mv "$list.new" "$list" ;; esac; done
     [ ! -e "$d/fighter" ] || echo ssh > "$d/nizho-runtime" ;;
@@ -1252,6 +1332,8 @@ esac
                 enforcer.send_port = SendPort { state: dir.join("send-port"), owner, uptime: dir.join("uptime") };
                 std::fs::create_dir(dir.join("zones")).unwrap();
                 enforcer.saved_zones = dir.join("zones");
+                std::fs::create_dir(dir.join("networks")).unwrap();
+                (enforcer.set_up, enforcer.networks) = (dir.join("set-up"), dir.join("networks"));
                 Self { dir, events, told, enforcer, _serial: serial }
             }
             fn flag(&self, content: &str) { std::fs::write(self.dir.join("phone-link"), content).unwrap(); }
@@ -1264,6 +1346,175 @@ esac
             fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
         }
         impl Drop for Fixture { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+
+        /// The home zone's file saved from the one an earlier version came with.
+        fn saved_before(f: &Fixture) {
+            std::fs::write(f.dir.join("zones/nizho-home.xml"), format!("<zone><description>{HOME_TEXT_BEFORE}</description></zone>\n")).unwrap();
+        }
+
+        #[tokio::test]
+        async fn printers_can_be_found_on_home_networks_only() {
+            // Beside the switches: both off, then one on.
+            let f = Fixture::new("mdns-home", "mdns\n", "mdns\n");
+            assert!(f.confirmed().await);
+            f.flag("on\n");
+            std::fs::write(f.dir.join("nizho-home-runtime"), "kdeconnect\nmdns\n").unwrap();
+            std::fs::write(f.dir.join("nizho-home-permanent"), "kdeconnect\nmdns\n").unwrap();
+            assert!(f.confirmed().await);
+            assert_eq!(f.enforcer.left.lock().unwrap().clone(), []);
+            drop(f);
+            let f = Fixture::zones("mdns-away", "mdns\n", "mdns\n", "mdns\n", "mdns\n");
+            assert!(!f.confirmed().await, "every other network stays closed");
+        }
+
+        #[tokio::test]
+        async fn a_widened_mdns_service_is_never_confirmed() {
+            for (old, new) in [("5353/udp", "5353/udp 22/tcp"), ("5353/udp", "5353/tcp"), ("ipv4:224.0.0.251 ipv6:ff02::fb", ""), ("ipv6:ff02::fb", "ipv6:::/0"),
+                               ("includes: ", "includes: ssh"), ("protocols: ", "protocols: tcp"), ("source-ports: ", "source-ports: 1/udp")] {
+                for (now, saved) in [("mdns\n", "mdns\n"), ("", "mdns\n")] {
+                    let f = Fixture::new("mdns-wide", now, saved);
+                    std::fs::write(f.dir.join("mdns-info"), MDNS_INFO.replace(old, new)).unwrap();
+                    assert!(!f.confirmed().await, "{old} -> {new}, in use: {now:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn mdns_somebody_took_out_stays_out() {
+            let f = Fixture::new("mdns-out", "", "");
+            std::fs::write(f.dir.join("zones/nizho-home.xml"), format!("<zone><description>{HOME_TEXT}</description></zone>\n")).unwrap();
+            assert!(f.confirmed().await && f.enforcer.check_covers_repair());
+            f.enforcer.enforce().await.unwrap();
+            assert!(f.list("nizho-home-runtime").is_empty() && f.list("nizho-home-permanent").is_empty());
+            assert!(f.events().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_home_zone_saved_by_an_earlier_version_gets_mdns_once() {
+            let f = Fixture::new("mdns-older", "", "");
+            saved_before(&f);
+            // Not wrong, so nothing is orange; but the first pass after a start has to run the repair.
+            assert!(f.confirmed().await && !f.enforcer.check_covers_repair());
+            f.enforcer.enforce().await.unwrap();
+            assert_eq!((f.list("nizho-home-runtime"), f.list("nizho-home-permanent")), (vec!["mdns".to_string()], vec!["mdns".to_string()]));
+            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
+            assert!(f.confirmed().await && f.enforcer.check_covers_repair());
+            assert_eq!(f.events(), ["firewall/opened: Printers and other devices can be found on home networks now"]);
+            assert!(f.told().is_empty(), "nobody has a home network here");
+            // Taken out by somebody after that, it is not put back.
+            std::fs::write(f.dir.join("nizho-home-runtime"), "").unwrap();
+            std::fs::write(f.dir.join("nizho-home-permanent"), "").unwrap();
+            f.enforcer.enforce().await.unwrap();
+            assert!(f.list("nizho-home-runtime").is_empty() && f.list("nizho-home-permanent").is_empty());
+        }
+
+        #[tokio::test]
+        async fn an_older_home_zone_is_tried_again_when_the_firewall_did_not_answer() {
+            let f = Fixture::new("mdns-older-down", "", "");
+            saved_before(&f);
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            assert!(f.enforcer.enforce().await.is_err() && !f.enforcer.check_covers_repair());
+            std::fs::remove_file(f.dir.join("down")).unwrap();
+            f.enforcer.enforce().await.unwrap();
+            assert_eq!(f.list("nizho-home-permanent"), ["mdns"]);
+            assert!(f.enforcer.check_covers_repair());
+        }
+
+        const PRINTERS_SAY: &str = "Printers and other devices can now be found on networks you marked as home. For that the firewall lets in their messages there (mDNS). [Privacy/firewall]";
+        const PRINTERS_LINE: &str = "firewall/opened: Printers and other devices can be found on home networks now";
+
+        fn home_network(f: &Fixture) {
+            std::fs::write(f.dir.join("networks/house.nmconnection"), "[connection]\nid=house\nzone=nizho-home\n").unwrap();
+        }
+
+        /// What nizhod does at its start: a check, the repair where the check does not vouch for it, a check.
+        async fn start(f: &Fixture) {
+            let state: SharedState = Default::default();
+            f.enforcer.changed.store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            if !f.enforcer.check_covers_repair() { f.enforcer.enforce().await.unwrap(); }
+            f.enforcer.update_state(&state).await;
+        }
+
+        #[tokio::test]
+        async fn after_the_update_people_are_told_once_that_home_networks_let_in_mdns() {
+            // With the home zone saved by an earlier version, and with the file of the image in use.
+            for older in [true, false] {
+                let list = if older { "" } else { "mdns\n" };
+                let mut f = Fixture::new("mdns-told", list, list);
+                if older { saved_before(&f); }
+                std::fs::write(f.dir.join("set-up"), "").unwrap();
+                home_network(&f);
+                start(&f).await;
+                assert_eq!((f.told(), f.events()), (vec![PRINTERS_SAY.to_string()], vec![PRINTERS_LINE.to_string()]), "older copy: {older}");
+                // Not after a restart, and not when the older copy comes back with an earlier version.
+                f.enforcer.record = Store::at(&f.dir.join("record.toml"));
+                start(&f).await;
+                saved_before(&f);
+                start(&f).await;
+                assert_eq!(f.told().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_new_installation_is_not_told_about_mdns() {
+            let f = Fixture::new("mdns-new", "mdns\n", "mdns\n");
+            start(&f).await;
+            assert!(f.enforcer.record.printers_seen());
+            // Setup is finished and a network is marked as home later.
+            std::fs::write(f.dir.join("set-up"), "").unwrap();
+            home_network(&f);
+            start(&f).await;
+            assert!(f.told().is_empty() && f.events().is_empty());
+        }
+
+        #[tokio::test]
+        async fn nobody_is_told_about_mdns_where_it_changes_nothing() {
+            // No network is marked as home; or somebody closed it there before.
+            for (at_home, list) in [(false, "mdns\n"), (true, "")] {
+                let f = Fixture::new("mdns-nothing", list, list);
+                std::fs::write(f.dir.join("set-up"), "").unwrap();
+                std::fs::write(f.dir.join("networks/cafe.nmconnection"), "[connection]\nid=zone=nizho-home\n").unwrap();
+                if at_home { home_network(&f); }
+                start(&f).await;
+                assert!(f.told().is_empty() && f.events().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn the_firewall_has_to_answer_before_mdns_counts_as_seen() {
+            let f = Fixture::new("mdns-unanswered", "mdns\n", "mdns\n");
+            std::fs::write(f.dir.join("set-up"), "").unwrap();
+            home_network(&f);
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            f.enforcer.update_state(&Default::default()).await;
+            assert!(f.told().is_empty() && !f.enforcer.record.printers_seen());
+            std::fs::remove_file(f.dir.join("down")).unwrap();
+            start(&f).await;
+            assert_eq!(f.told(), [PRINTERS_SAY]);
+        }
+
+        #[tokio::test]
+        async fn a_port_phone_transfer_left_open_is_closed_also_when_the_home_zone_cannot_be_saved() {
+            let f = Fixture::new("mdns-stuck", "", "");
+            saved_before(&f);
+            let left = r#"rule family="ipv4" destination address="192.168.1.20" port port="42167" protocol="tcp" accept"#;
+            assert!(is_send_rule(left), "the test's own rule");
+            std::fs::write(f.dir.join("nizho-runtime-rich"), format!("{left}\n")).unwrap();
+            std::fs::write(f.dir.join("home-stuck"), "").unwrap();
+            assert!(f.enforcer.enforce().await.is_err());
+            assert_eq!(std::fs::read_to_string(f.dir.join("nizho-runtime-rich")).unwrap(), "");
+        }
+
+        #[test]
+        fn the_zones_in_the_image_differ_only_by_mdns() {
+            let zone = |name: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../system/firewalld").join(name)).unwrap();
+            let services = |xml: &str| -> Vec<String> { xml.lines().filter_map(|l| Some(l.trim().strip_prefix("<service name=\"")?.split('"').next()?.to_string())).collect() };
+            assert_eq!(services(&zone("nizho.xml")), ["dhcpv6-client"]);
+            assert_eq!(services(&zone("nizho-home.xml")), ["dhcpv6-client", "mdns"]);
+            // What tells a copy saved before from one saved after.
+            assert!(zone("nizho-home.xml").contains(&format!("<description>{HOME_TEXT}</description>")) && !HOME_TEXT.contains(HOME_TEXT_BEFORE));
+        }
 
         #[tokio::test]
         async fn flag_on_and_service_present_is_confirmed_and_left_alone() {
@@ -1709,7 +1960,7 @@ esac
         }
 
         fn last(at: Instant, answered: bool) -> LastCheck {
-            LastCheck { at, found: Found { confirmed: answered, answered, seen: None, rest: answered }, allowed: Some(vec![]), opening: None }
+            LastCheck { at, found: Found { confirmed: answered, answered, seen: None, rest: answered, printers: false }, allowed: Some(vec![]), opening: None }
         }
 
         #[tokio::test(start_paused = true)]

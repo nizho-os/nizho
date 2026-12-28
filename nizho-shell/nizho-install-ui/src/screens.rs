@@ -289,6 +289,12 @@ pub fn stopped(f: Failure) -> Stopped {
     if let Some(said) = other {
         changed.push(("warn", said.to_string()));
     }
+    // The backend asks for it when this session cannot go on with the disk (apply.rs).
+    let restart = f.message.contains("Restart from the stick");
+    if restart {
+        let last = next.len() - 1;
+        next[last] = "Choose Restart the computer, leave the USB stick in, and start from it again.".to_string();
+    }
     let finished = case == Stop::Finished;
     let show_key = f.has_key && (finished || matches!(step, Some("verify" | "boot-menu")));
     if show_key {
@@ -307,7 +313,7 @@ pub fn stopped(f: Failure) -> Stopped {
         changed,
         next,
         message,
-        start_over: matches!(case, Stop::Nothing | Stop::Erasing | Stop::EmptyDisk),
+        start_over: case == Stop::Nothing || (!restart && matches!(case, Stop::Erasing | Stop::EmptyDisk)),
         show_key,
     }
 }

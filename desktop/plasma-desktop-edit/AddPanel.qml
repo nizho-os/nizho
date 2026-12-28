@@ -42,6 +42,7 @@ Rectangle {
         size = sizes.indexOf(wanted) >= 0 ? wanted : sizes[sizes.length - 1]
         list.positionViewAtIndex(index, ListView.Contain)
     }
+    function type(text) { search.forceActiveFocus(); search.insert(search.length, text) }
     function add() { if (entry) editor.addWidget(entry.plugin, size) }
     onFoundChanged: { row = 0; pick(0, size) }
 

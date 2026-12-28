@@ -7,6 +7,7 @@
 use nizho_hotspot::clock::Clock;
 use nizho_hotspot::devices::Joined;
 use nizho_hotspot::service::{run, Deps, BUS_NAME, PATH};
+use nizho_shell_common::bus::answers;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -260,6 +261,15 @@ fn hold_released(world: &Shared) -> bool {
     matches!(file.read(&mut [0u8; 1]), Ok(0))
 }
 
+/// Sleep is held until the rules are gone too, and that is a moment after the state says "off".
+async fn let_go(world: &Shared) -> bool {
+    for _ in 0..200 {
+        if hold_released(world) { return true; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
 // --- a clock the test moves -------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -317,6 +327,7 @@ impl Rig {
         server.at("/org/freedesktop/NetworkManager/Settings/3", Stored(world.clone())).await.unwrap();
         server.at("/org/freedesktop/login1", Logind(world.clone())).await.unwrap();
         server.at(ACCESS_POINT, Point(world.clone())).await.unwrap();
+        answers(&fake).await.unwrap();
         fake.request_name("org.freedesktop.NetworkManager").await.unwrap();
         fake.request_name("org.freedesktop.login1").await.unwrap();
         let client = bus.connect().await;
@@ -450,13 +461,18 @@ fn plain_row(row: HashMap<String, OwnedValue>) -> HashMap<String, String> {
 
 fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap() }
 
+/// Run a test, and fail it when it does not end: an answer that never comes would hold the whole run.
+fn limited(test: impl std::future::Future<Output = ()>) {
+    rt().block_on(async { tokio::time::timeout(Duration::from_secs(60), test).await.expect("the test ends within a minute") });
+}
+
 fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> { pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
 
 // --- the tests --------------------------------------------------------------------------------
 
 #[test]
 fn exact_settings_and_the_way_back_to_wifi() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("settings").await;
         std::fs::create_dir_all(rig.config().parent().unwrap()).unwrap();
         std::fs::write(rig.config(), "name=Nizho-4821\npassword=abcd-efgh-jkmn\nauto_off=10\n").unwrap();
@@ -499,9 +515,8 @@ fn exact_settings_and_the_way_back_to_wifi() {
             "DeactivateConnection /org/freedesktop/NetworkManager/ActiveConnection/11",
             "ActivateConnection /org/freedesktop/NetworkManager/Settings/3 /org/freedesktop/NetworkManager/Devices/2 /",
         ], "down, then back to the Wi-Fi it was on before");
-        for _ in 0..200 { if hold_released(&rig.world) { break; } tokio::time::sleep(Duration::from_millis(10)).await; }
+        assert!(let_go(&rig.world).await);
         assert_eq!(rig.applies.load(Ordering::SeqCst), 2, "and the helper is run again to take the rules off the card");
-        assert!(hold_released(&rig.world));
 
         // No process when off: the loop ends by itself and the name is free.
         rig.pass(6).await;
@@ -512,7 +527,7 @@ fn exact_settings_and_the_way_back_to_wifi() {
 
 #[test]
 fn turns_itself_off_after_each_choice_and_never() {
-    rt().block_on(async {
+    limited(async {
         for minutes in [5u64, 10, 30, 60] {
             let mut rig = Rig::new(&format!("auto{minutes}")).await;
             rig.start_service().await;
@@ -549,7 +564,7 @@ fn turns_itself_off_after_each_choice_and_never() {
 
 #[test]
 fn a_joined_device_keeps_it_on_and_time_asleep_counts() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("joined").await;
         rig.start_service().await;
         rig.proxy().await.call::<_, _, ()>("SetAutoOff", &(5u32,)).await.unwrap();
@@ -571,7 +586,7 @@ fn a_joined_device_keeps_it_on_and_time_asleep_counts() {
 
 #[test]
 fn off_before_sleep_and_stays_off() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("sleep").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -580,7 +595,7 @@ fn off_before_sleep_and_stays_off() {
         Logind::prepare_for_sleep(&emitter, true).await.unwrap();
         assert!(rig.state_becomes("off").await || !rig.owner().await);
         assert!(!rig.hotspot_up());
-        assert!(hold_released(&rig.world), "and let go once it is off");
+        assert!(let_go(&rig.world).await, "and let go once it is off");
         assert!(!rig.calls().iter().any(|c| c.starts_with("ActivateConnection")), "nothing is started on the way into sleep");
         Logind::prepare_for_sleep(&emitter, false).await.unwrap();
         rig.pass(10).await;
@@ -592,7 +607,7 @@ fn off_before_sleep_and_stays_off() {
 
 #[test]
 fn hotspot_ended_from_outside() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("ended").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -601,7 +616,7 @@ fn hotspot_ended_from_outside() {
         rig.pass(40).await;
         assert!(rig.state_becomes("off").await || !rig.owner().await);
         assert!(!rig.calls().iter().any(|c| c.starts_with("ActivateConnection")), "the service does not fight whoever ended it");
-        assert!(hold_released(&rig.world));
+        assert!(let_go(&rig.world).await);
         rig.pass(10).await;
         assert!(rig.exited().await);
     });
@@ -609,7 +624,7 @@ fn hotspot_ended_from_outside() {
 
 #[test]
 fn blocked_list_that_cannot_be_loaded_stops_the_start() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("blocked").await;
         rig.start_service().await;
         *rig.apply_ok.lock().unwrap() = false;
@@ -634,7 +649,7 @@ fn blocked_list_that_cannot_be_loaded_stops_the_start() {
 
 #[test]
 fn failures_leave_it_off_and_say_nothing_of_the_password() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("fail").await;
         std::fs::create_dir_all(rig.config().parent().unwrap()).unwrap();
         std::fs::write(rig.config(), "name=Nizho-4821\npassword=s3cret-s3cret\nauto_off=10\n").unwrap();
@@ -665,7 +680,7 @@ fn failures_leave_it_off_and_say_nothing_of_the_password() {
 
 #[test]
 fn first_start_makes_a_name_and_password_and_keeps_them() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("first").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -690,7 +705,7 @@ fn first_start_makes_a_name_and_password_and_keeps_them() {
 /// M1b: the helper is only run when the connection is really gone, however long NetworkManager takes.
 #[test]
 fn m1_rules_are_removed_only_after_the_hotspot_is_really_down() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("m1b").await;
         rig.world.lock().unwrap().lingers = Duration::from_millis(700);
         rig.start_service().await;
@@ -714,7 +729,7 @@ fn m1_rules_are_removed_only_after_the_hotspot_is_really_down() {
 /// M2: the profile is this user's own (see `exact_settings_and_the_way_back_to_wifi` for the whole of it).
 #[test]
 fn m2_profile_belongs_to_the_user() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("m2").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -728,7 +743,7 @@ fn m2_profile_belongs_to_the_user() {
 /// M6: turning off goes back to an ordinary Wi-Fi network, never to another hotspot.
 #[test]
 fn m6_another_hotspot_is_never_started() {
-    rt().block_on(async {
+    limited(async {
         for (mode, back) in [(Some("ap"), false), (Some("adhoc"), false), (Some("mesh"), false), (Some("infrastructure"), true), (None, true)] {
             let mut rig = Rig::new("m6").await;
             rig.world.lock().unwrap().earlier_mode = mode.map(String::from);
@@ -747,7 +762,7 @@ fn m6_another_hotspot_is_never_started() {
 /// L2: asking again and again does not push the next check back.
 #[test]
 fn l2_requests_do_not_hold_off_the_auto_off() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("l2").await;
         rig.start_service().await;
         rig.proxy().await.call::<_, _, ()>("SetAutoOff", &(5u32,)).await.unwrap();
@@ -766,7 +781,7 @@ fn l2_requests_do_not_hold_off_the_auto_off() {
 
 #[test]
 fn devices_and_the_helper_is_only_started_when_something_is_new() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("devices").await;
         rig.start_service().await;
         assert!(rig.rows("GetDevices").await.is_empty(), "off: none, and no error");
@@ -802,7 +817,7 @@ fn devices_and_the_helper_is_only_started_when_something_is_new() {
 
 #[test]
 fn block_unblock_and_what_each_answer_means() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("block").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -863,7 +878,7 @@ fn block_unblock_and_what_each_answer_means() {
 
 #[test]
 fn the_program_stays_while_a_call_is_being_answered() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("busy").await;
         rig.start_service().await;
         *rig.helper_takes.lock().unwrap() = Duration::from_millis(700);
@@ -880,7 +895,7 @@ fn the_program_stays_while_a_call_is_being_answered() {
 
 #[test]
 fn a_new_name_or_password_starts_the_hotspot_again() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("change").await;
         std::fs::create_dir_all(rig.config().parent().unwrap()).unwrap();
         std::fs::write(rig.config(), "name=Nizho-4821\npassword=abcd-efgh-jkmn\nauto_off=10\n").unwrap();
@@ -932,7 +947,7 @@ fn a_new_name_or_password_starts_the_hotspot_again() {
 
 #[test]
 fn an_ending_elsewhere_shows_at_once() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("signal").await;
         rig.start_service().await;
         rig.on().await.unwrap();
@@ -957,7 +972,7 @@ fn an_ending_elsewhere_shows_at_once() {
 
 #[test]
 fn the_situation_before_turning_on() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("situation").await;
         rig.start_service().await;
         let ask = || async { plain_row(rig.proxy().await.call::<_, _, HashMap<String, OwnedValue>>("GetSituation", &()).await.unwrap()) };
@@ -991,7 +1006,7 @@ fn the_situation_before_turning_on() {
 /// traffic is stopped only then.
 #[test]
 fn a_device_is_called_stopped_only_when_that_was_seen() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("stopped").await;
         // :01 was blocked earlier, so the list loaded at the start stops it. It is still joined.
         std::fs::write(rig.blocked(), "02:00:00:00:00:01\n").unwrap();
@@ -1041,7 +1056,7 @@ fn a_device_is_called_stopped_only_when_that_was_seen() {
 /// The made-up service that pages are built against has the same methods and properties as the real one.
 #[test]
 fn the_made_up_service_has_the_same_shape() {
-    rt().block_on(async {
+    limited(async {
         let mut rig = Rig::new("shape").await;
         rig.start_service().await;
         let read = |xml: String| {
@@ -1080,7 +1095,7 @@ fn the_made_up_service_has_the_same_shape() {
 /// gone a few seconds later. (Turning on is not tried here: the real program would call pkexec.)
 #[test]
 fn the_program_leaves_no_process_when_off() {
-    rt().block_on(async {
+    limited(async {
         let rig = Rig::new("binary").await;
         let home = rig.bus.dir.join("home");
         std::fs::create_dir_all(&home).unwrap();

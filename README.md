@@ -241,7 +241,7 @@ retaken from the first Nizho image, after it is built and tested.
   <img src="assets/branding/roadmap.svg" width="100%" alt="Roadmap: DP1 released (qcow2 for QEMU, VM only; its exit checklist is not filled in); DP2 in progress (real hardware, installer, signed updates; so far two laptops with ArkaOS builds and a VM-tested installer); Beta, RC and 1.0 not started and not dated"/>
 </p>
 
-We don't have dates for Beta, RC or 1.0. DP2's final scope is not fixed yet;
+Dates are announced here when they are fixed. DP2's final scope is not fixed yet;
 it depends on what we learn from daily use ([DP2 notes](docs/DP2.md)).
 
 ## Repository
@@ -296,6 +296,7 @@ a compositor prototype.
 
 | | |
 |---|---|
+| [Fix it without help](docs/FIX-IT.md) · [Print this](docs/PRINT-THIS.md) | what to do when something does not work, sorted by what you see; two lists for paper |
 | [Architecture](docs/ARCHITECTURE.md) | why each piece exists and how they talk |
 | [Building](docs/BUILDING.md) | source to image to VM |
 | [Testing](docs/TESTING.md) | how we verify, the QA scripts, budgets |

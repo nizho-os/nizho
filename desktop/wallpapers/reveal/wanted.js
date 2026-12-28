@@ -1,4 +1,5 @@
-// Whether the Ribbon opens on this desktop.
+// Whether the Ribbon opens on this desktop: in either of Nizho's two pictures of it, the one that changes
+// through the day and Emerald Waves.
 .pragma library
 
 // How long the Ribbon takes to open, in seconds. Every timing is a share of this, and the safety
@@ -12,6 +13,11 @@ function wanted(config, view, animationDuration, software) {
         && String(config.Image).indexOf("/wallpapers/Nizho-Ribbon/") >= 0
         && animationDuration > 1                 // animations off in Plasma: nothing moves
         && !software
+}
+
+// Emerald Waves has two strands and light above them, the day's Ribbon four strands, also at night.
+function emerald(image) {
+    return /emerald(-waves\.avif)?$/.test(String(image));
 }
 
 // True on every screen of the first desktop after the computer started. The note is taken when it is

@@ -62,6 +62,8 @@ The installer is deliberately thin. Its entire contract:
   Plasma, or the design tokens' existence — only "write this immutable image
   to that disk." If the installer needs to know something about the OS,
   that something belongs in the image or the OOBE instead.
+- **Volumes in use are never stopped by the installer.** It refuses a disk whose LVM volumes or RAID sets
+  are in use and writes nothing to it; stopping them first is up to the person.
 - **No plumbing vocabulary in the UI.** Users never see the words qcow2,
   raw, bootc, osbuild, ostree, or composefs. The user journey is:
   Download → Flash USB → Boot → Install → Restart → Welcome to Nizho.

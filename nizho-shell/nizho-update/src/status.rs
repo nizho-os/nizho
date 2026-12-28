@@ -30,14 +30,127 @@ impl NextStep {
 
 /// What the list says about the previous version. After an automatic return it is the one that failed.
 pub fn previous_words(status: &UpdateStatus, failed: Option<&Failed>) -> &'static str {
+    previous_words_with(status, failed, None)
+}
+
+/// The same, for a page that also knows the version the person went back from.
+pub fn previous_words_with(status: &UpdateStatus, failed: Option<&Failed>, left: Option<&Left>) -> &'static str {
     let did_not_start = failed.is_some_and(|f| status.previous_digest.as_deref() == Some(f.digest.as_str()));
+    let was_left = left.is_some_and(|l| status.previous_digest.as_deref() == Some(l.digest.as_str()));
     match (status.rollback_queued, status.rollback_available) {
         (true, _) if did_not_start => "Selected for the next restart, but it did not finish starting before",
+        // After "Previous version" in the start menu the other one is the newer one.
+        (true, _) if status.other_is_newer() => "It is the newer one, and it starts at the next restart",
         (true, _) => "Selected for the next restart",
         (false, false) => "None on this computer yet",
         (false, true) if did_not_start => "Available, but it did not finish starting",
+        (false, true) if was_left => "Available. You went back from it",
+        (false, true) if status.other_is_newer() => "Available. It is newer than the one in use",
         (false, true) => "Available",
     }
+}
+
+/// Whether "go back to the previous version" has something to do: there is another version, it is not chosen
+/// already, and it is not the newer one. The way to a newer one that was left is Back::Held's own button.
+pub fn can_go_back(status: &UpdateStatus, left: Option<&Left>) -> bool {
+    let was_left = left.is_some_and(|l| status.previous_digest.as_deref() == Some(l.digest.as_str()));
+    status.rollback_available && !status.rollback_queued && !status.other_is_newer() && !was_left
+}
+
+/// What starts after a restart when that is the other version on this computer, in a few words.
+pub fn other_starts_words(status: &UpdateStatus) -> &'static str {
+    if status.other_is_newer() { "The newer version starts after a restart" } else { "The previous version starts after a restart" }
+}
+
+/// What there is to say about going back. One thing at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Back {
+    /// The version in use is not the one that starts next: the other one on this computer is. `chosen`: the person
+    /// chose that in Updates, and has not restarted yet.
+    OtherStartsNext { chosen: bool },
+    /// The version the person went back from is held back. `can_return`: it is on this computer, or the last check
+    /// saw it on offer, so it can be taken again.
+    Held { left: Left, can_return: bool },
+    /// A newer version is downloaded and waits for the restart: the held one will not come again.
+    Skipped(Left),
+}
+
+pub fn back(status: &UpdateStatus, left: Option<&Left>) -> Option<Back> {
+    if status.rollback_queued {
+        let chosen = left.is_some_and(|l| l.this_start && status.running_digest.as_deref() == Some(l.digest.as_str()));
+        return Some(Back::OtherStartsNext { chosen });
+    }
+    let left = left?;
+    if status.running_digest.as_deref() == Some(left.digest.as_str()) {
+        return None;        // in use again; the record follows at the next refresh
+    }
+    match status.next_digest.as_deref() {
+        Some(next) if next == left.digest => None,
+        Some(_) => Some(Back::Skipped(left.clone())),
+        None => {
+            let here = status.rollback_available && status.previous_digest.as_deref() == Some(left.digest.as_str());
+            let offered = status.available.as_deref() == Some(left.digest.as_str());
+            Some(Back::Held { left: left.clone(), can_return: here || offered })
+        }
+    }
+}
+
+impl Back {
+    /// The one button that belongs to it, if there is something to do.
+    pub fn button(&self) -> Option<&'static str> {
+        match self {
+            Back::OtherStartsNext { .. } => Some("Keep this version"),
+            Back::Held { can_return: true, .. } => Some("Use it again"),
+            Back::Held { .. } | Back::Skipped(_) => None,
+        }
+    }
+}
+
+/// The day a version was built, as its own time says it.
+fn day_built(time: Option<&str>) -> Option<String> {
+    glib::DateTime::from_iso8601(time?, None).ok()?.format("%-d %B %Y").ok().map(Into::into)
+}
+
+/// The sentence for the page. The same words in Updates and in the Privacy dashboard.
+pub fn back_words(status: &UpdateStatus, back: &Back) -> String {
+    let which = |left: &Left| match (day_built(left.built.as_deref()), &left.version) {
+        (Some(day), _) => format!("the version built on {day}"),
+        (None, Some(version)) => format!("version {version}"),
+        (None, None) => "a newer version".into(),
+    };
+    // The day the person went back, on this computer's clock.
+    let went = |left: &Left| {
+        let day = left.since.as_deref().and_then(|t| glib::DateTime::from_iso8601(t, None).ok())
+            .and_then(|t| t.to_local().ok()).and_then(|t| t.format("%-d %B %Y").ok());
+        match day {
+            Some(day) => format!("On {day} you went back from {}.", which(left)),
+            None => format!("You went back from {}.", which(left)),
+        }
+    };
+    match back {
+        Back::OtherStartsNext { chosen } => {
+            let keep = if *chosen { " You chose that here." } else { "" };
+            match (day_built(status.running_built.as_deref()), day_built(status.previous_built.as_deref())) {
+                (Some(running), Some(next)) => format!("The version in use, built on {running}, is not the one that starts next. \
+                    A restart starts the version built on {next}.{keep}"),
+                _ => format!("The version in use is not the one that starts next. A restart starts the other version on this computer.{keep}"),
+            }
+        }
+        Back::Held { left, can_return } => {
+            let check = if *can_return { "" } else { " To see if it is still offered, choose Check for updates." };
+            format!("{} It is held back until a newer one comes.{check}", went(left))
+        }
+        Back::Skipped(left) => format!("{} It is skipped now: a newer version is downloaded and takes over when you restart.", went(left)),
+    }
+}
+
+/// The next step for a page that also knows the version the person went back from: that one is never pushed
+/// forward as an update.
+pub fn next_step_with(status: &UpdateStatus, failed: Option<&Failed>, left: Option<&Left>, found: bool) -> NextStep {
+    let step = next_step(status, failed, found);
+    let only_the_left_one = left.is_some_and(|l| status.available.as_deref() == Some(l.digest.as_str()));
+    let held_back = status.staged.as_ref().is_some_and(|s| s.download_only);
+    if step == NextStep::Download && only_the_left_one && !found && !held_back { NextStep::Check } else { step }
 }
 
 /// `found` is true when a check made just now said a newer version is there.
@@ -77,6 +190,29 @@ pub struct UpdateStatus {
     pub previous_digest: Option<String>,
     /// When the newest version this computer knows of was built: running, downloaded, or seen by a check.
     pub newest_built: Option<i64>,
+    /// The digest of the version in use.
+    pub running_digest: Option<String>,
+    /// When the version in use and the previous one were built, as the images say it.
+    pub running_built: Option<String>,
+    pub previous_built: Option<String>,
+}
+
+impl UpdateStatus {
+    /// The other version on this computer was built after the one in use. False when a day is not known.
+    pub fn other_is_newer(&self) -> bool {
+        match (self.running_built.as_deref().and_then(seconds), self.previous_built.as_deref().and_then(seconds)) {
+            (Some(running), Some(other)) => other > running,
+            _ => false,
+        }
+    }
+
+    /// The version in use was built after the other one. False when a day is not known.
+    pub fn running_is_newer(&self) -> bool {
+        match (self.running_built.as_deref().and_then(seconds), self.previous_built.as_deref().and_then(seconds)) {
+            (Some(running), Some(other)) => running > other,
+            _ => false,
+        }
+    }
 }
 
 /// Why it looks as if updates do not reach this computer any more. The times are seconds since 1970.
@@ -256,11 +392,46 @@ pub fn parse_failed(json: &str) -> Option<Failed> {
     Some(Failed { digest: text("digest")?, built: text("built"), version: text("version"), check_failed })
 }
 
-/// Read without privileges. NIZHO_UPDATE_RECORD names another file for tests and previews.
-pub fn read_failed() -> Option<Failed> {
+fn read_record() -> Option<String> {
     let path = std::env::var_os("NIZHO_UPDATE_RECORD").filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
         .unwrap_or_else(|| UPDATE_RECORD.into());
-    parse_failed(&std::fs::read_to_string(path).ok()?)
+    std::fs::read_to_string(path).ok()
+}
+
+/// Read without privileges. NIZHO_UPDATE_RECORD names another file for tests and previews.
+pub fn read_failed() -> Option<Failed> {
+    parse_failed(&read_record()?)
+}
+
+/// The version the person went back from, in the same record ("left"). Nizho does not download it again by itself
+/// until a newer one comes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    pub digest: String,
+    pub built: Option<String>,
+    pub version: Option<String>,
+    /// When the person went back.
+    pub since: Option<String>,
+    /// That was in this start of the computer: chosen, and the restart has not come yet.
+    pub this_start: bool,
+}
+
+pub fn parse_left(json: &str) -> Option<Left> {
+    parse_left_at(json, None)
+}
+
+/// `start`: the boot id of this start, to compare with the one the choice was made in.
+pub fn parse_left_at(json: &str, start: Option<&str>) -> Option<Left> {
+    let record: serde_json::Value = serde_json::from_str(json).ok()?;
+    let left = record.get("left")?.as_object()?;
+    let text = |key: &str| left.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from);
+    let this_start = start.is_some_and(|start| text("boot").as_deref() == Some(start));
+    Some(Left { digest: text("digest")?, built: text("built"), version: text("version"), since: text("since"), this_start })
+}
+
+pub fn read_left() -> Option<Left> {
+    let start = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok();
+    parse_left_at(&read_record()?, start.as_deref().map(str::trim))
 }
 
 /// Where the status is read from: PUBLISHED, or the file named by NIZHO_BOOTC_STATUS (tests and
@@ -316,6 +487,9 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
         .filter_map(|e| e.image.as_ref()?.timestamp.as_deref())
         .chain(booted.cached_update.as_ref().and_then(|u| u.get("timestamp")?.as_str()));
     let newest_built = known.filter_map(seconds).max();
+    let built = |entry: Option<&Entry>| entry.and_then(|e| e.image.as_ref()).and_then(|i| i.timestamp.clone());
+    let (running_built, previous_built) = (built(Some(&booted)), built(status.rollback.as_ref()));
+    let running_digest = running.clone();
     let installed = booted.into();
     let rollback_queued = status.rollback_queued.unwrap_or(host.spec.boot_order.as_deref() == Some("rollback"));
     if rollback_queued && status.rollback.is_none() {
@@ -334,6 +508,9 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
         next_digest,
         previous_digest,
         newest_built,
+        running_digest,
+        running_built,
+        previous_built,
     })
 }
 
@@ -541,6 +718,113 @@ mod tests {
         assert_eq!(words("sha256:good", true, Some(&failed)), "Selected for the next restart");
         assert!(words("sha256:bad", true, Some(&failed)).contains("did not finish starting"));
         assert_eq!(previous_words(&parse(host()), Some(&failed)), "None on this computer yet");
+    }
+    /// Two versions on the computer, built on these days of December 2026. `other_starts`: bootc's rollbackQueued.
+    fn two(running: (&str, u32), other: (&str, u32), other_starts: bool) -> Value {
+        let mut v = host();
+        v["status"]["rollback"] = entry(json!("44.0"));
+        for (slot, (digest, day)) in [("booted", running), ("rollback", other)] {
+            v["status"][slot]["image"]["imageDigest"] = json!(digest);
+            v["status"][slot]["image"]["timestamp"] = json!(format!("2026-12-{day}T03:00:00Z"));
+        }
+        v["status"]["rollbackQueued"] = json!(other_starts);
+        v
+    }
+    fn left() -> Left {
+        parse_left(r#"{"left":{"digest":"sha256:new","version":"44.2","built":"2026-12-21T03:00:00Z","since":"2026-12-27T08:00:00Z"}}"#).unwrap()
+    }
+    #[test]
+    fn after_the_older_line_of_the_start_menu_the_page_says_which_version_starts_next() {
+        // bootc 1.17.6, status.rs: rollback_queued = rollback.index() < booted.index(). The newer one is first.
+        let status = parse(two(("sha256:old", 14), ("sha256:new", 21), true));
+        assert!(status.rollback_queued && status.other_is_newer());
+        let state = back(&status, None).unwrap();
+        assert_eq!(state, Back::OtherStartsNext { chosen: false });
+        assert_eq!(state.button(), Some("Keep this version"));
+        assert_eq!(back_words(&status, &state), "The version in use, built on 14 December 2026, is not the one that starts next. \
+            A restart starts the version built on 21 December 2026.");
+        assert_eq!(previous_words(&status, None), "It is the newer one, and it starts at the next restart");
+        assert_eq!(other_starts_words(&status), "The newer version starts after a restart");
+        // Without the days it is still said.
+        let mut plain = two(("sha256:old", 14), ("sha256:new", 21), true);
+        plain["status"]["booted"]["image"]["timestamp"] = json!(null);
+        let status = parse(plain);
+        assert_eq!(back_words(&status, &state), "The version in use is not the one that starts next. A restart starts the other version on this computer.");
+        assert_eq!(previous_words(&status, None), "Selected for the next restart");
+    }
+    #[test]
+    fn after_the_button_the_page_shows_what_was_chosen_until_the_restart() {
+        let status = parse(two(("sha256:new", 21), ("sha256:old", 14), true));
+        let record = r#"{"left":{"digest":"sha256:new","boot":"this-start"}}"#;
+        let state = back(&status, parse_left_at(record, Some("this-start")).as_ref()).unwrap();
+        assert_eq!(state, Back::OtherStartsNext { chosen: true });
+        // In a later start the same picture is a look at the left version from the start menu: nothing was chosen here.
+        assert!(status.running_is_newer() && !status.other_is_newer());
+        for later in [parse_left_at(record, Some("a-later-start")), parse_left_at(record, None), Some(left())] {
+            assert_eq!(back(&status, later.as_ref()), Some(Back::OtherStartsNext { chosen: false }));
+        }
+        assert_eq!(back_words(&status, &state), "The version in use, built on 21 December 2026, is not the one that starts next. \
+            A restart starts the version built on 14 December 2026. You chose that here.");
+        assert_eq!(previous_words_with(&status, None, Some(&left())), "Selected for the next restart");
+        assert_eq!(other_starts_words(&status), "The previous version starts after a restart");
+    }
+    #[test]
+    fn a_version_the_person_went_back_from_is_shown_as_held_back() {
+        let status = parse(two(("sha256:old", 14), ("sha256:new", 21), false));
+        let state = back(&status, Some(&left())).unwrap();
+        assert_eq!(state, Back::Held { left: left(), can_return: true });
+        assert_eq!(state.button(), Some("Use it again"));
+        assert_eq!(back_words(&status, &state), "On 27 December 2026 you went back from the version built on 21 December 2026. \
+            It is held back until a newer one comes.");
+        assert_eq!(previous_words_with(&status, None, Some(&left())), "Available. You went back from it");
+        assert_eq!(previous_words(&status, None), "Available. It is newer than the one in use");
+        // Going back is not the way to the newer one, with or without the record.
+        assert!(!can_go_back(&status, Some(&left())) && !can_go_back(&status, None));
+        assert!(can_go_back(&parse(two(("sha256:new", 21), ("sha256:old", 14), false)), None));
+        assert!(!can_go_back(&parse(two(("sha256:new", 21), ("sha256:old", 14), true)), Some(&left())));
+        assert!(!can_go_back(&parse(host()), None));
+        assert_eq!(back(&status, None), None);
+        // Not on this computer and not seen on offer: nothing to press, and the way to find out.
+        let mut alone = two(("sha256:old", 14), ("sha256:older", 7), false);
+        let state = back(&parse(alone.clone()), Some(&left())).unwrap();
+        assert_eq!(state.button(), None);
+        assert!(back_words(&status, &state).ends_with("It is held back until a newer one comes. To see if it is still offered, choose Check for updates."));
+        // The last check saw it: it can be taken again, and it is not pushed forward as an update.
+        alone["status"]["booted"]["cachedUpdate"] = json!({"imageDigest": "sha256:new", "version": "44.2"});
+        let status = parse(alone);
+        assert_eq!(back(&status, Some(&left())).unwrap().button(), Some("Use it again"));
+        assert_eq!(next_step(&status, None, false), NextStep::Download);
+        assert_eq!(next_step_with(&status, None, Some(&left()), false), NextStep::Check);
+        assert_eq!(next_step_with(&status, None, None, false), NextStep::Download);
+    }
+    #[test]
+    fn a_held_version_is_skipped_once_a_newer_one_is_downloaded() {
+        let mut v = two(("sha256:old", 14), ("sha256:new", 21), false);
+        v["status"]["staged"] = entry(json!("44.3"));
+        v["status"]["staged"]["image"]["imageDigest"] = json!("sha256:newer");
+        let status = parse(v.clone());
+        let state = back(&status, Some(&left())).unwrap();
+        assert_eq!(state, Back::Skipped(left()));
+        assert_eq!(state.button(), None);
+        assert_eq!(back_words(&status, &state), "On 27 December 2026 you went back from the version built on 21 December 2026. \
+            It is skipped now: a newer version is downloaded and takes over when you restart.");
+        assert_eq!(next_step_with(&status, None, Some(&left()), false), NextStep::Restart);
+        // Downloaded again by hand, or in use again: there is nothing left to say.
+        v["status"]["staged"]["image"]["imageDigest"] = json!("sha256:new");
+        assert_eq!(back(&parse(v), Some(&left())), None);
+        assert_eq!(back(&parse(two(("sha256:new", 21), ("sha256:old", 14), false)), Some(&left())), None);
+    }
+    #[test]
+    fn a_hold_is_read_from_the_same_record_and_damage_is_no_hold() {
+        assert_eq!(parse_left("{}"), None);
+        assert_eq!(parse_left(r#"{"left":{"version":"1"}}"#), None);
+        assert_eq!(parse_left(r#"{"left":"sha256:1"}"#), None);
+        let both = r#"{"failed":{"digest":"sha256:1"},"left":{"digest":"sha256:2"}}"#;
+        assert_eq!(parse_failed(both).unwrap().digest, "sha256:1");
+        let only = parse_left(both).unwrap();
+        assert_eq!((only.digest.as_str(), &only.since), ("sha256:2", &None));
+        let status = parse(two(("sha256:old", 14), ("sha256:2", 21), false));
+        assert!(back_words(&status, &back(&status, Some(&only)).unwrap()).starts_with("You went back from a newer version. It is held back until"));
     }
     /// The running version, and one a check saw, built on these days.
     fn built(running: Value, seen: Value) -> UpdateStatus {

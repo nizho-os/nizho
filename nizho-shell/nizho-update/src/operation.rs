@@ -7,7 +7,14 @@ pub enum Operation {
     Upgrade,
     /// Download the version that did not finish starting, because the user asked for it.
     Retry,
+    /// From now on start the earlier version. The helper does nothing when that is already set.
     Rollback,
+    /// The same request, where the earlier version is the one in use (after "Previous version" in the start menu).
+    Keep,
+    /// Take the version the person went back from again.
+    Again,
+    /// The same request before the restart, where that version is still the one in use.
+    KeepLeft,
 }
 
 /// The helper pkexec runs as root. polkit asks for an administrator's password to go back and to download a version
@@ -16,6 +23,18 @@ pub const HELPER: &str = "/usr/libexec/nizho-upgrade";
 
 /// The line the helper prints when the only newer version is the one that did not finish starting.
 pub const HELD: &str = "nizho-upgrade: held the version that did not finish starting";
+
+/// The line the helper prints when the only newer version is the one the person went back from.
+pub const HELD_LEFT: &str = "nizho-upgrade: held the version you went back from";
+
+/// The lines the helper prints after `rollback` and `again`: the version in use was kept, the left one was chosen
+/// again, or it was already as asked.
+pub const KEPT: &str = "nizho-upgrade: the version in use starts from now on";
+pub const AGAIN: &str = "nizho-upgrade: the version you went back from starts after the next restart";
+pub const NOTHING_CHANGED: &str = "nizho-upgrade: nothing was changed.";
+
+/// The line it adds when the version that was left is held back from now on.
+pub const NOW_HELD: &str = "nizho-upgrade: held back the version you went back from, until a newer one comes";
 
 /// The line the helper prints when the same work was started before and has not ended.
 pub const BUSY: &str = "nizho-upgrade: this is already running";
@@ -72,7 +91,8 @@ impl Operation {
             Self::Check => &["check"],
             Self::Upgrade => &["upgrade"],
             Self::Retry => &["retry"],
-            Self::Rollback => &["rollback"],
+            Self::Rollback | Self::Keep => &["rollback"],
+            Self::Again | Self::KeepLeft => &["again"],
         };
         ["pkexec", HELPER].iter().chain(args).copied().collect()
     }
@@ -84,20 +104,29 @@ impl Operation {
             // True for the whole time: with packages the user added, nothing tells when the download is finished.
             Self::Upgrade | Self::Retry => "Downloading and getting it ready. This can take several minutes.",
             Self::Rollback => "Selecting the previous version…",
+            Self::Keep | Self::KeepLeft => "Keeping this version…",
+            // It is a download only when that version is no longer on this computer.
+            Self::Again => "Selecting that version…",
         }
     }
 }
 
 const DOWNLOADED: &str = "Downloaded. It takes over when you restart.";
 const WENT_BACK: &str = "The previous version starts after the next restart. Files in your home folder stay as they are now.";
+const KEPT_THIS: &str = "This version starts from now on.";
+const KEPT_AND_HELD: &str = "This version starts from now on. The other one is held back until a newer one comes.";
+const USED_AGAIN: &str = "That version starts after the next restart, with the sign-in password it had when you last used it.";
+const ALREADY_SET: &str = "Nothing was changed: that is already set.";
 
 /// What the published status has to show before the finished sentence may be said.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Confirm {
     /// A downloaded version waiting for a restart.
     Staged,
-    /// The previous version selected for the next restart.
+    /// The other version on this computer selected for the next restart.
     RollbackQueued,
+    /// The version in use is the one that starts.
+    RunningStarts,
 }
 
 impl Confirm {
@@ -105,6 +134,7 @@ impl Confirm {
         match self {
             Self::Staged => restart_needed,
             Self::RollbackQueued => rollback_queued,
+            Self::RunningStarts => !rollback_queued,
         }
     }
 }
@@ -113,7 +143,8 @@ impl Confirm {
 pub fn to_confirm(operation: Operation, code: Option<i32>, output: &str) -> Option<Confirm> {
     match outcome(operation, code, output) {
         DOWNLOADED => Some(Confirm::Staged),
-        WENT_BACK => Some(Confirm::RollbackQueued),
+        WENT_BACK | USED_AGAIN => Some(Confirm::RollbackQueued),
+        KEPT_THIS | KEPT_AND_HELD => Some(Confirm::RunningStarts),
         _ => None,
     }
 }
@@ -164,8 +195,17 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
     // 77 is rpm-ostree's "nothing newer".
     if matches!(code, Some(0 | 77)) {
         let nothing = code == Some(77) || has(&["no changes in", "no update available", "no updates available", "no upgrade available"]);
+        // What the helper says it did counts, not which button was pressed: the state can have changed in between.
+        let version_chosen = !matches!(operation, Operation::Check | Operation::Upgrade | Operation::Retry);
         return match operation {
-            Operation::Rollback => WENT_BACK,
+            _ if version_chosen && output.contains(NOTHING_CHANGED) => ALREADY_SET,
+            _ if version_chosen && output.contains(KEPT) && output.contains(NOW_HELD) => KEPT_AND_HELD,
+            _ if version_chosen && output.contains(KEPT) => KEPT_THIS,
+            _ if version_chosen && output.contains(AGAIN) => USED_AGAIN,
+            Operation::Rollback | Operation::Keep => WENT_BACK,
+            _ if output.contains(HELD_LEFT) && operation == Operation::Check =>
+                "The newest version is the one you went back from. A later one downloads as usual.",
+            _ if output.contains(HELD_LEFT) => "Not downloaded: the only newer version is the one you went back from.",
             _ if output.contains(HELD) && operation == Operation::Check =>
                 "The newest version is the one that did not finish starting. A later one downloads as usual.",
             _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not finish starting.",
@@ -206,7 +246,8 @@ mod tests {
         assert!(!offers_update(outcome(Operation::Check, Some(0), "No changes in docker://example")));
         assert!(!offers_update(outcome(Operation::Upgrade, Some(0), "Queued for next boot")));
     }
-    const ALL: [Operation; 4] = [Operation::Check, Operation::Upgrade, Operation::Retry, Operation::Rollback];
+    const ALL: [Operation; 7] = [Operation::Check, Operation::Upgrade, Operation::Retry, Operation::Rollback,
+                                 Operation::Keep, Operation::Again, Operation::KeepLeft];
 
     #[test]
     fn every_action_goes_through_pkexec_and_the_one_helper() {
@@ -217,6 +258,41 @@ mod tests {
         assert_eq!(Operation::Upgrade.argv()[2..], ["upgrade"]);
         assert_eq!(Operation::Retry.argv()[2..], ["retry"]);
         assert_eq!(Operation::Rollback.argv()[2..], ["rollback"]);
+        assert_eq!(Operation::Keep.argv()[2..], ["rollback"]);
+        assert_eq!(Operation::Again.argv()[2..], ["again"]);
+        assert_eq!(Operation::KeepLeft.argv()[2..], ["again"]);
+    }
+
+    #[test]
+    fn what_is_said_after_choosing_a_version_follows_what_the_helper_did() {
+        let held = format!("Next boot: current deployment\n{KEPT}\n{NOW_HELD}. Updates shows it and can bring it back.\n");
+        for op in [Operation::Keep, Operation::Rollback, Operation::KeepLeft] {
+            assert_eq!(outcome(op, Some(0), &held), "This version starts from now on. The other one is held back until a newer one comes.");
+            assert_eq!(outcome(op, Some(0), KEPT), "This version starts from now on.");
+            assert_eq!(to_confirm(op, Some(0), KEPT), Some(Confirm::RunningStarts));
+        }
+        // Pressed or typed a second time: the helper changed nothing, and nothing is claimed.
+        let twice = format!("{NOTHING_CHANGED} The previous version already starts after the next restart.");
+        for op in [Operation::Rollback, Operation::Keep, Operation::Again, Operation::KeepLeft] {
+            assert_eq!(outcome(op, Some(0), &twice), "Nothing was changed: that is already set.");
+            assert_eq!(to_confirm(op, Some(0), &twice), None);
+        }
+        let again = outcome(Operation::Again, Some(0), AGAIN);
+        assert_eq!(again, "That version starts after the next restart, with the sign-in password it had when you last used it.");
+        assert_eq!(to_confirm(Operation::Again, Some(0), AGAIN), Some(Confirm::RollbackQueued));
+        // No longer on this computer: it was downloaded.
+        assert_eq!(to_confirm(Operation::Again, Some(0), "Queued for next boot"), Some(Confirm::Staged));
+        assert_eq!(outcome(Operation::Rollback, Some(0), "Next boot: rollback deployment"),
+            "The previous version starts after the next restart. Files in your home folder stay as they are now.");
+        assert!(Confirm::RunningStarts.shown_by(false, false) && !Confirm::RunningStarts.shown_by(true, true));
+    }
+
+    #[test]
+    fn a_check_says_when_the_only_newer_version_is_the_one_the_person_left() {
+        let out = format!("Update available for: docker://x\n{HELD_LEFT}\n");
+        assert_eq!(outcome(Operation::Check, Some(0), &out), "The newest version is the one you went back from. A later one downloads as usual.");
+        assert!(!offers_update(outcome(Operation::Check, Some(0), &out)));
+        assert_eq!(outcome(Operation::Upgrade, Some(0), HELD_LEFT), "Not downloaded: the only newer version is the one you went back from.");
     }
 
     #[test]
@@ -237,6 +313,9 @@ mod tests {
     #[test]
     fn going_back_and_checking_are_never_refused() {
         for free in [Some(0), Some(1), Some(MIN_FREE_FOR_UPDATE - 1), None] {
+            for op in [Operation::Keep, Operation::Again, Operation::KeepLeft] {
+                assert!(space_refusal(op, free).is_none());
+            }
             assert!(space_refusal(Operation::Rollback, free).is_none());
             assert!(space_refusal(Operation::Check, free).is_none());
         }

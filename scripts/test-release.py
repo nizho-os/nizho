@@ -172,7 +172,9 @@ if me == "skopeo":
     if a[:2] == ["inspect", "--config"]: done(json.dumps({"created": w["created"][digest(a[2])]}))
     if a[:2] == ["copy", "--preserve-digests"]:
         w["tags"][a[3].rsplit(":", 1)[1]] = digest(a[2]); done()
-if me == "cosign" and a[0] == "verify": done(code=0 if a[3].split("@")[1] in w["signed"] else 1)
+if me == "cosign" and a[0] == "verify":
+    by = "signed_with_the_spare" if a[2].endswith("/cosign-backup.pub") else "signed"
+    done(code=0 if a[3].split("@")[1] in w.get(by, []) else 1)
 if me == "gh" and a[0] == "api":
     method, url = a[2], a[3].removeprefix("repos/nizho-os/nizho/")
     body = json.load(sys.stdin) if "--input" in a else None
@@ -206,7 +208,7 @@ class Commands(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir, self.release = Path(self.tmp.name), RELEASE
         for name in ("skopeo", "cosign", "gh"):
             (self.dir / name).write_text(FAKE)
             (self.dir / name).chmod(0o755)
@@ -231,7 +233,7 @@ class Commands(unittest.TestCase):
                "GITHUB_OUTPUT": str(self.dir / "output"), "GITHUB_RUN_NUMBER": "312", "GITHUB_RUN_ATTEMPT": "1",
                "GITHUB_SHA": "190a4a3" + "0" * 33, **extra}
         (self.dir / "output").write_text("")
-        done = subprocess.run([sys.executable, "-I", RELEASE, command], env=env, capture_output=True, text=True)
+        done = subprocess.run([sys.executable, "-I", self.release, command], env=env, capture_output=True, text=True)
         self.assertNotIn("Traceback", done.stderr)
         self.world = json.loads((self.dir / "world").read_text())
         self.out = dict(l.split("=", 1) for l in (self.dir / "output").read_text().splitlines())
@@ -264,6 +266,36 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.publish(), 0, self.text)
         self.assertEqual(self.world["tags"]["latest"], self.d["new"])
         self.assertEqual(self.copies(), ["published-44.20270125.310", "latest"])
+
+    def in_a_copy(self, spare):
+        """This repository with cosign.pub, and with or without the spare key beside it."""
+        for name in ("Containerfile", "cosign.pub"):
+            (self.dir / name).write_bytes((ROOT / name).read_bytes())
+        if spare:
+            (self.dir / "cosign-backup.pub").write_text("the program that checks is played\n")
+        (self.dir / "scripts/release").mkdir(parents=True, exist_ok=True)
+        self.release = self.dir / "scripts/release/release.py"
+        self.release.write_bytes(Path(RELEASE).read_bytes())
+
+    def test_a_signature_of_the_spare_key_counts_when_the_repository_has_one(self):
+        self.world["signed"].remove(self.d["new"])
+        self.world["signed_with_the_spare"] = [self.d["new"]]
+        self.save()
+        self.in_a_copy(spare=False)
+        self.assertEqual(self.publish(), 1)
+        self.in_a_copy(spare=True)
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(self.world["tags"]["latest"], self.d["new"])
+
+    def test_check_signature(self):
+        self.in_a_copy(spare=True)
+        self.world["signed_with_the_spare"] = [self.d["bad"]]
+        self.save()
+        self.assertEqual(self.call("check-signature", DIGEST=self.d["good"]), 0)
+        self.assertEqual(self.call("check-signature", DIGEST=self.d["bad"]), 0)
+        self.assertEqual(self.call("check-signature", DIGEST=self.d["unsigned"]), 1)
+        self.assertEqual(self.call("check-signature", DIGEST="latest"), 1)
+        self.assertEqual(self.call("check-signature"), 1)
 
     def test_publish_now(self):
         self.assertEqual(self.publish(GITHUB_EVENT_NAME="workflow_dispatch", PUBLISH_NOW="true"), 0)
@@ -426,6 +458,13 @@ class Workflows(unittest.TestCase):
                      "github.event_name == 'schedule'", "inputs.publish_now"):
             self.assertIn(part, body)
 
+    def test_every_workflow_checks_with_all_keys_computers_trust(self):
+        self.assertIn("release.py check-signature", job(workflow("image.yml"), "build"))
+        self.assertIn("release.py check-signature", job(workflow("image.yml"), "start-test"))
+        self.assertIn("release.py check-signature", workflow("disk.yml"))
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            self.assertNotRegex(path.read_text(), r"--key \"?cosign\.pub", path.name)
+
     def test_the_start_test_holds_no_secret(self):
         body = job(workflow("image.yml"), "start-test")
         self.assertNotRegex(body, r"secrets\.|environment:|: write|github\.token")
@@ -440,6 +479,7 @@ class Workflows(unittest.TestCase):
     def test_each_job_has_only_the_rights_it_needs(self):
         want = {("image.yml", "build"): {"contents: read", "packages: write"},
                 ("image.yml", "start-test"): {"contents: read"},
+                ("image.yml", "left-out"): {"contents: read", "issues: write"},
                 ("image.yml", "publish"): {"contents: read", "packages: write", "issues: read"},
                 ("put-back.yml", "check"): {"contents: read"},
                 ("put-back.yml", "pause"): {"contents: read", "issues: write"},
@@ -481,6 +521,18 @@ class Workflows(unittest.TestCase):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             self.assertNotRegex(path.read_text(), r"copy .*no-earlier-build", path.name)
         self.assertIsNone(rel.parse_version("no-earlier-build"))
+
+    def test_the_image_carries_the_name_people_and_put_a_version_back_use(self):
+        body = job(workflow("image.yml"), "build")
+        self.assertLess(body.index("- name: Name this version"), body.index("- name: Build\n"))
+        step = body.split("- name: Build\n")[1].split("- name: ")[0]
+        self.assertIn("VERSION: ${{ steps.names.outputs.version }}", step)
+        self.assertIn('named=(--label "org.opencontainers.image.version=$VERSION")', step)
+        self.assertIn('"${named[@]}"', step)
+        # Whether the tool that splits the image kept the name is looked at, and is no reason to hold an update back.
+        self.assertIn("org.opencontainers.image.version", body.split("- name: Split into small layers")[1].split("- name: ")[0])
+        # The two apps that show it call it a build, not Fedora's.
+        self.assertNotIn("Fedora base", (ROOT / "nizho-shell/nizho-update/src/main.rs").read_text())
 
     def test_the_image_name_is_the_same_everywhere(self):
         self.assertIn(f"IMAGE: {rel.IMAGE}\n", workflow("image.yml"))

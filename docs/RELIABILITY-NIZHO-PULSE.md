@@ -5,7 +5,7 @@ candidate architecture for a system-reliability layer in Nizho. It is a
 parking-lot design in the sense of [`FUTURE-CONSIDERATIONS.md`](FUTURE-CONSIDERATIONS.md):
 its presence here is not a promise, and **nothing in it is to be integrated
 during the DP1 feature freeze.** The trigger for revisiting it is real
-daily-driving evidence (see [`FIELD-NOTES.md`](FIELD-NOTES.md)), not this page.
+evidence from daily use (see [`FIELD-NOTES.md`](FIELD-NOTES.md)), not this page.
 
 > nizho-pulse is the Nizho name for the engine prototyped as **Kernelpulse** — a
 > hackathon project (*"Predictive Fault Intelligence and Autonomous Recovery

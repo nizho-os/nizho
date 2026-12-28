@@ -630,7 +630,8 @@ pub fn backup_line(mode: &str) -> Option<&'static str> {
 
 /// The choices for one disk, from the probe and the backend's answer for each mode.
 /// A disk that holds the running system gives none. Refused modes are dropped, except
-/// "next to Windows", whose refusal says how to make room.
+/// "next to Windows", whose refusal says how to make room, and a disk that is in use: without the
+/// reason it would only be missing.
 pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Plan>) -> Vec<Choice> {
     if d.in_use {
         return vec![];
@@ -670,20 +671,29 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
         }),
         _ => {}
     }
-    if let Said::Ok(p) = empty {
+    let used = |s: &Said<Plan>| match s {
+        // apply.rs: "… in use, so it cannot be erased now. …"
+        Said::Refused(why) if why.contains(" in use, so ") => Some(why.clone()),
+        _ => None,
+    };
+    let plan = |s: &Said<Plan>| match s {
+        Said::Ok(p) => Some(p.clone()),
+        _ => None,
+    };
+    if matches!(empty, Said::Ok(_)) || used(empty).is_some() {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "empty",
             title: "Use this empty disk".into(),
             disk_line: disk_line.clone(),
             sub: "The whole disk is used for Nizho.".into(),
-            refused: None,
+            refused: used(empty),
             warnings: warnings(empty),
             destructive: false,
-            plan: Some(p.clone()),
+            plan: plan(empty),
         });
     }
-    if let (Said::Ok(p), true) = (erase, d.holds_data()) {
+    if (matches!(erase, Said::Ok(_)) || used(erase).is_some()) && d.holds_data() {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "erase",
@@ -691,10 +701,10 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             disk_line: disk_line.clone(),
             // The backend's warning names Windows when it is on the disk.
             sub: "Deletes everything on this disk, then installs Nizho on all of it.".into(),
-            refused: None,
+            refused: used(erase),
             warnings: warnings(erase),
             destructive: true,
-            plan: Some(p.clone()),
+            plan: plan(erase),
         });
     }
     out
@@ -856,6 +866,22 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_in_use_is_shown_with_the_reason() {
+        let no = |why: &str| Said::Refused(why.to_string());
+        let used = "/dev/vdb holds LVM volumes that are in use, so it cannot be erased now. Restart from the stick and try again. If they are in use again, pick another disk.";
+        let lvm = Disk { fs: Some("LVM2_member".into()), ..disk(false, 0, 0) };
+        let c = choices(&lvm, &no("no gpt"), &no("This disk is not empty"), &no(used));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.as_deref())).collect::<Vec<_>>(), [("erase", Some(used))]);
+        // Not in use: the old volumes can be erased, and the disk is not called empty.
+        let c = choices(&lvm, &no("no gpt"), &no("This disk is not empty"), &plan(77 * GIB));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.is_some(), c.destructive)).collect::<Vec<_>>(), [("erase", false, true)]);
+        let c = choices(&disk(false, 0, 0), &no("no gpt"), &no(used), &no(used));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.is_some())).collect::<Vec<_>>(), [("empty", true)]);
+        // Any other refusal gives no card, as before.
+        assert!(choices(&disk(false, 2, 0), &no("no gpt"), &no("has partitions"), &no("This disk is 8.0 GB; Nizho needs at least 40.0 GB.")).is_empty());
+    }
+
+    #[test]
     fn running_system_disk_offers_nothing() {
         let mut d = disk(true, 4, 50 * GIB);
         d.in_use = true;
@@ -983,6 +1009,29 @@ mod tests {
             assert_eq!(page.changed, [("", "Nothing was written to any disk.".to_string())], "{mode}");
             assert!(page.start_over);
         }
+    }
+
+    #[test]
+    fn a_restart_is_asked_for_only_when_the_backend_needs_one() {
+        // apply.rs: a disk in use; systemd-repart stopped, and the partitions did not come back.
+        let page = |message: &str, step, mode| crate::screens::stopped(crate::screens::Failure { message, step: Some((step, "Words")), mode, encrypt: true, ..Default::default() });
+        let says = "Choose Restart the computer, leave the USB stick in, and start from it again.";
+        let used = page("/dev/sdb is in use, so nothing was written. Restart from the stick and try again.", "check", "erase");
+        assert_eq!((used.case, used.next.as_slice()), (crate::screens::Stop::Nothing, [says.to_string()].as_slice()));
+        assert!(used.start_over, "for another disk");
+        let gone = "systemd-repart failed (exit 1): x Restart from the stick before you try again: until then the installer cannot see everything that is on this disk.";
+        for mode in ["erase", "empty"] {
+            let s = page(gone, "partition", mode);
+            assert!(s.next[1] == says && !s.next.concat().contains("Start over") && !s.start_over, "{:?}", s.next);
+            assert!(apply_says(" Restart from the stick before you try again: until then"));
+        }
+        // Another disk under this name: nothing here asks for a restart.
+        let other = page("/dev/sdb is no longer the disk that was planned.", "check", "erase");
+        assert!(other.start_over && other.next[0].starts_with("Choose Start over"));
+        assert!(apply_says("is in use, so {so}. Restart from the stick and try again."));
+    }
+    fn apply_says(words: &str) -> bool {
+        include_str!("../../../nizho-install/src/apply.rs").contains(words)
     }
 
     #[test]

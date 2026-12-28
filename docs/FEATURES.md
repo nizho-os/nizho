@@ -234,10 +234,13 @@ exactly that: we haven't tried it.
   it, for Light and Dark: black and white with one mark colour (signal orange, or Nizho green), red only for
   errors and delete buttons, the Ribbon wallpaper drawn in dots, pixel icons on rounded tiles (`Nizho-Dot`,
   `Nizho-Dot-Dark`), the top bar clock in Nizho Dot (a heavy, round-dot version of the OFL font Doto) and Geist for
-  text. The first time you choose it, it puts a clock and eleven tiles on the desktop, as many as fit the screen;
-  the Nizho clock of a new account makes room for them. A tile you remove stays removed.
+  text. The first time you choose it, it puts a clock and eleven tiles on the desktop, as many as fit the screen.
+  They only take places where no widget stands: your own widgets stay as they are, and a tile without a free place is
+  left out. The Nizho clock of a new account makes room for them while it is the only widget. A tile you remove
+  stays removed.
   - *The way back.* Choosing Nizho again brings back your accent, icons, wallpaper, lock screen picture and top bar
-    clock as they were, takes only the Dot widgets away and puts the Nizho clock back in its place. A wallpaper,
+    clock as they were, takes away only the Dot widgets it added and puts the Nizho clock back in its place,
+    or the nearest free one if you put something there. A wallpaper,
     accent or clock font you chose yourself while in Dot stays.
   - *The tiles:* battery, power mode, analog clock, world clock, date, brightness, volume, Wi-Fi, four switches,
     focus timer, media and privacy (the analog clock is not placed; it is in Plasma's list). They show what the system or the player reports; a value that could not be read
@@ -365,15 +368,39 @@ exactly that: we haven't tried it.
     on a new account's desktop are not sorted; *Icons* › *Sort By* in the desktop's menu changes it. Not covered:
     sorted files, which Plasma moves along for each new one, and a widget and a file that are both there already, as
     on another screen size.
+- **Wallpaper for Light and Dark.** Light has the Ribbon that changes through the day, dark blue at night; Dark
+  has Emerald Waves all day. The wallpaper changes with the look, and back again, as long as it is Nizho's own.
+  One you chose stays, also the changing Ribbon chosen for Dark (Settings › Appearance › Nizho wallpapers). The Ribbon
+  chosen in Plasma's own window before this version counts as Nizho's own and changes once. An
+  account from an earlier version that uses Dark and never chose a wallpaper gets Emerald Waves at its first sign-in
+  after the update. Tried in hidden sessions on a development computer, not yet in an image.
 - **Lock screen picture.** The lock screen shows the desktop's picture, or one of
   your own that you choose in Settings › Appearance. It is darkened there,
   so the white clock stays readable. A picture you chose stays when you change the
   look or the wallpaper. The login screen keeps its own picture. Not yet tested in
   an image.
 - **The Ribbon opens after a start.** On the first desktop after the computer
-  starts, the Ribbon rises strand by strand into the full wallpaper. It does not
+  starts, the Ribbon (or Emerald Waves) rises strand by strand into the full wallpaper. It does not
   play after a lock or sleep, with your own wallpaper, or with Reduce motion on.
   Settings › Appearance has a switch for it. Not yet tested in an image.
+- **Screen saver.** After 3 minutes without use, while plugged in, the Nizho mark
+  and slow blue and amber light cover every screen. A key, a
+  click, a touch or a pointer movement ends it, and is not passed on to the
+  window below. After a key the keyboard stays held back until none was used for
+  half a second, 3 seconds at most, so that a password typed by habit does not go
+  into the window below. What is typed or held down for longer than that does. Volume keys and
+  other global shortcuts still work. It stays away on battery, in meeting mode, with Reduce motion on,
+  while an app keeps the screen on or fills it, while Phone Transfer shows a code
+  or sends a file, and while the microphone, the camera or the screen is being
+  recorded through PipeWire. A program that opens
+  the camera without PipeWire is not noticed. It is not a lock: the computer still
+  locks at its own time, 5 minutes by default. Settings › Appearance has a switch, a
+  preview and seven start times up to 30 minutes. For a time after the lock,
+  Settings offers to move the lock and sleep times and says by how much; nothing
+  moves until you press the button, and the earlier times can be put back. Needs a
+  graphics card that Qt can draw with. Tested on a hidden KWin 6.7, also with
+  its real lock screen, and with a stand-in for PowerDevil (2026-12-27). Not yet
+  tested in an image or on a real screen.
 - **Tray.** New accounts' trays leave out Weather and Vaults. Both can be
   switched back on in the tray's settings. Tested in a VM (2026-10-20).
 - **App icons.** Nizho's settings apps and 14 everyday KDE apps have icons drawn

@@ -15,6 +15,8 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`BUILDING.md`](BUILDING.md) | **How to build it** — source → image → VM |
 | [`TESTING.md`](TESTING.md) | **How we verify** — doctrine, QA harnesses, budgets |
 | [`EVIDENCE.md`](EVIDENCE.md) | **How claims are labelled** — status, test kind, build family |
+| [`FIX-IT.md`](FIX-IT.md) | **Fix it without help** — the computer does not do what it should, sorted by what you see |
+| [`PRINT-THIS.md`](PRINT-THIS.md) | **Two lists for paper** — before you install, and to keep beside the computer |
 | [`RECOVERY.md`](RECOVERY.md) | **What going back restores** and which failures the boot checks catch |
 | [`CONTACTS.md`](CONTACTS.md) | **What this computer contacts**: who is asked, when, what is sent, how to turn it off |
 | [`PORTS.md`](PORTS.md) | **Which ports are open**, and how to open one for a web server or a phone test |
@@ -23,6 +25,8 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`PASSWORD-RESET.md`](PASSWORD-RESET.md) | **A forgotten password** — steps not tested yet |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **The signing key** — how it is kept today, and the plan for changing it (not done yet) |
 | [`RELEASE-GATE.md`](RELEASE-GATE.md) | **How an image becomes `latest`** — the start test, the rules, and how to prove them |
+| [`BUILD-ATTESTATION.md`](BUILD-ATTESTATION.md) | **Where an image comes from**: how anyone can look up the commit and workflow that built it |
+| [`LEFT-OUT-PARTS.md`](LEFT-OUT-PARTS.md) | **When a part of ours no longer fits Fedora or KDE** — it is left out and updates go on |
 | [`MAINTAINER.md`](MAINTAINER.md) | **What to click** — publish, pause, put a version back |
 | [`DP1-EXIT-CRITERIA.md`](DP1-EXIT-CRITERIA.md) | **When we shipped DP1** — the gate it had to pass |
 | [`RELEASE-NOTES-DP1.md`](RELEASE-NOTES-DP1.md) | **What's in DP1** — and its honest known issues |

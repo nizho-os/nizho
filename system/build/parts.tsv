@@ -1,0 +1,27 @@
+# The parts that nizho-part may leave out: ID, name, and what people have instead. Settings and `nizho-upgrade status`
+# show the last two, so: plain words, and only what is true while the part is away. Fields are separated by one tab.
+# In the order Settings shows them.
+lockscreen	Nizho's lock screen	KDE's own lock screen is used. Your password and PIN work as before.
+clipboard-paste	Pasting from the clipboard history	Meta + V still shows what you copied. Picking an item only copies it again: press Ctrl + V to paste.
+paste-program	Pasting what you pick in the clipboard history or in Crest	Picking an item only copies it again: press Ctrl + V to paste.
+moving-wallpaper	The Ribbon that changes through the day	A still picture of the Ribbon is shown. When this part is back, so is your moving one.
+wallpaper-opening	The opening of the Ribbon after a start	The wallpaper is there at once.
+first-picture	The wallpaper before the desktop has loaded	After you sign in, the wallpaper appears when the desktop has loaded.
+swipes	Nizho's touchpad swipes	KDE's own swipes are used. Your choices for swipes wait until this part is back.
+crest-edge	Opening Crest by a push at the top edge	Crest opens with a click. When the top bar is hidden, a push brings the bar back.
+dock	Nizho's changes to the Classic dock	The dock is Crystal Dock as Fedora has it. When two people are signed in at once, only the first one has a dock.
+ribbon-dock	The Ribbon Dock	The Classic dock is used. If you had chosen the Ribbon Dock, it comes back with this part.
+wheel	The format wheel and the edit wheel	Right-click a file for the same formats under Convert to.
+edit-window	The window for cropping, trimming and blacking out	The right-click menu keeps what needs no window: rotate, join, split and merge.
+crest	Crest	There is no tab at the top of the screen.
+dot-widgets	The widgets of the Dot style	Their places on the desktop are kept. KDE's own widgets work.
+desktop-widgets	Nizho's desktop widgets	Their places on the desktop are kept. KDE's own widgets work.
+top-bar-menu	The menu in the top bar	KDE's own icons for network, sound, battery and the rest are in the top bar.
+typing-password	Leaving Tamil and Hindi typing out of the administrator's password window	Tamil and Hindi typing is left out as well, so that this password does not go through the typing program.
+typing	Tamil and Hindi typing	Your normal keyboard works. Your choice waits until this part is back.
+battery-profiles	Nizho's battery settings	On battery, Fedora's own power settings are used.
+power-programs	Some of the programs that save power	The battery may last less long.
+calendar-memory	Starting the calendar reminders only for people who use them	KDE starts them for everybody. This takes more memory.
+hotspot-refuse	Turning blocked devices away from the hotspot	A blocked device can still join, but its internet traffic is stopped.
+compiled-desktop	The desktop prepared for a faster start	After you sign in, the desktop takes longer to appear.
+crash-limits	Nizho's limits for crash files	The system's own limits are used.

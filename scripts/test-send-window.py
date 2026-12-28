@@ -485,6 +485,23 @@ def case_sleep(x):
         desk.close()
 
 
+def case_busy(x):
+    """The window tells the session while a code is up; the screen saver reads it. It stops when the person stops."""
+    desk = Desk(x)
+    try:
+        def busy():
+            asked = subprocess.run(["gdbus", "call", "--session", "-d", "org.nizho.send", "-o", "/org/nizho/send",
+                                    "-m", "org.freedesktop.DBus.Properties.Get", "org.gtk.Application", "Busy"],
+                                   env=desk.env, capture_output=True, text=True, timeout=10)
+            return asked.stdout.strip()
+        scanned(desk)
+        assert busy() == "(<true>,)", busy()
+        desk.press("Stop")
+        wait_for("the window to say it is no longer busy", lambda: busy() != "(<true>,)")
+    finally:
+        desk.close()
+
+
 def case_phones(x):
     """A second and a third phone; a fourth is turned away."""
     desk = Desk(x)

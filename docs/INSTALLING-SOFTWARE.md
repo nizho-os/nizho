@@ -257,6 +257,10 @@ next restart) and `source` (`rpm-ostree`, or `record` if rpm-ostree could not be
 While packages are added, `bootc upgrade` refuses to run. `nizho-upgrade` is what the update timer and the Updates
 app run: it uses `rpm-ostree upgrade` if the booted or staged deployment has added packages, else `bootc upgrade`.
 
+Nizho puts the compiled form of Plasma's QML files beside them (`scripts/make-qml-cache.sh`), and Qt uses that as long as
+its own version is the same. So when you replace a KDE package by hand, the old
+form of its QML files can stay in use, and the change has no effect. Updates of Nizho itself bring both together.
+
 ## Tested so far
 
 Tested with stand-in distrobox, podman and dnf programs (unit tests in `scripts/test-nizho-dev.py`, `scripts/test-dnf-hook.py`, `scripts/test-python-hook.py`, `scripts/test-system-add.py`, `scripts/test-open-rpm.py` and `scripts/test-nizho-upgrade.py`).

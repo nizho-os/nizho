@@ -4,8 +4,9 @@
     patch-reveal.py PLUGIN_DIR      (com.github.zzag.dynamic/contents; the reveal files are beside this script)
 
 Copies the reveal into ui/nizho/, loads it from main.qml and adds its two settings. Only Plasma gets
-it; the lock screen shows the wallpaper as it is. If loading fails, the wallpaper shows as before. Each change must match exactly once, so the image build stops
-if a newer plugin changes these lines.
+it; the lock screen shows the wallpaper as it is. If loading fails, the wallpaper shows as before.
+Each change must match exactly once, or nothing is written and this fails: the image is then built without the
+opening (wallpaper-opening in system/build/).
 """
 import os
 import shutil
@@ -15,7 +16,7 @@ FILES = ("NizhoReveal.qml", "NizhoRevealState.qml", "NizhoRevealOverlay.qml", "w
          "reveal.frag.qsb", "edges.png")
 
 PATCHES = {
-    "ui/main.qml": (
+    "ui/main.qml": ((
         "    Component.onCompleted: {\n"
         "        wallpaper.loading = handler.status == DynamicWallpaperHandler.Ready;\n",
         "    // Nizho: the Ribbon opens above the picture, on the first desktop after a start.\n"
@@ -32,29 +33,35 @@ PATCHES = {
         "\n"
         "    Component.onCompleted: {\n"
         "        wallpaper.loading = handler.status == DynamicWallpaperHandler.Ready;\n",
-    ),
-    "config/main.xml": (
+    ),),
+    "config/main.xml": ((
         "  </group>\n",
         "    <entry name=\"NizhoReveal\" type=\"Bool\">\n"
         "      <default>true</default>\n"
+        "    </entry>\n"
+        "\n"
+        "    <entry name=\"NizhoDefault\" type=\"String\">\n"
+        "      <default></default>\n"
         "    </entry>\n"
         "\n"
         "    <entry name=\"NizhoRevealStyle\" type=\"String\">\n"
         "      <default>expand</default>\n"
         "    </entry>\n"
         "  </group>\n",
-    ),
+    ),),
 }
 
 
 def main(plugin, here=os.path.dirname(os.path.abspath(__file__))):
     texts = {}
-    for name, (old, new) in PATCHES.items():
+    for name, changes in PATCHES.items():
         path = os.path.join(plugin, name)
         text = open(path, encoding="utf-8").read()
-        if text.count(old) != 1 or "nizhoReveal" in text or "NizhoReveal" in text:
-            sys.exit(f"patch-reveal: {path}: expected exactly one unpatched match for:\n{old}")
-        texts[path] = text.replace(old, new)
+        for old, new in changes:
+            if text.count(old) != 1 or new in text:
+                sys.exit(f"patch-reveal: {path}: expected exactly one unpatched match for:\n{old}")
+            text = text.replace(old, new)
+        texts[path] = text
     dest = os.path.join(plugin, "ui", "nizho")
     os.makedirs(dest, exist_ok=True)
     for f in FILES:

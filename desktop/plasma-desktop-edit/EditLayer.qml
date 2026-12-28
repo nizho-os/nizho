@@ -197,11 +197,9 @@ FocusScope {
 
     // ---- focus ----
     function start() {
-        var all = frames()
         if (desk.waiting > 0)
             notice = tr("Widgets without room on this screen: %1. They come back on a larger one.", desk.waiting)
-        if (all.length > 0) all[0].forceActiveFocus()
-        else panel.stops[1].forceActiveFocus()
+        panel.stops[0].forceActiveFocus()
     }
     function selected() { return frames().filter(function (f) { return f.activeFocus })[0] || null }
     function tab(by) {
@@ -228,9 +226,12 @@ FocusScope {
             else moveBy(frame, a[0], a[1])
         } else if (frame && e.key === Qt.Key_Delete) {
             removeWidget(frame)
-        } else {
-            return
+        } else if (e.text.trim() !== "" && e.text >= " " && e.text !== "\x7f" && !(e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+            // Typing searches, whatever is selected.
+            panel.type(e.text)
         }
+        // The rest stops here. On the desktop behind, a letter opens Plasma's own search, which ends the editing, and
+        // Delete is about the files.
         e.accepted = true
     }
 

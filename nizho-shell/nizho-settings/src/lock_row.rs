@@ -49,10 +49,12 @@ pub fn ribbon_at(hour: i32) -> &'static str {
     }
 }
 
-/// The file to show for a picture as nizho-wallpaper names it: "ribbon", a file:// address or a path.
+/// The file to show for a picture as nizho-wallpaper names it: "ribbon", "emerald", a file:// address or a path.
 fn file_of(picture: &str, wallpapers: &std::path::Path, hour: i32) -> Option<String> {
     let path = if picture == super::RIBBON {
         wallpapers.join(format!("Nizho-Ribbon-{}", ribbon_at(hour)))
+    } else if picture == super::EMERALD {
+        wallpapers.join(super::EMERALD_PICTURE)
     } else if picture.starts_with("file://") {
         gtk4::gio::File::for_uri(picture).path()?
     } else if picture.starts_with('/') {
@@ -275,6 +277,7 @@ mod tests {
         std::fs::write(images.join("3840x2160.jpg"), "").unwrap();
         let day = file_of("ribbon", &dir, 12);
         std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(file_of("emerald", std::path::Path::new("/w"), 12).as_deref(), Some("/w/Nizho-Dark/contents/images/3840x2160.jpg"));
         assert_eq!(day.as_deref(), images.join("3840x2160.jpg").to_str());
         assert_eq!(file_of("file:///home/u/my%20picture.png", &dir, 12).as_deref(), Some("/home/u/my picture.png"));
         assert_eq!(file_of("other", &dir, 12), None);
