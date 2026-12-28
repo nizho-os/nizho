@@ -151,8 +151,12 @@ pub fn after_failure(message: &str, last_step: Option<&str>, mode: &str, encrypt
         }
         return ("Nizho was copied to the disk, but a check afterwards failed.", s);
     }
+    // The backend asks for it when this session cannot go on with the disk. This page has no restart of its own.
+    const RESTART: &str = "To restart, choose Start over, then Continue, then Restart without installing.";
+    let restart = message.contains("Restart from the stick");
     let s = match last_step {
-        None | Some("check") => vec!["Nothing was written to any disk.".into(), "Choose Start over to read the disks again and make a new plan.".into()],
+        None | Some("check") => vec!["Nothing was written to any disk.".into(), if restart { RESTART } else { "Choose Start over to read the disks again and make a new plan." }.into()],
+        Some(_) if restart => vec![PHOTO.into(), "The disk was being erased: treat what was on it as gone.".into(), RESTART.into()],
         Some(_) => {
             let next = match mode {
                 "erase" => "The disk was being erased: treat what was on it as gone. Choose Start over to try the same disk again.",
@@ -691,6 +695,22 @@ mod tests {
             let (_, next) = after_failure(&message, Some(&step), mode, true, false);
             assert_eq!(next, ["Nothing was written to any disk.", "Choose Start over to read the disks again and make a new plan."], "{mode}");
         }
+    }
+
+    #[test]
+    fn a_restart_is_asked_for_only_when_the_backend_needs_one() {
+        // apply.rs: a disk in use; systemd-repart stopped, and the partitions did not come back.
+        let used = "/dev/sdb is in use, so nothing was written. Restart from the stick and try again.";
+        let (_, next) = after_failure(used, Some("check"), "erase", true, false);
+        assert_eq!(next, ["Nothing was written to any disk.", "To restart, choose Start over, then Continue, then Restart without installing."]);
+        let gone = "systemd-repart failed (exit 1): x Restart from the stick before you try again: until then the installer cannot see everything that is on this disk.";
+        for mode in ["erase", "empty"] {
+            let (_, next) = after_failure(gone, Some("partition"), mode, true, false);
+            assert!(next[1].contains("treat what was on it as gone") && next[2].starts_with("To restart") && !next.concat().contains("try the same disk"), "{next:?}");
+        }
+        // LVM can start again with the stick: another disk is what is left to choose.
+        let (_, next) = after_failure("/dev/sdb holds LVM volumes that are in use, so nothing was written.", Some("check"), "erase", true, false);
+        assert!(next[1].starts_with("Choose Start over"));
     }
 
     #[test]

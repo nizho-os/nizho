@@ -384,6 +384,11 @@ pub fn probe() -> Result<Vec<Disk>, String> {
     Ok(disks)
 }
 
+/// Partition types that only Windows makes.
+fn of_windows(ptype: &str) -> bool {
+    [MS_RESERVED, MS_RECOVERY].iter().any(|t| ptype.eq_ignore_ascii_case(t))
+}
+
 fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool) -> Disk {
     let sf = run::capture("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
@@ -406,6 +411,9 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
             if ptype == MS_BASIC_DATA && fs.as_deref() == Some("ntfs") {
                 has_windows = true;
             }
+            // In the table, but the system does not have it (an install that stopped can leave that): nothing
+            // can be looked at, and Windows' own partition types must be enough for the warning.
+            has_windows |= !Path::new(&p.node).exists() && of_windows(&ptype);
             if LINUX_TYPES.contains(&ptype.as_str()) || fs.as_deref().map(|f| LINUX_FS.contains(&f)).unwrap_or(false) {
                 other_linux.push(p.node.clone());
             }
@@ -586,6 +594,13 @@ pub mod testfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_is_known_by_its_partition_types() {
+        let t = parse_sfdisk(WIN_FREE).unwrap();
+        assert!(t.partitions.iter().any(|p| of_windows(&p.ptype)));
+        assert!(!LINUX_TYPES.iter().chain(&[ESP, MS_BASIC_DATA]).any(|t| of_windows(t)));
+    }
 
     const WIN_FREE: &str = include_str!("../tests/fixtures/sfdisk-windows-free.json");
 
