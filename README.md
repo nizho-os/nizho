@@ -58,9 +58,10 @@ As of 27 December 2026. "VM" means a virtual machine. "ArkaOS build" means a bui
 **Known limits**
 
 - There is no download yet. The date is announced here when it is fixed.
-- In the current public image (commit `190a4a3`) an update can fail to apply when you restart; you then stay on the
-  version you have. Your network's own DNS server can be asked as well as Quad9, also encrypted. Fixes worked in a VM
-  and are not in that image yet. The test build `9e8abd5` has them.
+- In the public images up to commit `59acd7bf` (28 December 2026) an update can fail to apply when you restart; you
+  then stay on the version you have. [What to do then](docs/UPDATE-DID-NOT-ARRIVE.md). Your network's own DNS server can
+  be asked as well as Quad9, also encrypted. Fixes worked in a VM and are not in those images. The test build `9e8abd5`
+  has them.
 - In the current public image one three-finger swipe can do two things at once. The fix is not in that image yet. With the
   test build `f404c1f` the swipes worked on one laptop.
 - Nizho does not keep every choice you make. If you rename the computer outside setup, or turn temporary IPv6 addresses
