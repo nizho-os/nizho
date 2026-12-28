@@ -5,7 +5,9 @@
 #   erase   the backend, encrypted, unlocked by the TPM with a PIN. Before it, what must be refused with nothing
 #           written: the plan for the confirmed disk when the confirmed disk is another one, when one of its
 #           partitions is mounted, and when another disk (a copy with another serial number) has been put in its
-#           place; and the plan for a disk that is LVM as a whole, with a volume in use.
+#           place; and a disk that is LVM or RAID as a whole, while a volume on it is in use. The live system must
+#           not start such a volume by itself, so an old LVM disk and one disk of an old mirror are erased and
+#           installed on too; and beside a Linux on LVM and RAID partitions Nizho goes into the free space only.
 #   erase-plain  the backend, not encrypted; nothing before it.
 #   window  through Nizho Install's window (window.py), encrypted, unlocked by the TPM with a PIN.
 # Then, for all three: one real systemd-repart run, on the right disk; that disk has exactly the planned partitions; the
@@ -62,17 +64,17 @@ elif [ "$BASE" = erase-plain ]; then how="no encryption"; ENC=no; KEYARG=--no-en
 else how="TPM + PIN"; ENC=yes; KEYARG=--tpm
 fi
 if [ "$BASE" != window ]; then
-  plan_erase() { # NAME: a plan that erases the disk at $DISK
-    S "/usr/libexec/nizho-install plan --disk $DISK --mode erase $KEYARG --image oci:/usr/lib/nizho-install/image --keymap us --out /run/nizho-install/$1.json" > "$OUT/$1.json" \
-      || fail "plan: $(tail -c 600 "$OUT/$1.json")"
+  plan_disk() { # NAME [MODE]: a plan for the disk at $DISK
+    S "/usr/libexec/nizho-install plan --disk $DISK --mode ${2:-erase} $KEYARG --image oci:/usr/lib/nizho-install/image --keymap us --out /run/nizho-install/$1.json" > "$OUT/$1.json"
   }
+  plan_erase() { plan_disk "$1" || fail "plan: $(tail -c 600 "$OUT/$1.json")"; }
   log "plan: erase $DISK ($how)"
   plan_erase plan
   SIZE=$(S "lsblk -bdno SIZE $DISK" | tr -d '[:space:]')
   # The disk and its serial number are what this layout asked for, not what plan.json says.
-  apply_erase() { # DISK SERIAL OUTPUT [PLAN]: apply for that plan, told that this disk was confirmed; prints its exit code
+  apply_erase() { # DISK SERIAL OUTPUT [PLAN [MODE]]: apply for that plan, told that this disk was confirmed; prints its exit code
     local rc=0
-    printf '%s\n' "$PIN" | S "/usr/libexec/nizho-install apply --plan /run/nizho-install/${4:-plan}.json --disk $1 --size $SIZE --serial $2 --mode erase --encrypt $ENC" > "$OUT/$3" 2>&1 || rc=$?
+    printf '%s\n' "$PIN" | S "/usr/libexec/nizho-install apply --plan /run/nizho-install/${4:-plan}.json --disk $1 --size $SIZE --serial $2 --mode ${5:-erase} --encrypt $ENC" > "$OUT/$3" 2>&1 || rc=$?
     echo "$rc"
   }
 fi
@@ -82,6 +84,59 @@ if [ "$BASE" = erase ]; then
     grep -q "$4" "$OUT/$2" || fail "the refusal does not say '$4': $(tail -c 800 "$OUT/$2")"
     if grep -q '"step":"partition"' "$OUT/$2"; then fail "the refused apply said that it writes: $(tail -c 800 "$OUT/$2")"; fi
   }
+  plan_refused() { # NAME WORDS: the disk is refused when it is picked, before a plan is made
+    local rc=0
+    plan_disk "$1" || rc=$?
+    [ "$rc" = 3 ] && grep -q "$DISK $2in use, so it cannot be erased now" "$OUT/$1.json" || fail "the plan for a disk in use was not refused (exit $rc): $(tail -c 600 "$OUT/$1.json")"
+  }
+  install_on() { # NAME SERIAL [MODE and what goes with it]: carries out that plan in full
+    local rc
+    rc=$(apply_erase "$DISK" "$2" "apply-$1.out" "plan-$1" "${3:-erase}")
+    # Its own log: the last install's log must show one install.
+    S "cd /run/nizho-install && mv install.log install-$1.log && cat install-$1.log" > "$OUT/install-$1.log" 2>&1 || true
+    [ "$rc" = 0 ] || fail "the install ($1) did not go as expected (exit $rc): $(tail -c 1200 "$OUT/apply-$1.out")"
+    if grep -q "verify FAILED" "$OUT/install-$1.log"; then fail "the installer's own checks failed ($1): $(grep -m 3 'verify FAILED' "$OUT/install-$1.log")"; fi
+    # The next disk starts as on a computer without Nizho.
+    S "efibootmgr | sed -n 's/^Boot\\(....\\)\\* Nizho.*/\\1/p' | xargs -rn1 efibootmgr -q -B -b" || fail "the firmware entry could not be removed again"
+  }
+  parts_now() { S "udevadm settle; lsblk -nro PARTLABEL $DISK" | sed '/^$/d' | tr '\n' ' ' | sed 's/\\x20/ /g'; }
+  put_in() { swap "$1" "$2"; wait_disk "$DISK" "$2" "$DISK"; }
+  held() { S "ls /sys/class/block/${DISK#/dev/}/holders | grep -q ."; }
+  # A disk that is LVM or RAID as a whole. As the stick finds it: nothing on it runs, and it can be erased. While
+  # its volume runs: refused when it is picked and by apply, with nothing written.
+  old_disk() { # LVM|RAID SERIAL MAKE START STOP
+    local n=${1,,} img; img=$W/$n.raw
+    log "a disk that is $1 as a whole: left alone by the live system, refused while it is in use, then erased"
+    truncate -s 80G "$img"
+    put_in "$img" "$2"
+    S "$3 && sync" > "$OUT/$n.txt" 2>&1 || fail "$1: $(tail -c 600 "$OUT/$n.txt")"
+    # Out and in again, as it is for a person: the disk is there when the stick starts.
+    put_in "$img" "$2"
+    for _ in $(seq 20); do
+      if held; then say "INFO the live system started the old $1 disk's volume by itself"; fail "an old $1 disk could not be erased from this stick"; fi
+      sleep 1
+    done
+    say "INFO the live system did not start the old $1 disk's volume by itself"
+    plan_erase "plan-$n"
+    grep -q "is part of a RAID set\|holds LVM volumes" "$OUT/plan-$n.json" || fail "the plan does not say that the disk is $1"
+
+    S "$4" >> "$OUT/$n.txt" 2>&1 && held || fail "the $1 volume did not start: $(tail -c 600 "$OUT/$n.txt")"
+    S "lsblk -o PATH,TYPE,SERIAL,FSTYPE $DISK; sleep 2; sync; blockdev --flushbufs $DISK" >> "$OUT/$n.txt" 2>&1
+    cp --sparse=always "$img" "$W/before.raw"
+    plan_refused "plan-$n-used" "holds $1 volumes that are "
+    refused "$(apply_erase "$DISK" "$2" "apply-refused-$n.out" "plan-$n")" "apply-refused-$n.out" 1 "$DISK holds $1 volumes that are in use, so nothing was written"
+    S "sync; blockdev --flushbufs $DISK"
+    is_same "$img" "$W/before.raw" || fail "a refusal wrote to the $1 disk: $(cat "$OUT/compare.txt")"
+    rm -f "$W/before.raw"
+    pass "plan and apply refused a disk that is $1 as a whole, with a volume in use; byte for byte the same"
+
+    S "$5" >> "$OUT/$n.txt" 2>&1 || fail "the $1 volume could not be stopped: $(tail -c 600 "$OUT/$n.txt")"
+    install_on "$n" "$2"
+    [ "$(parts_now)" = "EFI System Partition nizho-boot nizho-root " ] || fail "the erased $1 disk has other partitions: $(parts_now)"
+    if S "pvs --noheadings -o pv_name 2>/dev/null | grep -q $DISK || mdadm --examine $DISK 2>/dev/null | grep -q 'Raid Level'"; then fail "the erased disk is still $1"; fi
+    pass "an old $1 disk was erased and installed on; nothing of $1 is left on it"
+    rm -f "$img"  # the machine still has it open until the next disk goes in
+  }
   log "the confirmed disk is not the plan's: must be refused"
   refused "$(apply_erase "$DISK" NIZHOTEST3 apply-refused-serial.out)" apply-refused-serial.out 3 "is not the disk that was confirmed"
   refused "$(apply_erase "$SECOND" NIZHOTEST2 apply-refused-disk.out)" apply-refused-disk.out 3 "and the disk that was confirmed is $SECOND"
@@ -89,6 +144,7 @@ if [ "$BASE" = erase ]; then
 
   log "a partition of the disk is mounted: must be refused"
   S "mkdir -p /run/held && mount -o ro ${DISK}1 /run/held" || fail "${DISK}1 could not be mounted"
+  plan_refused plan-mounted "is "
   refused "$(apply_erase "$DISK" NIZHOTEST1 apply-refused-mounted.out)" apply-refused-mounted.out 1 "$DISK is in use, so nothing was written. Restart from the stick"
   # The disk has its partitions back, so the next plan still says what would be lost.
   parts=$(S "umount /run/held; lsblk -nro NAME,TYPE $DISK" | grep -c ' part$' || true)
@@ -97,34 +153,45 @@ if [ "$BASE" = erase ]; then
   grep -q "Windows is on this disk" "$OUT/plan-again.json" || fail "after the refusal the plan does not name Windows"
   S "sync; blockdev --flushbufs $DISK"
   is_same "$W/win.raw" "$W/twin.raw" || fail "the refused apply wrote to the disk in use: $(cat "$OUT/compare.txt")"
-  pass "apply refused a disk with a mounted partition; byte for byte the same, its 4 partitions back, the next plan names Windows"
+  pass "plan and apply refused a disk with a mounted partition; byte for byte the same, its 4 partitions back, the next plan names Windows"
 
-  log "a disk that is LVM as a whole, with a volume in use: must be refused"
-  truncate -s 80G "$W/lvm.raw"
-  swap "$W/lvm.raw" NIZHOTEST4
-  wait_disk "$DISK" NIZHOTEST4 "$DISK"
-  S "vgcreate -y held $DISK && lvcreate -y -n files -L 1G held && mkfs.ext4 -q /dev/held/files && vgchange -an held && rm -f /etc/lvm/devices/system.devices && sync" > "$OUT/lvm.txt" 2>&1 || fail "LVM: $(tail -c 600 "$OUT/lvm.txt")"
-  # Out and in again, as it is for a person: the disk is there when the stick starts.
-  swap "$W/lvm.raw" NIZHOTEST4
-  wait_disk "$DISK" NIZHOTEST4 "$DISK"
-  if S 'for _ in $(seq 20); do [ -b /dev/held/files ] && exit 0; sleep 1; done; exit 1'; then
-    say "INFO the live system started the disk's LVM volume by itself"
-  else
-    say "INFO the live system did not start the disk's LVM volume by itself"
-    S "vgchange -ay held" >> "$OUT/lvm.txt" 2>&1 || fail "the LVM volume did not start: $(tail -c 600 "$OUT/lvm.txt")"
-  fi
-  S "lsblk -o PATH,TYPE,SERIAL,FSTYPE $DISK; sync; blockdev --flushbufs $DISK" >> "$OUT/lvm.txt" 2>&1
-  cp --sparse=always "$W/lvm.raw" "$W/lvm-before.raw"
-  plan_erase plan-lvm
-  refused "$(apply_erase "$DISK" NIZHOTEST4 apply-refused-lvm.out plan-lvm)" apply-refused-lvm.out 1 "$DISK holds LVM volumes that are in use, so nothing was written"
-  S "sync; blockdev --flushbufs $DISK"
-  is_same "$W/lvm.raw" "$W/lvm-before.raw" || fail "the refused apply wrote to the LVM disk: $(cat "$OUT/compare.txt")"
-  S "vgchange -an held" >> "$OUT/lvm.txt" 2>&1 || fail "the LVM volume could not be stopped"
-  pass "apply refused a disk that is LVM as a whole, with a volume in use; byte for byte the same"
+  KEYARG=--no-encrypt; ENC=no
+  old_disk LVM NIZHOTEST4 \
+    "vgcreate -y held $DISK && lvcreate -y -n files -L 1G held && mkfs.ext4 -q /dev/held/files && vgchange -an held && rm -f /etc/lvm/devices/system.devices" \
+    "vgchange -ay held" "vgchange -an held"
+  # One disk of a mirror whose other disk is gone.
+  old_disk RAID NIZHOTEST5 \
+    "mdadm --create /dev/md/old --run --level=1 --raid-devices=2 --metadata=1.2 $DISK missing && mkfs.ext4 -q /dev/md/old 1G && mdadm --stop /dev/md/old" \
+    "mdadm --assemble --run /dev/md/old $DISK" "mdadm --stop /dev/md/old"
+
+  log "beside a Linux on LVM and RAID: named, and only the free space is used"
+  truncate -s 80G "$W/linux.raw"
+  put_in "$W/linux.raw" NIZHOTEST6
+  S "printf 'label: gpt\nsize=600M, type=U\nsize=3G, type=E6D6D379-F507-44C2-A23C-238F2A3DF928\nsize=3G, type=A19D880F-05FC-4D3B-A006-743F0F84911E\nstart=163577856, size=1G, type=S\n' | sfdisk -q $DISK && udevadm settle && mkfs.vfat -F 32 ${DISK}1 \
+    && vgcreate -y theirs ${DISK}2 && lvcreate -y -n root -L 1G theirs && mkfs.ext4 -q /dev/theirs/root && vgchange -an theirs && rm -f /etc/lvm/devices/system.devices \
+    && mdadm --create /dev/md/home --run --level=1 --raid-devices=2 --metadata=1.2 ${DISK}3 missing && mkfs.ext4 -q /dev/md/home 1G && mdadm --stop /dev/md/home && sync" > "$OUT/linux.txt" 2>&1 \
+    || fail "the other Linux: $(tail -c 600 "$OUT/linux.txt")"
+  put_in "$W/linux.raw" NIZHOTEST6
+  theirs() { S "sync; blockdev --flushbufs $DISK; for p in 2 3; do sha256sum < $DISK\$p; done; sfdisk -d $DISK | sed -n 's/, uuid=.*//; /${DISK##*/}[1234] :/p'"; }
+  before=$(theirs)
+  plan_disk plan-linux free || fail "plan: $(tail -c 600 "$OUT/plan-linux.json")"
+  python3 -I - "$OUT/plan-linux.json" "$DISK" <<'PY' || fail "the plan beside another Linux is not as expected"
+import json, sys
+p, disk = json.load(open(sys.argv[1])), sys.argv[2]
+assert p["disk"]["other_linux"] == [disk + n for n in "234"], p["disk"]["other_linux"]
+assert any(w.startswith("Another Linux system is on this disk") for w in p["warnings"]), p["warnings"]
+kept = sorted((k["start"] * 512, (k["start"] + k["size"]) * 512) for k in p["kept"])
+made = [(r["offset"], r["offset"] + r["raw_size"]) for r in p["rows"] if r["activity"] == "create"]
+assert len(kept) == 4 and made and all(kept[2][1] <= a < b <= kept[3][0] for a, b in made), (kept, made)
+PY
+  install_on linux NIZHOTEST6 "free --shares ${DISK}1"
+  [ "$(theirs)" = "$before" ] || fail "the other Linux's partitions are not as they were: $before; now $(theirs)"
+  pass "beside a Linux on LVM and RAID: the plan names it, the install went into the free space, its LVM and RAID partitions are byte for byte the same"
+  KEYARG=--tpm; ENC=yes
 
   log "another disk in the confirmed disk's place: a copy, only its serial number differs"
   swap "$W/twin.raw" NIZHOTEST3
-  rm -f "$W/lvm.raw" "$W/lvm-before.raw"
+  rm -f "$W/linux.raw"
   wait_disk "$DISK" NIZHOTEST3
   refused "$(apply_erase "$DISK" NIZHOTEST1 apply-refused-swap.out)" apply-refused-swap.out 1 "$DISK is no longer the disk that was planned"
   # Not even its partitions were touched: the kernel was told nothing about it.
@@ -244,7 +311,8 @@ need "install log: one real" "the erased disk has" "second disk byte for byte th
 if [ "$BASE" = window ]; then
   need "window: two older plans" "window: apply runs the plan" "window: the last page" "window: the machine ended" || { finish; exit 1; }
 elif [ "$BASE" = erase ]; then
-  need "apply refused the plan" "apply refused a disk with a mounted" "apply refused a disk that is LVM" "apply refused another disk" || { finish; exit 1; }
+  need "apply refused the plan" "plan and apply refused a disk with a mounted" "plan and apply refused a disk that is LVM" "an old LVM disk was erased" \
+       "plan and apply refused a disk that is RAID" "an old RAID disk was erased" "beside a Linux on LVM and RAID" "apply refused another disk" || { finish; exit 1; }
 fi
 if [ "$ENC" = yes ]; then need "install log: added a TPM key" "installed boots (TPM + PIN)" || { finish; exit 1; }; fi
 finish
