@@ -1,6 +1,6 @@
 //! A list that fills the page, with a panel on the right that is there only after a
 //! click. The rules for when it opens and closes come first; they need no screen.
-//! Under 900 px of window width the panel is the page, with a back arrow.
+//! Where the side bar folds the panel is the page, with a back arrow.
 
 use crate::parts;
 use gtk4::prelude::*;
@@ -101,12 +101,14 @@ pub fn page_changed(open: Option<String>, before: Page, now: Page) -> Option<Str
     open.filter(|_| before == now || now == Page::Networks)
 }
 
-/// The panel's width beside the list, from the width of the page. The page is the
-/// window less the 220 px sidebar: 440 above 1600, 400 from 1200, else 360.
+/// The page widths from which the panel is wider: windows of 1200 and 1601 px, less the side bar.
+const WIDER: [i32; 2] = [960, 1361];
+
+/// The panel's width beside the list, from the width of the page: 440, 400 or 360.
 pub fn width(page: i32) -> i32 {
     match page {
-        1381.. => 440,
-        980..=1380 => 400,
+        w if w >= WIDER[1] => 440,
+        w if w >= WIDER[0] => 400,
         _ => 360,
     }
 }
@@ -231,17 +233,11 @@ impl OnDemand {
         let bin = adw::BreakpointBin::new();
         bin.set_size_request(1, 1);
         bin.set_child(Some(&view));
-        for condition in [
-            "min-width: 600px",
-            "min-width: 980px",
-            "min-width: 1381px",
-            "min-height: 901px",
-            "min-height: 901px and min-width: 600px",
-            "min-height: 901px and min-width: 980px",
-            "min-height: 901px and min-width: 1381px",
-        ] {
-            bin.add_breakpoint(adw::Breakpoint::new(adw::BreakpointCondition::parse(condition).expect("condition")));
-        }
+        let widths = [600, WIDER[0], WIDER[1]].map(|w| format!("min-width: {w}px"));
+        let mark = |condition: &str| bin.add_breakpoint(adw::Breakpoint::new(adw::BreakpointCondition::parse(condition).expect("condition")));
+        widths.iter().for_each(|w| mark(w));
+        mark("min-height: 901px");
+        widths.iter().for_each(|w| mark(&format!("min-height: 901px and {w}")));
 
         let page = adw::ToolbarView::new();
         page.add_top_bar(&strip);
@@ -504,9 +500,8 @@ mod tests {
 
     #[test]
     fn the_panel_is_440_400_or_360_by_window_width() {
-        // Page = window less the 220 px sidebar.
-        for (window, want) in [(1920, 440), (1601, 440), (1600, 400), (1366, 400), (1200, 400), (1199, 360), (1096, 360), (900, 360)] {
-            assert_eq!(width(window - 220), want, "{window}");
+        for (window, want) in [(1920, 440), (1601, 440), (1600, 400), (1366, 400), (1200, 400), (1199, 360), (1096, 360), (927, 360)] {
+            assert_eq!(width(window - nizho_shell_common::side_bar::WIDTH), want, "{window}");
         }
     }
 

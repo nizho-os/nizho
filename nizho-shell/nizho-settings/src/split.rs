@@ -8,6 +8,7 @@ use gtk4::prelude::*;
 use gtk4::{accessible::Property, Orientation};
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use nizho_shell_common::side_bar::{self, SideBar};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -288,6 +289,39 @@ fn empty_bar(content: &impl IsA<gtk4::Widget>) -> adw::HeaderBar {
 fn strip(content: &impl IsA<gtk4::Widget>, rule: Rule, own: i32) -> (Strip, adw::HeaderBar) {
     let bar = empty_bar(content);
     (Strip::new(&bar, content, rule, own), bar)
+}
+
+/// The least width of a page beside the side bar. Overview needs the most, and with larger text it
+/// needs as much more as the bar does.
+const PAGE_LEAST: i32 = 687;
+
+/// A window narrower than this shows the side bar or the page, not both.
+pub fn folds_below() -> i32 {
+    let bar = side_bar::width(side_bar::text_size());
+    bar + PAGE_LEAST + bar - side_bar::WIDTH
+}
+
+/// Applies in such a window.
+pub fn fold() -> adw::Breakpoint {
+    adw::Breakpoint::new(adw::BreakpointCondition::parse(&format!("max-width: {}px", folds_below() - 1)).expect("condition"))
+}
+
+/// The window's side bar and the page beside it; folded, one of the two at a time.
+pub fn beside(bar: &SideBar, title: &str) -> adw::NavigationSplitView {
+    let nav = adw::NavigationSplitView::new();
+    nav.set_sidebar_width_unit(adw::LengthUnit::Px);
+    nav.set_sidebar(Some(&adw::NavigationPage::new(bar.widget(), title)));
+    let of = nav.downgrade();
+    bar.on_width(move |width| {
+        let Some(nav) = of.upgrade() else { return };
+        // The least may never be over the most, also in between.
+        nav.set_min_sidebar_width(0.0);
+        nav.set_max_sidebar_width(f64::from(width));
+        nav.set_min_sidebar_width(f64::from(width));
+    });
+    let folding = bar.clone();
+    nav.connect_collapsed_notify(move |nav| folding.set_folded(nav.is_collapsed()));
+    nav
 }
 
 /// The strip at the top of an ordinary page, the same as the list pages', and its title.

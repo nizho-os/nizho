@@ -1,6 +1,7 @@
 use gtk4::glib;
 use gtk4::prelude::*;
 use nizho_shell_common::gestures;
+use nizho_shell_common::side_bar::{End, Item, SideBar};
 use nizho_update::status::{next_step, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
@@ -58,8 +59,11 @@ mod fake_machine;
 
 const APP_ID: &str = "org.nizho.settings";
 
+/// The size the window opens at: every page of the side bar shows, with the line under them.
+const WINDOW: (i32, i32) = (1200, 840);
+
 /// One sidebar row: its page name, Phosphor icon (installed as nizho-*-symbolic), search keywords and
-/// whether it opens a new group (a 14 px gap above it). Groups: network and devices; look, privacy,
+/// whether it opens a new group (a line above it). Groups: network and devices; look, privacy,
 /// backup; the rest.
 struct Page {
     name: &'static str,
@@ -95,16 +99,9 @@ fn page_matches(page: &Page, query: &str) -> bool {
         || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.starts_with(w) || (w.chars().count() > 2 && k.contains(w))))
 }
 
-/// The line shown under the search box when no page matches.
-fn nothing_found() -> gtk4::Label {
-    let label = gtk4::Label::builder().label("Nothing found").xalign(0.0).margin_start(22).margin_end(12).visible(false)
-        .accessible_role(gtk4::AccessibleRole::Status).build();
-    label.add_css_class("nizho-sub");
-    label
-}
-
-fn say_nothing_found(label: &gtk4::Label, pages: &[&Page], query: &str) {
-    label.set_visible(!pages.iter().any(|p| page_matches(p, query)));
+/// No page matches what is typed.
+fn nothing_matches(pages: &[&Page], query: &str) -> bool {
+    !pages.iter().any(|p| page_matches(p, query))
 }
 
 /// The stack the pages live in. Each page keeps its own height: with GTK's default every page is as
@@ -170,7 +167,7 @@ fn build_ui(app: &adw::Application) {
     }
     let (w, h) = std::env::var("NIZHO_SETTINGS_SIZE").ok()
         .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or((1096, 620));
+        .unwrap_or(WINDOW);
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("Settings")
@@ -201,27 +198,6 @@ fn build_ui(app: &adw::Application) {
     .wp-tile:hover .wp-frame { border-color: @border_ui; }
     .wp-tile.chosen .wp-frame { border-color: @border_emph; }
     .wp-pic { border-radius: 6px; background: @bg_sunken; }
-    /* Sidebar (Quiet): its own surface, small neutral rows; the accent appears only as a 3x16 bar on the selected row. */
-    .nizho-sidebar { background-color: @bg_side; border-right: 1px solid @border_sub; }
-    .nizho-side-title { font-size: 13px; font-weight: 600; color: @text_hi; }
-    entry.nizho-search { background-color: @bg_field; background-image: none; border: none; box-shadow: none; border-radius: 9px;
-        min-height: 34px; padding: 0 10px; color: @text_hi; font-size: 13.5px; }
-    entry.nizho-search > image { color: @text_muted; -gtk-icon-size: 16px; margin-right: 8px; }
-    entry.nizho-search > text > placeholder { color: @text_muted; opacity: 1; }
-    list.nizho-nav { background: transparent; }
-    list.nizho-nav > row { min-height: 32px; padding: 0; margin: 0; border-radius: 8px; background: transparent; }
-    list.nizho-nav > row.group-start { margin-top: 12px; }
-    list.nizho-nav.searching > row.group-start { margin-top: 0; }
-    list.nizho-nav > row:hover { background-color: @row_hover; }
-    list.nizho-nav > row:selected { background-color: @row_sel; }
-    list.nizho-nav > row:focus-visible { outline: 2px solid @accent_color; outline-offset: -2px; }
-    list.nizho-nav .side-label { font-size: 14px; color: @text_hi; opacity: 0.92; }
-    list.nizho-nav > row:selected .side-label { opacity: 1; font-weight: 500; }
-    list.nizho-nav .side-icon { color: @text_lo; }
-    list.nizho-nav > row:selected .side-icon { color: @text_hi; }
-    list.nizho-nav .side-bar { min-width: 3px; min-height: 16px; border-radius: 2px; background: transparent; }
-    list.nizho-nav > row:selected .side-bar { background-color: @accent; }
-    list.nizho-nav .side-dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: @warn; }
     .backup-status { padding: 20px 24px; border-radius: 16px; }
     .backup-status-title { font-size: 20px; font-weight: 600; }
     .backup-status-icon { padding: 12px; border-radius: 12px; background-color: @bg_sunken; color: @text_lo; }
@@ -236,105 +212,15 @@ fn build_ui(app: &adw::Application) {
     // The content side keeps a quiet header: window buttons only. "Settings" and the search live in the sidebar.
     let (hb, page_title) = split::title_bar("Settings");
 
-    // Sidebar navigation
-    let nav = adw::NavigationSplitView::new();
-    nav.set_min_sidebar_width(220.0);
-    nav.set_max_sidebar_width(240.0);
-    // 220 px up to a 1466 px window, 240 px from 1600.
-    nav.set_sidebar_width_fraction(0.15);
-
-    let sidebar_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    sidebar_box.add_css_class("nizho-sidebar");
-    sidebar_box.set_margin_top(0);
-
-    let side_title = gtk4::Label::new(Some("Settings"));
-    side_title.add_css_class("nizho-side-title");
-    side_title.set_xalign(0.0);
-    side_title.set_margin_top(14);
-    side_title.set_height_request(28);   // the title row is 28 px tall, text centred
-    side_title.set_valign(gtk4::Align::Center);
-    side_title.set_margin_start(20);
-    side_title.set_margin_end(12);
-    let title_handle = gtk4::WindowHandle::new();   // the sidebar has no header bar to drag the window by
-    // Folded, the sidebar is the whole window, so it carries the window buttons then.
-    let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    side_title.set_hexpand(true);
-    title_row.append(&side_title);
-    let controls = gtk4::WindowControls::new(gtk4::PackType::End);
-    controls.set_margin_top(8);
-    controls.set_margin_end(8);
-    controls.set_visible(false);
-    nav.bind_property("collapsed", &controls, "visible").sync_create().build();
-    title_row.append(&controls);
-    title_handle.set_child(Some(&title_row));
-    sidebar_box.append(&title_handle);
-
-    let search = gtk4::Entry::new();
-    search.add_css_class("nizho-search");
-    search.set_placeholder_text(Some("Search settings"));
-    search.set_primary_icon_name(Some("nizho-magnifying-glass-symbolic"));
-    search.set_primary_icon_activatable(false);
-    search.set_primary_icon_sensitive(false);
-    search.set_margin_top(10);
-    search.set_margin_bottom(16);
-    search.set_margin_start(12);
-    search.set_margin_end(12);
-    sidebar_box.append(&search);
-    let nothing = nothing_found();
-    sidebar_box.append(&nothing);
-
-    let sidebar_list = gtk4::ListBox::new();
-    sidebar_list.set_selection_mode(gtk4::SelectionMode::Single);
-    sidebar_list.add_css_class("nizho-nav");
-    nizho_shell_common::a11y::one_tab_stop(&sidebar_list);
-    sidebar_list.set_margin_start(12);
-    sidebar_list.set_margin_end(12);
-
     // The Battery page is listed only when UPower reports a laptop battery.
     // Listed from sysfs so the window opens at once even when UPower is not running.
     let battery = battery::sysfs_has_battery(std::path::Path::new("/sys/class/power_supply"));
     let pages: std::rc::Rc<Vec<&'static Page>> = std::rc::Rc::new(
         PAGES.iter().filter(|p| p.name != "Battery" || battery).collect());
-    let attention_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    attention_dot.add_css_class("side-dot");
-    attention_dot.set_visible(false);
-    let mut overview_row = None;
-    for page in pages.iter() {
-        let row = gtk4::ListBoxRow::new();
-        row.add_css_class("nizho-nav-row");
-        if page.group_start { row.add_css_class("group-start"); }
-        let overlay = gtk4::Overlay::new();
-        let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-        inner.set_margin_start(10);
-        inner.set_margin_end(10);
-        let img = gtk4::Image::from_icon_name(page.icon);
-        img.add_css_class("side-icon");
-        img.set_pixel_size(18);
-        let lbl = gtk4::Label::new(Some(page.name));
-        lbl.add_css_class("side-label");
-        lbl.set_halign(gtk4::Align::Start);
-        inner.append(&img);
-        inner.append(&lbl);
-        overlay.set_child(Some(&inner));
-        // The one place the accent shows in the sidebar: a small bar on the selected row.
-        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        bar.add_css_class("side-bar");
-        bar.set_halign(gtk4::Align::Start);
-        bar.set_valign(gtk4::Align::Center);
-        bar.set_can_target(false);
-        overlay.add_overlay(&bar);
-        if page.name == "Overview" {
-            // Shown while the Overview's attention list has rows.
-            attention_dot.set_halign(gtk4::Align::End);
-            attention_dot.set_valign(gtk4::Align::Center);
-            attention_dot.set_margin_end(10);
-            attention_dot.set_can_target(false);
-            overlay.add_overlay(&attention_dot);
-            overview_row = Some(row.clone());
-        }
-        row.set_child(Some(&overlay));
-        sidebar_list.append(&row);
-    }
+    let items: Vec<_> = pages.iter().map(|p| Item { name: p.name, icon: p.icon, line: p.group_start }).collect();
+    let bar = SideBar::new("Settings", "Search settings", &items);
+    let nav = split::beside(&bar, "Settings");
+    let (sidebar_list, search) = (bar.list().clone(), bar.search().clone());
 
     // Search: filter the rows by name and keywords.
     let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
@@ -343,12 +229,11 @@ fn build_ui(app: &adw::Application) {
         sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
-        let (query, list, pages, nothing) = (query.clone(), sidebar_list.clone(), pages.clone(), nothing.clone());
+        let (query, list, pages, bar) = (query.clone(), sidebar_list.clone(), pages.clone(), bar.clone());
         search.connect_changed(move |e| {
             *query.borrow_mut() = e.text().trim().to_lowercase();
-            if query.borrow().is_empty() { list.remove_css_class("searching") } else { list.add_css_class("searching") }
             list.invalidate_filter();
-            say_nothing_found(&nothing, &pages, &query.borrow());
+            bar.say_nothing_found(nothing_matches(&pages, &query.borrow()));
         });
     }
     {
@@ -366,12 +251,6 @@ fn build_ui(app: &adw::Application) {
             if let [only] = hits[..] { list.select_row(list.row_at_index(only as i32).as_ref()); }
         });
     }
-    let sidebar_scroll = gtk4::ScrolledWindow::builder()
-        .vexpand(true)
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .child(&sidebar_list)
-        .build();
-    sidebar_box.append(&sidebar_scroll);
 
     let stack = page_stack();
     if battery { stack.add_named(&page_battery(), Some("Battery")); }
@@ -413,15 +292,13 @@ fn build_ui(app: &adw::Application) {
         }
     });
 
-    let sidebar_page = adw::NavigationPage::new(&sidebar_box, "Settings");
     let content_page = adw::NavigationPage::new(shell.widget(), "Settings");
-    nav.set_sidebar(Some(&sidebar_page));
     nav.set_content(Some(&content_page));
     window.set_content(Some(&nav));
 
-    // Below 900 px the sidebar and the page are one column each; below 600 px the pages with a list
+    // In a narrow window the sidebar and the page are one column each; below 600 px the pages with a list
     // of their own fold too.
-    let folded = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
+    let folded = split::fold();
     folded.add_setter(&nav, "collapsed", Some(&true.to_value()));
     // The Wi-Fi panel is a page of its own as soon as the sidebar folds.
     folded.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
@@ -518,10 +395,12 @@ fn build_ui(app: &adw::Application) {
     }
     app.add_action(&show_page);
 
-    // The dot on Overview reads for itself, so it is right before the page is opened.
-    if let Some(row) = overview_row {
-        overview::watch_dot(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), attention_dot.clone(), row);
-    }
+    // The numbers in the side bar are read apart from the pages, so they are right before one is opened.
+    overview::watch_side(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), move |now| {
+        bar.set_end("Overview", End::Attention(now.attention));
+        bar.set_end("Battery", now.battery.clone().map_or(End::Nothing, End::Value));
+        bar.set_foot(now.version.as_deref().unwrap_or(""));
+    });
 
     // Start on the list, not in the search box (a focused entry would show its ring on every open).
     sidebar_list.grab_focus();
@@ -3295,14 +3174,19 @@ mod sidebar_tests {
     #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
     fn a_search_with_no_match_says_so() {
         adw::init().expect("GTK display");
-        let label = nothing_found();
         let pages: Vec<&Page> = PAGES.iter().collect();
-        assert!(!label.is_visible());
-        say_nothing_found(&label, &pages, "zzzz");
-        assert!(label.is_visible() && label.text() == "Nothing found");
+        let bar = SideBar::new("Settings", "Search settings", &[]);
+        let says = || {
+            let mut all = Vec::new();
+            descendants(bar.widget().upcast_ref(), &mut all);
+            all.iter().filter_map(|w| w.downcast_ref::<gtk4::Label>()).any(|l| l.is_visible() && l.text() == "Nothing found")
+        };
+        assert!(!says());
+        bar.say_nothing_found(nothing_matches(&pages, "zzzz"));
+        assert!(says());
         for q in ["", "tamil"] {
-            say_nothing_found(&label, &pages, q);
-            assert!(!label.is_visible(), "{q}");
+            bar.say_nothing_found(nothing_matches(&pages, q));
+            assert!(!says(), "{q}");
         }
     }
 
@@ -3477,6 +3361,90 @@ mod sidebar_tests {
             std::fs::remove_file(&log).unwrap();
         }
         window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_side_bar_keeps_every_page_in_view_and_is_one_stop_for_tab() {
+        adw::init().expect("GTK display");
+        nizho_shell_common::theme::follow_look();
+        let settle = || { let ctx = glib::MainContext::default(); for _ in 0..200 { ctx.iteration(false); std::thread::sleep(std::time::Duration::from_millis(2)); } };
+        let items: Vec<_> = PAGES.iter().map(|p| Item { name: p.name, icon: p.icon, line: p.group_start }).collect();
+        for (height, row, foot) in [(840, 40, true), (800, 40, false), (732, 36, true), (620, 32, false)] {
+            let bar = SideBar::new("Settings", "Search settings", &items);
+            bar.set_foot("Nizho 44.1");
+            let page = gtk4::Button::with_label("on the page");
+            let nav = split::beside(&bar, "Settings");
+            nav.set_content(Some(&adw::NavigationPage::new(&page, "Page")));
+            let window = gtk4::Window::builder().default_width(1200).default_height(height).child(&nav).build();
+            window.present();
+            settle();
+            let (list, at) = (bar.list().clone(), |w: &gtk4::Widget| w.compute_bounds(bar.widget()).expect("in the bar"));
+            assert_eq!((bar.widget().width(), bar.widget().height()), (240, height));
+            let rows: Vec<_> = (0..PAGES.len() as i32).map(|i| list.row_at_index(i).unwrap()).collect();
+            assert!(rows.iter().all(|r| at(r.upcast_ref()).height() == row as f32 && at(r.upcast_ref()).x() == 12.0 && at(r.upcast_ref()).width() == 216.0), "{height}");
+            assert_eq!(at(rows[0].upcast_ref()).y(), 98.0);
+            let last = at(rows.last().unwrap().upcast_ref());
+            assert!(last.y() + last.height() <= height as f32 - 6.0 - if foot { 30.0 } else { 0.0 }, "{height}: {last:?}");
+            assert_eq!(bar.widget().last_child().unwrap().is_child_visible(), foot, "{height}");
+            let lines = || rows.iter().filter(|r| r.header().is_some()).count();
+            assert_eq!(lines(), 3);
+
+            // A number changes no row, and goes again.
+            bar.set_end("Overview", End::Attention(3));
+            settle();
+            assert_eq!(at(rows[0].upcast_ref()).height(), row as f32);
+            let words = |r: &gtk4::ListBoxRow| { let mut all = Vec::new(); descendants(r.upcast_ref(), &mut all); all.iter().filter_map(|w| w.downcast_ref::<gtk4::Label>()).map(|l| l.text().to_string()).collect::<Vec<_>>() };
+            assert_eq!(words(&rows[0]), ["Overview", "3"]);
+            bar.set_end("Overview", End::Attention(0));
+            assert_eq!(words(&rows[0]), ["Overview"]);
+
+            // Tab: the search, the list as one stop, the page. The arrows move inside the list.
+            list.select_row(Some(&rows[1]));
+            gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+            let stops: Vec<_> = (0..3).map(|_| { window.child_focus(gtk4::DirectionType::TabForward); gtk4::prelude::GtkWindowExt::focus(&window).unwrap() }).collect();
+            assert!(stops[0].is_ancestor(bar.search()) && stops[1] == rows[1] && stops[2] == page, "{stops:?}");
+
+            // What a search finds stands together: no lines.
+            let found = std::rc::Rc::new(std::cell::Cell::new(false));
+            let on = found.clone();
+            list.set_filter_func(move |r| !on.get() || page_matches(&PAGES[r.index() as usize], "dev"));
+            bar.search().set_text("dev");
+            found.set(true);
+            list.invalidate_filter();
+            settle();
+            assert_eq!(lines(), 0);
+            assert_eq!(rows.iter().filter(|r| r.is_child_visible()).count(), 2);
+            bar.search().set_text("");
+            found.set(false);
+            list.invalidate_filter();
+            assert_eq!(lines(), 3);
+
+            // It follows the desktop's text size while the window is open.
+            let settings = gtk4::Settings::default().unwrap();
+            let font = settings.gtk_font_name();
+            settings.set_gtk_font_name(Some("Inter 12.5"));
+            settle();
+            assert_eq!(bar.widget().width(), 280);
+            settings.set_gtk_font_name(Some("Inter 10"));
+            settle();
+            assert_eq!((bar.widget().width(), at(rows[0].upcast_ref()).y()), (240, 98.0));
+            settings.set_gtk_font_name(font.as_deref());
+            settle();
+
+            // Folded it is the whole window and carries the window buttons. The rows stay where they were.
+            nav.set_collapsed(true);
+            nav.set_show_content(false);
+            settle();
+            assert_eq!(bar.widget().width(), 1200);
+            assert_eq!(at(rows[0].upcast_ref()).y(), 98.0, "folded, {height}");
+            window.destroy();
+        }
+    }
+
+    #[test]
+    fn the_window_opens_high_enough_for_every_page_and_the_last_line() {
+        assert_eq!(WINDOW, (1200, 840));
     }
 
     #[test]

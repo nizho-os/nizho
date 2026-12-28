@@ -517,9 +517,24 @@ fn rows(state: Option<&DashboardState>, now: u64) -> [Row; 6] {
     state.map_or([Row::Checking; 6], |s| setting_rows(s, now))
 }
 
-/// Whether the sidebar should mark the Overview: the attention list has rows.
-pub fn attention(known: &Known, now: u64) -> bool {
-    !alerts(known, rows(known.state.as_ref(), now)).is_empty()
+/// What the side bar shows of this. Nothing that was not read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AtTheSide {
+    /// The lines of the attention list.
+    pub attention: usize,
+    /// The charge, on the Battery row.
+    pub battery: Option<String>,
+    /// The system in use, on the last line.
+    pub version: Option<String>,
+}
+
+fn at_the_side(known: &Known, now: u64) -> AtTheSide {
+    let installed = known.computer.updates.as_ref().and_then(|u| u.as_ref().ok()).and_then(|(status, _)| status.installed.version.as_ref());
+    AtTheSide {
+        attention: alerts(known, rows(known.state.as_ref(), now)).len(),
+        battery: known.computer.battery.as_ref().and_then(|b| b.percent).map(|p| format!("{p:.0}%")),
+        version: installed.map(|v| format!("Nizho {}", parts::clean(v))),
+    }
 }
 
 pub fn model(known: &Known, now: u64) -> Model {
@@ -584,7 +599,7 @@ button.ov-row:focus-visible { outline: 2px solid @accent_color; outline-offset: 
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Shape {
-    /// The window is under 900 px: one column.
+    /// The window shows the side bar or the page: one column.
     folded: bool,
     /// The window is at least 1500 px: the wider column and more in it.
     wide: bool,
@@ -829,7 +844,7 @@ impl Overview {
         });
         let height = self.inner.scroll.vadjustment().page_size() as i32;
         let width = self.inner.scroll.hadjustment().page_size() as i32;
-        Shape { folded: window > 0 && window < 900, wide: window >= 1500, width, height }
+        Shape { folded: window > 0 && window < crate::split::folds_below(), wide: window >= 1500, width, height }
     }
 
     pub fn render(&self) {
@@ -1277,19 +1292,31 @@ fn bar(share: f64, mark: Option<f64>) -> gtk4::DrawingArea {
     area
 }
 
-/// The orange dot on the sidebar's Overview row: the attention list has rows.
-/// Right before the page is first shown, and while it is not shown.
-pub fn watch_dot(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>, dot: gtk4::Box, row: gtk4::ListBoxRow) {
+/// Reads for the side bar: right before the page is first shown, and while it is not shown.
+/// `tell` is called only when something changed.
+pub fn watch_side(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>, tell: impl Fn(&AtTheSide) + 'static) {
     let (to, from) = mpsc::channel();
     privacy.watch(to);
     let known = Rc::new(RefCell::new(Known::default()));
-    let read = {
+    let told = RefCell::new(AtTheSide::default());
+    let show = {
         let known = known.clone();
+        Rc::new(move || {
+            let now = at_the_side(&known.borrow(), now_secs());
+            if *told.borrow() != now {
+                tell(&now);
+                told.replace(now);
+            }
+        })
+    };
+    let read = {
+        let (known, show) = (known.clone(), show.clone());
         move || {
-            let (known, machine) = (known.clone(), machine.clone());
+            let (known, machine, show) = (known.clone(), machine.clone(), show.clone());
             glib::spawn_future_local(async move {
                 if let Ok(computer) = gio::spawn_blocking(move || machine.read()).await {
                     known.borrow_mut().computer = computer;
+                    show();
                 }
             });
         }
@@ -1308,9 +1335,7 @@ pub fn watch_dot(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>, 
         if ticks.get() % 30 == 0 {
             read();
         }
-        let on = attention(&known.borrow(), now_secs());
-        dot.set_visible(on);
-        row.update_property(&[Property::Label(if on { "Overview, needs attention" } else { "Overview" })]);
+        show();
         glib::ControlFlow::Continue
     });
 }
@@ -1478,8 +1503,25 @@ mod tests {
         assert_eq!(acts, [Act::Reapply, Act::Open("Overview/health"), Act::Files, Act::Restart]);
         assert_eq!(m.alerts[0].title, "Private network address needs attention");
         assert!(m.alerts[3].sub.starts_with("44.2 takes over"));
-        assert!(attention(&k, NOW));
         assert_eq!(m.parts[0].headline, "Restart to finish an update");
+        // The side bar's number is the number of lines in that list.
+        assert_eq!(at_the_side(&k, NOW).attention, 4);
+    }
+
+    #[test]
+    fn the_side_bar_says_only_what_was_read() {
+        assert_eq!(at_the_side(&Known::default(), NOW), AtTheSide::default());
+        let mut k = known(200_000_000_000);
+        k.computer.battery = Some(Battery { percent: Some(72.4), state: 2, ..Default::default() });
+        let mut s = status();
+        s.installed = Deployment { version: Some("44.20261222.0".into()), image: None, download_only: false };
+        k.computer.updates = Some(Ok((s.clone(), SystemTime::UNIX_EPOCH)));
+        assert_eq!(at_the_side(&k, NOW), AtTheSide { attention: 0, battery: Some("72%".into()), version: Some("Nizho 44.20261222.0".into()) });
+        // A version that is not known is not replaced by the image's address, and no charge by 0%.
+        s.installed = Deployment { version: None, image: Some("example.invalid/nizho".into()), download_only: false };
+        k.computer.updates = Some(Ok((s, SystemTime::UNIX_EPOCH)));
+        k.computer.battery = Some(Battery { percent: None, state: 0, ..Default::default() });
+        assert_eq!(at_the_side(&k, NOW), AtTheSide::default());
     }
 
     #[test]
@@ -1487,12 +1529,12 @@ mod tests {
         let mut k = known(148_000_000_000);
         k.state.as_mut().unwrap().dns_status = nizho_shell_common::DnsStatus::ForcedPlaintext;
         let m = model(&k, NOW);
-        assert!(m.alerts.is_empty() && !attention(&k, NOW), "{:?}", m.alerts.iter().map(|a| &a.title).collect::<Vec<_>>());
+        assert!(m.alerts.is_empty() && at_the_side(&k, NOW).attention == 0, "{:?}", m.alerts.iter().map(|a| &a.title).collect::<Vec<_>>());
         assert_eq!((m.head_icon, m.head.as_str()), ("shield-check", "5 of 6 in place, 1 changed"));
         assert_eq!((m.settings[0].value.as_str(), m.settings[0].in_place, m.settings[0].attention), ("Off on this network", false, false));
         k.state.as_mut().unwrap().settings = vec![[("id", "dns"), ("here", "allowed"), ("test", "failed")].map(|(k, v)| (k.to_string(), v.to_string())).into()];
         let m = model(&k, NOW);
-        assert!(attention(&k, NOW) && m.settings[0].attention);
+        assert!(at_the_side(&k, NOW).attention == 1 && m.settings[0].attention);
         assert_eq!((m.alerts[0].title.as_str(), m.alerts[0].sub.as_str(), m.alerts[0].act), ("Encrypted DNS needs attention", "This network's own DNS server did not answer Nizho's last test lookup.", Act::Open("Privacy/dns")));
         k.state.as_mut().unwrap().settings[0].insert("beside_vpn".into(), "yes".into());
         assert_eq!(model(&k, NOW).alerts[0].sub, "A VPN is on, but this network's own DNS server is asked too.");

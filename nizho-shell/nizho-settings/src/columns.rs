@@ -7,10 +7,15 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::Orientation;
 use libadwaita as adw;
+use nizho_shell_common::side_bar;
 use std::cell::{Cell, RefCell};
 
-/// The window width from which a page may show two columns.
-const WIDE: &str = "min-width: 1401px";
+/// The window width from which a page without a list shows two columns: the width it needs, and the
+/// side bar beside it. The window's class "wide" has to begin at the same width, or the rows of a
+/// one-column page get the sizes of a two-column one.
+fn wide_from(text: f64) -> i32 {
+    PAGE.from + side_bar::width(text)
+}
 
 /// Where a part of a page goes when there are two columns. In one column the parts
 /// stand in the order they were added.
@@ -27,7 +32,7 @@ pub enum Place {
 /// The widths of one kind of page, all in px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rule {
-    /// Two columns when the page itself is this wide: what is left of a 1401 px window.
+    /// Two columns when the page itself is this wide: what is left of a 1421 px window.
     from: i32,
     /// The widest both columns are together; the rest is empty on both sides.
     cap: i32,
@@ -413,9 +418,10 @@ impl Strip {
 }
 
 /// Marks `window` as wide from the width where pages show two columns, for the taller
-/// rows. The caller may add setters of its own before giving it to the window.
+/// rows. The caller may add setters of its own before giving it to the window. The desktop's
+/// text size is read once, when the window opens.
 pub fn wide_breakpoint(window: &impl IsA<gtk4::Widget>) -> adw::Breakpoint {
-    let wide = adw::Breakpoint::new(adw::BreakpointCondition::parse(WIDE).expect("condition"));
+    let wide = adw::Breakpoint::new(adw::BreakpointCondition::parse(&format!("min-width: {}px", wide_from(side_bar::text_size()))).expect("condition"));
     let (on, off) = (window.as_ref().downgrade(), window.as_ref().downgrade());
     wide.connect_apply(move |_| {
         if let Some(window) = on.upgrade() {
@@ -435,12 +441,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_column_below_1401_and_two_from_there() {
-        // What a list page has left of the window: the sidebar, the list and a hairline are off.
-        assert_eq!(DETAILS.spans(1400 - 220 - 280 - 1), Spans { first: (24, 851), second: None });
-        assert_eq!(DETAILS.spans(1401 - 220 - 280 - 1), Spans { first: (40, 452), second: Some((540, 320)) });
-        assert_eq!(PAGE.spans(1400 - 220).second, None);
-        assert!(PAGE.spans(1401 - 220).second.is_some());
+    fn one_column_below_1421_and_two_from_there() {
+        // What a list page has left of the window: the side bar, the list and a hairline are off.
+        assert_eq!(DETAILS.spans(1420 - 240 - 280 - 1), Spans { first: (24, 851), second: None });
+        assert_eq!(DETAILS.spans(1421 - 240 - 280 - 1), Spans { first: (40, 452), second: Some((540, 320)) });
+        assert_eq!(PAGE.spans(1420 - 240).second, None);
+        assert!(PAGE.spans(1421 - 240).second.is_some());
+    }
+
+    #[test]
+    fn the_window_is_called_wide_exactly_where_its_page_gets_two_columns() {
+        for text in [1.0, 1.25, 1.5, 2.0] {
+            let (from, bar) = (wide_from(text), side_bar::width(text));
+            assert!(!PAGE.wide(from - 1 - bar) && PAGE.wide(from - bar), "{from} at {text}");
+        }
+        assert_eq!(wide_from(1.0), 1421);
     }
 
     #[test]
