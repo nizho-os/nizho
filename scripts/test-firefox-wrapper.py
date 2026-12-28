@@ -918,7 +918,8 @@ class DownloadsLinkTests(WrapperBase):
             result = self.run_wrapper(*args)
             self.assertEqual((result.returncode, self.window()), (1, []))
             self.assertIn('Downloads is a link to gone.', result.stderr)
-        quiet = [('--version',), ('-v',), ('--help',), ('--headless', '--screenshot', 'a.png', 'about:blank'), ('--private-session', '-headless')]
+        quiet = [('--version',), ('-v',), ('--help',), ('--headless', '--screenshot', 'a.png', 'about:blank'), ('--private-session', '-headless'),
+                 ('--screenshot=a.png', 'about:blank'), ('-screenshot=a.png', 'about:blank')]
         for args in quiet:
             result = self.run_wrapper(*args)
             self.assertEqual((result.returncode, self.window()), (1, []), args)
@@ -928,7 +929,15 @@ class DownloadsLinkTests(WrapperBase):
         for args in quiet + [('--shell', '-c', 'true')]:
             self.opens(self.home / 'gone', *args)
             self.assertEqual(self.notices(), [])
+        # Firefox's own way to say so in the environment. It has to reach Firefox, or that opens a window.
+        self.assertNotIn('MOZ_HEADLESS', self.opens(self.home / 'gone', '--version'))
+        self.env['MOZ_HEADLESS'] = '1'
+        call = self.opens(self.home / 'gone')
+        self.assertEqual(call[call.index('MOZ_HEADLESS') - 1:call.index('MOZ_HEADLESS') + 2], ['--setenv', 'MOZ_HEADLESS', '1'])
+        self.assertEqual(self.notices(), [])
         (self.home / 'gone').rmdir()
+        self.assertEqual((self.run_wrapper().returncode, self.window()), (1, []))
+        del self.env['MOZ_HEADLESS']
         for name in ['WAYLAND_DISPLAY', 'DISPLAY']:
             self.env.pop(name, None)
         self.assertEqual((self.run_wrapper().returncode, self.window()), (1, []))
@@ -986,7 +995,8 @@ class DownloadsLinkTests(WrapperBase):
         self.assertFalse((self.home / '.local/state').exists())
 
     def test_folders_that_hold_settings_or_programs_are_refused(self):
-        for name in ['.mozilla', '.config', '.password-store', 'AppData', 'key4.db', 'Local State']:
+        for name in ['.mozilla', '.config', '.password-store', 'AppData', 'key4.db', 'Local State', '.aws', '.kube', '.docker', '.netrc',
+                     '.git-credentials', '.npmrc', '.pki', '.bash_history']:
             folder = self.folder_at('old ' + name)
             (folder / name).mkdir()
             self.link(folder)
@@ -1031,6 +1041,41 @@ class DownloadsLinkTests(WrapperBase):
             self.assertIn('“.config/autostart/y.desktop”', self.refused(why))
         (self.home / 'other' / 'y.desktop').write_text('[Desktop Entry]\nExec=/usr/bin/dots\n')
         self.opens(self.home / 'dot')
+
+    def test_a_service_that_starts_from_the_folder_is_found_however_it_is_written(self):
+        why = 'a hidden item in your home folder uses the folder your Downloads link leads to.'
+        folder = self.folder_at('dot', 'my run')
+        self.link('dot')
+        for place in ['.config/systemd/user/a.service', '.config/systemd/user/a.service.d/b.conf', '.local/share/systemd/user/a.service',
+                      '.local/share/systemd/user/a.service.d/b.conf']:
+            path = self.home / place
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for start in [f'"{folder}/x"', '%h/dot/x', '-%h/dot/x', '~/dot/x', '$HOME/dot/x', '${HOME}/dot/x', 'sh -c "\\"$HOME\\"/dot/x"',
+                          f"'{self.home}'/dot/x", f'--run={folder}/x']:
+                path.write_text(f'[Service]\nExecStart={start}\n')
+                self.assertIn(f'“{place}”', self.refused(why, terminal=False), start)
+            path.unlink()
+        self.opens(self.home / 'dot')
+
+    def test_a_folder_named_like_one_of_the_system_is_not_mistaken_for_it(self):
+        start = self.folder_at('.config', 'autostart') / 'x.desktop'
+        for name in ['share', 'lib', 'bin2', 'local/share']:
+            folder = self.folder_at('Files', name) if name == 'local/share' else self.folder_at(name)
+            self.link(folder)
+            for line in [f'/usr/{name}/x/run', f'/usr/local/{name}/run', f'/opt/x/{name}/run --in=/usr/{name}/x', f'~/other/{name}/run']:
+                start.write_text(f'[Desktop Entry]\nExec={line}\n')
+                self.opens(folder)
+
+    def test_a_name_can_not_turn_the_text_around(self):
+        turned = 'a\u202eb\u2066c\u200fd\u061ce'
+        self.link(turned)
+        self.assertIn('Downloads is a link to a?b?c?d?e.', self.refused('the folder your Downloads link leads to isn’t there or can’t be reached.'))
+        # Letters of any script stay as they are, with the joining signs that some of them need.
+        name = 'பதிவிறக்கம் ക്\u200dഷ تنزيل'
+        self.opens(self.link(self.folder_at(turned)) or self.home / turned)
+        self.opens(self.link(self.folder_at(name)) or self.home / name)
+        shown = [text.splitlines()[0] for _, text in self.notices()]
+        self.assertEqual([f'/{n}.' in text for n, text in zip(['a?b?c?d?e', name], shown)], [True, True], shown)
 
     def test_a_windows_drive_without_an_owner_gets_a_way_out(self):
         files = self.folder_at('Files', 'theirs').parent

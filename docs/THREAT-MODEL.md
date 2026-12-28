@@ -175,10 +175,10 @@ folder of the same user below the home folder, `/run/media/USER` or `/mnt`. It r
 
 - the home folder and everything above it, also under a second name, whole drives, hidden
   folders and all other places;
-- folders with keys, settings of programs or a Git project at the top (`.ssh`, `.mozilla`,
-  `.config`, `AppData`, `.git` and a few more names);
+- folders with keys, saved passwords, settings of programs or a Git project at the top (`.ssh`,
+  `.aws`, `.netrc`, `.mozilla`, `.config`, `AppData`, `.git` and other known names);
 - folders that a hidden item in the home folder uses: links in the settings, up to four
-  levels deep, and the `Exec` lines of autostart entries and user services;
+  levels deep, and the `Exec` lines of autostart entries, user services and their `.d` folders;
 - folders that commands are run from (`PATH`, `~/bin`).
 
 A second link on the way is followed only when it lies directly in the home folder, or in

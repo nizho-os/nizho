@@ -82,14 +82,17 @@ DOWNLOADS="$HOME/Downloads"
 # How this start can tell the person something. A terminal gets the text. A start from the desktop gets a window or a
 # notification, and its log only a line without the names of folders. A script must never wait for a click.
 TELL=window
-[[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || TELL=log
+[[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" && -z "${MOZ_HEADLESS:-}" ]] || TELL=log
 for arg in "$@"; do
     case "$arg" in
         --shell|--portal-check) TELL=text; break ;;
-        -headless|--headless|-screenshot|--screenshot|-version|--version|-v|-help|--help|-h) TELL=log ;;
+        -headless|--headless|-screenshot|--screenshot|-screenshot=*|--screenshot=*|-version|--version|-v|-help|--help|-h) TELL=log ;;
     esac
 done
 [[ ! -t 2 ]] || TELL=text
+# The sandbox starts with an empty environment, and without this one Firefox would open its window.
+HEADLESS_ARGS=()
+[[ -z "${MOZ_HEADLESS:-}" ]] || HEADLESS_ARGS=(--setenv MOZ_HEADLESS 1)
 
 # Firefox can't start with this Downloads folder. cant_open CODE REASON TEXT...: the texts are the paragraphs below
 # the first sentence.
@@ -100,12 +103,21 @@ cant_open() {
     window="<b>$(as_text "$line")</b>"
     echo "$line" >&2
     for line in "$@"; do
-        line="${line//[[:cntrl:]]/?}"
+        plain "$line"; line="$REPLY"
         window+="<br><br>$(as_text "$line")"
         [[ "$TELL" != text ]] || echo "$line" >&2
     done
     [[ "$TELL" != window ]] || kdialog --title Firefox --sorry "$window" >/dev/null 2>&1 || true
     exit 1
+}
+# plain TEXT: the text without control signs, or signs that turn the direction of the text around, in REPLY.
+plain() {
+    local sign
+    REPLY="${1//[[:cntrl:]]/?}"
+    for sign in $'\xd8\x9c' $'\xe2\x80\x8e' $'\xe2\x80\x8f' $'\xe2\x80\xaa' $'\xe2\x80\xab' $'\xe2\x80\xac' $'\xe2\x80\xad' \
+                $'\xe2\x80\xae' $'\xe2\x81\xa6' $'\xe2\x81\xa7' $'\xe2\x81\xa8' $'\xe2\x81\xa9'; do
+        REPLY="${REPLY//"$sign"/?}"
+    done
 }
 # The window reads its text as HTML, and a link can have any name.
 as_text() {
@@ -129,8 +141,9 @@ link_place() {
     [[ "$(stat -c '%u %a' -- "${1:-/}")" =~ ^0\ [0-7]*[0145][0145]$ ]]
 }
 follow_downloads() {
-    local home user mnt goal shown rest part link at='' hops=0 drive='' up root here item real rel='' line
-    local -a deep=() reals=()
+    local home user mnt goal shown rest part link at='' hops=0 drive='' up root here item real line
+    local -a deep=() reals=() ways
+    local marks='["'\''\\{}]'
     local again="To use a normal Downloads folder again: in your home folder, delete the link “Downloads” and make a new folder with that name. The files the link leads to stay there."
     local other="To use another folder: make the link lead to a folder in your home folder or on a drive."
     local changed='your Downloads folder changed while Firefox was starting.'
@@ -227,7 +240,8 @@ follow_downloads() {
                 "The folder for keys is “$item”. $mine" "$other" "$again"
     done
     for item in .mozilla .thunderbird .config .local .var .password-store AppData NTUSER.DAT ntuser.dat \
-                profiles.ini key4.db 'Local State' 'Login Data'; do
+                profiles.ini key4.db 'Local State' 'Login Data' \
+                .aws .kube .docker .netrc .git-credentials .npmrc .pki .bash_history; do
         [[ ! -e "$here/$item" && ! -L "$here/$item" ]] ||
             cant_open 'settings' 'the folder your Downloads link leads to has settings of programs in it.' "$shown" \
                 "It has “$item”, which Firefox could read and change. $mine" "$other" "$again"
@@ -268,11 +282,19 @@ follow_downloads() {
         done
     fi
     # Programs that start by themselves and are named by their path.
-    [[ "$at" != "$home"/* ]] || rel="${at#"$home"}"
-    for item in "$home"/.config/autostart/*.desktop "$home"/.config/systemd/user/*.*; do
+    ways=("$at/" "${at#/var}/")
+    if [[ "$at" = "$home"/* ]]; then
+        # The signs for the home folder are looked for as they are written, not filled in.
+        # shellcheck disable=SC2016,SC2088
+        for up in "$HOME" "${home#/var}" '~' '$HOME' '%h'; do ways+=("$up${at#"$home"}/"); done
+    fi
+    for item in "$home"/.config/autostart/*.desktop "$home"/{.config,.local/share}/systemd/user/{*.*,*.d/*.conf}; do
         [[ -f "$item" ]] || continue
         line="$(grep -a '^[[:space:]]*Exec' -- "$item" 2>/dev/null || true)"
-        [[ "$line" != *"$at/"* && ( -z "$rel" || "$line" != *"$rel/"* ) ]] || hidden_item "${item#"$home/"}"
+        line="${line//$marks/}"
+        for up in "${ways[@]}"; do
+            [[ "$line" != *"${up//$marks/}"* ]] || hidden_item "${item#"$home/"}"
+        done
     done
     # Commands: a program put here would run the next time someone types its name.
     while IFS= read -r -d : item; do
@@ -297,7 +319,8 @@ tell_new_folder() {
     [[ -n "$DOWNLOADS_REAL" && "$TELL" != log ]] || return 0
     name="$(printf '%q' "$DOWNLOADS_REAL")"
     [[ -L "$list" ]] || ! grep -Fxqs -- "$name" "$list" || return 0
-    text="Your Downloads link leads to ${DOWNLOADS_REAL//[[:cntrl:]]/?}. Firefox can read, change and delete everything in that folder."
+    plain "$DOWNLOADS_REAL"
+    text="Your Downloads link leads to $REPLY. Firefox can read, change and delete everything in that folder."
     text+=$'\n'"To undo this: in your home folder, delete the link “Downloads” and make a new folder with that name. The files in the other folder stay there."
     if [[ "$TELL" = text ]]; then
         printf '%s\n' "$title" "$text" >&2
@@ -782,6 +805,7 @@ BWRAP_ARGS=(
     --setenv XDG_RUNTIME_DIR /run/user/"${UID}"
     --setenv WAYLAND_DISPLAY "${WAYLAND_DISPLAY:-wayland-0}"
     --setenv MOZ_ENABLE_WAYLAND 1
+    "${HEADLESS_ARGS[@]}"
     "${LOOK_ARGS[@]}"
     "${TITLE_ARGS[@]}"
     # Firefox 147 and later keep the profile in ~/.config/mozilla unless told
