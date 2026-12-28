@@ -13,7 +13,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::Mutex,
 };
-use zbus::{message::Header, zvariant::Type, Connection, SignalContext};
+use zbus::{message::Header, object_server::SignalEmitter, zvariant::Type, Connection};
 
 type Result<T> = zbus::fdo::Result<T>;
 fn failed(e: impl ToString) -> zbus::fdo::Error {
@@ -290,7 +290,7 @@ impl Manager {
                     Some("progress") => {
                         if let Some((conn, id, _)) = &progress {
                             let ctxt =
-                                SignalContext::new(conn, "/org/nizho/Archon1").map_err(failed)?;
+                                SignalEmitter::new(conn, "/org/nizho/Archon1").map_err(failed)?;
                             let _ = Self::transaction_progress(
                                 &ctxt,
                                 id,
@@ -576,7 +576,7 @@ impl Manager {
                 eprintln!("Archon journal persistence failed: {error}");
                 return;
             }
-            if let Ok(ctxt) = SignalContext::new(&conn, "/org/nizho/Archon1") {
+            if let Ok(ctxt) = SignalEmitter::new(&conn, "/org/nizho/Archon1") {
                 if success {
                     let _ = Self::transaction_completed(&ctxt, &id).await;
                     let _ = Self::package_catalogue_changed(&ctxt).await;
@@ -653,19 +653,19 @@ impl Manager {
         self.store(record).await
     }
     #[zbus(signal)]
-    async fn package_catalogue_changed(ctxt: &SignalContext<'_>) -> zbus::Result<()>;
+    async fn package_catalogue_changed(ctxt: &SignalEmitter<'_>) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn transaction_progress(
-        ctxt: &SignalContext<'_>,
+        ctxt: &SignalEmitter<'_>,
         id: &str,
         percent: u32,
         detail: &str,
     ) -> zbus::Result<()>;
     #[zbus(signal)]
-    async fn transaction_completed(ctxt: &SignalContext<'_>, id: &str) -> zbus::Result<()>;
+    async fn transaction_completed(ctxt: &SignalEmitter<'_>, id: &str) -> zbus::Result<()>;
     #[zbus(signal)]
     async fn transaction_failed(
-        ctxt: &SignalContext<'_>,
+        ctxt: &SignalEmitter<'_>,
         id: &str,
         detail: &str,
     ) -> zbus::Result<()>;
