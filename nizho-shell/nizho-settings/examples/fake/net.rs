@@ -10,6 +10,7 @@ use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 use nizho_wifi::nm::{Link, Listing, Network, Outcome, Secret, Security};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What was asked of a stand-in, in order.
 pub type Calls = Arc<Mutex<Vec<String>>>;
@@ -27,12 +28,25 @@ pub struct Wifi {
     view: String,
     pub calls: Calls,
     pub outcome: Mutex<Outcome>,
+    /// The network in use, when it is not the first one.
+    pub used: Mutex<Option<&'static str>>,
+    /// How long a reading with a scan, storing a network and the sign-in question take.
+    pub slow: Mutex<Duration>,
+    /// The network in use wants a sign-in.
+    pub portal: std::sync::atomic::AtomicBool,
+    /// Says that another program changed the connection. None while nobody listens.
+    pub tell: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 impl Wifi {
     /// `wifi`, `off`, `no-adapter`, `unreadable` or `portal`.
     pub fn new(view: &str) -> Wifi {
-        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected) }
+        Wifi { view: view.into(), calls: Calls::default(), outcome: Mutex::new(Outcome::Connected), used: Mutex::default(), slow: Mutex::default(), portal: Default::default(), tell: Mutex::default() }
+    }
+
+    fn wait(&self) {
+        let slow = *self.slow.lock().unwrap();
+        std::thread::sleep(slow);
     }
 
     fn network(name: &str, signal: u8, security: Security, in_use: bool, saved: Option<&str>) -> Network {
@@ -41,7 +55,7 @@ impl Wifi {
 
     pub fn read_now(&self) -> Read {
         let off = self.view == "off";
-        let networks = if off { Vec::new() } else { vec![
+        let mut networks = if off { Vec::new() } else { vec![
             Self::network("Home-5G", 82, Security::Psk, true, Some("/p/1")),
             Self::network("Banyan-5G", 74, Security::Psk, false, Some("/p/2")),
             Self::network("Filter Kaapi Guest", 68, Security::Open, false, None),
@@ -49,11 +63,15 @@ impl Wifi {
             Self::network("Vaigai College", 40, Security::Enterprise, false, None),
             Self::network("Print room", 20, Security::Psk, false, None),
         ] };
+        if let Some(used) = *self.used.lock().unwrap() {
+            networks.iter_mut().for_each(|n| n.in_use = n.name == used);
+        }
+        let portal = self.view == "portal" || self.portal.load(std::sync::atomic::Ordering::SeqCst);
         let saved = |uuid: &str, name: &str, wired: bool, home: bool, active: bool| Saved {
             uuid: uuid.into(), name: name.into(), wired, home, active, may: if name == "Old Library" { May::Removed } else { May::Yes }, address: Some(Address::MadeUp), profile: Some(format!("/p/{uuid}")),
         };
         Read {
-            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
+            listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal }),
             saved: (self.view != "nosaved").then(|| vec![
                 saved("1", "Home-5G", false, true, !off),
                 saved("2", "Banyan-5G", false, false, false),
@@ -76,7 +94,22 @@ impl Wifi {
 impl WifiBackend for Wifi {
     fn read(&self) -> Result<Read, ()> {
         self.note("read".into());
+        self.wait();
         if self.view == "unreadable" { Err(()) } else { Ok(self.read_now()) }
+    }
+    fn look(&self) -> Result<Read, ()> {
+        if self.view == "unreadable" { Err(()) } else { Ok(Read { saved: None, ..self.read_now() }) }
+    }
+    fn settled(&self) {
+        self.wait();
+    }
+    fn wants_sign_in(&self) -> bool {
+        self.wait();
+        self.portal.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn changes(&self, to: std::sync::mpsc::Sender<()>) -> Option<Box<dyn Send>> {
+        self.tell.lock().unwrap().replace(to);
+        Some(Box::new(()))
     }
     fn set_wireless(&self, on: bool) -> Result<(), String> {
         self.note(format!("wireless {on}"));

@@ -214,6 +214,8 @@ struct World {
     profiles: Vec<(String, Saved)>,
     next: u32,
     connectivity: u32,
+    /// What was found through the Wi-Fi card alone, IPv4 and IPv6. None: the same as `connectivity`.
+    card: Option<(u32, u32)>,
     /// The NMDeviceState it was left in (0: nothing was played yet).
     device: u32,
     state: u32,
@@ -234,6 +236,24 @@ struct World {
     joined: u32,
     /// The check at which the network turns out to want a sign-in (0: never).
     portal_at: u32,
+    /// How long CheckConnectivity, a profile's Save and the answer to a join take.
+    check_takes: Duration,
+    save_takes: Duration,
+    answer_takes: Duration,
+    /// When the device last came up.
+    up: Option<Instant>,
+}
+
+/// Waits without holding up the fake's other answers.
+async fn pause(time: Duration) {
+    let until = Instant::now() + time;
+    std::future::poll_fn(|context| {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() { return std::task::Poll::Ready(()); }
+        let waker = context.waker().clone();
+        std::thread::spawn(move || { std::thread::sleep(left); waker.wake(); });
+        std::task::Poll::Pending
+    }).await
 }
 type Shared = Arc<Mutex<World>>;
 
@@ -308,10 +328,14 @@ async fn play(conn: &zbus::Connection, world: &Shared, profile: &Saved) {
     let joined = std::env::var("NIZHO_FAKE_JOINED").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
     world.lock().unwrap().connectivity = if ssid == "Test Portal" { 2 } else { joined };
     for &(state, reason) in states {
+        {
+            let mut w = world.lock().unwrap();
+            w.device = state;
+            if state == 100 { w.up = Some(Instant::now()); }
+        }
         conn.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(state, old, reason)).await.unwrap();
         old = state;
     }
-    world.lock().unwrap().device = old;
     // serve_fake also says what a real NetworkManager would now report: online after a join, offline after a failed one.
     if SERVING.load(std::sync::atomic::Ordering::Relaxed) {
         // Served as offline, there is no active connection yet.
@@ -383,6 +407,8 @@ impl FakeManager {
     #[zbus(property)]
     fn connectivity_check_uri(&self) -> String { "http://check.example/hotspot.txt".into() }
     async fn check_connectivity(&self, #[zbus(connection)] conn: &zbus::Connection) -> u32 {
+        let takes = self.0.lock().unwrap().check_takes;
+        pause(takes).await;
         let (signed, is) = {
             let mut w = self.0.lock().unwrap();
             w.checks += 1;
@@ -395,6 +421,8 @@ impl FakeManager {
         if signed {
             let none: (HashMap<&str, Value>, Vec<&str>) = Default::default();
             conn.emit_signal(None::<&str>, NM_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(NM, none.0, none.1)).await.unwrap();
+            let found = HashMap::from([("Ip4Connectivity", Value::from(is))]);
+            conn.emit_signal(None::<&str>, DEV, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(DEVICE, found, Vec::<&str>::new())).await.unwrap();
         }
         is
     }
@@ -420,6 +448,8 @@ impl FakeManager {
         let copy = profile.iter().map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect();
         self.0.lock().unwrap().profiles.push((path.clone(), copy));
         play(conn, &self.0, &profile).await;
+        let late = self.0.lock().unwrap().answer_takes;
+        pause(late).await;
         let path: OwnedObjectPath = ObjectPath::try_from(path).unwrap().into();
         (path.clone(), path, HashMap::new())
     }
@@ -438,6 +468,8 @@ impl FakeManager {
                 .map(|(k, v)| (k.clone(), v.iter().map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect()
         };
         play(conn, &self.0, &profile).await;
+        let late = self.0.lock().unwrap().answer_takes;
+        pause(late).await;
         connection
     }
 
@@ -466,7 +498,9 @@ impl FakeProfile {
         s.iter().map(|(k, v)| (k.clone(), v.iter().filter(|(a, _)| *a != "psk" && *a != "password")
             .map(|(a, b)| (a.clone(), b.try_clone().unwrap())).collect())).collect()
     }
-    fn save(&self) {
+    async fn save(&self) {
+        let takes = self.0.lock().unwrap().save_takes;
+        pause(takes).await;
         self.0.lock().unwrap().log.push(format!("save {}", self.1));
         if SERVING.load(std::sync::atomic::Ordering::Relaxed) { println!("SAVED {}", self.1); }
     }
@@ -477,14 +511,20 @@ impl FakeProfile {
     }
 }
 
-struct FakeDevice(u32);
+struct FakeDevice(u32, Shared);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device")]
 impl FakeDevice {
     #[zbus(property)]
     fn device_type(&self) -> u32 { self.0 }
     #[zbus(property)]
+    fn state(&self) -> u32 { match self.1.lock().unwrap().device { 0 => 100, state => state } }
+    #[zbus(property)]
     fn active_connection(&self) -> OwnedObjectPath { ObjectPath::try_from(format!("{NM_PATH}/ActiveConnection/1")).unwrap().into() }
+    #[zbus(property)]
+    fn ip4_connectivity(&self) -> u32 { let w = self.1.lock().unwrap(); w.card.map_or(w.connectivity, |c| c.0) }
+    #[zbus(property)]
+    fn ip6_connectivity(&self) -> u32 { let w = self.1.lock().unwrap(); w.card.map_or(w.connectivity, |c| c.1) }
     #[zbus(property)]
     fn interface(&self) -> String { "wlan0".into() }
     #[zbus(property, name = "Ip4Config")]
@@ -621,8 +661,8 @@ fn fake_nm(bus: &PrivateBus, world: &Shared) -> zbus::blocking::Connection {
     let mut b = Builder::address(bus.address.as_str()).unwrap()
         .serve_at(NM_PATH, FakeManager(world.clone())).unwrap()
         .serve_at(SETTINGS_PATH, FakeSettings(world.clone())).unwrap()
-        .serve_at(DEV, FakeDevice(2)).unwrap()
-        .serve_at(CABLE, FakeDevice(1)).unwrap()
+        .serve_at(DEV, FakeDevice(2, world.clone())).unwrap()
+        .serve_at(CABLE, FakeDevice(1, world.clone())).unwrap()
         .serve_at(DEV, FakeWireless(1)).unwrap()
         .serve_at(format!("{NM_PATH}/IP4Config/1"), FakeIp).unwrap();
     for i in 0..APS.len() { b = b.serve_at(ap_path(i), FakeAp(i)).unwrap(); }
@@ -656,8 +696,36 @@ fn asking_for_a_new_check_reaches_networkmanager() {
     let bus = PrivateBus::new("check");
     let world: Shared = Default::default();
     let _fake = fake_nm(&bus, &world);
-    Nm::on(&bus.address).check_connectivity();
+    let nm = Nm::on(&bus.address);
+    assert!(!nm.check_connectivity());
     assert_eq!(world.lock().unwrap().checks, 1);
+    // A web page that wants a sign-in is what it says yes to.
+    for (is, wanted) in [(1, false), (2, true), (3, false), (4, false)] {
+        world.lock().unwrap().connectivity = is;
+        assert_eq!(nm.check_connectivity(), wanted, "{is}");
+    }
+}
+
+/// With a cable or a VPN as the way out the computer's answer is about that, not about the Wi-Fi
+/// network under whose name it would be shown.
+#[test]
+fn a_sign_in_is_asked_of_the_wifi_card_and_not_of_the_whole_computer() {
+    let bus = PrivateBus::new("card");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let nm = Nm::on(&bus.address);
+    // (the computer, the card by IPv4 and IPv6, whether this network wants a sign-in)
+    for (all, card, wanted) in [(2, (4, 4), false), (4, (2, 1), true), (2, (2, 4), false), (4, (2, 3), true), (2, (0, 0), false)] {
+        let mut w = world.lock().unwrap();
+        (w.connectivity, w.card) = (all, Some(card));
+        drop(w);
+        assert_eq!(nm.check_connectivity(), wanted, "{all} {card:?}");
+        assert_eq!(nm.list_now().unwrap().unwrap().portal, wanted, "{all} {card:?}");
+    }
+    // Not connected any more: what was found before is not said.
+    world.lock().unwrap().card = Some((2, 2));
+    world.lock().unwrap().device = 30;
+    assert!(!nm.list_now().unwrap().unwrap().portal);
 }
 
 #[test]
@@ -717,6 +785,7 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert_eq!(log(), ["add Test Home memory".to_string(), format!("delete {SETTINGS_PATH}/new1")]);
     // The right one is written to disk only after it has connected.
     assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("right-pass"), false, None), Outcome::Connected);
+    nm.settled();
     assert_eq!(log(), ["add Test Home memory".to_string(), format!("save {SETTINGS_PATH}/new2")]);
 
     let found = nm.list().unwrap().unwrap();
@@ -726,12 +795,14 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("wrong-pass"), false, Some(&saved)), Outcome::NotAccepted);
     assert!(!log().contains(&format!("delete {saved}")));
     assert_eq!(nm.join(b"Test Home", Security::Psk, &pw("right-pass"), false, Some(&saved)), Outcome::Connected);
+    nm.settled();
     assert!(log().contains(&format!("delete {saved}")));
 
     assert_eq!(nm.join(b"Test NoAddress", Security::Psk, &pw("right-pass"), false, None), Outcome::NoAddress);
     assert_eq!(nm.join(b"Test Silent", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
     assert_eq!(nm.join(b"Test Silent", Security::Open, &Secret::None, false, None), Outcome::NoAnswer);
-    assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::SignIn);
+    assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::Connected);
+    assert!(nm.check_connectivity());
     assert!(nm.list().unwrap().unwrap().portal);
     assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
     assert_eq!(nm.join(b"Test Weak", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
@@ -743,10 +814,104 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     let saved = nm.list().unwrap().unwrap().networks.into_iter().find(|n| n.name == "Test Portal").unwrap().saved.unwrap();
     log();
     // The fake forgets secrets the way NetworkManager does; an open network needs none.
-    assert_eq!(nm.connect_saved(&saved), Outcome::SignIn);
+    assert_eq!(nm.connect_saved(&saved), Outcome::Connected);
     nm.disconnect().unwrap();
     nm.forget(&saved).unwrap();
     assert_eq!(log(), ["activate".to_string(), "deactivate".into(), format!("delete {saved}")]);
+}
+
+/// The answer comes when the network is up, whatever NetworkManager still has to say.
+fn said_at_once(tag: &str, slow: impl FnOnce(&mut World)) -> (PrivateBus, Shared, zbus::blocking::Connection) {
+    let bus = PrivateBus::new(tag);
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    slow(&mut world.lock().unwrap());
+    let outcome = Nm::on(&bus.address).join(b"Test Home", Security::Psk, &Secret::Password("right-pass".into()), false, None);
+    let late = world.lock().unwrap().up.expect("up").elapsed();
+    assert_eq!(outcome, Outcome::Connected);
+    assert!(late < Duration::from_secs(1), "said {late:?} after the network was up");
+    (bus, world, fake)
+}
+
+#[test]
+fn a_slow_look_at_the_internet_does_not_hold_up_connected() {
+    let (bus, _world, _fake) = said_at_once("slowcheck", |w| w.check_takes = Duration::from_secs(60));
+    // Nor the list, which says so too.
+    let from = Instant::now();
+    assert!(Nm::on(&bus.address).list().unwrap().is_some());
+    assert!(from.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn storing_a_profile_does_not_hold_up_connected_and_can_be_waited_for() {
+    let (bus, world, _fake) = said_at_once("slowsave", |w| w.save_takes = Duration::from_secs(3));
+    let log = || std::mem::take(&mut world.lock().unwrap().log);
+    assert_eq!(log(), ["add Test Home memory"]);
+    let nm = Nm::on(&bus.address);
+    nm.settled();
+    assert_eq!(log(), [format!("save {SETTINGS_PATH}/new1")]);
+    // The profile it replaces goes only after the new one is stored.
+    let old = format!("{SETTINGS_PATH}/new1");
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &Secret::Password("right-pass".into()), false, Some(&old)), Outcome::Connected);
+    nm.settled();
+    assert_eq!(log(), ["add Test Home memory".to_string(), format!("save {SETTINGS_PATH}/new2"), format!("delete {old}")]);
+}
+
+#[test]
+fn a_network_that_is_up_before_the_answer_is_connected_and_stored_when_it_comes() {
+    let (bus, world, _fake) = said_at_once("lateanswer", |w| w.answer_takes = Duration::from_secs(3));
+    let nm = Nm::on(&bus.address);
+    nm.settled();
+    assert_eq!(world.lock().unwrap().log, ["add Test Home memory".to_string(), format!("save {SETTINGS_PATH}/new1")]);
+    // A refusal before the answer is still tidied up before it is said.
+    assert_eq!(nm.join(b"Test Home", Security::Psk, &Secret::Password("wrong-pass".into()), false, None), Outcome::NotAccepted);
+    assert_eq!(world.lock().unwrap().log.last(), Some(&format!("delete {SETTINGS_PATH}/new2")));
+}
+
+#[test]
+fn a_change_made_elsewhere_is_told_until_nobody_listens() {
+    let bus = PrivateBus::new("listen");
+    let world: Shared = Default::default();
+    let fake = fake_nm(&bus, &world);
+    let (tell, heard) = mpsc::channel();
+    let listening = Nm::on(&bus.address).listen(tell).unwrap();
+    let state = |new: u32, old: u32| fake.emit_signal(None::<&str>, DEV, DEVICE, "StateChanged", &(new, old, 0u32)).unwrap();
+    let property = |name: &str| {
+        let changed: (HashMap<&str, Value>, Vec<&str>) = (HashMap::from([(name, Value::from(4u32))]), Vec::new());
+        fake.emit_signal(None::<&str>, DEV, "org.freedesktop.DBus.Properties", "PropertiesChanged", &(DEVICE, changed.0, changed.1)).unwrap();
+    };
+    let wait = Duration::from_millis(500);
+    // Left, gone, up, and something new about the internet; not the steps in between.
+    for (new, old) in [(110, 100), (30, 110), (100, 90)] {
+        state(new, old);
+        assert!(heard.recv_timeout(wait).is_ok(), "{new}");
+    }
+    for name in ["Ip4Connectivity", "Ip6Connectivity"] {
+        property(name);
+        assert!(heard.recv_timeout(wait).is_ok(), "{name}");
+    }
+    for (new, old) in [(40, 30), (50, 40), (60, 50), (70, 50), (90, 80)] { state(new, old); }
+    property("Interface");
+    assert_eq!(heard.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Timeout));
+    // Both threads end with it.
+    drop(listening);
+    assert_eq!(heard.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected));
+}
+
+#[test]
+fn a_network_is_in_use_only_once_it_is_up_and_looking_starts_no_scan() {
+    let bus = PrivateBus::new("notyet");
+    let world: Shared = Default::default();
+    let _fake = fake_nm(&bus, &world);
+    let nm = Nm::on(&bus.address);
+    let conn = nm.connection().unwrap();
+    let wireless = Nm::proxy(&conn, DEV, WIRELESS).unwrap();
+    let before: i64 = wireless.get_property("LastScan").unwrap();
+    for (state, up) in [(50, false), (90, false), (100, true), (110, false)] {
+        world.lock().unwrap().device = state;
+        assert_eq!(nm.list_now().unwrap().unwrap().networks.iter().any(|n| n.in_use), up, "state {state}");
+    }
+    assert_eq!(wireless.get_property::<i64>("LastScan").unwrap(), before);
 }
 
 #[test]

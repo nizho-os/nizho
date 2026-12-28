@@ -472,6 +472,101 @@ mod tests {
 
     #[test]
     #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_wifi_page_says_connected_at_once_and_follows_other_programs() {
+        use std::sync::atomic::Ordering::SeqCst;
+        adw::init().expect("GTK display");
+        parts::install_css();
+        let backend = Arc::new(fake_net::Wifi::new("wifi"));
+        let page = wifi::Wifi::new(backend.clone());
+        let window = open_window(page.widget());
+        let root: gtk4::Widget = page.widget().clone().upcast();
+        let view = page.panel_view().clone();
+        for _ in 0..5 { settle(); }
+        let row = |name: &str| {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<gtk4::ListBoxRow>().ok())
+                .find(|r| r.tooltip_text().is_some_and(|t| t == name)).unwrap_or_else(|| panic!("no row {name}"))
+        };
+        let choose = |name: &str| {
+            let row = row(name);
+            row.parent().and_downcast::<gtk4::ListBox>().unwrap().emit_by_name::<()>("row-activated", &[&row]);
+            settle();
+        };
+        let says = |name: &str| words_of(row(name).upcast_ref());
+        // Not until there is nothing to do: the turning arrow always has a next picture.
+        let pump = || for _ in 0..20 { glib::MainContext::default().iteration(false); };
+        // Until it is so; how long that took.
+        let until = |what: &str, is: &dyn Fn() -> bool| {
+            let from = std::time::Instant::now();
+            while !is() {
+                assert!(from.elapsed() < std::time::Duration::from_secs(20), "{what}: {}", words_of(&root));
+                pump();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            from.elapsed()
+        };
+        let soon = std::time::Duration::from_secs(1);
+        let password = || {
+            let mut all = Vec::new();
+            descendants(&root, &mut all);
+            all.into_iter().filter_map(|w| w.downcast::<adw::PasswordEntryRow>().ok()).find(|r| r.is_mapped()).expect("password")
+        };
+
+        // Everything after the join is slow: the scan, storing the network, the sign-in question.
+        *backend.slow.lock().unwrap() = std::time::Duration::from_secs(4);
+        backend.portal.store(false, SeqCst);
+        choose("Hostel Block C");
+        password().set_text("made-up-password");
+        *backend.used.lock().unwrap() = Some("Hostel Block C");
+        button(&root, "Join").emit_clicked();
+        let took = until("connected", &|| says("Hostel Block C").contains("Connected"));
+        assert!(took < soon, "{took:?}");
+        assert!(!says("Home-5G").contains("Connected") && !view.shows_sidebar());
+        // The panel slides away with what it said.
+        assert!(until("closed", &|| !words_of(&root).contains("Connecting")) < soon);
+        // The question is answered: the panel comes back with the way to the page.
+        backend.portal.store(true, SeqCst);
+        assert!(until("sign-in", &|| view.shows_sidebar()) > soon);
+        assert!(words_of(&root).contains("Open sign-in page") && says("Hostel Block C").contains("sign in on a web page"));
+        // Signed in: NetworkManager says so, and the page no longer asks for it.
+        backend.portal.store(false, SeqCst);
+        let tell = || backend.tell.lock().unwrap().as_ref().expect("listening").send(()).unwrap();
+        tell();
+        assert!(until("signed in", &|| !words_of(&root).contains("sign in on a web page")) < soon);
+        assert!(!words_of(&root).contains("Open sign-in page") && says("Hostel Block C").contains("Connected"));
+        until("read", &|| !backend.calls.lock().unwrap().is_empty());
+
+        // Connected from the bar while a password is typed for another network: the list says so,
+        // and what is typed stays, with the cursor where it was.
+        choose("Print room");
+        password().set_text("half-typed");
+        password().grab_focus();
+        password().set_position(4);
+        *backend.used.lock().unwrap() = Some("Banyan-5G");
+        backend.calls.lock().unwrap().clear();
+        tell();
+        assert!(until("from the bar", &|| says("Banyan-5G").contains("Connected")) < soon);
+        assert!(!says("Hostel Block C").contains("Connected"));
+        assert_eq!((password().text().as_str(), password().position()), ("half-typed", 4));
+
+        // A failure is no longer said once that network is connected from the bar.
+        *backend.outcome.lock().unwrap() = nizho_wifi::nm::Outcome::NotAccepted;
+        button(&root, "Join").emit_clicked();
+        until("turned down", &|| says("Print room").contains("Could not connect."));
+        *backend.used.lock().unwrap() = Some("Print room");
+        tell();
+        assert!(until("up after all", &|| says("Print room").contains("Connected")) < soon);
+        assert!(!words_of(&root).contains("Could not connect."));
+
+        // Off the screen nobody listens.
+        window.set_child(None::<&gtk4::Widget>);
+        until("listening ends", &|| backend.tell.lock().unwrap().as_ref().unwrap().send(()).is_err());
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
     fn the_bluetooth_page_pairs_with_a_number_or_a_pin_and_cannot_loop() {
         use nizho_bluetooth::bluez::Ask;
         adw::init().expect("GTK display");

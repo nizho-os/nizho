@@ -1,7 +1,8 @@
 //! Settings, Wi-Fi: the networks in range, the saved and wired ones, and one
 //! network's page: join, disconnect, forget, share, home network and the real
 //! hardware address. NetworkManager is read when the page comes on screen, when
-//! the person asks, and after a change; nothing on the page reads it by itself.
+//! the person asks, and after a change. While it is shown NetworkManager says
+//! when another program changed the connection; nothing here asks by the clock.
 
 use crate::home::{self, Address};
 use crate::netlist::{self, Group, NetList, Row};
@@ -52,9 +53,15 @@ pub struct Read {
 /// Everything the page asks of the computer. Every call blocks.
 pub trait Backend: Send + Sync {
     fn read(&self) -> Result<Read, ()>;
+    /// As `read`, but at once: without a scan, and `saved` is None.
+    fn look(&self) -> Result<Read, ()>;
     fn set_wireless(&self, on: bool) -> Result<(), String>;
     fn join(&self, network: &Network, secret: &Secret, hidden: bool) -> Outcome;
     fn connect_saved(&self, profile: &str) -> Outcome;
+    /// Waits until a network that was just joined is stored.
+    fn settled(&self);
+    /// Whether the network in use wants a sign-in on a web page. Can take a minute.
+    fn wants_sign_in(&self) -> bool;
     fn disconnect(&self) -> Result<(), String>;
     fn forget(&self, profile: &str) -> Result<(), String>;
     fn set_home(&self, uuid: &str, on: bool) -> Result<(), String>;
@@ -62,20 +69,32 @@ pub trait Backend: Send + Sync {
     fn open_sign_in(&self) -> bool;
     /// Sends the privacy service's answers until the receiver is dropped.
     fn watch(&self, to: mpsc::Sender<StateUpdate>);
+    /// Says when the connection changed, for as long as what it returns is kept.
+    fn changes(&self, to: mpsc::Sender<()>) -> Option<Box<dyn Send>>;
 }
 
 pub struct System;
 
+/// All but the saved networks.
+fn with_details(nm: &Nm, listing: Option<Listing>) -> Read {
+    let mut ids = HashMap::new();
+    for profile in listing.iter().flat_map(|l| &l.networks).filter_map(|n| n.saved.as_ref()) {
+        if let Some(uuid) = nm.uuid_of(profile) {
+            ids.insert(profile.clone(), uuid);
+        }
+    }
+    Read { link: nm.link(), listing, saved: None, ids }
+}
+
 impl Backend for System {
+    fn look(&self) -> Result<Read, ()> {
+        let nm = Nm::system();
+        let listing = nm.list_now().map_err(|_| ())?;
+        Ok(with_details(&nm, listing))
+    }
     fn read(&self) -> Result<Read, ()> {
         let nm = Nm::system();
         let listing = nm.list().map_err(|_| ())?;
-        let mut ids = HashMap::new();
-        for profile in listing.iter().flat_map(|l| &l.networks).filter_map(|n| n.saved.as_ref()) {
-            if let Some(uuid) = nm.uuid_of(profile) {
-                ids.insert(profile.clone(), uuid);
-            }
-        }
         let saved = home::networks().map(|all| {
             all.into_iter()
                 .map(|n| Saved {
@@ -90,7 +109,7 @@ impl Backend for System {
                 })
                 .collect()
         });
-        Ok(Read { link: nm.link(), listing, saved, ids })
+        Ok(Read { saved, ..with_details(&nm, listing) })
     }
     fn set_wireless(&self, on: bool) -> Result<(), String> {
         Nm::system().set_wireless(on).map_err(Into::into)
@@ -100,6 +119,12 @@ impl Backend for System {
     }
     fn connect_saved(&self, profile: &str) -> Outcome {
         Nm::system().connect_saved(profile)
+    }
+    fn settled(&self) {
+        Nm::system().settled();
+    }
+    fn wants_sign_in(&self) -> bool {
+        Nm::system().check_connectivity()
     }
     fn disconnect(&self) -> Result<(), String> {
         Nm::system().disconnect().map_err(Into::into)
@@ -125,6 +150,9 @@ impl Backend for System {
     }
     fn watch(&self, to: mpsc::Sender<StateUpdate>) {
         nizho_dashboard::dbus::start_worker(to);
+    }
+    fn changes(&self, to: mpsc::Sender<()>) -> Option<Box<dyn Send>> {
+        Some(Box::new(Nm::system().listen(to)?))
     }
 }
 
@@ -409,6 +437,15 @@ struct Inner {
     /// Set when the panel closes: the rows take their new order.
     release: Cell<bool>,
     reading: Cell<bool>,
+    /// Something changed while a reading ran: it is read once more.
+    reread: Cell<bool>,
+    looking: Cell<bool>,
+    /// The connection changed and the list does not show it yet.
+    changed: Cell<bool>,
+    /// Counts what was learnt about the connection beside a reading, which is then the older one.
+    turns: Cell<u32>,
+    /// Counts the attempts to connect.
+    tries: Cell<u32>,
     /// What is running now, in words.
     busy: RefCell<Option<&'static str>>,
     /// (the row it is about, the words, whether to offer the sign-in page)
@@ -451,6 +488,11 @@ impl Wifi {
                 condition: Cell::new(Page::default()),
                 release: Cell::new(false),
                 reading: Cell::new(false),
+                reread: Cell::new(false),
+                looking: Cell::new(false),
+                changed: Cell::new(false),
+                turns: Cell::new(0),
+                tries: Cell::new(0),
                 busy: RefCell::new(None),
                 said: RefCell::new(None),
                 retype: RefCell::new(None),
@@ -530,13 +572,23 @@ impl Wifi {
         page
     }
 
-    /// Follows the privacy service while the page is on the screen. The page is drawn
-    /// again only when what it says about the settings changes.
+    /// Follows the privacy service and the connection while the page is on the screen. The page is
+    /// drawn again only when what it says about the settings changes, or the connection does.
     fn listen(&self) {
         let (to, from) = mpsc::channel();
         self.inner.backend.watch(to);
         let shown = self.inner.shown.get() + 1;
         self.inner.shown.set(shown);
+        let (tell, changes) = mpsc::channel();
+        // Kept by the timer: the listening ends with it.
+        let listening = Rc::new(RefCell::new(None));
+        let (keep, backend) = (Rc::downgrade(&listening), self.inner.backend.clone());
+        glib::spawn_future_local(async move {
+            let on = gtk4::gio::spawn_blocking(move || backend.changes(tell)).await.ok().flatten();
+            if let Some(keep) = keep.upgrade() {
+                keep.replace(on);
+            }
+        });
         let weak = Rc::downgrade(&self.inner);
         let (ticks, said) = (Cell::new(0u32), Cell::new(self.service()));
         glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
@@ -550,7 +602,15 @@ impl Wifi {
                     inner.state.replace(Some(*state));
                 }
             }
+            let _on = &listening;
+            if changes.try_iter().count() > 0 {
+                inner.changed.set(true);
+            }
             let page = Wifi { inner };
+            // What runs may still change things: its end is waited for.
+            if page.inner.changed.get() && page.inner.busy.borrow().is_none() {
+                page.look();
+            }
             let now = page.service();
             ticks.set(ticks.get() + 1);
             // Once a second the age of the check moves on; it can also grow too old.
@@ -736,15 +796,147 @@ impl Wifi {
     fn scan(&self) {
         let inner = self.inner.clone();
         if inner.reading.replace(true) {
+            inner.reread.set(true);
+            // What just ended is shown now, not when that reading ends.
+            self.render();
             return;
         }
         self.render();
         let backend = inner.backend.clone();
+        let turn = inner.turns.get();
         glib::spawn_future_local(async move {
-            let read = gtk4::gio::spawn_blocking(move || backend.read()).await.unwrap_or(Err(()));
+            let mut read = gtk4::gio::spawn_blocking(move || backend.read()).await.unwrap_or(Err(()));
             inner.reading.set(false);
-            inner.read.replace(Some(read));
-            Wifi { inner }.render();
+            let page = Wifi { inner };
+            // A scan takes seconds: what was learnt meanwhile stays, and is looked at again.
+            let older = page.inner.turns.get() != turn;
+            if let (true, Ok(read), Some(Ok(now))) = (older, &mut read, &*page.inner.read.borrow()) {
+                *read = Read { saved: read.saved.take(), ..now.clone() };
+            }
+            page.inner.read.replace(Some(read));
+            page.render();
+            if older {
+                page.look();
+            }
+            if page.inner.reread.take() {
+                page.scan();
+            }
+        });
+    }
+
+    /// The connection as it is now. It waits for no scan and not for the saved networks.
+    fn look(&self) {
+        let inner = self.inner.clone();
+        if inner.looking.replace(true) {
+            inner.changed.set(true);
+            return;
+        }
+        inner.changed.set(false);
+        let backend = inner.backend.clone();
+        glib::spawn_future_local(async move {
+            let now = gtk4::gio::spawn_blocking(move || backend.look()).await.unwrap_or(Err(()));
+            inner.looking.set(false);
+            // Halfway through a change there is nothing to show yet.
+            if inner.busy.borrow().is_some() {
+                inner.changed.set(true);
+                return;
+            }
+            let page = Wifi { inner };
+            if let Ok(now) = now {
+                page.take(now);
+            }
+            if page.inner.changed.get() {
+                page.look();
+            }
+        });
+    }
+
+    fn take(&self, now: Read) {
+        let inner = &self.inner;
+        let was = match inner.read.borrow().as_ref() {
+            Some(Ok(read)) => read.clone(),
+            _ => Read::default(),
+        };
+        let off = |read: &Read| read.listing.as_ref().map(|l| l.wifi_off);
+        let none = now.listing.as_ref().is_some_and(|l| !l.wifi_off && l.networks.is_empty());
+        // Just switched on or off, or nothing found yet: that takes a whole reading.
+        if off(&was) != off(&now) || none {
+            if !inner.reading.get() {
+                self.scan();
+            }
+            return;
+        }
+        let in_use = |read: &Read| read.listing.iter().flat_map(|l| &l.networks).find(|n| n.in_use).map(key);
+        let (before, used) = (in_use(&was), in_use(&now));
+        let portal = now.listing.as_ref().is_some_and(|l| l.portal);
+        let about = inner.said.borrow().as_ref().and_then(|s| Some((s.0.clone()?, s.2)));
+        if let Some((row, sign_in)) = about {
+            // A failure is over when its network came up, a sign-in when it is no longer wanted.
+            let here = used.as_ref() == Some(&row);
+            let over = if sign_in { !here || !portal } else { here && before != used };
+            if over {
+                inner.said.replace(None);
+            }
+        }
+        if used.is_some() && *inner.retype.borrow() == used {
+            inner.retype.replace(None);
+        }
+        // Nothing is asked for a network that is up, so what was typed for it goes.
+        if used.is_some() && inner.form.borrow().as_ref().map(|f| &f.0) == used.as_ref() {
+            self.drop_form();
+        }
+        // A network that was saved elsewhere is not among the saved ones yet.
+        let known = |uuid: &String| was.saved.iter().flatten().any(|s| &s.uuid == uuid);
+        let new = was.saved.is_some() && !now.ids.values().all(known);
+        inner.turns.set(inner.turns.get() + 1);
+        inner.read.replace(Some(Ok(Read { saved: was.saved, ..now })));
+        self.render();
+        if new && !inner.reading.get() {
+            self.scan();
+        }
+    }
+
+    /// NetworkManager said that this network is up: shown before anything else is asked.
+    fn mark_joined(&self, joined: &str) {
+        self.inner.turns.set(self.inner.turns.get() + 1);
+        if let Some(Ok(read)) = &mut *self.inner.read.borrow_mut() {
+            read.link = None;
+            if let Some(listing) = &mut read.listing {
+                listing.portal = false;
+                listing.networks.iter_mut().for_each(|n| n.in_use = key(n) == joined);
+            }
+        }
+    }
+
+    /// What is left after a join, none of which holds up the page. `opened`: the panel was about
+    /// this network, so a sign-in that turns out to be wanted is offered there.
+    fn joined(&self, network: Network, opened: bool) {
+        self.look();
+        let (inner, turn) = (self.inner.clone(), self.inner.tries.get());
+        // The program stays until the network is stored, also when the window is closed.
+        let hold = gtk4::gio::Application::default().map(|app| app.hold());
+        glib::spawn_future_local(async move {
+            let backend = inner.backend.clone();
+            let _ = gtk4::gio::spawn_blocking(move || backend.settled()).await;
+            drop(hold);
+            let page = Wifi { inner };
+            page.look();
+            page.scan();
+        });
+        let inner = self.inner.clone();
+        glib::spawn_future_local(async move {
+            let backend = inner.backend.clone();
+            let wanted = gtk4::gio::spawn_blocking(move || backend.wants_sign_in()).await.unwrap_or(false);
+            let joined = key(&network);
+            let here = matches!(inner.read.borrow().as_ref(), Some(Ok(read)) if read.listing.iter().flat_map(|l| &l.networks).any(|n| n.in_use && key(n) == joined));
+            // Another attempt, or another network by now: this answer is not about it.
+            if !wanted || !here || inner.tries.get() != turn || inner.busy.borrow().is_some() {
+                return;
+            }
+            if opened && inner.selected.borrow().is_none() {
+                inner.selected.replace(Some(joined.clone()));
+            }
+            Wifi { inner }.ended(&joined, &network, Outcome::SignIn);
         });
     }
 
@@ -773,6 +965,7 @@ impl Wifi {
         if self.inner.busy.borrow().is_some() {
             return;
         }
+        self.inner.tries.set(self.inner.tries.get() + 1);
         self.inner.busy.replace(Some("Connecting"));
         self.inner.connecting.replace(Some(row.clone()));
         self.inner.said.replace(None);
@@ -810,9 +1003,13 @@ impl Wifi {
                 inner.retype.replace(None);
                 self.drop_form();
                 inner.said.replace(None);
+                self.mark_joined(&joined);
             }
             End::SignIn => {
-                self.drop_form();
+                // It comes after the join: by now another network's password may be typed.
+                if next.as_ref() == Some(&joined) {
+                    self.drop_form();
+                }
                 inner.said.replace(Some((Some(joined), why.into(), true)));
             }
             End::PasswordWanted => {
@@ -838,7 +1035,11 @@ impl Wifi {
             self.focus_panel();
         }
         self.announce(why);
-        self.scan();
+        match end {
+            End::Joined => self.joined(network.clone(), before.as_deref() == Some(row)),
+            End::SignIn => self.look(),
+            End::PasswordWanted | End::Failed => self.scan(),
+        }
     }
 
     fn announce(&self, words: &str) {
@@ -969,9 +1170,13 @@ impl Wifi {
         }
         let panel: gtk4::Widget = inner.panel.panel().clone().upcast();
         let focus = parts::focused_name(&panel);
-        let typing = inner.form.borrow().as_ref().filter(|f| {
-            panel.root().and_then(|r| r.focus()).is_some_and(|at| at.is_ancestor(&f.1.root))
-        }).map(|f| f.1.clone());
+        let typing = panel.root().and_then(|r| r.focus()).filter(|at| {
+            inner.form.borrow().as_ref().is_some_and(|f| at.is_ancestor(&f.1.root))
+        }).map(|at| (at.downcast_ref::<gtk4::Editable>().map(|text| text.position()), at));
+        // The keyboard leaves a field before the field leaves the panel: see `drop_form`.
+        if let Some(window) = panel.root().filter(|_| typing.is_some()) {
+            window.set_focus(None::<&gtk4::Widget>);
+        }
         inner.ages.borrow_mut().clear();
         inner.panel.set_body(&body());
         inner.shape.replace(shape);
@@ -979,8 +1184,12 @@ impl Wifi {
         // unless the person has gone elsewhere by then.
         let nowhere = panel.root().is_some_and(|root| root.focus().is_none());
         let lost = inner.lost.take().filter(|_| nowhere);
-        if let Some(form) = typing {
-            form.focus();
+        if let Some((cursor, field)) = typing.filter(|t| t.1.root().is_some()) {
+            field.grab_focus();
+            // Where it was: with all of it selected the next key would replace what is typed.
+            if let (Some(text), Some(cursor)) = (field.downcast_ref::<gtk4::Editable>(), cursor) {
+                text.set_position(cursor);
+            }
         } else if let Some(focus) = focus.or(lost) {
             if !parts::focus_named(&panel, &focus) {
                 inner.lost.replace(Some(focus));

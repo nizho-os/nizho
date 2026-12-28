@@ -171,7 +171,19 @@ fn sign_in_page() -> Option<String> {
 }
 
 fn check() {
-    Nm::system().check_connectivity()
+    Nm::system().check_connectivity();
+}
+
+/// Until the network that was just joined is stored.
+fn settled() {
+    Nm::system().settled();
+}
+
+/// What NetworkManager finds on the network that was just joined.
+fn found() -> Option<InUse> {
+    let nm = Nm::system();
+    nm.check_connectivity();
+    nm.in_use().ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -545,19 +557,15 @@ fn join(page: &Rc<Page>, at: usize) {
         let security = network.security;
         let work = gio::spawn_blocking(move || {
             let nm = Nm::system();
-            let outcome = match saved {
+            match saved {
                 Some(profile) => nm.connect_saved(&profile),
                 None => nm.join(&network.ssid, network.security, &secret, false, network.saved.as_deref()),
-            };
-            // Joined is not the same as online.
-            let now = (outcome == Outcome::Connected).then(|| nm.in_use().ok()).flatten();
-            (outcome, now.map(|now| now.online))
+            }
         });
-        let (outcome, online) = match glib::future_with_timeout(JOIN_LIMIT, work).await {
-            Ok(done) => done.unwrap_or((Outcome::Failed, None)),
-            Err(_) => (Outcome::NoAnswer, None),
+        let outcome = match glib::future_with_timeout(JOIN_LIMIT, work).await {
+            Ok(done) => done.unwrap_or(Outcome::Failed),
+            Err(_) => Outcome::NoAnswer,
         };
-        drop(hold);
         page.joined.set(page.joined.get() || outcome == Outcome::Connected);
         page.busy(None);
         let row = &page.rows[at];
@@ -571,10 +579,8 @@ fn join(page: &Rc<Page>, at: usize) {
             Outcome::Connected => {
                 // The password was taken, so it is not asked for under these words.
                 row.asks.set(false);
-                match joined_words(online.as_ref()) {
-                    NO_INTERNET => no_internet(&page, at),
-                    words => page.say(at, Say::Done, words),
-                }
+                page.say(at, Say::Done, nm::explain(outcome, security));
+                look_beyond(&page, at);
             }
             _ if refused && typed => page.say(at, Say::Refused, REFUSED),
             // Nothing was typed, so there is nothing to check with the eye.
@@ -585,6 +591,30 @@ fn join(page: &Rc<Page>, at: usize) {
             // All of it selected: typing replaces it.
             row.field.grab_focus();
             row.field.select_region(0, -1);
+        }
+        (page.changed)();
+        let _ = gio::spawn_blocking(settled).await;
+        drop(hold);
+    });
+}
+
+/// Joined is not the same as online. Asked beside the window: just after a join the answer can
+/// take a minute.
+fn look_beyond(page: &Rc<Page>, at: usize) {
+    let weak = Rc::downgrade(page);
+    glib::spawn_future_local(async move {
+        let now = gio::spawn_blocking(found).await.ok().flatten();
+        let (Some(page), Some(now)) = (weak.upgrade(), now) else { return };
+        let row = &page.rows[at];
+        // By now the row may say something newer, or another network may be in use.
+        let other = matches!(&now.via, Some(Via::Wifi(name)) if !is_named(&row.network, name));
+        if page.busy.get() || row.say.get() != Say::Done || other {
+            return;
+        }
+        match now.online {
+            Online::SignIn => signs_in(&page, at),
+            ref online if joined_words(Some(online)) == NO_INTERNET => no_internet(&page, at),
+            _ => {}
         }
         (page.changed)();
     });
@@ -1219,11 +1249,12 @@ mod tests {
         let code = include_str!("network.rs").split("#[cfg(test)]").next().unwrap();
         let window = include_str!("main.rs");
         assert!(code.contains("let work = gio::spawn_blocking(move || {\n            let nm = Nm::system();"));
-        // in_use, look, turn_on, sign_in_page, check, can_let, let_look_up, and the worker that joins.
-        assert_eq!(code.matches("Nm::system()").count(), 8);
+        // in_use, look, turn_on, sign_in_page, check, settled, found, can_let, let_look_up, and the worker that joins.
+        assert_eq!(code.matches("Nm::system()").count(), 10);
         for (source, call) in [
             (window, "network::in_use"), (window, "network::look"), (window, "network::turn_on"),
             (code, "gio::spawn_blocking(sign_in_page)"), (code, "gio::spawn_blocking(check)"),
+            (code, "gio::spawn_blocking(settled)"), (code, "gio::spawn_blocking(found)"),
             (code, "gio::spawn_blocking(move || can_let(&name))"), (code, "gio::spawn_blocking(move || let_look_up(&name))"),
         ] {
             let all = source.matches(call).count();
