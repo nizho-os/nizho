@@ -15,6 +15,8 @@ LABEL=NIZHO_LIVE
 ARGS="root=live:CDLABEL=$LABEL rd.live.image rd.live.overlay.overlayfs=1 rd.lvm=0 rd.md=0 enforcing=0 quiet rhgb"
 W=/work
 
+# Only the download is tried again (scripts/retry.sh); the install, where dnf checks signatures, runs once.
+bash /retry.sh dnf install -y -q --downloadonly squashfs-tools xorriso mtools dosfstools
 dnf install -y -q squashfs-tools xorriso mtools dosfstools
 rm -rf "$W/iso" "$W/esp" "$W/esp.img"
 mkdir -p "$W/iso/LiveOS" "$W/iso/images/pxeboot" "$W/esp/EFI/BOOT" "$W/esp/EFI/fedora"

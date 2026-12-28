@@ -77,7 +77,8 @@ RUN cargo build --locked --release --manifest-path /service/Cargo.toml
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS dock-builder
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q rpm-build 'dnf-command(builddep)' 'dnf-command(download)'
 COPY desktop/crystal-dock/nizho-screens.patch desktop/crystal-dock/nizho-look.patch desktop/crystal-dock/nizho-per-user.patch desktop/crystal-dock/nizho-discovery.patch \
-     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh /build/
+     desktop/crystal-dock/nizho-scopes.patch desktop/crystal-dock/nizho-windows.patch desktop/crystal-dock/nizho-starting.patch desktop/crystal-dock/build-rpm.sh \
+     scripts/retry.sh /build/
 COPY system/build/ /part/
 ARG NIZHO_BREAK=
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked sh /build/build-rpm.sh fetch

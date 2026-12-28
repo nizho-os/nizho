@@ -19,7 +19,9 @@ fetch() {
     # which then says so: another version of the same source does come. The second stops here.
     if ! source_rpm "crystal-dock-$version"; then
         mkdir -p /build/other
-        (cd /build/other && source_rpm crystal-dock) || { echo 'could not download the source of crystal-dock' >&2; exit 1; }
+        # A mirror that answers badly gets more tries (scripts/retry.sh), and the version's own source is asked for after that.
+        (cd /build/other && bash /build/retry.sh dnf --setopt=zchunk=False --setopt=retries=10 download -q --source crystal-dock) ||
+            { echo 'could not download the source of crystal-dock' >&2; exit 1; }
         source_rpm "crystal-dock-$version" || { echo "Fedora no longer has the source of crystal-dock $version"; return 0; }
     fi
     # The Fedora keyring is provisioned by the signed base image/repository packages.
@@ -32,8 +34,11 @@ fetch() {
         }
         rpm -i "$source"
     done
-    dnf builddep -y -q "$spec"
-    dnf install -y -q 'cmake(KF6WindowSystem)'
+    # "dnf builddep" cannot only download, "dnf install" can: the same packages, read from the spec. Only the download is
+    # tried again; installing, where dnf checks signatures, runs once.
+    { rpmspec -q --buildrequires "$spec"; echo 'cmake(KF6WindowSystem)'; } | xargs -r -d '\n' bash /build/retry.sh dnf install -y -q --setopt=keepcache=True --downloadonly
+    dnf builddep -y -q --setopt=keepcache=True "$spec"
+    dnf install -y -q --setopt=keepcache=True 'cmake(KF6WindowSystem)'
 }
 
 build() {

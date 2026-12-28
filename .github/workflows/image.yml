@@ -102,6 +102,10 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: python3 -I scripts/release/release.py names
 
+      # The images the Containerfile starts from, with more tries than podman has by itself (scripts/retry.sh).
+      - name: Get the build images
+        run: sudo bash scripts/pull-bases.sh Containerfile
+
       - name: Build
         # Quick Share in Phone Transfer is only in the images of test branches (Containerfile, NIZHO_QUICK_SHARE).
         # Other images than main's keep the label of the Fedora image they are built on.
@@ -119,7 +123,7 @@ jobs:
             [[ $BREAK_PARTS =~ ^[a-z\ -]+$ ]] || { echo "::error::break_parts: names of parts with spaces between them"; exit 1; }
             broken=(--build-arg "NIZHO_BREAK=$BREAK_PARTS")
           fi
-          sudo podman build --pull=newer \
+          sudo podman build --pull=missing \
             --build-arg NIZHO_QUICK_SHARE="$quick" "${broken[@]}" \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.revision=${{ github.sha }} \
@@ -346,11 +350,8 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          for try in 1 2 3; do
-            sudo timeout 600 apt-get update -q && sudo timeout 600 apt-get install -y -q qemu-system-x86 qemu-utils socat && break
-            [ "$try" -lt 3 ] || exit 1
-            sleep 30
-          done
+          RETRY_TRIES=3 bash scripts/retry.sh sudo timeout 600 apt-get update -q
+          RETRY_TRIES=3 bash scripts/retry.sh sudo timeout 600 apt-get install -y -q qemu-system-x86 qemu-utils socat
           sudo modprobe vhost_vsock
           test -c /dev/kvm
 
@@ -363,13 +364,14 @@ jobs:
               'dnf install -y -q edk2-ovmf >/dev/null && tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
               | tar -x -C "$HOME/ovmf" && break
             [ "$try" -lt 3 ] || exit 1
+            echo "::warning::try $try of 3 failed to get the firmware, next one in 30 s"
             sleep 30
           done
 
       # `latest` is read once, and checked with the keys installed computers trust.
       - name: Install the version people have now
         run: |
-          skopeo inspect --raw "docker://$IMAGE:latest" > "$RUNNER_TEMP/manifest"
+          bash scripts/retry.sh sh -c 'skopeo inspect --raw "docker://$1" > "$2"' sh "$IMAGE:latest" "$RUNNER_TEMP/manifest"
           old=$(skopeo manifest-digest "$RUNNER_TEMP/manifest")
           DIGEST="$old" python3 -I scripts/release/release.py check-signature
           echo "OLD_DIGEST=$old" >> "$GITHUB_ENV"

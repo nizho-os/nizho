@@ -9,6 +9,7 @@ disk=$(realpath -m "${2:?usage: install-disk.sh IMAGE@DIGEST DISK}")
 for try in 1 2 3; do
     podman pull -q "$ref" && break
     [ "$try" -lt 3 ] || exit 1
+    echo "::warning::try $try of 3 failed to get $ref, next one in 30 s"
     sleep 30
 done
 truncate -s 40G "$disk"

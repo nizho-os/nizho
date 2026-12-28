@@ -29,6 +29,11 @@ on:
       - "scripts/test-attestation.py"
       - "docs/BUILD-ATTESTATION.md"
       - "scripts/start-test/**"
+      - "scripts/retry.sh"
+      - "scripts/pull-bases.sh"
+      - "scripts/test-retry.py"
+      - "system/installer/live/**"
+      - "desktop/crystal-dock/**"
       - "scripts/test-start-test.py"
       - "scripts/live-iso/qmp.py"
       - "system/nizho-update-gate"
@@ -314,6 +319,11 @@ on:
       - "scripts/test-attestation.py"
       - "docs/BUILD-ATTESTATION.md"
       - "scripts/start-test/**"
+      - "scripts/retry.sh"
+      - "scripts/pull-bases.sh"
+      - "scripts/test-retry.py"
+      - "system/installer/live/**"
+      - "desktop/crystal-dock/**"
       - "scripts/test-start-test.py"
       - "scripts/live-iso/qmp.py"
       - "system/nizho-update-gate"
@@ -741,6 +751,8 @@ jobs:
         run: python3 -I scripts/test-dhcp-hostname.py
       - name: Test that the DHCPv6 identifier follows the card's address
         run: python3 -I scripts/test-dhcp6-id.py
+      - name: Test that downloads, and only downloads, are tried again in the image builds
+        run: shellcheck scripts/retry.sh scripts/pull-bases.sh && python3 -I scripts/test-retry.py
       - name: Test how the VM test scripts read captures and journal entries
         run: shellcheck scripts/vm-test-firefox.sh && python3 -I scripts/test-vm-script-parsing.py
       - name: Test the Dot style wallpaper generator

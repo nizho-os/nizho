@@ -5,7 +5,10 @@ ARG BASE=ghcr.io/nizho-os/nizho:latest
 FROM ${BASE}
 
 # An initramfs that can start from the squashfs on the ISO (dracut's dmsquash-live).
-RUN dnf install -y --setopt=install_weak_deps=False dracut-live && dnf clean all
+# Only the download is tried again (scripts/retry.sh); the install, where dnf checks signatures, runs once.
+RUN --mount=type=bind,source=retry.sh,target=/tmp/retry.sh \
+    bash /tmp/retry.sh dnf install -y --setopt=install_weak_deps=False --downloadonly dracut-live && \
+    dnf install -y --setopt=install_weak_deps=False dracut-live && dnf clean all
 # LVM volumes and RAID sets on this computer's disks are not started by themselves here: one that runs holds its
 # disk, and Nizho Install refuses a disk that is in use, so an old one could never be erased. By hand they
 # still start. Only for the stick: the image that gets installed is the untouched copy in image/ below.

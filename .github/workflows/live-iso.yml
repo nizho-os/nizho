@@ -202,7 +202,9 @@ jobs:
 
       - name: Build the Nizho image from this branch
         if: steps.reuse.outputs.run == '' && steps.image.outputs.run == '' && steps.published.outputs.ref == ''
-        run: sudo podman build --network=host --pull=newer -t localhost/nizho:build .
+        run: |
+          sudo bash scripts/pull-bases.sh Containerfile
+          sudo podman build --network=host --pull=missing -t localhost/nizho:build .
 
       - name: Save it as an OCI directory and read its release name and EFI folder
         id: name
@@ -215,7 +217,8 @@ jobs:
           ctx=$HOME/live-ctx
           mkdir -p "$ctx"
           cp system/installer/live/Containerfile system/installer/live/dracut-live.conf \
-             system/installer/live/live-profile system/installer/live/49-nizho-install-live.rules "$ctx/"
+             system/installer/live/live-profile system/installer/live/49-nizho-install-live.rules \
+             scripts/retry.sh "$ctx/"
           if [ -n "$PUBLISHED" ]; then
             sudo skopeo copy --preserve-digests "docker://$PUBLISHED" "oci:$ctx/image"
             sudo skopeo copy "oci:$ctx/image" containers-storage:localhost/nizho:build
@@ -248,9 +251,10 @@ jobs:
         id: iso
         if: steps.reuse.outputs.run == ''
         run: |
+          sudo bash scripts/retry.sh podman pull -q quay.io/fedora/fedora:44
           sudo podman run --rm --network=host --privileged --security-opt label=disable \
             --mount type=image,source=localhost/nizho:live,destination=/rootfs \
-            -v "$PWD/system/installer/live/build-iso.sh:/build-iso.sh:ro" \
+            -v "$PWD/system/installer/live/build-iso.sh:/build-iso.sh:ro" -v "$PWD/scripts/retry.sh:/retry.sh:ro" \
             -v /mnt/out:/output -v "$HOME/iso-work:/work" \
             quay.io/fedora/fedora:44 bash /build-iso.sh
           echo "bytes=$(stat -c %s /mnt/out/nizho-live.iso)" >> "$GITHUB_OUTPUT"
@@ -327,8 +331,8 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-          sudo apt-get update -q
-          sudo apt-get install -y -q qemu-system-x86 qemu-utils gdisk mtools dosfstools socat swtpm swtpm-tools \
+          RETRY_TRIES=3 bash scripts/retry.sh sudo timeout 600 apt-get update -q
+          RETRY_TRIES=3 bash scripts/retry.sh sudo timeout 600 apt-get install -y -q qemu-system-x86 qemu-utils gdisk mtools dosfstools socat swtpm swtpm-tools \
             sbsigntool libarchive-tools python3-venv openssl
           sudo modprobe vhost_vsock
 
@@ -337,8 +341,9 @@ jobs:
       - name: Make the Secure Boot firmware and the fake Windows
         run: |
           mkdir -p "$HOME/ovmf" "$HOME/fw"
+          sudo bash scripts/retry.sh podman pull -q quay.io/fedora/fedora:44
           sudo podman run --rm --network=host quay.io/fedora/fedora:44 bash -c \
-            'for try in 1 2 3; do dnf install -y -q edk2-ovmf >/dev/null && break; [ $try = 3 ] && exit 1; sleep $((try * 20)); done; tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
+            'for try in 1 2 3; do dnf install -y -q edk2-ovmf >/dev/null && break; [ $try = 3 ] && exit 1; echo "::warning::try $try of 3 failed to install edk2-ovmf" >&2; sleep $((try * 20)); done; tar -C /usr/share/edk2/ovmf -c OVMF_CODE_4M.secboot.qcow2 OVMF_VARS_4M.secboot.qcow2' \
             | tar -x -C "$HOME/ovmf"
           sudo bash scripts/esp/fake-windows.sh "$HOME/fw"
           sudo OVMF_VARS="$HOME/ovmf/OVMF_VARS_4M.secboot.qcow2" bash scripts/esp/sign-fake-windows.sh "$HOME/fw"
