@@ -9,8 +9,9 @@
 #           not start such a volume by itself, so an old LVM disk and one disk of an old mirror are erased and
 #           installed on too; and beside a Linux on LVM and RAID partitions Nizho goes into the free space only.
 #   erase-plain  the backend, not encrypted; nothing before it.
+#   erase-plain-4k  the same on a disk with 4096-byte sectors; the second disk has 512.
 #   window  through Nizho Install's window (window.py), encrypted, unlocked by the TPM with a PIN.
-# Then, for all three: one real systemd-repart run, on the right disk; that disk has exactly the planned partitions; the
+# Then, for all of them: one real systemd-repart run, on the right disk; that disk has exactly the planned partitions; the
 # second disk is unchanged; the installed system starts from the erased disk without the ISO, by its own firmware entry,
 # and leaves the second disk unchanged too.
 # shellcheck disable=SC2154,SC2034  # W, OUT, H, S and the other helpers are run.sh's; run.sh uses what is set here
@@ -41,7 +42,7 @@ OTHERSUM=$(disk_sum "$W/other.raw")
 OTHER=(-drive "file=$W/other.raw,format=raw,if=none,id=hd1" -device "virtio-blk-pci,drive=hd1,serial=NIZHOTEST2")
 # The first disk goes into a slot that can be emptied while the machine runs.
 SLOT=(-device "pcie-root-port,id=slot1,chassis=1")
-DISK1=virtio-blk-pci,id=disk1,bus=slot1,drive=hd0,bootindex=1,serial=NIZHOTEST1
+DISK1=virtio-blk-pci,id=disk1,bus=slot1,drive=hd0,bootindex=1,serial=NIZHOTEST1$SECTORS
 if [ "$BASE" = erase ]; then cp --sparse=always "$W/win.raw" "$W/twin.raw"; fi
 
 log "boot the live ISO (Secure Boot $SB)"
@@ -259,14 +260,15 @@ else
 fi
 
 log "check both disks"
-sgdisk -p "$W/win.raw" > "$OUT/gpt-after.txt"
-sfdisk --json "$W/win.raw" > "$OUT/gpt-after.json"
+gpt -p "$W/win.raw" > "$OUT/gpt-after.txt"
+table_json "$W/win.raw" > "$OUT/gpt-after.json"
 made=$(python3 -I - "$OUT/plan.json" "$OUT/gpt-after.json" "$W/gpt-before" <<'PY'
 import json, re, sys
 plan, table = (json.load(open(p)) for p in sys.argv[1:3])
 want = sorted((r["offset"], r["raw_size"], r["label"]) for r in plan["rows"] if r["activity"] == "create")
-parts = table["partitiontable"]["partitions"]
-got = sorted((p["start"] * 512, p["size"] * 512, p.get("name")) for p in parts)
+parts, ss = table["partitiontable"]["partitions"], table["partitiontable"].get("sectorsize", 512)
+assert ss == plan["disk"]["sector"], f"sectors of {ss} bytes, the plan says {plan['disk']['sector']}"
+got = sorted((p["start"] * ss, p["size"] * ss, p.get("name")) for p in parts)
 assert want == got, f"planned {want}, on the disk {got}"
 assert [w[2] for w in want] == ["EFI System Partition", "nizho-boot", "nizho-root"], f"unexpected partitions {want}"
 old = {g.lower() for g in re.findall(r"unique GUID: (\S+)", open(sys.argv[3]).read())}
