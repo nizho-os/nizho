@@ -8,6 +8,7 @@ rpm-ostree, systemctl and notifications are never called, and nothing outside a 
 """
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -95,7 +96,8 @@ class UpgradeTest(unittest.TestCase):
         """What was run, without the status questions and the status refresh."""
         quiet = ("rpm-ostree status --json", "bootc status --json --format-version=1",
                  "systemctl start --no-block nizho-bootc-status.service")
-        return [l for l in self.log.read_text().splitlines() if l not in quiet]
+        # The number of the pipe for bootc's progress is a new one each time.
+        return [re.sub(r" --progress-fd=\d+$", "", l) for l in self.log.read_text().splitlines() if l not in quiet]
 
     def test_plain_system_uses_bootc(self):
         self.status(deployment(booted=True, **{"requested-packages": [], "requested-local-packages": []}))
@@ -254,6 +256,97 @@ class UpgradeTest(unittest.TestCase):
                 finally:
                     os.killpg(caller.pid, signal.SIGKILL)
                     caller.communicate()
+
+    # What bootc 1.17.6 printed on a test computer on 26 December 2026.
+    PRINTED = ("layers already present: 123; layers needed: 6 (510.7\u00a0MB)\n", "Deploying...", "done (29 seconds)\n",
+               "Pruned images: 2 (layers: 6, objsize: 136.5\u00a0MB)\nQueued for next boot: ghcr.io/nizho-os/nizho:candidate\n")
+    READY = "nizho-upgrade: downloaded, now getting it ready"
+
+    @staticmethod
+    def pulling(steps, total=6):
+        return {"type": "ProgressBytes", "task": "pulling", "steps": steps, "stepsTotal": total, "subtasks": []}
+
+    @staticmethod
+    def step(task, *subtasks):
+        return {"type": "ProgressSteps", "task": task, "subtasks": [{"subtask": s} for s in subtasks]}
+
+    def told(self, *script, code=0):
+        """Run `upgrade` with a bootc that does these things in turn: print a text, report an event as bootc's own
+        source writes it (crates/lib/src/progress_jsonl.rs), or wait until the helper has said a line."""
+        self.status(deployment(booted=True))
+        (self.dir / "script.json").write_text(json.dumps([[type(s).__name__, s] for s in script]))
+        (self.dir / "bootc").write_text(f"""#!{sys.executable} -I
+import json, os, sys, time
+if sys.argv[1] == "status":
+    sys.exit(1)
+fd = int(sys.argv[2].split("=")[1])
+for kind, it in json.load(open(os.environ["FAKE_DIR"] + "/script.json")):
+    if kind == "str":
+        os.write(2, it.encode())
+    elif kind == "dict":
+        os.write(fd, (json.dumps(it) + "\\n").encode())
+    elif kind == "tuple":
+        os.write(fd, (it[0] * it[1] + "\\n").encode())
+    else:
+        time.sleep(it)
+sys.exit({code})
+""")
+        result = self.run_helper("upgrade")
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_it_says_when_the_download_is_finished_and_the_rest_begins(self):
+        layers, deploying, done, queued = self.PRINTED
+        out = self.told({"type": "Start", "version": "0.1.0"}, layers, 0.3, self.pulling(1), self.pulling(6), self.step("importing", "importing"),
+                        0.3, self.step("staging", "merging"), self.step("staging", "merging", "bound_images", "deploying"), deploying,
+                        0.3, done, queued)
+        self.assertEqual(out, layers + self.READY + "\n" + deploying + done + queued)
+        self.assertIn(f'"{self.READY}"', (ROOT / "nizho-shell/nizho-update/src/operation.rs").read_text())
+
+    def test_it_does_not_say_so_while_layers_are_missing(self):
+        """bootc reports "importing" also when the download broke off, before it tries again or gives up."""
+        out = self.told(self.PRINTED[0], self.pulling(1), self.pulling(4), self.step("importing", "importing"),
+                        self.step("importing"), 0.2, "error: Pulling: connection reset\n", code=1)
+        self.assertNotIn(self.READY, out)
+        out = self.told(self.PRINTED[0], self.pulling(4), self.step("importing", "importing"), 0.2, self.pulling(2, 2),
+                        self.step("importing", "importing"), 0.2, *self.PRINTED[1:])
+        self.assertEqual(out.count(self.READY), 1)
+
+    def test_a_version_that_is_already_here_is_said_to_be_getting_ready(self):
+        out = self.told(self.step("staging", "merging"), self.step("staging", "merging", "bound_images"), 0.2,
+                        self.step("staging", "merging", "bound_images", "deploying"), 0.2, *self.PRINTED[1:])
+        self.assertEqual(out.count(self.READY), 1)
+
+    def test_reports_it_cannot_read_are_ignored_and_do_not_hold_bootc_up(self):
+        odd = [{"task": "pulling"}, {"task": "pulling", "steps": "6", "stepsTotal": None}, {"task": "staging", "subtasks": 3},
+               {"x": "y" * 70000}, {"type": "ProgressBytes", "task": ["pulling"]}]
+        out = self.told(*odd, *odd, self.PRINTED[3])
+        self.assertEqual(out, self.PRINTED[3])
+
+    def test_a_report_nested_too_deeply_does_not_end_the_reading(self):
+        out = self.told(("[", 200000), self.pulling(6), self.step("importing", "importing"))
+        self.assertEqual(out, self.READY + "\n")
+
+    def test_a_bootc_that_does_not_know_the_report_still_updates(self):
+        self.status(deployment(booted=True))
+        (self.dir / "bootc").write_text("""#!/bin/sh
+[ "$1" = status ] && exit 1
+printf '%s\\n' "bootc $*" >> "$FAKE_LOG"
+case "$*" in *progress-fd*) echo "error: unexpected argument '--progress-fd' found" >&2; exit 2;; esac
+echo "Queued for next boot: x"
+""")
+        result = self.run_helper("upgrade")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Queued for next boot: x", result.stdout)
+        self.assertNotIn(self.READY, result.stdout)
+        self.assertEqual(self.runs(), ["bootc upgrade", "bootc upgrade"])
+
+    def test_the_quiet_run_and_rpm_ostree_are_started_as_before(self):
+        self.status(deployment(booted=True))
+        self.run_helper("upgrade", "--quiet")
+        self.status(deployment(booted=True, **{"requested-packages": ["htop"]}))
+        self.run_helper("upgrade")
+        self.assertNotIn("progress-fd", self.log.read_text())
 
     def test_a_careless_umask_does_not_reach_the_update_tool(self):
         self.status(deployment(booted=True))

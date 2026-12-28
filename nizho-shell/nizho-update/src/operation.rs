@@ -20,6 +20,21 @@ pub const HELD: &str = "nizho-upgrade: held the version that did not start prope
 /// The line the helper prints when the same work was started before and has not ended.
 pub const BUSY: &str = "nizho-upgrade: this is already running";
 
+/// The line the helper prints when everything is downloaded and bootc puts the new version together from it.
+pub const READY: &str = "nizho-upgrade: downloaded, now getting it ready";
+
+/// What the window says from that line on.
+pub const GETTING_READY: &str = "Downloaded. Now getting it ready. This can take several minutes.";
+
+/// How long it has been working, under the line above; nothing in the first minute.
+pub fn so_far(seconds: u64) -> String {
+    match seconds / 60 {
+        0 => String::new(),
+        1 => "Still working, 1 minute so far".into(),
+        minutes => format!("Still working, {minutes} minutes so far"),
+    }
+}
+
 /// The filesystem that holds every system version: the ostree repository is /sysroot/ostree/repo and
 /// bootc's image store is under /sysroot/ostree/bootc. Nizho installs with no separate /var or /home
 /// partition (system/installer/config.toml), so this is also the disk the user's files are on.
@@ -66,7 +81,8 @@ impl Operation {
     pub fn working(self) -> &'static str {
         match self {
             Self::Check => "Checking for a newer version…",
-            Self::Upgrade | Self::Retry => "Downloading. This can take a while.",
+            // True for the whole time: with packages the user added, nothing tells when the download is finished.
+            Self::Upgrade | Self::Retry => "Downloading and getting it ready. This can take several minutes.",
             Self::Rollback => "Selecting the previous version…",
         }
     }
@@ -235,6 +251,43 @@ mod tests {
         assert!(say("No changes in: docker://x\n").contains("no newer version"));
         assert!(say(HELD).starts_with("Not downloaded"));
         assert!(outcome(Operation::Check, Some(0), HELD).starts_with("The newest version"));
+    }
+
+    /// What bootc 1.17.6 printed on a test computer on 26 December 2026, with the helper's own line in it.
+    const REAL: &str = "layers already present: 123; layers needed: 6 (510.7\u{a0}MB)
+nizho-upgrade: downloaded, now getting it ready
+Deploying...done (29 seconds)
+Pruned images: 2 (layers: 6, objsize: 136.5\u{a0}MB)
+Queued for next boot: ghcr.io/nizho-os/nizho:candidate
+  Version: 44.20261225.0
+";
+
+    #[test]
+    fn only_the_helpers_line_says_that_the_download_is_finished() {
+        let said: Vec<_> = REAL.lines().filter(|l| *l == READY).collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(GETTING_READY, "Downloaded. Now getting it ready. This can take several minutes.");
+        assert!(outcome(Operation::Upgrade, Some(0), REAL).starts_with("Downloaded. It takes over"));
+        assert!(outcome(Operation::Upgrade, Some(1), REAL).starts_with("It didn't work"));
+    }
+
+    /// Packages added by the user are downloaded and installed by another tool, which does not say where it is.
+    #[test]
+    fn the_first_line_is_true_for_the_whole_time() {
+        for op in [Operation::Upgrade, Operation::Retry] {
+            assert_eq!(op.working(), "Downloading and getting it ready. This can take several minutes.");
+        }
+        for text in ALL.map(Operation::working).into_iter().chain([GETTING_READY]) {
+            assert!(!text.to_lowercase().contains("up to date"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_time_so_far_is_said_in_whole_minutes() {
+        assert_eq!(so_far(0), "");
+        assert_eq!(so_far(59), "");
+        assert_eq!(so_far(60), "Still working, 1 minute so far");
+        assert_eq!(so_far(179), "Still working, 2 minutes so far");
     }
 
     #[test]

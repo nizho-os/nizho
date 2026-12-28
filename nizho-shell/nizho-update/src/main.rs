@@ -505,17 +505,35 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         let busy = busy.clone();
         move || {
             if !busy.get() { return glib::ControlFlow::Break; }
-            bar.pulse();
+            // With less motion the minutes below say it. A bar that stands still would look stuck.
+            let moving = nizho_shell_common::motion::animations_enabled();
+            bar.set_visible(moving);
+            if moving { bar.pulse(); }
             glib::ControlFlow::Continue
         }
     };
     glib::timeout_add_local(std::time::Duration::from_millis(120), pulse);
+    let (started, running) = (std::time::Instant::now(), std::rc::Rc::new(std::cell::Cell::new(true)));
+    if matches!(operation, Operation::Upgrade | Operation::Retry) {
+        let (line, running) = (ui.line.clone(), running.clone());
+        glib::timeout_add_seconds_local(1, move || {
+            if !running.get() { return glib::ControlFlow::Break; }
+            let words = operation::so_far(started.elapsed().as_secs());
+            if !words.is_empty() && line.label() != words { line.set_label(&words); }
+            glib::ControlFlow::Continue
+        });
+    }
     let (ui, busy) = (ui.clone(), busy.clone());
     glib::spawn_future_local(async move {
         let mut output = String::new();
         if let Some(pipe) = child.stdout_pipe() {
             let reader = gio::DataInputStream::new(&pipe);
             while let Ok(Some(text)) = reader.read_line_utf8_future(glib::Priority::DEFAULT).await {
+                if text == operation::READY {
+                    ui.say(operation::GETTING_READY);
+                    ui.line.set_label("");
+                    continue;
+                }
                 ui.line.set_label(&text);
                 output.push_str(&text);
                 output.push('\n');
@@ -538,6 +556,7 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
             }
         }
         busy.set(false);
+        running.set(false);
         ui.set_busy(false);
         // A check or a download settles whether something newer is waiting to be fetched.
         if operation != Operation::Rollback {
@@ -674,6 +693,80 @@ mod tests {
                 }
                 window.destroy();
             }
+        });
+        app.run_with_args::<&str>(&[]);
+    }
+
+    fn shown_bar(widget: &gtk4::Widget) -> bool {
+        if widget.downcast_ref::<gtk4::ProgressBar>().is_some_and(|b| b.is_mapped()) {
+            return true;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if shown_bar(&c) {
+                return true;
+            }
+            child = c.next_sibling();
+        }
+        false
+    }
+
+    /// With a stand-in `pkexec` that prints what the helper prints. NIZHO_TEST_SHOTS names a folder for pictures.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn the_window_says_when_the_download_is_finished() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nizho-update-ready-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let script = dir.join("pkexec");
+        std::fs::write(&script, format!("#!/bin/sh\necho 'layers already present: 123; layers needed: 6 (510.7 MB)'\n\
+            while [ ! -e {0}/go ]; do /usr/bin/sleep 0.1; done\necho '{1}'\nprintf 'Deploying...'\n\
+            while [ ! -e {0}/end ]; do /usr/bin/sleep 0.1; done\necho 'done (29 seconds)'\nexit 1\n", dir.display(), operation::READY)).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", &dir);
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+        std::env::set_var("NIZHO_BOOTC_STATUS", dir.join("status.json"));
+        std::env::set_var("NIZHO_UPDATE_RECORD", dir.join("none"));
+        std::fs::write(dir.join("status.json"), r#"{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","status":{"booted":{"image":{"image":{"image":"example.invalid/nizho"},"version":"44.20261221.0","imageDigest":"sha256:1"},"incompatible":false,"pinned":false,"cachedUpdate":{"version":"2","imageDigest":"sha256:2"}},"staged":null,"rollback":null}}"#).unwrap();
+        let app = adw::Application::builder().application_id("org.nizho.update.test").flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
+        app.connect_activate(move |app| {
+            build_ui(app);
+            let window = app.windows().into_iter().find(|w| w.is_visible()).expect("window");
+            let shot = |name: &str| if let Some(to) = std::env::var_os("NIZHO_TEST_SHOTS") {
+                let snapshot = gtk4::Snapshot::new();
+                gtk4::WidgetPaintable::new(Some(&window)).snapshot(&snapshot, window.width() as f64, window.height() as f64);
+                let texture = window.renderer().unwrap().render_texture(snapshot.to_node().unwrap(), None);
+                texture.save_to_png(std::path::Path::new(&to).join(name)).unwrap();
+            };
+            settle();
+            find(window.upcast_ref(), "Download update").expect("button").emit_clicked();
+            settle();
+            shot("1-downloading.png");
+            assert!(has_words(window.upcast_ref(), operation::Operation::Upgrade.working()));
+            assert!(has_words(window.upcast_ref(), "layers needed: 6"));
+            assert!(!has_words(window.upcast_ref(), operation::GETTING_READY));
+            assert!(shown_bar(window.upcast_ref()));
+            std::fs::write(dir.join("go"), "").unwrap();
+            settle();
+            shot("2-getting-ready.png");
+            assert!(has_words(window.upcast_ref(), operation::GETTING_READY));
+            assert!(!has_words(window.upcast_ref(), "Downloading") && !has_words(window.upcast_ref(), operation::READY));
+            assert!(shown_bar(window.upcast_ref()));
+            // Less motion, chosen while it works.
+            std::fs::write(dir.join("config/kdeglobals"), "[KDE]\nAnimationDurationFactor=0\n").unwrap();
+            nizho_shell_common::motion::apply();
+            settle();
+            assert!(!shown_bar(window.upcast_ref()), "it still moves");
+            if std::env::var_os("NIZHO_TEST_SHOTS").is_some() {
+                // Only for the picture: the minutes need a minute.
+                for _ in 0..100 { settle(); }
+                shot("3-less-motion.png");
+                assert!(has_words(window.upcast_ref(), "Still working, 1 minute so far"));
+            }
+            std::fs::write(dir.join("end"), "").unwrap();
+            settle();
+            assert!(has_words(window.upcast_ref(), "It didn't work"));
+            window.destroy();
         });
         app.run_with_args::<&str>(&[]);
     }
