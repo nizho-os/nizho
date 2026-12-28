@@ -63,6 +63,9 @@ pub struct Disk {
     /// A file system, LVM or LUKS signature on the whole disk (no partition table).
     #[serde(default)]
     pub fs: Option<String>,
+    /// Bytes per sector: what the backend's `start` and `size` of a partition count in.
+    #[serde(default)]
+    pub sector: Option<u64>,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -90,6 +93,12 @@ impl Disk {
     /// The largest free area between the partitions (GPT, 1 MiB steps), in bytes.
     pub fn largest_gap(&self) -> u64 {
         self.gaps.iter().filter_map(|g| g["size"].as_u64()).max().unwrap_or(0)
+    }
+
+    /// The size of one of its partitions, in bytes.
+    pub fn part_size(&self, node: &str) -> Option<u64> {
+        let p = self.partitions.iter().find(|p| p["node"] == node)?;
+        Some(p["size"].as_u64()? * self.sector?)
     }
 
     /// One of its EFI partitions holds Windows' start files: Windows starts from this disk. An

@@ -100,8 +100,7 @@ pub fn disk_view(p: &Plan) -> DiskView {
             let shared = p.esp_node.as_deref();
             let start = match shared {
                 Some(node) => {
-                    let size = p.disk.partitions.iter().find(|x| x["node"] == node).and_then(|x| x["size"].as_u64());
-                    let size = size.map(|s| format!(" ({})", gb(s * 512))).unwrap_or_default();
+                    let size = p.disk.part_size(node).map(|s| format!(" ({})", gb(s))).unwrap_or_default();
                     let windows = if windows { "Windows’ own start files are left alone. " } else { "" };
                     format!("Uses the small start partition that is there{size} too, and adds about 8 MB. {windows}The spare start file (EFI\\BOOT\\BOOTX64.EFI) can become Nizho’s.")
                 }
@@ -552,7 +551,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "mode": mode, "encrypt": true, "entry_label": "Nizho", "warnings": [], "review": [], "rows": rows,
             "esp_node": shared.then_some("/dev/nvme0n1p1"),
-            "disk": {"path": "/dev/nvme0n1", "size_bytes": 512_000_000_000u64, "has_windows": true, "esps": [{"node": "/dev/nvme0n1p1", "has_windows_boot": true}], "partitions": [
+            "disk": {"path": "/dev/nvme0n1", "size_bytes": 512_000_000_000u64, "sector": 512, "has_windows": true, "esps": [{"node": "/dev/nvme0n1p1", "has_windows_boot": true}], "partitions": [
                 part("/dev/nvme0n1p1", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "vfat", 204_800),
                 part("/dev/nvme0n1p2", "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "", 32_768),
                 part("/dev/nvme0n1p3", "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "ntfs", 576_716_800),
@@ -574,6 +573,35 @@ mod tests {
         assert!(own.lines[0].1.contains("the EFI system partition") && own.lines[1].1.starts_with("Nizho makes its own small start partition (512 MB)."));
         let erased = disk_view(&planned("erase", false));
         assert!(erased.bar.iter().all(|b| b.0 != Seg::Kept) && erased.keeps == "Nothing stays");
+    }
+
+    /// The same disk with sectors of 512 and of 4096 bytes: the table sfdisk reads and what repart 259.10 plans.
+    #[test]
+    fn a_disk_with_4096_byte_sectors_has_the_same_sizes() {
+        let view = |sector: Option<u64>, table: &str, rows: &str| {
+            let table: serde_json::Value = serde_json::from_str(table).unwrap();
+            let rows: serde_json::Value = serde_json::from_str(rows).unwrap();
+            let p: Plan = serde_json::from_value(serde_json::json!({
+                "mode": "free", "encrypt": true, "entry_label": "Nizho", "warnings": [], "review": [], "rows": rows, "esp_node": "/dev/vda1",
+                "disk": {"path": "/dev/vda", "size_bytes": 80u64 << 30, "sector": sector, "has_windows": true,
+                    "esps": [{"node": "/dev/vda1", "has_windows_boot": true}], "partitions": table["partitiontable"]["partitions"]}
+            }))
+            .unwrap();
+            disk_view(&p)
+        };
+        macro_rules! recorded {
+            ($n:literal, $what:literal) => {
+                include_str!(concat!("../../../nizho-install/tests/fixtures/esp-", $n, ".", $what, ".json"))
+            };
+        }
+        let large = |sector| view(sector, recorded!("win260-4k", "sfdisk"), recorded!("win260-4k", "repart"));
+        let v = large(Some(4096));
+        assert!(v.lines[1].1.starts_with("Uses the small start partition that is there (260 MB) too"), "{}", v.lines[1].1);
+        assert_eq!((v.keeps.as_str(), v.uses.as_str()), ("Windows keeps 25.3 GB", "Nizho uses 54.7 GB"));
+        let small = view(Some(512), recorded!("win260", "sfdisk"), recorded!("win260", "repart"));
+        assert_eq!((&v.keeps, &v.uses, &v.lines), (&small.keeps, &small.uses, &small.lines));
+        // Without the sector size no size is said, rather than a wrong one.
+        assert!(large(None).lines[1].1.starts_with("Uses the small start partition that is there too"));
     }
 
     fn after<'a>(step: Option<&'a str>, mode: &'a str) -> Failure<'a> {
