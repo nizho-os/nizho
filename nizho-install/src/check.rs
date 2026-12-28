@@ -350,13 +350,17 @@ fn disk_item(d: &Disk) -> Option<Item> {
         Some(_) => "partition table of another kind",
         None => "no partition table found",
     };
-    let what = format!(
-        "{}{}, {}{}.",
-        table[..1].to_uppercase(),
-        &table[1..],
-        count(d.partitions.len(), "partition"),
-        if d.has_windows { ", Windows found" } else { "" }
-    );
+    let what = if d.unread_gpt() {
+        "The partition table could not be read.".to_string()
+    } else {
+        format!(
+            "{}{}, {}{}.",
+            table[..1].to_uppercase(),
+            &table[1..],
+            count(d.partitions.len(), "partition"),
+            if d.has_windows { ", Windows found" } else { "" }
+        )
+    };
     if d.in_use {
         return Some(item(id, title, Status::Action, format!("{what} The system running now is on it, so the installer does not offer it."), "To install on this disk, start the computer from the Nizho USB stick."));
     }
@@ -365,6 +369,9 @@ fn disk_item(d: &Disk) -> Option<Item> {
     }
     if let Err(why) = plan::readable(d) {
         return Some(item(id, title, Status::Action, format!("{what} Nizho cannot be installed on it."), why));
+    }
+    if d.lost_gpt() {
+        return Some(item(id, title, Status::Action, format!("{what} Only an old entry for it is left, so Nizho can be installed here only by erasing the whole disk."), "Files may still be on this disk. If anything on it is needed, use another disk."));
     }
     if d.partitions.is_empty() {
         return Some(match &d.fs {
@@ -540,6 +547,22 @@ mod tests {
         let r = evaluate(&full(vec![d]));
         let i = get(&r, "disk:/dev/vdb");
         assert!(i.status == Status::Action && i.action.contains("sectors of 520 bytes"), "{i:?}");
+    }
+
+    #[test]
+    fn a_gpt_that_could_not_be_read_is_not_called_an_mbr() {
+        let mut d = win_disk();
+        d.has_windows = false;
+        d.table = Some("dos".into());
+        d.partitions.truncate(1);
+        d.partitions[0].part.ptype = "ee".into();
+        for (gone, says, does) in [(false, "Nizho cannot be installed on it", "Connect the disk directly"), (true, "only by erasing the whole disk", "use another disk")] {
+            d.gpt_gone = gone;
+            let r = evaluate(&full(vec![d.clone()]));
+            let i = get(&r, "disk:/dev/vdb");
+            assert!(i.status == Status::Action && i.detail.starts_with("The partition table could not be read.") && i.detail.contains(says) && i.action.contains(does), "{i:?}");
+            assert!(!i.detail.contains("MBR") && !i.detail.contains("1 partition"), "{i:?}");
+        }
     }
 
     #[test]

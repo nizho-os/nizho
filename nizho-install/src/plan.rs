@@ -276,6 +276,8 @@ pub fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
         Some("Windows files are on this disk. Erasing deletes them.".into())
     } else if d.has_windows {
         Some("Windows is on this disk. Erasing deletes Windows and all of its files.".into())
+    } else if d.lost_gpt() {
+        Some("The partition table of this disk could not be read: only an old entry for it is left. Windows or other files may still be on the disk, and Nizho cannot see them. Erasing deletes them.".into())
     } else if !d.partitions.is_empty() || d.fs.as_deref().is_some_and(|f| !f.is_empty()) {
         Some("Everything on this disk is deleted.".into())
     } else {
@@ -307,6 +309,9 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
         return Err(format!("This disk is {}; Nizho needs at least {}. Pick a bigger disk.", gb(d.size_bytes), gb(MIN_FREE)));
     }
     readable(d)?;
+    if d.lost_gpt() && mode != Mode::Erase {
+        return Err("The partition table of this disk could not be read: only an old entry for it is left. Files may still be on the disk, and Nizho cannot see them. Pick another disk, or erase this one if nothing on it is needed.".into());
+    }
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
@@ -972,6 +977,7 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
             }
         }
         Mode::Empty => review.push("The disk is empty.".into()),
+        Mode::Erase if d.lost_gpt() => review.push("Erases everything on this disk. What is on it could not be read.".into()),
         Mode::Erase if d.partitions.is_empty() && d.fs.as_deref().is_some_and(|f| !f.is_empty()) => review.push(erase_review_line(d.fs.as_deref().unwrap_or(""))),
         Mode::Erase => review.push(format!(
             "Erases everything on this disk: {} partition(s), {} in total.",
@@ -1605,6 +1611,15 @@ mod tests {
         assert!(made.iter().all(|(a, n)| a % 4096 == 0 && n % 4096 == 0));
     }
 
+    fn only_erase(d: &Disk) {
+        for mode in [Mode::Free, Mode::Empty] {
+            assert!(check_mode(d, mode, "fedora").unwrap_err().contains("Files may still be on the disk"));
+        }
+        assert_eq!(check_mode(d, Mode::Erase, "fedora"), Ok(()));
+        assert!(erase_warning(d, Mode::Erase).unwrap().contains("Windows or other files may still be on the disk"));
+        assert_eq!(review_for(d, Mode::Erase, true, &[], None)[1], "Erases everything on this disk. What is on it could not be read.");
+    }
+
     /// sfdisk 2.42.2 on image files. It prints the size it was told to read with, never the one the table was made with.
     #[test]
     fn a_gpt_disk_read_with_the_wrong_sector_size_is_refused_in_every_mode() {
@@ -1630,8 +1645,24 @@ mod tests {
                 assert!(why.contains("It may hold Windows") && !why.contains("convert"), "{why}");
             }
         }
+        // The same when sfdisk gives no table and only lsblk or wipefs names one.
+        for fs in ["PMBR", "gpt"] {
+            let mut d = read(include_str!("../tests/fixtures/sfdisk-gpt-gone.json"));
+            (d.table, d.partitions, d.fs) = (None, Vec::new(), Some(fs.into()));
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                assert!(check_mode(&d, mode, "fedora").unwrap_err().contains("It may hold Windows"));
+            }
+            d.gpt_gone = true;
+            only_erase(&d);
+        }
+        // Both copies of the GPT were overwritten: sfdisk says the same as for a wrong sector size.
+        let mut gone = read(include_str!("../tests/fixtures/sfdisk-gpt-gone.json"));
+        assert!(check_mode(&gone, Mode::Erase, "fedora").is_err(), "nobody has looked");
+        gone.gpt_gone = true;
+        only_erase(&gone);
         // A hybrid MBR beside a GPT that can be read, and a disk that has only an MBR: as before.
-        let hybrid = read(include_str!("../tests/fixtures/sfdisk-hybrid.json"));
+        let mut hybrid = read(include_str!("../tests/fixtures/sfdisk-hybrid.json"));
+        hybrid.fs = Some("PMBR".into());
         assert_eq!((hybrid.table.as_deref(), readable(&hybrid)), (Some("gpt"), Ok(())));
         let mut mbr = hybrid;
         mbr.table = Some("dos".into());

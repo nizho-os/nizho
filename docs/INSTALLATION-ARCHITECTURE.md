@@ -65,8 +65,8 @@ The installer is deliberately thin. Its entire contract:
 - **Volumes in use are never stopped by the installer.** It refuses a disk whose LVM volumes or RAID sets
   are in use and writes nothing to it; stopping them first is up to the person.
 - **Partition tables count in sectors.** The installer accepts disks with sectors of 512 or 4096 bytes and refuses
-  any other size, and a disk with a GPT that it cannot read. A table made with one size cannot be read with the
-  other: a disk set up through a USB adapter that reports 4096 bytes does not start once it is connected in a way
+  any other size, and a disk with a GPT that it cannot read. When only the old MBR entry of a GPT is left, it can
+  erase the whole disk and warns that files may still be on it. A table made with one size cannot be read with the other: a disk set up through a USB adapter that reports 4096 bytes does not start once it is connected in a way
   that reports 512, and the reverse. Installs on 4096-byte sectors have been tried only in part, in a virtual machine.
 - **No plumbing vocabulary in the UI.** Users never see the words qcow2,
   raw, bootc, osbuild, ostree, or composefs. The user journey is:

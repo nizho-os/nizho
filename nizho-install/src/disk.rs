@@ -260,6 +260,9 @@ pub struct Disk {
     /// Bytes per sector: what the partitions' `start` and `size` count in. 0 when it is not known.
     #[serde(default)]
     pub sector: u64,
+    /// Only for a disk that says it has a GPT which sfdisk could not read: neither copy of it was found.
+    #[serde(default)]
+    pub gpt_gone: bool,
 }
 
 impl Disk {
@@ -272,10 +275,22 @@ impl Disk {
             all().any(|f| f == "LVM2_member").then_some("LVM")
         }
     }
-    /// An MBR with a partition of type ee says that the disk has a GPT; sfdisk shows it only when it could not read
-    /// the GPT. So it is for a disk set up through an adapter that uses another sector size.
+    /// The disk says that it has a GPT, and sfdisk could not read one: an MBR with a partition of type ee, or no table
+    /// and a GPT found by lsblk or wipefs.
+    pub fn unread_gpt(&self) -> bool {
+        match self.table.as_deref() {
+            Some("dos") => self.partitions.iter().any(|p| p.part.ptype.eq_ignore_ascii_case("ee")),
+            None => matches!(self.fs.as_deref(), Some("PMBR" | "gpt")),
+            _ => false,
+        }
+    }
+    /// The GPT is there, or nobody could look. So it is for a disk set up through an adapter that uses another sector size.
     pub fn hidden_gpt(&self) -> bool {
-        self.table.as_deref() == Some("dos") && self.partitions.iter().any(|p| p.part.ptype.eq_ignore_ascii_case("ee"))
+        self.unread_gpt() && !self.gpt_gone
+    }
+    /// Only the old MBR is left of the GPT.
+    pub fn lost_gpt(&self) -> bool {
+        self.unread_gpt() && self.gpt_gone
     }
     pub fn largest_gap(&self) -> Option<&Gap> {
         self.gaps.iter().max_by_key(|g| g.size)
@@ -468,6 +483,27 @@ pub fn current_serial(path: &str) -> Option<String> {
     norm_serial(Some(&o))
 }
 
+/// Whether neither copy of a GPT starts where it would with sectors of 512 or of 4096 bytes: in the second sector and
+/// in the last. False when the disk could not be read.
+fn no_gpt_header(path: &str, size: u64) -> bool {
+    use std::os::unix::fs::FileExt;
+    let look = || -> std::io::Result<bool> {
+        let disk = std::fs::File::open(path)?;
+        for at in [512, 4096, size.saturating_sub(4096), size.saturating_sub(512)] {
+            let mut head = [0; 8];
+            disk.read_exact_at(&mut head, at)?;
+            if &head == b"EFI PART" {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    look().unwrap_or_else(|e| {
+        run::log(&format!("could not look for a GPT on {path}: {e}"));
+        false
+    })
+}
+
 /// Reads every disk Nizho could be installed on.
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
@@ -499,6 +535,7 @@ pub fn probe() -> Result<Vec<Disk>, String> {
         } else {
             disk.fs = d.fstype;
         }
+        disk.gpt_gone = disk.unread_gpt() && no_gpt_header(&d.path, disk.size_bytes);
         disks.push(disk);
     }
     Ok(disks)
@@ -580,6 +617,7 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         fingerprint,
         fs: None,
         sector: sector_of(log_sec, table.as_ref()),
+        gpt_gone: false,
     };
     disk.room = crate::plan::room_needed(&disk);
     disk
@@ -732,6 +770,31 @@ pub mod testfx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gpt_is_looked_for_at_both_ends_and_with_both_sector_sizes() {
+        use std::os::unix::fs::FileExt;
+        let path = std::env::temp_dir().join(format!("nizho-gpt-{}", std::process::id()));
+        let name = path.to_str().unwrap();
+        let size = 80 << 30;
+        let with = |at: Option<u64>| {
+            let f = std::fs::File::create(&path).unwrap();
+            f.set_len(size).unwrap();
+            if let Some(at) = at {
+                f.write_all_at(b"EFI PART", at).unwrap();
+            }
+            no_gpt_header(name, size)
+        };
+        // Where windows-disk.sh's disks have them: 512 and 85899345408 with 512, 4096 and 85899341824 with 4096.
+        for at in [512, 4096, 85899341824, 85899345408] {
+            assert!(!with(Some(at)), "{at}");
+        }
+        assert!(with(None));
+        // Not read to the end, or not at all: not said to be gone.
+        assert!(!no_gpt_header(name, size + 4096));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!no_gpt_header(name, size));
+    }
 
     #[test]
     fn windows_is_known_by_its_partition_types() {
