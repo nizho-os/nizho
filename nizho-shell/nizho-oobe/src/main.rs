@@ -18,7 +18,7 @@
 // NIZHO_OOBE_SHOT=<file.png> (preview only) renders the window to a PNG and
 // quits.
 
-use nizho_shell_common::{a11y, motion, BrowserSandbox, DiskUnlock, DnsStatus, SandboxStatus};
+use nizho_shell_common::{a11y, announce, motion, BrowserSandbox, DiskUnlock, DnsStatus, SandboxStatus};
 use gtk4::cairo;
 use gtk4::gio;
 use gtk4::glib;
@@ -474,13 +474,6 @@ fn page(title: &gtk4::Label, sub: &gtk4::Label, body: &impl IsA<gtk4::Widget>) -
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&clamp)
         .build()
-}
-
-/// Tells a screen reader, without moving the focus.
-fn announce(from: &impl IsA<gtk4::Widget>, text: &str) {
-    if let Some(root) = from.root() {
-        root.announce(text, gtk4::AccessibleAnnouncementPriority::Medium);
-    }
 }
 
 /// Reveals `text` in `l` as if decrypting it: every letter starts as

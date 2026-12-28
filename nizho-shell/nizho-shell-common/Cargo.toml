@@ -12,7 +12,7 @@ gtk = ["dep:gtk4"]
 adw = ["gtk", "dep:libadwaita"]
 
 [dependencies]
-gtk4 = { version = "0.9", optional = true }
+gtk4 = { version = "0.9", features = ["v4_14"], optional = true }
 libadwaita = { version = "0.7", optional = true }
 
 [[example]]

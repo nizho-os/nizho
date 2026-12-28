@@ -1043,7 +1043,7 @@ impl Wifi {
     }
 
     fn announce(&self, words: &str) {
-        self.inner.panel.widget().announce(words, gtk4::AccessibleAnnouncementPriority::Medium);
+        nizho_shell_common::announce(self.inner.panel.widget(), words);
     }
 
     pub fn render(&self) {

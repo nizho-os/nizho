@@ -399,7 +399,7 @@ impl Page {
         let row = &self.rows[at];
         row.say.set(say);
         row.said.set_label(words);
-        row.said.announce(words, gtk4::AccessibleAnnouncementPriority::Medium);
+        nizho_shell_common::announce(&row.said, words);
         self.draw(at);
     }
 

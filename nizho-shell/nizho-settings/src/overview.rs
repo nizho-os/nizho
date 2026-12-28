@@ -786,7 +786,7 @@ impl Overview {
 
     fn say(&self, words: &str) {
         self.inner.known.borrow_mut().said = Some(words.into());
-        self.inner.root.announce(words, gtk4::AccessibleAnnouncementPriority::Medium);
+        nizho_shell_common::announce(&self.inner.root, words);
         self.render();
     }
 

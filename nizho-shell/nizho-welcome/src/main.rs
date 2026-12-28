@@ -378,7 +378,7 @@ impl Ui {
         if matches!(size, Size::Known { .. } | Size::Unknown | Size::Full { .. } | Size::NoAnswer) {
             let first = trouble.map_or(first.clone(), |head| format!("{head} {first}"));
             if *self.said.borrow() != first {
-                self.size_line.announce(&first, gtk4::AccessibleAnnouncementPriority::Medium);
+                nizho_shell_common::announce(&self.size_line, &first);
                 self.said.replace(first);
             }
         } else {
