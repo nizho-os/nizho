@@ -326,6 +326,9 @@ COPY convert/nizho-convert /usr/bin/nizho-convert
 COPY convert/tmpfiles/nizho-convert.conf /usr/share/user-tmpfiles.d/nizho-convert.conf
 COPY apps/nizho-install /usr/bin/nizho
 COPY apps/apps.json /usr/share/nizho/apps.json
+COPY apps/first-apps.json /usr/share/nizho/first-apps.json
+COPY apps/first-apps-icons/ /usr/share/nizho/first-apps-icons/
+COPY apps/first-apps-licences/ /usr/share/licenses/nizho-first-apps/
 # nizho-backup: encrypted backups of your files, to a drive you choose. nizho-import brings
 # personal files in from a Windows or macOS drive. nizho-hwreport prints a privacy-first
 # hardware report for testers. None of them send anything over the network. This stage is

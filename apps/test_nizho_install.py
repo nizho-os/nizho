@@ -1,12 +1,15 @@
 import contextlib
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import re
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -972,6 +975,72 @@ class Queue(unittest.TestCase):
                              ("error: While fetching: [6] Could not resolve hostname", "network"),
                              ("nizho: Flathub didn't answer in time.", "network"), ("error: GPG verification failed", "other"), ("", "other")):
             self.assertEqual(nizho._reason(message), why, message)
+
+
+class FirstApps(unittest.TestCase):
+    """The twelve apps of the first window, their icons and the licences that go with them."""
+
+    ORDER = ["org.videolan.VLC", "org.gimp.GIMP", "org.kde.krita", "org.inkscape.Inkscape", "com.obsproject.Studio", "com.usebottles.bottles",
+             "com.vscodium.codium", "com.github.jeromerobert.pdfarranger", "org.keepassxc.KeePassXC", "org.audacityteam.Audacity",
+             "com.github.johnfactotum.Foliate", "de.haeckerfelix.Shortwave"]
+    ICONS = os.path.join(HERE, "first-apps-icons")
+    LICENCES = os.path.join(HERE, "first-apps-licences")
+    TEXTS = {"GPL-2.0-or-later": "GPL-2.0.txt", "GPL-3.0-only": "GPL-3.0.txt", "GPL-3.0-or-later": "GPL-3.0.txt",
+             "LGPL-2.0-only": "LGPL-2.0.txt", "CC-BY-SA-4.0": "CC-BY-SA-4.0.txt", "MIT": "VSCodium-MIT.txt"}
+
+    def read(self, *path):
+        with open(os.path.join(HERE, *path), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_twelve_listed_apps_in_order_with_a_short_purpose(self):
+        first = self.read("first-apps.json")
+        self.assertEqual([a["id"] for a in first], self.ORDER)
+        listed = {a["id"] for a in self.read("apps.json")}
+        self.assertEqual([i for i in self.ORDER if i not in listed], [])
+        banned = re.compile(r"full compatib|fully compatible|100%|drop-in|perfect|identical|exactly like|best |free of|secure|safe|private|protect", re.I)
+        for a in first:
+            self.assertEqual(set(a), {"id", "purpose", "icon"})
+            self.assertLessEqual(len(a["purpose"]), 20, a["id"])
+            self.assertFalse(a["purpose"].endswith("."), a["id"])
+            self.assertIsNone(banned.search(a["purpose"]), a["id"])
+
+    def test_every_icon_has_one_source_line_its_checksum_and_a_licence(self):
+        icons = [a["icon"] for a in self.read("first-apps.json") if a["icon"]]
+        sources = self.read("first-apps-icons", "sources.json")
+        self.assertEqual(sorted(s["file"] for s in sources), sorted(icons))
+        self.assertEqual(sorted(os.listdir(self.ICONS)), sorted(icons + ["sources.json"]))
+        for a in self.read("first-apps.json"):
+            if a["icon"]:
+                self.assertEqual(os.path.splitext(a["icon"])[0], a["id"])
+        for s in sources:
+            with open(os.path.join(self.ICONS, s["file"]), "rb") as f:
+                self.assertEqual(hashlib.sha256(f.read()).hexdigest(), s["sha256"], s["file"])
+            self.assertRegex(s["commit"], r"^[0-9a-f]{40}$")
+            self.assertTrue(all(s[k] for k in ("repository", "path", "stated")), s["file"])
+            for licence in s["licence"].split(" and "):
+                self.assertIn(licence, self.TEXTS, s["file"])
+                self.assertGreater(os.path.getsize(os.path.join(self.LICENCES, self.TEXTS[licence])), 500, licence)
+
+    def test_the_icons_are_plain_pictures_and_small(self):
+        for name in os.listdir(self.ICONS):
+            with open(os.path.join(self.ICONS, name), "rb") as f:
+                data = f.read()
+            if name.endswith(".png"):
+                self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", name)
+                self.assertGreaterEqual(min(struct.unpack(">II", data[16:24])), 128, name)
+            elif name.endswith(".svg"):
+                text = data.decode()
+                self.assertIsNone(re.search(r"<script|<image|<foreignObject|<!ENTITY|@import|\son\w+\s*=", text, re.I), name)
+                for target in re.findall(r"""(?:\shref|xlink:href)\s*=\s*["']([^"']*)|url\(\s*["']?([^)"']*)""", text):
+                    self.assertTrue("".join(target).startswith("#"), f"{name}: {target}")
+        self.assertLess(sum(os.path.getsize(os.path.join(self.ICONS, n)) for n in os.listdir(self.ICONS)), 400_000)
+
+    def test_the_image_gets_the_list_the_icons_and_the_licences(self):
+        with open(os.path.join(HERE, "..", "Containerfile")) as f:
+            image = f.read()
+        for line in ("COPY apps/first-apps.json /usr/share/nizho/first-apps.json", "COPY apps/first-apps-icons/ /usr/share/nizho/first-apps-icons/",
+                     "COPY apps/first-apps-licences/ /usr/share/licenses/nizho-first-apps/"):
+            self.assertIn(line + "\n", image)
 
 
 class ShippedRemote(unittest.TestCase):

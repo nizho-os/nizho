@@ -124,5 +124,17 @@
     "name": "PDF Arranger",
     "about": "Merges, splits, rotates and reorders pages of PDF files.",
     "category": "Office"
+  },
+  {
+    "id": "com.github.johnfactotum.Foliate",
+    "name": "Foliate",
+    "about": "Reads e-books.",
+    "category": "Office"
+  },
+  {
+    "id": "de.haeckerfelix.Shortwave",
+    "name": "Shortwave",
+    "about": "Plays radio stations from the internet.",
+    "category": "Media"
   }
 ]
