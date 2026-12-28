@@ -372,7 +372,7 @@ mod tests {
     #[test]
     #[ignore = "needs zbarimg"]
     fn a_decoder_reads_the_code_back() {
-        for (name, password) in [("Kaveri-5G", "blue7lotus2pond"), (r#"a;b,c:d\e"f"#, r#"p;,:\" q "#), ("மலர் இல்லம் 5G", "கடவுச்சொல் 123")] {
+        for (name, password) in [("Home-5G", "blue7lotus2pond"), (r#"a;b,c:d\e"f"#, r#"p;,:\" q "#), ("மலர் இல்லம் 5G", "கடவுச்சொல் 123")] {
             let text = code_text(&network(name, Security::Wpa), Some(password));
             let code = encode(&text).unwrap();
             let side = (code.size() + 2 * QUIET) * SQUARE;

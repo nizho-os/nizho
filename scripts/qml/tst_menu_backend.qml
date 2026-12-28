@@ -153,7 +153,7 @@ TestCase {
         var n = createTemporaryObject(networkC, this)
         compare(n.hasWifi, true)
         compare(n.wifiOn, true)
-        tryCompare(n, "wifiName", "Kaveri-5G")
+        tryCompare(n, "wifiName", "Home-5G")
         compare(n.strength, 82)
         compare(n.wired, false)
         n.setWifi(false)

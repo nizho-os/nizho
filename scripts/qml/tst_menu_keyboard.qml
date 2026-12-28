@@ -56,7 +56,7 @@ TestCase {
     function test_focus_starts_on_the_first_tile() {
         var menu = make()
         menu.focusFirst(true)
-        compare(focused().label, "Wi-Fi: Kaveri-5G")
+        compare(focused().label, "Wi-Fi: Home-5G")
         verify(focused().visualFocus, "opened by keyboard: the ring shows")
         menu.focusFirst(false)
         verify(!focused().visualFocus, "opened by pointer: no ring")
@@ -135,10 +135,10 @@ TestCase {
             sound: createTemporaryObject(soundC, test), battery: createTemporaryObject(batteryC, test) })
         bar.sound.setPercent(64)
         compare(bar.Accessible.name, "Quick settings")
-        compare(bar.Accessible.description, "Wi-Fi: Kaveri-5G. Volume 64%. Battery 72%")
+        compare(bar.Accessible.description, "Wi-Fi: Home-5G. Volume 64%. Battery 72%")
         bar.caps = true
         bar.layoutCode = "TA"
         bar.sound.toggleMute()
-        compare(bar.Accessible.description, "Wi-Fi: Kaveri-5G. Sound muted. Battery 72%. Caps Lock on. Keyboard layout TA")
+        compare(bar.Accessible.description, "Wi-Fi: Home-5G. Sound muted. Battery 72%. Caps Lock on. Keyboard layout TA")
     }
 }

@@ -257,7 +257,7 @@ mod tests {
         let mut words = Vec::new();
         shown(shell.widget().upcast_ref(), &mut words);
         assert_eq!(words.iter().filter(|w| w.starts_with("Share")).count(), 1, "one title: {words:?}");
-        assert_eq!(words.iter().filter(|w| *w == "Kaveri-5G").count(), 1, "{words:?}");
+        assert_eq!(words.iter().filter(|w| *w == "Home-5G").count(), 1, "{words:?}");
         assert_eq!(found("wifi"), ["Wi-Fi"]);
         opens(&shell, "Wi-Fi", "Wi-Fi");
         opens(&shell, "Bluetooth", "Bluetooth");
@@ -368,7 +368,7 @@ mod tests {
         choose("Banyan-5G");
         button(&root, "Connect").emit_clicked();
         settle();
-        choose("Kaveri-5G");
+        choose("Home-5G");
         button(&root, "Disconnect").emit_clicked();
         settle();
         assert_eq!(calls(&backend.calls, "read"), ["connect /p/2", "disconnect"]);

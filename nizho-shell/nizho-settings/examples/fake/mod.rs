@@ -178,14 +178,14 @@ impl PrivacyBackend for Privacy {
         let _ = to.send(StateUpdate::EnforceResult(Err("this is a preview".into())));
     }
     fn network(&self) -> (Option<String>, String) {
-        (Some("Kaveri-5G".into()), "dns.quad9.net".into())
+        (Some("Home-5G".into()), "dns.quad9.net".into())
     }
     fn choose_dns(&self, _: DnsMode, _: &str) -> Result<(), String> {
         Err("This is a preview.".into())
     }
     fn values(&self, key: &str) -> Vec<(String, String)> {
         let lines: &[(&str, &str)] = match key {
-            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Kaveri-5G"), ("Networks allowed to use unencrypted DNS", "None")],
+            "dns" => &[("Server Nizho sets", "dns.quad9.net"), ("Protocol Nizho sets", "DNS over TLS"), ("Connection in use", "Home-5G"), ("Networks allowed to use unencrypted DNS", "None")],
             "mac" => &[("Wi-Fi, address in use", "02:00:5E:10:20:30"), ("Wi-Fi, the card's own", "00:00:5E:00:53:01")],
             "hostname" => &[("Saved name", "nizho"), ("Name in use", "nizho")],
             "ipv6" => &[("New connections", "Temporary address preferred"), ("Wi-Fi (wlan0)", "Temporary address preferred")],
@@ -295,7 +295,7 @@ pub struct Share;
 
 impl Share {
     pub fn network(view: &str) -> Network {
-        let name = if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Kaveri-5G" };
+        let name = if view == "long" { "மலர் இல்லம் மாடி வீடு 5G" } else { "Home-5G" };
         let security = if view == "open" { Security::Open } else { Security::Wpa };
         Network { uuid: view.into(), name: name.into(), security, hidden: false }
     }

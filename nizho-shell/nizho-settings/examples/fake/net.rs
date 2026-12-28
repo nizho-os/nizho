@@ -42,7 +42,7 @@ impl Wifi {
     pub fn read_now(&self) -> Read {
         let off = self.view == "off";
         let networks = if off { Vec::new() } else { vec![
-            Self::network("Kaveri-5G", 82, Security::Psk, true, Some("/p/1")),
+            Self::network("Home-5G", 82, Security::Psk, true, Some("/p/1")),
             Self::network("Banyan-5G", 74, Security::Psk, false, Some("/p/2")),
             Self::network("Filter Kaapi Guest", 68, Security::Open, false, None),
             Self::network("Hostel Block C", 52, Security::Psk, false, None),
@@ -55,7 +55,7 @@ impl Wifi {
         Read {
             listing: (self.view != "no-adapter").then(|| Listing { networks, wifi_off: off, portal: self.view == "portal" }),
             saved: (self.view != "nosaved").then(|| vec![
-                saved("1", "Kaveri-5G", false, true, !off),
+                saved("1", "Home-5G", false, true, !off),
                 saved("2", "Banyan-5G", false, false, false),
                 saved("3", "Wired connection 1", true, false, false),
                 saved("4", "Old Library", false, false, false),
