@@ -407,9 +407,9 @@ impl Machine for Computer {
     }
 }
 
-/// Why a disk that is in use is not written, and what the person can do. The live system can start LVM
-/// and RAID by itself each time the stick starts, so for them a restart is not what is advised.
-fn in_use(disk: &str, m: &dyn Machine) -> String {
+/// Why a disk that is in use is refused, and what the person can do. `so` is what follows from it.
+/// Volumes that are in use are never stopped here: something in this session uses them.
+fn in_use(disk: &str, m: &dyn Machine, so: &str) -> String {
     let on_it = m.run("lsblk", &["-nro", "TYPE,NAME,MOUNTPOINTS", disk]).map(|o| o.stdout).unwrap_or_default();
     log(&format!("{disk} is in use:\n{}", on_it.trim_end()));
     let kind = |k: &str| on_it.lines().any(|l| l.starts_with(k));
@@ -418,9 +418,29 @@ fn in_use(disk: &str, m: &dyn Machine) -> String {
     } else if kind("lvm") {
         "LVM"
     } else {
-        return format!("{disk} is in use, so nothing was written. Restart from the stick and try again.");
+        return format!("{disk} is in use, so {so}. Restart from the stick and try again.");
     };
-    format!("{disk} holds {what} volumes that are in use, so nothing was written. Nizho cannot install on this disk while they are on it. Pick another disk, or first remove the {what} volumes with the system that made them.")
+    // The live system does not start them by itself (system/installer/live/Containerfile).
+    format!("{disk} holds {what} volumes that are in use, so {so}. Restart from the stick and try again. If they are in use again, pick another disk.")
+}
+
+/// For the plan of an install that takes the whole disk: a disk that is in use is refused when it is
+/// picked, not only after everything has been typed in. Nothing is changed.
+pub fn not_in_use(disk: &str) -> Result<(), String> {
+    can_be_taken(disk, &Computer)
+}
+
+fn can_be_taken(disk: &str, m: &dyn Machine) -> Result<(), String> {
+    for n in 0..5 {
+        if n > 0 {
+            // Another plan, or a mount that just ended, can hold the disk for a moment.
+            m.pause();
+        }
+        if m.unused(disk) {
+            return Ok(());
+        }
+    }
+    Err(in_use(disk, m, "it cannot be erased now"))
 }
 
 /// Makes the kernel drop the old partitions of a disk that is about to be erased. The disk itself is
@@ -443,7 +463,7 @@ fn let_go(disk: &str, m: &dyn Machine) -> Result<(), String> {
     if m.parts(disk).is_empty() && m.unused(disk) {
         return Ok(());
     }
-    Err(in_use(disk, m))
+    Err(in_use(disk, m, "nothing was written"))
 }
 
 /// Gives the kernel the partitions back that are on the disk, after an install that stopped: without
@@ -472,7 +492,7 @@ fn start_writing(p: &Plan, m: &dyn Machine, say: impl FnOnce(&str)) -> Result<()
     if p.mode == Mode::Free {
         // Partitions beside the free space may be in use; the whole disk may not.
         if !m.holders(path).is_empty() {
-            return Err(in_use(path, m));
+            return Err(in_use(path, m, "nothing was written"));
         }
         return begin_writing(&p.disk, m.now(path), say);
     }
@@ -1246,11 +1266,26 @@ mod tests {
             for lsblk in ["disk vdb \ncrypt luks-1 /mnt\n", "disk vdb /run/media/data\n"].into_iter().take(if mode == "free" { 1 } else { 2 }) {
                 assert_eq!(refused(&Kernel::whole(lsblk), mode), RESTART, "{mode}");
             }
-            // The stick can start these by itself each time: a restart is not advised.
+            // LVM and RAID are named: nothing else on the screen says why the disk is in use.
             for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID"), ("disk vdb \nraid1 md127 \nlvm vg-root \n", "RAID")] {
                 let why = refused(&Kernel::whole(lsblk), mode);
-                assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so nothing was written.")) && !why.contains("Restart"), "{mode}: {why}");
+                assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so nothing was written. Restart from the stick")) && why.ends_with("pick another disk."), "{mode}: {why}");
             }
+        }
+    }
+
+    #[test]
+    fn a_disk_in_use_is_refused_when_it_is_picked() {
+        let k = Kernel::windows();
+        assert_eq!(super::can_be_taken("/dev/vdb", &k), Ok(()));
+        assert!(k.ran.borrow().is_empty(), "a free disk is only looked at");
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(super::can_be_taken("/dev/vdb", &k).unwrap_err(), "/dev/vdb is in use, so it cannot be erased now. Restart from the stick and try again.");
+        // Its partitions stay with the kernel: nothing is changed for a plan.
+        assert_eq!((k.told(), k.parts.borrow().len()), (0, 4));
+        for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID")] {
+            let why = super::can_be_taken("/dev/vdb", &Kernel::whole(lsblk)).unwrap_err();
+            assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so it cannot be erased now.")), "{why}");
         }
     }
 

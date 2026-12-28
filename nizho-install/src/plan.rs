@@ -660,6 +660,9 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to. If it was unplugged, plug it in, then go back and read the disks again.", req.disk)))?;
     let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(image_err)? } else { String::new() };
     check_mode(&d, req.mode, &vendor).map_err(r)?;
+    if req.mode != Mode::Free {
+        crate::apply::not_in_use(&d.path).map_err(r)?;
+    }
 
     let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };

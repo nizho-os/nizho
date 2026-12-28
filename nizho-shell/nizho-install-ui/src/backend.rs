@@ -41,6 +41,9 @@ pub struct Disk {
     pub size_bytes: u64,
     #[serde(default)]
     pub partitions: Vec<serde_json::Value>,
+    /// What is on the disk directly, not in a partition (LVM, RAID, a filesystem).
+    #[serde(default)]
+    pub fs: Option<String>,
     #[serde(default)]
     pub has_windows: bool,
     #[serde(default)]
@@ -455,7 +458,8 @@ pub struct Choice {
 
 /// The choices for one disk, from the probe and the backend's answer for each mode.
 /// A disk that holds the running system gives none. Refused modes are dropped, except
-/// "next to Windows", whose refusal says how to make room.
+/// "next to Windows", whose refusal says how to make room, and a disk that is in use: without the
+/// reason it would only be missing.
 pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Plan>) -> Vec<Choice> {
     if d.in_use {
         return vec![];
@@ -493,19 +497,24 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
         }),
         _ => {}
     }
-    if let Said::Ok(_) = empty {
+    let used = |s: &Said<Plan>| match s {
+        // apply.rs: "… in use, so it cannot be erased now. …"
+        Said::Refused(why) if why.contains(" in use, so ") => Some(why.clone()),
+        _ => None,
+    };
+    if matches!(empty, Said::Ok(_)) || used(empty).is_some() {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "empty",
             title: "Use this empty disk".into(),
             disk_line: disk_line.clone(),
             sub: "The whole disk is used for Nizho.".into(),
-            refused: None,
+            refused: used(empty),
             warnings: warnings(empty),
             destructive: false,
         });
     }
-    if let (Said::Ok(_), false) = (erase, d.partitions.is_empty()) {
+    if (matches!(erase, Said::Ok(_)) || used(erase).is_some()) && !(d.partitions.is_empty() && d.fs.is_none()) {
         out.push(Choice {
             disk: d.path.clone(),
             mode: "erase",
@@ -513,7 +522,7 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
             disk_line: disk_line.clone(),
             // The backend's warning names Windows when it is on the disk.
             sub: "Deletes everything on this disk, then installs Nizho on all of it.".into(),
-            refused: None,
+            refused: used(erase),
             warnings: warnings(erase),
             destructive: true,
         });
@@ -641,6 +650,22 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_in_use_is_shown_with_the_reason() {
+        let no = |why: &str| Said::Refused(why.to_string());
+        let used = "/dev/vdb holds LVM volumes that are in use, so it cannot be erased now. Restart from the stick and try again. If they are in use again, pick another disk.";
+        let lvm = Disk { fs: Some("LVM2_member".into()), ..disk(false, 0, 0) };
+        let c = choices(&lvm, &no("no gpt"), &no("This disk is not empty"), &no(used));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.as_deref())).collect::<Vec<_>>(), [("erase", Some(used))]);
+        // Not in use: the old volumes can be erased, and the disk is not called empty.
+        let c = choices(&lvm, &no("no gpt"), &no("This disk is not empty"), &plan(77 * GIB));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.is_some(), c.destructive)).collect::<Vec<_>>(), [("erase", false, true)]);
+        let c = choices(&disk(false, 0, 0), &no("no gpt"), &no(used), &no(used));
+        assert_eq!(c.iter().map(|c| (c.mode, c.refused.is_some())).collect::<Vec<_>>(), [("empty", true)]);
+        // Any other refusal gives no card, as before.
+        assert!(choices(&disk(false, 2, 0), &no("no gpt"), &no("has partitions"), &no("This disk is 8.0 GB; Nizho needs at least 40.0 GB.")).is_empty());
+    }
+
+    #[test]
     fn running_system_disk_offers_nothing() {
         let mut d = disk(true, 4, 50 * GIB);
         d.in_use = true;
@@ -708,8 +733,7 @@ mod tests {
             let (_, next) = after_failure(gone, Some("partition"), mode, true, false);
             assert!(next[1].contains("treat what was on it as gone") && next[2].starts_with("To restart") && !next.concat().contains("try the same disk"), "{next:?}");
         }
-        // LVM can start again with the stick: another disk is what is left to choose.
-        let (_, next) = after_failure("/dev/sdb holds LVM volumes that are in use, so nothing was written.", Some("check"), "erase", true, false);
+        let (_, next) = after_failure("/dev/sdb is no longer the disk that was planned.", Some("check"), "erase", true, false);
         assert!(next[1].starts_with("Choose Start over"));
     }
 
