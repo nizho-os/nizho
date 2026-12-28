@@ -19,11 +19,12 @@ pub const LINUX_TYPES: &[&str] = &[
     "BC13C2FF-59E6-4262-A352-B275FD6F7172", // XBOOTLDR (/boot)
     "E6D6D379-F507-44C2-A23C-238F2A3DF928", // LVM
     "CA7D7CCB-63ED-4C53-861C-1742536059CC", // LUKS
+    "A19D880F-05FC-4D3B-A006-743F0F84911E", // RAID
 ];
-const LINUX_FS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "crypto_LUKS", "LVM2_member", "swap", "f2fs"];
+const LINUX_FS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "crypto_LUKS", "LVM2_member", "linux_raid_member", "swap", "f2fs"];
 
-/// Free-space areas are aligned to 1 MiB, like every partitioning tool does.
-pub const ALIGN_BYTES: u64 = 1 << 20;
+/// systemd-repart places partitions on multiples of this, or of the sector when that is larger.
+pub const GRAIN_BYTES: u64 = 4096;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Partition {
@@ -72,6 +73,17 @@ impl Table {
     }
 }
 
+/// The sector size that partition numbers of a disk are counted in: `drive` is what the kernel uses for it
+/// (lsblk's LOG-SEC). 0 when it is not known, or when sfdisk did not count in it. A table made with another
+/// size does not show here: sfdisk prints the size it reads with, see `Disk::hidden_gpt`.
+fn sector_of(drive: Option<u64>, table: Option<&Table>) -> u64 {
+    let drive = drive.unwrap_or(0);
+    match table {
+        Some(t) if t.sector() != drive => 0,
+        _ => drive,
+    }
+}
+
 /// A free area on a disk, in bytes from the start of the disk.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Gap {
@@ -79,9 +91,12 @@ pub struct Gap {
     pub size: u64,
 }
 
-/// Free areas between and after the partitions of a GPT table, aligned to 1 MiB.
+/// Free areas between and after the partitions of a GPT table, with the ends systemd-repart gives them (repart.c
+/// v259, context_load_partition_table and determine_current_padding). It fills an area to its last 4 KiB: an end
+/// rounded down further would make every plan that reaches it look as if it left the area.
 pub fn gaps(t: &Table) -> Vec<Gap> {
     let ss = t.sector();
+    let grain = ss.max(GRAIN_BYTES);
     let first = t.firstlba.unwrap_or(34) * ss;
     let end = (t.lastlba.unwrap_or(0) + 1) * ss;
     let mut parts: Vec<(u64, u64)> = t.partitions.iter().map(|p| (p.start * ss, (p.start + p.size) * ss)).collect();
@@ -89,8 +104,8 @@ pub fn gaps(t: &Table) -> Vec<Gap> {
     let mut out = Vec::new();
     let mut cursor = first;
     let push = |a: u64, b: u64, out: &mut Vec<Gap>| {
-        let a = a.div_ceil(ALIGN_BYTES) * ALIGN_BYTES;
-        let b = b / ALIGN_BYTES * ALIGN_BYTES;
+        let a = a.div_ceil(grain) * grain;
+        let b = b / grain * grain;
         if b > a {
             out.push(Gap { offset: a, size: b - a });
         }
@@ -215,9 +230,48 @@ pub struct Disk {
     /// A filesystem or RAID signature on the whole disk, not inside a partition.
     #[serde(default)]
     pub fs: Option<String>,
+    /// Bytes per sector: what the partitions' `start` and `size` count in. 0 when it is not known.
+    #[serde(default)]
+    pub sector: u64,
+    /// Only for a disk that says it has a GPT which sfdisk could not read: neither copy of it was found.
+    #[serde(default)]
+    pub gpt_gone: bool,
+    /// Only for a disk without partitions: sha256 of the places `sample` reads. The plan is refused if it changes.
+    #[serde(default)]
+    pub sample: Option<String>,
 }
 
+/// `Disk::fs` for data that no tool knows, and for a disk that could not be read.
+pub const UNKNOWN: &str = "unknown";
+pub const UNREADABLE: &str = "unreadable";
+
 impl Disk {
+    /// What is on the disk belongs to a RAID set or to LVM, as a whole or in a partition: "RAID", "LVM".
+    pub fn volumes(&self) -> Option<&'static str> {
+        let all = || self.partitions.iter().map(|p| &p.fs).chain([&self.fs]).flatten();
+        if all().any(|f| f.ends_with("_raid_member")) {
+            Some("RAID")
+        } else {
+            all().any(|f| f == "LVM2_member").then_some("LVM")
+        }
+    }
+    /// The disk says that it has a GPT, and sfdisk could not read one: an MBR with a partition of type ee, or no table
+    /// and a GPT found by lsblk or wipefs.
+    pub fn unread_gpt(&self) -> bool {
+        match self.table.as_deref() {
+            Some("dos") => self.partitions.iter().any(|p| p.part.ptype.eq_ignore_ascii_case("ee")),
+            None => matches!(self.fs.as_deref(), Some("PMBR" | "gpt")),
+            _ => false,
+        }
+    }
+    /// The GPT is there, or nobody could look. So it is for a disk set up through an adapter that uses another sector size.
+    pub fn hidden_gpt(&self) -> bool {
+        self.unread_gpt() && !self.gpt_gone
+    }
+    /// Only the old MBR is left of the GPT.
+    pub fn lost_gpt(&self) -> bool {
+        self.unread_gpt() && self.gpt_gone
+    }
     pub fn largest_gap(&self) -> Option<&Gap> {
         self.gaps.iter().max_by_key(|g| g.size)
     }
@@ -250,6 +304,10 @@ struct LsblkDev {
     serial: Option<String>,
     #[serde(default)]
     fstype: Option<String>,
+    #[serde(default)]
+    pttype: Option<String>,
+    #[serde(default, rename = "log-sec")]
+    log_sec: Option<u64>,
     #[serde(default)]
     children: Option<Vec<LsblkDev>>,
 }
@@ -354,11 +412,129 @@ fn collect_hashes(path: &Path, root: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+/// Every signature type that `wipefs -n -J` lists (file system, partition table, RAID, LUKS ...).
+/// Empty output means nothing was found. Output that cannot be read is an error.
+pub fn parse_wipefs(out: &str) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        signatures: Vec<Sig>,
+    }
+    #[derive(Deserialize)]
+    struct Sig {
+        #[serde(rename = "type", default)]
+        stype: Option<String>,
+    }
+    if out.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let doc: Doc = serde_json::from_str(out).map_err(|e| format!("could not read the signature list: {e}"))?;
+    Ok(doc.signatures.into_iter().map(|s| s.stype.unwrap_or_else(|| UNKNOWN.into())).collect())
+}
+
+/// What the whole disk holds, from lsblk's FSTYPE and PTTYPE and the outcome of the signature
+/// probe (Err when the tool could not run or failed). None only when every probe found nothing.
+/// A probe that failed counts as data: "unreadable". `table` is the partition table that sfdisk read: its own
+/// signatures (a GPT also has an MBR) are not data.
+pub fn combine_signature(table: Option<&str>, fstype: Option<&str>, pttype: Option<&str>, probe: Result<String, String>) -> Option<String> {
+    let data = |t: &String| table.is_none() || !(Some(t.as_str()) == table || matches!(t.as_str(), "gpt" | "PMBR" | "dos"));
+    let pttype = pttype.filter(|_| table.is_none());
+    let clean = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(f) = clean(fstype) {
+        return Some(f);
+    }
+    match probe.and_then(|o| parse_wipefs(&o)) {
+        Ok(types) => types.into_iter().find(data).or_else(|| clean(pttype)),
+        Err(_) => clean(pttype).or_else(|| Some(UNREADABLE.into())),
+    }
+}
+
+/// Reads what the whole disk holds with `wipefs -n -J` (no-act: nothing is erased).
+pub fn whole_disk_signature(path: &str, table: Option<&str>, fstype: Option<&str>, pttype: Option<&str>) -> Option<String> {
+    let probe = run::capture("wipefs", &["-n", "-J", path]).and_then(|o| if o.ok { Ok(o.stdout) } else { Err(o.stderr) });
+    combine_signature(table, fstype, pttype, probe)
+}
+
+/// What some places on a disk hold.
+#[derive(Debug, PartialEq)]
+pub struct Sample {
+    /// Every byte that counts is 0x00, or every one is 0xFF: what a new or a wiped disk gives.
+    pub blank: bool,
+    pub sum: String,
+}
+
+/// Reads the first and the last 4 MiB of a disk without partitions and 32 places between them. wipefs knows file systems
+/// by their marks; a disk that is encrypted as a whole has none, and only looks like random bytes. With `table` there is
+/// an empty partition table: the first and the last MiB, where it stands, don't count for `blank`.
+pub fn sample(path: &str, size: u64, table: bool) -> std::io::Result<Sample> {
+    use std::os::unix::fs::FileExt;
+    const ENDS: u64 = 4 << 20;
+    const PLACE: u64 = 64 << 10;
+    const PLACES: u64 = 32;
+    let disk = std::fs::File::open(path)?;
+    let own = if table { 1 << 20 } else { 0 };
+    let counts = own..size.saturating_sub(own);
+    let between = (1..=PLACES).map(|n| (size / (PLACES + 1) * n / 4096 * 4096, PLACE));
+    let (mut all, mut first, mut blank) = (Vec::new(), None, true);
+    for (at, len) in [(0, ENDS)].into_iter().chain(between).chain([(size.saturating_sub(ENDS), ENDS)]) {
+        let mut bytes = vec![0; len.min(size.saturating_sub(at)) as usize];
+        disk.read_exact_at(&mut bytes, at)?;
+        let (from, to) = (counts.start.max(at) - at, counts.end.clamp(at, at + bytes.len() as u64) - at);
+        if let Some(part) = bytes.get(from as usize..to as usize).filter(|p| !p.is_empty()) {
+            let first = *first.get_or_insert(part[0]);
+            blank &= matches!(first, 0x00 | 0xFF) && part.iter().all(|b| *b == first);
+        }
+        all.extend(bytes);
+    }
+    match sha256(&all) {
+        sum if sum.is_empty() => Err(std::io::Error::other("sha256sum could not be run")),
+        sum => Ok(Sample { blank, sum }),
+    }
+}
+
+/// What a disk without partitions holds: a signature that a tool knows, else what the sample says.
+fn found_on(signature: Option<String>, sample: &std::io::Result<Sample>) -> Option<String> {
+    signature.or_else(|| match sample {
+        Ok(s) => (!s.blank).then(|| UNKNOWN.into()),
+        Err(_) => Some(UNREADABLE.into()),
+    })
+}
+
+/// Whether neither copy of a GPT starts where it would with sectors of 512 or of 4096 bytes: in the second sector and
+/// in the last. False when the disk could not be read.
+fn no_gpt_header(path: &str, size: u64) -> bool {
+    use std::os::unix::fs::FileExt;
+    let look = || -> std::io::Result<bool> {
+        let disk = std::fs::File::open(path)?;
+        for at in [512, 4096, size.saturating_sub(4096), size.saturating_sub(512)] {
+            let mut head = [0; 8];
+            disk.read_exact_at(&mut head, at)?;
+            if &head == b"EFI PART" {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    look().unwrap_or_else(|e| {
+        run::log(&format!("could not look for a GPT on {path}: {e}"));
+        false
+    })
+}
+
+/// A disk's name as it can be shown: the disk itself says it, so it can hold anything, also signs that start a new
+/// line or turn the text around them.
+fn shown(name: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let plain: String = name.chars().map(|c| if c.is_control() || turns(c) { ' ' } else { c }).collect();
+    let short: String = plain.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+    short.trim_end().to_string()
+}
+
 /// Reads every disk Nizho could be installed on.
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
     let in_use = disks_in_use();
-    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE"])?;
+    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,PTTYPE,LOG-SEC"])?;
     let doc: LsblkDoc = serde_json::from_str(&out).map_err(|e| format!("could not read the disk list: {e}"))?;
     let mut disks = Vec::new();
     for d in doc.blockdevices {
@@ -371,20 +547,45 @@ pub fn probe() -> Result<Vec<Disk>, String> {
         }
         let mut disk = read_disk(
             &d.path,
-            d.model.map(|s| s.trim().to_string()),
+            d.model.map(|s| shown(&s)),
             d.serial,
             d.size.unwrap_or(0),
             d.tran,
             d.rm.unwrap_or(false),
             in_use.contains(&d.path),
+            d.log_sec,
         );
-        disk.fs = d.fstype;
+        disk.fs = if disk.partitions.is_empty() {
+            // No table that sfdisk can read, or one that is empty: anything else that is found on the whole disk is data.
+            let table = disk.table.as_deref();
+            let look = sample(&d.path, disk.size_bytes, table.is_some());
+            if let Err(e) = &look {
+                run::log(&format!("could not read {}: {e}", d.path));
+            }
+            let fs = found_on(whole_disk_signature(&d.path, table, d.fstype.as_deref(), d.pttype.as_deref()), &look);
+            disk.sample = look.ok().map(|s| s.sum);
+            fs
+        } else {
+            d.fstype
+        };
+        disk.gpt_gone = disk.unread_gpt() && no_gpt_header(&d.path, disk.size_bytes);
         disks.push(disk);
     }
     Ok(disks)
 }
 
-fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool) -> Disk {
+/// Partition types that only Windows makes.
+fn of_windows(ptype: &str) -> bool {
+    [MS_RESERVED, MS_RECOVERY].iter().any(|t| ptype.eq_ignore_ascii_case(t))
+}
+
+/// A partition of a Linux system, by its type or by what is on it. LVM and RAID count although the live
+/// system does not start them: what is inside them cannot be seen.
+fn of_linux(ptype: &str, fs: Option<&str>) -> bool {
+    LINUX_TYPES.iter().any(|t| ptype.eq_ignore_ascii_case(t)) || fs.is_some_and(|f| LINUX_FS.contains(&f))
+}
+
+fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool, log_sec: Option<u64>) -> Disk {
     let sf = run::capture("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
     let fingerprint = sf.as_ref().map(|o| sha256(o.stdout.as_bytes()));
@@ -406,7 +607,10 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
             if ptype == MS_BASIC_DATA && fs.as_deref() == Some("ntfs") {
                 has_windows = true;
             }
-            if LINUX_TYPES.contains(&ptype.as_str()) || fs.as_deref().map(|f| LINUX_FS.contains(&f)).unwrap_or(false) {
+            // In the table, but the system does not have it (an install that stopped can leave that): nothing
+            // can be looked at, and Windows' own partition types must be enough for the warning.
+            has_windows |= !Path::new(&p.node).exists() && of_windows(&ptype);
+            if of_linux(&ptype, fs.as_deref()) {
                 other_linux.push(p.node.clone());
             }
             if ptype == ESP && fs.as_deref() == Some("vfat") {
@@ -442,6 +646,9 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
         in_use,
         fingerprint,
         fs: None,
+        sector: sector_of(log_sec, table.as_ref()),
+        gpt_gone: false,
+        sample: None,
     }
 }
 
@@ -522,7 +729,7 @@ pub fn parse_efibootmgr(out: &str) -> Vec<(String, String)> {
 pub mod testfx {
     use super::*;
 
-    pub const LAYOUTS: [&str; 7] = ["hp100", "hp100-endgap", "small100-room", "win260", "win512", "two-esp", "two-esp-roomy"];
+    pub const LAYOUTS: [&str; 10] = ["hp100", "hp100-endgap", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy", "win260-4k", "win260-4k-full"];
 
     /// repart's dry run for the layout, as recorded by scripts/esp/dry-run.sh.
     pub fn repart(layout: &str) -> &'static str {
@@ -537,8 +744,11 @@ pub mod testfx {
             "small100-room" => l!("small100-room"),
             "win260" => l!("win260"),
             "win512" => l!("win512"),
+            "win-last" => l!("win-last"),
             "two-esp" => l!("two-esp"),
             "two-esp-roomy" => l!("two-esp-roomy"),
+            "win260-4k" => l!("win260-4k"),
+            "win260-4k-full" => l!("win260-4k-full"),
             _ => panic!("no fixture {layout}"),
         }
     }
@@ -555,8 +765,11 @@ pub mod testfx {
             "small100-room" => l!("small100-room"),
             "win260" => l!("win260"),
             "win512" => l!("win512"),
+            "win-last" => l!("win-last"),
             "two-esp" => l!("two-esp"),
             "two-esp-roomy" => l!("two-esp-roomy"),
+            "win260-4k" => l!("win260-4k"),
+            "win260-4k-full" => l!("win260-4k-full"),
             _ => panic!("no fixture {layout}"),
         }
     }
@@ -587,6 +800,104 @@ pub mod testfx {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_disk_without_partitions_is_empty_only_when_its_bytes_say_so() {
+        use std::os::unix::fs::FileExt;
+        const SIZE: u64 = 40 << 30;
+        let file = std::env::temp_dir().join(format!("nizho-sample-{}", std::process::id()));
+        let path = file.to_str().unwrap();
+        // What the probe makes of a disk on which wipefs finds nothing.
+        let found = |table: bool| found_on(None, &sample(path, SIZE, table));
+        let disk = |bytes: &[(u64, Vec<u8>)]| {
+            let f = std::fs::File::create(&file).unwrap();
+            f.set_len(SIZE).unwrap();
+            bytes.iter().for_each(|(at, b)| f.write_all_at(b, *at).unwrap());
+        };
+        let noise = |n: usize| (0..n).map(|i| (i * 7 + i / 251) as u8).collect::<Vec<u8>>();
+        disk(&[]);
+        assert_eq!((found(false), found(true)), (None, None));
+        // Encrypted as a whole; only its end; only one of the places between, where the ends were wiped.
+        disk(&[(0, noise(8 << 20))]);
+        assert_eq!((found(false).as_deref(), found(true).as_deref()), (Some("unknown"), Some("unknown")));
+        disk(&[(SIZE - 4096, noise(4096))]);
+        assert_eq!(found(false).as_deref(), Some("unknown"));
+        for n in [1, 15, 32] {
+            disk(&[(SIZE / 33 * n / 4096 * 4096, noise(512))]);
+            assert_eq!((found(false).as_deref(), found(true).as_deref()), (Some("unknown"), Some("unknown")), "place {n}");
+        }
+        // One byte that differs is data. An empty table at the ends is not.
+        disk(&[(9, vec![1])]);
+        assert_eq!((found(false).as_deref(), found(true)), (Some("unknown"), None));
+        disk(&[(512, b"EFI PART".to_vec()), (SIZE - 512, b"EFI PART".to_vec())]);
+        assert_eq!(found(true), None);
+        disk(&[(1 << 20, b"x".to_vec())]);
+        assert_eq!(found(true).as_deref(), Some("unknown"));
+        // Erased flash gives 0xFF; a mix of both is not what a new disk gives.
+        let small = std::fs::File::create(&file).unwrap();
+        small.write_all_at(&vec![0xFF; 16 << 20], 0).unwrap();
+        assert!(sample(path, 16 << 20, false).unwrap().blank);
+        small.write_all_at(&vec![0; 1 << 20], 0).unwrap();
+        assert!(!sample(path, 16 << 20, false).unwrap().blank);
+        // Another content gives another sum; a disk that ends too early could not be read.
+        let one = sample(path, 16 << 20, false).unwrap().sum;
+        small.write_all_at(b"x", 5).unwrap();
+        assert_ne!(sample(path, 16 << 20, false).unwrap().sum, one);
+        assert_eq!(found_on(None, &sample(path, SIZE, false)).as_deref(), Some("unreadable"));
+        assert_eq!(found_on(Some("ext4".into()), &sample(path, SIZE, false)).as_deref(), Some("ext4"));
+        std::fs::remove_file(&file).unwrap();
+        // An empty table's own marks are not data, LVM behind it is.
+        let marks = |t: &str| Ok(format!(r#"{{"signatures":[{{"type":"gpt"}},{{"type":"PMBR"}}{t}]}}"#));
+        assert_eq!(combine_signature(Some("gpt"), None, Some("gpt"), marks("")), None);
+        assert_eq!(combine_signature(Some("gpt"), None, Some("gpt"), marks(r#",{"type":"LVM2_member"}"#)).as_deref(), Some("LVM2_member"));
+        assert_eq!(combine_signature(None, None, Some("gpt"), marks("")).as_deref(), Some("gpt"));
+    }
+
+    #[test]
+    fn whatever_is_found_on_a_disk_without_a_table_counts_as_data() {
+        let wipefs = |s: &str| Ok(s.to_string());
+        // An Apple partition map: sfdisk reads no table and lsblk names no file system.
+        let mac = include_str!("../tests/fixtures/wipefs-mac.json");
+        assert_eq!(combine_signature(None, None, None, wipefs(mac)).as_deref(), Some("mac"));
+        assert_eq!(combine_signature(None, Some("ext4"), None, wipefs("")).as_deref(), Some("ext4"));
+        assert_eq!(combine_signature(None, None, Some("PMBR"), wipefs("")).as_deref(), Some("PMBR"));
+        // Only a probe that ran and found nothing makes a disk empty.
+        assert_eq!(combine_signature(None, None, Some(" "), wipefs("")), None);
+        assert_eq!(combine_signature(None, None, None, wipefs("no json")).as_deref(), Some("unreadable"));
+        assert_eq!(combine_signature(None, None, None, Err("wipefs: cannot open".into())).as_deref(), Some("unreadable"));
+    }
+
+    #[test]
+    fn a_gpt_is_looked_for_at_both_ends_and_with_both_sector_sizes() {
+        use std::os::unix::fs::FileExt;
+        let path = std::env::temp_dir().join(format!("nizho-gpt-{}", std::process::id()));
+        let name = path.to_str().unwrap();
+        let size = 80 << 30;
+        let with = |at: Option<u64>| {
+            let f = std::fs::File::create(&path).unwrap();
+            f.set_len(size).unwrap();
+            if let Some(at) = at {
+                f.write_all_at(b"EFI PART", at).unwrap();
+            }
+            no_gpt_header(name, size)
+        };
+        // Where windows-disk.sh's disks have them: 512 and 85899345408 with 512, 4096 and 85899341824 with 4096.
+        for at in [512, 4096, 85899341824, 85899345408] {
+            assert!(!with(Some(at)), "{at}");
+        }
+        assert!(with(None));
+        // Not read to the end, or not at all: not said to be gone.
+        assert!(!no_gpt_header(name, size + 4096));
+        std::fs::remove_file(&path).unwrap();
+        assert!(!no_gpt_header(name, size));
+    }
+
+    #[test]
+    fn windows_is_known_by_its_partition_types() {
+        let t = parse_sfdisk(WIN_FREE).unwrap();
+        assert!(t.partitions.iter().any(|p| of_windows(&p.ptype)));
+        assert!(!LINUX_TYPES.iter().chain(&[ESP, MS_BASIC_DATA]).any(|t| of_windows(t)));
+    }
+
     const WIN_FREE: &str = include_str!("../tests/fixtures/sfdisk-windows-free.json");
 
     #[test]
@@ -598,8 +909,56 @@ mod tests {
         assert_eq!(big.offset, 50898944 * 512);
         assert_eq!(big.size, (123729920 - 50898944) * 512);
         for x in &g {
-            assert_eq!(x.offset % ALIGN_BYTES, 0);
-            assert_eq!(x.size % ALIGN_BYTES, 0);
+            assert_eq!((x.offset % GRAIN_BYTES, x.size % GRAIN_BYTES), (0, 0));
+        }
+    }
+
+    #[test]
+    fn the_sector_size_is_the_drives_and_the_tables() {
+        let t = |l: &str| parse_sfdisk(testfx::raw(l).1).unwrap();
+        // An empty disk: only the drive says it.
+        assert_eq!((sector_of(Some(512), None), sector_of(Some(4096), None), sector_of(None, None)), (512, 4096, 0));
+        assert_eq!((sector_of(Some(512), Some(&t("win260"))), sector_of(Some(4096), Some(&t("win260-4k")))), (512, 4096));
+        // The drive says nothing: not known.
+        assert_eq!(sector_of(None, Some(&t("win260"))), 0);
+        // sfdisk left it out: such a table is counted in 512.
+        let mut old = t("win260");
+        old.sectorsize = None;
+        assert_eq!((sector_of(Some(512), Some(&old)), sector_of(Some(4096), Some(&old))), (512, 0));
+        let dev: LsblkDev = serde_json::from_str(r#"{"path":"/dev/x","type":"disk","log-sec":4096}"#).unwrap();
+        assert_eq!(dev.log_sec, Some(4096));
+    }
+
+    /// The largest free area is where systemd-repart puts boot and root: its first and last byte in dry runs of
+    /// systemd-repart 259.10 on image files, with a root partition that fills the area.
+    #[test]
+    fn a_free_area_ends_where_repart_ends_it() {
+        // Windows' partitions without a recovery partition, in 512-byte sectors.
+        const WIN: [(u64, u64); 3] = [(2048, 532480), (534528, 32768), (567296, 50331648)];
+        // C: ends off every boundary; a recovery partition behind the free area, on 1 MiB and off 4 KiB.
+        const ODD: [(u64, u64); 3] = [WIN[0], WIN[1], (567296, 50328647)];
+        let with = |p: &[(u64, u64); 3], r: u64| [p[0], p[1], p[2], (r, 2097152)].to_vec();
+        // name, sector, first and last usable sector, partitions, what repart used
+        let cases = [
+            ("80 GiB", 512u64, 34u64, 167772126u64, WIN.to_vec(), (26060259328u64, 85899325440u64)),
+            ("512 GB", 512u64, 34u64, 1000215182u64, WIN.to_vec(), (26060259328u64, 512110170112u64)),
+            ("500 GB", 512u64, 34u64, 976773134u64, WIN.to_vec(), (26060259328u64, 500107841536u64)),
+            ("7 sectors more than 80 GiB", 512u64, 34u64, 167772133u64, WIN.to_vec(), (26060259328u64, 85899329536u64)),
+            ("4096-byte sectors", 4096u64, 256u64, 20971514u64, WIN.to_vec(), (26060259328u64, 85899325440u64)),
+            ("4096-byte sectors, 3 more than 80 GiB", 4096u64, 256u64, 20971517u64, WIN.to_vec(), (26060259328u64, 85899337728u64)),
+            ("C: off 4 KiB", 512u64, 34u64, 167772126u64, ODD.to_vec(), (26058723328u64, 85899325440u64)),
+            ("C: off 4 KiB, a recovery partition", 512u64, 34u64, 167772126u64, with(&ODD, 163577856), (26058723328u64, 83751862272u64)),
+            ("a recovery partition off 4 KiB", 512u64, 34u64, 167772126u64, with(&WIN, 163579091), (26060259328u64, 83752493056u64)),
+        ];
+        for (name, sector, first, last, parts, used) in cases {
+            let parts: Vec<String> = parts.iter().enumerate().map(|(i, (s, n))| format!(r#"{{"node":"/dev/x{}","start":{},"size":{},"type":"x"}}"#, i + 1, s * 512 / sector, n * 512 / sector)).collect();
+            let t = parse_sfdisk(&format!(
+                r#"{{"partitiontable":{{"label":"gpt","device":"/dev/x","firstlba":{first},"lastlba":{last},"sectorsize":{sector},"partitions":[{}]}}}}"#,
+                parts.join(",")
+            ))
+            .unwrap();
+            let g = gaps(&t).into_iter().max_by_key(|g| g.size).unwrap();
+            assert_eq!((g.offset, g.offset + g.size), used, "{name}");
         }
     }
 
@@ -672,6 +1031,14 @@ mod tests {
         assert!(e.microsoft_files.contains_key("EFI/Microsoft/Boot/bootmgfw.efi"));
         assert_eq!(e.fallback_files.len(), 1);
         assert!(e.files.contains_key("EFI/HP/filler.bin"));
+    }
+
+    #[test]
+    fn a_linux_on_lvm_or_raid_is_seen() {
+        // By the partition type alone, and by what is on it under the plain Linux data or Windows data type.
+        assert!(of_linux("e6d6d379-f507-44c2-a23c-238f2a3df928", None) && of_linux("A19D880F-05FC-4D3B-A006-743F0F84911E", None));
+        assert!(of_linux(MS_BASIC_DATA, Some("LVM2_member")) && of_linux(MS_BASIC_DATA, Some("linux_raid_member")));
+        assert!(!of_linux(MS_BASIC_DATA, Some("ntfs")) && !of_linux(ESP, Some("vfat")) && !of_linux(MS_RECOVERY, None));
     }
 
     #[test]

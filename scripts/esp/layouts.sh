@@ -5,8 +5,11 @@
 #   hp100-endgap   as hp100 plus 2 GiB free at the end
 #   small100-room  100 MiB ESP with ~60 MiB free
 #   win260/win512  normal Windows layouts, 260/512 MiB ESP, >= 45 GiB free after C:
+#   win-last       win260 without a recovery partition: the free space reaches the end of the disk
 #   two-esp        full 100 MiB ESP plus a second, empty 260 MiB ESP
 #   two-esp-roomy  win260 plus a second, empty 260 MiB ESP
+#   win260-4k      win260 on a disk with 4096-byte sectors
+#   win260-4k-full win260-4k with a full ESP: Nizho makes its own
 # DETERMINISTIC=1 in the environment is passed through (fixed GUIDs and content).
 set -euo pipefail
 out=${1:?usage: layouts.sh OUTDIR}
@@ -25,3 +28,6 @@ build win260        04 DISK_SIZE=80G ESP_MB=260
 build win512        05 DISK_SIZE=80G ESP_MB=512
 build two-esp       06 DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=
 build two-esp-roomy 07 DISK_SIZE=80G ESP_MB=260 SECOND_ESP_MB=260
+build win-last      08 DISK_SIZE=80G ESP_MB=260 GAP=last
+build win260-4k     09 DISK_SIZE=80G ESP_MB=260 SECTOR=4096
+build win260-4k-full 10 DISK_SIZE=80G ESP_MB=260 SECTOR=4096 ESP_FREE_KB=4664

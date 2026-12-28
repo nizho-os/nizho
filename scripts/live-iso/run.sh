@@ -1,7 +1,8 @@
 #!/bin/bash
 # run.sh ISO OUT LAYOUT: the live ISO's end-to-end test for one disk layout (run as root, needs KVM and
-# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 small100-room two-esp (see scripts/esp/layouts.sh),
-# optionally with -sboff appended (Secure Boot off).
+# vsock). LAYOUT is one of hp100 hp100-endgap win260 win512 win-last small100-room two-esp win260-4k (see scripts/esp/layouts.sh;
+# -4k = a disk with 4096-byte sectors), optionally with -sboff appended (Secure Boot off); or erase, erase-plain, erase-plain-4k or window, which erase a whole disk (whole-disk.sh:
+# steps 2 to 5 are for the others).
 #  1. builds the layout (windows-disk.sh) with a fake Windows (the UEFI Shell, signed with a throwaway db
 #     key that sign-fake-windows.sh put into the Secure Boot variables), boots the live ISO with Secure Boot
 #     on and a software TPM 2.0, and registers "Windows Boot Manager" in the firmware like Windows does;
@@ -19,6 +20,7 @@
 set -euo pipefail
 ISO=$(realpath "$1"); OUT=$(realpath -m "$2"); LAYOUT=${3:?usage: run.sh ISO OUT LAYOUT}
 H=$(cd "$(dirname "$0")" && pwd)
+. "$H/parts.sh"
 FW=$(realpath "${FAKE_WINDOWS_DIR:?set FAKE_WINDOWS_DIR}")
 W=$(mktemp -d); mkdir -p "$OUT"
 PIN="246810"
@@ -37,8 +39,14 @@ case "$BASE" in
   hp100-endgap)  KNOBS=(DISK_SIZE=$((hp_disk + 2048))M ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 GAP=middle END_GAP_MB=2048); MODE=refused; NPARTS=4; PBEFORE=3 ;;
   small100-room) KNOBS=(DISK_SIZE=80G ESP_MB=100 ESP_FREE_KB=62000); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win260)        KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=shared; NPARTS=4; PBEFORE=3 ;;
+  win260-4k)     KNOBS=(DISK_SIZE=80G ESP_MB=260 SECTOR=4096); MODE=shared; NPARTS=4; PBEFORE=3 ;;
   win512)        KNOBS=(DISK_SIZE=80G ESP_MB=512); MODE=shared; NPARTS=4; PBEFORE=3 ;;
+  win-last)      KNOBS=(DISK_SIZE=80G ESP_MB=260 GAP=last); MODE=shared; NPARTS=3; PBEFORE=3 ;;
   two-esp)       KNOBS=(DISK_SIZE=80G ESP_MB=100 HP_FILES=1 ESP_FREE_KB=4664 SECOND_ESP_MB=260 SECOND_ESP_NAME=); MODE=new; NPARTS=5; PBEFORE=5 ;;
+  erase-plain-4k) BASE=erase-plain
+                 KNOBS=(DISK_SIZE=80G ESP_MB=260 SECTOR=4096); MODE=erase; NPARTS=4 ;;
+  erase|erase-plain|window)
+                 KNOBS=(DISK_SIZE=80G ESP_MB=260); MODE=erase; NPARTS=4 ;;
   *) echo "unknown layout $LAYOUT" >&2; exit 2 ;;
 esac
 # hp100 is the layout that also tests the TPM with a PIN and the recovery key; the others use a passphrase.
@@ -63,9 +71,10 @@ if [ "$SB" = off ]; then
   mv "$W/vars-off.fd" "$W/vars.fd"
 fi
 env "${KNOBS[@]}" FAKE_WINDOWS="$FW" FAKE_WINDOWS_ONLY_BOOTMGFW=1 bash "$H/windows-disk.sh" "$W/win.raw" > "$OUT/windows-disk.txt"
+SS=$(sector_size "$W/win.raw")
 bash "$H/check-windows.sh" snapshot "$W/win.raw" "$W/gpt-before" "$NPARTS"
 cp "$W/win.raw.sums" "$OUT/windows-sums.txt"
-WINUUID=$(sgdisk -i 1 "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
+WINUUID=$(gpt -i 1 "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
 
 # The TPM state and socket stay under /tmp: Ubuntu's AppArmor profile for swtpm refuses other
 # places such as /mnt, where the workflow puts TMPDIR.
@@ -80,6 +89,12 @@ tpm_on() {
   for _ in $(seq 20); do [ -S "$TP/tpm.sock" ] && return 0; sleep 0.5; done; return 1
 }
 
+SECTORS=""; [ "$SS" = 512 ] || SECTORS=,logical_block_size=$SS,physical_block_size=$SS
+SLOT=(); DISK1=virtio-blk-pci,drive=hd0,bootindex=1,serial=NIZHOTEST1$SECTORS; EMPTY4K=()
+if [ "$SS" = 4096 ] && [ "$MODE" != erase ]; then
+  truncate -s 80G "$W/empty.raw"
+  EMPTY4K=(-drive "file=$W/empty.raw,format=raw,if=none,id=hd1" -device "virtio-blk-pci,drive=hd1,serial=NIZHOTEST2$SECTORS")
+fi
 vm() { # NAME [extra qemu args]
   local name=$1; shift
   rm -f "$W/qmp" "$W/pid"
@@ -87,7 +102,7 @@ vm() { # NAME [extra qemu args]
     -global driver=cfi.pflash01,property=secure,value=on \
     -drive if=pflash,format=qcow2,readonly=on,file="$OVMF_CODE" \
     -drive if=pflash,format=raw,file="$W/vars.fd" \
-    -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device virtio-blk-pci,drive=hd0,bootindex=1 \
+    "${SLOT[@]}" -drive file="$W/win.raw",format=raw,if=none,id=hd0 -device "$DISK1" \
     "$@" \
     -device virtio-vga -display none -device vhost-vsock-pci,guest-cid=42 \
     -smbios type=11,value=io.systemd.credential.binary:tmpfiles.extra="$cred" \
@@ -101,8 +116,8 @@ shot() { python3 "$H/qmp.py" "$W/qmp" shot "$OUT/$1.png" || true; }
 wait_ssh() { # TRIES
   for _ in $(seq "$1"); do S true 2>/dev/null && return 0; sleep 10; done; return 1
 }
-# Our own qemu only, by its pid file.
-vm_gone() { [ -f "$W/pid" ] && ! kill -0 "$(cat "$W/pid")" 2>/dev/null; }
+# Our own qemu only, by its pid file, which qemu removes when it ends.
+vm_gone() { [ ! -f "$W/pid" ] || ! kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; }
 kill_vm() { [ -f "$W/pid" ] && kill "$(cat "$W/pid")" 2>/dev/null || true; for _ in $(seq 10); do vm_gone && return 0; sleep 1; done; }
 stop_vm() {
   [ -f "$W/pid" ] || return 0
@@ -129,12 +144,14 @@ unlock() { # NAME WHAT
   done
   fail "the installed system did not answer after the $2"
 }
-pnum() { sgdisk -p "$W/win.raw" | awk -v n="$1" '$NF==n {print $1}'; }
+pnum() { gpt -p "$W/win.raw" | awk -v n="$1" '$NF==n {print $1}'; }
+
+if [ "$MODE" = erase ]; then . "$H/whole-disk.sh"; exit 0; fi
 
 # ── 1. the live system ────────────────────────────────────────────────────────────────────────
 log "boot the live ISO (Secure Boot $SB)"
 tpm_on
-vm live -drive file="$ISO",media=cdrom,readonly=on,if=none,id=cd0 -device ide-cd,drive=cd0,bootindex=0 "${TPM_ARGS[@]}"
+vm live -drive file="$ISO",media=cdrom,readonly=on,if=none,id=cd0 -device ide-cd,drive=cd0,bootindex=0 "${EMPTY4K[@]}" "${TPM_ARGS[@]}"
 sleep 45; shot live-0-boot
 wait_ssh 60 || fail "the live system did not answer over SSH within 10 minutes"
 log "live system up"
@@ -147,6 +164,17 @@ S "efibootmgr -c -d /dev/vda -p 1 -L 'Windows Boot Manager' -l '\\EFI\\Microsoft
 # ── 2. probe, plan ────────────────────────────────────────────────────────────────────────────
 log "probe"
 S '/usr/libexec/nizho-install probe' > "$OUT/probe.json" || fail "probe"
+if [ "$SS" = 4096 ]; then
+  python3 -I - "$OUT/probe.json" <<'PY' || fail "probe does not say 4096-byte sectors for both disks"
+import json, sys
+d = {x["serial"]: x for x in json.load(open(sys.argv[1])) if x.get("serial")}
+assert d["NIZHOTEST1"]["sector"] == d["NIZHOTEST2"]["sector"] == 4096 and d["NIZHOTEST1"]["path"] == "/dev/vda", d
+PY
+  log "plan for an empty disk with 4096-byte sectors"
+  S 'mkdir -p /run/nizho-install && /usr/libexec/nizho-install plan --disk "$(lsblk -dnro PATH,SERIAL | sed -n "s/ NIZHOTEST2$//p")" --mode empty --no-encrypt --image oci:/usr/lib/nizho-install/image --keymap us --out /run/nizho-install/plan-empty.json' \
+    > "$OUT/plan-empty.json" || fail "plan for the empty disk: $(tail -c 600 "$OUT/plan-empty.json")"
+  pass "probe says 4096-byte sectors; an empty disk with them has a plan"
+fi
 log "plan next to Windows"
 rc=0
 S "mkdir -p /run/nizho-install && /usr/libexec/nizho-install plan --disk /dev/vda --mode free ${TPMARG[*]:-} --image oci:/usr/lib/nizho-install/image --keymap us --out /run/nizho-install/plan.json" \
@@ -177,10 +205,33 @@ PY
 IFS=$'\t' read -r KIND ORDER VENDOR ENTRY ESPNODE <<< "$planinfo"
 pass "plan esp_choice=$KIND order=$ORDER"
 
+# What apply is told was confirmed (it refuses a plan that differs): what this layout asked for above, the
+# disk, free space, encryption and whether Windows' EFI partition (the first) is shared, and the size and
+# serial number that lsblk gives in the machine. Nothing here is read from plan.json. One quoted string for S.
+apply_words() { # SIZE SERIAL MODE
+  local words=(/usr/libexec/nizho-install apply --plan /run/nizho-install/plan.json --disk /dev/vda --size "$1" --mode free --encrypt yes)
+  if [ -n "$2" ]; then words+=(--serial "$2"); fi
+  if [ "$3" = shared ]; then words+=(--shares /dev/vda1); fi
+  printf '%q ' "${words[@]}"
+}
+
 # ── 3. apply ──────────────────────────────────────────────────────────────────────────────────
-log "apply"
+DISKSIZE=$(S 'lsblk -bdno SIZE /dev/vda' | tr -d '[:space:]') || fail "lsblk gave no size for /dev/vda"
+[[ $DISKSIZE =~ ^[0-9]+$ ]] || fail "lsblk gave no size for /dev/vda: '$DISKSIZE'"
+SERIAL=$(S 'lsblk -dno SERIAL /dev/vda' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//') || fail "lsblk failed for /dev/vda"
+[ "$SERIAL" = NIZHOTEST1 ] || fail "the test disk says serial '$SERIAL', expected NIZHOTEST1"
+log "apply for a disk of another size: must be refused with nothing written"
+table=$(S 'sfdisk --dump /dev/vda') || fail "sfdisk could not read /dev/vda"
+call=$(apply_words $((DISKSIZE + 512)) "$SERIAL" "$MODE")
 rc=0
-printf '%s\n' "$SECRET" | S '/usr/libexec/nizho-install apply --plan /run/nizho-install/plan.json' > "$OUT/apply.out" 2> "$OUT/apply.err" || rc=$?
+S "$call" < /dev/null > "$OUT/apply-refused.out" 2>&1 || rc=$?
+[ "$rc" = 3 ] || fail "apply for a disk of another size exited $rc, not 3: $(tail -c 800 "$OUT/apply-refused.out")"
+[ "$(S 'sfdisk --dump /dev/vda')" = "$table" ] || fail "the refused apply changed the partition table"
+pass "apply refused a disk of another size; partition table the same"
+log "apply"
+call=$(apply_words "$DISKSIZE" "$SERIAL" "$MODE")
+rc=0
+printf '%s\n' "$SECRET" | S "$call" > "$OUT/apply.out" 2> "$OUT/apply.err" || rc=$?
 S 'cat /run/nizho-install/install.log' > "$OUT/install.log" 2>&1 || true
 S 'efibootmgr -v' > "$OUT/efibootmgr-live.txt" 2>&1 || true
 shot live-2-after-apply
@@ -201,7 +252,7 @@ stop_vm
 
 # ── 4. what the install left ──────────────────────────────────────────────────────────────────
 log "check Windows, the EFI partitions and the firmware entries"
-sgdisk -p "$W/win.raw" > "$OUT/gpt-after.txt"
+gpt -p "$W/win.raw" > "$OUT/gpt-after.txt"
 bash "$H/check-windows.sh" verify "$W/win.raw" "$W/gpt-before" "$MODE" "$NPARTS" "$VENDOR" | tee "$OUT/windows-check.txt" || fail "Windows or an EFI partition changed: $(cat "$OUT/windows-check.txt")"
 pass "$(grep '^kept partitions identical' "$OUT/windows-check.txt")"
 pass "$(grep -E '^(other ESPs byte-identical|shared ESP: only)' "$OUT/windows-check.txt")"
@@ -211,14 +262,14 @@ if [ "$MODE" = new ]; then
 else
   ESPN=1; ESPNODE=/dev/vda1
 fi
-ESPUUID=$(sgdisk -i "$ESPN" "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
+ESPUUID=$(gpt -i "$ESPN" "$W/win.raw" | awk '/unique GUID/ {print tolower($4)}')
 HEADER="LAYOUT $LAYOUT mode=$MODE esp=$ESPNODE sb=$SB"
 grep -qi "Windows Boot Manager.*HD(1,GPT,$WINUUID" "$OUT/efibootmgr-live.txt" || fail "the Windows Boot Manager firmware entry is gone or changed: $(cat "$OUT/efibootmgr-live.txt")"
 grep -qi "$ENTRY.*HD($ESPN,GPT,$ESPUUID" "$OUT/efibootmgr-live.txt" || fail "no \"$ENTRY\" entry on $ESPNODE ($ESPUUID): $(cat "$OUT/efibootmgr-live.txt")"
 pass "firmware: \"Windows Boot Manager\" kept; \"$ENTRY\" -> $ESPUUID"
 # bootuuid.cfg on the EFI partition Nizho uses: the Windows fallback must be in it.
-estart=$(sgdisk -i "$ESPN" "$W/win.raw" | awk '/First sector/ {print $3}')
-mtype -i "$W/win.raw@@$((estart * 512))" "::EFI/$VENDOR/bootuuid.cfg" > "$OUT/bootuuid.cfg" 2>/dev/null || fail "no EFI/$VENDOR/bootuuid.cfg on $ESPNODE"
+estart=$(gpt -i "$ESPN" "$W/win.raw" | awk '/First sector/ {print $3}')
+mtype -i "$W/win.raw@@$((estart * SS))" "::EFI/$VENDOR/bootuuid.cfg" > "$OUT/bootuuid.cfg" 2>/dev/null || fail "no EFI/$VENDOR/bootuuid.cfg on $ESPNODE"
 grep -q '^# nizho-install: Windows fallback begin' "$OUT/bootuuid.cfg" && grep -q '^# nizho-install: Windows fallback end' "$OUT/bootuuid.cfg" || fail "bootuuid.cfg has no Windows fallback: $(cat "$OUT/bootuuid.cfg")"
 BUSUM=$(sha256sum < "$OUT/bootuuid.cfg" | cut -c1-64)
 pass "bootuuid.cfg fallback present sha256=$BUSUM"
@@ -288,7 +339,7 @@ fi
 # 10. hp100: only Nizho's system partition deleted. What happens is not decided: recorded, not judged.
 if [ "$BASE" = hp100 ]; then
   log "delete only the system partition ($ROOTN); boot with no keys for 240 s (information only)"
-  sgdisk -d "$ROOTN" "$W/win.raw" > /dev/null
+  gpt -d "$ROOTN" "$W/win.raw" > /dev/null
   tpm_on
   vm rootonly "${TPM_ARGS[@]}"
   sleep 240; shot rootonly
@@ -300,8 +351,8 @@ fi
 
 # 11. the deletion test: boot (and system) partition gone, nobody touches the keyboard.
 log "delete Nizho's boot partition ($BOOTN) and system partition ($ROOTN); boot with no input"
-sgdisk -d "$BOOTN" "$W/win.raw" > /dev/null
-sgdisk -d "$ROOTN" "$W/win.raw" > /dev/null 2>&1 || true
+gpt -d "$BOOTN" "$W/win.raw" > /dev/null
+gpt -d "$ROOTN" "$W/win.raw" > /dev/null 2>&1 || true
 tpm_on
 t0=$SECONDS
 vm deleted "${TPM_ARGS[@]}"
@@ -310,15 +361,15 @@ t=$((SECONDS - t0))
 shot deleted
 for _ in $(seq 30); do vm_gone && break; sleep 2; done; kill_vm
 pass "deletion: boot+root removed -> Windows in $t s, no keypress"
-pend=$(sgdisk -i "$PBEFORE" "$W/win.raw" | awk '/Last sector/ {print $3}')
-sfdisk -F "$W/win.raw" > "$OUT/free-after-deletion.txt" 2>&1 || true
+pend=$(gpt -i "$PBEFORE" "$W/win.raw" | awk '/Last sector/ {print $3}')
+if [ "$SS" = 512 ]; then sfdisk -F "$W/win.raw"; else printf 'F\nq\n' | fdisk -b 4096 "$W/win.raw"; fi > "$OUT/free-after-deletion.txt" 2>&1 || true
 awk -v want=$((pend + 1)) '$1 ~ /^[0-9]+$/ && $1 == want {f=1} END {exit !f}' "$OUT/free-after-deletion.txt" \
   || fail "no free area starts at $((pend + 1)) (the end of partition $PBEFORE + 1): $(cat "$OUT/free-after-deletion.txt")"
 pass "freed space starts at $((pend + 1)) = end of partition $PBEFORE + 1"
 bash "$H/check-windows.sh" verify "$W/win.raw" "$W/gpt-before" "$MODE" "$NPARTS" "$VENDOR" | tee "$OUT/windows-check-after-deletion.txt" || fail "after the deletion, Windows or an EFI partition changed"
-sgdisk -p "$W/win.raw" > "$OUT/gpt-after-deletion.txt"
+gpt -p "$W/win.raw" > "$OUT/gpt-after-deletion.txt"
 
-need "plan esp_choice" "apply exit 0" "kept partitions" "firmware:" "bootuuid.cfg fallback" "installed boots" \
+need "plan esp_choice" "apply refused a disk" "apply exit 0" "kept partitions" "firmware:" "bootuuid.cfg fallback" "installed boots" \
      "Windows via firmware entry" "Windows via GRUB entry" "deletion:" "freed space starts" || { finish; exit 1; }
 finish
 chmod -R a+rX "$OUT"

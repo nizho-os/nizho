@@ -2,6 +2,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
+use nizho_shell_common::left_out;
 use std::process::Command;
 
 mod backup;
@@ -362,6 +363,25 @@ fn page_general() -> gtk4::Widget {
 
     b.append(&group);
     b.append(&about_group);
+    let parts = left_out::list();
+    if parts.as_ref().is_none_or(|parts| !parts.is_empty()) {
+        let missing = adw::PreferencesGroup::new();
+        missing.set_title("Not in this version");
+        let row = |title: &str, subtitle: &str| {
+            let row = adw::ActionRow::new();
+            row.set_title(title);
+            row.set_subtitle(subtitle);
+            missing.add(&row);
+        };
+        match &parts {
+            Some(parts) => {
+                missing.set_description(Some(left_out::WORDS));
+                parts.iter().for_each(|part| row(&part.name, &part.instead));
+            }
+            None => row("Unavailable", "The list of missing parts could not be read."),
+        }
+        b.append(&missing);
+    }
     b.upcast()
 }
 
@@ -870,7 +890,8 @@ fn page_desktop() -> gtk4::Widget {
 
     let programs = adw::PreferencesGroup::new();
     programs.set_title("Programs");
-    for (i, a) in desktop::AUTOSTARTS.iter().enumerate() {
+    let no_wheel = left_out::is_out("wheel");
+    for (i, a) in desktop::AUTOSTARTS.iter().enumerate().filter(|(_, a)| !(no_wheel && a.file == desktop::WHEEL_FILE)) {
         let row = adw::SwitchRow::new();
         row.set_title(a.title);
         row.set_subtitle(a.subtitle);
@@ -1141,7 +1162,7 @@ fn page_devices() -> gtk4::Widget {
 
     // Touchpad gestures: only where a touchpad exists. The KWin plugin reads kwinrc.
     let pads = devices::touchpad_state(&std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default());
-    if pads != devices::TouchpadState::None {
+    if pads != devices::TouchpadState::None && !left_out::is_out("swipes") {
         let g = adw::PreferencesGroup::new();
         if pads == devices::TouchpadState::TwoFingersOnly {
             let row = adw::ActionRow::new();

@@ -2,7 +2,7 @@
 //! after re-checking that the disk is exactly as it was when the plan was reviewed.
 
 use crate::disk::{self, EspInfo, Partition};
-use crate::plan::{self, EspChoice, Mode, Plan, Row, DEFS_DIR, MIN_ESP_FREE, NEW_ESP_LABEL, PLAN_DIR};
+use crate::plan::{self, EspChoice, Mode, Plan, Row, MIN_ESP_FREE, NEW_ESP_LABEL, PLAN_DIR};
 use crate::run::{self, log};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -10,14 +10,14 @@ use std::io::{BufRead, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
 const KEY: &str = "/run/nizho-install/key";
+const RECOVERY: &str = "/run/nizho-install/recovery";
 const TARGET: &str = "/run/nizho-install/target";
 const BOOT_RW: &str = "/run/nizho-install/boot";
 const LUKS_NAME: &str = "nizho-install-root";
 
 /// Prints a progress line for the screens: {"event":"step","step":"..."}.
 fn step(name: &str) {
-    println!("{}", serde_json::json!({"event": "step", "step": name}));
-    let _ = std::io::stdout().flush();
+    run::say(serde_json::json!({"event": "step", "step": name}));
     log(&format!("== {name}"));
 }
 
@@ -40,7 +40,20 @@ impl Drop for Cleanup {
             let _ = run::capture("cryptsetup", &["close", LUKS_NAME]);
         }
         let _ = std::fs::remove_file(KEY);
+        let _ = std::fs::remove_file(RECOVERY);
     }
+}
+
+/// An install that was killed leaves its key file, its mounts and the open volume, and the next one would find the
+/// names taken after it has written. No other install runs now: this one has the lock.
+fn clear_after_a_killed_install() {
+    let opened = std::path::Path::new("/dev/mapper").join(LUKS_NAME).exists();
+    if opened {
+        release_mounts(&format!("/dev/mapper/{LUKS_NAME}"));
+    }
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mounted = |at: &str| mounts.lines().any(|l| l.split(' ').nth(4) == Some(at));
+    drop(Cleanup { mounted_target: mounted(TARGET), mounted_boot: mounted(BOOT_RW), opened_luks: opened });
 }
 
 #[derive(Serialize)]
@@ -65,7 +78,16 @@ pub struct Outcome {
     /// Whether the "start Windows if /boot is gone" lines were added to the EFI partition's
     /// bootuuid.cfg.
     pub windows_fallback: bool,
+    /// Whether the start option of a Nizho on another disk was put back; None when there was none to put back.
+    #[serde(default)]
+    pub other_nizho_back: Option<bool>,
+    /// It could not be checked whether one was lost.
+    pub other_nizho_unchecked: bool,
 }
+
+/// The start option of a Nizho on another disk after the install. `NotChecked`: it is not known whether one was lost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OtherNizho { Back, NotBack, NotChecked }
 
 fn read_secret(what: &str) -> Result<String, String> {
     let mut line = String::new();
@@ -112,7 +134,14 @@ fn enroll(root: &str, pin: Option<&str>) -> Result<String, String> {
         return Err(run::failed("systemd-cryptenroll", &o));
     }
     let rk = find_recovery_key(&o.stdout).or_else(|| find_recovery_key(&o.stderr)).ok_or("systemd-cryptenroll made a recovery key but did not show it")?;
-    log("added a recovery key (not logged)");
+    // It is shown once, and the day it is needed is too late to learn that it is wrong.
+    write_key(RECOVERY, &rk)?;
+    let tried = run::capture("cryptsetup", &["open", "--test-passphrase", "--key-file", RECOVERY, root]);
+    let _ = std::fs::remove_file(RECOVERY);
+    if !tried?.ok {
+        return Err("The recovery key that was made does not open the encrypted partition, so the install was stopped.".into());
+    }
+    log("added a recovery key (not logged); it opens the partition");
     if let Some(pin) = pin {
         let o = run::capture_env(
             "systemd-cryptenroll",
@@ -122,17 +151,21 @@ fn enroll(root: &str, pin: Option<&str>) -> Result<String, String> {
         if !o.ok {
             return Err(run::failed("systemd-cryptenroll", &o));
         }
+        // The one-time key goes next: without this one only the recovery key would open the partition.
+        if !run::stdout("systemd-cryptenroll", &[root])?.lines().any(|l| l.split_whitespace().last() == Some("tpm2")) {
+            return Err("The key for the TPM chip is not on the encrypted partition, so the install was stopped.".into());
+        }
         log("added a TPM key that needs the PIN (bound to PCR 7)");
     }
     Ok(rk)
 }
 
-fn write_key(pass: &str) -> Result<(), String> {
+fn write_key(file: &str, pass: &str) -> Result<(), String> {
     let mut f = std::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .mode(0o600)
-        .open(KEY)
+        .open(file)
         .map_err(|e| format!("could not write the key file: {e}"))?;
     f.write_all(pass.as_bytes()).map_err(|e| e.to_string())
 }
@@ -310,26 +343,238 @@ fn write_fallback(esp_mount: &std::path::Path, vendor: &str, root_partuuid: Opti
     Ok(disk::sha256(back.as_bytes()))
 }
 
+/// (size in bytes, serial number) from `lsblk -bdJ -o SIZE,SERIAL`.
+fn read_now(json: &str) -> Option<(u64, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let d = v["blockdevices"].as_array()?.first()?;
+    // Older lsblk prints the size as text.
+    let size = d["size"].as_u64().or_else(|| d["size"].as_str()?.trim().parse().ok())?;
+    let serial = d["serial"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    Some((size, serial))
+}
+
+/// The size and the serial number of the disk that is at `path` now.
+fn disk_now(path: &str) -> Result<(u64, Option<String>), String> {
+    let o = run::stdout("lsblk", &["-bdJ", "-o", "SIZE,SERIAL", path])?;
+    read_now(&o).ok_or_else(|| format!("{path} could not be read again before writing. Nothing was written; plan again."))
+}
+
+/// The disk at `path` must have the planned size and serial number.
+fn still_the_disk(path: &str, size: u64, serial: Option<&str>, now: &(u64, Option<String>)) -> Result<(), String> {
+    let planned = serial.map(str::trim).filter(|s| !s.is_empty());
+    if now.0 != size || now.1.as_deref() != planned {
+        return Err(format!("{path} is no longer the disk that was planned (another size or serial number). Nothing was written; plan again."));
+    }
+    Ok(())
+}
+
+/// The last look at the disk, right before the first write: the name must still stand for the planned
+/// disk. Only then is the "partition" step said: the window goes by the last step, and a refusal here
+/// has written nothing.
+fn begin_writing(planned: &disk::Disk, now: Result<(u64, Option<String>), String>, say: impl FnOnce(&str)) -> Result<(), String> {
+    still_the_disk(&planned.path, planned.size_bytes, planned.serial.as_deref(), &now?)?;
+    say("partition");
+    Ok(())
+}
+
+const DISK_CHANGED: &str = "The disk changed after the plan was made. Nothing was written; plan again.";
+
+/// What is on the disk must be what was planned: its partition table, and for a disk without partitions
+/// also the places that were read. Two disks of one size, in a dock that gives no serial number, differ only here.
+fn still_holds(planned: &disk::Disk, m: &dyn Machine) -> Result<(), String> {
+    let (table, sample) = m.holds(planned);
+    if table != planned.fingerprint || sample != planned.sample {
+        return Err(DISK_CHANGED.into());
+    }
+    Ok(())
+}
+
+/// What is asked of the machine around the first write. The tests put a made-up one in its place.
+trait Machine {
+    /// The size and the serial number of the disk that is at `disk` now.
+    fn now(&self, disk: &str) -> Result<(u64, Option<String>), String>;
+    /// The fingerprint of the partition table on this disk now and, if it was planned without partitions, of
+    /// the places that `disk::sample` reads.
+    fn holds(&self, planned: &disk::Disk) -> (Option<String>, Option<String>);
+    /// The disk's partitions that the kernel has (sda1, ...).
+    fn parts(&self, disk: &str) -> Vec<String>;
+    /// The partitions in the table that is on the disk.
+    fn table(&self, disk: &str) -> Vec<String>;
+    /// What stands directly on the disk, not on a partition of it (LVM, an open LUKS volume, RAID).
+    fn holders(&self, disk: &str) -> Vec<String>;
+    /// Whether nothing on the disk is in use: neither the whole disk nor a partition of it.
+    fn unused(&self, disk: &str) -> bool;
+    fn run(&self, prog: &str, args: &[&str]) -> Result<run::Output, String>;
+    fn pause(&self);
+}
+
+struct Computer;
+
+impl Computer {
+    fn sys(disk: &str) -> std::path::PathBuf {
+        let real = std::fs::canonicalize(disk).unwrap_or_else(|_| disk.into());
+        std::path::Path::new("/sys/class/block").join(real.file_name().unwrap_or_default())
+    }
+    fn names(dir: &std::path::Path, keep: impl Fn(&std::path::Path) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| keep(&e.path())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+}
+
+impl Machine for Computer {
+    fn now(&self, disk: &str) -> Result<(u64, Option<String>), String> {
+        disk_now(disk)
+    }
+    fn holds(&self, planned: &disk::Disk) -> (Option<String>, Option<String>) {
+        // From the disk itself, not from what the kernel remembers of it.
+        let _ = run::capture("blockdev", &["--flushbufs", &planned.path]);
+        let table = disk::fingerprint(&planned.path);
+        let sample = planned.partitions.is_empty().then(|| disk::sample(&planned.path, planned.size_bytes, table.is_some()));
+        (table, sample.and_then(|s| s.map_err(|e| log(&format!("could not read {}: {e}", planned.path))).ok()).map(|s| s.sum))
+    }
+    fn parts(&self, disk: &str) -> Vec<String> {
+        Self::names(&Self::sys(disk), |p| p.join("partition").exists())
+    }
+    fn table(&self, disk: &str) -> Vec<String> {
+        let o = run::capture("sfdisk", &["--json", disk]).ok().filter(|o| o.ok);
+        let t = o.and_then(|o| disk::parse_sfdisk(&o.stdout).ok());
+        t.iter().flat_map(|t| &t.partitions).map(|p| p.node.trim_start_matches("/dev/").to_string()).collect()
+    }
+    fn holders(&self, disk: &str) -> Vec<String> {
+        Self::names(&Self::sys(disk).join("holders"), |_| true)
+    }
+    /// The kernel lets a disk be opened "exclusively" only when no mount, swap, LVM, LUKS or RAID holds it
+    /// or a partition of it. Opened for reading, and closed again at once.
+    fn unused(&self, disk: &str) -> bool {
+        const O_EXCL: i32 = 0o200;
+        let r = std::fs::OpenOptions::new().read(true).custom_flags(O_EXCL).open(disk);
+        if let Err(e) = &r {
+            log(&format!("{disk} is not free: {e}"));
+        }
+        r.is_ok()
+    }
+    fn run(&self, prog: &str, args: &[&str]) -> Result<run::Output, String> {
+        run::capture(prog, args)
+    }
+    fn pause(&self) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// Why a disk that is in use is refused, and what the person can do. `so` is what follows from it.
+/// Volumes that are in use are never stopped here: something in this session uses them.
+fn in_use(disk: &str, m: &dyn Machine, so: &str) -> String {
+    let on_it = m.run("lsblk", &["-nro", "TYPE,NAME,MOUNTPOINTS", disk]).map(|o| o.stdout).unwrap_or_default();
+    log(&format!("{disk} is in use:\n{}", on_it.trim_end()));
+    let kind = |k: &str| on_it.lines().any(|l| l.starts_with(k));
+    let what = if kind("raid") || kind("md ") || kind("container") {
+        "RAID"
+    } else if kind("lvm") {
+        "LVM"
+    } else {
+        return format!("{disk} is in use, so {so}. Restart from the stick and try again.");
+    };
+    // The live system does not start them by itself (system/installer/live/Containerfile).
+    format!("{disk} holds {what} volumes that are in use, so {so}. Restart from the stick and try again. If they are in use again, pick another disk.")
+}
+
+/// For the plan of an install that takes the whole disk: a disk that is in use is refused when it is
+/// picked, not only after everything has been typed in. Nothing is changed.
+pub fn not_in_use(disk: &str) -> Result<(), String> {
+    can_be_taken(disk, &Computer)
+}
+
+fn can_be_taken(disk: &str, m: &dyn Machine) -> Result<(), String> {
+    for n in 0..5 {
+        if n > 0 {
+            // Another plan, or a mount that just ended, can hold the disk for a moment.
+            m.pause();
+        }
+        if m.unused(disk) {
+            return Ok(());
+        }
+    }
+    Err(in_use(disk, m, "it cannot be erased now"))
+}
+
+/// Makes the kernel drop the old partitions of a disk that is about to be erased. The disk itself is
+/// not written. systemd-repart writes everything first and only then hands the kernel the new
+/// partitions one by one; the kernel refuses one that overlaps an old partition it still has ("Device
+/// or resource busy"), and the install would stop on a disk that is already erased. systemd-repart also
+/// writes to a disk that is in use as a whole; that is refused here, before the first write.
+fn let_go(disk: &str, m: &dyn Machine) -> Result<(), String> {
+    for _ in 0..5 {
+        let _ = m.run("udevadm", &["settle", "--timeout=5"]);
+        let left = !m.parts(disk).is_empty();
+        if !left && m.unused(disk) {
+            return Ok(());
+        }
+        // udev or a mount that just ended can hold the disk for a moment.
+        if !left || !m.run("partx", &["--delete", disk])?.ok {
+            m.pause();
+        }
+    }
+    if m.parts(disk).is_empty() && m.unused(disk) {
+        return Ok(());
+    }
+    Err(in_use(disk, m, "nothing was written"))
+}
+
+/// Gives the kernel the partitions back that are on the disk, after an install that stopped: without
+/// them the next plan cannot look inside (it would not see Windows). partx says nothing when the kernel
+/// refuses one, so what counts is what the kernel has afterwards. Returns what to add to the message.
+fn take_back(disk: &str, m: &dyn Machine) -> &'static str {
+    let said = m.run("partx", &["--update", disk]);
+    let _ = m.run("udevadm", &["settle", "--timeout=5"]);
+    let have = m.parts(disk);
+    let missing: Vec<String> = m.table(disk).into_iter().filter(|p| !have.contains(p)).collect();
+    if missing.is_empty() {
+        log(&format!("partitions of {disk} the system has again: {}", if have.is_empty() { "none, and none are on the disk".into() } else { have.join(" ") }));
+        return "";
+    }
+    let why = said.map_or_else(|e| e, |o| o.stderr.trim().to_string());
+    log(&format!("partitions of {disk} the system does not have again: {} ({why})", missing.join(" ")));
+    " Restart from the stick before you try again: until then the installer cannot see everything that is on this disk."
+}
+
+/// Everything between the last check and the first write. The disk is looked at twice: before the kernel
+/// is told anything about it, so that another disk under this name is left alone, and right before the
+/// first write.
+fn start_writing(p: &Plan, m: &dyn Machine, say: impl FnOnce(&str)) -> Result<(), String> {
+    let path = p.disk.path.as_str();
+    still_the_disk(path, p.disk.size_bytes, p.disk.serial.as_deref(), &m.now(path)?)?;
+    still_holds(&p.disk, m)?;
+    if p.mode == Mode::Free {
+        // Partitions beside the free space may be in use; the whole disk may not.
+        if !m.holders(path).is_empty() {
+            return Err(in_use(path, m, "nothing was written"));
+        }
+        return begin_writing(&p.disk, m.now(path), say);
+    }
+    let_go(path, m).and_then(|()| still_holds(&p.disk, m)).and_then(|()| begin_writing(&p.disk, m.now(path), say)).map_err(|e| e + take_back(path, m))
+}
+
 pub fn apply(p: &Plan) -> Result<Outcome, String> {
     if !run::is_root() {
         return Err("nizho-install apply must run as root. Run it with sudo, or install through Install Nizho.".into());
     }
     std::fs::create_dir_all(PLAN_DIR).map_err(|e| e.to_string())?;
+    // Before `cleanup`, so it is let go after the disk is unmounted.
+    let awake = run::Awake::hold("systemd-inhibit");
+    run::say(serde_json::json!({"event": "awake", "held": awake.is_some()}));
+    clear_after_a_killed_install();
     let mut cleanup = Cleanup { mounted_target: false, mounted_boot: false, opened_luks: false };
 
     step("check");
-    let now = disk::fingerprint(&p.disk.path);
-    if p.mode != Mode::Empty || p.disk.fingerprint.is_some() {
-        if now != p.disk.fingerprint {
-            return Err("The disk changed after the plan was made. Nothing was written; plan again.".into());
-        }
-    }
-    // The definitions live in /run: write them again from the plan's own settings and re-run the
-    // dry run; the install goes ahead only if repart still plans exactly what was reviewed.
-    if !std::path::Path::new(DEFS_DIR).is_dir() {
-        return Err("The partition definitions are gone (was the computer restarted?). Plan again.".into());
-    }
-    let again = plan::dry_run(&p.disk.path, &p.empty_arg)?;
+    // A plan that does not say the sector size stops here too.
+    plan::readable(&p.disk)?;
+    still_holds(&p.disk, &Computer)?;
+    // The definitions are written again from this plan's own settings, into a folder that only
+    // this run uses, for the dry run here and for the real run: no other plan can change them.
+    // The install goes ahead only if repart still plans exactly what was reviewed.
+    let defs_dir = plan::definitions_of(p, std::path::Path::new(PLAN_DIR))?;
+    let again = plan::dry_run(defs_dir.path(), &p.disk.path, &p.empty_arg)?;
     if ours(&again) != ours(&p.rows) {
         return Err("systemd-repart now plans something different from what was reviewed. Nothing was written; plan again.".into());
     }
@@ -347,17 +592,17 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
     // key; without it, the secret is the passphrase and is the key.
     let pin = if p.encrypt && p.tpm {
         let pin = read_secret("PIN")?;
-        write_key(&random_key()?)?;
+        write_key(KEY, &random_key()?)?;
         Some(pin)
     } else {
         if p.encrypt {
-            write_key(&read_secret("passphrase")?)?;
+            write_key(KEY, &read_secret("passphrase")?)?;
         }
         None
     };
 
-    step("partition");
-    let defs = format!("--definitions={DEFS_DIR}");
+    start_writing(p, &Computer, step)?;
+    let defs = format!("--definitions={}", defs_dir.path().display());
     let empty = format!("--empty={}", p.empty_arg);
     // --seed=random: partition and volume IDs must differ between installs (by default repart
     // derives them from this system's machine ID, so two installs from one live session match).
@@ -367,7 +612,9 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         args.push(&keyarg);
     }
     args.push(&p.disk.path);
-    let out = run::stdout("systemd-repart", &args)?;
+    // It can also stop before it writes anything: then the old system is still there, and the next plan
+    // must be able to say so.
+    let out = run::stdout("systemd-repart", &args).map_err(|e| if p.mode == Mode::Free { e } else { e + take_back(&p.disk.path, &Computer) })?;
     let done: Vec<Row> = serde_json::from_str(out.trim()).map_err(|e| format!("could not read repart's result: {e}"))?;
     let _ = run::capture("udevadm", &["settle"]);
 
@@ -402,7 +649,7 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         let key = enroll(&root, pin.as_deref())?;
         // Sent at once, not only with the final result: a later step can fail on a system that is
         // already installed, and the key cannot be shown again. Never logged.
-        println!("{}", serde_json::json!({"event": "recovery_key", "key": key}));
+        run::say(serde_json::json!({"event": "recovery_key", "key": key}));
         Some(key)
     } else {
         None
@@ -437,7 +684,13 @@ pub fn apply(p: &Plan) -> Result<Outcome, String> {
         (root.clone(), None)
     };
     mount_all(&root_dev, &boot, &esp, &mut cleanup)?;
-    install_and_finish(p, &root_dev, &boot, &esp, &esp_partuuid, root_partuuid.as_deref(), luks_uuid.as_deref(), recovery_key, &mut cleanup)
+    let result = install_and_finish(p, &root_dev, &boot, &esp, &esp_partuuid, root_partuuid.as_deref(), luks_uuid.as_deref(), recovery_key, &mut cleanup);
+    let (mut outcome, other) = after_install(result, |finished| {
+        put_back_other_disks(&p.firmware_before, p.boot_order_before.as_deref(), &p.replaces_entries, &p.entry_label, &esp_partuuid, &p.disk.path, finished, &mut run::stdout)
+    })?;
+    outcome.other_nizho_back = other.filter(|o| *o != OtherNizho::NotChecked).map(|o| o == OtherNizho::Back);
+    outcome.other_nizho_unchecked = other == Some(OtherNizho::NotChecked);
+    Ok(outcome)
 }
 
 /// Installs the boot files on Nizho's own EFI partition. bootc runs bootupd with the disk, and
@@ -530,6 +783,66 @@ fn close_luks(c: &mut Cleanup) {
     if run::capture("cryptsetup", &["close", "--deferred", LUKS_NAME]).map(|o| o.ok).unwrap_or(false) {
         log("asked for a deferred close");
         c.opened_luks = false;
+    }
+}
+
+const NOT_PUT_BACK: &str = "The start option of the Nizho on your other disk could not be put back. That disk is not changed. To start it, try picking that disk in the computer's boot menu.";
+const NOT_CHECKED: &str = "Nizho could not check whether a Nizho on another disk still has its start option. Other disks are not changed. If that Nizho is missing from the computer's boot menu, try picking its disk there.";
+
+/// bootupd deletes every start option named Nizho before it adds the new one. This puts back those of a Nizho on
+/// another disk, behind the new one, or in front of it when the install did not finish. It changes the computer's list of start options only, never a disk. None when
+/// there was nothing to put back. What could not be done is said and is not a failed install.
+#[allow(clippy::too_many_arguments)]
+fn put_back_other_disks(
+    before: &[disk::BootEntry], before_order: Option<&str>, replaced: &[(String, String)], label: &str, esp_partuuid: &str, installed_to: &str, finished: bool,
+    call: &mut dyn FnMut(&str, &[&str]) -> Result<String, String>,
+) -> Option<OtherNizho> {
+    if replaced.is_empty() {
+        return None;
+    }
+    let mut failed = OtherNizho::NotChecked;
+    let mut steps = || -> Result<Option<OtherNizho>, String> {
+        let (after, _) = disk::parse_efibootmgr_v(&call("efibootmgr", &["-v"])?);
+        let lost = plan::lost_entries(before, &after, replaced, &call("lsblk", plan::PARTITION_IDS)?, installed_to);
+        if lost.is_empty() {
+            return Ok(None);
+        }
+        failed = OtherNizho::NotBack;
+        for l in &lost {
+            let loader = l.entry.path.as_deref().unwrap_or_default();
+            call("efibootmgr", &["--create-only", "--disk", &l.disk, "--part", &l.part, "--loader", loader, "--label", &l.entry.label])?;
+        }
+        let (now, order) = disk::parse_efibootmgr_v(&call("efibootmgr", &["-v"])?);
+        let mut put_back = Vec::new();
+        for l in &lost {
+            let num = plan::number_now(&now, &l.entry).ok_or("a start option that was put back is not in the list")?;
+            let olds = before.iter().filter(|b| replaced.iter().any(|(n, _)| *n == b.num) && plan::same_target(b, &l.entry));
+            put_back.extend(olds.map(|b| (b.num.clone(), num.clone())));
+        }
+        let ours = plan::our_entry(&now, order.as_deref(), label, esp_partuuid).map(|e| e.num.clone());
+        if let Some(wanted) = plan::order_with(order.as_deref(), before_order, ours.as_deref(), finished, &put_back) {
+            call("efibootmgr", &["--bootorder", &wanted])?;
+        }
+        Ok(Some(OtherNizho::Back))
+    };
+    steps().unwrap_or_else(|e| {
+        log(&match failed {
+            OtherNizho::NotBack => format!("the start option of the Nizho on another disk could not be put back: {e}"),
+            _ => format!("could not check the start option of a Nizho on another disk: {e}"),
+        });
+        Some(failed)
+    })
+}
+
+/// The last step of every install, finished or not: bootupd may have deleted the start option of a Nizho on another
+/// disk before the step that failed. `put_back` is told whether the install finished.
+fn after_install<T>(result: Result<T, String>, put_back: impl FnOnce(bool) -> Option<OtherNizho>) -> Result<(T, Option<OtherNizho>), String> {
+    let other = put_back(result.is_ok());
+    match (result, other) {
+        (Ok(done), other) => Ok((done, other)),
+        (Err(e), Some(OtherNizho::NotBack)) => Err(format!("{e}\n\n{NOT_PUT_BACK}")),
+        (Err(e), Some(OtherNizho::NotChecked)) => Err(format!("{e}\n\n{NOT_CHECKED}")),
+        (Err(e), _) => Err(e),
     }
 }
 
@@ -644,7 +957,8 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
         }
     }
     let (after_entries, after_order) = run::stdout("efibootmgr", &["-v"]).map(|o| disk::parse_efibootmgr_v(&o)).unwrap_or_default();
-    let boot_entry = after_entries.iter().find(|e| e.label == p.entry_label).map(|e| format!("Boot{} {}", e.num, e.label));
+    let ours = plan::our_entry(&after_entries, after_order.as_deref(), &p.entry_label, esp_partuuid);
+    let boot_entry = ours.map(|e| format!("Boot{} {}", e.num, e.label));
     log(&format!("firmware entry: {:?}, boot order: {:?}", boot_entry, after_order));
     let firmware = match plan::firmware_check(&p.firmware_before, &after_entries, after_order.as_deref(), &p.replaces_entries, &p.entry_label, esp_partuuid) {
         Ok(line) => {
@@ -657,6 +971,12 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
             String::new()
         }
     };
+
+    // The tools said that they wrote the system. These two are what the computer starts it with.
+    if let Err(e) = starts(ours.and_then(|e| e.path.as_deref()), &esp_after, std::path::Path::new(&format!("{TARGET}/boot"))) {
+        log(&format!("verify FAILED: {e}"));
+        failures.push(e);
+    }
 
     // Next to Windows: if /boot (or the system partition) is ever deleted, the loader on the EFI
     // partition starts Windows Boot Manager instead of stopping at an error. bootuuid.cfg is a file
@@ -677,51 +997,51 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
         }
     }
 
-    run::stdout("umount", &["-R", TARGET])?;
-    c.mounted_target = false;
-    release_mounts(root_dev);
-    // bootc leaves the root filesystem read-only too: mount it again on its own to give the
-    // installed system's /var a copy of the log.
-    run::stdout("mount", &[root_dev, TARGET])?;
-    c.mounted_target = true;
-    let mut copied = false;
-    if let Ok(deploys) = std::fs::read_dir(format!("{TARGET}/ostree/deploy")) {
-        for d in deploys.flatten() {
-            let dir = d.path().join("var/log");
-            if std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(run::LOG, dir.join("nizho-install.log")).is_ok() {
-                copied = true;
+    // From here on no error may leave without what the checks found.
+    let after = (|| -> Result<(), String> {
+        run::stdout("umount", &["-R", TARGET])?;
+        c.mounted_target = false;
+        release_mounts(root_dev);
+        // bootc leaves the root filesystem read-only too: mount it again on its own to give the
+        // installed system's /var a copy of the log.
+        run::stdout("mount", &[root_dev, TARGET])?;
+        c.mounted_target = true;
+        let mut copied = false;
+        if let Ok(deploys) = std::fs::read_dir(format!("{TARGET}/ostree/deploy")) {
+            for d in deploys.flatten() {
+                let dir = d.path().join("var/log");
+                if std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(run::LOG, dir.join("nizho-install.log")).is_ok() {
+                    copied = true;
+                }
             }
         }
-    }
-    if !copied {
-        log(&format!(
-            "could not copy the install log into the installed system (deploy dir readable: {})",
-            std::path::Path::new(&format!("{TARGET}/ostree/deploy")).is_dir()
-        ));
-    }
-    run::stdout("umount", &[TARGET])?;
-    c.mounted_target = false;
-    close_luks(c);
+        if !copied {
+            log(&format!(
+                "could not copy the install log into the installed system (deploy dir readable: {})",
+                std::path::Path::new(&format!("{TARGET}/ostree/deploy")).is_dir()
+            ));
+        }
+        run::stdout("umount", &[TARGET])?;
+        c.mounted_target = false;
+        close_luks(c);
 
-    step("boot-menu");
-    // bootc leaves /boot read-only; mount it on its own to add the Windows entry.
-    std::fs::create_dir_all(BOOT_RW).map_err(|e| e.to_string())?;
-    run::stdout("mount", &[boot, BOOT_RW])?;
-    c.mounted_boot = true;
-    let custom = format!("{BOOT_RW}/grub2/custom.cfg");
-    // Only next to Windows: on an empty or erased disk there is nothing for the entry to find.
-    if windows_kept && std::path::Path::new(&format!("{BOOT_RW}/grub2")).is_dir() && !std::path::Path::new(&custom).exists() {
-        std::fs::write(&custom, WINDOWS_ENTRY).map_err(|e| format!("could not write the Windows menu entry: {e}"))?;
-        log("added the Windows boot menu entry (shown only when Windows' boot manager is found)");
-    }
-    run::stdout("umount", &[BOOT_RW])?;
-    c.mounted_boot = false;
+        step("boot-menu");
+        // bootc leaves /boot read-only; mount it on its own to add the Windows entry.
+        std::fs::create_dir_all(BOOT_RW).map_err(|e| e.to_string())?;
+        run::stdout("mount", &[boot, BOOT_RW])?;
+        c.mounted_boot = true;
+        let custom = format!("{BOOT_RW}/grub2/custom.cfg");
+        // Only with a Windows that stays, on this disk or another one: otherwise there is nothing for the entry to find.
+        if (windows_kept || p.windows_in_menu) && std::path::Path::new(&format!("{BOOT_RW}/grub2")).is_dir() && !std::path::Path::new(&custom).exists() {
+            std::fs::write(&custom, WINDOWS_ENTRY).map_err(|e| format!("could not write the Windows menu entry: {e}"))?;
+            log("added the Windows boot menu entry (shown only when Windows' boot manager is found)");
+        }
+        run::stdout("umount", &[BOOT_RW])?;
+        c.mounted_boot = false;
+        Ok(())
+    })();
     let _ = esp;
-
-    if let Some(first) = failures.first() {
-        let stop = if first.ends_with('.') { "" } else { "." };
-        return Err(format!("The install finished, but a check afterwards failed: {first}{stop} The details are in {}.", run::LOG));
-    }
+    keep_finding(&failures, after)?;
     Ok(Outcome {
         kept_unchanged: true,
         windows_boot_files_unchanged: ms_ok,
@@ -733,7 +1053,24 @@ fn install_and_finish(p: &Plan, root_dev: &str, boot: &str, esp: &str, esp_partu
         other_esps_unchanged,
         firmware,
         windows_fallback,
+        // Known once the start option of a Nizho on another disk is put back, which comes last.
+        other_nizho_back: None,
+        other_nizho_unchecked: false,
     })
+}
+
+/// Whether the file that the firmware's entry starts is on the EFI partition, and an entry for GRUB on the boot
+/// partition. Without a firmware entry only the second: the firmware check says the first.
+fn starts(loader: Option<&str>, esp: &BTreeMap<String, String>, boot: &std::path::Path) -> Result<(), String> {
+    let loader = loader.map(|l| l.replace('\\', "/").trim_start_matches('/').to_string());
+    if loader.is_some_and(|l| !esp.keys().any(|k| k.eq_ignore_ascii_case(&l))) {
+        return Err("the start file of Nizho is not on the EFI partition".into());
+    }
+    let entries = std::fs::read_dir(boot.join("loader/entries")).into_iter().flatten().flatten();
+    if !entries.map(|e| e.path()).any(|e| e.extension().is_some_and(|x| x == "conf") && std::fs::metadata(&e).is_ok_and(|m| m.len() > 0)) {
+        return Err("the boot partition has nothing that starts Nizho".into());
+    }
+    Ok(())
 }
 
 fn hash_tree(path: &std::path::Path, root: &str, out: &mut std::collections::BTreeMap<String, String>) {
@@ -760,9 +1097,165 @@ if search --no-floppy --file --set=windows /EFI/Microsoft/Boot/bootmgfw.efi; the
 fi
 ";
 
+/// What a check found goes first, also when a later step failed too: the page then says not to
+/// delete anything.
+fn keep_finding(failures: &[String], after: Result<(), String>) -> Result<(), String> {
+    let Some(first) = failures.first() else { return after };
+    let dot = |s: &str| if s.ends_with('.') { "" } else { "." };
+    let then = after.err().map(|e| format!(" Then the installer stopped too: {e}{}", dot(&e))).unwrap_or_default();
+    Err(format!("The install finished, but a check afterwards failed: {first}{}{then} The details are in {}.", dot(first), run::LOG))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn a_failed_check_is_not_lost_behind_a_later_error() {
+        let found = vec!["Partition 3 (Windows) is not the same as before the install".to_string()];
+        let busy = Err("umount: /run/nizho-install/target: target is busy.".to_string());
+        assert_eq!(
+            keep_finding(&found, busy.clone()).unwrap_err(),
+            format!("The install finished, but a check afterwards failed: Partition 3 (Windows) is not the same as before the install. Then the installer stopped too: umount: /run/nizho-install/target: target is busy. The details are in {}.", run::LOG)
+        );
+        assert_eq!(
+            keep_finding(&found, Ok(())).unwrap_err(),
+            format!("The install finished, but a check afterwards failed: Partition 3 (Windows) is not the same as before the install. The details are in {}.", run::LOG)
+        );
+        assert_eq!(keep_finding(&[], busy.clone()), busy);
+        assert_eq!(keep_finding(&[], Ok(())), Ok(()));
+    }
+
+    /// A computer's list of start options, as efibootmgr shows and changes it.
+    struct Firmware { entries: Vec<(String, String, String, String)>, order: Vec<String>, refuse: &'static str, calls: Vec<String> }
+
+    impl Firmware {
+        fn new(refuse: &'static str) -> Self {
+            let e = |n: &str, l: &str, id: &str, p: &str| (n.into(), l.into(), id.into(), p.into());
+            let entries = vec![e("0000", "Windows Boot Manager", "aa", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"), e("0004", "Nizho", "cc", SHIM)];
+            Firmware { entries, order: vec!["0004".into(), "0000".into()], refuse, calls: Vec::new() }
+        }
+        fn show(&self) -> String {
+            let rows: String = self.entries.iter().map(|(n, l, id, p)| format!("Boot{n}* {l}\tHD(2,GPT,{id},0x800,0x32000)/{p}\n")).collect();
+            format!("BootOrder: {}\n{rows}", self.order.join(","))
+        }
+        fn run(&mut self, prog: &str, args: &[&str]) -> Result<String, String> {
+            let line = format!("{prog} {}", args.join(" "));
+            let changes = prog == "efibootmgr" && args != ["-v"];
+            if changes { self.calls.push(line.clone()); }
+            if !self.refuse.is_empty() && line.contains(self.refuse) { return Err("refused".into()); }
+            match (prog, args) {
+                ("lsblk", _) => Ok("/dev/sdb  \n/dev/sdb2 /dev/sdb 2 BB\n/dev/vda2 /dev/vda 2 cc\n".into()),
+                (_, ["-v"]) => Ok(self.show()),
+                (_, ["--create-only", "--disk", "/dev/sdb", "--part", "2", "--loader", loader, "--label", label]) => {
+                    self.entries.push(("0005".into(), label.to_string(), "bb".into(), loader.to_string()));
+                    Ok(String::new())
+                }
+                (_, ["--bootorder", order]) => { self.order = order.split(',').map(String::from).collect(); Ok(String::new()) }
+                _ => panic!("not expected: {line}"),
+            }
+        }
+    }
+    const SHIM: &str = "\\EFI\\fedora\\shimx64.efi";
+
+    fn put_back(f: &mut Firmware, finished: bool) -> Option<OtherNizho> {
+        let (before, order) = disk::parse_efibootmgr_v(&format!(
+            "BootOrder: 0003,0000\nBoot0000* Windows Boot Manager\tHD(2,GPT,aa,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\nBoot0003* Nizho\tHD(2,GPT,bb,0x800,0x32000)/{SHIM}\n"));
+        put_back_other_disks(&before, order.as_deref(), &[("0003".into(), "Nizho".into())], "Nizho", "cc", "/dev/vda", finished, &mut |p, a| f.run(p, a))
+    }
+
+    #[test]
+    fn a_failed_install_puts_the_start_option_back_too() {
+        let failed = || Err::<(), String>("bootc failed.".into());
+        let mut f = Firmware::new("");
+        assert_eq!(after_install(failed(), |done| put_back(&mut f, done)), Err("bootc failed.".into()));
+        // The one that is not finished goes last, not in front of the systems that start.
+        assert_eq!(f.order, ["0005", "0000", "0004"]);
+        let mut f = Firmware::new("--create-only");
+        assert_eq!(after_install(failed(), |done| put_back(&mut f, done)), Err(format!("bootc failed.\n\n{NOT_PUT_BACK}")));
+        // Not known whether one was lost: a loss is not said.
+        let mut f = Firmware::new("lsblk");
+        assert_eq!(after_install(failed(), |done| put_back(&mut f, done)), Err(format!("bootc failed.\n\n{NOT_CHECKED}")));
+        assert!(!NOT_CHECKED.contains("put back"));
+        // A finished install: the new one is first.
+        let mut f = Firmware::new("");
+        assert_eq!(after_install(Ok(1), |done| put_back(&mut f, done)), Ok((1, Some(OtherNizho::Back))));
+        assert_eq!(f.order, ["0004", "0005", "0000"]);
+    }
+
+    /// The window can die while the disk is written: nobody reads what the installer says any more. It has to go on,
+    /// or the last step never runs. This test starts itself, and its other half says things nobody reads.
+    #[test]
+    fn the_last_step_runs_when_the_window_is_gone() {
+        use std::process::{Command, Stdio};
+        const HALF: &str = "NIZHO_TEST_WINDOW_GONE";
+        if let Ok(mark) = std::env::var(HALF) {
+            std::io::stdin().read_line(&mut String::new()).unwrap();
+            step("install");
+            let _ = after_install(Err::<(), _>("bootc failed.".into()), |_| { std::fs::write(&mark, "put back").unwrap(); None });
+            return;
+        }
+        let mark = std::env::temp_dir().join(format!("nizho-window-gone-{}", std::process::id()));
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "apply::tests::the_last_step_runs_when_the_window_is_gone", "--nocapture"])
+            .env(HALF, &mark)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // It runs once it has said a line; then both pipes close, and only after that it goes on.
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        while !{ let mut l = String::new(); out.read_line(&mut l).unwrap(); l }.contains("running 1 test") {}
+        drop((out, child.stderr.take()));
+        drop(child.stdin.take());
+        let _ = child.wait();
+        let ran = std::fs::remove_file(&mark).is_ok();
+        assert!(ran, "the installer stopped before its last step");
+    }
+
+    /// The installer's window says the same words on its last page.
+    #[test]
+    fn both_programs_say_the_same_about_another_nizho() {
+        let window = include_str!("../../nizho-shell/nizho-install-ui/src/main.rs");
+        for said in [NOT_PUT_BACK, NOT_CHECKED] { assert!(window.contains(said), "{said}"); }
+        assert!(NOT_CHECKED.ends_with(" If that Nizho is missing from the computer's boot menu, try picking its disk there."));
+    }
+
+    #[test]
+    fn the_start_option_of_a_nizho_on_another_disk_is_put_back() {
+        let mut f = Firmware::new("");
+        assert_eq!(put_back(&mut f, true), Some(OtherNizho::Back));
+        assert_eq!(f.order, ["0004", "0005", "0000"]);
+        assert_eq!(f.calls, [format!("efibootmgr --create-only --disk /dev/sdb --part 2 --loader {SHIM} --label Nizho"), "efibootmgr --bootorder 0004,0005,0000".into()]);
+        // A second time there is nothing to do.
+        assert_eq!(put_back(&mut f, true), None);
+        assert_eq!(f.calls.len(), 2);
+    }
+
+    #[test]
+    fn two_identical_old_entries_are_put_back_as_one() {
+        let row = |n: &str| format!("Boot{n}* Nizho\tHD(2,GPT,bb,0x800,0x32000)/{SHIM}\n");
+        let (before, order) = disk::parse_efibootmgr_v(&format!(
+            "BootOrder: 0002,0003,0000\nBoot0000* Windows Boot Manager\tHD(2,GPT,aa,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n{}{}", row("0002"), row("0003")));
+        // One of the two is the one in front, and only the other: it keeps that place too.
+        for before_order in [order.clone(), Some("0003,0000".to_string())] {
+            let mut f = Firmware::new("");
+            let replaced = [("0002".into(), "Nizho".into()), ("0003".into(), "Nizho".into())];
+            assert_eq!(put_back_other_disks(&before, before_order.as_deref(), &replaced, "Nizho", "cc", "/dev/vda", true, &mut |p, a| f.run(p, a)), Some(OtherNizho::Back));
+            assert_eq!(f.calls.iter().filter(|c| c.contains("--create-only")).count(), 1, "{:?}", f.calls);
+            assert_eq!(f.order, ["0004", "0005", "0000"]);
+        }
+    }
+
+    #[test]
+    fn a_start_option_that_cant_be_put_back_is_only_said() {
+        // Before the list is read it is not known whether anything was lost, so no loss is said.
+        for (refuse, said) in [("--create-only", OtherNizho::NotBack), ("--bootorder", OtherNizho::NotBack), ("lsblk", OtherNizho::NotChecked), ("-v", OtherNizho::NotChecked)] {
+            let mut f = Firmware::new(refuse);
+            assert_eq!(put_back(&mut f, true), Some(said), "{refuse}");
+            assert_eq!(f.order, ["0004", "0000"], "{refuse}");
+        }
+    }
 
     #[test]
     fn recovery_key_is_found() {
@@ -901,5 +1394,270 @@ mod tests {
         // applying it again changes nothing
         let again = with_fallback(&std::fs::read_to_string(format!("{out}/bootuuid.cfg")).unwrap(), root.as_deref()).unwrap();
         std::fs::write(format!("{out}/bootuuid.again.cfg"), again).unwrap();
+    }
+
+    #[test]
+    fn the_disk_is_read_again_before_the_first_write() {
+        let now = super::read_now(r#"{"blockdevices":[{"size":250059350016,"serial":"S3Z9NB0K"}]}"#).expect("read");
+        assert_eq!(now, (250_059_350_016, Some("S3Z9NB0K".to_string())));
+        assert_eq!(super::read_now(r#"{"blockdevices":[{"size":"250059350016","serial":null}]}"#), Some((250_059_350_016, None)));
+        assert_eq!(super::read_now(r#"{"blockdevices":[]}"#), None);
+        assert_eq!(super::read_now("lsblk: /dev/sdb: not a block device"), None);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some(" S3Z9NB0K"), &now), Ok(()));
+        // Another disk has taken the name since the plan was made.
+        const GONE: &str = "/dev/sdb is no longer the disk that was planned (another size or serial number). Nothing was written; plan again.";
+        assert_eq!(super::still_the_disk("/dev/sdb", 500_107_862_016, Some("S3Z9NB0K"), &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some("OTHER"), &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, None, &now).unwrap_err(), GONE);
+        assert_eq!(super::still_the_disk("/dev/sdb", 250_059_350_016, Some(""), &(250_059_350_016, None)), Ok(()));
+    }
+
+    #[test]
+    fn a_refusal_at_the_last_look_comes_before_the_step_that_writes() {
+        let planned = disk::Disk { path: "/dev/sdb".into(), size_bytes: 250_059_350_016, serial: Some("S3Z9NB0K".into()), ..serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap() };
+        let said = |now| {
+            let mut steps = vec![];
+            let r = super::begin_writing(&planned, now, |s| steps.push(s.to_string()));
+            (r.is_ok(), steps)
+        };
+        assert_eq!(said(Ok((250_059_350_016, Some("S3Z9NB0K".into())))), (true, vec!["partition".to_string()]));
+        for now in [Ok((500_107_862_016, Some("S3Z9NB0K".into()))), Ok((250_059_350_016, Some("OTHER".into()))), Ok((250_059_350_016, None)), Err("lsblk failed (exit 32)".into())] {
+            assert_eq!(said(now), (false, vec![]), "the window would say that the disk may hold unfinished partitions");
+        }
+    }
+
+    /// A made-up machine with one disk: what the kernel has of it, what is in use, and every command.
+    struct Kernel {
+        parts: RefCell<BTreeMap<u64, (u64, u64)>>,
+        table: Vec<u64>,
+        /// A partition in use; 0 stands for the whole disk.
+        used: Option<u64>,
+        lsblk: &'static str,
+        /// What the disk says at each look; the last answer stays.
+        serials: RefCell<Vec<&'static str>>,
+        /// partx --update gives nothing back (it says nothing about that).
+        stuck: bool,
+        /// Another disk with this content is there from this look on (counted from 0).
+        other: Option<(usize, &'static str)>,
+        looks: std::cell::Cell<usize>,
+        ran: RefCell<Vec<String>>,
+    }
+
+    /// Windows' partitions on the live ISO test's disk, where the install stopped on 27 December 2026.
+    const WINDOWS: [(u64, (u64, u64)); 4] = [(1, (1, 260)), (2, (261, 16)), (3, (277, 24576)), (4, (80895, 1025))];
+
+    impl Kernel {
+        fn windows() -> Self {
+            Kernel { parts: RefCell::new(WINDOWS.into()), table: vec![1, 2, 3, 4], used: None, lsblk: "disk vdb \n", serials: RefCell::new(vec!["NIZHOTEST1"]), stuck: false, other: None, looks: Default::default(), ran: Default::default() }
+        }
+        /// A disk that is LVM, LUKS or a filesystem as a whole.
+        fn whole(lsblk: &'static str) -> Self {
+            Kernel { parts: Default::default(), table: vec![], used: Some(0), lsblk, ..Self::windows() }
+        }
+        /// How often the kernel was told something about the disk.
+        fn told(&self) -> usize {
+            self.ran.borrow().iter().filter(|c| c.starts_with("partx")).count()
+        }
+        /// systemd 259's reread_partition_table() with the kernel's rules: a new or larger partition may
+        /// not overlap another one the kernel has, and leftovers go only when all of that worked.
+        fn reread(&self, table: &[(u64, (u64, u64))]) -> Result<(), &'static str> {
+            let mut k = self.parts.borrow_mut();
+            let mut r = Ok(());
+            for &(n, want) in table {
+                let have = k.get(&n).copied();
+                if have == Some(want) {
+                    continue;
+                }
+                if have.is_some_and(|h| h.0 != want.0) {
+                    k.remove(&n);
+                }
+                if k.iter().any(|(o, h)| *o != n && want.0 < h.0 + h.1 && want.0 + want.1 > h.0) {
+                    r = Err("Device or resource busy");
+                } else {
+                    k.insert(n, want);
+                }
+            }
+            if r.is_ok() {
+                k.retain(|n, _| table.iter().any(|t| t.0 == *n));
+            }
+            r
+        }
+    }
+
+    impl super::Machine for Kernel {
+        fn now(&self, _: &str) -> Result<(u64, Option<String>), String> {
+            let mut s = self.serials.borrow_mut();
+            let now = if s.len() > 1 { s.remove(0) } else { s[0] };
+            Ok((85_899_345_920, Some(now.into()).filter(|s: &String| !s.is_empty())))
+        }
+        fn holds(&self, planned: &disk::Disk) -> (Option<String>, Option<String>) {
+            let n = self.looks.replace(self.looks.get() + 1);
+            match self.other {
+                Some((from, what)) if n >= from && planned.partitions.is_empty() => (planned.fingerprint.clone(), Some(what.into())),
+                Some((from, what)) if n >= from => (Some(what.into()), None),
+                _ => (planned.fingerprint.clone(), planned.sample.clone()),
+            }
+        }
+        fn parts(&self, _: &str) -> Vec<String> {
+            self.parts.borrow().keys().map(|n| format!("vdb{n}")).collect()
+        }
+        fn table(&self, _: &str) -> Vec<String> {
+            self.table.iter().map(|n| format!("vdb{n}")).collect()
+        }
+        fn holders(&self, _: &str) -> Vec<String> {
+            self.used.filter(|n| *n == 0).map(|_| "dm-0".to_string()).into_iter().collect()
+        }
+        fn unused(&self, _: &str) -> bool {
+            self.used.is_none()
+        }
+        fn run(&self, prog: &str, args: &[&str]) -> Result<crate::run::Output, String> {
+            self.ran.borrow_mut().push(format!("{prog} {}", args.join(" ")));
+            let mut ok = true;
+            match (prog, args[0]) {
+                ("partx", "--delete") => {
+                    self.parts.borrow_mut().retain(|n, _| Some(*n) == self.used);
+                    ok = self.parts.borrow().is_empty();
+                }
+                ("partx", "--update") if !self.stuck => *self.parts.borrow_mut() = WINDOWS.into_iter().filter(|w| self.table.contains(&w.0)).collect(),
+                _ => {}
+            }
+            Ok(crate::run::Output { ok, code: Some(!ok as i32), stdout: if prog == "lsblk" { self.lsblk.into() } else { String::new() }, stderr: String::new() })
+        }
+        fn pause(&self) {}
+    }
+
+    fn plan_of(mode: &str) -> Plan {
+        let disk: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        let mut p: Plan = serde_json::from_value(serde_json::json!({
+            "version": 1, "mode": mode, "encrypt": true, "tpm": true, "keymap": "us", "image": "", "target_imgref": "", "empty_arg": "force",
+            "disk": disk, "rows": [], "kept": [], "esp_node": null, "esp_choice": null, "entry_label": "Nizho", "replaces_entries": [],
+            "warnings": [], "review": [], "windows_view": "", "firmware_before": [], "boot_order_before": "", "efi_vendor": ""
+        }))
+        .expect("a plan");
+        p.disk.path = "/dev/vdb".into();
+        (p.disk.size_bytes, p.disk.serial) = (85_899_345_920, Some("NIZHOTEST1".into()));
+        p
+    }
+
+    fn start(k: &Kernel, mode: &str) -> (Result<(), String>, Vec<String>) {
+        let mut steps = vec![];
+        let r = super::start_writing(&plan_of(mode), k, |s| steps.push(s.to_string()));
+        (r, steps)
+    }
+
+    /// The disk was refused before the step that writes; the message.
+    fn refused(k: &Kernel, mode: &str) -> String {
+        let (r, steps) = start(k, mode);
+        assert_eq!(steps, Vec::<String>::new(), "it said that it writes");
+        r.expect_err("the disk was not refused")
+    }
+
+    #[test]
+    fn an_erased_windows_disk_takes_the_new_partitions() {
+        let new = [(1, (1, 600)), (2, (601, 2048)), (3, (2649, 79270))];
+        // Without letting go first: busy, and busy again on every later try.
+        let k = Kernel::windows();
+        assert_eq!([k.reread(&new), k.reread(&new), k.reread(&new)], [Err("Device or resource busy"); 3]);
+        assert_eq!(start(&k, "erase"), (Ok(()), vec!["partition".to_string()]));
+        assert_eq!(k.reread(&new), Ok(()));
+        assert_eq!(k.parts.borrow().len(), 3);
+    }
+
+    const RESTART: &str = "/dev/vdb is in use, so nothing was written. Restart from the stick and try again.";
+
+    #[test]
+    fn a_partition_in_use_is_refused_before_the_first_write() {
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(refused(&k, "erase"), RESTART);
+        assert_eq!(k.parts.borrow().len(), 4, "the disk cannot be planned again without its partitions");
+    }
+
+    #[test]
+    fn a_disk_in_use_as_a_whole_is_refused_before_the_first_write() {
+        for mode in ["erase", "empty", "free"] {
+            // A filesystem on the whole disk, mounted; an open LUKS volume.
+            for lsblk in ["disk vdb \ncrypt luks-1 /mnt\n", "disk vdb /run/media/data\n"].into_iter().take(if mode == "free" { 1 } else { 2 }) {
+                assert_eq!(refused(&Kernel::whole(lsblk), mode), RESTART, "{mode}");
+            }
+            // LVM and RAID are named: nothing else on the screen says why the disk is in use.
+            for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID"), ("disk vdb \nraid1 md127 \nlvm vg-root \n", "RAID")] {
+                let why = refused(&Kernel::whole(lsblk), mode);
+                assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so nothing was written. Restart from the stick")) && why.ends_with("pick another disk."), "{mode}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_disk_in_use_is_refused_when_it_is_picked() {
+        let k = Kernel::windows();
+        assert_eq!(super::can_be_taken("/dev/vdb", &k), Ok(()));
+        assert!(k.ran.borrow().is_empty(), "a free disk is only looked at");
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(super::can_be_taken("/dev/vdb", &k).unwrap_err(), "/dev/vdb is in use, so it cannot be erased now. Restart from the stick and try again.");
+        // Its partitions stay with the kernel: nothing is changed for a plan.
+        assert_eq!((k.told(), k.parts.borrow().len()), (0, 4));
+        for (lsblk, what) in [("disk vdb \nlvm vg-root \n", "LVM"), ("disk vdb \nraid1 md127 \n", "RAID")] {
+            let why = super::can_be_taken("/dev/vdb", &Kernel::whole(lsblk)).unwrap_err();
+            assert!(why.starts_with(&format!("/dev/vdb holds {what} volumes that are in use, so it cannot be erased now.")), "{why}");
+        }
+    }
+
+    #[test]
+    fn another_disk_under_the_same_name_is_left_alone() {
+        for mode in ["erase", "empty", "free"] {
+            let k = Kernel { serials: RefCell::new(vec!["NIZHOTEST3"]), ..Kernel::windows() };
+            assert!(refused(&k, mode).contains("is no longer the disk that was planned"));
+            assert_eq!((k.told(), k.parts.borrow().len()), (0, 4), "{mode}");
+        }
+        // It took the name after the first look: seen before the first write, and it has its partitions.
+        let k = Kernel { serials: RefCell::new(vec!["NIZHOTEST1", "NIZHOTEST3"]), ..Kernel::windows() };
+        assert!(refused(&k, "erase").ends_with("Nothing was written; plan again."));
+        assert_eq!(k.parts.borrow().len(), 4);
+    }
+
+    #[test]
+    fn another_disk_of_the_same_size_without_a_serial_number_is_left_alone() {
+        const CHANGED: &str = "The disk changed after the plan was made. Nothing was written; plan again.";
+        for mode in ["erase", "empty", "free"] {
+            for blank in [false, true] {
+                let mut p = plan_of(mode);
+                p.disk.serial = None;
+                if blank {
+                    (p.disk.partitions, p.disk.fingerprint, p.disk.sample) = (vec![], None, Some("zeros".into()));
+                }
+                for from in [0, 1] {
+                    let k = Kernel { serials: RefCell::new(vec![""]), other: Some((from, "photos")), ..Kernel::windows() };
+                    let mut steps = vec![];
+                    let r = super::start_writing(&p, &k, |s| steps.push(s.to_string()));
+                    // Beside Windows nothing happens between the two looks: one is enough.
+                    if mode == "free" && from == 1 {
+                        assert_eq!(r, Ok(()));
+                        continue;
+                    }
+                    assert_eq!((r, steps), (Err(CHANGED.to_string()), vec![]), "{mode}, blank {blank}, look {from}");
+                    assert_eq!(k.parts.borrow().len(), 4);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partitions_that_do_not_come_back_are_named() {
+        let k = Kernel { used: Some(3), stuck: true, ..Kernel::windows() };
+        let why = refused(&k, "erase");
+        assert!(why.starts_with(RESTART) && why.ends_with("until then the installer cannot see everything that is on this disk."), "{why}");
+        // systemd-repart stopped: before it wrote, or after it left a disk without a table.
+        let k = Kernel::windows();
+        k.parts.borrow_mut().clear();
+        assert_eq!((super::take_back("/dev/vdb", &k), k.parts.borrow().len()), ("", 4));
+        assert_eq!(super::take_back("/dev/vdb", &Kernel { used: None, ..Kernel::whole("") }), "");
+    }
+
+    #[test]
+    fn beside_windows_no_partition_is_let_go() {
+        // A partition beside the free space may be in use.
+        let k = Kernel { used: Some(3), ..Kernel::windows() };
+        assert_eq!(start(&k, "free"), (Ok(()), vec!["partition".to_string()]));
+        assert_eq!((k.parts.borrow().len(), k.told()), (4, 0));
     }
 }

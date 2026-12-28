@@ -29,10 +29,21 @@ use libadwaita as adw;
 use look::sp;
 
 const APP_ID: &str = "org.nizho.install";
-const PLAN_FILE: &str = "/run/nizho-install/plan.json";
+/// A name for this run of the window. The numbers of its plans start at 1 again when it is started
+/// again, as for another keyboard.
+fn new_run() -> String {
+    glib::uuid_string_random().into()
+}
+/// Every plan for the review gets a file of its own: a plan that answers late, also one that an
+/// earlier run of the window asked for, can't write over the one that is on screen.
+fn plan_file(run: &str, n: u32) -> String {
+    format!("/run/nizho-install/plan-{run}-{n}.json")
+}
 const PAGES: &[&str] = &["welcome", "check", "where", "encrypt", "review", "installing", "done", "failed"];
 /// Ridge peak for each page (the setup's ridge has nine).
 const STOPS: &[usize] = &[0, 1, 2, 4, 6, 7, 8, 7];
+/// Under "Installing Nizho", until the backend has said more.
+const WAIT: &str = "This takes a few minutes. Keep the computer on until it finishes.";
 /// The backend's steps, in order, with what the person reads for each.
 const STEPS: &[(&str, &str)] = &[
     ("check", "Checking the disk again"),
@@ -179,7 +190,8 @@ fn check_line(item: &backend::CheckItem, status: &str) -> gtk4::Box {
 struct St {
     /// A laptop check is running.
     checking: bool,
-    keymap: String,
+    /// The keyboard chosen on the first page.
+    keyboard: backend::Keyboard,
     choices: Vec<Choice>,
     /// Disk names for the erase confirmation, by path.
     disks: Vec<Disk>,
@@ -195,6 +207,10 @@ struct St {
     /// The recovery key of this install, kept for the failure page.
     late_key: Option<String>,
     plan: Option<Plan>,
+    /// The file that holds exactly that plan; `apply` gets this one.
+    plan_file: Option<String>,
+    /// An install that another window started is on screen.
+    following: bool,
     last_step: Option<String>,
     installing: bool,
     /// The step on screen now and when it started.
@@ -211,6 +227,9 @@ struct App {
     next: gtk4::Button,
     err: gtk4::Label,
     cur: Cell<usize>,
+    /// The number of the last plan that was asked for the review: an answer to an older one is dropped.
+    planning: Cell<u32>,
+    run: String,
     st: RefCell<St>,
     image: String,
     preview: Option<String>,
@@ -228,6 +247,8 @@ struct App {
     enc_sub: gtk4::Label,
     // review
     review_body: gtk4::Box,
+    /// The line under "Installing Nizho".
+    install_sub: gtk4::Label,
     // installing
     step_rows: Vec<StepRow>,
     log_lbl: gtk4::Label,
@@ -238,7 +259,7 @@ struct App {
 }
 
 impl App {
-    fn build(app: &adw::Application) {
+    fn build(app: &adw::Application) -> Rc<Self> {
         let preview = std::env::var("NIZHO_INSTALL_PREVIEW").ok();
         let size = std::env::var("NIZHO_INSTALL_SIZE").ok().and_then(|v| {
             let (w, h) = v.split_once('x')?;
@@ -300,19 +321,22 @@ impl App {
         pages.set_vexpand(true);
 
         // ── welcome ──
-        let keymaps = backend::keymaps();
-        let shown: Vec<String> = keymaps.iter().map(|k| backend::keymap_name(k)).collect();
+        let keyboards = backend::keyboards();
+        let shown: Vec<String> = keyboards.iter().map(backend::Keyboard::shown).collect();
         let refs: Vec<&str> = shown.iter().map(String::as_str).collect();
         let keymap = gtk4::DropDown::from_strings(&refs);
         keymap.add_css_class("oobe-field");
         keymap.set_enable_search(true);
         keymap.set_expression(Some(gtk4::PropertyExpression::new(gtk4::StringObject::static_type(), None::<gtk4::Expression>, "string")));
-        let us = keymaps.iter().position(|k| k == "us").unwrap_or(0);
+        // Started again for another keyboard: go on where the person was.
+        let asked = if preview.is_none() { backend::asked_for_keyboard() } else { None };
+        let now = asked.clone().or_else(backend::typing_with).unwrap_or_else(|| "us".into());
+        let us = keyboards.iter().position(|k| k.keymap == now).or_else(|| keyboards.iter().position(|k| k.keymap == "us")).unwrap_or(0);
         keymap.set_selected(us as u32);
         let wbody = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
         wbody.append(&label("Keyboard layout", "ai-section"));
         wbody.append(&keymap);
-        wbody.append(&label("The layout you will type the disk PIN or passphrase with when the computer starts.", "oobe-note"));
+        wbody.append(&label("You type the disk PIN or passphrase with it, here and each time the computer starts. If you change it, the screen goes dark for a moment.", "oobe-note"));
         let before = gtk4::Box::new(gtk4::Orientation::Vertical, sp(12));
         before.set_margin_top(sp(36));
         before.append(&label("Before you start", "ai-section"));
@@ -322,7 +346,7 @@ impl App {
             "",
         ));
         before.append(&dot_line(
-            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines. No Nizho install on a real laptop is recorded yet.",
+            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines and on one laptop. Using a whole disk has not been tried on a laptop.",
             "",
         ));
         if backend::on_battery() {
@@ -412,7 +436,7 @@ impl App {
         log_lbl.set_selectable(true);
         details.set_child(Some(&log_lbl));
         ibody.append(&details);
-        let isub = label("This takes a few minutes. Keep the computer on until it finishes.", "oobe-sub");
+        let isub = label(WAIT, "oobe-sub");
         pages.add_named(&page("Installing Nizho", &isub, &ibody), Some("installing"));
 
         // ── done / failed ──
@@ -460,7 +484,9 @@ impl App {
             next: next.clone(),
             err,
             cur: Cell::new(0),
-            st: RefCell::new(St { keymap: keymaps[us].clone(), encrypt: true, tpm_chip, use_tpm: tpm_chip, ..Default::default() }),
+            planning: Cell::new(0),
+            run: new_run(),
+            st: RefCell::new(St { keyboard: keyboards[us].clone(), encrypt: true, tpm_chip, use_tpm: tpm_chip, ..Default::default() }),
             image,
             preview,
             check_body,
@@ -473,6 +499,7 @@ impl App {
             enc_note,
             enc_sub: esub,
             review_body,
+            install_sub: isub,
             step_rows,
             log_lbl,
             done_body,
@@ -491,8 +518,8 @@ impl App {
         {
             let a = a.clone();
             keymap.connect_selected_notify(move |d| {
-                if let Some(k) = keymaps.get(d.selected() as usize) {
-                    a.st.borrow_mut().keymap = k.clone();
+                if let Some(k) = keyboards.get(d.selected() as usize) {
+                    a.st.borrow_mut().keyboard = k.clone();
                 }
             });
         }
@@ -541,10 +568,17 @@ impl App {
 
         a.show(0, false);
         window.present();
+        if a.preview.is_none() && backend::unseen() {
+            // The window was closed or stopped during an install, or before its end was seen.
+            a.follow();
+        } else if let Some(asked) = asked {
+            a.keyboard_came_back(&asked);
+        }
         a.shot();
         if a.preview.is_some() {
             a.auto();
         }
+        a
     }
 
     fn name(&self) -> &'static str {
@@ -580,7 +614,8 @@ impl App {
         let st = self.st.borrow();
         let name = self.name();
         self.back.set_visible(matches!(name, "check" | "where" | "encrypt" | "review"));
-        self.next.set_visible(name != "installing");
+        // "Try again" only when an install could not be heard.
+        self.next.set_visible(name != "installing" || !st.installing);
         self.next.remove_css_class("ai-danger");
         let (text, ok) = match name {
             "welcome" => ("Continue", true),
@@ -588,10 +623,13 @@ impl App {
             "where" => ("Continue", st.picked.is_some()),
             "encrypt" => {
                 let pin = st.use_tpm;
+                let here = self.preview.is_some() || backend::typing_with().as_deref() == Some(st.keyboard.keymap.as_str());
+                let signs = backend::typing_problem(&self.pass.text(), &st.keyboard, here);
                 let problem = match (st.encrypt, pin) {
                     (false, _) => None,
-                    (true, true) => backend::pin_problem(&self.pass.text(), &self.again.text()),
-                    (true, false) => backend::passphrase_problem(&self.pass.text(), &self.again.text()),
+                    _ if signs.is_some() => signs,
+                    (true, true) => backend::pin_problem(&self.pass.text(), &self.again.text()).map(String::from),
+                    (true, false) => backend::passphrase_problem(&self.pass.text(), &self.again.text()).map(String::from),
                 };
                 self.pass.set_property("placeholder-text", if pin { "PIN" } else { "Passphrase" });
                 self.use_pass.set_sensitive(st.encrypt);
@@ -602,11 +640,14 @@ impl App {
                 });
                 let typed = !self.pass.text().is_empty() || !self.again.text().is_empty();
                 let show_problem = typed && problem.is_some();
-                self.enc_note.set_text(match (problem, typed) {
-                    (Some(p), true) => p,
-                    _ if pin => "At least 6 characters. Digits are quickest to type; letters work too.",
-                    _ => "At least 8 characters. A few unrelated words are easier to type and remember than a short password.",
-                });
+                let hint = backend::typing_hint(&st.keyboard, here);
+                let note = match (&problem, typed) {
+                    (Some(p), true) => p.clone(),
+                    _ if !here => format!("At least {} digits.{hint}", if pin { 6 } else { 8 }),
+                    _ if pin => format!("At least 6 characters. Digits are quickest to type; letters work too.{hint}"),
+                    _ => format!("At least 8 characters. A few unrelated words are easier to type and remember than a short password.{hint}"),
+                };
+                self.enc_note.set_text(&note);
                 self.enc_note.set_css_classes(&[if show_problem { "oobe-err" } else { "oobe-note" }]);
                 ("Continue", problem.is_none())
             }
@@ -619,7 +660,7 @@ impl App {
             }
             "done" => ("Restart", !st.key_shown || st.key_saved),
             "failed" => ("Start over", !st.key_shown || st.key_saved),
-            _ => ("Continue", false),
+            _ => ("Try again", true),
         };
         self.next.set_label(text);
         self.next.set_sensitive(ok);
@@ -641,6 +682,12 @@ impl App {
     fn forward(self: &Rc<Self>) {
         match self.name() {
             "welcome" => {
+                let keymap = self.st.borrow().keyboard.keymap.clone();
+                if backend::typing_with().is_some_and(|now| now != keymap) && backend::ask_for_keyboard(&keymap) {
+                    // Nothing was typed or chosen yet. The login script starts the installer again.
+                    self.window.close();
+                    return;
+                }
                 self.go("check");
                 self.run_check();
             }
@@ -660,10 +707,31 @@ impl App {
                     let mut st = self.st.borrow_mut();
                     st.picked = None;
                     st.plan = None;
+                    st.encrypt = !self.no_encrypt.is_active();
                 }
-                self.go("welcome");
+                // Only now: until here, a window that is started again shows this page and the key again.
+                self.next.set_sensitive(false);
+                let a = self.clone();
+                glib::spawn_future_local(async move {
+                    if backend::unseen() {
+                        let _ = gio::spawn_blocking(backend::seen).await;
+                    }
+                    a.go("welcome");
+                });
             }
+            // An install that could not be heard: ask again.
+            "installing" => self.follow(),
             _ => {}
+        }
+    }
+
+    /// After the restart for another keyboard: the next page, if this window really types with it.
+    fn keyboard_came_back(self: &Rc<Self>, asked: &str) {
+        if backend::typing_with().as_deref() == Some(asked) && self.st.borrow().keyboard.keymap == asked {
+            self.forward();
+        } else {
+            self.err.set_text("This keyboard could not be set. Choose another one.");
+            self.err.set_visible(true);
         }
     }
 
@@ -686,6 +754,9 @@ impl App {
     fn fill_check(self: &Rc<Self>, said: Said<backend::Report>) {
         clear(&self.check_body);
         self.st.borrow_mut().checking = false;
+        if said == Said::Refused(backend::BUSY.into()) {
+            return self.follow();
+        }
         match said {
             Said::Ok(r) => {
                 let groups = backend::grouped(&r);
@@ -739,6 +810,9 @@ impl App {
 
     /// Leaving from the check, for example to change a firmware setting.
     fn confirm_restart(self: &Rc<Self>) {
+        if self.preview.is_none() && backend::unseen() {
+            return self.follow();
+        }
         let d = adw::AlertDialog::new(Some("Restart the computer?"), Some("Nothing has been installed. Save your work in any other open program first."));
         d.add_response("cancel", "Cancel");
         d.add_response("restart", "Restart");
@@ -766,7 +840,7 @@ impl App {
         self.where_body.append(&busy("Reading the disks…"));
         self.st.borrow_mut().picked = None;
         self.refresh();
-        let (keymap, image) = (self.st.borrow().keymap.clone(), self.image.clone());
+        let (keymap, image) = (self.st.borrow().keyboard.keymap.clone(), self.image.clone());
         let a = self.clone();
         glib::spawn_future_local(async move {
             let found = gio::spawn_blocking(move || match backend::probe() {
@@ -791,6 +865,7 @@ impl App {
         clear(&self.where_body);
         let (disks, mut choices) = match found {
             Ok(v) => v,
+            Err(m) if m == backend::BUSY => return self.follow(),
             Err(m) => {
                 self.where_body.append(&label(&m, "oobe-err"));
                 self.where_body.append(&label("Go back and continue to read the disks again.", "oobe-note"));
@@ -906,17 +981,31 @@ impl App {
         clear(&self.review_body);
         self.review_body.append(&busy("Checking the plan…"));
         self.st.borrow_mut().plan = None;
+        self.st.borrow_mut().plan_file = None;
+        // Counted before anything else, so that an answer still on its way is dropped even when
+        // no new plan is asked for.
+        let n = self.planning.get().wrapping_add(1);
+        self.planning.set(n);
         self.refresh();
         let st = self.st.borrow();
         let Some(c) = st.picked.and_then(|i| st.choices.get(i)).cloned() else { return };
-        let (encrypt, tpm, keymap, image) = (st.encrypt, st.use_tpm, st.keymap.clone(), self.image.clone());
+        let (encrypt, tpm, keymap, image) = (st.encrypt, st.use_tpm, st.keyboard.keymap.clone(), self.image.clone());
         drop(st);
         let a = self.clone();
         glib::spawn_future_local(async move {
-            let said = gio::spawn_blocking(move || backend::plan(&c.disk, c.mode, encrypt, tpm, &keymap, &image, PLAN_FILE))
+            let file = plan_file(&a.run, n);
+            let out = file.clone();
+            let said = gio::spawn_blocking(move || backend::plan(&c.disk, c.mode, encrypt, tpm, &keymap, &image, &out))
                 .await
                 .unwrap_or_else(|_| Said::Failed(format!("Planning stopped unexpectedly. {}", backend::AGAIN)));
+            // Another plan was asked for meanwhile: this answer is not the one to show or to run.
+            if a.planning.get() != n {
+                return;
+            }
             a.fill_review(said);
+            if a.st.borrow().plan.is_some() {
+                a.st.borrow_mut().plan_file = Some(file);
+            }
         });
     }
 
@@ -924,6 +1013,7 @@ impl App {
         clear(&self.review_body);
         let p = match said {
             Said::Ok(p) => p,
+            Said::Refused(m) if m == backend::BUSY => return self.follow(),
             Said::Refused(m) | Said::Failed(m) => {
                 self.review_body.append(&label(&m, "oobe-err"));
                 self.review_body.append(&label("Go back to pick another option.", "oobe-note"));
@@ -966,13 +1056,15 @@ impl App {
             &format!("Adds the start-up entry “{}” to this computer and puts it first. The computer's other start-up entries are kept.", p.entry_label),
             "create",
         ));
-        if p.mode == "free" && p.disk.has_windows {
+        if let Some(note) = &p.windows_note {
+            start.append(&dot_line(note, if p.windows_in_menu { "create" } else { "" }));
+        } else if p.windows_in_menu {
             start.append(&dot_line("Adds Windows to the menu Nizho shows at start-up.", "create"));
         }
         self.review_body.append(&start);
         let security = group("Security");
         if p.encrypt {
-            let keymap = self.st.borrow().keymap.clone();
+            let keyboard = self.st.borrow().keyboard.shown();
             let what = if p.tpm { "PIN" } else { "passphrase" };
             if p.tpm {
                 security.append(&dot_line("Encrypted. The TPM chip unlocks it at start-up with the PIN you chose, while Secure Boot stays as it is now.", "create"));
@@ -980,7 +1072,7 @@ impl App {
                 security.append(&dot_line("Encrypted with the passphrase you chose.", "create"));
             }
             security.append(&dot_line("A recovery key is made and shown once, at the end of the install.", "create"));
-            security.append(&dot_line(&format!("Keyboard layout for the {what} at start-up: {}.", backend::keymap_name(&keymap)), ""));
+            security.append(&dot_line(&format!("Keyboard for the {what} at start-up: {keyboard}."), ""));
         } else {
             security.append(&dot_line("Not encrypted.", "erase"));
         }
@@ -996,8 +1088,9 @@ impl App {
         let st = self.st.borrow();
         let Some(p) = st.plan.clone() else { return };
         drop(st);
+        let Some(file) = self.st.borrow().plan_file.clone() else { return };
         if p.mode != "erase" {
-            self.install();
+            self.install(&file, &p);
             return;
         }
         let d = adw::AlertDialog::new(
@@ -1015,21 +1108,38 @@ impl App {
         d.set_close_response("cancel");
         let a = self.clone();
         d.connect_response(None, move |_, r| {
+            // The file and the plan of this question, whatever came since.
             if r == "erase" {
-                a.install();
+                a.install(&file, &p);
             }
         });
         d.present(Some(&self.window));
     }
 
-    fn install(self: &Rc<Self>) {
-        let passphrase = {
+    /// Runs the plan in `file`. `sure` is the plan the person saw and confirmed: the backend
+    /// refuses a file that is for another disk or installs in another way.
+    fn install(self: &Rc<Self>, file: &str, sure: &Plan) {
+        let passphrase = self.st.borrow().encrypt.then(|| self.pass.text().to_string());
+        self.st.borrow_mut().following = false;
+        self.install_sub.set_text(WAIT);
+        self.listen(|tx| backend::apply(file.into(), sure, passphrase, tx));
+    }
+
+    /// Shows an install that this window did not start, from its first step to its end. No page that offers a
+    /// restart or another disk is open meanwhile.
+    fn follow(self: &Rc<Self>) {
+        self.st.borrow_mut().following = true;
+        self.install_sub.set_text(backend::BUSY);
+        self.listen(backend::follow);
+    }
+
+    fn listen(self: &Rc<Self>, start: impl FnOnce(mpsc::Sender<Event>)) {
+        {
             let mut st = self.st.borrow_mut();
             st.installing = true;
             st.last_step = None;
             st.log.clear();
-            st.encrypt.then(|| self.pass.text().to_string())
-        };
+        }
         // The passphrase leaves the fields as soon as it is handed over.
         self.pass.set_text("");
         self.again.set_text("");
@@ -1050,7 +1160,7 @@ impl App {
         }
         self.go("installing");
         let (tx, rx) = mpsc::channel();
-        backend::apply(PLAN_FILE.into(), passphrase, tx);
+        start(tx);
         let a = self.clone();
         glib::timeout_add_local(Duration::from_millis(120), move || {
             if let Some((k, t)) = a.st.borrow().step_start {
@@ -1059,6 +1169,25 @@ impl App {
             while let Ok(e) = rx.try_recv() {
                 match e {
                     Event::Step(s) => a.mark_step(&s),
+                    Event::Awake(held) => {
+                        let before = if a.st.borrow().following { format!("{} ", backend::BUSY) } else { String::new() };
+                        a.install_sub.set_text(&format!("{before}{}", backend::while_writing(held)));
+                    }
+                    Event::Plan(p) => {
+                        let mut st = a.st.borrow_mut();
+                        st.encrypt = p.encrypt;
+                        st.plan = Some(*p);
+                    }
+                    Event::Nothing | Event::Busy => {
+                        a.st.borrow_mut().installing = false;
+                        if e == Event::Nothing {
+                            a.st.borrow_mut().following = false;
+                            a.go("welcome");
+                        } else {
+                            a.not_heard(&format!("{} What it does now can't be shown.", backend::BUSY));
+                        }
+                        return glib::ControlFlow::Break;
+                    }
                     Event::Log(l) => {
                         let mut st = a.st.borrow_mut();
                         st.log.push(l);
@@ -1068,6 +1197,11 @@ impl App {
                     Event::Key(k) => a.st.borrow_mut().late_key = Some(k),
                     Event::Done(o) => {
                         a.finished(Ok(o));
+                        return glib::ControlFlow::Break;
+                    }
+                    // Another window was faster by a moment.
+                    Event::Failed(m) if m == backend::BUSY && !a.st.borrow().following => {
+                        a.follow();
                         return glib::ControlFlow::Break;
                     }
                     Event::Failed(m) => {
@@ -1080,6 +1214,12 @@ impl App {
         });
     }
 
+    /// An install may run, and this window can't hear it: nothing is said about any disk, and it can ask again.
+    fn not_heard(self: &Rc<Self>, text: &str) {
+        self.install_sub.set_text(text);
+        self.refresh();
+    }
+
     fn mark_step(&self, step: &str) {
         // "mount" has no line of its own: the line before it stays current.
         if step == "mount" {
@@ -1090,7 +1230,8 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             st.last_step = Some(shown.to_string());
-            if st.step_start.map(|(i, _)| i) != Some(k) {
+            // When a step of an install that another window started began is not known: no time beside it.
+            if !st.following && st.step_start.map(|(i, _)| i) != Some(k) {
                 st.step_start = Some((k, std::time::Instant::now()));
             }
         }
@@ -1144,6 +1285,11 @@ impl App {
             let mut st = self.st.borrow_mut();
             st.installing = false;
             st.step_start = None;
+            if st.following && st.plan.is_none() && r.is_err() {
+                // The backend could not be asked, for example because no password was given.
+                drop(st);
+                return self.not_heard("An install may still be running, or it ended and nobody has seen how. Leave the computer on and try again.");
+            }
         }
         for row in &self.step_rows {
             row.spinner.stop();
@@ -1156,7 +1302,7 @@ impl App {
                 let (free, windows, encrypt, tpm) = {
                     let st = self.st.borrow();
                     let p = st.plan.as_ref();
-                    (p.is_some_and(|p| p.mode == "free"), p.is_some_and(|p| p.mode == "free" && p.disk.has_windows), st.encrypt, p.is_some_and(|p| p.tpm))
+                    (p.is_some_and(|p| p.mode == "free"), p.is_some_and(|p| p.windows_in_menu), st.encrypt, p.is_some_and(|p| p.tpm))
                 };
                 // Only next to existing partitions is there anything to have kept.
                 if free && o.kept_unchanged {
@@ -1173,6 +1319,18 @@ impl App {
                 }
                 if !o.firmware.is_empty() {
                     checked.append(&dot_line("The computer's other start-up entries are still there.", "create"));
+                }
+                match o.other_nizho_back {
+                    Some(true) => checked.append(&dot_line("The start option of the Nizho on your other disk is back, behind the new one. Both are called Nizho.", "create")),
+                    Some(false) => checked.append(&dot_line(
+                        "The start option of the Nizho on your other disk could not be put back. That disk is not changed. To start it, try picking that disk in the computer's boot menu.",
+                        "",
+                    )),
+                    None if o.other_nizho_unchecked => checked.append(&dot_line(
+                        "Nizho could not check whether a Nizho on another disk still has its start option. Other disks are not changed. If that Nizho is missing from the computer's boot menu, try picking its disk there.",
+                        "",
+                    )),
+                    None => {}
                 }
                 if let Some(e) = &o.boot_entry {
                     let name = e.split_once(' ').map(|(_, n)| n).unwrap_or(e);
@@ -1207,6 +1365,10 @@ impl App {
                         "If the computer starts Windows straight away, without the Nizho menu, its firmware kept Windows first. Open the firmware settings and put Nizho first in the boot order; on some computers that list is inside the disk's own boot priorities.",
                         "",
                     ));
+                }
+                let note = self.st.borrow().plan.as_ref().and_then(|p| p.windows_note.clone().filter(|_| !p.windows_in_menu));
+                if let Some(note) = note {
+                    next.append(&dot_line(&note, ""));
                 }
                 next.append(&dot_line(
                     if encrypt && tpm {
@@ -1311,5 +1473,281 @@ impl App {
                 app.quit()
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// Runs the window until `done`, for at most `ms`.
+    fn run(ms: u64, done: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done()
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn another_keyboard_starts_the_window_again_and_the_pin_follows_it() {
+        let dir = std::env::temp_dir().join(format!("nizho-keyboard-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (list, file) = (dir.join("keyboards.tsv"), dir.join("asked"));
+        std::fs::write(&list, "us\tus\t\tEnglish (US)\t<>\t\nfr\tfr\t\tFrench\t\"'^`\tshift\n").unwrap();
+        std::env::set_var("NIZHO_KEYBOARDS", &list);
+        std::env::set_var("NIZHO_INSTALL_KEYBOARD_FILE", &file);
+        std::env::set_var("NIZHO_INSTALL_BACKEND", "/usr/bin/false");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        let start = || { let a = App::build(&app); run(300, || false); a };
+
+        // The first start, with a US keyboard. French is chosen: its name is left behind and the window closes.
+        let a = start();
+        a.st.borrow_mut().keyboard = backend::keyboards()[1].clone();
+        a.forward();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "fr");
+        assert!(run(2000, || !a.window.is_visible()) && a.name() == "welcome");
+
+        // Started again by the login script, which now types French: the next page, once.
+        std::env::set_var("NIZHO_KEYBOARD", "fr");
+        let a = start();
+        assert_eq!((a.name(), a.st.borrow().keyboard.keymap.as_str()), ("check", "fr"));
+        assert!(!file.exists());
+        a.st.borrow_mut().encrypt = true;
+        a.st.borrow_mut().use_tpm = true;
+        a.show(3, false);
+        assert!(a.enc_note.text().ends_with("hold Shift for digits."));
+        for (typed, ok) in [("é\"'(-é", false), ("123456", true), ("12345'", false)] {
+            a.pass.set_text(typed);
+            a.again.set_text(typed);
+            assert_eq!(a.next.is_sensitive(), ok, "{typed}: {}", a.enc_note.text());
+        }
+        a.window.destroy();
+
+        // The script could not set it: said on the first page, and no loop.
+        std::fs::write(&file, "fr").unwrap();
+        std::env::set_var("NIZHO_KEYBOARD", "us");
+        let a = start();
+        assert!(a.name() == "welcome" && a.err.is_visible() && !file.exists());
+        a.window.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_window_started_during_an_install_follows_it_and_shows_its_end() {
+        let dir = std::env::temp_dir().join(format!("nizho-follow-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = ["cbdefghi"; 8].join("-");
+        // The backend as another window left it: it copies until the file `end` says how it ended.
+        let script = format!(
+            r#"cd {0}; echo "$1" >> asked
+case $1 in
+check) echo '{{"event":"refused","message":"{1}"}}'; exit 3;;
+seen) rm -f events;;
+follow) [ -e deaf ] && exit 126
+  if [ -e hidden ]; then echo '{{"event":"busy"}}'; exit; fi
+  [ -e events ] || {{ echo '{{"event":"none"}}'; exit; }}
+  echo '{{"event":"plan","plan":{{"mode":"erase","disk":{{"path":"/dev/b","size_bytes":5}},"encrypt":true,"tpm":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}}}'
+  echo '{{"event":"awake","held":true}}'
+  for s in check partition keys; do echo '{{"event":"step","step":"'$s'"}}'; done
+  echo '{{"event":"recovery_key","key":"{2}"}}'; echo '{{"event":"step","step":"install"}}'; echo "copying layers" >&2
+  while [ ! -e end ]; do sleep 0.05; done; cat end;;
+esac
+"#,
+            dir.display(), backend::BUSY, key
+        );
+        std::fs::write(dir.join("follow.sh"), script).unwrap();
+        std::env::set_var("NIZHO_INSTALL_BACKEND", format!("/bin/sh {}", dir.join("follow.sh").display()));
+        std::env::set_var("NIZHO_INSTALL_EVENTS", dir.join("events"));
+        std::env::set_var("NIZHO_INSTALL_POWER", "mains");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        fn texts(w: &gtk4::Widget, out: &mut Vec<String>) {
+            if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+                out.push(l.text().into());
+            }
+            std::iter::successors(w.first_child(), |c| c.next_sibling()).for_each(|c| texts(&c, out));
+        }
+        let words = |a: &Rc<App>| { let mut v = vec![]; texts(a.pages.visible_child().unwrap().upcast_ref(), &mut v); v.join("\n") };
+        let page = |a: &Rc<App>, name: &str| {
+            assert!(run(4000, || a.pages.visible_child_name().as_deref() == Some(name)), "the page {name} never came: {}", words(a));
+            run(200, || false);
+        };
+        let tick = |a: &Rc<App>| {
+            fn boxes(w: &gtk4::Widget) -> Option<gtk4::CheckButton> {
+                w.downcast_ref::<gtk4::CheckButton>().cloned().or_else(|| std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| boxes(&c)))
+            }
+            boxes(a.pages.visible_child().unwrap().upcast_ref()).expect("the recovery key's box").set_active(true);
+        };
+        let half = format!("{}-", ["cbdefghi"; 4].join("-"));
+
+        // An ordinary start; the install begins elsewhere before this window reads the laptop.
+        let a = App::build(&app);
+        page(&a, "welcome");
+        std::fs::write(dir.join("events"), "").unwrap();
+        a.next.emit_clicked();
+        page(&a, "installing");
+        a.window.destroy();
+
+        // The window is started again during the install: no first page, nothing to restart or choose.
+        let a = App::build(&app);
+        page(&a, "installing");
+        assert!(run(3000, || a.st.borrow().last_step.as_deref() == Some("install")));
+        assert!(a.install_sub.text().starts_with(&format!("{} This takes a few minutes. You can close the lid", backend::BUSY)), "{}", a.install_sub.text());
+        assert!(!a.next.is_visible() && !a.back.is_visible(), "a button beside a running install");
+        assert!(run(1000, || a.log_lbl.text().contains("copying layers")));
+        assert!(a.step_rows.iter().all(|r| r.time.text().is_empty()), "a time that nobody measured");
+        a.window.close();
+        run(200, || false);
+        assert!(a.window.is_visible(), "the window can't be closed during an install");
+        std::fs::write(dir.join("end"), format!(r#"{{"event":"done","result":{{"kept_unchanged":true,"windows_boot_files_unchanged":null,"boot_entry":"Boot0001 Nizho","recovery_key":"{key}"}}}}"#)).unwrap();
+        page(&a, "done");
+        assert!(words(&a).contains(&half) && !a.next.is_sensitive(), "{}", words(&a));
+        a.window.destroy();
+
+        // Nobody ticked the box: the next window shows the key again.
+        let a = App::build(&app);
+        page(&a, "done");
+        assert!(words(&a).contains(&half));
+        tick(&a);
+        assert!(a.next.is_sensitive() && dir.join("events").exists());
+        a.window.destroy();
+
+        // An install that failed: its message and the key, and after that it is forgotten.
+        std::fs::write(dir.join("end"), r#"{"event":"error","message":"The installer stopped without a result."}"#).unwrap();
+        let a = App::build(&app);
+        page(&a, "failed");
+        let said = words(&a);
+        assert!(said.contains(&half) && said.contains("treat what was on it as gone") && !said.contains("Nothing was written"), "{said}");
+        tick(&a);
+        a.next.emit_clicked();
+        page(&a, "welcome");
+        assert!(!dir.join("events").exists(), "the key is still there");
+        a.window.destroy();
+
+        // The backend can't be asked, for example without the password: no claim about any disk, and a way to ask again.
+        std::fs::write(dir.join("events"), "").unwrap();
+        std::fs::write(dir.join("deaf"), "").unwrap();
+        let a = App::build(&app);
+        assert!(run(3000, || a.next.is_visible() && a.next.label().as_deref() == Some("Try again")), "{}", words(&a));
+        assert!(a.name() == "installing" && a.install_sub.text().starts_with("An install may still be running"));
+        std::fs::write(dir.join("hidden"), "").unwrap();
+        std::fs::remove_file(dir.join("deaf")).unwrap();
+        a.next.emit_clicked();
+        assert!(run(3000, || a.install_sub.text() == format!("{} What it does now can't be shown.", backend::BUSY)), "{}", words(&a));
+        a.window.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_is_started_again_never_uses_a_plan_file_twice() {
+        let (first, second) = (new_run(), new_run());
+        assert_ne!(plan_file(&first, 1), plan_file(&second, 1));
+        assert!(plan_file(&first, 1).starts_with("/run/nizho-install/plan-") && plan_file(&first, 1) != plan_file(&first, 2));
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_late_plan_for_another_disk_is_not_the_one_that_is_installed() {
+        let dir = std::env::temp_dir().join(format!("nizho-late-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The plan for Alpha answers after 6 s, the one for Beta at once. Each is saved under the name
+        // --out gives it, in the test's folder; apply only notes what it was given and stops.
+        let script = format!(
+            r#"case $1 in
+plan) d=$3; m=$5; while [ $# -gt 1 ]; do [ "$1" = --out ] && out=$2; shift; done
+  case $d in /dev/a) n=Alpha; s=500000000000; sleep 6;; *) n=Beta; s=250000000000;; esac
+  printf '{{"mode":"%s","disk":{{"path":"%s","model":"%s","serial":"%s-1","size_bytes":%s}},"encrypt":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":["x"]}}\n' "$m" "$d" "$n" "$n" "$s" | tee "{0}/${{out##*/}}";;
+apply) echo "$@" > {0}/applied; cat "{0}/${{3##*/}}" > {0}/applied-plan; echo '{{"event":"error","message":"stopped by the test"}}'; exit 1;;
+esac
+"#,
+            dir.display()
+        );
+        std::fs::write(dir.join("late.sh"), script).unwrap();
+        std::env::set_var("NIZHO_INSTALL_BACKEND", format!("/bin/sh {}", dir.join("late.sh").display()));
+        std::env::set_var("NIZHO_INSTALL_POWER", "mains");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        let a = App::build(&app);
+        a.show(2, false);
+        // Two disks that can only be erased.
+        let offered = |letter: &str, model: &str, size: u64| -> (Disk, Vec<Choice>) {
+            let disk = format!(r#"{{"path":"/dev/{letter}","model":"{model}","size_bytes":{size},"partitions":[{{"type":"x"}}]}}"#);
+            let plan = format!(r#"{{"mode":"erase","disk":{disk},"encrypt":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}"#);
+            let disk: Disk = serde_json::from_str(&disk).unwrap();
+            let no = Said::Refused("no".into());
+            let choices = backend::choices(&disk, &no, &no, &Said::Ok(serde_json::from_str(&plan).unwrap()));
+            (disk, choices)
+        };
+        let ((alpha, erase_alpha), (beta, erase_beta)) = (offered("a", "Alpha", 500_000_000_000), offered("b", "Beta", 250_000_000_000));
+        a.fill_choices(Ok((vec![alpha, beta], [erase_alpha, erase_beta].concat())));
+        fn all<T: IsA<gtk4::Widget>>(w: &gtk4::Widget, out: &mut Vec<T>) {
+            if let Some(b) = w.downcast_ref::<T>() {
+                out.push(b.clone());
+            }
+            std::iter::successors(w.first_child(), |c| c.next_sibling()).for_each(|c| all(&c, out));
+        }
+        let card = |n: usize| {
+            let mut found: Vec<gtk4::ToggleButton> = vec![];
+            all(a.where_body.upcast_ref(), &mut found);
+            found.retain(|b| b.has_css_class("ai-card"));
+            assert_eq!(found.len(), 2, "one card for each disk");
+            found[n].clone()
+        };
+        let page = |name: &str| {
+            assert!(run(3000, || a.pages.visible_child_name().as_deref() == Some(name)), "the page {name} never came");
+            run(100, || false);
+        };
+        let on = || {
+            a.next.emit_clicked();
+            page("encrypt");
+            a.pass.set_text("a test passphrase");
+            a.again.set_text("a test passphrase");
+            a.next.emit_clicked();
+            page("review");
+        };
+        // Erase Alpha, on to the review (its plan is slow), back, erase Beta, on to the review.
+        run(200, || false);
+        card(0).emit_clicked();
+        on();
+        a.back.emit_clicked();
+        page("encrypt");
+        a.back.emit_clicked();
+        page("where");
+        card(1).emit_clicked();
+        on();
+        assert!(run(3000, || a.st.borrow().plan.is_some()), "no plan for Beta");
+        a.next.emit_clicked();
+        run(300, || false);
+        let asked = a.window.visible_dialog().and_downcast::<adw::AlertDialog>().expect("the last question");
+        assert_eq!(asked.heading().as_deref(), Some("Erase Beta (232.8 GB)?"));
+        // The question stays open until the late plan for Alpha has come.
+        run(7000, || false);
+        assert_eq!(a.st.borrow().plan.as_ref().map(|p| p.disk.path.clone()).as_deref(), Some("/dev/b"), "the late plan took the review's place");
+        let mut buttons: Vec<gtk4::Button> = vec![];
+        all(asked.upcast_ref(), &mut buttons);
+        buttons.iter().find(|b| b.label().as_deref() == Some("Erase and install")).expect("the red button").emit_clicked();
+        assert!(run(5000, || dir.join("applied-plan").exists()), "apply never ran");
+        run(300, || false);
+        let (given, plan) = (std::fs::read_to_string(dir.join("applied")).unwrap(), std::fs::read_to_string(dir.join("applied-plan")).unwrap());
+        assert!(plan.contains(r#""path":"/dev/b""#), "the plan that was run is not the confirmed one: {plan}");
+        assert!(given.starts_with(&format!("apply --plan {} ", plan_file(&a.run, 2))), "not this run's file: {given}");
+        let b = App::build(&app);
+        assert_ne!(plan_file(&a.run, 1), plan_file(&b.run, 1), "the window started again uses the file names again");
+        b.window.destroy();
+        assert!(given.contains("--disk /dev/b --size 250000000000 --serial Beta-1 --mode erase --encrypt yes"), "apply was not told what was confirmed: {given}");
+        a.window.destroy();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

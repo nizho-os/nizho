@@ -125,6 +125,12 @@ static QStringList toolsForFile(const QString &path)
         out.removeAll(QStringLiteral("trim"));
     if (!cleanable.contains(ext))
         out.removeAll(QStringLiteral("clean"));
+    // An image can be built without the edit window (system/build/nizho-part): then only what needs no window.
+    static const bool window = !QStandardPaths::findExecutable(QStringLiteral("nizho-edit")).isEmpty();
+    if (!window) {
+        for (const char *tool : {"crop", "annotate", "redact", "hide-private", "background", "trim", "bleep", "split-media"})
+            out.removeAll(QLatin1String(tool));
+    }
     if (QFileInfo(path).isFile())
         out << QStringLiteral("copy-path");   // last: behind "More" when the ring is full
     return out;

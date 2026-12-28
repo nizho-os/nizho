@@ -106,7 +106,7 @@ fn page(title: &str, sub: &str, body: &impl IsA<gtk4::Widget>) -> gtk4::Scrolled
 const ROW_MIN_WIDTH: i32 = 360;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked }
+enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
 
 /// One setting: what it does (never a promise of protection) + its status.
 #[derive(Clone)]
@@ -178,14 +178,18 @@ impl SettingRow {
             // Encrypted DNS is set up but its server can't be reached here. The
             // note under the list says so, and Re-apply cannot change a network.
             Row::Blocked => ("Needs attention", Some("warn")),
+            // Neither in place nor a fault: the VPN the user turned on answers the lookups.
+            Row::Vpn => ("Using the VPN's DNS", None),
         };
         self.state.set_text(text);
         if let Some(c) = class {
             self.dot.add_css_class(c);
             self.state.add_css_class(c);
         }
-        self.act.set_visible(matches!(st, Row::Attention | Row::OffHere | Row::Paused));
-        self.act.set_text(if st == Row::OffHere {
+        self.act.set_visible(matches!(st, Row::Attention | Row::OffHere | Row::Paused | Row::Vpn));
+        self.act.set_text(if st == Row::Vpn {
+            VPN_DNS_NOTE
+        } else if st == Row::OffHere {
             "You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."
         } else if st == Row::Paused {
             "Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."
@@ -194,6 +198,9 @@ impl SettingRow {
         });
     }
 }
+
+/// Shown under the DNS row while a VPN's own DNS server answers the lookups.
+const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends when the VPN is turned off.";
 
 /// The card above the settings: how many of the six are in place, as a count, never a score.
 #[derive(Clone)]
@@ -1009,6 +1016,7 @@ fn dns_row(status: &DnsStatus) -> Row {
         DnsStatus::Unknown(_) => Row::Checking,
         DnsStatus::ForcedPlaintext => Row::OffHere,
         DnsStatus::PausedForSignIn => Row::Paused,
+        DnsStatus::VpnDns => Row::Vpn,
         DnsStatus::ServerUnreachable => Row::Blocked,
         DnsStatus::Offline => Row::Unavailable,
         d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
@@ -1158,18 +1166,35 @@ fn resume_encrypted_dns_with(dev: &str, mut run: impl FnMut(&[&str]) -> bool) ->
 /// Allow (or stop allowing) unencrypted DNS on one connection. NetworkManager
 /// asks for permission itself; nizhod keeps every other network strict.
 fn set_dns_exception(conn: &str, allow: bool) -> Result<(), String> {
-    set_dns_exception_with(conn, allow, |args| {
+    // "id" keeps a network named like an nmcli word ("uuid") from being read as one.
+    let out = std::process::Command::new("nmcli")
+        .args(["-g", "ipv4.method,ipv6.method", "connection", "show", "id", conn]).output();
+    let methods = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .ok_or("Could not read this connection's settings, so nothing was changed.")?;
+    let mut methods = methods.lines().map(str::trim);
+    let (ipv4, ipv6) = (methods.next().unwrap_or(""), methods.next().unwrap_or(""));
+    set_dns_exception_with(conn, allow, (ipv4, ipv6), |args| {
         std::process::Command::new("nmcli").args(args)
             .status().map(|s| s.success()).unwrap_or(false)
     })
 }
 
-fn set_dns_exception_with(conn: &str, allow: bool, mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
-    let value = if allow { "no" } else { "default" };
-    if !run(&["connection", "modify", conn, "connection.dns-over-tls", value]) {
+fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
+    // nizhod sends names to the encrypted server alone (the "~." routing domain). A network allowed
+    // to use its own DNS gets "~." as well, so its server is asked too; stopping removes it.
+    // NetworkManager refuses a search domain where the method does not allow one (IPv6 disabled).
+    // One command, so either everything is saved or nothing is.
+    let mut args = vec!["connection", "modify", "id", conn, "connection.dns-over-tls", if allow { "no" } else { "default" }];
+    if allow {
+        if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
+        if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
+    } else {
+        args.extend(["-ipv4.dns-search", "~.", "-ipv6.dns-search", "~."]);
+    }
+    if !run(&args) {
         return Err("Could not save the DNS setting. Recheck the connection settings before retrying.".into());
     }
-    if !run(&["connection", "up", conn]) {
+    if !run(&["connection", "up", "id", conn]) {
         return Err("The DNS setting was saved, but reconnecting failed. It will apply when this connection next activates. Check the network settings.".into());
     }
     Ok(())
@@ -1205,30 +1230,40 @@ mod dns_resume_tests {
 #[cfg(test)]
 mod dns_exception_tests {
     use super::set_dns_exception_with;
+    const AUTO: (&str, &str) = ("auto", "auto");
     #[test]
     fn failed_reconnect_reports_the_saved_change() {
         let mut calls = 0;
-        let err = set_dns_exception_with("test", true, |_| { calls += 1; calls == 1 }).unwrap_err();
+        let err = set_dns_exception_with("test", true, AUTO, |_| { calls += 1; calls == 1 }).unwrap_err();
         assert_eq!(calls, 2);
         assert!(err.contains("was saved"));
-        assert!(!err.contains("Nothing was changed"));
+        assert!(!err.contains("nothing was changed"));
     }
     #[test]
     fn failed_save_does_not_reconnect() {
         let mut calls = 0;
-        assert!(set_dns_exception_with("test", true, |_| { calls += 1; false }).is_err());
+        assert!(set_dns_exception_with("test", true, AUTO, |_| { calls += 1; false }).is_err());
         assert_eq!(calls, 1);
     }
+    /// The nmcli calls for one choice.
+    fn calls(allow: bool, methods: (&str, &str)) -> Vec<String> {
+        let mut calls = Vec::new();
+        assert!(set_dns_exception_with("test", allow, methods, |a| { calls.push(a.join(" ")); true }).is_ok());
+        calls
+    }
     #[test]
-    fn both_choices_save_before_reconnecting() {
-        for (allow, value) in [(true, "no"), (false, "default")] {
-            let mut calls = Vec::new();
-            assert!(set_dns_exception_with("test", allow, |args| {
-                calls.push(args.iter().map(|v| v.to_string()).collect::<Vec<_>>()); true
-            }).is_ok());
-            assert_eq!(calls[0], ["connection", "modify", "test", "connection.dns-over-tls", value]);
-            assert_eq!(calls[1], ["connection", "up", "test"]);
+    fn both_choices_save_in_one_step_before_reconnecting() {
+        assert_eq!(calls(true, AUTO), [
+            "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~. +ipv6.dns-search ~.", "connection up id test"]);
+        assert_eq!(calls(false, AUTO), [
+            "connection modify id test connection.dns-over-tls default -ipv4.dns-search ~. -ipv6.dns-search ~.", "connection up id test"]);
+    }
+    #[test]
+    fn a_family_that_is_off_gets_no_search_domain() {
+        for off in ["disabled", "ignore", "link-local", ""] {
+            assert_eq!(calls(true, ("auto", off))[0], "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~.", "{off}");
         }
+        assert_eq!(calls(true, ("disabled", "dhcp"))[0], "connection modify id test connection.dns-over-tls no +ipv6.dns-search ~.");
     }
 }
 
@@ -1333,6 +1368,7 @@ mod dns_status_tests {
         assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
         assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
         assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
+        assert_eq!(dns_row(&DnsStatus::VpnDns), Row::Vpn);
         assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
         for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
             assert_eq!(dns_row(&d), Row::Attention);
@@ -1346,6 +1382,10 @@ mod dns_status_tests {
         let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
+        // A VPN's own DNS is not counted as in place and is not a fault either.
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
+        assert_eq!(dns_box_mode(&DnsStatus::VpnDns), None, "nothing to allow or restore");
+        assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
     }
 
     #[test]

@@ -121,13 +121,32 @@ if [ -n "$locale" ] && [[ ! "$locale" =~ ^[a-z]{2,3}_[A-Z]{2}\.UTF-8$ ]]; then
     exit 2
 fi
 
-# A keyboard layout must be one the system's own list names (the "! layout" section).
+# A keyboard is a layout of the system's own list, with a variant of it or without: de, us(dvorak). One without Latin
+# letters comes second, behind the one the password was typed with: us,ru. Alone it would leave no way to type the
+# password at the sign-in and on the lock screen, so a caller that names it alone gets us before it.
+layouts='' variants='' both=''
 if [ -n "$keyboard" ]; then
-    if [[ ! "$keyboard" =~ ^[a-z]{2,8}$ ]] ||
-       ! awk -v k="$keyboard" '/^! /{on=($2=="layout");next} on&&$1==k{f=1} END{exit !f}' /usr/share/X11/xkb/rules/evdev.lst; then
+    listed=/usr/share/nizho/keyboards.tsv
+    if [[ "$keyboard" =~ ^[a-z]{2,8}$ && -s "$listed" ]] &&
+       ! awk -F '\t' -v k="$keyboard" '$2==k&&$3==""{f=1} END{exit !f}' "$listed"; then
+        keyboard="us,$keyboard"
+    fi
+    one='([a-z]{2,8})(\(([A-Za-z0-9_-]{1,32})\))?'
+    if [[ ! "$keyboard" =~ ^$one(,$one)?$ ]]; then
         echo "nizho-oobe-apply: invalid keyboard layout" >&2
         exit 2
     fi
+    first=${BASH_REMATCH[1]} first_variant=${BASH_REMATCH[3]} second=${BASH_REMATCH[5]} second_variant=${BASH_REMATCH[7]}
+    for pair in "$first:$first_variant" "$second:$second_variant"; do
+        [ "$pair" != : ] || continue
+        if ! awk -v l="${pair%%:*}" -v v="${pair#*:}" '/^! /{on=$2;next}
+               on=="layout"&&$1==l{f=1} on=="variant"&&$1==v&&$2==l":"{g=1} END{exit !(f&&(g||v==""))}' /usr/share/X11/xkb/rules/evdev.lst; then
+            echo "nizho-oobe-apply: invalid keyboard layout" >&2
+            exit 2
+        fi
+    done
+    layouts=$first variants=$first_variant
+    if [ -n "$second" ]; then layouts="$first,$second" variants="$first_variant,$second_variant" both=grp:alt_shift_toggle; fi
 fi
 
 # Linking a phone is off unless the answer is exactly yes.
@@ -188,6 +207,10 @@ elif [ -n "$partial_user" ] && [ "$partial_user" != "$user" ] && id -u "$partial
     # Another account is half set up. Making a second one would leave it behind.
     echo "nizho-oobe-apply: setup stopped earlier while creating the account '$partial_user'; use that username to continue" >&2
     exit 2
+elif getent group "$user" >/dev/null; then
+    # A new account gets a group of its own name, and useradd stops at one that is there.
+    echo "nizho-oobe-apply: the system uses the name '$user' itself; choose another username" >&2
+    exit 2
 fi
 
 # Password arrives on stdin so it never appears in argv / process list.
@@ -213,9 +236,18 @@ if [ "$resume" = 0 ]; then
     fi
 else
     echo "nizho-oobe-apply: continuing the interrupted setup of the account '$user'" >&2
+    # useradd itself may have been interrupted, before the group or the home folder.
+    usermod -aG wheel "$user"
+    [ -d "/home/$user" ] || mkhomedir_helper "$user"
 fi
-printf '%s:%s\n' "$user" "$pass" | chpasswd
+# Looked at again: with a password that was not saved nobody can sign in, and setup does not come a second time.
+saved=0
+printf '%s:%s\n' "$user" "$pass" | chpasswd || saved=$?
 unset pass
+if [ "$saved" != 0 ] || [[ "$(getent shadow "$user" | cut -d: -f2)" != \$* ]]; then
+    echo "nizho-oobe-apply: the password could not be saved" >&2
+    exit 1
+fi
 
 # The new account can already log in. Never follow its .config links as root.
 # Apply this user-owned preference with that account's permissions instead.
@@ -287,12 +319,19 @@ if [ -n "$locale" ]; then
     localectl set-locale "LANG=$locale" || echo "nizho-oobe-apply: warning: could not set the language" >&2
 fi
 if [ -n "$keyboard" ]; then
-    localectl set-x11-keymap "$keyboard" || echo "nizho-oobe-apply: warning: could not set the keyboard layout" >&2
+    # Model, variant and options only when there is something to say.
+    set -- "$layouts"
+    [ -z "$variants" ] || set -- "$layouts" "" "$variants"
+    [ -z "$both" ] || set -- "$@" "$both"
+    localectl set-x11-keymap "$@" || echo "nizho-oobe-apply: warning: could not set the keyboard layout" >&2
     runuser -u "$user" -- bash -c '
         f=$1/.config/kxkbrc
+        put() { if [ -n "$2" ]; then kwriteconfig6 --file "$f" --group Layout --key "$1" "$2"
+                else kwriteconfig6 --file "$f" --group Layout --key "$1" --delete; fi; }
         kwriteconfig6 --file "$f" --group Layout --key Use true &&
-        kwriteconfig6 --file "$f" --group Layout --key LayoutList "$2"
-    ' nizho-setup-keyboard "/home/$user" "$keyboard" ||
+        kwriteconfig6 --file "$f" --group Layout --key LayoutList "$2" &&
+        put VariantList "$3" && put ResetOldOptions "${4:+true}" && put Options "$4"
+    ' nizho-setup-keyboard "/home/$user" "$layouts" "$variants" "$both" ||
         echo "nizho-oobe-apply: warning: could not set the keyboard for the desktop" >&2
 fi
 

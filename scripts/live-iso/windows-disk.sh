@@ -10,7 +10,8 @@
 #   ESP_MB         first ESP size in MiB (default 260)
 #   ESP_FILL_MB    MiB of filler written into the ESP (default 0)
 #   HP_FILES       1 = also add an EFI/HP tree of BIOS-update/diagnostics-like files
-#   GAP            end (default: free space between C: and the recovery partition) or
+#   GAP            end (default: free space between C: and the recovery partition), last (no
+#                  recovery partition: C: is the last one, free space up to the end of the disk) or
 #                  middle (free gap between C: and a second NTFS data partition "R:" at the end)
 #   END_GAP_MB     free MiB left after the last partition (GAP=middle only, default 0)
 #   SECOND_ESP_MB  0 = none; otherwise add a second ESP of that size (partition 5)
@@ -24,12 +25,15 @@
 #                  A Shell.signed.efi in the FAKE_WINDOWS dir (scripts/esp/sign-fake-windows.sh) is
 #                  used instead of Shell.efi, for Secure Boot.
 #   SECOND_ESP_FILL_KB  same, for the second ESP (default empty = leave it empty)
+#   SECTOR         4096 = a disk with 4096-byte sectors (default 512; only with GAP=end and without a second ESP)
 #   DETERMINISTIC  1 = fixed GUIDs, volume ids and file content (for fixtures); LAYOUT_ID
 #                  (two hex digits, default 00) makes the GUIDs unique per layout
 # Filler goes to EFI/HP/filler.bin (HP_FILES=1) or EFI/Microsoft/Recovery/filler.bin, never to
 # the EFI/ top level, where it would look like another OS.
 set -euo pipefail
 f=$1
+. "$(dirname "$0")/parts.sh"
+SECTOR=${SECTOR:-512}
 DISK_SIZE=${DISK_SIZE:-80G}
 ESP_MB=${ESP_MB:-260}
 ESP_FILL_MB=${ESP_FILL_MB:-0}
@@ -47,7 +51,26 @@ content() {
 }
 fatid=()
 if [ -n "$DETERMINISTIC" ]; then fatid=(-i "A4${LAYOUT_ID}0001"); fi
+guid() { echo "a4a40000-0000-4000-8000-00000000$LAYOUT_ID$1"; }
+if [ "$SECTOR" = 4096 ] && { [ "$GAP" != end ] || [ "$SECOND_ESP_MB" -gt 0 ]; }; then
+  echo "SECTOR=4096 is made only with GAP=end and without a second ESP" >&2; exit 2
+fi
 rm -f "$f"; truncate -s "$DISK_SIZE" "$f"
+if [ "$SECTOR" = 4096 ]; then
+  # The same partitions as below; fdisk reads them from a file in sfdisk's format.
+  mb=256; last=$(($(stat -c %s "$f") / 4096 - 6))
+  uuid() { [ -z "$DETERMINISTIC" ] || echo ", uuid=$(guid "$1")"; }
+  { echo "label: gpt"; [ -z "$DETERMINISTIC" ] || echo "label-id: $(guid 00)"
+    echo "unit: sectors"; echo "first-lba: 6"; echo
+    echo "1 : start=$mb, size=$((ESP_MB * mb)), type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B$(uuid 01), name=\"EFI System Partition\""
+    echo "2 : start=$(((ESP_MB + 1) * mb)), size=$((16 * mb)), type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE$(uuid 02), name=\"Microsoft reserved\""
+    echo "3 : start=$(((ESP_MB + 17) * mb)), size=$((24576 * mb)), type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7$(uuid 03), name=\"Basic data partition\""
+    r=$(((last / mb - 1024) * mb))
+    echo "4 : start=$r, size=$((last - r + 1)), type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC$(uuid 04), name=\"Windows recovery\""
+  } > "$f.layout"
+  printf 'I\n%s\nw\n' "$f.layout" | fdisk -b 4096 -w never -W never "$f" >/dev/null
+  rm -f "$f.layout"
+fi
 args=(-n 1:2048:+${ESP_MB}M -t 1:EF00 -c 1:"EFI System Partition"
       -n 2:0:+16M -t 2:0C01 -c 2:"Microsoft reserved"
       -n 3:0:+24G -t 3:0700 -c 3:"Basic data partition")
@@ -58,24 +81,24 @@ case $GAP in
           else
             args+=(-n 4:-1G:0 -t 4:0700 -c 4:"Basic data partition R")
           fi ;;
-  *) echo "GAP must be end or middle" >&2; exit 2 ;;
+  last)   ;;
+  *) echo "GAP must be end, middle or last" >&2; exit 2 ;;
 esac
 if [ "$SECOND_ESP_MB" -gt 0 ]; then
   args+=(-n 5:0:+${SECOND_ESP_MB}M -t 5:EF00)
   # unset = default name; set but empty = leave partition 5 unnamed
   [ -n "${SECOND_ESP_NAME-EFI System Partition 2}" ] && args+=(-c 5:"${SECOND_ESP_NAME-EFI System Partition 2}")
 fi
-sgdisk "${args[@]}" "$f" >/dev/null
-if [ -n "$DETERMINISTIC" ]; then
-  guid() { echo "a4a40000-0000-4000-8000-00000000$LAYOUT_ID$1"; }
+[ "$SECTOR" = 4096 ] || sgdisk "${args[@]}" "$f" >/dev/null
+if [ -n "$DETERMINISTIC" ] && [ "$SECTOR" = 512 ]; then
   sgdisk -U "$(guid 00)" >/dev/null "$f"
   for n in 1 2 3 4 5; do
     sgdisk -i $n "$f" >/dev/null 2>&1 && sgdisk -u "$n:$(guid 0$n)" "$f" >/dev/null 2>&1 || true
   done
 fi
-# FAT32 needs at least 65525 clusters: 100 MiB with 512-byte clusters has enough.
-mkfs.fat --offset 2048 "${fatid[@]}" -F 32 -s 1 -n SYSTEM "$f" $((ESP_MB * 1024)) >/dev/null
-o=$((2048 * 512))
+# FAT32 needs at least 65525 clusters: 100 MiB with 512-byte clusters has enough; with 4096-byte sectors it takes 260 MiB.
+mkfs.fat --offset $((1048576 / SECTOR)) -S "$SECTOR" "${fatid[@]}" -F 32 -s 1 -n SYSTEM "$f" $((ESP_MB * 1024)) >/dev/null
+o=1048576
 if [ -n "${FAKE_WINDOWS:-}" ]; then
   shell=$FAKE_WINDOWS/Shell.efi; [ -s "$FAKE_WINDOWS/Shell.signed.efi" ] && shell=$FAKE_WINDOWS/Shell.signed.efi
   cp "$shell" "$f.bootmgfw"
@@ -133,12 +156,12 @@ if [ "$SECOND_ESP_MB" -gt 0 ]; then
     fill_to "$f@@$((s5 * 512))" EFI/Microsoft/Recovery/filler.bin "$SECOND_ESP_FILL_KB"
   fi
 fi
-start3=$(sgdisk -i 3 "$f" | awk '/First sector/ {print $3}')
+start3=$(gpt -i 3 "$f" | awk '/First sector/ {print $3}')
 : > "$f.sums"
 for i in $(seq 0 15); do
-  off=$(( start3 * 512 + i * 1536 * 1024 * 1024 ))
+  off=$(( start3 * SECTOR + i * 1536 * 1024 * 1024 ))
   content 1048576 | dd of="$f" bs=1M seek=$((off / 1048576)) conv=notrunc status=none
   echo "$off $(dd if="$f" bs=1M skip=$((off / 1048576)) count=1 status=none | sha256sum | cut -c1-64)" >> "$f.sums"
 done
 echo "bootmgfw $(sha256sum < "$f.bootmgfw" | cut -c1-64)" >> "$f.sums"
-sgdisk -p "$f" | tail -5
+gpt -p "$f" | tail -5

@@ -20,7 +20,6 @@ pub const NEW_ESP_LABEL: &str = "nizho-esp";
 pub const BOOT_SIZE: u64 = 2 * GIB;
 pub const ESP_SIZE: u64 = 600 * MIB;
 pub const PLAN_DIR: &str = "/run/nizho-install";
-pub const DEFS_DIR: &str = "/run/nizho-install/repart";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -93,13 +92,19 @@ pub struct Plan {
     pub esp_choice: Option<EspChoice>,
     /// The name bootupd gives the firmware boot entry (from the image's /etc/system-release).
     pub entry_label: String,
-    /// Firmware entries with that name, which bootupd deletes before adding its own.
+    /// Firmware entries with that name that bootupd deletes before adding its own.
     pub replaces_entries: Vec<(String, String)>,
     pub warnings: Vec<String>,
     pub review: Vec<String>,
     /// What Nizho looks like in Windows' Disk Management (free mode); shown after the install.
     #[serde(default)]
     pub windows_view: String,
+    /// The start menu gets a Windows entry. A plan of an older installer has none.
+    #[serde(default)]
+    pub windows_in_menu: bool,
+    /// What the person has to know about a Windows on another disk.
+    #[serde(default)]
+    pub windows_note: Option<String>,
     /// Firmware boot entries before the install (`efibootmgr -v`), to check afterwards that
     /// none was lost.
     #[serde(default)]
@@ -184,6 +189,49 @@ pub fn choose_esp(esps: &[EspInfo], largest_gap: u64, vendor: &str) -> Result<Es
     ))
 }
 
+/// The warning for erasing a disk: Windows on it, or anything else.
+fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
+    if mode != Mode::Erase {
+        None
+    } else if d.has_windows {
+        Some("Windows is on this disk. Erasing deletes Windows and all of its files.".into())
+    } else if d.lost_gpt() {
+        Some("The partition table of this disk could not be read: only an old entry for it is left. Windows or other files may still be on the disk, and Nizho cannot see them. Erasing deletes them.".into())
+    } else if d.partitions.is_empty() && d.fs.as_deref() == Some(disk::UNKNOWN) {
+        Some("There is data on this disk that the installer does not know, for example from deleted partitions or from encryption of the whole disk. Erasing deletes everything on it.".into())
+    } else if !d.partitions.is_empty() || d.fs.is_some() {
+        Some("Everything on this disk is deleted.".into())
+    } else {
+        None
+    }
+}
+
+/// Whether the places on the disk can be trusted: partition tables count in sectors, so with a size Nizho does not
+/// know, or a table it cannot read, everything it says about the disk would be wrong. The window looks for the
+/// words "so Nizho cannot be installed on it".
+pub fn readable(d: &Disk) -> Result<(), String> {
+    match d.sector {
+        512 | 4096 => {}
+        0 => return Err("The sector size of this disk could not be read, so Nizho cannot be installed on it. Pick another disk.".into()),
+        n => return Err(format!("This disk uses sectors of {n} bytes, so Nizho cannot be installed on it: it needs sectors of 512 or 4096 bytes. Pick another disk.")),
+    }
+    if d.hidden_gpt() {
+        return Err("This disk has a GPT partition table that cannot be read here, so Nizho cannot be installed on it. It may hold Windows or other files. Connect the disk directly, or with the adapter it was set up with, and read the disks again. If that changes nothing, pick another disk.".into());
+    }
+    Ok(())
+}
+
+/// Why a disk without partitions is not empty, None when nothing was found on it. Pure.
+fn data_directly(d: &Disk) -> Option<String> {
+    let fs = d.fs.as_deref().filter(|_| d.partitions.is_empty())?;
+    let what = match fs {
+        disk::UNREADABLE => "The installer could not read what is on this disk, so it is not offered as empty.".to_string(),
+        disk::UNKNOWN => "This disk is not empty: there is data on it that the installer does not know, for example from deleted partitions or from encryption of the whole disk.".into(),
+        _ => format!("This disk is not empty: it holds {fs} data directly, without partitions."),
+    };
+    Some(format!("{what} Pick another disk, or erase this one if nothing on it is needed."))
+}
+
 /// Whether a disk allows a mode, and why not. Pure: used by both the plan and the screens.
 pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.in_use {
@@ -192,18 +240,32 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.size_bytes < MIN_FREE {
         return Err(format!("This disk is {}; Nizho needs at least {}. Pick a bigger disk.", gb(d.size_bytes), gb(MIN_FREE)));
     }
+    readable(d)?;
+    if d.lost_gpt() && mode != Mode::Erase {
+        return Err("The partition table of this disk could not be read: only an old entry for it is left. Files may still be on the disk, and Nizho cannot see them. Pick another disk, or erase this one if nothing on it is needed.".into());
+    }
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
-            if d.partitions.is_empty() {
+            if let Some(why) = data_directly(d) {
+                Err(why)
+            } else if d.partitions.is_empty() {
                 Ok(())
             } else {
                 Err("This disk has partitions on it. Pick another disk, or erase this one if nothing on it is needed.".into())
             }
         }
         Mode::Free => {
+            // Its partitions can be seen, but they belong to the set: writing here changes one copy or one half.
+            if d.fs.as_deref().is_some_and(|f| f.ends_with("_raid_member")) {
+                return Err("This disk is part of a RAID set, so Nizho cannot be installed next to what is on it. Pick another disk.".into());
+            }
             if d.table.as_deref() != Some("gpt") {
                 return Err("Nizho installs next to another system only on disks with a GPT partition table. To keep what is on this disk, pick another disk, or back it up and convert it to GPT first (Microsoft's tool for the Windows disk is MBR2GPT).".into());
+            }
+            // An empty table: the free space is the whole disk, and what was found there would be written over.
+            if let Some(why) = data_directly(d) {
+                return Err(why);
             }
             let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
             choose_esp(&d.esps, largest, vendor)?;
@@ -346,8 +408,8 @@ enum Before {
 }
 
 fn before_gap(d: &Disk, gap: &Gap) -> Option<Before> {
-    let p = d.partitions.iter().filter(|p| (p.part.start + p.part.size) * 512 <= gap.offset).max_by_key(|p| p.part.start + p.part.size)?;
-    let size = gb(p.part.size * 512);
+    let p = d.partitions.iter().filter(|p| (p.part.start + p.part.size) * d.sector <= gap.offset).max_by_key(|p| p.part.start + p.part.size)?;
+    let size = gb(p.part.size * d.sector);
     Some(if p.part.ptype.eq_ignore_ascii_case(disk::MS_BASIC_DATA) {
         match p.fs.as_deref() {
             Some("ntfs") | Some("BitLocker") => Before::WindowsData { size },
@@ -468,7 +530,8 @@ pub fn root_min_for(mode: Mode, d: &Disk, esp: Option<&EspChoice>) -> u64 {
 /// size and name, no Format=) so repart matches it and does not create the new ESP there; the
 /// new one is then created in the gap by its own definition. Placeholders come from the
 /// partition table, not from the ESPs Nizho could read: repart matches by type alone.
-pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<Vec<(String, String)>, String> {
+/// `parts` count in sectors of `sector` bytes; the definitions are in bytes.
+pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition], sector: u64) -> Result<Vec<(String, String)>, String> {
     let mut files: Vec<(String, String)> = Vec::new();
     match (mode, esp) {
         (Mode::Free, Some(EspChoice::Shared { .. })) => {}
@@ -476,7 +539,7 @@ pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspCho
             // repart pairs existing partitions with definitions in partition-table order: keep it.
             let parts: Vec<&Partition> = parts.iter().filter(|p| p.ptype.eq_ignore_ascii_case(disk::ESP)).collect();
             for (i, p) in parts.iter().enumerate() {
-                let bytes = p.size * 512;
+                let bytes = p.size * sector;
                 files.push((
                     format!("00-keep-esp-{:02}.conf", i + 1),
                     format!("[Partition]\nType=esp\nLabel={}\nSizeMinBytes={bytes}\nSizeMaxBytes={bytes}\n", label_value(p.name.as_deref())?),
@@ -512,19 +575,59 @@ pub fn definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspCho
     Ok(files)
 }
 
-fn write_definitions(mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition]) -> Result<(), String> {
-    let files = definitions(mode, encrypt, root_min, esp, parts)?;
-    let _ = std::fs::remove_dir_all(DEFS_DIR);
-    std::fs::create_dir_all(DEFS_DIR).map_err(|e| e.to_string())?;
-    for (name, body) in files {
-        std::fs::write(format!("{DEFS_DIR}/{name}"), body).map_err(|e| e.to_string())?;
+/// A folder for the partition definitions of one run, of `plan` or of `apply`: made new under a
+/// name nobody else has, for root only (0700), as mkdtemp does. It goes when the run is over.
+/// No other process writes into it, so what repart reads is what this run wrote.
+pub struct OwnDir(std::path::PathBuf);
+
+impl OwnDir {
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for OwnDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn own_dir_in(base: &std::path::Path) -> Result<OwnDir, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    for _ in 0..16 {
+        let mut name = [0u8; 8];
+        std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut name)).map_err(|e| format!("could not read /dev/urandom: {e}"))?;
+        let dir = base.join(format!("repart-{}", name.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        // Fails when the name is taken: a folder somebody else made is never used.
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(OwnDir(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("could not make a folder for the partition definitions: {e}")),
+        }
+    }
+    Err("could not make a folder for the partition definitions.".into())
+}
+
+fn write_definitions(dir: &std::path::Path, mode: Mode, encrypt: bool, root_min: u64, esp: Option<&EspChoice>, parts: &[Partition], sector: u64) -> Result<(), String> {
+    for (name, body) in definitions(mode, encrypt, root_min, esp, parts, sector)? {
+        std::fs::write(dir.join(name), body).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
+/// The definitions of a plan, written again from the plan itself into a folder of their own.
+/// `apply` uses only these, for its dry run and for the real run.
+pub fn definitions_of(p: &Plan, base: &std::path::Path) -> Result<OwnDir, String> {
+    let dir = own_dir_in(base)?;
+    let parts: Vec<Partition> = p.disk.partitions.iter().map(|x| x.part.clone()).collect();
+    write_definitions(dir.path(), p.mode, p.encrypt, root_min_for(p.mode, &p.disk, p.esp_choice.as_ref()), p.esp_choice.as_ref(), &parts, p.disk.sector)?;
+    Ok(dir)
+}
+
 /// Runs repart's dry run and returns its rows. Shared by `plan` and by `apply`'s re-check.
-pub fn dry_run(disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
-    let defs = format!("--definitions={DEFS_DIR}");
+pub fn dry_run(defs: &std::path::Path, disk: &str, empty_arg: &str) -> Result<Vec<Row>, String> {
+    let defs = format!("--definitions={}", defs.display());
     let empty = format!("--empty={empty_arg}");
     let o = run::capture("systemd-repart", &["--dry-run=yes", "--discard=no", "--seed=random", &defs, &empty, "--json=short", "--no-pager", disk])?;
     let rows: Vec<Row> = serde_json::from_str(o.stdout.trim()).map_err(|_| {
@@ -610,25 +713,31 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     let image_err = |e: String| Refusal(format!("The installer image could not be read: {e} {IMAGE_NEXT}"));
     let disks = disk::probe().map_err(|e| Refusal(format!("{e}. Nothing was written. Restart the computer and try again.")))?;
     let d = disks
-        .into_iter()
+        .iter()
         .find(|d| d.path == req.disk)
+        .cloned()
         .ok_or_else(|| Refusal(format!("{} is not a disk Nizho can install to. If it was unplugged, plug it in, then go back and read the disks again.", req.disk)))?;
     let vendor = if req.mode == Mode::Free { efi_vendor(&req.image).map_err(image_err)? } else { String::new() };
     check_mode(&d, req.mode, &vendor).map_err(r)?;
+    if req.mode != Mode::Free {
+        crate::apply::not_in_use(&d.path).map_err(r)?;
+    }
 
     let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
     let esp_choice = if req.mode == Mode::Free { Some(choose_esp(&d.esps, largest, &vendor).map_err(r)?) } else { None };
     let root_min = root_min_for(req.mode, &d, esp_choice.as_ref());
     let parts: Vec<Partition> = d.partitions.iter().map(|p| p.part.clone()).collect();
-    write_definitions(req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts).map_err(plan_err)?;
+    // This plan's own folder: another plan that runs at the same time has another one.
+    let defs = own_dir_in(std::path::Path::new(PLAN_DIR)).map_err(plan_err)?;
+    write_definitions(defs.path(), req.mode, req.encrypt, root_min, esp_choice.as_ref(), &parts, d.sector).map_err(plan_err)?;
     let empty_arg = req.mode.empty_arg();
-    let rows = dry_run(&d.path, empty_arg).map_err(plan_err)?;
+    let rows = dry_run(defs.path(), &d.path, empty_arg).map_err(plan_err)?;
+    drop(defs);
     let kept: Vec<Partition> = match req.mode {
         Mode::Free => d.partitions.iter().map(|p| p.part.clone()).collect(),
         _ => Vec::new(),
     };
-    let sector = 512;
-    validate(req.mode, &rows, &kept, sector, esp_choice.as_ref(), d.largest_gap()).map_err(plan_err)?;
+    validate(req.mode, &rows, &kept, d.sector, esp_choice.as_ref(), d.largest_gap()).map_err(plan_err)?;
 
     let entry_label = entry_label(&req.image).map_err(image_err)?;
     let efi_out = run::stdout("efibootmgr", &["-v"]).unwrap_or_default();
@@ -643,25 +752,30 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
     }
 
     let mut warnings = Vec::new();
-    if req.mode == Mode::Erase && d.has_windows {
-        warnings.push("Windows is on this disk. Erasing deletes Windows and all of its files.".into());
-    } else if req.mode == Mode::Erase && !d.partitions.is_empty() {
-        warnings.push("Everything on this disk is deleted.".into());
+    warnings.extend(erase_warning(&d, req.mode));
+    if req.mode == Mode::Erase {
+        warnings.extend(other_disks_note(&d).map(String::from));
     }
     if !d.bitlocker.is_empty() && req.mode == Mode::Free {
         warnings.push("Windows uses BitLocker on this disk. Save the BitLocker recovery key before installing: Windows may ask for it once after Nizho is installed. It may also ask for it when Windows is started from the Nizho menu rather than the computer's own boot menu.".into());
     }
+    let others: Vec<&Disk> = disks.iter().filter(|o| o.path != d.path).collect();
+    if let Some(o) = others.iter().find(|o| starts_windows(o) && !o.bitlocker.is_empty()) {
+        warnings.push(format!("Windows on {} uses BitLocker. Save the BitLocker recovery key before installing: Windows may ask for it when it is started from the Nizho menu rather than the computer's own boot menu.", disk_words(o)));
+    }
     if !d.other_linux.is_empty() && req.mode == Mode::Free {
         warnings.push("Another Linux system is on this disk. It is left as it is.".into());
     }
-    if !replaces.is_empty() {
-        warnings.push("The firmware boot entry of an earlier Nizho install will be replaced.".into());
-    }
+    let (replaces, note) = earlier_entries(replaces, matches!(esp_choice, Some(EspChoice::New { .. })), &firmware_before, &others);
+    warnings.extend(note);
+    warnings.extend(not_connected(&replaces, &firmware_before, run::stdout("lsblk", PARTITION_IDS).ok().as_deref()));
     if !req.encrypt {
         warnings.push("Encryption is off: anyone with this computer or its disk can read your files.".into());
     }
 
-    let review = review_for(&d, req.mode, req.encrypt, &rows, esp_choice.as_ref());
+    let (windows_in_menu, windows_note) = windows_menu(&d, req.mode, &others);
+    let mut review = review_for(&d, req.mode, req.encrypt, &rows, esp_choice.as_ref());
+    review.extend(windows_note.clone());
     let windows_view = match (req.mode, d.largest_gap()) {
         (Mode::Free, Some(g)) => {
             let mut created: Vec<&Row> = rows.iter().filter(|r| r.file.is_some() && r.activity == "create").collect();
@@ -693,16 +807,68 @@ pub fn make(req: &Request) -> Result<Plan, Refusal> {
         warnings,
         review,
         windows_view,
+        windows_in_menu,
+        windows_note,
         firmware_before,
         boot_order_before,
         efi_vendor: vendor,
     })
 }
 
+/// "Samsung SSD 980, 465.8 GB"
+fn disk_words(d: &Disk) -> String {
+    let name = d.model.as_deref().filter(|m| !m.is_empty()).unwrap_or(&d.path);
+    format!("{name}, {}", gb(d.size_bytes))
+}
+
+/// A disk that stays in the computer and whose EFI partition holds Windows' boot manager: what the
+/// menu entry looks for.
+fn starts_windows(d: &Disk) -> bool {
+    stays(d) && d.esps.iter().any(|e| e.has_windows_boot)
+}
+
+fn stays(d: &Disk) -> bool {
+    !d.in_use && !d.removable && d.transport.as_deref() != Some("usb")
+}
+
+/// Whether the start menu gets a Windows entry, and what to say about a Windows on another disk.
+/// The other disks are only read. Pure.
+pub fn windows_menu(d: &Disk, mode: Mode, others: &[&Disk]) -> (bool, Option<String>) {
+    const BOOT_MENU: &str = "the computer's own boot menu; the key for it differs by maker";
+    let here = mode == Mode::Free && d.has_windows;
+    let mut found: Vec<String> = others.iter().filter(|o| starts_windows(o)).map(|o| disk_words(o)).collect();
+    if mode == Mode::Free && d.esps.iter().any(|e| e.has_windows_boot) {
+        found.insert(0, disk_words(d));
+        if found.len() == 1 {
+            return (true, None);
+        }
+    }
+    match found.as_slice() {
+        [] => {
+            let unsure = others.iter().find(|o| stays(o) && o.has_windows);
+            (here, unsure.map(|o| {
+                format!("Another disk ({}) holds Windows files, but nothing there that the Nizho menu can start. If Windows is on it, start it from {BOOT_MENU}.", disk_words(o))
+            }))
+        }
+        [one] => (true, Some(format!("Windows starts from another disk ({one}). That disk is not changed, and Windows is added to the menu Nizho shows at start-up."))),
+        more => (true, Some(format!(
+            "Windows starts from more than one disk ({}). The Nizho menu has one Windows entry and starts one of them. Start the other from {BOOT_MENU}.",
+            more.join("; ")
+        ))),
+    }
+}
+
+/// Erasing this disk can take files with it that are on other disks. Pure.
+fn other_disks_note(d: &Disk) -> Option<&'static str> {
+    match d.volumes()? {
+        "RAID" => Some("This disk is part of a RAID set. Files on the set's other disks can be lost with it."),
+        _ => Some("This disk holds LVM volumes. If one of them also uses another disk, its files there can be lost too."),
+    }
+}
+
 /// The review lines, in order: the disk, the EFI partition (free mode), what stays, what is
 /// created and, last, whether Windows can take the space back later. Pure.
 pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option<&EspChoice>) -> Vec<String> {
-    let sector = 512;
     let name = d.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| "Disk".into());
     let mut review = vec![format!("{} ({}, {})", name, gb(d.size_bytes), d.path)];
     review.extend(esp_review(d, mode, esp));
@@ -718,14 +884,20 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
                     disk::MS_BASIC_DATA => "Windows data",
                     _ => "other partition",
                 };
-                review.push(format!("Keeps {} ({}, {}): not changed", p.part.node, gb(p.part.size * sector), what));
+                review.push(format!("Keeps {} ({}, {}): not changed", p.part.node, gb(p.part.size * d.sector), what));
             }
         }
-        Mode::Empty => review.push("The disk is empty.".into()),
+        Mode::Empty => review.push("No partitions and no data were found on this disk. The installer looked at its start, its end and some places between, not at all of it. Anything on it is lost.".into()),
+        Mode::Erase if d.partitions.is_empty() && d.fs.as_deref() == Some(disk::UNKNOWN) => review.push("Erases everything on this disk. There is data on it that the installer does not know.".into()),
+        Mode::Erase if d.lost_gpt() || d.fs.as_deref() == Some(disk::UNREADABLE) => review.push("Erases everything on this disk. What is on it could not be read.".into()),
+        Mode::Erase if d.partitions.is_empty() && d.fs.is_some() => review.push(format!(
+            "Erases everything on this disk: {} data directly on it, without partitions.",
+            d.fs.as_deref().unwrap_or_default()
+        )),
         Mode::Erase => review.push(format!(
             "Erases everything on this disk: {} partition(s), {} in total.",
             d.partitions.len(),
-            gb(d.partitions.iter().map(|p| p.part.size * sector).sum())
+            gb(d.partitions.iter().map(|p| p.part.size * d.sector).sum())
         )),
     }
     for row in rows.iter().filter(|r| r.file.is_some() && r.activity == "create") {
@@ -747,9 +919,117 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
     review
 }
 
+/// The entry of this install among all with its name: by the id of the EFI partition, and if several
+/// start from there, the one the firmware tries first. Pure.
+pub fn our_entry<'a>(entries: &'a [BootEntry], order: Option<&str>, entry_label: &str, esp_partuuid: &str) -> Option<&'a BootEntry> {
+    let order: Vec<&str> = order.unwrap_or("").split(',').map(str::trim).collect();
+    entries
+        .iter()
+        .filter(|e| e.label == entry_label && e.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(esp_partuuid)))
+        .min_by_key(|e| order.iter().position(|n| *n == e.num).unwrap_or(usize::MAX))
+}
+
+/// What happens to entries an earlier Nizho left, and what to say about it. With an EFI partition of
+/// its own the installer only adds an entry. Otherwise bootupd deletes every entry with the name
+/// before it adds one, also that of a Nizho on another disk, which the installer then puts back. Pure.
+fn earlier_entries(named: Vec<(String, String)>, own_esp: bool, before: &[BootEntry], others: &[&Disk]) -> (Vec<(String, String)>, Option<String>) {
+    if named.is_empty() {
+        return (named, None);
+    }
+    if own_esp {
+        return (Vec::new(), Some("An earlier Nizho install has a start-up entry with the same name. It stays, so the computer's boot menu shows Nizho twice.".into()));
+    }
+    let elsewhere = before.iter().filter(|e| named.iter().any(|(n, _)| *n == e.num)).any(|e| {
+        others.iter().flat_map(|d| &d.partitions).any(|p| matches!((&p.part.uuid, &e.partuuid), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b)))
+    });
+    let more = if elsewhere { " After the install, that of the Nizho on your other disk is put back behind the new one, so the computer's boot menu shows Nizho twice. If that fails, the last page says so. The other disk is not changed." } else { "" };
+    (named, Some(format!("The start-up entry of an earlier Nizho install will be replaced.{more}")))
+}
+
+/// An entry that was deleted, and where its partition is now.
+pub struct Lost {
+    pub entry: BootEntry,
+    pub disk: String,
+    pub part: String,
+}
+
+/// The entries bootupd deleted that start from a disk other than the one just installed to.
+/// `lsblk` is the output of `lsblk -rpno PATH,PKNAME,PARTN,PARTUUID`. Pure.
+pub fn lost_entries(before: &[BootEntry], after: &[BootEntry], replaced: &[(String, String)], lsblk: &str, installed_to: &str) -> Vec<Lost> {
+    let mut lost: Vec<Lost> = before
+        .iter()
+        .filter(|b| replaced.iter().any(|(n, _)| *n == b.num) && b.path.is_some() && !after.iter().any(|a| same_target(a, b)))
+        .filter_map(|b| {
+            let [_, disk, part, _] = lsblk
+                .lines()
+                .filter_map(|l| <[&str; 4]>::try_from(l.split_whitespace().collect::<Vec<_>>()).ok())
+                .find(|r| b.partuuid.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(r[3])))?;
+            (disk != installed_to).then(|| Lost { entry: b.clone(), disk: disk.into(), part: part.into() })
+        })
+        .collect();
+    // Two identical old entries are one start option: it is made again once.
+    let mut seen: Vec<BootEntry> = Vec::new();
+    lost.retain(|l| !seen.iter().any(|s| same_target(s, &l.entry)) && { seen.push(l.entry.clone()); true });
+    lost
+}
+
+/// `lsblk` with every partition that is connected now: its disk, number and id.
+pub const PARTITION_IDS: &[&str] = &["-rpno", "PATH,PKNAME,PARTN,PARTUUID"];
+
+/// bootupd also deletes the entry of a Nizho whose disk is not connected, and then there is nothing to make it
+/// again from. Said before the install; nothing when the connected partitions (`lsblk`) are not known. Pure.
+fn not_connected(replaced: &[(String, String)], before: &[BootEntry], lsblk: Option<&str>) -> Option<String> {
+    let lsblk = lsblk?;
+    let mut away: Vec<&BootEntry> = Vec::new();
+    for e in before.iter().filter(|e| e.path.is_some() && replaced.iter().any(|(n, _)| *n == e.num)) {
+        let Some(id) = &e.partuuid else { continue };
+        let here = lsblk.lines().any(|l| l.split_whitespace().last().is_some_and(|i| i.eq_ignore_ascii_case(id)));
+        if !here && !away.iter().any(|a| same_target(a, e)) {
+            away.push(e);
+        }
+    }
+    match away.len() {
+        0 => None,
+        1 => Some("The start option of an earlier Nizho install can't be put back after this install, because no connected disk has the partition it starts from. If that Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.".into()),
+        n => Some(format!("{n} start options of earlier Nizho installs can't be put back after this install, because no connected disk has the partitions they start from. If such a Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.")),
+    }
+}
+
+pub fn same_target(a: &BootEntry, b: &BootEntry) -> bool {
+    a.label == b.label
+        && a.partuuid == b.partuuid
+        && a.path.as_deref().map(str::to_ascii_lowercase) == b.path.as_deref().map(str::to_ascii_lowercase)
+}
+
+/// The number of `entry` in the list as it is now. Pure.
+pub fn number_now(now: &[BootEntry], entry: &BootEntry) -> Option<String> {
+    now.iter().find(|a| same_target(a, entry)).map(|a| a.num.clone())
+}
+
+/// The start order with `ours` first, or last when the install did not finish, and every entry that was put back (old number, new number) in
+/// front of what it was in front of before. None when there is nothing to write. Pure.
+pub fn order_with(now: Option<&str>, before: Option<&str>, ours: Option<&str>, finished: bool, put_back: &[(String, String)]) -> Option<String> {
+    let split = |o: &str| o.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect::<Vec<_>>();
+    let (mut order, before) = (split(now?), split(before?));
+    let mut changed = false;
+    for (old, new) in put_back {
+        // Two old numbers of one start option have one new number, which is in the order once.
+        let Some(at) = before.iter().position(|n| n == old).filter(|_| !order.contains(new)) else { continue };
+        let place = before[at + 1..].iter().filter(|n| Some(n.as_str()) != ours).find_map(|n| order.iter().position(|o| o == n));
+        order.insert(place.unwrap_or(order.len()), new.clone());
+        changed = true;
+    }
+    if let Some(ours) = ours {
+        order.retain(|n| n != ours);
+        order.insert(if finished { 0 } else { order.len() }, ours.to_string());
+    }
+    changed.then(|| order.join(","))
+}
+
 /// Checks the firmware boot entries after an install: every entry that was there before (and was
-/// not meant to be replaced) is still there, pointing at the same place; and there is exactly one
-/// entry named `entry_label`, on the EFI partition Nizho installed its loader to. Entries are
+/// not meant to be replaced) is still there, pointing at the same place; and there is an entry
+/// named `entry_label` on the EFI partition Nizho installed its loader to. Others with that name
+/// may be there too: a Nizho installed earlier, for example on another disk. Entries are
 /// matched by label, partition and path, not by number: firmware may renumber. Returns a log line.
 pub fn firmware_check(
     before: &[BootEntry],
@@ -759,27 +1039,22 @@ pub fn firmware_check(
     entry_label: &str,
     esp_partuuid: &str,
 ) -> Result<String, String> {
-    let same = |a: &BootEntry, b: &BootEntry| {
-        a.label == b.label
-            && a.partuuid == b.partuuid
-            && a.path.as_deref().map(str::to_ascii_lowercase) == b.path.as_deref().map(str::to_ascii_lowercase)
-    };
     let mut kept = 0;
     for b in before.iter().filter(|b| !replaced.iter().any(|(n, _)| *n == b.num)) {
-        if !after.iter().any(|a| same(a, b)) {
+        if !after.iter().any(|a| same_target(a, b)) {
             return Err(format!("The firmware boot entry \"{}\" (Boot{}) is missing after the install.", b.label, b.num));
         }
         kept += 1;
     }
-    let ours: Vec<&BootEntry> = after.iter().filter(|a| a.label == entry_label).collect();
-    let [ours] = ours.as_slice() else {
-        return Err(format!("Expected one firmware boot entry named \"{entry_label}\", found {}.", ours.len()));
-    };
-    if ours.partuuid.as_deref() != Some(&esp_partuuid.to_ascii_lowercase()) {
-        return Err(format!("The firmware boot entry \"{entry_label}\" does not start from the EFI partition Nizho installed to."));
+    if !after.iter().any(|a| a.label == entry_label) {
+        return Err(format!("There is no firmware boot entry named \"{entry_label}\"."));
     }
+    let Some(ours) = our_entry(after, after_order, entry_label, esp_partuuid) else {
+        return Err(format!("No firmware boot entry \"{entry_label}\" starts from the EFI partition Nizho installed to."));
+    };
+    let twins = after.iter().filter(|a| a.label == entry_label).count() - 1;
     Ok(format!(
-        "firmware: {kept} earlier entries kept, \"{entry_label}\" is Boot{}; BootOrder {}",
+        "firmware: {kept} earlier entries kept, \"{entry_label}\" is Boot{} ({twins} more with this name); BootOrder {}",
         ours.num,
         after_order.unwrap_or("(not shown)")
     ))
@@ -859,6 +1134,32 @@ mod tests {
         assert!(check_mode(&d, Mode::Erase, fed).is_err());
     }
 
+    #[test]
+    fn a_disk_that_is_lvm_or_raid_as_a_whole_can_only_be_erased() {
+        let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        d.gaps[0].size = 50 * GIB;
+        assert_eq!((check_mode(&d, Mode::Free, "fedora"), other_disks_note(&d)), (Ok(()), None));
+        // One disk of a mirror: Windows and the free area can be seen, but the set's other disk has them too.
+        d.fs = Some("isw_raid_member".into());
+        assert!(check_mode(&d, Mode::Free, "fedora").unwrap_err().starts_with("This disk is part of a RAID set"));
+        assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+        (d.partitions, d.table) = (vec![], None);
+        for (fs, note) in [("LVM2_member", "LVM volumes"), ("linux_raid_member", "RAID set")] {
+            d.fs = Some(fs.into());
+            assert!(check_mode(&d, Mode::Empty, "fedora").unwrap_err().starts_with(&format!("This disk is not empty: it holds {fs} data")));
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert!(other_disks_note(&d).unwrap().contains(note));
+            assert!(review_for(&d, Mode::Erase, true, &[], None).iter().any(|l| l.contains(&format!("{fs} data directly on it"))));
+        }
+        d.fs = None;
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        // In a partition it is named too.
+        let mut d = disk_with("win512", Some("linux_raid_member"));
+        assert!(other_disks_note(&d).unwrap().contains("RAID set"));
+        d.partitions.clear();
+        assert_eq!(other_disks_note(&d), None);
+    }
+
     fn choice(layout: &str) -> Result<EspChoice, String> {
         choose_esp(&disk::testfx::esps(layout), disk::testfx::largest_gap(layout), "fedora")
     }
@@ -879,6 +1180,7 @@ mod tests {
         shared("/dev/vda1", &choice("small100-room"));
         shared("/dev/vda1", &choice("win260"));
         shared("/dev/vda1", &choice("win512"));
+        shared("/dev/vda1", &choice("win-last"));
         new(&choice("two-esp"));
         shared("/dev/vda1", &choice("two-esp-roomy"));
     }
@@ -923,34 +1225,65 @@ mod tests {
     fn parts(layout: &str) -> Vec<Partition> {
         disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().partitions
     }
+    fn sector(layout: &str) -> u64 {
+        disk::parse_sfdisk(disk::testfx::raw(layout).1).unwrap().sector()
+    }
+
+    #[test]
+    fn a_second_plan_in_between_does_not_change_the_first_ones_definitions() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("nizho-defs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = |d: &OwnDir| std::fs::read_to_string(d.path().join("20-root.conf")).unwrap();
+        // The confirmed plan: erase, encrypted.
+        let first = own_dir_in(&base).unwrap();
+        write_definitions(first.path(), Mode::Erase, true, 111, None, &[], 512).unwrap();
+        let confirmed = root(&first);
+        assert!(confirmed.contains("Encrypt=key-file") && confirmed.contains("SizeMinBytes=111"));
+        // Another plan runs before the first one is carried out: not encrypted, another size.
+        let second = own_dir_in(&base).unwrap();
+        write_definitions(second.path(), Mode::Empty, false, 222, None, &[], 512).unwrap();
+        assert_ne!(first.path(), second.path(), "two runs share one folder");
+        assert_eq!(root(&first), confirmed, "the second plan changed the first one's definitions");
+        assert!(root(&second).contains("Encrypt=off"));
+        for d in [&first, &second] {
+            assert_eq!(std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // Each folder goes with its run, and only that one.
+        let gone = second.path().to_path_buf();
+        drop(second);
+        assert!(!gone.exists() && first.path().is_dir());
+        drop(first);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn definitions_empty_and_erase_are_unchanged() {
         for m in [Mode::Empty, Mode::Erase] {
-            let f = definitions(m, true, 20 * GIB, None, &[]).unwrap();
+            let f = definitions(m, true, 20 * GIB, None, &[], 512).unwrap();
             assert_eq!(names(&f), ["00-esp.conf", "10-boot.conf", "20-root.conf"]);
             assert_eq!(f[0].1, OLD_ESP);
             assert_eq!(f[1].1, OLD_BOOT);
             assert_eq!(f[2].1, old_root("key-file", 20 * GIB));
         }
-        let f = definitions(Mode::Erase, false, 20 * GIB, None, &[]).unwrap();
+        let f = definitions(Mode::Erase, false, 20 * GIB, None, &[], 512).unwrap();
         assert_eq!(f[2].1, old_root("off", 20 * GIB));
     }
 
     #[test]
     fn definitions_shared_has_no_esp_file() {
         let sh = EspChoice::Shared { node: "/dev/vda1".into(), free_bytes: 1 };
-        let f = definitions(Mode::Free, true, 123, Some(&sh), &parts("win260")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&sh), &parts("win260"), 512).unwrap();
         assert_eq!(names(&f), ["10-boot.conf", "20-root.conf"]);
         assert_eq!(f[0].1, OLD_BOOT);
         assert_eq!(f[1].1, old_root("key-file", 123));
-        assert!(definitions(Mode::Free, true, 123, None, &[]).is_err());
+        assert!(definitions(Mode::Free, true, 123, None, &[], 512).is_err());
     }
 
     #[test]
     fn definitions_new_keeps_the_hp_esp() {
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("hp100")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("hp100"), 512).unwrap();
         assert_eq!(names(&f), ["00-keep-esp-01.conf", "10-boot.conf", "20-root.conf", "30-esp.conf"]);
         assert_eq!(f[0].1, "[Partition]\nType=esp\nLabel=EFI System Partition\nSizeMinBytes=104857600\nSizeMaxBytes=104857600\n");
         assert_eq!(f[3].1, "[Partition]\nType=esp\nLabel=nizho-esp\nFormat=vfat\nSizeMinBytes=536870912\nSizeMaxBytes=536870912\n");
@@ -960,7 +1293,7 @@ mod tests {
     #[test]
     fn definitions_new_keeps_both_esps_and_the_unnamed_one() {
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("two-esp")).unwrap();
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("two-esp"), 512).unwrap();
         assert_eq!(names(&f), ["00-keep-esp-01.conf", "00-keep-esp-02.conf", "10-boot.conf", "20-root.conf", "30-esp.conf"]);
         assert!(f[0].1.contains("Label=EFI System Partition\n"));
         assert!(f[1].1.contains("\nLabel=\nSizeMinBytes=272629760\n"), "{}", f[1].1);
@@ -1006,7 +1339,7 @@ mod tests {
         for l in disk::testfx::LAYOUTS {
             let gap = disk::testfx::largest_gap(l);
             let choice = choose_esp(&disk::testfx::esps(l), gap, "fedora").unwrap();
-            let f = definitions(Mode::Free, true, root_min_gap(Mode::Free, gap, Some(&choice)), Some(&choice), &parts(l)).unwrap();
+            let f = definitions(Mode::Free, true, root_min_gap(Mode::Free, gap, Some(&choice)), Some(&choice), &parts(l), sector(l)).unwrap();
             let dir = format!("{out}/{l}");
             std::fs::create_dir_all(&dir).unwrap();
             for (n, b) in f {
@@ -1022,14 +1355,174 @@ mod tests {
         let t = disk::parse_sfdisk(disk::testfx::raw(l).1).unwrap();
         let gap = disk::gaps(&t).into_iter().max_by_key(|g| g.size);
         let choice = choose_esp(&disk::testfx::esps(l), gap.as_ref().map(|g| g.size).unwrap_or(0), "fedora").unwrap();
-        validate(Mode::Free, r, &t.partitions, 512, Some(&choice), gap.as_ref())
+        validate(Mode::Free, r, &t.partitions, t.sector(), Some(&choice), gap.as_ref())
     }
 
     #[test]
     fn validate_accepts_the_recorded_layouts() {
-        for l in ["hp100", "small100-room", "win260", "win512", "two-esp", "two-esp-roomy"] {
+        for l in ["hp100", "small100-room", "win260", "win512", "win-last", "two-esp", "two-esp-roomy", "win260-4k", "win260-4k-full"] {
             vlayout(l, &layout_rows(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
         }
+    }
+
+    #[test]
+    fn a_disk_with_4096_byte_sectors_beside_windows() {
+        let d = disk_with("win260-4k", Some("ntfs"));
+        assert_eq!((d.sector, check_mode(&d, Mode::Free, "fedora")), (4096, Ok(())));
+        // The same disk with 512-byte sectors has the same sizes in the review, and the same free area after C:.
+        let small = disk_with("win260", Some("ntfs"));
+        let gap = |d: &Disk| d.largest_gap().unwrap().offset;
+        assert_eq!(gap(&d), gap(&small));
+        let sh = choose_esp(&d.esps, d.largest_gap().unwrap().size, "fedora").unwrap();
+        assert!(matches!(sh, EspChoice::Shared { .. }));
+        let review = |d: &Disk, l: &str| -> Vec<String> { review_for(d, Mode::Free, true, &layout_rows(l), Some(&sh)).split_off(2) };
+        assert_eq!(review(&d, "win260-4k"), review(&small, "win260"));
+        assert!(review(&d, "win260-4k").last().unwrap().contains("the 24.0 GB Windows partition before it"));
+        assert_eq!(review_for(&d, Mode::Erase, true, &[], None)[1], review_for(&small, Mode::Erase, true, &[], None)[1]);
+        // A full EFI partition: it is kept at its own size, and Nizho makes its own, big enough for FAT32 with
+        // 4096-byte clusters (65525 of them).
+        let new = choose_esp(&disk::testfx::esps("win260-4k-full"), 50 * GIB, "fedora").unwrap();
+        let EspChoice::New { size } = new else { panic!("{new:?}") };
+        assert!(size.min(ESP_SIZE) / 4096 > 65525 + 1000);
+        let f = definitions(Mode::Free, true, 123, Some(&new), &parts("win260-4k-full"), 4096).unwrap();
+        assert!(f[0].1.contains("SizeMinBytes=272629760\nSizeMaxBytes=272629760\n"), "{}", f[0].1);
+        // Everything repart makes is on whole sectors.
+        for r in ["win260-4k", "win260-4k-full"].iter().flat_map(|l| layout_rows(l)) {
+            assert_eq!((r.offset.unwrap() % 4096, r.raw_size.unwrap() % 4096), (0, 0));
+        }
+        // Counted in sectors of another size, the same plan is refused.
+        let t = disk::parse_sfdisk(disk::testfx::raw("win260-4k").1).unwrap();
+        for wrong in [512, 0, 8192] {
+            assert!(validate(Mode::Free, &layout_rows("win260-4k"), &t.partitions, wrong, Some(&sh), d.largest_gap()).unwrap_err().contains("exactly as it is"));
+        }
+    }
+
+    #[test]
+    fn an_empty_disk_with_4096_byte_sectors() {
+        let mut d = disk_of("win260-4k");
+        (d.partitions, d.gaps, d.table, d.has_windows) = (Vec::new(), Vec::new(), None, false);
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        // repart 259.10 on an empty 80 GiB image, told that its sectors have 4096 bytes.
+        let r = rows(include_str!("../tests/fixtures/repart-empty-4k.json"));
+        assert_eq!(validate(Mode::Empty, &r, &[], d.sector, None, None), Ok(()));
+        let made: Vec<(u64, u64)> = r.iter().map(|r| (r.offset.unwrap(), r.raw_size.unwrap())).collect();
+        assert_eq!(made, [(MIB, ESP_SIZE), (MIB + ESP_SIZE, BOOT_SIZE), (MIB + ESP_SIZE + BOOT_SIZE, 83121647616)]);
+        assert!(made.iter().all(|(a, n)| a % 4096 == 0 && n % 4096 == 0));
+    }
+
+    #[test]
+    fn a_disk_with_anything_on_it_is_not_empty() {
+        let mut d = disk_of("win260");
+        (d.partitions, d.gaps, d.table, d.has_windows) = (Vec::new(), Vec::new(), None, false);
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        for (fs, says, review) in [("mac", "it holds mac data directly", "mac data directly on it"), ("unreadable", "could not read what is on this disk", "What is on it could not be read.")] {
+            d.fs = Some(fs.into());
+            assert!(check_mode(&d, Mode::Empty, "fedora").unwrap_err().contains(says));
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert_eq!(erase_warning(&d, Mode::Erase).as_deref(), Some("Everything on this disk is deleted."));
+            assert!(review_for(&d, Mode::Erase, true, &[], None)[1].contains(review));
+        }
+        // Random bytes, also behind an empty table: no way to install that would write over them without a word.
+        d.fs = Some(disk::UNKNOWN.into());
+        for table in [None, Some("gpt")] {
+            (d.table, d.gaps) = (table.map(String::from), vec![Gap { offset: MIB, size: 80 * GIB }]);
+            for mode in [Mode::Empty, Mode::Free] {
+                let why = check_mode(&d, mode, "fedora").expect_err("offered as empty or free");
+                assert!(table.is_none() && mode == Mode::Free || why.starts_with("This disk is not empty: there is data on it that the installer does not know"), "{why}");
+            }
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert!(erase_warning(&d, Mode::Erase).unwrap().ends_with("Erasing deletes everything on it."));
+            assert_eq!(review_for(&d, Mode::Erase, true, &[], None)[1], "Erases everything on this disk. There is data on it that the installer does not know.");
+        }
+        // Nothing found: what was looked at is said, not that the disk is empty.
+        d.fs = None;
+        assert!(review_for(&d, Mode::Empty, true, &[], None)[1].starts_with("No partitions and no data were found on this disk."));
+    }
+
+    fn only_erase(d: &Disk) {
+        for mode in [Mode::Free, Mode::Empty] {
+            assert!(check_mode(d, mode, "fedora").unwrap_err().contains("Files may still be on the disk"));
+        }
+        assert_eq!(check_mode(d, Mode::Erase, "fedora"), Ok(()));
+        assert!(erase_warning(d, Mode::Erase).unwrap().contains("Windows or other files may still be on the disk"));
+        assert_eq!(review_for(d, Mode::Erase, true, &[], None)[1], "Erases everything on this disk. What is on it could not be read.");
+    }
+
+    /// sfdisk 2.42.2 on image files. It prints the size it was told to read with, never the one the table was made with.
+    #[test]
+    fn a_gpt_disk_read_with_the_wrong_sector_size_is_refused_in_every_mode() {
+        let read = |json: &str| {
+            let t = disk::parse_sfdisk(json).unwrap();
+            let mut d = disk_of("win260");
+            // As read_disk leaves it: nothing on the disk could be looked at.
+            (d.sector, d.has_windows, d.esps, d.gaps) = (t.sector(), false, Vec::new(), Vec::new());
+            d.table = Some(t.label.clone());
+            d.partitions = t.partitions.iter().map(|p| disk::PartInfo { part: p.clone(), fs: None, fs_label: None }).collect();
+            d
+        };
+        for (json, sector) in [
+            (include_str!("../tests/fixtures/sfdisk-512-read-as-4096.json"), 4096),
+            (include_str!("../tests/fixtures/sfdisk-4096-read-as-512.json"), 512),
+            // The same with a hybrid MBR, which names other partitions too.
+            (include_str!("../tests/fixtures/sfdisk-hybrid-read-as-4096.json"), 4096),
+        ] {
+            let d = read(json);
+            assert_eq!((d.sector, d.table.as_deref()), (sector, Some("dos")));
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                let why = check_mode(&d, mode, "fedora").unwrap_err();
+                assert!(why.contains("It may hold Windows") && !why.contains("convert"), "{why}");
+            }
+        }
+        // The same when sfdisk gives no table and only lsblk or wipefs names one.
+        for fs in ["PMBR", "gpt"] {
+            let mut d = read(include_str!("../tests/fixtures/sfdisk-gpt-gone.json"));
+            (d.table, d.partitions, d.fs) = (None, Vec::new(), Some(fs.into()));
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                assert!(check_mode(&d, mode, "fedora").unwrap_err().contains("It may hold Windows"));
+            }
+            d.gpt_gone = true;
+            only_erase(&d);
+        }
+        // Both copies of the GPT were overwritten: sfdisk says the same as for a wrong sector size.
+        let mut gone = read(include_str!("../tests/fixtures/sfdisk-gpt-gone.json"));
+        assert!(check_mode(&gone, Mode::Erase, "fedora").is_err(), "nobody has looked");
+        gone.gpt_gone = true;
+        only_erase(&gone);
+        // A hybrid MBR beside a GPT that can be read, and a disk that has only an MBR: as before.
+        let mut hybrid = read(include_str!("../tests/fixtures/sfdisk-hybrid.json"));
+        hybrid.fs = Some("PMBR".into());
+        assert_eq!((hybrid.table.as_deref(), readable(&hybrid)), (Some("gpt"), Ok(())));
+        let mut mbr = hybrid;
+        mbr.table = Some("dos".into());
+        mbr.partitions.iter_mut().for_each(|p| p.part.ptype = "7".into());
+        assert_eq!(check_mode(&mbr, Mode::Erase, "fedora"), Ok(()));
+        assert!(check_mode(&mbr, Mode::Free, "fedora").unwrap_err().contains("convert it to GPT first"));
+    }
+
+    #[test]
+    fn sectors_of_another_size_are_refused_in_every_mode() {
+        for (sector, says) in [(0, "could not be read"), (520, "sectors of 520 bytes"), (1024, "sectors of 1024 bytes"), (8192, "sectors of 8192 bytes")] {
+            let mut d = disk_with("win260", Some("ntfs"));
+            d.sector = sector;
+            for mode in [Mode::Free, Mode::Empty, Mode::Erase] {
+                assert!(check_mode(&d, mode, "fedora").unwrap_err().contains(says));
+            }
+        }
+        // A plan that does not say it is not taken as one with 512: `apply` asks `readable` too.
+        let mut plan: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        assert_eq!(readable(&serde_json::from_value(plan.clone()).unwrap()), Ok(()));
+        plan.as_object_mut().unwrap().remove("sector");
+        assert!(readable(&serde_json::from_value(plan).unwrap()).unwrap_err().contains("could not be read"));
+    }
+
+    #[test]
+    fn a_plan_that_leaves_the_free_area_is_refused_at_the_end_of_the_disk_too() {
+        // Windows without a recovery partition: the free area ends where the disk's usable part ends.
+        let mut r = layout_rows("win-last");
+        vlayout("win-last", &r).unwrap();
+        let root = r.iter_mut().find(|r| r.label.as_deref() == Some("nizho-root")).unwrap();
+        root.raw_size = root.raw_size.map(|n| n + disk::GRAIN_BYTES);
+        assert!(vlayout("win-last", &r).unwrap_err().contains("put nizho-root elsewhere"));
     }
 
     #[test]
@@ -1086,7 +1579,7 @@ mod tests {
         // p2 comes earlier on the disk than p1, but is listed second: repart pairs by table order.
         let parts = [mk("/dev/vda1", 100_000, 2048, "second-on-disk"), mk("/dev/vda2", 4096, 4096, "first-on-disk")];
         let new = EspChoice::New { size: NEW_ESP_SIZE };
-        let f = definitions(Mode::Free, true, 1, Some(&new), &parts).unwrap();
+        let f = definitions(Mode::Free, true, 1, Some(&new), &parts, 512).unwrap();
         assert!(f[0].1.contains("Label=second-on-disk\nSizeMinBytes=1048576\n"), "{}", f[0].1);
         assert!(f[1].1.contains("Label=first-on-disk\nSizeMinBytes=2097152\n"), "{}", f[1].1);
     }
@@ -1146,6 +1639,7 @@ mod tests {
         let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
         d.partitions = t.partitions.iter().map(|p| disk::PartInfo { part: p.clone(), fs: None, fs_label: None }).collect();
         d.gaps = disk::gaps(&t);
+        d.sector = t.sector();
         d
     }
 
@@ -1262,11 +1756,144 @@ mod tests {
         assert!(e.contains("Windows Boot Manager"), "{e}");
         // a separate ESP was made, but our entry still points at Windows' one
         assert!(firmware_check(&before, &after, None, &[], "Nizho", OURS).is_err());
-        // two entries of ours
-        let mut two = after.clone();
-        two.push(be("0006", "Nizho", Some(WIN), None));
-        assert!(firmware_check(&before, &two, None, &[], "Nizho", WIN).is_err());
         assert!(firmware_check(&before, &before, None, &[], "Nizho", WIN).is_err());
+    }
+
+    fn blank_disk() -> Disk {
+        let mut d: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        d.partitions.clear();
+        d.gaps.clear();
+        d.table = None;
+        d.has_windows = false;
+        d.fingerprint = None;
+        d.size_bytes = 100 * GIB;
+        d.fs = None;
+        d
+    }
+
+    #[test]
+    fn windows_on_another_disk_is_found_and_said() {
+        let win: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        assert!(win.esps[0].has_windows_boot && !win.removable);
+        let mut other = win.clone();
+        (other.path, other.model) = ("/dev/nvme1n1".into(), Some("Second SSD".into()));
+        let mut blank = blank_disk();
+        blank.esps.clear();
+        // Windows on the disk Nizho goes to: as before.
+        assert_eq!(windows_menu(&win, Mode::Free, &[&blank]), (true, None));
+        // No Windows anywhere, and Windows only on the disk that is erased.
+        assert_eq!(windows_menu(&blank, Mode::Empty, &[]), (false, None));
+        assert_eq!(windows_menu(&win, Mode::Erase, &[&blank]), (false, None));
+        // On another disk, whatever happens to this one.
+        for (d, mode) in [(&blank, Mode::Empty), (&win, Mode::Erase)] {
+            let (menu, note) = windows_menu(d, mode, &[&other]);
+            let note = note.unwrap();
+            assert!(menu && note.contains("another disk (Second SSD, ") && note.contains("is not changed"), "{note}");
+        }
+        // On both.
+        let (menu, note) = windows_menu(&win, Mode::Free, &[&other]);
+        assert!(menu && note.unwrap().contains("more than one disk"));
+        // Windows files without a boot manager (an old install, or a disk of files): no promise.
+        let mut files = other.clone();
+        files.esps.clear();
+        let (menu, note) = windows_menu(&blank, Mode::Empty, &[&files]);
+        assert!(!menu && note.unwrap().contains("nothing there that the Nizho menu can start"));
+        // A stick is taken out again.
+        let mut usb = other.clone();
+        usb.transport = Some("usb".into());
+        assert_eq!(windows_menu(&blank, Mode::Empty, &[&usb]), (false, None));
+    }
+
+    #[test]
+    fn a_second_nizho_entry_is_not_a_fault() {
+        let shim = Some("\\EFI\\fedora\\shimx64.efi");
+        // An earlier Nizho on another disk; this install made its own EFI partition and entry.
+        let mut before = fw_before();
+        before.push(be("0009", "Nizho", Some(WIN), shim));
+        let mut after = before.clone();
+        after.push(be("0004", "Nizho", Some(OURS), shim));
+        let line = firmware_check(&before, &after, Some("0004,0009"), &[], "Nizho", OURS).unwrap();
+        assert!(line.contains("\"Nizho\" is Boot0004") && line.contains("4 earlier entries kept"), "{line}");
+        // The earlier one is still not allowed to go, and one of this disk has to be there.
+        let gone: Vec<BootEntry> = after.iter().filter(|e| e.num != "0009").cloned().collect();
+        assert!(firmware_check(&before, &gone, None, &[], "Nizho", OURS).is_err());
+        assert!(firmware_check(&before, &before, None, &[], "Nizho", OURS).is_err());
+        // Two of this disk: the one the firmware tries first.
+        after.push(be("0002", "Nizho", Some(OURS), shim));
+        assert_eq!(our_entry(&after, Some("0002,0004,0009"), "Nizho", OURS).unwrap().num, "0002");
+        assert_eq!(our_entry(&after, Some("0004,0009"), "Nizho", OURS).unwrap().num, "0004");
+        assert_eq!(our_entry(&after, None, "Nizho", &OURS.to_ascii_uppercase()).unwrap().num, "0004");
+    }
+
+    #[test]
+    fn what_happens_to_an_earlier_entry_is_said() {
+        let win: Disk = serde_json::from_str(include_str!("../tests/fixtures/disk-windows-free.json")).unwrap();
+        let id = win.partitions[0].part.uuid.clone().unwrap();
+        let named = vec![("0009".to_string(), "Nizho".to_string())];
+        let before = [be("0009", "Nizho", Some(&id.to_ascii_lowercase()), None)];
+        assert_eq!(earlier_entries(vec![], false, &before, &[&win]), (vec![], None));
+        let (gone, note) = earlier_entries(named.clone(), true, &before, &[&win]);
+        assert!(gone.is_empty() && note.unwrap().contains("It stays"));
+        let (gone, note) = earlier_entries(named.clone(), false, &before, &[&win]);
+        assert!(gone == named && note.unwrap().contains("put back behind the new one"));
+        assert_eq!(earlier_entries(named, false, &before, &[]).1.unwrap(), "The start-up entry of an earlier Nizho install will be replaced.");
+    }
+
+    const FAR: &str = "0f2b1a7c-0000-4000-8000-00000000beef";
+    const LSBLK: &str = "/dev/sdb  \n/dev/sdb2 /dev/sdb 2 0F2B1A7C-0000-4000-8000-00000000BEEF\n/dev/vda1 /dev/vda 1 11111111-1111-1111-1111-111111111111\n";
+
+    #[test]
+    fn only_the_deleted_entry_of_another_disk_is_put_back() {
+        let shim = Some("\\EFI\\fedora\\shimx64.efi");
+        let far = be("0003", "Nizho", Some(FAR), shim);
+        let replaced = vec![("0003".to_string(), "Nizho".to_string())];
+        let lost = |before: &[BootEntry], after: &[BootEntry], replaced: &[(String, String)], disk: &str| {
+            lost_entries(before, after, replaced, LSBLK, disk).into_iter().map(|l| (l.entry.num, l.disk, l.part)).collect::<Vec<_>>()
+        };
+        assert_eq!(lost(&[far.clone()], &[], &replaced, "/dev/vda"), [("0003".to_string(), "/dev/sdb".to_string(), "2".to_string())]);
+        // It is still there, it was not one to replace, it is of the disk just installed to, or its partition is gone.
+        assert!(lost(&[far.clone()], &[far.clone()], &replaced, "/dev/vda").is_empty());
+        assert!(lost(&[far.clone()], &[], &[], "/dev/vda").is_empty());
+        assert!(lost(&[far.clone()], &[], &replaced, "/dev/sdb").is_empty());
+        assert!(lost(&[be("0003", "Nizho", Some("dead"), shim)], &[], &replaced, "/dev/vda").is_empty());
+        assert!(lost(&[be("0003", "Nizho", Some(FAR), None)], &[], &replaced, "/dev/vda").is_empty());
+    }
+
+    /// Its entry is deleted too, and nothing can put it back.
+    #[test]
+    fn an_entry_of_a_disk_that_is_not_connected_is_said() {
+        let path = Some("\\EFI\\fedora\\shimx64.efi");
+        let named = |n: &[&str]| n.iter().map(|n| (n.to_string(), "Nizho".to_string())).collect::<Vec<_>>();
+        let (away, here) = (be("0003", "Nizho", Some("dead"), path), be("0005", "Nizho", Some(FAR), path));
+        let one = not_connected(&named(&["0003", "0005"]), &[away.clone(), here.clone()], Some(LSBLK)).unwrap();
+        assert_eq!(one, "The start option of an earlier Nizho install can't be put back after this install, because no connected disk has the partition it starts from. If that Nizho is on a disk that is not connected now, connect the disk later and try picking it in the computer's boot menu.");
+        // The same entry twice is one Nizho.
+        let twice = BootEntry { num: "0007".into(), ..away.clone() };
+        assert_eq!(not_connected(&named(&["0003", "0007"]), &[away.clone(), twice], Some(LSBLK)).as_deref(), Some(one.as_str()));
+        let two = not_connected(&named(&["0003", "0006"]), &[away.clone(), be("0006", "Nizho", Some("beef"), path)], Some(LSBLK)).unwrap();
+        assert!(two.starts_with("2 start options of earlier Nizho installs can't be put back after this install, because no connected disk has the partitions they start from. If such a Nizho"), "{two}");
+        // It is connected, the entry is not of a disk, the partitions could not be read, or it is not deleted.
+        assert_eq!(not_connected(&named(&["0005"]), &[here], Some(LSBLK)), None);
+        assert_eq!(not_connected(&named(&["0003"]), &[be("0003", "Nizho", None, path)], Some(LSBLK)), None);
+        assert_eq!(not_connected(&named(&["0003"]), &[away.clone()], None), None);
+        assert_eq!(not_connected(&[], &[away], Some(LSBLK)), None);
+    }
+
+    #[test]
+    fn the_new_entry_is_first_and_the_others_keep_their_order() {
+        let put = [("0003".to_string(), "0007".to_string())];
+        // Before: old Nizho, Windows, stick. The old one goes back to its place, behind the new one.
+        assert_eq!(order_with(Some("0004,0000,0001"), Some("0003,0000,0001"), Some("0004"), true, &put).as_deref(), Some("0004,0007,0000,0001"));
+        assert_eq!(order_with(Some("0000,0004,0001"), Some("0000,0003,0001"), Some("0004"), true, &put).as_deref(), Some("0004,0000,0007,0001"));
+        assert_eq!(order_with(Some("0004,0000"), Some("0000,0003"), Some("0004"), true, &put).as_deref(), Some("0004,0000,0007"));
+        // Not finished: every system that was there is where it was, and the new one is last.
+        assert_eq!(order_with(Some("0004,0000,0001"), Some("0003,0000,0001"), Some("0004"), false, &put).as_deref(), Some("0007,0000,0001,0004"));
+        assert_eq!(order_with(Some("0004,0000"), Some("0000,0003"), Some("0004"), false, &put).as_deref(), Some("0000,0007,0004"));
+        // The new entry got the old number: that number says nothing about the place any more.
+        assert_eq!(order_with(Some("0003,0000"), Some("0003,0000"), Some("0003"), true, &put).as_deref(), Some("0003,0007,0000"));
+        // It was not in the order before: it is not put into it. No order known: none is written.
+        assert_eq!(order_with(Some("0004,0000"), Some("0000"), Some("0004"), true, &put), None);
+        assert_eq!(order_with(None, Some("0003,0000"), Some("0004"), true, &put), None);
     }
 
     #[test]
@@ -1352,6 +1979,8 @@ mod tests {
             warnings: vec![],
             review,
             windows_view: view,
+            windows_in_menu: true,
+            windows_note: None,
             firmware_before: Vec::new(),
             boot_order_before: None,
             efi_vendor: "fedora".into(),

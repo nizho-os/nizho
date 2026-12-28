@@ -1,0 +1,17 @@
+{
+   "partitiontable": {
+      "label": "dos",
+      "id": "0x00000000",
+      "device": "/dev/vda",
+      "unit": "sectors",
+      "sectorsize": 512,
+      "partitions": [
+         {
+            "node": "/dev/vda1",
+            "start": 1,
+            "size": 167772159,
+            "type": "ee"
+         }
+      ]
+   }
+}
