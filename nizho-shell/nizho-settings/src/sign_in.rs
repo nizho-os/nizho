@@ -141,7 +141,7 @@ pub fn group() -> adw::PreferencesGroup {
                 let (outcome, start) = done.unwrap_or((Outcome::Failed("The helper did not finish.".into()), Start::Unknown));
                 show(start, match outcome {
                     Outcome::Done => None,
-                    Outcome::Cancelled => Some("The password prompt was cancelled, so nothing changed.".into()),
+                    Outcome::Cancelled => Some(crate::phone::UNCHANGED.into()),
                     Outcome::Failed(e) => Some(format!("Couldn't change this: {e}.")),
                 });
             });

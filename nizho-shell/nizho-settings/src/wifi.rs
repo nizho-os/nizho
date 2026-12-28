@@ -55,10 +55,10 @@ impl Choice {
     }
 }
 
-/// How the helper ended, for the page. A password question that was turned down changes nothing.
+/// How the helper ended, for the page. Without permission nothing changes: the question was closed, the password was wrong, or none was asked.
 fn home_saved(ended: home::Marked) -> Result<home::Marked, String> {
     match ended {
-        home::Marked::NotAllowed => Err("The password prompt was cancelled, so nothing changed.".into()),
+        home::Marked::NotAllowed => Err(phone::UNCHANGED.into()),
         home::Marked::Failed(why) => Err(why),
         saved => Ok(saved),
     }
@@ -1700,7 +1700,7 @@ mod tests {
         for saved in [home::Marked::Now, home::Marked::Later, home::Marked::Unread] {
             assert_eq!(home_saved(saved.clone()), Ok(saved));
         }
-        assert!(home_saved(home::Marked::NotAllowed).is_err_and(|why| why.contains("nothing changed")));
+        assert_eq!(home_saved(home::Marked::NotAllowed), Err(phone::UNCHANGED.into()));
         assert_eq!(home_saved(home::Marked::Failed("why".into())), Err("why".into()));
     }
 

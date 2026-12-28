@@ -668,7 +668,7 @@ mod tests {
     #[test]
     #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
     fn a_switch_on_the_wifi_page_stays_while_it_is_saved_and_goes_back_when_it_was_not() {
-        const WHY: &str = "The password prompt was cancelled, so nothing changed.";
+        const WHY: &str = crate::phone::UNCHANGED;
         adw::init().expect("GTK display");
         parts::install_css();
         let backend = Arc::new(fake_net::Wifi::new("wifi"));

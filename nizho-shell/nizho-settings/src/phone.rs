@@ -21,11 +21,12 @@ pub const WARNING: &str = "Devices on your home network can see this computer an
 A paired phone also sees what is playing, for a web page also its address, and can pause or skip it.";
 pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open. \
 Turn this off again to close it.";
-pub const OFF_CANCELLED: &str = "The password prompt was cancelled, so the firewall rule is still open. \
+pub const OFF_CANCELLED: &str = "Permission was not given, so the firewall rule is still open. \
 Turn this off again to close it.";
 pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but the firewall rule is closed, so phones on \
 your network cannot reach this computer. Turn this off, then on again to open the rule.";
-pub const ON_CANCELLED: &str = "The password prompt was cancelled, so phone linking stays off.";
+pub const ON_CANCELLED: &str = "Permission was not given, so phone linking stays off.";
+pub const UNCHANGED: &str = "Permission was not given, so nothing changed.";
 pub const DAEMON_FAILED: &str = "The firewall rule is open, but KDE Connect did not start. Open the KDE Connect \
 app to start it, or turn this off to close the rule.";
 
@@ -33,7 +34,7 @@ app to start it, or turn this off to close the rule.";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Done,
-    /// The password prompt was cancelled, or authorisation failed (exit 126 or 127).
+    /// Permission was not given: the prompt was closed (exit 126) or authorisation failed (127).
     Cancelled,
     /// The helper failed; the text is its own message.
     Failed(String),
@@ -191,6 +192,14 @@ mod tests {
         std::env::remove_var("NIZHO_PHONE_STATE");
     }
 
+    /// pkexec ends with 126 when the prompt is closed and with 127 for a wrong password or any error of its own.
+    #[test]
+    fn no_permission_is_not_called_cancelled() {
+        for words in [ON_CANCELLED, OFF_CANCELLED, UNCHANGED] {
+            assert!(words.starts_with("Permission was not given") && !words.contains("cancelled"), "{words}");
+        }
+    }
+
     #[test]
     fn exit_codes_map_to_outcomes() {
         assert_eq!(outcome_of(Some(0), ""), Outcome::Done);
@@ -266,7 +275,7 @@ mod tests {
         std::env::set_var("NIZHO_PHONE_STATE", &state);
         std::fs::write(&state, "on\n").unwrap();
         let msg = apply(false, |_| Outcome::Cancelled, |_| true);
-        assert_eq!(msg.as_deref(), Some("The password prompt was cancelled, so the firewall rule is still open. Turn this off again to close it."));
+        assert_eq!(msg.as_deref(), Some("Permission was not given, so the firewall rule is still open. Turn this off again to close it."));
         // KDE Connect ran without the rule: there is no open rule to speak of.
         std::fs::write(&state, "off\n").unwrap();
         assert_eq!(apply(false, |_| Outcome::Cancelled, |_| true), None);

@@ -2481,7 +2481,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
                     .unwrap_or(phone::Outcome::Failed("The helper did not finish.".into()));
                 let msg = match out {
                     phone::Outcome::Done => None,
-                    phone::Outcome::Cancelled => Some("The password prompt was cancelled, so nothing changed.".to_string()),
+                    phone::Outcome::Cancelled => Some(phone::UNCHANGED.to_string()),
                     phone::Outcome::Failed(e) => Some(format!("Couldn't change remote login: {e}")),
                 };
                 refresh(msg);
