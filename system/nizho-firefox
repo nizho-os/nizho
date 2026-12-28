@@ -94,12 +94,14 @@ done
 HEADLESS_ARGS=()
 [[ -z "${MOZ_HEADLESS:-}" ]] || HEADLESS_ARGS=(--setenv MOZ_HEADLESS 1)
 
-# Firefox can't start with this Downloads folder. cant_open CODE REASON TEXT...: the texts are the paragraphs below
-# the first sentence.
+# Firefox can't start with one of its folders. cant_open CODE REASON TEXT...: the texts are the paragraphs below
+# the first sentence. The log names what NOT_USED says.
+NOT_USED=
+[[ ! -L "$DOWNLOADS" ]] || NOT_USED='Downloads symlink'
 cant_open() {
     local code="$1" line="Firefox can’t open because $2" window
     shift 2
-    [[ ! -L "$DOWNLOADS" ]] || echo "nizho-firefox: the Downloads symlink was not used ($code)" >&2
+    [[ -z "$NOT_USED" ]] || echo "nizho-firefox: the $NOT_USED was not used ($code)" >&2
     window="<b>$(as_text "$line")</b>"
     echo "$line" >&2
     for line in "$@"; do
@@ -356,33 +358,46 @@ if [[ "${1:-}" == "--private-session" ]]; then
     shift
 fi
 
-# private_dir NAME PATH: make PATH (below the home) a folder only this user can read.
+# private_dir NAME PATH HOLDS: make PATH (below the home) a folder only this user can read.
 private_dir() {
-    local name="$1" dir="$HOME/$2"
-    # A link here could point the browser's writable folder at any other folder.
-    [[ ! -L "$dir" ]] || { echo "The Firefox $name folder must be a real folder, not a link" >&2; exit 1; }
-    if [[ ! -e "$dir" ]]; then
-        mkdir -p -- "$(dirname -- "$dir")"
-        mkdir -m 0700 -- "$dir" 2>/dev/null || [[ -d "$dir" ]] || {
-            echo "The Firefox $name folder could not be created" >&2; exit 1;
-        }
+    local name="$1" dir="$HOME/$2" where="The folder is ~/$2." holds="$3"
+    local fresh='rename it, then open Firefox again. Firefox makes a new, empty folder.'
+    NOT_USED="$name folder"
+    # Nobody needs to keep the cache.
+    local link='' owner='' new='To fix it'
+    if [[ "$name" = profile ]]; then
+        link='To keep what is in it: put the real folder in the place of the link.'
+        owner='To keep what is in it: make this account its owner again.'
+        new='To start without it'
     fi
-    [[ -d "$dir" ]] || { echo "The Firefox $name path exists but is not a folder" >&2; exit 1; }
-    [[ "$(realpath -e -- "$dir")" = "$(realpath -e -- "$HOME")/$2" ]] || {
-        echo "The Firefox $name folder resolves outside its expected place" >&2; exit 1;
-    }
-    [[ "$(stat -c %u -- "$dir")" = "$(id -u)" ]] || {
-        echo "The Firefox $name folder belongs to another user" >&2; exit 1;
-    }
+    # A link here could point the browser's writable folder at any other folder.
+    [[ ! -L "$dir" ]] ||
+        cant_open 'link' "its $name folder must be a real folder, not a link." "$where" "$holds" \
+            ${link:+"$link"} "$new: $fresh"
+    if [[ ! -e "$dir" ]]; then
+        { mkdir -p -- "${dir%/*}" && mkdir -m 0700 -- "$dir"; } 2>/dev/null || [[ -d "$dir" ]] ||
+            cant_open 'not made' "its $name folder couldn’t be made." "$where" \
+                'The disk may be full, or a folder on the way to it can’t be written to.'
+    fi
+    [[ -d "$dir" ]] ||
+        cant_open 'file' "its $name folder is a file, not a folder." "$where" "$holds" "To fix it: $fresh"
+    [[ "$(realpath -e -- "$dir")" = "$(realpath -e -- "$HOME")/$2" ]] ||
+        cant_open 'other place' "its $name folder is outside its expected place." "$where" "$holds" \
+            'A folder on the way to it is a link. To fix it: put a real folder in the place of that link, then open Firefox again.'
+    [[ "$(stat -c %u -- "$dir")" = "$(id -u)" ]] ||
+        cant_open 'other user' "its $name folder belongs to another user." "$where" "$holds" \
+            ${owner:+"$owner"} "$new: $fresh"
 }
 
 # Saved profile. Firefox keeps bookmarks, logins, history and extensions in
 # ~/.mozilla; without a host folder behind it they are lost on every exit.
 PROFILE_ARGS=()
 if (( ! PRIVATE )); then
-    private_dir profile .local/share/nizho/firefox-profile
+    private_dir profile .local/share/nizho/firefox-profile \
+        'It is for your bookmarks, saved logins, history and extensions.'
     # On disk, so pages Firefox saves for next time don't fill the memory.
-    private_dir cache .cache/nizho-firefox
+    private_dir cache .cache/nizho-firefox \
+        'It holds copies of pages, so that they open faster. Firefox can make them again.'
     PROFILE_ARGS=(--bind "$HOME/.local/share/nizho/firefox-profile" "$HOME/.mozilla"
                   --bind "$HOME/.cache/nizho-firefox" "$HOME/.cache/mozilla")
 fi

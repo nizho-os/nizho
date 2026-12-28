@@ -177,6 +177,14 @@ os.execvp(args[0], args)
                         FAKE_WINDOW=str(self.root / 'window'), FAKE_GTK=str(self.root / 'gtk-settings'),
                         FAKE_NOTICE=str(self.root / 'notice'), LC_ALL='C.UTF-8')
 
+    CANT = 'Firefox can’t open because '
+    # Firefox's icon and entry in the dock, not those of the program that draws the window.
+    LOOK = ['--desktopfile', 'org.mozilla.firefox', '--icon', 'firefox', '--title', 'Firefox', '--sorry']
+
+    def window(self):
+        path = self.root / 'window'
+        return path.read_text().split('\0')[:-1] if path.exists() else []
+
     def run_wrapper(self, *args, stderr=subprocess.PIPE):
         return subprocess.run(['bash', str(self.wrapper), *args], env=self.env,
                               stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=5)
@@ -456,6 +464,52 @@ class WrapperTests(WrapperBase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('another user', result.stderr)
         self.assertEqual(result.stdout, '')
+
+    def test_a_bad_profile_or_cache_folder_is_explained_in_a_window(self):
+        def bad(path, kind):
+            self.home = Path(tempfile.mkdtemp(prefix='home-', dir=self.root))
+            self.env['HOME'] = str(self.home)
+            path = self.home / path
+            path.parent.mkdir(parents=True)
+            if kind == 'link':
+                path.symlink_to(self.root)
+            elif kind == 'file':
+                path.write_text('x')
+            elif kind == 'way':
+                path.parent.rmdir()
+                (self.root / 'else').mkdir(exist_ok=True)
+                path.parent.symlink_to(self.root / 'else')
+            elif kind == 'made':
+                path.parent.chmod(0o500)
+            else:
+                path.mkdir()
+        fake = self.bin / 'stat'
+        for path, name, loss in [(PROFILE, 'profile', 'bookmarks'), (CACHE, 'cache', 'copies of pages')]:
+            for kind, why in [('link', f'its {name} folder must be a real folder, not a link.'), ('file', f'its {name} folder is a file, not a folder.'),
+                              ('way', f'its {name} folder is outside its expected place.'), ('made', f'its {name} folder couldn’t be made.'),
+                              ('user', f'its {name} folder belongs to another user.')]:
+                if kind == 'user':
+                    fake.write_text(f'#!/bin/sh\ncase "$*" in *{path}) echo 4294967294;; *) exec /usr/bin/stat "$@";; esac\n')
+                    fake.chmod(0o755)
+                bad(path, kind)
+                (self.root / 'window').unlink(missing_ok=True)
+                result = self.run_wrapper()
+                self.assertEqual((result.returncode, result.stdout), (1, ''), result.stderr)
+                self.assertRegex(result.stderr.splitlines()[0], rf'^nizho-firefox: the {name} folder was not used \([a-z ]+\)$')
+                self.assertEqual(result.stderr.splitlines()[1:], [self.CANT + why])
+                self.assertNotIn(str(self.home), result.stderr, 'the log names a folder')
+                *look, text = self.window()
+                self.assertEqual(look, self.LOOK)
+                self.assertTrue(text.startswith(f'<b>{self.CANT}{why}</b><br><br>The folder is ~/{path}.'), text)
+                if kind != 'made':
+                    self.assertIn(loss, text)
+                self.assertEqual('To keep what is in it: ' in text, name == 'profile' and kind in ('link', 'user'))
+                (self.root / 'window').unlink()
+                self.assertEqual(self.run_wrapper('--headless').returncode, 1)
+                self.assertEqual(self.window(), [])
+                if kind == 'made':
+                    (self.home / path).parent.chmod(0o700)
+            fake.unlink()
 
     def test_private_session_ignores_a_bad_profile_folder(self):
         (self.home / '.local/share/nizho').mkdir(parents=True)
@@ -737,9 +791,6 @@ GLib.MainLoop().run()
 
 class DownloadsLinkTests(WrapperBase):
     """~/Downloads as a link the user made: it works when it leads to a folder that may be shown, and says why when not."""
-    CANT = 'Firefox can’t open because '
-    # Firefox's icon and entry in the dock, not those of the program that draws the window.
-    LOOK = ['--desktopfile', 'org.mozilla.firefox', '--icon', 'firefox', '--title', 'Firefox', '--sorry']
 
     def link(self, target):
         link = self.home / 'Downloads'
@@ -755,10 +806,6 @@ class DownloadsLinkTests(WrapperBase):
     def shown(self):
         """The folder the browser was given, from the descriptor bubblewrap got."""
         return (self.root / 'calls.jsonl.folder').read_text()
-
-    def window(self):
-        path = self.root / 'window'
-        return path.read_text().split('\0')[:-1] if path.exists() else []
 
     def opens(self, folder, *args):
         (self.root / 'window').unlink(missing_ok=True)
