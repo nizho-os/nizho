@@ -20,8 +20,8 @@ Item {
         var mm = h > 0 && m < 10 ? "0" + m : "" + m
         return (h > 0 ? h + ":" : "") + mm + ":" + (sec < 10 ? "0" : "") + sec
     }
-    width: 2 * look.geo.openHalfW
-    height: look.geo.openDepth
+    width: 2 * shell.geo.openHalfW
+    height: shell.geo.openDepth
     readonly property bool hasArt: art.status === Image.Ready && art.implicitWidth > 1
     readonly property bool hidden: !!media.hidden
     readonly property string why: hidden ? media.hiddenWhy || "shared" : ""
@@ -31,13 +31,17 @@ Item {
         : "Crest can't tell if the screen is shared: the camera and microphone dots have no reading."
     // a line of Crest's own in place of the title and the artist
     readonly property bool note: !media.available || hidden
-    readonly property real column: 437
+    // the picture is 404 wide in the full panel and gives way with it on a narrow screen
+    readonly property real artWidth: Math.round(width * 404 / 920)
+    readonly property real column: artWidth + 33
     readonly property real columnWidth: width - 44 - column
+    readonly property int titleSize: Math.max(20, Math.min(36, Math.round(36 * columnWidth / 439)))
+    readonly property int noteLines: columnWidth < 400 ? 3 : 2
 
     // where the picture goes: the cover, or a tile of the same size with the player's own icon
     Rectangle {
         x: 1 / page.shell.dpr; y: 0
-        width: page.s(404); height: page.s(284)
+        width: page.s(page.artWidth); height: page.s(284)
         visible: !page.hasArt
         color: page.look.hover
         Image {
@@ -61,9 +65,9 @@ Item {
     Image {
         id: art
         x: 1 / page.shell.dpr; y: 0
-        width: page.s(404); height: page.s(284)
+        width: page.s(page.artWidth); height: page.s(284)
         source: page.hidden ? "" : page.media.art
-        sourceSize: Qt.size(Math.ceil(404 * page.shell.dpr), Math.ceil(284 * page.shell.dpr))
+        sourceSize: Qt.size(Math.ceil(page.artWidth * page.shell.dpr), Math.ceil(284 * page.shell.dpr))
         fillMode: Image.PreserveAspectCrop
         cache: false
         asynchronous: true
@@ -91,7 +95,7 @@ Item {
             text: !page.media.available ? "No player to show" : page.hidden ? page.hiddenTitle : page.media.title
             color: page.look.ink
             font.family: page.look.serif
-            font.pixelSize: 36
+            font.pixelSize: page.titleSize
             Accessible.role: Accessible.Heading
             Accessible.name: text
         }
@@ -99,14 +103,14 @@ Item {
             id: artist
             visible: text !== ""
             y: parent.blockTop + title.height + page.s(4)
-            // an artist is one line; Crest's own sentences are longer and may take two
-            width: parent.width; height: page.s(page.note ? 44 : 24)
+            // an artist is one line; Crest's own sentences are longer and may take two (three in a narrow panel)
+            width: parent.width; height: page.s(page.note ? 22 * page.noteLines : 24)
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignLeft
             textFormat: Text.PlainText
             wrapMode: page.note ? Text.Wrap : Text.NoWrap
             elide: Text.ElideRight
-            maximumLineCount: page.note ? 2 : 1
+            maximumLineCount: page.note ? page.noteLines : 1
             clip: true
             text: !page.media.available ? "Music apps that report to the desktop show up here. A private Firefox session does not."
                 : page.hidden ? page.hiddenLine : page.media.artist

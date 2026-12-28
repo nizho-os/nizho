@@ -11,8 +11,8 @@ Item {
     readonly property var media: shell.media
     readonly property var look: shell.look
     function s(v) { return Math.round(v * shell.dpr) / shell.dpr }
-    width: 2 * look.geo.tabHalfW
-    height: look.geo.tideDepth
+    width: 2 * shell.geo.tabHalfW
+    height: shell.geo.tideDepth
 
     Accessible.role: Accessible.Grouping
     readonly property bool hidden: !!media.hidden

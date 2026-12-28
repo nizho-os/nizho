@@ -20,6 +20,7 @@ TestCase {
     QtObject {
         id: shell
         readonly property var look: lk
+        readonly property var geo: lk.geo
         property real dpr: 1
         property real td: 0
         property real p: 0
