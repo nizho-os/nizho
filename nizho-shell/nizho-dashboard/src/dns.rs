@@ -76,6 +76,14 @@ pub fn dns_own_silent(s: &DashboardState) -> bool {
     })
 }
 
+/// Whether the network's own server is asked beside a VPN that brings its own: only the VPN's is to be.
+pub fn dns_own_beside_vpn(s: &DashboardState) -> bool {
+    s.available && s.dns_status == DnsStatus::ForcedPlaintext && s.settings.iter().any(|e| {
+        let is = |key: &str, value: &str| e.get(key).is_some_and(|v| v == value);
+        is("id", "dns") && is("beside_vpn", "yes")
+    })
+}
+
 /// Which server is really asked, where a network has its own: one that was typed in and is not
 /// used, or the network's own server where unencrypted DNS is allowed. None when there is nothing
 /// to say, and during a pause for a sign-in page, which has its own sentence.
@@ -83,6 +91,9 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
     if !s.available || s.dns_status == DnsStatus::PausedForSignIn { return None; }
     let entries = || s.settings.iter().filter(|e| e.get("id").is_some_and(|id| id == "dns"));
     let is = |e: &std::collections::HashMap<String, String>, key: &str, value: &str| e.get(key).is_some_and(|v| v == value);
+    if let Some(own) = entries().find(|e| is(e, "beside_vpn", "yes")).and_then(|e| e.get("own")).filter(|_| dns_own_beside_vpn(s)) {
+        return Some(format!("A VPN is on and brings its own DNS server, but names are looked up at {} too, not encrypted.", own.replace(", ", " and ")));
+    }
     let e = entries().find(|e| is(e, "typed_used", "no")).or_else(|| entries().next())?;
     let get = |key: &str| e.get(key).map(String::as_str).unwrap_or_default();
     // With two networks "this network" would not say which one.
@@ -422,6 +433,11 @@ mod dns_status_tests {
         assert_eq!(say(DnsStatus::VpnDns, vec![entry("10.0.2.53", "no", "", "no", "yes")]).as_deref(),
             Some("A DNS server is set for this network (10.0.2.53), but it is not used."));
         assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("", "", "10.0.2.53", "no", "yes")]), None);
+        // The VPN's server is to be the only one asked, and nizhod sees that it is not.
+        let mut beside = entry("", "", "10.0.2.53", "no", "yes");
+        beside.insert("beside_vpn".into(), "yes".into());
+        assert_eq!(say(DnsStatus::ForcedPlaintext, vec![entry("", "", "10.0.2.53", "no", "yes"), beside]).as_deref(),
+            Some("A VPN is on and brings its own DNS server, but names are looked up at 10.0.2.53 too, not encrypted."));
         // The network that has something to say is found beside one that has not.
         assert!(say(DnsStatus::Encrypted, vec![entry("", "", "", "yes", "no"), typed.clone()]).unwrap().contains("10.0.2.53"));
         // Nothing chosen, nothing known, a pause, another setting's entry, no service: nothing is said.

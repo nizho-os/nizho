@@ -467,6 +467,8 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
             let (sub, button, act) = match rows[i] {
                 Row::Attention => ("Nizho could not confirm it. Asks for an administrator password.", "Re-apply settings", Act::Reapply),
                 Row::Paused => ("Paused on this network so its sign-in page can load.", "Open", Act::Open("Privacy/dns")),
+                _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_beside_vpn) =>
+                    ("A VPN is on, but this network's own DNS server is asked too.", "Open", Act::Open("Privacy/dns")),
                 _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_silent) =>
                     ("This network's own DNS server did not answer Nizho's last test lookup.", "Open", Act::Open("Privacy/dns")),
                 _ => ("The encrypted DNS server can't be reached from this network.", "Open", Act::Open("Privacy/dns")),
@@ -1492,6 +1494,8 @@ mod tests {
         let m = model(&k, NOW);
         assert!(attention(&k, NOW) && m.settings[0].attention);
         assert_eq!((m.alerts[0].title.as_str(), m.alerts[0].sub.as_str(), m.alerts[0].act), ("Encrypted DNS needs attention", "This network's own DNS server did not answer Nizho's last test lookup.", Act::Open("Privacy/dns")));
+        k.state.as_mut().unwrap().settings[0].insert("beside_vpn".into(), "yes".into());
+        assert_eq!(model(&k, NOW).alerts[0].sub, "A VPN is on, but this network's own DNS server is asked too.");
     }
 
     #[test]

@@ -143,9 +143,10 @@ pub fn dns_row(status: &DnsStatus) -> Row {
     }
 }
 
-/// The same, but a network's own server that was allowed and does not answer needs the person.
+/// The same, but a network's own server that was allowed and does not answer, or is asked beside a
+/// VPN's, needs the person.
 fn dns_state(s: &DashboardState) -> Row {
-    if crate::dns::dns_own_silent(s) { Row::Blocked } else { dns_row(&s.dns_status) }
+    if crate::dns::dns_own_silent(s) || crate::dns::dns_own_beside_vpn(s) { Row::Blocked } else { dns_row(&s.dns_status) }
 }
 
 /// The six settings in the order they are listed: DNS, network address, computer
@@ -237,6 +238,10 @@ mod tests {
         assert_eq!(setting_rows(&s, 1_010)[0], Row::OffHere);
         own.insert("test".into(), "failed".into());
         s.settings = vec![own];
+        assert_eq!(setting_rows(&s, 1_010)[0], Row::Blocked);
+        // Asked beside a VPN that brings its own DNS server: that is not what was chosen.
+        s.settings[0].insert("test".into(), "answered".into());
+        s.settings[0].insert("beside_vpn".into(), "yes".into());
         assert_eq!(setting_rows(&s, 1_010)[0], Row::Blocked);
         // The usual server is asked again: an old entry says nothing about it.
         s.dns_status = DnsStatus::Encrypted;
