@@ -250,15 +250,19 @@ Nizho does not set it again.
   real address from Quad9. What the network's server sees and answers is not encrypted, and
   anybody on that network can read and change it. A network cannot get this by itself: nizhod
   reads the saved connection, not what the network announces by DHCP or router advertisement.
+  A Wi-Fi network without a password can be copied: whoever sets up one with the same name gets
+  what was allowed on it, and Settings says so before the button.
   A program running as the user can change the saved connection without a password. While a
   second network is in use that was not allowed, Quad9 is asked again beside the allowed
   network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
   is still the global server, so it is asked at once; the next check puts the catch-all domain
   back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
-  that a connection came up, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
+  that a connection came up or went, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
   D-Bus to check DNS now. Between the connection and that check, about a second, both servers
-  are asked. Only root may ask. Nothing is passed on from the network, and many requests in a
-  row lead to at most two checks in 3.5 seconds. While the network's server is the only one
+  are asked. After the allowed network has gone and until that check, a DNS server of the next
+  network that speaks DNS-over-TLS with a certificate that fits can be asked beside Quad9. If the
+  script cannot reach nizhod, both last until the next check of all settings. Only root may ask. Nothing is passed on from the network, and many requests in a
+  row lead to at most three checks in 3.5 seconds. While the network's server is the only one
   asked, nizhod looks up `example.org` there at each check, at most once in 9 seconds, to
   notice when it stops answering. That server, and anybody on that network, sees this name
   about once a minute, and so can tell that the computer is on and probably runs Nizho.

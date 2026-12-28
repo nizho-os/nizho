@@ -166,7 +166,7 @@ exactly that: we haven't tried it.
   The exception is the NetworkManager setting `connection.dns-over-tls=no` on
   that connection, together with the routing domain `~.` in its DNS search list.
   With both, that network's own server is the only one asked: Quad9 is not asked
-  beside it, unless another network that was not allowed is in use too. Settings
+  beside it, unless another network that was not allowed, or a VPN, is in use too. Settings
   names the server that is asked, and says so when a DNS server typed into the
   network's settings is not used.
   Because of that entry, NetworkManager may no longer use the domain name the
