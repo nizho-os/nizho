@@ -27,6 +27,8 @@ mod home;
 mod lock_row;
 mod meeting;
 mod more;
+mod netlist;
+mod ondemand;
 mod parts;
 mod permissions;
 mod phone;
@@ -416,6 +418,8 @@ fn build_ui(app: &adw::Application) {
     // of their own fold too.
     let folded = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 899px").expect("condition"));
     folded.add_setter(&nav, "collapsed", Some(&true.to_value()));
+    // The Wi-Fi panel is a page of its own as soon as the sidebar folds.
+    folded.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     window.add_breakpoint(folded);
     let narrowest = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 599px").expect("condition"));
     narrowest.add_setter(&nav, "collapsed", Some(&true.to_value()));
@@ -425,7 +429,7 @@ fn build_ui(app: &adw::Application) {
         let mark = move |_: &adw::Breakpoint| if let Some(w) = window.upgrade() { if narrow { w.add_css_class("narrow") } else { w.remove_css_class("narrow") } };
         if narrow { narrowest.connect_apply(mark); } else { narrowest.connect_unapply(mark); }
     }
-    narrowest.add_setter(shell.wifi.widget(), "collapsed", Some(&true.to_value()));
+    narrowest.add_setter(shell.wifi.panel_view(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.bluetooth.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.sound.split().widget(), "collapsed", Some(&true.to_value()));
     narrowest.add_setter(shell.privacy.widget(), "collapsed", Some(&true.to_value()));
