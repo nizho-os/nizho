@@ -738,6 +738,8 @@ GLib.MainLoop().run()
 class DownloadsLinkTests(WrapperBase):
     """~/Downloads as a link the user made: it works when it leads to a folder that may be shown, and says why when not."""
     CANT = 'Firefox can’t open because '
+    # Firefox's icon and entry in the dock, not those of the program that draws the window.
+    LOOK = ['--desktopfile', 'org.mozilla.firefox', '--icon', 'firefox', '--title', 'Firefox', '--sorry']
 
     def link(self, target):
         link = self.home / 'Downloads'
@@ -798,8 +800,8 @@ class DownloadsLinkTests(WrapperBase):
         lines = result.stderr.splitlines()
         self.assertEqual(lines[-1], self.CANT + why)
         self.assertEqual(len(lines), 2 if (self.home / 'Downloads').is_symlink() else 1, 'the log says more than the reason')
-        title, name, kind, text = self.window()
-        self.assertEqual((title, name, kind), ('--title', 'Firefox', '--sorry'))
+        *look, text = self.window()
+        self.assertEqual(look, self.LOOK)
         self.assertTrue(text.startswith(f'<b>{self.CANT}{why}</b><br><br>'), text)
         words = text.replace('<b>', '').replace('</b>', '').replace('<br><br>', '\n')
         for a, b in [('&lt;', '<'), ('&gt;', '>'), ('&amp;', '&')]:
@@ -811,7 +813,7 @@ class DownloadsLinkTests(WrapperBase):
         self.assertEqual((code, self.window()), (1, []))
         self.assertIn(words + '\n', seen)
         self.assertFalse((self.root / 'notice').exists())
-        (self.root / 'window').write_text('\0'.join([title, name, kind, text, '']))
+        (self.root / 'window').write_text('\0'.join([*look, text, '']))
         return words
 
     def test_a_link_inside_the_home_opens_and_shows_that_folder(self):

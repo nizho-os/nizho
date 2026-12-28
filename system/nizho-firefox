@@ -107,8 +107,12 @@ cant_open() {
         window+="<br><br>$(as_text "$line")"
         [[ "$TELL" != text ]] || echo "$line" >&2
     done
-    [[ "$TELL" != window ]] || kdialog --title Firefox --sorry "$window" >/dev/null 2>&1 || true
+    [[ "$TELL" != window ]] || show_window "$window" || true
     exit 1
+}
+# Firefox's own icon and entry in the dock, not those of the program that draws the window.
+show_window() {
+    kdialog --desktopfile org.mozilla.firefox --icon firefox --title Firefox --sorry "$1" >/dev/null 2>&1
 }
 # plain TEXT: the text without control signs, or signs that turn the direction of the text around, in REPLY.
 plain() {
