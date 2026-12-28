@@ -2,11 +2,12 @@
 """Nizho: system updates for the Updates app and the update timer.
 
     nizho-upgrade upgrade [--quiet]              download the newest version (root)
-    nizho-upgrade retry                          the same, also when that version did not start properly (root)
+    nizho-upgrade retry                          the same, also when that version did not finish starting (root)
     nizho-upgrade check                          is there a newer one? (root)
     nizho-upgrade rollback                       use the previous version after a restart (root)
     nizho-upgrade record [--published]           note what is staged, and whether an update failed (root)
     nizho-upgrade record-good                    this start passed greenboot's checks (root)
+    nizho-upgrade record-bad                     a required greenboot check failed in this start (root)
     nizho-upgrade notice                         tell the user once that an update failed (the user)
 
 Download. Normally this is `bootc upgrade`. Once packages have been added to the system image (nizho-dev
@@ -18,10 +19,14 @@ cannot be read, bootc is used, as before.
 A failed update. greenboot goes back to the previous version by itself. A small record
 (/var/lib/nizho-update/record.json) notes the staged version before the restart, and `record-good` clears it
 once a start passes the checks. If a later start runs another version while the noted one has become the
-rollback, it did not start properly: it is marked failed, `upgrade` does not download that same image again,
-and `notice` says so. A newer image downloads as usual, and `retry` downloads the failed one on request. When it
-cannot be told which image is offered, nothing is downloaded, and the timer tries again at its next run. This
-needs image digests from `bootc status`, so it does not cover a system with added packages.
+rollback, it did not finish starting. That can be a broken version, but also an empty battery or the older line of
+the start menu. `record-bad` tells them apart: if a check failed, or on the second time, the version is marked failed
+and `upgrade` does not download that same image again. Otherwise it is only marked "again", and downloads once more
+like any update. `notice` says so, once for each failed try. A newer image downloads as usual, and `retry` downloads
+the failed one on request. A look at the failed version from the start menu does not free it; only a new try that
+starts well does (`retry`, or choosing it with `rollback`). When it cannot be told which image is offered, nothing is
+downloaded, and the timer tries again at its next run. This needs image digests from `bootc status`, so it does not
+cover a system with added packages.
 
 Who may run it. `check` and `upgrade` ask no password of the person signed in at the computer
 (system/polkit/org.nizho.update.policy), so nothing here may depend on what the caller can choose: the arguments are
@@ -77,17 +82,17 @@ if TESTING:
     PUBLISHED = os.environ.get("NIZHO_UPGRADE_PUBLISHED", "/nonexistent")
 
 # The Updates app reads this line: the only newer version is the one that failed.
-HELD = "nizho-upgrade: held the version that did not start properly"
+HELD = "nizho-upgrade: held the version that did not finish starting"
 NOT_KNOWN = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
-             "because an earlier version did not start properly. Try again later.")
+             "because an earlier version did not finish starting. Try again later.")
 # The Updates app reads this line too.
 BUSY = "nizho-upgrade: this is already running"
 # And this one: everything is downloaded, and bootc puts the new version together from it.
 READY = "nizho-upgrade: downloaded, now getting it ready"
 
-NOTICE_TITLE = "An update did not start properly"
-NOTICE_BODY = ("This computer went back to the version before it. {which} will not be downloaded again "
-               "unless you ask for it in Updates.")
+NOTICE_TITLE = "Nizho went back to the version it had before"
+NOTICE_BODY = "{which} did not finish starting. It will not be downloaded again unless you ask for it in Updates."
+NOTICE_AGAIN = "{which} did not finish starting. It is downloaded once more if it is still the newest version."
 
 
 def has_layered_packages(status):
@@ -138,6 +143,19 @@ def image_of(status, slot):
     return {"digest": digest, "version": image.get("version"), "built": image.get("timestamp")}
 
 
+def other_one_starts(status):
+    """True when the version that is not running is the one that starts by itself."""
+    try:
+        return status["status"].get("rollbackQueued") is True
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def unfinished(record):
+    """The version that did not finish starting: held back ("failed"), or to be tried once more ("again")."""
+    return record.get("failed") or record.get("again") or {}
+
+
 def observe(record, status, boot_id):
     """The record after looking at `bootc status`. Pure: nothing is read or written here."""
     record = dict(record)
@@ -149,7 +167,16 @@ def observe(record, status, boot_id):
     if pending and pending.get("boot_id") != boot_id and booted["digest"] != pending.get("digest"):
         rollback = image_of(status, "rollback")
         if rollback and rollback["digest"] == pending.get("digest"):
-            record["failed"] = {key: pending.get(key) for key in ("digest", "version", "built")}
+            # With the start that noticed it: the same version can fail again after a retry, and that is news.
+            mark = {key: pending.get(key) for key in ("digest", "version", "built")} | {"noticed": boot_id}
+            before = unfinished(record)
+            second = before.get("digest") == pending.get("digest")
+            if pending.get("check_failed") or second and before.get("check_failed"):
+                mark["check_failed"] = True
+            # Without a failed check the start may only have been cut off: one more try before it is held.
+            record.pop("failed", None)
+            record.pop("again", None)
+            record["failed" if second or "check_failed" in mark else "again"] = mark
         del record["pending"]
     staged = image_of(status, "staged")
     try:
@@ -172,9 +199,21 @@ def passed(record, status):
         del record["pending"]
         # A newer version started properly, or the failed one did after all.
         record.pop("failed", None)
-    elif (record.get("failed") or {}).get("digest") == booted["digest"]:
-        del record["failed"]
+        record.pop("again", None)
+    elif unfinished(record).get("digest") == booted["digest"] and not other_one_starts(status):
+        # Not after a mere choice in the start menu: outside a trial Nizho's checks pass a broken version too
+        # (system/greenboot/nizho-greenboot-unit-check), and it would be downloaded again.
+        record.pop("failed", None)
+        record.pop("again", None)
     return record
+
+
+def check_failed(record, status):
+    """The record after a required check failed. It counts only against the version on trial, while that one runs."""
+    pending, booted = record.get("pending"), image_of(status, "booted")
+    if not pending or not booted or pending.get("digest") != booted["digest"]:
+        return record
+    return dict(record, pending=dict(pending, check_failed=True))
 
 
 def record_path():
@@ -182,14 +221,16 @@ def record_path():
 
 
 def load_record():
+    """What is not a record as this program writes it counts as no record: damage must never hold an update back."""
     try:
         with open(record_path(), encoding="utf-8") as f:
             record = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(record, dict):
         return {}
-    return {k: v for k, v in record.items() if k in ("pending", "failed") and isinstance(v, dict)}
+    return {k: v for k, v in record.items() if k in ("pending", "failed", "again") and isinstance(v, dict)
+            and isinstance(v.get("digest"), str) and v["digest"].startswith("sha256:")}
 
 
 def save_record(record):
@@ -200,6 +241,8 @@ def save_record(record):
         tmp = record_path() + ".new"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
         os.replace(tmp, record_path())
     except OSError as error:
@@ -363,7 +406,8 @@ def publish_status():
 
 
 def upgrade(quiet, retry):
-    failed = None if retry else note_staged().get("failed")
+    record = note_staged()
+    failed = None if retry else record.get("failed")
     argv = command("upgrade", quiet)
     if failed and argv[0] == BOOTC:
         look = capture([BOOTC, "upgrade", "--check"], 600)
@@ -390,7 +434,8 @@ def upgrade(quiet, retry):
         code = upgrade_and_tell(argv) if argv[0] == BOOTC else stream(argv)[0]
     if code == 0:
         record = note_staged()
-        if retry and record.pop("failed", None):
+        if retry and record.get("failed"):
+            record["again"] = record.pop("failed")      # the one more try, now asked for
             save_record(record)
     return code
 
@@ -404,11 +449,17 @@ def check():
 
 
 def rollback():
+    status = bootc_status()
     code = stream([BOOTC, "rollback"])[0]
     if code == 0:
         # The user's own choice to go back must not be read as a failed update.
-        record = load_record()
-        if record.pop("pending", None):
+        old = load_record()
+        record = {key: value for key, value in old.items() if key != "pending"}
+        # Unless it is the version that did not start: then this is a new try.
+        chosen = image_of(status, "booted" if other_one_starts(status) else "rollback")
+        if chosen and chosen["digest"] == unfinished(record).get("digest"):
+            record["pending"] = dict(chosen, boot_id=boot_id())
+        if record != old:
             save_record(record)
     return code
 
@@ -422,7 +473,7 @@ def version_name(failed):
         return f"The version built on {built.day} {built:%B %Y}"
     except (KeyError, ValueError):
         number = failed.get("version")
-        return f"Version {number}" if number else "That version"
+        return f"Version {number}" if number else "The last update"
 
 
 def seen_path():
@@ -430,27 +481,36 @@ def seen_path():
     return os.path.join(base, "nizho", "update-failed-seen")
 
 
+def occasion(failed):
+    """What tells this failure from any other one, also from an earlier one of the same version."""
+    return " ".join(str(failed[key]) for key in ("digest", "noticed") if failed.get(key))
+
+
 def notice():
     """Show the notification if there is a failed update this account has not been told about."""
-    failed = load_record().get("failed")
-    if not failed or not failed.get("digest"):
+    record = load_record()
+    failed = unfinished(record)
+    if not failed:
         return False
+    body = NOTICE_BODY if record.get("failed") else NOTICE_AGAIN
+    if (image_of(published_status(), "booted") or {}).get("digest") == failed["digest"]:
+        return False        # chosen in the start menu: the words would not be true now
     try:
         with open(seen_path(), encoding="ascii") as f:
-            if f.read().strip() == failed["digest"]:
+            if f.read().strip() == occasion(failed):
                 return True
     except OSError:
         pass
     sent = capture([GDBUS, "call", "--session", "--dest", "org.freedesktop.Notifications",
                     "--object-path", "/org/freedesktop/Notifications",
                     "--method", "org.freedesktop.Notifications.Notify",
-                    "Nizho", "0", "nizho-update", NOTICE_TITLE, NOTICE_BODY.format(which=version_name(failed)),
+                    "Nizho", "0", "nizho-update", NOTICE_TITLE, body.format(which=version_name(failed)),
                     "[]", "{}", "0"], 10)
     if sent is None or sent.returncode != 0:
         return False
     os.makedirs(os.path.dirname(seen_path()), exist_ok=True)
     with open(seen_path(), "w", encoding="ascii") as f:
-        f.write(failed["digest"] + "\n")
+        f.write(occasion(failed) + "\n")
     return True
 
 
@@ -467,11 +527,11 @@ def main(argv):
     quiet = "--quiet" in argv
     published = "--published" in argv
     rest = [a for a in argv if a not in ("--quiet", "--published")]
-    actions = ("check", "upgrade", "retry", "rollback", "record", "record-good", "notice")
+    actions = ("check", "upgrade", "retry", "rollback", "record", "record-good", "record-bad", "notice")
     if len(rest) != 1 or rest[0] not in actions or (quiet and rest[0] != "upgrade") \
             or (published and rest[0] != "record"):
         print("Usage: nizho-upgrade upgrade [--quiet] | retry | check | rollback | record [--published] | "
-              "record-good | notice",
+              "record-good | record-bad | notice",
               file=sys.stderr)
         return 2
     action = rest[0]
@@ -487,6 +547,9 @@ def main(argv):
             return 0
         if action == "record-good":
             update_record(passed)
+            return 0
+        if action == "record-bad":
+            update_record(check_failed)
             return 0
         if action == "notice":
             wait_and_notice(1 if TESTING else 30, 6)

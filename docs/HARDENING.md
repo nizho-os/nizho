@@ -95,7 +95,7 @@ transactional first-run flow remains future work.
   output. Someone signed in only remotely needs an administrator's password. If
   the same person is signed in at the computer as well, polkit can count a program
   they start remotely as local, and then nothing is asked. Going back, and
-  downloading a version that did not start properly, need the password every time.
+  downloading a version that did not finish starting, need the password every time.
 - Model traffic is restricted to loopback HTTP, with localhost pinned, proxies
   disabled and redirects disabled. Answers use canonical tool facts, including
   actual write results. Piped input cannot approve writes. Audit records redact

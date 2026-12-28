@@ -338,6 +338,7 @@ COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.con
 COPY system/greenboot/check/ /usr/lib/greenboot/check/
 COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-unit-check
 COPY system/greenboot/green.d/ /usr/lib/greenboot/green.d/
+COPY system/greenboot/red.d/ /usr/lib/greenboot/red.d/
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
 COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
 COPY system/plasma-env/nizho-wallpaper.sh /etc/xdg/plasma-workspace/env/nizho-wallpaper.sh
@@ -1273,7 +1274,7 @@ RUN d=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen && \
     grep -q '<entry name="showMediaControls" type="Bool">' $d/config.xml && grep -q 'active: config.showMediaControls$' $d/LockScreenUi.qml
 # Nizho's greenboot checks sit next to the ones the greenboot package installed
 # above. Fail the build if the package's own checks are missing.
-RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh && \
+RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh /usr/lib/greenboot/red.d/2?_nizho_*.sh && \
     test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
     systemctl --global enable nizho-speakers-hp-8dcd.service nizho-backup.timer nizho-priority.service nizho-app-update.timer nizho-crest.service

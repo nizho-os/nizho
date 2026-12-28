@@ -145,8 +145,8 @@ starts by itself, and the menu puts itself right at that start if there is
 room in /boot. The start menu was tried in a virtual machine, not on real computers yet.
 
 **The computer's own start list.** The installer adds "Nizho" there. A Nizho USB stick, or a computer that lost its
-list, gets "Nizho OS" from the start files themselves, and "Fedora" from a stick made with an older Nizho. The other
-systems in the list stay as they are.
+list, gets "Nizho OS" from the start files themselves, and "Fedora" from a stick or a system made with an older Nizho.
+The other systems in the list stay as they are.
 
 **The desktop closes again and again, or you are back at the sign-in screen each time.** A fault in Nizho's touchpad
 gestures or in the part of Crest that watches the top edge can do this, because both run inside the desktop. To turn them off:
@@ -187,18 +187,27 @@ download in the background do not use this check.
 
 ## After an update that did not start
 
-Before a restart Nizho writes down the version that is waiting. If the computer then comes up on the old
-version with that one set aside, it records it as failed, tells you once with the date of that version, and
-does not download the same version again. A newer version downloads as usual. If Nizho cannot find out which
-version is offered, it downloads nothing and the next daily run tries again. To try the failed one anyway,
-open Updates and choose "Try that version again". That asks for an administrator's password.
+Before a restart Nizho writes down the version that is waiting, also one you chose yourself with `bootc switch`.
+If the computer then comes up on the old version with that one set aside, Nizho tells you once that it went back and the
+date of the version that did not finish starting. What happens next depends on the reason:
+
+- One of the required checks above failed: Nizho does not download the same version again.
+- No failed check was noted. The version may stop too early for the checks, but the battery may also have been empty, the computer
+  switched off at the disk PIN, or the older line chosen in the start menu. Nizho downloads the version once more, like
+  any update. If it does not finish starting the second time either, it is not downloaded again, and Updates says that
+  no failed check was noted. A version that really never starts therefore costs you two rounds of up to 3 starts.
+
+A newer version downloads as usual. If Nizho cannot find out which version is offered, it downloads nothing and the
+next daily run tries again. To try the failed one anyway, open Updates and choose "Try that version again". That asks
+for an administrator's password. If it does not finish starting again, Nizho tells you again and does not try it by
+itself. Starting it once from the start menu does not count as a new try. The record is in `/var/lib/nizho-update`,
+which all versions share.
 
 This is tested with stand-in `bootc` output only. It has not been seen after a real rollback. It does not
 cover a system with added packages (`nizho-dev system-add`): there the failed version can be downloaded again.
 If you add a package after such a failure, Updates can go on saying that the version will not be downloaded
-again, and that is then not true. If you go back with `bootc rollback` yourself,
-or choose the older version in the start menu, before the new version has passed its health checks, it is
-counted as failed.
+again, and that is then not true. Going back with `bootc rollback` yourself before the new
+version has passed its health checks counts as a start that was not finished.
 
 ## For developers
 

@@ -840,13 +840,7 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
                 None => "None".into(),
             });
             vals[2].set_text(if u.restart_needed { "Yes" } else { "No" });
-            vals[3].set_text(if u.rollback_queued {
-                "Selected for the next restart"
-            } else if u.rollback_available {
-                "Available"
-            } else {
-                "None on this computer"
-            });
+            vals[3].set_text(nizho_update::status::previous_words(&u, nizho_update::status::read_failed().as_ref()));
         }
         Err(e) => {
             stamp.set_text("");

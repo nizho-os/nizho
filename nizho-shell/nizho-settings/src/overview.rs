@@ -334,8 +334,8 @@ fn updates(computer: &Computer) -> Part {
         NextStep::Restart if status.rollback_queued => "The previous version starts after a restart",
         NextStep::Restart => "Restart to finish an update",
         NextStep::Download => "An update can be downloaded",
-        // Downloaded, but it did not start properly before: it is not offered again.
-        NextStep::Check if status.restart_needed => "The last update did not start properly",
+        // Downloaded, but it did not finish starting before: it is not offered again.
+        NextStep::Check if status.restart_needed => "The last update did not finish starting",
         NextStep::Check => "No update downloaded",
     }
     .into();

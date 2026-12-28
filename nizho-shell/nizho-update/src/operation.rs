@@ -5,17 +5,17 @@
 pub enum Operation {
     Check,
     Upgrade,
-    /// Download the version that did not start properly, because the user asked for it.
+    /// Download the version that did not finish starting, because the user asked for it.
     Retry,
     Rollback,
 }
 
 /// The helper pkexec runs as root. polkit asks for an administrator's password to go back and to download a version
-/// that did not start properly; for checking and downloading only of someone who is not signed in at the computer (system/polkit/org.nizho.update.policy).
+/// that did not finish starting; for checking and downloading only of someone who is not signed in at the computer (system/polkit/org.nizho.update.policy).
 pub const HELPER: &str = "/usr/libexec/nizho-upgrade";
 
-/// The line the helper prints when the only newer version is the one that did not start properly.
-pub const HELD: &str = "nizho-upgrade: held the version that did not start properly";
+/// The line the helper prints when the only newer version is the one that did not finish starting.
+pub const HELD: &str = "nizho-upgrade: held the version that did not finish starting";
 
 /// The line the helper prints when the same work was started before and has not ended.
 pub const BUSY: &str = "nizho-upgrade: this is already running";
@@ -142,7 +142,15 @@ pub fn confirm_step(published_again: bool, shown: bool, waited_seconds: u32) -> 
 pub const CONFIRMING: &str = "Finishing…";
 pub const UNCONFIRMED: &str = "The work ended without an error, but the new status has not arrived. Open Updates again in a few minutes.";
 
-const NEWER: &str = "A newer version is available. Choose Download update.";
+const NEWER: &str = "An update is available. Choose Download update.";
+const NOT_FOUND: &str = "No newer version was found.";
+const NOT_DOWNLOADED: &str = "There is no newer version to download.";
+const ALREADY_HERE: &str = "There is nothing newer than the version already downloaded. It takes over when you restart.";
+
+/// "Nothing newer" would sound wrong next to a downloaded version that waits for a restart.
+pub fn with_waiting(result: &'static str, waiting: bool) -> &'static str {
+    if waiting && [NOT_FOUND, NOT_DOWNLOADED].contains(&result) { ALREADY_HERE } else { result }
+}
 
 /// Whether this ending said that there is something newer to download.
 pub fn offers_update(result: &str) -> bool {
@@ -159,12 +167,12 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
         return match operation {
             Operation::Rollback => WENT_BACK,
             _ if output.contains(HELD) && operation == Operation::Check =>
-                "The newest version is the one that did not start properly. A later one downloads as usual.",
-            _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not start properly.",
+                "The newest version is the one that did not finish starting. A later one downloads as usual.",
+            _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not finish starting.",
             Operation::Check if has(&["update available for", "availableupdate"]) => NEWER,
-            Operation::Check if nothing => "No newer version was found.",
+            Operation::Check if nothing => NOT_FOUND,
             Operation::Check => "The check finished. The details below show what it found.",
-            _ if nothing => "There is no newer version to download.",
+            _ if nothing => NOT_DOWNLOADED,
             _ => DOWNLOADED,
         };
     }
@@ -238,10 +246,22 @@ mod tests {
     #[test]
     fn a_check_says_whether_there_is_something_newer() {
         let say = |out: &str| outcome(Operation::Check, Some(0), out);
-        assert!(say("Update available for: docker://x\n  Version: 2\n").starts_with("A newer version"));
+        assert!(say("Update available for: docker://x\n  Version: 2\n").starts_with("An update is available"));
         assert_eq!(say("No changes in: docker://x\n"), "No newer version was found.");
         assert_eq!(outcome(Operation::Check, Some(77), ""), "No newer version was found.");
         assert!(say("something else").contains("details below"));
+    }
+
+    #[test]
+    fn nothing_newer_is_said_differently_when_a_version_is_waiting() {
+        for op in [Operation::Check, Operation::Upgrade] {
+            let nothing = outcome(op, Some(0), "No changes in: docker://x\n");
+            assert_eq!(with_waiting(nothing, false), nothing);
+            assert!(with_waiting(nothing, true).contains("already downloaded"));
+        }
+        for other in [DOWNLOADED, WENT_BACK, NEWER, UNCONFIRMED] {
+            assert_eq!(with_waiting(other, true), other);
+        }
     }
 
     #[test]

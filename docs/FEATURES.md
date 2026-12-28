@@ -98,7 +98,7 @@ exactly that: we haven't tried it.
   update, whether a restart is needed and whether a previous version is
   available. You choose when to restart. Checking and downloading ask no password of the
   person signed in at the computer; going back to the previous version, and downloading a
-  version that did not start properly, ask for an administrator's password. While such a
+  version that did not finish starting, ask for an administrator's password. While such a
   version is held back and Nizho cannot find out which version is offered, nothing is
   downloaded; the next daily run tries again. With packages added to the system image a
   version is not held back. The policy is checked in CI, not yet in a VM.

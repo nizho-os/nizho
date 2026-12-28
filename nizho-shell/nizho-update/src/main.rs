@@ -68,7 +68,7 @@ fn build_ui(app: &adw::Application) {
     sub.set_margin_top(8);
     col.append(&sub);
 
-    // Shown only after an update did not start properly (nizho-upgrade's record).
+    // Shown only after an update did not finish starting (nizho-upgrade's record).
     let failed_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     failed_box.set_margin_top(16);
     failed_box.set_visible(false);
@@ -133,7 +133,7 @@ fn build_ui(app: &adw::Application) {
     // leaves a few words of the first one alone at the end of a line.
     let act_note = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
     act_note.set_margin_top(10);
-    act_note.append(&label("Going back, and downloading a version that did not start properly, ask for an administrator's password. Checking and other downloads don't.", "up-note"));
+    act_note.append(&label("Going back, and downloading a version that did not finish starting, ask for an administrator's password. Checking and other downloads don't.", "up-note"));
     act_note.append(&label("Nothing restarts until you choose to.", "up-note"));
     col.append(&act_note);
 
@@ -337,13 +337,7 @@ fn show_status(
                 None => "None".into(),
             });
             vals[2].set_text(if u.restart_needed { "Yes" } else { "No" });
-            vals[3].set_text(if u.rollback_queued {
-                "Selected for the next restart"
-            } else if u.rollback_available {
-                "Available"
-            } else {
-                "None on this computer yet"
-            });
+            vals[3].set_text(nizho_update::status::previous_words(&u, nizho_update::status::read_failed().as_ref()));
             restart_btn.set_visible(u.restart_needed);
             rb_btn.set_sensitive(u.rollback_available && !u.rollback_queued);
             // Never list "None" or "No" for something that has just been reported as done.
@@ -396,7 +390,12 @@ fn failed_sentence(failed: &nizho_update::status::Failed) -> String {
         (None, Some(version)) => format!("Version {version}"),
         (None, None) => "The last update".into(),
     };
-    format!("{which} did not start properly, so this computer went back to the version before it. \
+    if failed.check_failed {
+        return format!("{which} did not finish starting: one of Nizho's checks failed. This computer went back to the \
+                        version before it. It will not be downloaded again unless you ask.");
+    }
+    format!("{which} did not finish starting, so this computer went back to the version before it. No failed check \
+             was noted. The computer may have been switched off too early, or the version stopped before the checks. \
              It will not be downloaded again unless you ask.")
 }
 
@@ -543,7 +542,8 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         }
         let waited = child.wait_future().await;
         let code = (waited.is_ok() && child.has_exited()).then(|| child.exit_status());
-        let mut result = operation::outcome(operation, code, &output);
+        let waiting = read_status().is_ok_and(|u| u.restart_needed && !u.rollback_queued);
+        let mut result = operation::with_waiting(operation::outcome(operation, code, &output), waiting);
         // The status is published after the helper ends, so what was done is not in it yet.
         if let Some(want) = operation::to_confirm(operation, code, &output) {
             ui.unconfirmed.set(Some((want, false)));
@@ -657,6 +657,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "reboot\n");
         assert!(has_words(window.upcast_ref(), "did not restart"), "the refusal is not said");
         std::fs::remove_file(&log).unwrap();
+    }
+
+    #[test]
+    fn a_version_is_blamed_only_when_a_check_failed() {
+        let failed = |check_failed| nizho_update::status::Failed {
+            digest: "sha256:1".into(), built: Some("2026-12-21T03:00:00Z".into()), version: None, check_failed };
+        assert_eq!(failed_sentence(&failed(true)),
+            "The update built on 21 December 2026 did not finish starting: one of Nizho's checks failed. This computer \
+             went back to the version before it. It will not be downloaded again unless you ask.");
+        assert_eq!(failed_sentence(&failed(false)),
+            "The update built on 21 December 2026 did not finish starting, so this computer went back to the version \
+             before it. No failed check was noted. The computer may have been switched off too early, or the version \
+             stopped before the checks. It will not be downloaded again unless you ask.");
     }
 
     #[test]

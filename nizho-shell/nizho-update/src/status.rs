@@ -28,6 +28,18 @@ impl NextStep {
     }
 }
 
+/// What the list says about the previous version. After an automatic return it is the one that failed.
+pub fn previous_words(status: &UpdateStatus, failed: Option<&Failed>) -> &'static str {
+    let did_not_start = failed.is_some_and(|f| status.previous_digest.as_deref() == Some(f.digest.as_str()));
+    match (status.rollback_queued, status.rollback_available) {
+        (true, _) if did_not_start => "Selected for the next restart, but it did not finish starting before",
+        (true, _) => "Selected for the next restart",
+        (false, false) => "None on this computer yet",
+        (false, true) if did_not_start => "Available, but it did not finish starting",
+        (false, true) => "Available",
+    }
+}
+
 /// `found` is true when a check made just now said a newer version is there.
 pub fn next_step(status: &UpdateStatus, failed: Option<&Failed>, found: bool) -> NextStep {
     // What a restart would start is the version that already failed: never offer that.
@@ -61,6 +73,8 @@ pub struct UpdateStatus {
     pub available: Option<String>,
     /// The digest of what the next restart starts, when that is not what runs now.
     pub next_digest: Option<String>,
+    /// The digest of the previous version, the one "go back" would start.
+    pub previous_digest: Option<String>,
     /// When the newest version this computer knows of was built: running, downloaded, or seen by a check.
     pub newest_built: Option<i64>,
 }
@@ -221,22 +235,25 @@ pub fn warning_text(contents: Option<&str>) -> Option<String> {
     (!text.is_empty()).then(|| text.chars().take(MAX_CHARS).collect())
 }
 
-/// Where nizho-upgrade records an update that did not start properly.
+/// Where nizho-upgrade records an update that did not finish starting.
 pub const UPDATE_RECORD: &str = "/var/lib/nizho-update/record.json";
 
-/// The version that did not start properly: when it was built, and its number.
+/// The version that did not finish starting: when it was built, and its number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failed {
     pub digest: String,
     pub built: Option<String>,
     pub version: Option<String>,
+    /// One of Nizho's checks failed. If not, the start may also only have been cut off.
+    pub check_failed: bool,
 }
 
 pub fn parse_failed(json: &str) -> Option<Failed> {
     let record: serde_json::Value = serde_json::from_str(json).ok()?;
     let failed = record.get("failed")?.as_object()?;
     let text = |key: &str| failed.get(key).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(String::from);
-    Some(Failed { digest: text("digest")?, built: text("built"), version: text("version") })
+    let check_failed = failed.get("check_failed").and_then(|v| v.as_bool()) == Some(true);
+    Some(Failed { digest: text("digest")?, built: text("built"), version: text("version"), check_failed })
 }
 
 /// Read without privileges. NIZHO_UPDATE_RECORD names another file for tests and previews.
@@ -306,6 +323,7 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
     }
     let next = if rollback_queued { status.rollback.as_ref() } else { status.staged.as_ref().filter(|s| !s.download_only) };
     let next_digest = next.and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
+    let previous_digest = status.rollback.as_ref().and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
     let staged: Option<Deployment> = status.staged.map(Into::into);
     let restart_needed = rollback_queued || staged.as_ref().is_some_and(|s| !s.download_only);
     Ok(UpdateStatus {
@@ -314,6 +332,7 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
         read_only: status.read_only,
         available,
         next_digest,
+        previous_digest,
         newest_built,
     })
 }
@@ -430,7 +449,11 @@ mod tests {
         assert_eq!(parse_failed(&json!({"pending": {"digest": "sha256:1"}}).to_string()), None);
         assert_eq!(parse_failed(&json!({"failed": {"version": "44.2"}}).to_string()), None);
         let record = json!({"failed": {"digest": "sha256:1", "version": "44.2", "built": "2026-12-21T03:00:00Z"}});
-        assert_eq!(parse_failed(&record.to_string()), Some(Failed { digest: record["failed"]["digest"].as_str().unwrap().into(), built: Some("2026-12-21T03:00:00Z".into()), version: Some("44.2".into()) }));
+        assert_eq!(parse_failed(&record.to_string()), Some(Failed { digest: record["failed"]["digest"].as_str().unwrap().into(), built: Some("2026-12-21T03:00:00Z".into()), version: Some("44.2".into()), check_failed: false }));
+        // A version that is only to be tried once more is not held back, so the page does not name it.
+        assert_eq!(parse_failed(&json!({"again": record["failed"]}).to_string()), None);
+        let checked = json!({"failed": {"digest": "sha256:1", "check_failed": true}});
+        assert!(parse_failed(&checked.to_string()).unwrap().check_failed);
     }
     #[test]
     fn unknown_additional_fields_are_forward_compatible() {
@@ -472,7 +495,7 @@ mod tests {
     fn an_offered_update_makes_download_the_next_step() {
         assert_eq!(next_step(&parse(offered("sha256:999")), None, false), NextStep::Download);
         assert_eq!(next_step(&parse(host()), None, true), NextStep::Download);
-        // The one that did not start properly is not pushed forward again.
+        // The one that did not finish starting is not pushed forward again.
         let failed = parse_failed(r#"{"failed":{"digest":"sha256:999"}}"#).unwrap();
         assert_eq!(next_step(&parse(offered("sha256:999")), Some(&failed), false), NextStep::Check);
     }
@@ -503,6 +526,21 @@ mod tests {
             assert_eq!(next_step(&status, Some(&failed), false), NextStep::Check, "{slot}");
             assert_eq!(next_step(&parse(next_is(slot, "sha256:good")), Some(&failed), false), NextStep::Restart, "{slot}");
         }
+    }
+    #[test]
+    fn a_previous_version_that_failed_is_named_as_such() {
+        let failed = parse_failed(r#"{"failed":{"digest":"sha256:bad"}}"#).unwrap();
+        let words = |digest: &str, queued: bool, failed: Option<&Failed>| {
+            let mut v = next_is("rollback", digest);
+            v["status"]["rollbackQueued"] = json!(queued);
+            previous_words(&parse(v), failed)
+        };
+        assert_eq!(words("sha256:good", false, Some(&failed)), "Available");
+        assert_eq!(words("sha256:bad", false, None), "Available");
+        assert!(words("sha256:bad", false, Some(&failed)).ends_with("did not finish starting"));
+        assert_eq!(words("sha256:good", true, Some(&failed)), "Selected for the next restart");
+        assert!(words("sha256:bad", true, Some(&failed)).contains("did not finish starting"));
+        assert_eq!(previous_words(&parse(host()), Some(&failed)), "None on this computer yet");
     }
     /// The running version, and one a check saw, built on these days.
     fn built(running: Value, seen: Value) -> UpdateStatus {

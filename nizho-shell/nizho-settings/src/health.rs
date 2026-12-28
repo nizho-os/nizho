@@ -10,7 +10,7 @@ use gtk4::Orientation;
 use nizho_dashboard::checks::{ago, clock_text, now_secs};
 use nizho_dashboard::health::{fmt_pct, fmt_temp, prediction_text};
 use nizho_dashboard::state::{ReliabilityState, StateUpdate};
-use nizho_update::status::{Deployment, UpdateStatus};
+use nizho_update::status::{previous_words, read_failed, Deployment, Failed, UpdateStatus};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -82,7 +82,7 @@ pub fn model(state: Option<&ReliabilityState>, now: u64) -> Model {
 }
 
 /// Installed version, downloaded update, restart needed, previous version.
-pub fn versions(status: Option<&UpdateStatus>) -> [(&'static str, String); 4] {
+pub fn versions(status: Option<&UpdateStatus>, failed: Option<&Failed>) -> [(&'static str, String); 4] {
     const NAMES: [&str; 4] = ["Installed version", "Downloaded update", "Restart needed", "Previous version"];
     let Some(u) = status else { return NAMES.map(|n| (n, "Not read".into())) };
     let ver = |d: &Deployment| d.version.clone().or_else(|| d.image.clone()).unwrap_or_else(|| "Unknown".into());
@@ -94,9 +94,7 @@ pub fn versions(status: Option<&UpdateStatus>) -> [(&'static str, String); 4] {
             None => "None".into(),
         },
         if u.restart_needed { "Yes" } else { "No" }.into(),
-        if u.rollback_queued { "Selected for the next restart" }
-        else if u.rollback_available { "Available" }
-        else { "None on this computer" }.into(),
+        previous_words(u, failed).into(),
     ];
     std::array::from_fn(|i| (NAMES[i], values[i].clone()))
 }
@@ -104,7 +102,7 @@ pub fn versions(status: Option<&UpdateStatus>) -> [(&'static str, String); 4] {
 /// The version lines and when they were read, for the Updates page.
 pub fn version_section(read: &Result<(UpdateStatus, SystemTime), String>) -> gtk4::Box {
     let column = gtk4::Box::new(Orientation::Vertical, 12);
-    let facts = versions(read.as_ref().ok().map(|r| &r.0)).iter().map(|(k, v)| parts::fact(k, v)).collect();
+    let facts = versions(read.as_ref().ok().map(|r| &r.0), read_failed().as_ref()).iter().map(|(k, v)| parts::fact(k, v)).collect();
     column.append(&parts::section("Versions", facts));
     match read {
         Ok((_, at)) => {
@@ -262,9 +260,11 @@ mod tests {
 
     #[test]
     fn unread_versions_are_not_shown_as_none() {
-        assert_eq!(versions(None).map(|v| v.1), ["Not read", "Not read", "Not read", "Not read"].map(String::from));
+        assert_eq!(versions(None, None).map(|v| v.1), ["Not read", "Not read", "Not read", "Not read"].map(String::from));
         let d = Deployment { version: Some("1.0".into()), image: None, download_only: false };
-        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, newest_built: None };
-        assert_eq!(versions(Some(&u)).map(|v| v.1), ["1.0", "None", "No", "Available"].map(String::from));
+        let u = UpdateStatus { installed: d.clone(), staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: Some("sha256:1".into()), newest_built: None };
+        assert_eq!(versions(Some(&u), None).map(|v| v.1), ["1.0", "None", "No", "Available"].map(String::from));
+        let failed = Failed { digest: "sha256:1".into(), built: None, version: None, check_failed: false };
+        assert_eq!(versions(Some(&u), Some(&failed))[3].1, "Available, but it did not finish starting");
     }
 }
