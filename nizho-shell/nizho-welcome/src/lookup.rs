@@ -13,6 +13,8 @@ pub const PROGRAM: &str = "nizho";
 /// After the last change of the picks.
 const SETTLE: Duration = Duration::from_millis(300);
 const GIVE_UP: Duration = Duration::from_secs(20);
+/// The exit status of `nizho info` and `nizho size` when Flathub could not be reached.
+const NO_ANSWER: i32 = 3;
 
 /// Counts the changes; an answer that was asked for before the last change is not used.
 #[derive(Default)]
@@ -53,13 +55,26 @@ impl Found {
     }
 }
 
-/// The program's output, or None when it could not be run or failed.
-async fn run(state: &State, args: &[&str]) -> Option<String> {
+enum Failed {
+    /// Flathub could not be reached.
+    NoAnswer,
+    Other,
+}
+
+/// The program's output, or why there is none.
+async fn run(state: &State, args: &[&str]) -> Result<String, Failed> {
     let argv: Vec<&OsStr> = std::iter::once(PROGRAM).chain(args.iter().copied()).map(OsStr::new).collect();
-    let child = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE).ok()?;
+    let child = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE)
+        .map_err(|_| Failed::Other)?;
     state.child.replace(Some(child.clone()));
-    let (out, _) = child.communicate_utf8_future(None).await.ok()?;
-    child.is_successful().then(|| out.map(String::from).unwrap_or_default())
+    let (out, _) = child.communicate_utf8_future(None).await.map_err(|_| Failed::Other)?;
+    if child.is_successful() {
+        Ok(out.map(String::from).unwrap_or_default())
+    } else if child.has_exited() && child.exit_status() == NO_ANSWER {
+        Err(Failed::NoAnswer)
+    } else {
+        Err(Failed::Other)
+    }
 }
 
 impl Lookup {
@@ -99,7 +114,9 @@ impl Lookup {
             if waiting {
                 me.stop();
                 let mut found = me.0.found.borrow_mut();
-                found.size = Size::Unknown;
+                // Not one answer about any pick in all this time: Flathub did not answer.
+                let heard = apps.iter().any(|app| found.reach.get(app).is_some_and(Option::is_some));
+                found.size = if heard { Size::Unknown } else { Size::NoAnswer };
                 for app in &apps {
                     found.reach.entry(app.clone()).or_insert(None);
                 }
@@ -123,12 +140,27 @@ impl Lookup {
                     if !state.turn.is(turn) {
                         return;
                     }
-                    state.found.borrow_mut().reach.insert(app.clone(), text);
+                    if matches!(text, Err(Failed::NoAnswer)) {
+                        // The others would fail the same way, each after its own wait.
+                        let mut found = state.found.borrow_mut();
+                        for app in &ids {
+                            found.reach.entry(app.clone()).or_insert(None);
+                        }
+                        found.size = Size::NoAnswer;
+                        drop(found);
+                        changed();
+                        return;
+                    }
+                    state.found.borrow_mut().reach.insert(app.clone(), text.ok());
                     changed();
                 }
             }
             let args: Vec<&str> = std::iter::once("size").chain(ids.iter().map(String::as_str)).collect();
-            let size = run(state, &args).await.map_or(Size::Unknown, |out| apps::read_size(&out));
+            let size = match run(state, &args).await {
+                Ok(out) => apps::read_size(&out),
+                Err(Failed::NoAnswer) => Size::NoAnswer,
+                Err(Failed::Other) => Size::Unknown,
+            };
             if !state.turn.is(turn) {
                 return;
             }
@@ -198,6 +230,20 @@ mod tests {
         go_on(1200);
         assert!(lookup.found().read_all(["c", "d", "e"]));
         assert!(lookup.found().reach["d"].is_none() && lookup.found().reach["e"].is_some());
+
+        // Flathub not reached, from a read or from the size call; a failure of another kind is not that.
+        for (script_body, said) in [
+            ("exit 3\n", Size::NoAnswer),
+            ("[ \"$1\" = size ] && exit 3\necho x\n", Size::NoAnswer),
+            ("exit 1\n", Size::Unknown),
+        ] {
+            std::fs::write(&script, format!("#!/bin/sh\n{script_body}")).unwrap();
+            let lookup = Lookup::default();
+            lookup.picked(Some("f".into()), vec!["f".into(), "g".into()], Rc::new(|| {}));
+            go_on(900);
+            assert!(lookup.found().size == said, "{script_body:?}");
+            assert!(lookup.found().read_all(["f", "g"]), "{script_body:?}: the button must not stay off");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

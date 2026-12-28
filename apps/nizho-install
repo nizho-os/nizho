@@ -294,7 +294,15 @@ def flatpak(*args, capture=False):
     except FileNotFoundError:
         die("Flatpak isn't installed on this system.")
     except subprocess.TimeoutExpired:
-        die("Flathub didn't answer in time. Check your internet connection and try again.")
+        die("Flathub didn't answer in time. Check your internet connection and try again.", NO_ANSWER)
+
+
+# The exit status of "info" and "size" when Flathub could not be reached, for the First apps window.
+NO_ANSWER = 3
+
+
+def _flathub_code(message):
+    return NO_ANSWER if _reason(message) == "network" else 1
 
 
 def die(msg, code=1):
@@ -330,7 +338,8 @@ def permissions_text(app_id):
     ensure_remote()
     code, out, err = flatpak("remote-info", "--user", "--show-metadata", REMOTE, app_id, capture=True)
     if code != 0:
-        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+        die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1],
+            _flathub_code(err))
     return out
 
 
@@ -401,7 +410,8 @@ def _transaction(*app_ids):
         code, out, err = flatpak("remote-info", "--user", REMOTE, app_id, capture=True)
         ref = next((ln.split(":", 1)[1].strip() for ln in out.splitlines() if ln.strip().startswith("Ref:")), "")
         if code != 0 or not ref:
-            die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1])
+            die(f"couldn't read {app_id} on Flathub: " + (err.strip().splitlines() or ["unknown error"])[-1],
+                _flathub_code(err))
         refs.append(ref)
     tr = Flatpak.Transaction.new_for_installation(Flatpak.Installation.new_user())
     tr.set_no_interaction(True)
@@ -460,7 +470,7 @@ def cmd_size(args):
             tr.run(None)
     except GLib.Error as e:
         if not installed_already(e) and not answered:
-            die(f"couldn't work out the size of {', '.join(ids)}: {e.message}")
+            die(f"couldn't work out the size of {', '.join(ids)}: {e.message}", _flathub_code(e.message))
     print(f"{SIZE_TAG} {sum(d for _, d, _ in parts)} {sum(d for own, d, _ in parts if own)}")
     print(f"{DISK_TAG} {sum(n for _, _, n in parts)} {_free_bytes(tr.get_installation().get_path().get_path())}")
 
@@ -589,7 +599,8 @@ def cmd_search(args):
 QUEUE_UNIT = "nizho-first-apps"
 STATES = ("waiting", "downloading", "ready", "failed", "stopped")
 SPACE_WORDS = ("no space left", "min-free-space", "not enough disk space", "out of space")
-NETWORK_WORDS = ("could not resolve", "could not connect", "connection reset", "connection refused",
+NETWORK_WORDS = ("could not resolve", "couldn't resolve", "could not connect", "couldn't connect",
+                 "connection reset", "connection refused",
                  "connection closed", "timed out", "didn't answer in time", "unreachable")
 
 

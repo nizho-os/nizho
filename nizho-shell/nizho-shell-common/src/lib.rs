@@ -3,6 +3,7 @@ pub mod app;
 pub mod commit_identity;
 pub mod disk_unlock;
 pub mod dns;
+pub mod dns_pause;
 #[cfg(feature = "gtk")]
 pub mod gesture_art;
 pub mod gestures;

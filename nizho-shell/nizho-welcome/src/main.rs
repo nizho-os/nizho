@@ -2,6 +2,7 @@ use adw::prelude::*;
 use gtk4::{gdk, gio, glib, pango, Align, Orientation};
 use libadwaita as adw;
 use nizho_shell_common::{a11y, gestures, theme};
+use nizho_shell_common::dns_pause;
 use nizho_wifi::nm::{self, InUse, Nm, Online, Via};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use std::rc::Rc;
 
 mod apps;
 mod lookup;
+mod network;
 mod tip;
 
 use apps::{len, Reach, Size};
@@ -67,7 +69,6 @@ const CSS: &str = "
 .fa-tiny { font-size: 12px; }
 .fa-bold { font-weight: 600; }
 .fa-quiet { color: @text_lo; }
-.fa-ok { color: @accent; }
 .fa-line { background-color: @border_ui; }
 .fa-win button { min-width: 0; min-height: 0; transition: none; }
 .fa-win button.fa-tile { padding: 0; border: none; border-radius: 10px; background: none; box-shadow: none; font-weight: 400; color: @text_hi; }
@@ -86,6 +87,25 @@ const CSS: &str = "
 .fa-win button.fa-go:hover { background-color: alpha(@text_hi, 0.85); }
 .fa-win button.fa-go:disabled { background-color: #eceef1; color: @text_lo; opacity: 1; filter: none; }
 .fa-win.fa-dark button.fa-go:disabled { background-color: #32363e; }
+@keyframes fa-turn { to { transform: rotate(360deg); } }
+.fa-turn { animation: fa-turn 1s linear infinite; }
+.fa-bone { background-color: #eceef1; border-radius: 9px; }
+.fa-dark .fa-bone { background-color: #32363e; }
+.fa-win button.fa-row:disabled { color: @text_lo; opacity: 1; filter: none; }
+.fa-ok { color: @accent; }
+.fa-bad { color: @danger; }
+.fa-win button.fa-tile.fa-have:hover { background: none; }
+.fa-net { font-size: 15px; }
+.fa-win button.fa-row { padding: 0; border: none; border-radius: 8px; background: none; box-shadow: none; font-weight: 400; color: @text_hi; }
+.fa-win button.fa-row:hover { background-color: @row_hover; }
+.fa-win button.fa-row:focus-visible { outline: 2px solid @text_hi; outline-offset: -2px; }
+.fa-win entry.fa-field { min-height: 0; padding: 0 12px; border: 2px solid @accent; border-radius: 8px; background: @bg_base; color: @text_hi; box-shadow: none; outline: none; font-size: 14px; }
+.fa-win.fa-hc entry.fa-field { border-color: @text_hi; }
+.fa-win entry.fa-field.fa-dots { font-size: 18px; }
+.fa-win entry.fa-field:disabled { border: 1px solid @border_emph; color: @text_lo; opacity: 1; filter: none; }
+.fa-win entry.fa-field.fa-wrong { border-color: @danger; }
+.fa-win entry.fa-field.fa-wrong selection { background-color: #f4dad7; color: @text_hi; }
+.fa-win.fa-dark entry.fa-field.fa-wrong selection { background-color: #573836; }
 .fa-head windowcontrols { border-spacing: 13px; }
 .fa-win .fa-head windowcontrols > button { padding: 0; margin: 0; }
 .fa-win.fa-hc .fa-quiet { color: @text_hi; }
@@ -164,6 +184,11 @@ struct Ui {
     starting: Cell<bool>,
     start_failed: Cell<bool>,
     said: RefCell<String>,
+    /// Where installed apps are looked for, which of the apps are there, and their tiles.
+    folders: [PathBuf; 2],
+    have: RefCell<Vec<bool>>,
+    tiles: RefCell<Vec<Tile>>,
+    not_now: gtk4::Button,
     /// The grid scrolls, and nothing else; `still` is what stays above and below it.
     scroll: gtk4::ScrolledWindow,
     still: [gtk4::Widget; 3],
@@ -214,10 +239,7 @@ impl Ui {
     fn app_library_line(&self) {
         self.second.set_spacing(0);
         self.second.append(&label("More apps are in ", &["fa-body", "fa-quiet"]));
-        let link = gtk4::Button::builder().label("App Library").accessible_role(gtk4::AccessibleRole::Link).valign(Align::Center).build();
-        link.add_css_class("fa-link");
-        link.add_css_class("fa-body");
-        link.set_widget_name("library");
+        let link = self.link("App Library", "library");
         link.connect_clicked(|_| {
             let _ = std::process::Command::new(APP_LIBRARY).spawn();
         });
@@ -231,6 +253,75 @@ impl Ui {
         self.scroll.set_max_content_height((self.screen_height - 132 - fixed).max(0));
     }
 
+    fn all_have(&self) -> bool {
+        !self.apps.is_empty() && self.have.borrow().iter().all(|&h| h)
+    }
+
+    /// Marks the apps that are on the computer now and takes them out of the picks. True when the
+    /// picks changed.
+    fn look_for_installed(&self) -> bool {
+        let mut taken = false;
+        for (at, app) in self.apps.iter().enumerate() {
+            let have = apps::installed(&app.id, &self.folders);
+            let was = std::mem::replace(&mut self.have.borrow_mut()[at], have);
+            if have == was {
+                continue;
+            }
+            if let Some(tile) = self.tiles.borrow().get(at) {
+                tile.mark(app, have);
+            }
+            if have && self.picks.borrow().all().contains(&at) {
+                self.picks.borrow_mut().set(at, false);
+                taken = true;
+            }
+        }
+        taken
+    }
+
+    /// What is wrong with the picks, in place of the lines about the app.
+    fn trouble(&self, head: &str) {
+        let k = self.l(20, 25);
+        let mark = sign("nizho-warning-circle-symbolic", k);
+        mark.add_css_class("fa-bad");
+        mark.set_valign(Align::Start);
+        self.first.append(&mark);
+        let head = wrapping(head, &["fa-body", "fa-bold"]);
+        head.set_margin_start(self.l(10, 10));
+        self.first.append(&head);
+    }
+
+    /// A button in a line of text.
+    fn link(&self, words: &str, name: &str) -> gtk4::Button {
+        let link = gtk4::Button::builder().label(words).accessible_role(gtk4::AccessibleRole::Link).valign(Align::Center).build();
+        link.add_css_class("fa-link");
+        link.add_css_class("fa-body");
+        link.set_widget_name(name);
+        link
+    }
+
+    fn what_to_do(&self, size: Size, picked: usize) {
+        let indent = self.l(30, 35);
+        if size == Size::NoAnswer {
+            let what = wrapping(apps::NO_ANSWER[1], &["fa-body", "fa-quiet"]);
+            what.set_margin_start(indent);
+            return self.second.append(&what);
+        }
+        self.second.set_spacing(0);
+        let [before, after] = apps::full_advice(picked);
+        let before = label(before, &["fa-body", "fa-quiet"]);
+        before.set_margin_start(indent);
+        self.second.append(&before);
+        let link = self.link("Files", "files");
+        link.connect_clicked(|_| {
+            // The home folder, in the file manager.
+            if let Ok(home) = glib::filename_to_uri(glib::home_dir(), None) {
+                let _ = gio::AppInfo::launch_default_for_uri(&home, None::<&gio::AppLaunchContext>);
+            }
+        });
+        self.second.append(&link);
+        self.second.append(&label(after, &["fa-body", "fa-quiet"]));
+    }
+
     /// The two lines about the app, the two at the foot and the button.
     fn render(&self) {
         let picks = self.picks.borrow();
@@ -238,7 +329,22 @@ impl Ui {
         empty(&self.first);
         empty(&self.second);
         self.second.set_spacing(self.l(18, 23));
+        let all = self.all_have();
+        let size = if picks.all().is_empty() { Size::Nothing } else { found.size };
+        let trouble = match size {
+            Size::NoAnswer => Some(apps::NO_ANSWER[0].to_string()),
+            Size::Full { .. } => Some(apps::full_head(picks.all().len())),
+            _ => None,
+        };
         match picks.shown() {
+            _ if all => {
+                self.first.append(&wrapping(apps::ALL_HERE, &["fa-body"]));
+                self.app_library_line();
+            }
+            Some(_) if trouble.is_some() => {
+                self.trouble(trouble.as_deref().unwrap_or_default());
+                self.what_to_do(size, picks.all().len());
+            }
             None => {
                 let text = if self.apps.is_empty() { apps::UNREAD_LIST } else { apps::PICK_FIRST };
                 self.first.append(&wrapping(text, &["fa-body"]));
@@ -256,15 +362,21 @@ impl Ui {
                 }
             }
         }
-        let size = if picks.all().is_empty() { Size::Nothing } else { found.size };
         let (first, note) = apps::foot_words(size);
         self.size_line.set_label(&first);
-        self.note_line.set_label(if self.start_failed.get() { apps::START_FAILED } else { &note });
-        self.go.set_label(&apps::button_words(picks.all().len()));
+        self.note_line.set_label(match () {
+            _ if all => "",
+            _ if self.start_failed.get() => apps::START_FAILED,
+            _ => &note,
+        });
+        self.not_now.set_visible(!all);
         // Not before what every pick can reach has been read, or could not be.
         let read = found.read_all(picks.all().iter().map(|&i| self.apps[i].id.as_str()));
-        self.go.set_sensitive(!picks.all().is_empty() && read && !self.starting.get());
-        if matches!(size, Size::Known { .. } | Size::Unknown) {
+        let (words, on) = apps::main_button(size, picks.all().len(), read, all, self.starting.get());
+        self.go.set_label(&words);
+        self.go.set_sensitive(on);
+        if matches!(size, Size::Known { .. } | Size::Unknown | Size::Full { .. } | Size::NoAnswer) {
+            let first = trouble.map_or(first.clone(), |head| format!("{head} {first}"));
             if *self.said.borrow() != first {
                 self.size_line.announce(&first, gtk4::AccessibleAnnouncementPriority::Medium);
                 self.said.replace(first);
@@ -290,7 +402,36 @@ fn pick_changed(ui: &Rc<Ui>) {
     }));
 }
 
-fn tile(ui: &Ui, at: usize) -> gtk4::ToggleButton {
+struct Tile {
+    button: gtk4::ToggleButton,
+    name: gtk4::Label,
+    purpose: gtk4::Label,
+}
+
+impl Tile {
+    /// An installed app says so under its name and cannot be picked; the arrows still go over it.
+    fn mark(&self, app: &apps::App, have: bool) {
+        self.purpose.set_label(if have { apps::HAVE } else { &app.purpose });
+        for (on, widget, class) in [
+            (have, self.purpose.upcast_ref::<gtk4::Widget>(), "fa-ok"),
+            (!have, self.purpose.upcast_ref(), "fa-quiet"),
+            (have, self.name.upcast_ref(), "fa-quiet"),
+            (have, self.button.upcast_ref(), "fa-have"),
+        ] {
+            if on {
+                widget.add_css_class(class);
+            } else {
+                widget.remove_css_class(class);
+            }
+        }
+        a11y::name(&self.button, &format!("{}, {}", app.name, if have { apps::HAVE } else { &app.purpose }));
+        if have {
+            self.button.set_active(false);
+        }
+    }
+}
+
+fn tile(ui: &Ui, at: usize) -> Tile {
     let app = &ui.apps[at];
     let (w, h, line) = (ui.l(108, 132), ui.l(112, 126), ui.l(20, 25));
     let picture = match &app.icon {
@@ -303,10 +444,11 @@ fn tile(ui: &Ui, at: usize) -> gtk4::ToggleButton {
     picture.set_widget_name(&format!("picture{at}"));
     let inside = gtk4::Fixed::new();
     inside.put(&picture, ((w - size) / 2) as f64, (38 - size / 2) as f64);
-    for (text, classes, y, name) in [
+    let [app_name, purpose] = [
         (&app.name, ["fa-small", "fa-name"], ui.l(70, 71), "name"),
         (&app.purpose, ["fa-tiny", "fa-quiet"], ui.l(89, 95), "purpose"),
-    ] {
+    ]
+    .map(|(text, classes, y, name)| {
         let l = label(text, &classes);
         l.set_xalign(0.5);
         l.set_ellipsize(pango::EllipsizeMode::End);
@@ -314,7 +456,8 @@ fn tile(ui: &Ui, at: usize) -> gtk4::ToggleButton {
         l.set_size_request(w, line);
         l.set_widget_name(&format!("{name}{at}"));
         inside.put(&l, 0.0, y as f64);
-    }
+        l
+    });
     let k = ui.l(18, 22);
     let tick = gtk4::Box::builder().width_request(k).height_request(k).visible(false).build();
     tick.add_css_class("fa-tick");
@@ -329,7 +472,7 @@ fn tile(ui: &Ui, at: usize) -> gtk4::ToggleButton {
     button.set_widget_name(&format!("tile{at}"));
     a11y::name(&button, &format!("{}, {}", app.name, app.purpose));
     button.connect_toggled(move |b| tick.set_visible(b.is_active()));
-    button
+    Tile { button, name: app_name, purpose }
 }
 
 /// The grid is one stop for the Tab key: only the tile the arrows are on can take the focus.
@@ -340,7 +483,8 @@ fn grid(ui: &Rc<Ui>, window: &adw::ApplicationWindow, columns: usize) -> gtk4::G
         .margin_start(40)
         .halign(Align::Start)
         .build();
-    let tiles: Rc<Vec<gtk4::ToggleButton>> = Rc::new((0..ui.apps.len()).map(|at| tile(ui, at)).collect());
+    ui.tiles.replace((0..ui.apps.len()).map(|at| tile(ui, at)).collect());
+    let tiles: Rc<Vec<gtk4::ToggleButton>> = Rc::new(ui.tiles.borrow().iter().map(|t| t.button.clone()).collect());
     let current = Rc::new(Cell::new(0));
     let move_to = {
         let (tiles, current) = (tiles.clone(), current.clone());
@@ -361,6 +505,10 @@ fn grid(ui: &Rc<Ui>, window: &adw::ApplicationWindow, columns: usize) -> gtk4::G
             move_to(at);
             if let Some(ui) = weak.upgrade() {
                 // Install has the picks already; one made now would be lost with the window.
+                if ui.have.borrow()[at] {
+                    b.set_active(false);
+                    return;
+                }
                 if ui.starting.get() {
                     b.set_active(ui.picks.borrow().all().contains(&at));
                     return;
@@ -399,7 +547,8 @@ fn grid(ui: &Rc<Ui>, window: &adw::ApplicationWindow, columns: usize) -> gtk4::G
 
 fn status_sign(now: &InUse) -> &'static str {
     match (&now.online, &now.via) {
-        (Online::Offline, _) => "nizho-wifi-slash-symbolic",
+        (Online::Offline, None) => "nizho-wifi-slash-symbolic",
+        (Online::SignIn, _) => "nizho-globe-simple-symbolic",
         (_, Some(Via::Wifi(_))) => "nizho-wifi-high-symbolic",
         (_, Some(Via::Cable)) => "nizho-plugs-symbolic",
         _ => "nizho-globe-simple-symbolic",
@@ -407,7 +556,18 @@ fn status_sign(now: &InUse) -> &'static str {
 }
 
 /// The title, the connection in use and the window's own buttons, on one line.
-fn header(f: f64, width: i32) -> gtk4::WindowHandle {
+/// Told of each new connection.
+type Heard = Rc<dyn Fn(&InUse)>;
+
+struct Head {
+    handle: gtk4::WindowHandle,
+    bar: gtk4::Box,
+    title: gtk4::Label,
+    /// Asks again what the connection is.
+    ask: Rc<dyn Fn()>,
+}
+
+fn header(f: f64, width: i32, heard: Heard) -> Head {
     let l = |g, big| len(f, g, big);
     let bar = row(0, l(72, 80));
     bar.add_css_class("fa-head");
@@ -454,7 +614,9 @@ fn header(f: f64, width: i32) -> gtk4::WindowHandle {
     let asked = Rc::new(Cell::new(0u64));
     let refresh = {
         let (status, icon, words) = (status.downgrade(), icon.clone(), words.clone());
+        let heard = heard.clone();
         move || {
+            let heard = heard.clone();
             asked.set(asked.get() + 1);
             let (turn, asked, status, icon, words) = (asked.get(), asked.clone(), status.clone(), icon.clone(), words.clone());
             glib::spawn_future_local(async move {
@@ -477,10 +639,21 @@ fn header(f: f64, width: i32) -> gtk4::WindowHandle {
                     icon.remove_css_class("fa-ok");
                 }
                 words.set_label(&nm::status_words(&now));
+                heard(&now);
             });
         }
     };
+    let refresh: Rc<dyn Fn()> = Rc::new(refresh);
     refresh();
+    // NetworkManager says when the connection changes, also one made from the top bar.
+    let again = refresh.clone();
+    glib::spawn_future_local(async move {
+        if let Ok(bus) = gio::bus_get_future(gio::BusType::System).await {
+            const NM: &str = "org.freedesktop.NetworkManager";
+            bus.signal_subscribe(Some(NM), Some("org.freedesktop.DBus.Properties"), Some("PropertiesChanged"), Some("/org/freedesktop/NetworkManager"), None, gio::DBusSignalFlags::NONE, move |_, _, _, _, _, _| again());
+        }
+    });
+    let ask = refresh.clone();
     let monitor = gio::NetworkMonitor::default();
     let id = monitor.connect_network_changed(move |_, _| refresh());
     let handle = gtk4::WindowHandle::new();
@@ -491,7 +664,7 @@ fn header(f: f64, width: i32) -> gtk4::WindowHandle {
             monitor.disconnect(id);
         }
     });
-    handle
+    Head { handle, bar, title, ask }
 }
 
 fn build_ui(app: &adw::Application) {
@@ -499,7 +672,7 @@ fn build_ui(app: &adw::Application) {
     theme::follow_look();
     let display = gdk::Display::default().expect("display");
     let f = theme::text_scale();
-    let l = |g, big| len(f, g, big);
+    let l = move |g, big| len(f, g, big);
     let provider = gtk4::CssProvider::new();
     let controls = format!(".fa-win .fa-head windowcontrols > button > image {{ min-width: 16px; min-height: 16px; padding: {}px; }}", (l(24, 30) - 16) / 2);
     provider.load_from_string(&theme::sizes_follow_font(&format!("{CSS}{controls}")));
@@ -570,13 +743,25 @@ fn build_ui(app: &adw::Application) {
     let not_now = pill("Not now", "fa-not-now", l(96, 120), "notnow");
     let go = pill("Install", "fa-go", l(136, 172), "go");
 
-    let head = header(f, width);
+    // Told of each new connection; filled in once the window is built.
+    let heard: Rc<RefCell<Option<Heard>>> = Default::default();
+    let told = heard.clone();
+    let Head { handle: head, bar, title, ask } = header(f, width, Rc::new(move |now| {
+        let told = told.borrow().clone();
+        if let Some(told) = told {
+            told(now);
+        }
+    }));
     // The line under the grid and the two lines about the app.
     let lower = gtk4::Box::new(Orientation::Vertical, 0);
     let foot = gtk4::Box::new(Orientation::Vertical, 0);
     let scroll = gtk4::ScrolledWindow::builder().hscrollbar_policy(gtk4::PolicyType::Never).propagate_natural_height(true).build();
 
     let ui = Rc::new(Ui {
+        folders: apps::flatpak_folders(&glib::user_data_dir()),
+        have: RefCell::new(vec![false; found.len()]),
+        tiles: Default::default(),
+        not_now: not_now.clone(),
         apps: found,
         f,
         width,
@@ -631,7 +816,24 @@ fn build_ui(app: &adw::Application) {
     all.append(&lower);
     all.append(&foot);
     window.set_content(Some(&all));
+    ui.look_for_installed();
     ui.render();
+
+    // Back in this window: an app may have been installed meanwhile, or room may have been made.
+    let me = Rc::downgrade(&ui);
+    window.connect_is_active_notify(move |window| {
+        let Some(ui) = me.upgrade() else { return };
+        if !window.is_active() || ui.starting.get() {
+            return;
+        }
+        let taken = ui.look_for_installed();
+        let full = matches!(ui.lookup.found().size, Size::Full { .. });
+        if taken || full {
+            pick_changed(&ui);
+        } else {
+            ui.render();
+        }
+    });
 
     let weak = window.downgrade();
     not_now.connect_clicked(move |_| {
@@ -642,6 +844,15 @@ fn build_ui(app: &adw::Application) {
     let (weak, me) = (window.downgrade(), Rc::downgrade(&ui));
     go.connect_clicked(move |_| {
         let Some(ui) = me.upgrade() else { return };
+        if ui.all_have() {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+            }
+            return;
+        }
+        if ui.lookup.found().size == Size::NoAnswer {
+            return pick_changed(&ui);
+        }
         if ui.starting.replace(true) {
             return;
         }
@@ -695,13 +906,310 @@ fn build_ui(app: &adw::Application) {
     });
     window.add_controller(ctl);
 
-    window.present();
-    // The first tile has the keyboard, without an outline until a key is used.
-    if let Some(first_tile) = tiles.and_then(|t| t.child_at(0, 0)) {
-        first_tile.grab_focus();
-        window.set_focus_visible(false);
+    let apps_parts: Rc<[gtk4::Widget; 3]> = Rc::new([scroll.clone().upcast(), lower.clone().upcast(), foot.clone().upcast()]);
+    let focus_apps = {
+        let tiles = tiles.clone();
+        move |window: &adw::ApplicationWindow| {
+            // The first tile has the keyboard, without an outline until a key is used.
+            if let Some(first_tile) = tiles.as_ref().and_then(|t| t.child_at(0, 0)) {
+                first_tile.grab_focus();
+                window.set_focus_visible(false);
+            }
+        }
+    };
+    let pages = Rc::new(Pages {
+        f,
+        width,
+        screen_height: screen.1,
+        all: all.downgrade(),
+        window: window.downgrade(),
+        parts: apps_parts,
+        bar,
+        title,
+        ask,
+        shown: Default::default(),
+        turn: Default::default(),
+        asking: Default::default(),
+        focus: Box::new(focus_apps.clone()),
+    });
+
+    // To the apps once the internet is there; a size that could not be had is asked for again.
+    let (me, their) = (Rc::downgrade(&ui), Rc::downgrade(&pages));
+    heard.replace(Some(Rc::new(move |now: &InUse| {
+        let (Some(ui), Some(pages)) = (me.upgrade(), their.upgrade()) else { return };
+        let goes = network::goes_on(&now.online, pages.shown.borrow().as_ref().is_some_and(network::Wifi::joined));
+        if !goes {
+            if let Some(page) = pages.shown.borrow().as_ref() {
+                page.heard(now);
+            }
+            // Wi-Fi may have been switched on, or a card plugged in: NetworkManager says something
+            // changed, and the page that had nothing to offer asks again.
+            let stale = matches!(pages.shown.borrow().as_ref().map(|p| &p.kind), Some(network::Screen::Off | network::Screen::NoCard));
+            if stale {
+                pages.look(Look::Quietly);
+            }
+            return;
+        }
+        if pages.to_apps() {
+            ui.fit();
+        }
+        let unknown = matches!(ui.lookup.found().size, Size::Unknown | Size::NoAnswer) && !ui.picks.borrow().all().is_empty();
+        if unknown && !ui.starting.get() {
+            pick_changed(&ui);
+        }
+    })));
+
+    let presented = Rc::new(Cell::new(false));
+    let present = {
+        let (presented, pages, weak, focus) = (presented.clone(), pages.clone(), window.downgrade(), focus_apps.clone());
+        move || {
+            let Some(window) = weak.upgrade() else { return };
+            if presented.replace(true) {
+                return;
+            }
+            window.present();
+            match pages.shown.borrow().as_ref() {
+                Some(page) => {
+                    page.focus();
+                    window.set_focus_visible(false);
+                }
+                None => focus(&window),
+            }
+            theme::preview_shot(&window);
+        }
+    };
+    let present: Rc<dyn Fn()> = Rc::new(present);
+    // Which page is decided before the window shows, and it shows after half a second at the latest.
+    // A later answer changes the page only while nothing is picked.
+    let show = present.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || show());
+    let (me, shown, their) = (Rc::downgrade(&ui), presented.clone(), pages.clone());
+    glib::spawn_future_local(async move {
+        let online = gio::spawn_blocking(network::in_use).await.ok().flatten();
+        let Some(ui) = me.upgrade() else { return };
+        let free = !shown.get() || ui.picks.borrow().all().is_empty();
+        match online.filter(|_| free) {
+            // Offline: the page is there at once and says that it is looking.
+            Some(network::Start::Offline) => {
+                their.show(network::Screen::Looking, false);
+                their.look(Look::First(present));
+            }
+            // Already on a network where no internet was found: its row says so, and "Continue"
+            // goes on to the apps.
+            Some(network::Start::NoInternet(name)) => {
+                let found = gio::spawn_blocking(move || network::look(false)).await.ok().flatten();
+                if let Some(network::Screen::Networks(list)) = found {
+                    let free = !shown.get() || ui.picks.borrow().all().is_empty();
+                    if free && list.iter().any(|n| network::is_named(n, &name)) {
+                        their.show(network::Screen::Networks(list), false);
+                        if let Some(page) = their.shown.borrow().as_ref() {
+                            let (ui, pages) = (Rc::downgrade(&ui), Rc::downgrade(&their));
+                            page.joined_without_internet(&name, Rc::new(move || {
+                                if let (Some(ui), Some(pages)) = (ui.upgrade(), pages.upgrade()) {
+                                    if pages.to_apps() {
+                                        ui.fit();
+                                    }
+                                }
+                            }));
+                        }
+                    }
+                }
+                present();
+            }
+            // A sign-in page: only its own network has something to say.
+            Some(network::Start::SignIn) => {
+                let found = gio::spawn_blocking(move || network::look(false)).await.ok().flatten();
+                if let Some(network::Screen::Networks(list)) = found {
+                    let free = !shown.get() || ui.picks.borrow().all().is_empty();
+                    if free && list.iter().any(|n| n.in_use) {
+                        their.show(network::Screen::Networks(list), false);
+                    }
+                }
+                present();
+            }
+            None => present(),
+        }
+    });
+    // The pages are used by their buttons for as long as the window is there.
+    window.connect_close_request(move |_| {
+        pages.say_asking(false);
+        glib::Propagation::Proceed
+    });
+}
+
+/// How the networks are asked for.
+enum Look {
+    /// The first time, with the window perhaps still to be shown.
+    First(Rc<dyn Fn()>),
+    /// After "Look again": the page says it is looking.
+    Again,
+    /// After "Turn on Wi-Fi".
+    Woken,
+    /// The page stays as it is unless the answer differs.
+    Quietly,
+}
+
+/// The pages shown in place of the apps while the computer is not online.
+struct Pages {
+    f: f64,
+    width: i32,
+    screen_height: i32,
+    all: glib::WeakRef<gtk4::Box>,
+    window: glib::WeakRef<adw::ApplicationWindow>,
+    /// The grid, what is said under it, and the foot.
+    parts: Rc<[gtk4::Widget; 3]>,
+    bar: gtk4::Box,
+    title: gtk4::Label,
+    ask: Rc<dyn Fn()>,
+    /// The page that is shown; None: the apps.
+    shown: RefCell<Option<network::Wifi>>,
+    /// Counts the questions; an answer to an older one is not used.
+    turn: Cell<u64>,
+    /// Owned on the session bus while a Wi-Fi page is shown, so the privacy tray does not ask
+    /// what the page asks.
+    asking: RefCell<Option<gio::OwnerId>>,
+    focus: Box<dyn Fn(&adw::ApplicationWindow)>,
+}
+
+impl Pages {
+    fn say_asking(&self, asking: bool) {
+        let mut owned = self.asking.borrow_mut();
+        match (asking, owned.is_some()) {
+            (true, false) => {
+                let flags = gio::BusNameOwnerFlags::NONE;
+                *owned = Some(gio::bus_own_name(gio::BusType::Session, dns_pause::ASKING_NAME, flags, |_, _| {}, |_, _| {}, |_, _| {}));
+            }
+            (false, true) => {
+                if let Some(id) = owned.take() {
+                    gio::bus_unown_name(id);
+                }
+            }
+            _ => {}
+        }
     }
-    theme::preview_shot(&window);
+
+    fn take_down(&self) -> bool {
+        let (Some(all), Some(page)) = (self.all.upgrade(), self.shown.take()) else { return false };
+        all.remove(&page.scroll);
+        all.remove(&page.foot);
+        true
+    }
+
+    fn name(&self, words: &str, height: i32) {
+        self.title.set_label(words);
+        self.bar.set_height_request(height);
+        if let Some(window) = self.window.upgrade() {
+            window.set_title(Some(words));
+        }
+    }
+
+    /// Back to the apps. True when a page was there.
+    fn to_apps(&self) -> bool {
+        self.turn.set(self.turn.get() + 1);
+        if !self.take_down() {
+            return false;
+        }
+        self.say_asking(false);
+        self.parts.iter().for_each(|w| w.set_visible(true));
+        self.name("Pick your first apps", len(self.f, 72, 80));
+        if let Some(window) = self.window.upgrade() {
+            (self.focus)(&window);
+        }
+        true
+    }
+
+    /// `held`: Wi-Fi was asked to switch on and did not.
+    fn show(self: &Rc<Self>, screen: network::Screen, held: bool) {
+        let Some(all) = self.all.upgrade() else { return };
+        let f = self.f;
+        // The window keeps the size the apps need; the page has what is between title and foot.
+        let head = len(f, 64, 72);
+        let below = 1 + len(f, 25, 31) + len(f, 44, 52) + 30;
+        let height = (len(f, 500, 568).min(self.screen_height - 132) - head - below).max(len(f, 126, 150));
+        let page = network::page(f, self.width, height, screen, held, self.ask.clone());
+        self.take_down();
+        self.parts.iter().for_each(|w| w.set_visible(false));
+        all.append(&page.scroll);
+        all.append(&page.foot);
+        self.name(page.title, head);
+        let (weak, their) = (self.window.clone(), Rc::downgrade(self));
+        page.not_now.connect_clicked(move |_| {
+            let go_on = their.upgrade().and_then(|pages| {
+                let shown = pages.shown.borrow();
+                shown.as_ref().and_then(|page| page.go_on.borrow().clone())
+            });
+            match go_on {
+                Some(go_on) => go_on(),
+                None => {
+                    if let Some(window) = weak.upgrade() {
+                        window.close();
+                    }
+                }
+            }
+        });
+        if let Some(action) = &page.action {
+            let (their, off) = (Rc::downgrade(self), page.kind == network::Screen::Off);
+            action.connect_clicked(move |button| {
+                let Some(pages) = their.upgrade() else { return };
+                button.set_sensitive(false);
+                pages.show(network::Screen::Looking, false);
+                if !off {
+                    return pages.look(Look::Again);
+                }
+                let turn = pages.turn.get() + 1;
+                pages.turn.set(turn);
+                glib::spawn_future_local(async move {
+                    let on = gio::spawn_blocking(network::turn_on).await.unwrap_or(false);
+                    if pages.turn.get() != turn {
+                        return;
+                    }
+                    if on {
+                        pages.look(Look::Woken);
+                    } else {
+                        pages.show(network::Screen::Off, true);
+                    }
+                });
+            });
+        }
+        self.shown.replace(Some(page));
+        self.say_asking(true);
+        if let Some(window) = self.window.upgrade().filter(|w| w.is_visible()) {
+            if let Some(page) = self.shown.borrow().as_ref() {
+                page.focus();
+            }
+            window.set_focus_visible(false);
+        }
+    }
+
+    /// Asks for the networks beside the window and shows what comes of it, unless the page was
+    /// left meanwhile.
+    fn look(self: &Rc<Self>, how: Look) {
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        let pages = self.clone();
+        glib::spawn_future_local(async move {
+            // A card that was just switched on or plugged in needs a moment before it finds anything.
+            let woken = matches!(how, Look::Woken | Look::Quietly);
+            let found = gio::spawn_blocking(move || network::look(woken)).await.ok().flatten();
+            if pages.turn.get() == turn {
+                let kind = pages.shown.borrow().as_ref().map(|p| p.kind.clone());
+                match found {
+                    // Still off after it was switched on: a key or a switch holds it.
+                    Some(network::Screen::Off) if matches!(how, Look::Woken) => pages.show(network::Screen::Off, true),
+                    Some(screen) if matches!(how, Look::Quietly) && Some(&screen) == kind.as_ref() => {}
+                    Some(screen) => pages.show(screen, false),
+                    // The list could not be had: nothing is claimed, and the apps are there.
+                    None if !matches!(how, Look::Quietly) => {
+                        pages.to_apps();
+                    }
+                    None => {}
+                }
+            }
+            if let Look::First(present) = how {
+                present();
+            }
+        });
+    }
 }
 
 #[cfg(test)]
@@ -820,7 +1328,7 @@ mod tests {
     #[test]
     fn every_program_the_window_starts_is_in_the_image() {
         let image = include_str!("../../../Containerfile");
-        for program in [lookup::PROGRAM, APP_LIBRARY] {
+        for program in [lookup::PROGRAM, APP_LIBRARY, network::SETTINGS] {
             let path = format!("/usr/bin/{program}");
             assert!(image.contains(&path), "{path} is not installed by the Containerfile");
         }

@@ -114,7 +114,8 @@ pub enum Via {
 #[derive(Debug, Clone, PartialEq)]
 pub struct InUse {
     pub online: Online,
-    /// What the primary connection goes through. None when there is no primary connection.
+    /// What the primary connection goes through. None when there is no primary connection, unless
+    /// a Wi-Fi network or a cable is joined that leads nowhere ("none").
     pub via: Option<Via>,
 }
 
@@ -125,7 +126,9 @@ pub fn status_words(now: &InUse) -> String {
         (Online::Full, _) => "Connected".into(),
         (Online::SignIn, _) => "Sign-in needed".into(),
         (Online::Limited, _) => "No internet found".into(),
-        (Online::Offline, _) => "Not connected".into(),
+        (Online::Offline, None) => "Not connected".into(),
+        // Joined, and it leads nowhere.
+        (Online::Offline, Some(_)) => "No internet found".into(),
         // Nothing was checked, so nothing is said.
         (Online::Unchecked, _) => String::new(),
     }
@@ -156,7 +159,7 @@ pub fn arrange(mut seen: Vec<Network>) -> Vec<Network> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Method { Peap, Ttls, Tls }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Enterprise {
     pub method: Method,
     pub identity: String,
@@ -181,11 +184,28 @@ impl Enterprise {
 pub const WARN_PASSWORD: &str = "Without the server name or a certificate, a fake network with the same name could read your password.";
 pub const WARN_CERTIFICATE: &str = "Without the server name or a certificate, this computer cannot tell a fake network with the same name from the real one.";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Secret {
     None,
     Password(String),
     Enterprise(Enterprise),
+}
+
+// Written by hand: a password or a user name must not reach a log through `{:?}`.
+impl std::fmt::Debug for Enterprise {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enterprise").field("method", &self.method).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Secret::None => f.write_str("None"),
+            Secret::Password(_) => f.write_str("Password(..)"),
+            Secret::Enterprise(e) => e.fmt(f),
+        }
+    }
 }
 
 /// Why the Connect button is not ready, or None when it is.
@@ -488,7 +508,16 @@ impl Nm {
             online = Online::Unchecked;
         }
         let primary: OwnedObjectPath = manager.get_property("PrimaryConnection")?;
-        let via = (primary.as_str() != "/").then(|| Self::via(&conn, primary.as_str()).unwrap_or(Via::Other));
+        let mut via = (primary.as_str() != "/").then(|| Self::via(&conn, primary.as_str()).unwrap_or(Via::Other));
+        // A network with no way out is never the primary connection, and it is still joined.
+        if via.is_none() && matches!(online, Online::Offline | Online::Limited) {
+            let all: Vec<OwnedObjectPath> = manager.get_property("ActiveConnections").unwrap_or_default();
+            via = all.iter().find_map(|path| {
+                let state: u32 = Self::proxy(&conn, path.as_str(), ACTIVE).ok()?.get_property("State").ok()?;
+                // 2: activated, so not one that is still being tried.
+                (state == 2).then(|| Self::via(&conn, path.as_str())).flatten()
+            });
+        }
         Ok(InUse { online, via })
     }
 
@@ -553,7 +582,8 @@ impl Nm {
         let conn = self.connection()?;
         let manager = Self::proxy(&conn, NM_PATH, NM)?;
         let Some(device) = Self::wifi_device(&conn)? else { return Ok(None) };
-        if !manager.get_property::<bool>("WirelessEnabled")? {
+        // A key or a switch on the computer can hold the radio off while the setting says on.
+        if !manager.get_property::<bool>("WirelessEnabled")? || !manager.get_property::<bool>("WirelessHardwareEnabled").unwrap_or(true) {
             return Ok(Some(Listing { wifi_off: true, ..Default::default() }));
         }
         let wireless = Self::proxy(&conn, &device, WIRELESS)?;
@@ -716,6 +746,33 @@ impl Nm {
         let conn = self.connection().ok()?;
         let path: OwnedObjectPath = Self::proxy(&conn, SETTINGS_PATH, SETTINGS).ok()?.call("GetConnectionByUuid", &(uuid,)).ok()?;
         Some(path.as_str().to_string())
+    }
+
+    /// Makes NetworkManager look again now whether the internet is there; left to itself it may take
+    /// minutes to see that a sign-in page has been passed.
+    pub fn check_connectivity(&self) {
+        let Ok(conn) = self.connection() else { return };
+        let Ok(manager) = Self::proxy(&conn, NM_PATH, NM) else { return };
+        let _: zbus::Result<u32> = manager.call("CheckConnectivity", &());
+    }
+
+    /// The Wi-Fi card's interface name.
+    pub fn wifi_interface(&self) -> Option<String> {
+        let conn = self.connection().ok()?;
+        let device = Self::wifi_device(&conn).ok()??;
+        Self::proxy(&conn, &device, DEVICE).ok()?.get_property("Interface").ok()
+    }
+
+    /// What nizhod says about encrypted DNS; None when it does not answer.
+    pub fn nizhod_dns(&self) -> Option<String> {
+        let conn = self.connection_within(IN_USE_WAIT).ok()?;
+        let nizhod: Proxy = proxy::Builder::new(&conn)
+            .destination("org.nizho.nizhod").ok()?
+            .path("/org/nizho/nizhod").ok()?
+            .interface("org.nizho.nizhod").ok()?
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build().ok()?;
+        nizhod.get_property("DnsStatus").ok()
     }
 
     /// The page NetworkManager uses to spot a sign-in network; opening it shows that sign-in.

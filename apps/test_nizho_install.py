@@ -544,8 +544,18 @@ class Size(unittest.TestCase):
         for break_it in ("info", "transaction"):
             self.info_fails = break_it == "info"
             code, out, err = self.size("VLC", "GIMP", offline=break_it == "transaction")
-            self.assertEqual((code, out), (1, ""), break_it)
+            self.assertEqual((code, out), (nizho.NO_ANSWER, ""), break_it)
             self.assertIn("Could not resolve hostname", err)
+
+    def test_info_says_by_its_status_whether_flathub_answered(self):
+        for message, status in (("error: [6] Couldn't resolve host name", nizho.NO_ANSWER),
+                                ("error: [7] Couldn't connect to server", nizho.NO_ANSWER),
+                                ("error: GPG verification failed", 1)):
+            def answer(*args, capture=False):
+                return (1, "", message + "\n") if args[0] == "remote-info" else (0, "", "")
+            with mock.patch.object(nizho, "flatpak", answer):
+                code, out, err = self.run_main("info", "VLC", "--raw")
+            self.assertEqual((code, out), (status, ""), message)
 
     def test_one_unknown_name_stops_the_whole_question(self):
         code, out, err = self.size("VLC", "nope")
