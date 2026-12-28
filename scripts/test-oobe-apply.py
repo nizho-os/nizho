@@ -823,7 +823,7 @@ elif name == 'dbus-send':
                 const screenGeometry = () => ({ x: 0, y: 0, width: desk.size[0], height: desk.size[1] });
             """
             tail = "\nfs.writeFileSync(process.env.FAKE_DESK, JSON.stringify(desk)); console.log(said);"
-            r = subprocess.run(['node', '-e', stub + '(function () {' + js[0][len('string:'):] + '\n})();' + tail], capture_output=True, text=True)
+            r = subprocess.run([os.environ['NODE'], '-e', stub + '(function () {' + js[0][len('string:'):] + '\n})();' + tail], capture_output=True, text=True)
             print('   string "%s"' % (r.stdout.strip() or r.stderr))
         else:
             moved = 'moved=%s;' % os.environ.get('NIZHO_CLOCKS', '0') if any('moved' in a for a in sys.argv) else ''
@@ -1190,6 +1190,7 @@ class ApplyLookTests(unittest.TestCase):
         import json, shutil
         if shutil.which('node') is None:
             self.skipTest('node is not installed')
+        self.env['NODE'] = shutil.which('node')   # not in /usr/bin everywhere, and PATH is short here
         self.desk_file = self.root / 'desk.json'
         self.desk_file.write_text(json.dumps({'size': size, 'next': 50, 'widgets': [
             {'id': i + 2, 'type': w[0], 'box': list(w[1:5]), 'conf': dict(w[5]) if len(w) > 5 else {}} for i, w in enumerate(widgets)]}))
