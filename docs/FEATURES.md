@@ -109,7 +109,10 @@ exactly that: we haven't tried it.
   resolving and offers to allow unencrypted DNS **on that network only**. It then
   shows *Off on this network*, and other networks stay strict.
   The exception is the NetworkManager setting `connection.dns-over-tls=no` on
-  that connection. Any program running as the desktop user can set it without a
+  that connection, together with the routing domain `~.` in its DNS search list.
+  Because of that entry, NetworkManager may no longer use the domain name the
+  network announces, so on such a network a short name like `nas` may need its
+  full form (`nas.home.lan`). Any program running as the desktop user can set it without a
   password. `nizhod` writes an event with the connection name when it first
   sees a connection using the exception and another when that ends. The events
   are informational. `nizhod` forgets what it has seen when it restarts, so a
