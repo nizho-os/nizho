@@ -374,7 +374,9 @@ Nizho does not set it again.
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
   domain the network or a VPN claims still go to that network's DNS server, and so can the
-  one name of the connectivity check (below). Destination IPs,
+  one name of the connectivity check (below). The resolver takes any domain here, also one
+  as large as `com` (tried with systemd-resolved, not with a real network). These names are asked over TLS only:
+  a server without a certificate for its address gets none of them, and they are then not found. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network

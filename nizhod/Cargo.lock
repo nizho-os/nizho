@@ -508,6 +508,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
+ "libc",
  "nizho-shell-common",
  "sd-notify",
  "serde",

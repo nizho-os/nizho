@@ -69,4 +69,4 @@ that needs an open port opens it only on networks the user marks as *home*, neve
   router; a network without an IPv4 router cannot be home; with several gateways the first counts; VLANs and
   bridges cannot be marked, and a phone on USB can be, but does not count again if it changes its address;
   after firewalld is started again the cable does not count as home until its address is renewed or it
-  connects again.
+  connects again, except that nizhod runs the check itself when it loaded the firewall's missing rules again.

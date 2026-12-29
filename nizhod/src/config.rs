@@ -1,5 +1,8 @@
 use serde::Deserialize;
 use std::fs;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use tracing::warn;
 
 const CONFIG_PATH: &str = "/etc/nizhod/nizhod.toml";
@@ -48,39 +51,65 @@ pub struct HostnameConfig {
 
 impl Config {
     pub fn load() -> Self {
-        match fs::read_to_string(CONFIG_PATH) {
+        Self::load_from(Path::new(CONFIG_PATH), &|msg| crate::log::log_event("system", "settings-file", msg))
+    }
+
+    /// `tell` puts a line in the event list, which the person can read: a file that does not count must not look
+    /// as if it did. No file at all is the usual case.
+    fn load_from(path: &Path, tell: &dyn Fn(&str)) -> Self {
+        let (cfg, wrong) = match read_text(path) {
             Ok(contents) => Self::parse(&contents),
-            Err(_) => Self::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(e) => (Self::default(), Some(format!("could not be read ({e}), so nothing in it is used"))),
+        };
+        if let Some(wrong) = wrong {
+            warn!("{}: {wrong}", path.display());
+            tell(&format!("The settings file {} {wrong}. The usual DNS server is {}", path.display(), cfg.dns.server));
         }
+        cfg
     }
 
     /// Reads the settings from text. The values end up in a system file or on a command line, so one that
-    /// is not what it should be is replaced by the default, with a warning, and never passed on.
-    fn parse(contents: &str) -> Self {
-        let mut cfg: Self = toml::from_str(contents).unwrap_or_else(|e| {
-            warn!("config parse error: {e}, using defaults");
+    /// is not what it should be is replaced by the default and never passed on. Returns also what was wrong.
+    fn parse(contents: &str) -> (Self, Option<String>) {
+        let mut wrong = Vec::new();
+        let mut cfg: Self = toml::from_str(contents).unwrap_or_else(|e: toml::de::Error| {
+            let line = e.span().map(|s| contents.as_bytes()[..s.start.min(contents.len())].iter().filter(|b| **b == b'\n').count() + 1);
+            wrong.push(format!("has a mistake{}, so nothing in it is used", line.map_or(String::new(), |l| format!(" in line {l}"))));
             Self::default()
         });
         // The address and the name in its certificate belong together: one default beside one other value
         // would fail the certificate check, and with it every lookup.
         if cfg.dns.server.parse::<std::net::IpAddr>().is_err() || !is_dns_name(&cfg.dns.tls_name) {
-            warn!("dns.server is not an IP address or dns.tls_name is not a host name, using the default for both");
+            wrong.push("has a dns.server that is not an IP address or a dns.tls_name that is not a host name, which is not used".into());
             cfg.dns = DnsConfig::default();
         }
         if !is_label(&cfg.hostname.name) || cfg.hostname.name.bytes().any(|b| b.is_ascii_uppercase()) {
-            warn!("hostname.name is not a lower-case host name, using the default");
+            wrong.push("has a hostname.name that is not a lower-case host name, which is not used".into());
             cfg.hostname = HostnameConfig::default();
         }
         if !cfg.phone_link.state_path.starts_with('/') {
-            warn!("phone_link.state_path is not a full path, using the default");
+            wrong.push("has a phone_link.state_path that is not a full path, which is not used".into());
             cfg.phone_link = PhoneLinkConfig::default();
         }
         if !cfg.remote_login.state_path.starts_with('/') {
-            warn!("remote_login.state_path is not a full path, using the default");
+            wrong.push("has a remote_login.state_path that is not a full path, which is not used".into());
             cfg.remote_login = RemoteLoginConfig::default();
         }
-        cfg
+        (cfg, (!wrong.is_empty()).then(|| wrong.join(" and ")))
     }
+}
+
+/// The text of an ordinary file of a sensible size. A pipe or a device in its place would keep nizhod waiting at
+/// its start, or fill the memory.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    const LONGEST: u64 = 1 << 16;
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() { return Err(std::io::Error::other("not an ordinary file")); }
+    let mut text = String::new();
+    file.take(LONGEST + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > LONGEST { return Err(std::io::Error::other("too long")); }
+    Ok(text)
 }
 
 /// One part of a host name: letters, digits and hyphens, with no hyphen first or last.
@@ -174,7 +203,7 @@ mod tests {
     }
 
     fn dns(server: &str, tls_name: &str) -> (String, String) {
-        let c = Config::parse(&format!("[dns]\nserver = {server:?}\ntls_name = {tls_name:?}\n"));
+        let c = Config::parse(&format!("[dns]\nserver = {server:?}\ntls_name = {tls_name:?}\n")).0;
         (c.dns.server, c.dns.tls_name)
     }
 
@@ -183,9 +212,9 @@ mod tests {
         assert_eq!(dns("2620:fe::fe", "dns.quad9.net"), ("2620:fe::fe".into(), "dns.quad9.net".into()));
         assert_eq!(dns("9.9.9.11", "dns11.quad9.net").0, "9.9.9.11");
         for name in ["nizho", "kim-pc", "a", "laptop2"] {
-            assert_eq!(Config::parse(&format!("[hostname]\nname = \"{name}\"\n")).hostname.name, name);
+            assert_eq!(Config::parse(&format!("[hostname]\nname = \"{name}\"\n")).0.hostname.name, name);
         }
-        let shipped = Config::parse(include_str!("../nizhod.toml"));
+        let shipped = Config::parse(include_str!("../nizhod.toml")).0;
         assert_eq!((shipped.check_interval_secs, shipped.dns.server.as_str(), shipped.hostname.name.as_str()), (60, "9.9.9.9", "nizho"));
     }
 
@@ -200,14 +229,47 @@ mod tests {
         }
         // A leading hyphen would be read as an option by hostnamectl.
         for name in ["--transient", "", "Nizho", "a b", "a.b", "a-", "a\nb", &"a".repeat(64)] {
-            assert_eq!(Config::parse(&format!("[hostname]\nname = {name:?}\n")).hostname.name, "nizho", "{name:?}");
+            assert_eq!(Config::parse(&format!("[hostname]\nname = {name:?}\n")).0.hostname.name, "nizho", "{name:?}");
         }
-        let c = Config::parse("[phone_link]\nstate_path = \"phone\"\n[remote_login]\nstate_path = \"\"\n");
+        let c = Config::parse("[phone_link]\nstate_path = \"phone\"\n[remote_login]\nstate_path = \"\"\n").0;
         assert_eq!((c.phone_link.state_path.as_str(), c.remote_login.state_path.as_str()), ("/etc/nizho/phone-link", "/etc/nizho/remote-login"));
     }
 
     #[test]
     fn text_that_is_not_toml_gives_the_defaults() {
-        assert_eq!(Config::parse("this is not toml [").hostname.name, "nizho");
+        assert_eq!(Config::parse("this is not toml [").0.hostname.name, "nizho");
+    }
+
+    /// A file that does not count says so in the event list, and nothing in its place holds nizhod up.
+    #[test]
+    fn a_settings_file_that_is_not_used_is_told() {
+        let dir = std::env::temp_dir().join(format!("nizhod-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str| {
+            let told = std::cell::RefCell::new(Vec::new());
+            let c = Config::load_from(&dir.join(name), &|m| told.borrow_mut().push(m.to_owned()));
+            (c.dns.server, told.into_inner().join("|").replace(&format!("{}/", dir.display()), ""))
+        };
+        let put = |name: &str, text: &[u8]| fs::write(dir.join(name), text).unwrap();
+        assert_eq!(load("none"), ("9.9.9.9".into(), String::new()));
+        put("good", b"[dns]\nserver = \"1.1.1.1\"\ntls_name = \"one.one.one.one\"\n");
+        assert_eq!(load("good"), ("1.1.1.1".into(), String::new()));
+        put("typo", b"[dns]\nserver = \"1.1.1.1\"\ntls_name = one.one.one.one\n");
+        assert_eq!(load("typo"), ("9.9.9.9".into(), "The settings file typo has a mistake in line 3, so nothing in it is used. The usual DNS server is 9.9.9.9".into()));
+        put("half", b"[dns]\nserver = \"1.1.1.1\"\n[hostname]\nname = \"A B\"\n");
+        assert!(load("half").1.contains("hostname.name that is not a lower-case host name, which is not used"), "{:?}", load("half"));
+        put("bytes", b"\xff\xfe");
+        put("huge", &vec![b'#'; 1 << 20]);
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        std::os::unix::fs::symlink("loop", dir.join("loop")).unwrap();
+        fs::create_dir(dir.join("folder")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("pipe")).status().unwrap().success());
+        for name in ["bytes", "huge", "zero", "loop", "folder", "pipe"] {
+            let (server, told) = load(name);
+            assert_eq!(server, "9.9.9.9");
+            assert!(told.starts_with(&format!("The settings file {name} could not be read (")), "{name}: {told}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -31,18 +31,32 @@ async fn run_with_timeout(program: &str, args: &[&str], limit: Duration) -> Resu
 
 /// For a helper whose error text says what happened: any exit is an answer.
 pub async fn run_any_exit(program: &str, args: &[&str], limit: Duration) -> Result<Output, NizhodError> {
-    let output = tokio::time::timeout(
-        limit,
-        tokio::process::Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .env("SYSTEMD_COLORS", "0")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| NizhodError::Enforce(format!("{program} timed out")))??;
-    Ok(output)
+    let mut child = tokio::process::Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("SYSTEMD_COLORS", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let answer = async {
+        let (stdout, stderr) = tokio::try_join!(read_some(out), read_some(err))?;
+        Ok::<_, std::io::Error>(Output { status: child.wait().await?, stdout, stderr })
+    };
+    Ok(tokio::time::timeout(limit, answer).await.map_err(|_| NizhodError::Enforce(format!("{program} timed out")))??)
+}
+
+/// No helper has this much to say. One that never stops printing must not fill the memory until its time is up.
+const LONGEST: u64 = 4 << 20;
+
+async fn read_some(from: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut all = Vec::new();
+    if let Some(from) = from { from.take(LONGEST + 1).read_to_end(&mut all).await?; }
+    if all.len() as u64 > LONGEST { return Err(std::io::Error::other("the answer is too long")); }
+    Ok(all)
 }
 
 /// Writes a program for a test to run. A child process writes it: a file this process has open for
@@ -84,5 +98,13 @@ mod tests {
     #[tokio::test]
     async fn times_out_a_stuck_child() {
         assert!(run_with_timeout("sleep", &["5"], Duration::from_millis(20)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_never_stops_printing_is_no_answer_and_fills_no_memory() {
+        let t = std::time::Instant::now();
+        let said = run("yes", &[]).await.unwrap_err().to_string();
+        assert!(said.contains("too long"), "{said}");
+        assert!(t.elapsed() < Duration::from_secs(4));
     }
 }

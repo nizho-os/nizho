@@ -18,7 +18,7 @@ WatchdogSec=120s
 StandardOutput=journal
 StandardError=journal
 
-# The daemon may write only the three settings folders it manages and its own log.
+# The daemon may write only the three settings folders it manages, its own log and /var/lib/nizho.
 # It still needs the network, /proc/sys and namespaces (for the browser sandbox check).
 ProtectSystem=strict
 ConfigurationDirectory=NetworkManager/conf.d systemd/resolved.conf.d sysctl.d
@@ -27,6 +27,10 @@ LogsDirectory=nizho
 StateDirectory=nizhod
 StateDirectoryMode=0700
 ReadWritePaths=/etc/NetworkManager/conf.d /etc/systemd/resolved.conf.d /etc/sysctl.d
+# nizho-home-network check, run after firewalld was loaded again, keeps its files there. The folder has to be
+# there when the unit starts; users read it.
+ExecStartPre=+/usr/bin/mkdir -p /var/lib/nizho
+ReadWritePaths=/var/lib/nizho
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes

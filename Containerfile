@@ -498,6 +498,11 @@ COPY system/org.nizho.SandboxedFirefox.desktop /usr/share/applications/org.nizho
 COPY system/org.nizho.SandboxedFirefox.Private.desktop /usr/share/applications/org.nizho.SandboxedFirefox.Private.desktop
 COPY nizhod/nizhod.service /usr/lib/systemd/system/nizhod.service
 COPY nizhod/nizhod.toml /etc/nizhod/nizhod.toml
+# What nizhod sets, also for the time before its first check: the resolver and the network start before it,
+# and a live session starts new every time. nizhod's own resolver file in /etc has the same name, so it
+# replaces this one. The IPv6 file has the lowest number, so a file in /etc/sysctl.d wins over it.
+COPY nizhod/99-nizhod-dot.conf /usr/lib/systemd/resolved.conf.d/99-nizhod-dot.conf
+COPY nizhod/00-nizho-ipv6-privacy.conf /usr/lib/sysctl.d/00-nizho-ipv6-privacy.conf
 COPY nizhod/org.nizho.nizhod.conf /etc/dbus-1/system.d/org.nizho.nizhod.conf
 COPY nizhod/org.nizho.nizhod.service /usr/share/dbus-1/system-services/org.nizho.nizhod.service
 COPY nizho-pulse/nizho-pulsed.service /usr/lib/systemd/system/nizho-pulsed.service

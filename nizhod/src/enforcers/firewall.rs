@@ -177,7 +177,10 @@ fn in_order(text: &str) -> String {
 
 pub struct FirewallEnforcer {
     firewall_cmd: String,
+    nft: String,
+    firewalld_conf: PathBuf,
     systemctl: String,
+    home_network: String,
     exceptions: Vec<Exception>,
     send_port: SendPort,
     saved_zones: PathBuf,
@@ -289,7 +292,7 @@ impl FirewallEnforcer {
             },
         ];
         let send_port = SendPort::default();
-        Self { firewall_cmd: firewall_cmd.into(), systemctl: "systemctl".into(), exceptions, send_port,
+        Self { firewall_cmd: firewall_cmd.into(), nft: "nft".into(), firewalld_conf: "/etc/firewalld/firewalld.conf".into(), systemctl: "systemctl".into(), home_network: "/usr/libexec/nizho-home-network".into(), exceptions, send_port,
                saved_zones: SAVED_ZONES.into(), set_up: SET_UP.into(), networks: NETWORKS.into(), log,
                changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
                watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY,
@@ -307,6 +310,54 @@ impl FirewallEnforcer {
     }
 
     pub fn changed_flag(&self) -> Arc<AtomicBool> { self.changed.clone() }
+
+    /// Are firewalld's rules for incoming connections in the kernel? firewalld itself only tells what it once set,
+    /// and rules removed past it (`nft flush ruleset`) send no signal. `None`: that can not be told, or firewalld
+    /// is set to another way of making rules.
+    async fn in_kernel(&self) -> Option<bool> {
+        let conf = std::fs::read_to_string(&self.firewalld_conf).unwrap_or_default();
+        if conf.lines().any(|l| l.split_once('=').is_some_and(|(k, v)| k.trim() == "FirewallBackend" && v.trim() != "nftables")) { return None; }
+        let out = crate::command::run_any_exit(&self.nft, &["list", "chain", "inet", "firewalld", "filter_INPUT"], Duration::from_secs(5)).await.ok()?;
+        if out.status.success() { return Some(chain_rejects(&String::from_utf8_lossy(&out.stdout))); }
+        String::from_utf8_lossy(&out.stderr).contains("No such file or directory").then_some(false)
+    }
+
+    /// `in_kernel`, but not fooled by the moment in which firewalld replaces its rules.
+    async fn rules_are_gone(&self) -> bool {
+        if self.in_kernel().await != Some(false) { return false; }
+        tokio::time::sleep(self.look_again).await;
+        self.in_kernel().await == Some(false)
+    }
+
+    /// Lets firewalld put its rules into the kernel again.
+    async fn load_rules_again(&self) -> Result<(), NizhodError> {
+        if !self.rules_are_gone().await { return Ok(()); }
+        self.fw(&["--reload"]).await?;
+        let restarted = match self.in_kernel().await {
+            Some(false) => crate::command::run(&self.systemctl, &["restart", "firewalld"]).await.map(drop),
+            _ => Ok(()),
+        };
+        self.check_home_cables();
+        restarted?;
+        if self.in_kernel().await == Some(false) {
+            return Err(NizhodError::Enforce("the firewall's rules are still missing".into()));
+        }
+        self.put_back("The firewall's rules were missing, so Nizho loaded them again", "The rules of the firewall were missing. Nizho loaded them again.", "Privacy/firewall");
+        Ok(())
+    }
+
+    /// firewalld started its cards anew, so a cable at home does not count as home until its address is renewed.
+    /// `check` moves it back at once. It runs beside the repair, which has its own time limit, and its failure
+    /// changes nothing there: NetworkManager runs it again with the next connection.
+    fn check_home_cables(&self) {
+        let program = self.home_network.clone();
+        tokio::spawn(async move {
+            // Longer than the 30 s the script waits for another check to end.
+            if let Err(e) = crate::command::run_within(&program, &["check"], Duration::from_secs(45)).await {
+                tracing::warn!("home networks not checked after the firewall's restart: {e}");
+            }
+        });
+    }
 
     async fn fw(&self, args: &[&str]) -> Result<String, NizhodError> {
         let out = crate::command::run_patient(&self.firewall_cmd, args).await?;
@@ -835,6 +886,7 @@ impl AsyncEnforcer for FirewallEnforcer {
         // We are about to change the firewall: the check that follows must be a full one.
         self.changed.store(true, Ordering::SeqCst);
         self.enforce_zone().await?;
+        self.load_rules_again().await?;
         self.enforce_exceptions().await?;
         self.remove_send_leftovers().await?;
         self.renew_home_copy().await
@@ -901,7 +953,9 @@ impl AsyncEnforcer for FirewallEnforcer {
                 LastCheck { found, at: Instant::now(), allowed: allowed_now.clone(), opening }
             }
         };
-        let (on, rest) = (last.found.confirmed, last.found.rest);
+        // Asked every time: this is one short call, and nobody reports it.
+        let gone = last.found.answered && self.rules_are_gone().await;
+        let (on, rest) = (last.found.confirmed && !gone, last.found.rest && !gone);
         // An older copy of the home zone gets MDNS in the repair, which tells it then.
         if last.found.answered && !self.home_copy_is_older() { self.tell_printers(last.found.printers); }
         // A check without an answer knows of no port.
@@ -926,6 +980,11 @@ impl AsyncEnforcer for FirewallEnforcer {
     /// rules in use and in the saved ones, and no rule left behind by Phone Transfer in either. A home zone
     /// saved by an earlier version is not wrong, so `judge` says nothing about it.
     fn check_covers_repair(&self) -> bool { !self.home_copy_is_older() }
+}
+
+/// The kernel's own list of firewalld's chain for incoming connections: it is in use and turns away what no zone took.
+fn chain_rejects(text: &str) -> bool {
+    text.contains("hook input") && text.lines().any(|l| l.split_whitespace().any(|w| w == "reject"))
 }
 
 /// `firewall-cmd --get-active-zones` lists each zone name on an unindented
@@ -1255,7 +1314,12 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
 [ "$1" = --ready ] && exit 0
 d='{dir}'
 case "${{0##*/}} $*" in
+  "nft "*) [ ! -e "$d/no-rules" ] || {{ echo "Error: No such file or directory" >&2; exit 1; }}
+    printf 'table inet firewalld {{\n\tchain filter_INPUT {{\n\t\ttype filter hook input priority filter + 10; policy accept;\n\t\treject with icmpx admin-prohibited\n\t}}\n}}\n'; exit 0 ;;
+  "systemctl restart "*) [ -e "$d/restart-dull" ] || rm -f "$d/no-rules"; exit 0 ;;
   "systemctl show "*) cat "$d/invocation"; exit 0 ;;
+  "home-network "*) # what it was asked, and whether the rules were back by then
+    echo "$* $([ -e "$d/no-rules" ] && echo no-rules || echo rules)" >> "$d/home-checks"; [ ! -e "$d/home-fails" ]; exit $? ;;
   "systemctl is-active "*) # "words" holds what it says next, one word for each time it is asked
     if [ -s "$d/words" ]; then w=$(head -n 1 "$d/words"); sed -i 1d "$d/words"; echo "$w"; [ "$w" = active ]; exit $?; fi
     [ ! -e "$d/stopped" ]; exit $? ;;
@@ -1280,6 +1344,7 @@ list="$d/$zone-$kind"
 # A test can act in the middle of a check or a sweep: $d/<name> is run once.
 hook() {{ if [ -f "$d/$1" ]; then mv "$d/$1" "$d/$1.run"; . "$d/$1.run"; fi; }}
 case "$*" in
+  *--reload*) [ -e "$d/reload-dull" ] || rm -f "$d/no-rules" ;;
   *--get-default-zone*) cat "$d/default" 2>/dev/null || echo nizho ;;
   *--set-default-zone*) rm "$d/default"; printf 'nizho (default)\n  interfaces: wlp2s0\n' > "$d/active-zones" ;;
   *--permanent*--list-ports*) cat "$d/$zone-saved-ports" 2>/dev/null || : ;;
@@ -1314,6 +1379,8 @@ esac
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 std::os::unix::fs::symlink(&cmd, dir.join("systemctl")).unwrap();
+                std::os::unix::fs::symlink(&cmd, dir.join("nft")).unwrap();
+                std::os::unix::fs::symlink(&cmd, dir.join("home-network")).unwrap();
                 let events = Arc::new(Mutex::new(Vec::new()));
                 let sink = events.clone();
                 let told = Arc::new(Mutex::new(Vec::new()));
@@ -1328,6 +1395,9 @@ esac
                 enforcer.boot = "boot-1".into();
                 enforcer.look_again = Duration::from_millis(1);
                 enforcer.systemctl = dir.join("systemctl").to_str().unwrap().into();
+                enforcer.nft = dir.join("nft").to_str().unwrap().into();
+                enforcer.home_network = dir.join("home-network").to_str().unwrap().into();
+                enforcer.firewalld_conf = dir.join("firewalld.conf");
                 let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&dir).unwrap());
                 enforcer.send_port = SendPort { state: dir.join("send-port"), owner, uptime: dir.join("uptime") };
                 std::fs::create_dir(dir.join("zones")).unwrap();
@@ -2236,6 +2306,74 @@ esac
 
         fn starts(f: &Fixture) -> usize {
             std::fs::read_to_string(f.dir.join("starts")).map_or(0, |t| t.lines().count())
+        }
+
+        #[tokio::test]
+        async fn rules_that_stay_missing_are_not_told_as_loaded_again() {
+            let mut f = Fixture::new("no-rules-stays", "", "");
+            let d = Daemon::start(&mut f).await;
+            std::fs::write(f.dir.join("no-rules"), "").unwrap();
+            std::fs::write(f.dir.join("reload-dull"), "").unwrap();
+            std::fs::write(f.dir.join("restart-dull"), "").unwrap();
+            d.minute().await;
+            assert!(!d.healthy().await);
+            assert_eq!(f.told(), Vec::<String>::new());
+        }
+
+        /// After a reload or a restart a cable at home is in the zone of every other network until `check` runs.
+        #[tokio::test]
+        async fn home_networks_are_checked_once_after_the_rules_were_loaded_again() {
+            for (dull, fails) in [(false, false), (true, false), (false, true)] {
+                let mut f = Fixture::new("home-check", "", "");
+                let d = Daemon::start(&mut f).await;
+                let checks = f.dir.join("home-checks");
+                let said = || std::fs::read_to_string(&checks).unwrap_or_default();
+                d.minute().await;
+                assert_eq!(said(), "", "firewalld was not touched");
+                std::fs::write(f.dir.join("no-rules"), "").unwrap();
+                if dull { std::fs::write(f.dir.join("reload-dull"), "").unwrap(); }
+                if fails { std::fs::write(f.dir.join("home-fails"), "").unwrap(); }
+                d.minute().await;
+                // It runs beside the repair.
+                for _ in 0..500 {
+                    if !said().is_empty() { break; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                d.minute().await;
+                assert_eq!(said(), "check rules\n", "dull: {dull}, fails: {fails}");
+                assert!(d.healthy().await, "a failed check is not a failed repair");
+            }
+        }
+
+        /// `check` writes there, and the unit makes the rest of the system read-only for nizhod.
+        #[test]
+        fn the_unit_lets_the_home_network_check_write_its_files() {
+            let unit = include_str!("../../nizhod.service");
+            assert!(unit.lines().any(|l| l == "ExecStartPre=+/usr/bin/mkdir -p /var/lib/nizho"), "it must exist when the unit starts");
+            assert!(unit.lines().filter_map(|l| l.strip_prefix("ReadWritePaths=")).any(|l| l.split_whitespace().any(|p| p == "/var/lib/nizho")));
+        }
+
+        /// firewalld goes on saying what it once set when something else has emptied the kernel's rules.
+        #[tokio::test]
+        async fn rules_missing_in_the_kernel_are_seen_and_loaded_again() {
+            for dull in [false, true] {
+                let mut f = Fixture::new("no-rules", "", "");
+                let d = Daemon::start(&mut f).await;
+                assert!(d.healthy().await);
+                std::fs::write(f.dir.join("no-rules"), "").unwrap();
+                if dull { std::fs::write(f.dir.join("reload-dull"), "").unwrap(); }
+                let state = crate::state::SharedState::default();
+                d.enforcers[0].update_state(&state).await;
+                assert!(!state.read().await.firewall, "firewalld's word alone is not enough");
+                d.minute().await;
+                assert!(d.healthy().await && !f.dir.join("no-rules").exists(), "dull: {dull}");
+                assert_eq!(f.told(), ["The rules of the firewall were missing. Nizho loaded them again. [Privacy/firewall]"]);
+                // Another way of making rules has no such chain.
+                std::fs::write(f.dir.join("firewalld.conf"), "FirewallBackend=iptables\n").unwrap();
+                std::fs::write(f.dir.join("no-rules"), "").unwrap();
+                d.minute().await;
+                assert!(d.healthy().await && f.dir.join("no-rules").exists());
+            }
         }
 
         #[tokio::test]

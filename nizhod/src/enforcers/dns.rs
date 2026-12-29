@@ -11,7 +11,7 @@ use crate::record::{Back, Entry, Is};
 use crate::state::SharedState;
 use super::AsyncEnforcer;
 
-const RESOLVED_CONF: &str = "/etc/systemd/resolved.conf.d/99-nizhod-dot.conf";
+pub(super) const RESOLVED_CONF: &str = "/etc/systemd/resolved.conf.d/99-nizhod-dot.conf";
 /// Left once saved exceptions have the catch-all domain. In /etc, so going back to an older
 /// version and updating again does the step again; beside the file above, because the service
 /// may write only a few folders. resolved reads only *.conf there.
@@ -764,7 +764,7 @@ impl DnsEnforcer {
     /// "~." in the running resolver, and the empty value removes it. Being the last file read
     /// (99-), this also clears global domains from other files in resolved.conf.d while the
     /// VPN form is in place.
-    fn conf_content(&self, vpn_dns: bool) -> String {
+    pub(super) fn conf_content(&self, vpn_dns: bool) -> String {
         format!(
             "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\n",
             self.server, self.tls_name, if vpn_dns { "Domains=\n" } else { "Domains=~.\n" }
@@ -816,14 +816,14 @@ impl DnsEnforcer {
         let mut text = text;
         let mut changed = false;
         if conf_needs_switch(current.as_deref(), &self.conf_content(false), &self.conf_content(true), want) {
-            let switched = match std::fs::write(tools.conf, self.conf_content(want)) {
+            let switched = match super::write_whole(tools.conf, &self.conf_content(want)) {
                 Ok(()) => self.resync(tools, want, text.clone()).await.ok(),
                 Err(_) => None,
             };
             let Some(after) = switched else {
                 tracing::warn!("could not switch the resolver file for a VPN's or a network's own DNS; it will be tried again");
                 // Put the old file back so the file and the running resolver agree.
-                if let Some(old) = &current { let _ = std::fs::write(tools.conf, old); }
+                if let Some(old) = &current { let _ = super::write_whole(tools.conf, old); }
                 return (BTreeSet::new(), text);
             };
             text = after;
@@ -1579,7 +1579,7 @@ impl AsyncEnforcer for DnsEnforcer {
         let before = std::fs::read_to_string(RESOLVED_CONF).ok();
         let changed = before.as_ref() != Some(&expected);
         std::fs::create_dir_all("/etc/systemd/resolved.conf.d")?;
-        if changed { std::fs::write(RESOLVED_CONF, expected)?; }
+        if changed { super::write_whole(Path::new(RESOLVED_CONF), &expected)?; }
         let running = crate::command::run("systemctl", &["is-active", "--quiet", "systemd-resolved"]).await.is_ok();
         if changed || !running {
             crate::command::run("systemctl", &["restart", "systemd-resolved"]).await?;
@@ -1726,7 +1726,9 @@ async fn classify_plaintext_links(nmcli: &str, probe: &dyn NmProbe, resolvectl: 
         let out = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await.ok()?;
         let conn = unescaped(String::from_utf8_lossy(&out.stdout).trim());
         if conn.is_empty() { return None; }
-        let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", &conn]).await.ok()?;
+        // By its number: two networks can have one name, and nmcli takes a name like "uuid" for a word of its own.
+        let uuid = connection_uuid(nmcli, dev).await.filter(|u| !u.is_empty())?;
+        let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", &uuid]).await.ok()?;
         if is_user_exception(&String::from_utf8_lossy(&out.stdout)) {
             links.excepted.insert(conn);
         } else if probe.applied_dns_over_tls(dev).await == Some(0) {
@@ -2086,7 +2088,6 @@ mod tests {
                 "nizhod-fake-nmcli-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             ));
             // Called as: -g GENERAL.CONNECTION device show DEV
-            //        or: -g connection.dns-over-tls connection show NAME
             //        or: -g GENERAL.CON-UUID device show DEV
             //        or: -g connection.dns-over-tls connection show uuid UUID
             //        or: -g PROFILE_FIELDS connection show uuid UUID (one value per line)
@@ -2149,6 +2150,19 @@ mod tests {
         assert_eq!(user_exception_connections(nm.path(), GLOBAL).await, None);
         assert_eq!(user_exception_connections(nm.path(), &format!("{}{WIFI}", GLOBAL.replace("+DNSOverTLS", "-DNSOverTLS"))).await, None);
         assert_eq!(user_exception_connections("/nonexistent/nmcli", &format!("{GLOBAL}{WIFI}")).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_network_is_looked_up_by_its_number_not_by_its_name() {
+        // Two saved networks with one name, as two access points can have: only the first may use its own DNS.
+        // Asked by name, nmcli answers for both or for the first.
+        let nm = FakeNmcli::new(&[("wlp2s0", "Home", "no"), ("enp1s0", "Home", "-1 (default)")]);
+        assert_eq!(user_exception_connections(nm.path(), &format!("{GLOBAL}{WIRED}")).await, None);
+        assert_eq!(user_exception_connections(nm.path(), &format!("{GLOBAL}{WIFI}")).await, set(&["Home"]));
+        // The real nmcli takes these for words of its own: "connection show uuid" is not a network's name.
+        let nm = FakeNmcli::new(&[("wlp2s0", "uuid", "no")]);
+        std::fs::write(&nm.0, std::fs::read_to_string(&nm.0).unwrap().replace("'connection.dns-over-tls|uuid|')", "'never')")).unwrap();
+        assert_eq!(user_exception_connections(nm.path(), &format!("{GLOBAL}{WIFI}")).await, set(&["uuid"]));
     }
 
     #[test]

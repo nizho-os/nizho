@@ -39,7 +39,8 @@
 #       address in ROUTERS is "-") in the "can be home" field, and "counts" says what the firewall does now.
 #       Limits: somebody who knows the router's hardware address can give it to another router. With several
 #       default gateways on one card the first one counts. After firewalld was started again a cable at home
-#       does not count as home until its address is next renewed or it connects again.
+#       does not count as home until its address is next renewed or it connects again; when nizhod loaded the
+#       firewall's missing rules again, it runs "check" itself.
 #
 # Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set and check unprivileged and honours NIZHO_NMCLI,
 # NIZHO_FIREWALL_CMD, NIZHO_IP, NIZHO_PING, NIZHO_HOME_ROUTERS and NIZHO_HOME_RECORD. Without that

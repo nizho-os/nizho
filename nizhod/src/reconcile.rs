@@ -9,6 +9,9 @@ use crate::{enforcers::AsyncEnforcer, score, state::{Held, SharedState}};
 /// else than it did right after that repair, or the user asks for it.
 pub const RETRY_EVERY: Duration = Duration::from_secs(600);
 
+/// Whether a check of everything at `last` still counts. The dashboard and the bar draw the same line.
+pub fn fresh(last: u64, now: u64) -> bool { last > 0 && now.checked_sub(last).is_some_and(|age| age < 90) }
+
 /// Checks one control and returns what was found (see `AsyncEnforcer::finding`).
 async fn observe(e: &dyn AsyncEnforcer, state: &SharedState) -> Option<String> {
     if tokio::time::timeout(Duration::from_secs(15), e.update_state(state)).await.is_err() {
@@ -118,7 +121,10 @@ async fn pass(enforcers: &[Box<dyn AsyncEnforcer>], state: &SharedState, force: 
     s.privacy_score = score::compute(&s);
     let closed = s.firewall;
     crate::record::store().tell(&mut s.settings, only.is_none_or(|n| n == "ipv6"), closed);
-    s.last_check = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    // The time is shown for all settings. One that was looked at does not make the others fresh again: after
+    // sleep the network comes up long before the next check of everything.
+    if only.is_none() || fresh(s.last_check, now) { s.last_check = now; }
     failed
 }
 

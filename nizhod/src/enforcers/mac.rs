@@ -9,7 +9,7 @@ use crate::state::SharedState;
 use super::AsyncEnforcer;
 
 const NM_CONF: &str = "/etc/NetworkManager/conf.d/00-nizho-mac-random.conf";
-const NM_CONF_CONTENT: &str = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=stable\n";
+pub(super) const NM_CONF_CONTENT: &str = "[device]\nwifi.scan-rand-mac-address=yes\n\n[connection]\nwifi.cloned-mac-address=stable-ssid\nethernet.cloned-mac-address=stable\n";
 
 pub struct MacEnforcer {
     nmcli: String,
@@ -41,7 +41,7 @@ impl AsyncEnforcer for MacEnforcer {
         let changed = std::fs::read_to_string(&self.conf).map(|s| s != NM_CONF_CONTENT).unwrap_or(true);
         if changed {
             if let Some(dir) = self.conf.parent() { std::fs::create_dir_all(dir)?; }
-            std::fs::write(&self.conf, NM_CONF_CONTENT)?;
+            super::write_whole(&self.conf, NM_CONF_CONTENT)?;
         }
         crate::command::run(&self.nmcli, &["general", "reload"]).await?;
         // Defaults apply on the next connection. Do not disconnect a user's

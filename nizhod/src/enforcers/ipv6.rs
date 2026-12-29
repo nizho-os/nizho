@@ -14,7 +14,7 @@ use super::dns::{DbusProbe, NmProbe};
 use super::AsyncEnforcer;
 
 const OWN_FILE: &str = "99-nizhod-ipv6-privacy.conf";
-const SYSCTL_CONTENT: &str =
+pub(super) const SYSCTL_CONTENT: &str =
     "net.ipv6.conf.all.use_tempaddr=2\nnet.ipv6.conf.default.use_tempaddr=2\n";
 
 pub struct Ipv6Enforcer {
@@ -181,7 +181,7 @@ impl AsyncEnforcer for Ipv6Enforcer {
         }
         std::fs::create_dir_all(&self.sysctl_d)?;
         let file = self.sysctl_d.join(OWN_FILE);
-        std::fs::write(&file, SYSCTL_CONTENT)?;
+        super::write_whole(&file, SYSCTL_CONTENT)?;
         crate::command::run(&self.sysctl, &["-p", &file.to_string_lossy()]).await?;
         // all/default alone do not update every existing interface.
         for entry in std::fs::read_dir(&self.kernel)? {
