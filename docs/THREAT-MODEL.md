@@ -263,8 +263,9 @@ button label of the file dialog, so a compromised browser can make the dialog lo
 like something else. Files you have picked in the dialog stay granted until revoked.
 (c) The browser can hand a link to an app outside the sandbox. The desktop asks only when
 more than one app can open it, so a browser that has been taken over could open links in your
-apps without a question, for example LibreOffice's `ms-word:` links or a remote desktop link.
-`ssh:`, `telnet:`, `rlogin:` and LibreOffice command and server links are taken from the apps in the image; if
+apps without a question, for example a remote desktop link.
+`ssh:`, `telnet:`, `rlogin:` and LibreOffice command and server links (its own, and `ms-word:`, `ms-excel:`,
+`ms-powerpoint:`, `ms-visio:` and `ms-access:`) are taken from the apps in the image; if
 an app you install later takes them, the desktop asks every time.
 (d) A yes for the camera, and a screen share the desktop was told to remember, hold until the last
 sandboxed Firefox is closed.

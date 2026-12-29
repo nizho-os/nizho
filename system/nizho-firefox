@@ -95,14 +95,18 @@ HEADLESS_ARGS=()
 [[ -z "${MOZ_HEADLESS:-}" ]] || HEADLESS_ARGS=(--setenv MOZ_HEADLESS 1)
 
 # Firefox can't start with one of its folders. cant_open CODE REASON TEXT...: the texts are the paragraphs below
-# the first sentence. The log names what NOT_USED says.
+# the first sentence. The log names what NOT_USED says. CANT is how the sentence starts, CANT_LOG what the log gets
+# instead when that has a name in it.
 NOT_USED=
+CANT='Firefox can’t open because '
+CANT_LOG=
 [[ ! -L "$DOWNLOADS" ]] || NOT_USED='Downloads symlink'
 cant_open() {
-    local code="$1" line="Firefox can’t open because $2" window
+    local code="$1" reason="$2" line="$CANT$2" window
     shift 2
     [[ -z "$NOT_USED" ]] || echo "nizho-firefox: the $NOT_USED was not used ($code)" >&2
     window="<b>$(as_text "$line")</b>"
+    [[ -z "$CANT_LOG" || "$TELL" = text ]] || line="$CANT_LOG$reason"
     echo "$line" >&2
     for line in "$@"; do
         plain "$line"; line="$REPLY"
@@ -358,6 +362,52 @@ if [[ "${1:-}" == "--private-session" ]]; then
     shift
 fi
 
+# The desktop names a file when someone opens it with Firefox, by a double click for example. The browser sees Downloads
+# and no other folder, and Firefox would say that the file is not there. So a file in Downloads is named by the way the
+# browser knows it (Downloads can be a link, and /home is one in the image), and any other gets a window.
+ARGS=()
+name_files() {
+    local arg name real before='' downloads
+    downloads="${DOWNLOADS_REAL:-$(realpath -e -- "$DOWNLOADS")}"
+    for arg in "$@"; do
+        name=
+        case "$before" in
+            -new-window|--new-window|-new-tab|--new-tab|-private-window|--private-window|-url|--url) ;;
+            -*) ARGS+=("$arg"); before="$arg"; continue ;;  # The value of an option, such as the name of a profile.
+        esac
+        before="$arg"
+        case "$arg" in
+            -*|file:*%00*) ;;
+            file:///*|file://localhost/*)
+                name="${arg#file://}"; name="${name#localhost}"; name="${name%%[?#]*}"; name="${name//\\/\\\\}"
+                printf -v name '%b' "${name//%/\\x}" ;;
+            # A word alone can also be an address: "example.org" and a folder with that name.
+            *) [[ "$arg" != */* && ! -f "$arg" ]] || name="$arg" ;;
+        esac
+        # Read once more by realpath, so that a link in Downloads that leads elsewhere counts as elsewhere.
+        real=
+        [[ -z "$name" || ! -e "$name" ]] || real="$(realpath -e -- "$name" 2>/dev/null || true)"
+        case "$real" in
+            ''|/|/usr/*|/etc/*|/dev/*|/proc/*|/run/user/"$UID"/doc/*) ;;
+            "$downloads"|"$downloads"/*)
+                [[ "$name" = "$DOWNLOADS${real#"$downloads"}" ]] || arg="$DOWNLOADS${real#"$downloads"}" ;;
+            *)
+                name="${name%/}"; plain "${name##*/}"
+                CANT="Firefox can’t open “$REPLY” because "
+                CANT_LOG='Firefox can’t open a file because ' NOT_USED=
+                cant_open 'file elsewhere' 'it isn’t in your Downloads folder.' \
+                    'Of your files, Firefox sees only that folder and the files you pick in its own file dialog.' \
+                    'To open this one: copy it to Downloads. Or open Firefox, press Ctrl+O and pick it.' ;;
+        esac
+        ARGS+=("$arg")
+    done
+}
+case "${1:-}" in
+    --shell|--portal-check) ARGS=("$@") ;;
+    *) name_files "$@" ;;
+esac
+set -- "${ARGS[@]}"
+
 # private_dir NAME PATH HOLDS: make PATH (below the home) a folder only this user can read.
 private_dir() {
     local name="$1" dir="$HOME/$2" where="The folder is ~/$2." holds="$3"
@@ -584,7 +634,8 @@ forget_answers() {
 # system/nizho-link-types). The image takes them from its own apps; an app installed later can take them.
 # The desktop would then open them without a question. This makes it ask each time, for this browser only:
 # after a choice it asks until the same app was picked that many times, and this number means always.
-ASK_LINKS=(ssh telnet rlogin vnd.libreoffice.command vnd.libreoffice.cmis vnd.sun.star.webdav vnd.sun.star.webdavs)
+ASK_LINKS=(ssh telnet rlogin vnd.libreoffice.command vnd.libreoffice.cmis vnd.sun.star.webdav vnd.sun.star.webdavs
+    ms-word ms-excel ms-powerpoint ms-visio ms-access)
 ask_for_links() {
     local link
     for link in "${ASK_LINKS[@]}"; do

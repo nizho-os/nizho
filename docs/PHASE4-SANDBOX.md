@@ -175,8 +175,9 @@ such a link to the desktop. Firefox asks, unless you told it to always allow tha
 desktop asks only when more than one app can open the link; it does not ask for web, mail and
 calendar links, and it stops asking after you pick the same app three times. So if a website
 took over Firefox itself, it could open links in your apps without a question, for example
-LibreOffice's `ms-word:` links and remote desktop links. The image takes `ssh:`, `telnet:`,
-`rlogin:` and LibreOffice command and server links away from the apps that registered them
+remote desktop links. The image takes `ssh:`, `telnet:`,
+`rlogin:` and LibreOffice command and server links (its own, and since 28 December 2026 `ms-word:`, `ms-excel:`,
+`ms-powerpoint:`, `ms-visio:` and `ms-access:`) away from the apps that registered them
 (`system/nizho-link-types`), for the whole desktop. That covers the apps in the image; an app you install
 later can take them. For these links the wrapper therefore makes the desktop ask every time, and if
 that can't be set, Firefox may pass no links at all in that run. `file:` links are refused by the portal. The

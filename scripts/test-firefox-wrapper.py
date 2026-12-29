@@ -284,6 +284,73 @@ class WrapperTests(WrapperBase):
         self.assertEqual(private[-2:], ['/usr/bin/firefox-unwrapped', url])
         self.assertNotIn('--private-session', private)
 
+    def opened(self, *args, cwd=None):
+        """What the browser is given for these arguments."""
+        result = subprocess.run(['bash', str(self.wrapper), *args], env=self.env, capture_output=True, text=True, timeout=5, cwd=cwd)
+        self.assertEqual((result.returncode, self.window()), (0, []), result.stderr)
+        call = json.loads(result.stdout)
+        return call[call.index('/usr/bin/firefox-unwrapped') + 1:]
+
+    def test_a_file_the_browser_can_not_see_is_explained_and_not_called_missing(self):
+        # A double click on a page in Documents: the sandbox has no Documents, and Firefox said "File not found".
+        (self.home / 'Documents').mkdir()
+        (self.home / 'Downloads').mkdir()
+        page = self.home / 'Documents' / 'a <b>&\u202e #1%20.html'
+        page.write_text('x')
+        (self.home / 'Downloads' / 'link.html').symlink_to(page)
+        reason = 'it isn’t in your Downloads folder.'
+        name = 'a &lt;b&gt;&amp;? #1%20.html'
+        for arg in (page.as_uri(), 'file://localhost' + page.as_uri()[7:], str(page), (self.home / 'Downloads/link.html').as_uri(),
+                    str(self.home / 'Downloads/../Documents' / page.name)):
+            for before in ([], ['--new-window'], ['--private-window'], ['--private-session'], ['-P', 'work']):
+                for file in ('window', 'calls.jsonl'):
+                    (self.root / file).unlink(missing_ok=True)
+                result = self.run_wrapper(*before, arg)
+                self.assertEqual((result.returncode, result.stdout), (1, ''), (before, arg))
+                self.assertEqual(result.stderr, 'Firefox can’t open a file because ' + reason + '\n', 'the log names no file')
+                *look, text = self.window()
+                self.assertEqual(look, self.LOOK)
+                shown = 'link.html' if 'link.html' in arg else name
+                self.assertEqual(text, f'<b>Firefox can’t open “{shown}” because {reason}</b><br><br>Of your files, Firefox sees only that folder '
+                                       'and the files you pick in its own file dialog.<br><br>To open this one: copy it to Downloads. '
+                                       'Or open Firefox, press Ctrl+O and pick it.')
+        self.assertFalse((self.root / 'calls.jsonl').exists())
+        # The shell for tests, and a script, are not asked to click.
+        (self.root / 'window').unlink()
+        self.assertEqual(self.run_wrapper('--shell', '-c', str(page)).returncode, 0)
+        self.assertEqual(self.run_wrapper('--headless', '--new-tab', str(page)).returncode, 1)
+        self.assertEqual(self.window(), [])
+
+    def test_a_file_in_downloads_is_opened_by_the_name_the_browser_knows(self):
+        downloads = self.home / 'Downloads'
+        (downloads / 'sub').mkdir(parents=True)
+        page = downloads / 'sub' / 'a b%20#1.html'
+        page.write_text('x')
+        self.assertEqual(self.opened(page.as_uri() + '#part'), [page.as_uri() + '#part'])
+        self.assertEqual(self.opened(str(page)), [str(page)])
+        # From a terminal in that folder; the browser starts in the home folder.
+        self.assertEqual(self.opened(page.name, cwd=page.parent), [str(page)])
+        # The home folder by its other name, as in the image, where /home is a link.
+        other = self.root / 'other'
+        other.symlink_to(self.home)
+        self.assertEqual(self.opened((other / 'Downloads/sub' / page.name).as_uri()), [str(page)])
+
+    def test_a_file_in_the_folder_downloads_leads_to_is_opened_through_downloads(self):
+        folder = self.home / 'Files' / 'dl'
+        folder.mkdir(parents=True)
+        (folder / 'x.html').write_text('x')
+        (self.home / 'Downloads').symlink_to(folder)
+        self.assertEqual(self.opened((folder / 'x.html').as_uri()), [str(self.home / 'Downloads/x.html')])
+
+    def test_addresses_options_and_files_that_are_not_there_are_left_alone(self):
+        (self.home / 'example.org').mkdir()
+        (self.home / 'work').write_text('x')
+        gone = (self.home / 'gone.html').as_uri()
+        for args in (['https://example.org/a%20b?x=file:///etc/passwd#y'], ['example.org'], ['mailto:a@example.org'], [gone],
+                     ['-P', 'work'], ['--headless', '--screenshot', str(self.home / 'work'), 'about:blank'], ['file:///usr/share/doc'],
+                     ['file:///%00'], ['file:///'], ['file:///a\\x41%'], ['--ProfileManager'], []):
+            self.assertEqual(self.opened(*args, cwd=self.home), args)
+
     def test_saved_profile_is_bound_at_dot_mozilla_and_created_private(self):
         result = self.run_wrapper()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1687,6 +1754,22 @@ class LinkTypeTests(unittest.TestCase):
             self.assertEqual(apps.read_text(), '[Default Applications]\ntext/plain=e.desktop\n\n[Removed Associations]\n'
                              'x-scheme-handler/ssh=a.desktop;b.desktop;\nx-scheme-handler/vnd.libreoffice.command=d.desktop;\n')
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_office_links_that_open_a_document_from_a_server_lose_their_app(self):
+        # LibreOffice takes these five too ("ms-word:ofe|u|https://..."): the same thing as its own server links.
+        office = ['ms-word', 'ms-excel', 'ms-powerpoint', 'ms-visio', 'ms-access']
+        with tempfile.TemporaryDirectory() as folder:
+            cache, apps = Path(folder) / 'mimeinfo.cache', Path(folder) / 'mimeapps.list'
+            cache.write_text('[MIME Cache]\n' + ''.join(f'x-scheme-handler/{name}=libreoffice-startcenter.desktop;\n' for name in office)
+                             + 'x-scheme-handler/mailto=m.desktop;\n')
+            apps.write_text('[Default Applications]\n')
+            tool = Path(__file__).resolve().parents[1] / 'system' / 'nizho-link-types'
+            subprocess.run([sys.executable, '-I', str(tool), str(cache), str(apps)], check=True)
+            removed = apps.read_text().split('[Removed Associations]\n')[1].splitlines()
+            self.assertEqual(removed, [f'x-scheme-handler/{name}=libreoffice-startcenter.desktop;' for name in office])
+        wrapper = (Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox').read_text()
+        asked = re.search(r'^ASK_LINKS=\(([^)]*)\)', wrapper, re.M).group(1).split()
+        self.assertEqual(asked, list(runpy.run_path(str(tool))['TYPES']))
 
 
 class DesktopFileTests(unittest.TestCase):

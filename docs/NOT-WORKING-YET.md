@@ -10,6 +10,9 @@ not. This list is not complete.
 - **Hiding your user name on college or office Wi-Fi.** With PEAP or TTLS your user name is normally sent
   before the encrypted part, so people nearby can read it. Your password is not sent that way.
 - **`.deb` and AppImage files.** Nizho does not install them.
+- **Web pages saved outside Downloads** do not open in Firefox with a double click: Firefox sees no other folder of yours. A
+  window says so. Copy the file to Downloads, or pick it in Firefox with Ctrl+O. Checked by tests on a development computer,
+  not yet on Nizho.
 - **Importing from Windows or macOS** has no window; it is the `nizho-import` command.
 - **AirPlay speakers** are not found; Nizho does not look for them.
 - **Printers on the network** are found only on a network you marked as home. On every other network the
