@@ -87,6 +87,44 @@ function addDesktopClock(desk) {
     desk.addWidget(CLOCK, 16, 16, 160, 160);
 }
 
+// A screen seen for the first time gets Plasma's plain picture: org.kde.image with no picture saved. A picture anyone
+// chose is saved, so such a desktop was never touched.
+function neverChosen(desk) {
+    if (desk.wallpaperPlugin != 'org.kde.image') {
+        return false;
+    }
+    desk.currentConfigGroup = ['Wallpaper', 'org.kde.image', 'General'];
+    return String(desk.readConfig('Image', '')) == '';
+}
+
+// Such a screen takes the wallpaper of the main one (screen 0; if that is itself the new one, of the next).
+function takeTheMainWallpaper() {
+    var from = null, blank = [];
+    for (var s = 0; s < screenCount; s++) {
+        var desk = desktopOnScreen(s);
+        if (!desk) {
+            continue;
+        }
+        if (neverChosen(desk)) {
+            blank.push(desk);
+        } else if (!from) {
+            from = desk;
+        }
+    }
+    if (!from || !blank.length) {
+        return;
+    }
+    var plugin = from.wallpaperPlugin, group = ['Wallpaper', plugin, 'General'];
+    from.currentConfigGroup = group;
+    var settings = from.configKeys.map(function (key) { return [key, from.readConfig(key)]; });
+    blank.forEach(function (desk) {
+        desk.wallpaperPlugin = plugin;
+        desk.currentConfigGroup = group;
+        settings.forEach(function (one) { desk.writeConfig(one[0], one[1]); });
+        desk.reloadConfig();
+    });
+}
+
 // The object that holds a tray's entries: the tray itself on Plasma 6.7,
 // a separate containment named by SystrayContainmentId on older versions.
 function trayItems(tray) {
@@ -204,6 +242,10 @@ for (var i = 0; keepPanels && i < all.length; i++) {
         launcher = found[0].type;
         break;
     }
+}
+
+if (keepPanels) {
+    takeTheMainWallpaper();
 }
 
 // Each screen gets a bar once. The screen's desktop remembers it, so a bar

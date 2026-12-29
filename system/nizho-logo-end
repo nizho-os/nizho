@@ -4,13 +4,15 @@
 # desktop's) has its socket and a few seconds more to draw. If none comes, it ends the logo all the same.
 run=${NIZHO_RUN:-/run/user} plymouth=${NIZHO_PLYMOUTH:-/usr/bin/plymouth}
 end=$(($(date +%s) + ${NIZHO_WAIT:-60}))
+# With no Plymouth running there is no logo to end (SDDM started a second time): that is not a failure.
+end_logo() { "$plymouth" quit "$@" || ! "$plymouth" --ping; }
 while [ "$(date +%s)" -lt "$end" ]; do
     for s in "$run"/*/wayland-0; do
         [ -S "$s" ] || continue
         sleep "${NIZHO_SETTLE:-5}"
-        "$plymouth" quit --retain-splash
+        end_logo --retain-splash
         exit
     done
     sleep 0.5
 done
-exec "$plymouth" quit
+end_logo

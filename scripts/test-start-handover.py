@@ -98,5 +98,26 @@ class Script(unittest.TestCase):
         self.assertLess(took, 5)
 
 
+class NoLogo(unittest.TestCase):
+    """SDDM started a second time: the logo's daemon is gone, and ending it must not leave a failed unit."""
+
+    def code(self, plymouth):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "run").mkdir()
+            fake = d / "plymouth"
+            fake.write_text("#!/bin/sh\n" + plymouth)
+            fake.chmod(0o755)
+            return subprocess.run(["sh", str(SCRIPT)], timeout=20, capture_output=True,
+                                  env={"PATH": "/usr/bin:/bin", "NIZHO_RUN": str(d / "run"), "NIZHO_PLYMOUTH": str(fake),
+                                       "NIZHO_WAIT": "1", "NIZHO_SETTLE": "0"}).returncode
+
+    def test_no_daemon_is_no_failure(self):
+        self.assertEqual(self.code("exit 1\n"), 0)     # the real client: 1 for quit and for --ping when no daemon answers
+
+    def test_a_daemon_that_will_not_quit_still_is(self):
+        self.assertNotEqual(self.code('[ "$1" = --ping ]\n'), 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

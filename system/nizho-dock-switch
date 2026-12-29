@@ -204,9 +204,7 @@ should_run() {
     case ${1:-} in
         ribbon)
             [ "$(current)" = ribbon ] && ! fell_back || return 1
-            no_ribbon || return 0
-            sc --no-block start "$FALLBACK" >/dev/null 2>&1
-            return 1 ;;
+            if no_ribbon; then sc --no-block start "$FALLBACK" >/dev/null 2>&1; return 1; fi ;;
         classic) [ "$(current)" = classic ] || fell_back ;;
         *) return 2 ;;
     esac || return

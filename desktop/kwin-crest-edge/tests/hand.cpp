@@ -62,6 +62,11 @@ public Q_SLOTS:
         KWin::input()->pointer()->processButton(0x110, down ? KWin::PointerButtonState::Pressed : KWin::PointerButtonState::Released, now());
         KWin::input()->pointer()->processFrame();
     }
+    Q_SCRIPTABLE void RightButton(bool down)
+    {
+        KWin::input()->pointer()->processButton(0x111, down ? KWin::PointerButtonState::Pressed : KWin::PointerButtonState::Released, now());
+        KWin::input()->pointer()->processFrame();
+    }
     Q_SCRIPTABLE void Wheel()
     {
         KWin::input()->pointer()->processAxis(KWin::PointerAxis::Vertical, 15, 120, KWin::PointerAxisSource::Wheel, false, now());

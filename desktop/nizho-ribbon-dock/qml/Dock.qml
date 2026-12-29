@@ -912,6 +912,8 @@ Window {
         for (var g = 0; g < lay.gridDots.length; ++g) rows.push(lay.gridDots[g].slice(0, 4).concat([lay.gridDots[g][2] / 2, pal.ink]))
         allMarks = rows
     }
+    // the marks are painted from a list of rows that holds their colours: a new palette needs a new list
+    onPalChanged: collect()
     onLayChanged: collect()
     onViewChanged: collect()
     onStripXChanged: collect()

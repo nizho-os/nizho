@@ -43,8 +43,13 @@ const LEFT_OUT = '/usr/share/plasma/plasmoids/org.nizho.quicksettings/contents/l
 function configured(o, config) {
     o.config = config || {};
     o.currentConfigGroup = [];
-    o.readConfig = (k, d) => k in o.config ? o.config[k] : d;
-    o.writeConfig = (k, v) => { o.config[k] = Array.isArray(v) ? v.slice() : v; };
+    // A wallpaper's settings are kept apart, by plugin, as Plasma keeps them.
+    o.walls = {};
+    const box = () => o.currentConfigGroup[0] === 'Wallpaper' ? (o.walls[o.currentConfigGroup[1]] ||= {}) : o.config;
+    o.readConfig = (k, d) => k in box() ? box()[k] : d;
+    o.writeConfig = (k, v) => { box()[k] = Array.isArray(v) ? v.slice() : v; };
+    Object.defineProperty(o, 'configKeys', { get: () => Object.keys(box()) });
+    o.reloadConfig = () => {};
     return o;
 }
 let panels = [];
@@ -78,6 +83,10 @@ for (const bar of input.bars) {
     for (const type of bar.widgets)
         p.addWidget(type, type === 'org.kde.plasma.systemtray' ? JSON.parse(JSON.stringify(bar.tray)) : {});
 }
+
+(input.walls || []).forEach((w, s) => {
+    if (w) { desks[s].wallpaperPlugin = w[0]; desks[s].walls[w[0]] = Object.assign({}, w[1]); }
+});
 
 // before: what the caller puts in front of the script ("" for the global theme, which runs it as it is).
 function run(before) {
@@ -117,7 +126,7 @@ for (const step of input.steps) {
             .forEach(w => w.config.extraItems.push('org.kde.plasma.networkmanagement')));
     }
     // A copy: the settings of a tray are one object that the next step changes.
-    out.push(JSON.parse(JSON.stringify(input.askDesktop ? desks.map(d => ({ widgets: d.list.map(w => [w.type, w.place || null]), config: d.config })) : state())));
+    out.push(JSON.parse(JSON.stringify(input.askWalls ? desks.map(d => [d.wallpaperPlugin, d.walls[d.wallpaperPlugin] || {}]) : input.askDesktop ? desks.map(d => ({ widgets: d.list.map(w => [w.type, w.place || null]), config: d.config })) : state())));
 }
 console.log(JSON.stringify(out));
 """
@@ -310,6 +319,35 @@ class Layout(unittest.TestCase):
         tray = today_tray(disabledStatusNotifiers=[NOTE])
         [panel] = run(["login"], [bar(widgets=widgets, tray=tray)])[0]
         self.assertEqual(panel["tray"]["disabledStatusNotifiers"], [NOTE])
+
+
+class AScreenSeenForTheFirstTime(unittest.TestCase):
+    """It comes with Plasma's plain picture (no picture of its own saved) and takes the main screen's wallpaper."""
+
+    RIBBON = ["com.github.zzag.dynamic", {"Image": "file:///r.avif", "NizhoDefault": "file:///r.avif", "FillMode": 2,
+                                          "ManualLatitude": 12.5, "ManualLongitude": 80.25}]
+    OWN = ["org.kde.image", {"Image": "file:///home/u/own.png"}]
+    NEW = ["org.kde.image", {}]
+
+    def walls(self, *walls, step="login"):
+        out = run([step], [bar()] if step == "login" else [], screens=len(walls), walls=list(walls), askWalls=True)
+        return out[0]
+
+    def test_it_takes_the_main_screens(self):
+        self.assertEqual(self.walls(self.RIBBON, self.NEW, self.NEW), [self.RIBBON] * 3)
+
+    def test_a_picture_the_person_chose_for_a_screen_stays(self):
+        self.assertEqual(self.walls(self.RIBBON, self.OWN), [self.RIBBON, self.OWN])
+        self.assertEqual(self.walls(self.RIBBON, ["org.kde.color", {}]), [self.RIBBON, ["org.kde.color", {}]])
+
+    def test_the_main_screens_own_picture_goes_along_too(self):
+        self.assertEqual(self.walls(self.OWN, self.NEW), [self.OWN, self.OWN])
+
+    def test_a_new_screen_that_became_the_main_one_takes_the_others(self):
+        self.assertEqual(self.walls(self.NEW, self.OWN), [self.OWN, self.OWN])
+
+    def test_nothing_to_take_from_changes_nothing(self):
+        self.assertEqual(self.walls(self.NEW, self.NEW), [self.NEW, self.NEW])
 
 
 class TheMiddleOfTheBar(unittest.TestCase):

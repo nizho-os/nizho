@@ -14,6 +14,8 @@ import re
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -292,6 +294,33 @@ class DockSwitch(unittest.TestCase):
         self.sw("classic")
         self.assertNotEqual(self.sw("should-run", "ribbon").returncode, 0)
         self.assertEqual(self.sw("should-run", "classic").returncode, 0)
+
+    def sign_in_with_a_bar(self, which, shows_after=None):
+        """should-run at sign-in: plasmashell is up, its saved bar has the Nizho name, which shows later or never."""
+        (self.home / ".config/plasma-org.kde.plasma.desktop-appletsrc").write_text("plugin=org.nizho.brand\n")
+        mark = self.run / "nizho-bar-shown.ini"
+        mark.unlink(missing_ok=True)
+        st = self.fake_state(); st["active"] = {"plasma-plasmashell.service": True}; self.fake.write_text(json.dumps(st))
+        bar = threading.Timer(shows_after, mark.write_text, [""]) if shows_after else None
+        if bar:
+            bar.start()
+        began = time.monotonic()
+        code = self.sw("should-run", which).returncode
+        return code, time.monotonic() - began
+
+    def test_both_docks_wait_for_the_top_bar(self):
+        for which in ("classic", "ribbon"):
+            self.sw(which)
+            code, took = self.sign_in_with_a_bar(which, shows_after=1.0)
+            self.assertEqual(code, 0, which)
+            self.assertGreaterEqual(took, 0.9, which + " did not wait for the bar")
+            self.assertLess(took, 4, which)
+
+    def test_a_bar_that_never_comes_does_not_keep_the_ribbon_away(self):
+        self.sw("ribbon")
+        code, took = self.sign_in_with_a_bar("ribbon")
+        self.assertEqual(code, 0)
+        self.assertTrue(7 < took < 14, took)
 
 
 if __name__ == "__main__":
