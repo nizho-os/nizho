@@ -13,7 +13,7 @@ import re
 import shlex
 import sys
 
-NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")  # \Z: $ would let a newline at the end through
 RESERVED = {
     "root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news",
     "uucp", "proxy", "nobody", "adm", "wheel", "sudo", "admin", "sshd", "polkit",

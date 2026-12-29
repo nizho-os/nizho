@@ -51,7 +51,8 @@ STAGES = ("image", "create", "packages", "export", "done")
 
 OK, FAILED, BAD_ARGS, DECLINED, TERMINATED = 0, 1, 2, 3, 143
 
-PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+# \Z, not $: $ also matches before a newline at the end.
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
 DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
 # Host tools such as `nizho` start with "python3". Exporting the container's python3 would replace it, and an

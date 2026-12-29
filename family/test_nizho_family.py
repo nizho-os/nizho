@@ -29,7 +29,7 @@ class Validation(unittest.TestCase):
 
     def test_bad_names(self):
         for n in ["", "1kid", "-kid", "Kid", "kid_x", "kid name", "kid-", "x" * 33,
-                  "root", "wheel", "sudo", "nobody", "systemd-resolve", "a;b", "$(id)"]:
+                  "root", "wheel", "sudo", "nobody", "systemd-resolve", "a;b", "$(id)", "mia\n"]:
             with self.assertRaises(nf.Fail, msg=n):
                 nf.check_name(n)
 

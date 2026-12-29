@@ -18,12 +18,19 @@
 #   A transient timer is lost on restart, so nizho-remote-login-resume.service runs "resume" at every boot before
 #   sshd starts: past the time it turns remote login off, otherwise it starts the timer again for the time that
 #   is left. More than an hour left means the clock went back; the time cannot be trusted, so it turns off.
+# Off also signs out who is signed in. Stopping sshd.service leaves them (the unit has KillMode=process), and the
+#   firewall lets a connection that is already there go on. So every way to "off" (the switch, the hour, a failed
+#   "on") first ends sshd with all its own processes (systemctl kill: a connection without a session, as "ssh -N"
+#   makes for a tunnel, is one of them) and asks logind to end each session that came in through sshd, last of
+#   all. Not covered: a program such a person left running outside their session (systemd-run --user, lingering)
+#   runs on as that account.
 #
 # Ordering, as in nizho-phone-link: the flag says "on" only after everything else is in place, and "off" clears
 # the flag first, so a crash in between never leaves something open that the flag vouches for.
 #
 # Tests: NIZHO_REMOTE_LOGIN_TEST=1 allows running unprivileged and honours NIZHO_REMOTE_LOGIN_STATE,
-# NIZHO_REMOTE_LOGIN_DROPIN, NIZHO_REMOTE_LOGIN_OFFAT, NIZHO_REMOTE_LOGIN_NOW, NIZHO_REMOTE_LOGIN_KEYS, NIZHO_FIREWALL_CMD, NIZHO_SYSTEMCTL, NIZHO_SYSTEMD_RUN and NIZHO_SSHD.
+# NIZHO_REMOTE_LOGIN_DROPIN, NIZHO_REMOTE_LOGIN_OFFAT, NIZHO_REMOTE_LOGIN_NOW, NIZHO_REMOTE_LOGIN_KEYS, NIZHO_FIREWALL_CMD, NIZHO_SYSTEMCTL, NIZHO_SYSTEMD_RUN,
+# NIZHO_LOGINCTL and NIZHO_SSHD.
 # Without that variable all are ignored.
 
 ZONE=nizho-home
@@ -33,6 +40,7 @@ DROPIN=/etc/ssh/sshd_config.d/10-nizho-remote-login.conf
 FW=firewall-cmd
 SYSTEMCTL=systemctl
 SYSTEMD_RUN=systemd-run
+LOGINCTL=loginctl
 SSHD=/usr/sbin/sshd
 TIMER=nizho-remote-login-off
 OFFAT=/etc/nizho/remote-login-off-at
@@ -49,6 +57,8 @@ if [ "${NIZHO_REMOTE_LOGIN_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     FW=${NIZHO_FIREWALL_CMD:-$FW}
     SYSTEMCTL=${NIZHO_SYSTEMCTL:-$SYSTEMCTL}
     SYSTEMD_RUN=${NIZHO_SYSTEMD_RUN:-$SYSTEMD_RUN}
+    # Never the real one in a test: it would sign real people out.
+    LOGINCTL=${NIZHO_LOGINCTL:-false}
     SSHD=${NIZHO_SSHD:-$SSHD}
 elif [ "$(id -u)" != 0 ]; then
     echo "nizho-remote-login: must run as root (use pkexec)" >&2
@@ -77,12 +87,35 @@ atomic_write() { # path content mode
 
 fw() { "$FW" "$@" --zone=$ZONE >/dev/null 2>&1; }
 
+# Ends every session that came in through sshd. 0 when none is left. Before logind runs there is none to end;
+# a running logind that does not give its list leaves it unknown, which is 1.
+end_sessions() {
+    left=0
+    if ! list=$("$LOGINCTL" list-sessions --no-legend 2>/dev/null); then
+        ! "$SYSTEMCTL" is-active --quiet systemd-logind
+        return
+    fi
+    for id in $(printf '%s\n' "$list" | while read -r one _; do echo "$one"; done); do
+        case $id in *[!A-Za-z0-9_-]*) continue ;; esac
+        [ "$("$LOGINCTL" show-session "$id" -p Service --value 2>/dev/null)" = sshd ] || continue
+        "$LOGINCTL" terminate-session "$id" >/dev/null 2>&1 || left=1
+    done
+    return $left
+}
+
+# Stops sshd for good. The kill comes first and fails when sshd does not run: that is not an error.
+stop_server() {
+    "$SYSTEMCTL" kill sshd.service >/dev/null 2>&1
+    "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1
+}
+
 close_everything() {
     "$SYSTEMCTL" stop "$TIMER.timer" >/dev/null 2>&1
     fw --permanent --remove-service=$SERVICE
     fw --remove-service=$SERVICE
-    "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1
+    stop_server
     rm -f "$DROPIN" "$OFFAT"
+    end_sessions
 }
 
 # A failed "on": the flag first, then everything else, also when remote login was on before.
@@ -127,12 +160,15 @@ do_off() {
     rm -f "$STATE" || die "could not remove $STATE; nothing was changed"
     "$SYSTEMCTL" stop "$TIMER.timer" >/dev/null 2>&1
     rm -f "$OFFAT"
-    bad=0
+    bad=0 signed_in=0
     fw --permanent --remove-service=$SERVICE || bad=1
     fw --remove-service=$SERVICE || bad=1
-    "$SYSTEMCTL" disable --now sshd.service >/dev/null 2>&1 || bad=1
+    stop_server || bad=1
     rm -f "$DROPIN" || bad=1
+    # Last: when this was started from such a session, it ends here too.
+    end_sessions || signed_in=1
     [ $bad = 0 ] || die "remote login is off, but something could not be undone; Nizho closes the port on its next check"
+    [ $signed_in = 0 ] || die "remote login is off, but somebody who signed in before could not be signed out; restart this computer to be sure"
 }
 
 do_status() {

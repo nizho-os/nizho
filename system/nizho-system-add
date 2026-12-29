@@ -27,7 +27,8 @@ import subprocess
 import sys
 import tempfile
 
-PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+# \Z, not $: $ also matches before a newline at the end.
+PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
 RPM_MAGIC = b"\xed\xab\xee\xdb"
 COPY_DIR = "/var/lib/nizho-system-add"
 RPM_OSTREE = "/usr/bin/rpm-ostree"

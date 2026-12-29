@@ -44,6 +44,7 @@ trait Nizhod {
     fn forget(&self, id: &str, dev: &str) -> zbus::Result<()>;
     #[zbus(allow_interactive_auth)]
     fn close_ports(&self) -> zbus::Result<()>;
+    #[zbus(allow_interactive_auth)]
     fn open_ports(&self) -> zbus::Result<()>;
     #[zbus(allow_interactive_auth)]
     fn keep_open(&self, ports: &[String]) -> zbus::Result<()>;

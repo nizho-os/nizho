@@ -115,6 +115,11 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertEqual(self.calls(), [])
 
+    def test_a_name_with_a_newline_at_its_end_is_refused(self):
+        for bad in (["install", "htop\n"], ["uninstall", "htop\n"], ["install", "htop", "vim\n"], ["install", "\n"]):
+            self.assertEqual(self.run_helper(*bad).returncode, 2, bad)
+        self.assertEqual(self.calls(), [])
+
 
 class PolicyTest(unittest.TestCase):
     def test_every_use_asks_for_an_administrator_and_nothing_is_cached(self):

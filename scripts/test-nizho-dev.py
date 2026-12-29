@@ -408,7 +408,7 @@ class LanguageTest(Prepared):
 
 class AddRemoveTest(Prepared):
     def test_rejects_names_that_are_not_plain(self):
-        for bad in ("-y", "--best", "a b", "a;b", "$(x)", "../x", "a\nb"):
+        for bad in ("-y", "--best", "a b", "a;b", "$(x)", "../x", "a\nb", "foo\n"):
             result = self.env.run("add", bad)
             self.assertEqual(result.returncode, 2, bad)
         self.assertEqual(self.env.calls(), [])

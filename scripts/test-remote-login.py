@@ -34,11 +34,13 @@ case $me in
     case "$*" in
       "enable --now sshd.service") touch "$d/sshd-enabled" "$d/sshd-active" ;;
       "disable --now sshd.service") rm -f "$d/sshd-enabled" "$d/sshd-active" ;;
+      "kill sshd.service") [ -e "$d/sshd-active" ] || exit 1; rm -f "$d/tunnel" ;;
       "reload sshd.service") ;;
       "start sshd-keygen.target") touch "$d/hostkeys"
         if [ -n "${FAKE_EMPTY_KEY:-}" ]; then : > "$d/ssh_host_ed25519_key"; else echo key > "$d/ssh_host_ed25519_key"; fi ;;
       "stop nizho-remote-login-off.timer") rm -f "$d/timer" ;;
       "is-active --quiet nizho-remote-login-off.timer") [ -e "$d/timer" ] ;;
+      "is-active --quiet systemd-logind") [ -z "${FAKE_AT_BOOT:-}" ] ;;
       *) exit 2 ;;
     esac ;;
   systemd-run)
@@ -47,6 +49,15 @@ case $me in
     fi
     touch "$d/timer" ;;
   sshd) [ "$*" = "-t" ] || exit 2; [ -e "$d/hostkeys" ] ;;
+  loginctl)
+    touch "$d/sessions"
+    case $1 in
+      list-sessions) while read -r id service; do echo "$id 1000 mala - pts/0"; done < "$d/sessions" ;;
+      show-session) [ "$3 $4 $5" = "-p Service --value" ] || exit 2
+        while read -r id service; do [ "$id" = "$2" ] && echo "$service"; done < "$d/sessions" ;;
+      terminate-session) grep -v "^$2 " "$d/sessions" > "$d/sessions.n"; mv "$d/sessions.n" "$d/sessions" ;;
+      *) exit 2 ;;
+    esac ;;
 esac
 '''
 
@@ -55,7 +66,7 @@ class RemoteLogin(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="nizho-remote-login-test-")
         self.dir = Path(self._tmp.name)
-        for name in ("firewall-cmd", "systemctl", "systemd-run", "sshd"):
+        for name in ("firewall-cmd", "systemctl", "systemd-run", "sshd", "loginctl"):
             f = self.dir / name
             f.write_text(FAKE)
             f.chmod(f.stat().st_mode | stat.S_IXUSR)
@@ -72,7 +83,8 @@ class RemoteLogin(unittest.TestCase):
              "NIZHO_REMOTE_LOGIN_STATE": str(self.state), "NIZHO_REMOTE_LOGIN_DROPIN": str(self.dropin),
              "NIZHO_REMOTE_LOGIN_OFFAT": str(self.offat), "NIZHO_REMOTE_LOGIN_NOW": "1000000", "NIZHO_REMOTE_LOGIN_KEYS": str(d),
              "NIZHO_FIREWALL_CMD": str(d / "firewall-cmd"), "NIZHO_SYSTEMCTL": str(d / "systemctl"),
-             "NIZHO_SYSTEMD_RUN": str(d / "systemd-run"), "NIZHO_SSHD": str(d / "sshd"), **env}
+             "NIZHO_SYSTEMD_RUN": str(d / "systemd-run"), "NIZHO_SSHD": str(d / "sshd"),
+             "NIZHO_LOGINCTL": str(d / "loginctl"), **env}
         return subprocess.run(["sh", str(HELPER), *args], env=e, capture_output=True, text=True)
 
     def services(self, which):
@@ -80,6 +92,7 @@ class RemoteLogin(unittest.TestCase):
         return p.read_text().split() if p.exists() else []
 
     def assert_closed(self):
+        self.assertFalse((self.dir / "tunnel").exists(), "a connection without a session went on")
         self.assertFalse(self.state.exists())
         self.assertEqual(self.services("runtime"), [])
         self.assertEqual(self.services("permanent"), [])
@@ -87,6 +100,73 @@ class RemoteLogin(unittest.TestCase):
         self.assertFalse((self.dir / "sshd-enabled").exists())
         self.assertFalse(self.dropin.exists())
         self.assertFalse(self.offat.exists())
+
+    def sessions(self):
+        return (self.dir / "sessions").read_text().split("\n")[:-1]
+
+    def test_off_signs_out_who_came_in_through_ssh_and_nobody_else(self):
+        # sshd.service has KillMode=process, so stopping it leaves these; the desktop and a console stay.
+        self.run_helper("on")
+        (self.dir / "sessions").write_text("2 sddm\n7 sshd\nc3 login\n12 sshd\n")
+        r = self.run_helper("off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sessions(), ["2 sddm", "c3 login"])
+        self.assert_closed()
+        log = (self.dir / "log").read_text().splitlines()
+        self.assertLess(log.index("systemctl disable --now sshd.service"), log.index("loginctl terminate-session 7"),
+                        "nobody new can come in while the old ones are signed out")
+
+    def test_off_ends_a_connection_that_has_no_session(self):
+        # "ssh -N -D" signs nobody in, so logind knows no session: the connection is a process of sshd.service.
+        self.run_helper("on")
+        (self.dir / "tunnel").write_text("")
+        r = self.run_helper("off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_closed()
+        log = (self.dir / "log").read_text().splitlines()
+        self.assertLess(log.index("systemctl kill sshd.service"), log.index("systemctl disable --now sshd.service"))
+        # Off when it is off already: nothing to kill, and that is no failure.
+        self.assertEqual(self.run_helper("off").returncode, 0)
+
+    def test_the_hour_ending_signs_them_out_too(self):
+        self.run_helper("on", "1h")
+        (self.dir / "sessions").write_text("7 sshd\n")
+        r = self.run_helper("resume", NIZHO_REMOTE_LOGIN_NOW="1003601")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sessions(), [])
+        self.assert_closed()
+
+    def test_a_failed_on_signs_them_out_as_well(self):
+        self.run_helper("on")
+        (self.dir / "sessions").write_text("7 sshd\n2 sddm\n")
+        r = self.run_helper("on", "passwords", FAKE_FAIL="--add-service=ssh")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.sessions(), ["2 sddm"])
+        self.assert_closed()
+
+    def test_off_says_so_when_somebody_could_not_be_signed_out(self):
+        self.run_helper("on")
+        (self.dir / "sessions").write_text("7 sshd\n")
+        r = self.run_helper("off", FAKE_FAIL="terminate-session")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not be signed out", r.stderr)
+        self.assert_closed()
+
+    def test_off_says_so_when_logind_runs_and_does_not_give_its_list(self):
+        self.run_helper("on")
+        (self.dir / "sessions").write_text("7 sshd\n")
+        r = self.run_helper("off", FAKE_FAIL="list-sessions")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not be signed out", r.stderr)
+        self.assert_closed()
+
+    def test_off_works_before_logind_answers_and_names_no_real_program_in_a_test(self):
+        self.run_helper("on")
+        r = self.run_helper("off", FAKE_FAIL="list-sessions", FAKE_AT_BOOT="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_closed()
+        text = HELPER.read_text()
+        self.assertIn("LOGINCTL=${NIZHO_LOGINCTL:-false}", text)
 
     def test_on_opens_ssh_at_home_with_keys_only(self):
         r = self.run_helper("on")
