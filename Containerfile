@@ -152,6 +152,8 @@ COPY system/nizho-home-network /usr/libexec/nizho-home-network
 COPY system/polkit/org.nizho.home-network.policy /usr/share/polkit-1/actions/org.nizho.home-network.policy
 COPY system/nizho-remote-login /usr/libexec/nizho-remote-login
 COPY system/polkit/org.nizho.remote-login.policy /usr/share/polkit-1/actions/org.nizho.remote-login.policy
+# NetworkManager runs this when a connection comes up (in no-wait.d, linked below, so no other script waits for it).
+COPY system/NetworkManager/70-nizho-recheck /usr/lib/NetworkManager/dispatcher.d/no-wait.d/70-nizho-recheck
 COPY system/nizho-stale-trigger-check /usr/libexec/nizho-stale-trigger-check
 COPY system/nizho-kalendarac-if-used /usr/libexec/nizho-kalendarac-if-used
 # Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
@@ -950,6 +952,9 @@ RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     test ! -e /etc/xdg/autostart/org.freedesktop.problems.applet.desktop && \
     rpm -q plasma-workspace plasma-drkonqi gdb-headless setroubleshoot-server kmail korganizer >/dev/null
 COPY --from=files / /
+RUN chmod 755 /usr/lib/NetworkManager/dispatcher.d/no-wait.d/70-nizho-recheck && \
+    ln -s no-wait.d/70-nizho-recheck /usr/lib/NetworkManager/dispatcher.d/70-nizho-recheck && \
+    test -x /usr/lib/NetworkManager/dispatcher.d/70-nizho-recheck && test -x /usr/bin/busctl
 # Fedora starts the calendar reminder daemon at every sign-in, and it brings up Akonadi and its database
 # (about 260 MiB). Run it through a script that starts it only for people who have used KMail, KOrganizer
 # or Kontact. The build fails if the entry's Exec= line is not the one expected.

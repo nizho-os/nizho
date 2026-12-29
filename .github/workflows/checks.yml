@@ -91,6 +91,8 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "system/systemd/meeting-gate/**"
   pull_request:
     paths:
@@ -182,6 +184,8 @@ on:
       - "scripts/test-meeting-wait.py"
       - "scripts/test-meeting-agent.sh"
       - "system/systemd/nizho-meeting.service"
+      - "system/NetworkManager/70-nizho-recheck"
+      - "scripts/test-dns-recheck.py"
       - "system/systemd/meeting-gate/**"
   workflow_dispatch:
 
@@ -259,6 +263,8 @@ jobs:
         run: sh -n system/nizho-phone-link system/nizho-home-network system/nizho-remote-login && python3 -I scripts/test-phone-link.py && python3 -I scripts/test-home-network.py && python3 -I scripts/test-remote-login.py
       - name: Test that the calendar reminder starts only for KMail, KOrganizer or Kontact users
         run: shellcheck system/nizho-kalendarac-if-used && sh -n system/nizho-kalendarac-if-used && python3 -I scripts/test-kalendarac-if-used.py
+      - name: Test the script that asks nizhod for a DNS check when a network comes up
+        run: shellcheck system/NetworkManager/70-nizho-recheck && python3 -I scripts/test-dns-recheck.py
       - name: Test the wallpaper helper's arguments and the place it picks from the time zone
         run: bash -n system/nizho-wallpaper && python3 -I scripts/test-nizho-wallpaper.py
       - name: Check the udev rule that starts ModemManager when a modem appears

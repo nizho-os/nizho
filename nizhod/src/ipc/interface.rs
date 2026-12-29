@@ -10,6 +10,8 @@ pub struct NizhodIface {
     pub enforcement_lock: Arc<tokio::sync::Mutex<()>>,
     pub state:     SharedState,
     pub enforcers: Arc<Vec<Box<dyn AsyncEnforcer>>>,
+    /// Wakes the DNS check in recheck.rs.
+    pub recheck:   Arc<tokio::sync::Notify>,
 }
 
 #[interface(name = "org.nizho.nizhod")]
@@ -76,6 +78,19 @@ impl NizhodIface {
     }
 
     // — Methods —
+
+    /// A network came up: check the DNS setting now. For root only (the bus policy refuses
+    /// everybody else, and so does this). It takes nothing from the caller and returns at once;
+    /// how often the check then runs is bounded in recheck.rs.
+    async fn recheck(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<()> {
+        super::authorization::root_only(conn, &header).await?;
+        self.recheck.notify_one();
+        Ok(())
+    }
 
     async fn enforce_all(
         &self,
