@@ -79,6 +79,9 @@ private slots:
         const QString tamil = QStringLiteral("நிலா שלום مرحبا");
         QCOMPARE(Media::clean(tamil), tamil);
         QCOMPARE(Media::clean(QStringLiteral("   ")), QString());
+        // Nothing that can be seen: a title of these is no title, and the player's name is shown.
+        QCOMPARE(Media::clean(QStringLiteral("\u3164\u115f\u1160\uffa0\u2060\u2064\u00ad\ufffc\u2800\U000e0041\U000e007f")), QString());
+        QCOMPARE(Media::clean(QStringLiteral("a\u2060b\u206ec\u00add\U000e0041e \U0001f3b5")), QStringLiteral("abcde \U0001f3b5"));
     }
     // a browser may give a live stream a length of years: no length then, and no line that would creep along
     void lengths()
@@ -481,6 +484,38 @@ private slots:
         for (const char *odd : {"", "[]", "{", R"({"since":0,"uses":[]})", R"({"since":-4})", R"({"since":"x"})"}) QVERIFY(Media::usesFrom(odd, true).isEmpty());
         QVERIFY(Media::usesFrom(QString(600 << 10, ' ') + text, true).isEmpty());
     }
+    // The switch holds eight; a player beyond that is heard all the same, and the one that plays is in it.
+    void manyPlayers()
+    {
+        Media media;
+        dotsFine(media);
+        const auto named = [&] {
+            QStringList out;
+            for (const QVariant &v : media.players()) out << v.toMap().value(QStringLiteral("name")).toString() + (v.toMap().value(QStringLiteral("current")).toBool() ? "*" : "");
+            return out.join(QLatin1Char(' '));
+        };
+        for (int i = 1; i <= 9; ++i) media.testPlayer(QStringLiteral("p%1").arg(i), QStringLiteral("Paused"));
+        media.testPlayer(QStringLiteral("p9"), QStringLiteral("Playing"));
+        QVERIFY(media.playing());
+        QCOMPARE(media.players().size(), 8);
+        QVERIFY2(named().contains(QStringLiteral("p9*")), qPrintable(named()));
+        // one that was there first and starts later takes over, and the one that played before stays near
+        media.testPlayer(QStringLiteral("p9"), QStringLiteral("Paused"));
+        media.testPlayer(QStringLiteral("p8"), QStringLiteral("Playing"));
+        QVERIFY2(named().contains(QStringLiteral("p8*")) && named().contains(QStringLiteral("p9")), qPrintable(named()));
+        // all of them playing: still eight, with the one shown
+        for (int i = 1; i <= 12; ++i) media.testPlayer(QStringLiteral("p%1").arg(i), QStringLiteral("Playing"));
+        QCOMPARE(media.players().size(), 8);
+        QVERIFY2(named().contains(QStringLiteral("p12*")), qPrintable(named()));
+        // the chosen one stays in the switch, however long ago it began
+        media.select(QStringLiteral("org.mpris.MediaPlayer2.p1"));
+        QVERIFY2(named().contains(QStringLiteral("p1*")), qPrintable(named()));
+        // and a flood of names is not all kept
+        for (int i = 0; i < 200; ++i) media.testPlayer(QStringLiteral("x%1").arg(i), QStringLiteral("Playing"));
+        QVERIFY(media.findChildren<MediaPlayer *>().size() <= 64);
+        QCOMPARE(media.players().size(), 8);
+    }
+
     void whatWasUsedIsHeard()
     {
         Media media;

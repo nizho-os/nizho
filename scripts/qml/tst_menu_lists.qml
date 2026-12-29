@@ -118,6 +118,35 @@ TestCase {
         verify(words(page).indexOf("The clipboard history is empty.") >= 0)
     }
 
+    // The first entry is marked only while it is what Paste gives.
+    function test_clipboard_mark() {
+        var menu = open("clipboard"), page = menu.pageItem
+        var first = all(page, "clip")[0]
+        function marked() { return [first.checked, first.button.Accessible.description] }
+        function ticks() { return all(page, "mark").length }
+        compare(marked(), [true, "On the clipboard now"]); compare(ticks(), 1)
+        // a password was copied last: the history does not list it, so nothing listed is on the clipboard
+        menu.clips.selection.formats = ["text/plain", "UTF8_STRING", "x-kde-passwordManagerHint"]
+        compare(marked(), [false, ""]); compare(ticks(), 0)
+        // a picture from a browser, which the history does not keep: the text above is not it
+        menu.clips.selection.formats = ["text/html", "image/png"]
+        compare(marked(), [false, ""]); compare(ticks(), 0)
+        menu.clips.selection.formats = []
+        compare(marked(), [false, ""]); compare(ticks(), 0)
+        menu.clips.selection.formats = ["text/plain;charset=utf-8"]
+        compare(marked(), [true, "On the clipboard now"]); compare(ticks(), 1)
+        menu.clips.model.move(1, 0, 1)      // an address, copied as files
+        first = all(page, "clip")[0]
+        menu.clips.selection.formats = ["text/uri-list"]
+        compare(marked(), [true, "On the clipboard now"]); compare(ticks(), 1)
+        menu.clips.model.move(2, 0, 1)      // a picture the history keeps
+        first = all(page, "clip")[0]
+        compare(first.iconName, "image")
+        compare(marked(), [false, ""]); compare(ticks(), 0)
+        menu.clips.selection.formats = ["image/png"]
+        compare(marked(), [true, "On the clipboard now"]); compare(ticks(), 1)
+    }
+
     function test_without_the_modules_they_say_so() {
         var menu = createTemporaryObject(menuC, test)
         menu.open("notifications")

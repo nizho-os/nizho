@@ -168,6 +168,18 @@ class DockStart(unittest.TestCase):
         shipped = (Path(SCRIPT).parent / "appearance.conf").read_text()
         self.assertIn("[TaskManager]\ncurrentDesktopTasksOnly=true\n", shipped)
 
+    def test_a_file_left_empty_by_a_power_cut_is_filled_again(self):
+        # Without its settings Crystal Dock would show its own first pins and look for its own updates.
+        conf = self.account("org.kde.kcalc")
+        conf.write_text("")
+        look = conf.with_name("appearance.conf")
+        look.write_text("[General]\nminIconSize=64\n")
+        (self.home / ".config/nizho-look").write_text("light\n")
+        self.start()
+        self.assertIn("org.nizho.settings", self.launchers(conf))
+        self.assertIn("minIconSize=64", look.read_text(), "the file that was whole stays the person's own")
+        self.assertNotIn("backgroundColor2D", "".join(l for l in self.writes.read_text().splitlines() if "/KDE/" in l))
+
     def test_a_new_account_is_seeded_with_the_current_names(self):
         self.start()
         self.assertEqual(self.launchers(self.home / ".config/crystal-dock/KDE/panel_1.conf"),

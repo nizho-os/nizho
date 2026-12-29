@@ -149,6 +149,7 @@ public:
     bool dotsInMiddle(const QString &screen) const { return dotsKinds > 0 && dotsMiddle.contains(screen); }
 #ifdef CREST_TEST_HOOKS
     void testShow(const QString &title, const QString &artist, const QString &artUrl);   // a player without a bus
+    void testPlayer(const QString &who, const QString &status);        // one that came over the bus, and what it does
     void testDots(bool there, bool answered, const QString &state, const QString &captures);   // dots without a bus
     void testCalm(int ms) { calmMs = ms; }
     void testDotsSignal(const QVariantMap &changed) { privacyChanged(QStringLiteral(CREST_PRIVACY_BUS), changed, {}); }

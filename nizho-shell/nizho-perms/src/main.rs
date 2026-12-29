@@ -110,6 +110,7 @@ fn build_app_list_page(nav: &adw::NavigationView) -> gtk4::Widget {
 
     for (id, name) in &apps {
         let row = adw::ActionRow::new();
+        row.set_use_markup(false); // an app chooses its own name
         row.set_title(name);
         row.set_subtitle(id);
         row.set_activatable(true);
@@ -169,6 +170,7 @@ fn build_perm_page(app_id: &str, app_name: &str) -> gtk4::Widget {
     header_group.set_margin_bottom(4);
 
     let header_row = adw::ActionRow::new();
+    header_row.set_use_markup(false);
     header_row.set_title(&app_name);
     header_row.set_subtitle(&app_id);
     let app_icon = gtk4::Image::from_icon_name("application-x-executable-symbolic");

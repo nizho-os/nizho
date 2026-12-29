@@ -1,4 +1,4 @@
-// Clipboard: what was copied, newest first; the first is what Paste gives. Pressing an older one puts it
+// Clipboard: what was copied, newest first; the first is marked while it is what Paste gives. Pressing an older one puts it
 // back on the clipboard. The list and what it keeps are Klipper's.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -38,6 +38,8 @@ Page {
             readonly property bool picture: !!page.clips && page.clips.isPicture(model)
             readonly property var size: page.clips ? page.clips.size(model) : undefined
 
+            readonly property bool held: index === 0 && !!page.clips && page.clips.holds(model.type)
+
             objectName: "clip"
             visible: index < 20
             t: page.t
@@ -46,10 +48,10 @@ Page {
             title: !picture ? (page.clips ? page.clips.text(model) : "")
                    : size ? i18n("Picture, %1 x %2", size.width, size.height) : i18n("Picture")
             pressable: true
-            checked: index === 0
-            button.Accessible.description: index === 0 ? i18n("On the clipboard now") : ""
+            checked: held
+            button.Accessible.description: held ? i18n("On the clipboard now") : ""
             onClicked: page.clips.use(page.clips.id(model))
-            Icon { visible: index === 0; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 18; color: page.t.hi }
+            Icon { objectName: "mark"; visible: held; anchors.verticalCenter: parent.verticalCenter; name: "check"; size: 18; color: page.t.hi }
         }
     }
 }

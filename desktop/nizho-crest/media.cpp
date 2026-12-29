@@ -36,7 +36,8 @@ static const QString PROPS = QStringLiteral("org.freedesktop.DBus.Properties");
 static const QString PRIVACY = QStringLiteral(CREST_PRIVACY_BUS);
 static const QString PRIVACY_PATH = QStringLiteral(CREST_PRIVACY_PATH);
 
-constexpr int MAX_PLAYERS = 8;
+constexpr int MAX_PLAYERS = 8;                 // offered in the switch
+constexpr int MAX_WATCHED = 64;                // listened to: any of them can be the one that plays
 constexpr int MAX_TEXT = 200;                  // characters kept of a title or an artist
 constexpr qint64 MAX_ART_BYTES = 8 << 20;
 // A PNG is decoded whole before it is made smaller: 3000 a side is 34 MiB for a moment (6000 was
@@ -228,13 +229,17 @@ void MediaPlayer::apply(const QVariantMap &p)
 QString Media::clean(const QString &s, int most)
 {
     QString out;
-    for (const QChar c : s.left(qsizetype(most) * 4)) {
+    const QString in = s.left(qsizetype(most) * 4);
+    for (qsizetype i = 0; i < in.size(); ++i) {
+        const QChar c = in[i];
         const ushort u = c.unicode();
         // marks that turn the rest of the line around or cannot be seen: the same list as plain_text
         // in nizho-shell-common
-        if ((u >= 0x202a && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069) || u == 0x061c || u == 0x200b || u == 0x200e
-            || u == 0x200f || u == 0xfeff) continue;
-        out += c.category() == QChar::Other_Control || u == 0x2028 || u == 0x2029 ? QLatin1Char(' ') : c;
+        if ((u >= 0x202a && u <= 0x202e) || (u >= 0x2060 && u <= 0x206f) || u == 0x061c || u == 0x200b || u == 0x200e
+            || u == 0x200f || u == 0xfeff || u == 0x00ad || u == 0x115f || u == 0x1160 || u == 0x3164 || u == 0xffa0
+            || (u >= 0xfff9 && u <= 0xfffc)) continue;
+        if (u == 0xdb40 && i + 1 < in.size() && in[i + 1].unicode() >= 0xdc00 && in[i + 1].unicode() <= 0xdc7f) { ++i; continue; }   // U+E0000 to U+E007F
+        out += c.category() == QChar::Other_Control || u == 0x2028 || u == 0x2029 || u == 0x2800 ? QLatin1Char(' ') : c;
     }
     out = out.simplified();
     if (out.size() > most) {
@@ -703,6 +708,18 @@ void Media::testShow(const QString &title, const QString &artist, const QString 
     publish();
 }
 
+void Media::testPlayer(const QString &who, const QString &status)
+{
+    const QString name = PREFIX + who;
+    add(name);
+    if (MediaPlayer *p = byName.value(name, nullptr)) {
+        if (status == QLatin1String("Playing") && p->status != status) started(p);
+        p->status = status;
+        p->identity = who;
+        publish();
+    }
+}
+
 void Media::testDots(bool there, bool answered, const QString &state, const QString &captures)
 {
     dotsThere = there;
@@ -723,7 +740,7 @@ void Media::ownerChanged(const QString &name, const QString &, const QString &ne
 
 void Media::add(const QString &service)
 {
-    if (byName.contains(service) || byName.size() >= MAX_PLAYERS) return;
+    if (byName.contains(service) || byName.size() >= MAX_WATCHED) return;
     byName.insert(service, new MediaPlayer(this, service));
 }
 
@@ -834,12 +851,24 @@ bool Media::canToggle() const { return cur() && cur()->canControl && (playing() 
 
 QVariantList Media::players() const
 {
-    QVariantList out;
+    QList<const MediaPlayer *> there;
     for (const MediaPlayer *p : std::as_const(byName))
-        if (p->status == QLatin1String("Playing") || p->status == QLatin1String("Paused"))
-            // a player's name is its own claim ("Elisa", or any app): not given out while titles are hidden
-            out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->name()},
-                               {QStringLiteral("current"), p->service == current}};
+        if (p->status == QLatin1String("Playing") || p->status == QLatin1String("Paused")) there << p;
+    if (there.size() > MAX_PLAYERS) {
+        // too many for the switch: the one shown, then those that play, then the latest to have played
+        QList<const MediaPlayer *> first = there;
+        const auto rank = [&](const MediaPlayer *p) {
+            return std::make_tuple(p->service == current, p->status == QLatin1String("Playing"), p->lastPlayed);
+        };
+        std::stable_sort(first.begin(), first.end(), [&](const MediaPlayer *a, const MediaPlayer *b) { return rank(a) > rank(b); });
+        first.resize(MAX_PLAYERS);
+        there.removeIf([&](const MediaPlayer *p) { return !first.contains(p); });
+    }
+    QVariantList out;
+    for (const MediaPlayer *p : std::as_const(there))
+        // a player's name is its own claim ("Elisa", or any app): not given out while titles are hidden
+        out << QVariantMap{{QStringLiteral("service"), p->service}, {QStringLiteral("name"), hidden() ? QString() : p->name()},
+                           {QStringLiteral("current"), p->service == current}};
     return out;
 }
 

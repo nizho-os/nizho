@@ -8,7 +8,7 @@
 
 namespace Box {
 // Starts `script` with /bin/sh in the box. `more` is bubblewrap arguments (binds, --setenv, --chdir).
-// The tool may use `megabytes` of memory of its own and `seconds` of processor time, runs at a low
-// priority and writes no file. Its errors are thrown away: they can hold names of files.
+// The tool may use `megabytes` of memory of its own and `seconds` of processor time in each of at most
+// 64 processes and threads, runs at a low priority and writes no file. Its errors are thrown away: they can hold names of files.
 void start(QProcess &p, const QStringList &more, const QString &script, int megabytes, int seconds);
 }

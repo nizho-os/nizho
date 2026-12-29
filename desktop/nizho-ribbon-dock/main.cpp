@@ -165,6 +165,7 @@ public:
     QString m_theme = QStringLiteral("dark");
     double m_z = 0;
     QStringList m_pins;          // task manager launcher urls
+    QStringList m_keptPins;      // the list as kept, with apps that are not installed just now
     int m_fakeCount = 5;
     bool m_reduced = false;
     bool m_reducedFixed = false;   // --reduced-motion was given
@@ -389,8 +390,26 @@ public slots:
     {
         QProcess::startDetached(QStringLiteral("kwriteconfig6"), {QStringLiteral("--file"), rcPath(), QStringLiteral("--group"), QStringLiteral("General"), QStringLiteral("--key"), key, value});
     }
+    // An app that is not installed leaves its pin behind: a slot with nothing to open is not shown.
+    static QStringList installed(const QStringList &urls)
+    {
+        QStringList out;
+        for (const QString &u : urls)
+            if (!u.startsWith(QLatin1String("applications:")) || !QStandardPaths::locate(QStandardPaths::ApplicationsLocation, u.mid(13)).isEmpty()) out << u;
+        return out;
+    }
+    // Apps came or went while the dock runs.
+    void appsChanged()
+    {
+        const QStringList now = installed(m_keptPins);
+        if (now == m_pins) return;
+        m_pins = now;
+        emit pinsChanged();
+        tlog("pins", {{"pins", m_pins.join(QLatin1Char(' '))}});
+    }
     void savePins(const QStringList &urls)
     {
+        m_keptPins = urls;
         // The other screens' docks show the same pins, so they take the new list too.
         if (urls != m_pins) { m_pins = urls; emit pinsChanged(); }
         QStringList ids;
@@ -647,7 +666,7 @@ int main(int argc, char **argv)
     qInstallMessageHandler(qtMessage);
     Host host;
     QStringList pinIds;
-    bool pinsGiven = false;
+    bool pinsGiven = false, pinsKept = false;
     {   // ~/.config/nizho-ribbon-dockrc, [General] Position=Centre|Left (the Settings page writes it)
         host.m_autoHide = rcRead(QStringLiteral("AutoHide")) == QLatin1String("true");
         host.m_reduced = Host::readReduced();
@@ -684,9 +703,12 @@ int main(int argc, char **argv)
     if (!envBackend && !wantRhi) QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     // The default pins are the launchers Classic's dock starts with, so both docks show the same apps.
     if (!pinsGiven) {   // the dock's own list (written by nizho-dock-switch and the dock), else the image's launchers
-        pinIds = rcRead(QStringLiteral("Pins")).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        // An empty list is a choice too: every app was unpinned. Only a file without the key is a first start.
+        const QString own = rcRead(QStringLiteral("Pins"));
+        pinsKept = !own.isNull();
+        pinIds = own.split(QLatin1Char(';'), Qt::SkipEmptyParts);
     }
-    if (!pinsGiven && pinIds.isEmpty()) {   // first start of an account that had Classic: keep its pins
+    if (!pinsGiven && !pinsKept) {   // first start of an account that had Classic: keep its pins
         const QString cfg = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
         for (const char *d : {"KDE", "generic"}) {
             QSettings old(cfg + QStringLiteral("/crystal-dock/") + QLatin1String(d) + QStringLiteral("/panel_1.conf"), QSettings::IniFormat);
@@ -694,15 +716,14 @@ int main(int argc, char **argv)
             if (!pinIds.isEmpty()) break;
         }
     }
-    if (!pinsGiven && pinIds.isEmpty()) {
+    if (!pinsGiven && !pinsKept && pinIds.isEmpty()) {
         QSettings conf(QStringLiteral(RIBBON_PINS_CONF), QSettings::IniFormat);
         pinIds = conf.value(QStringLiteral("launchers")).toString().split(QLatin1Char(';'), Qt::SkipEmptyParts);
     }
     for (const QString &id : std::as_const(pinIds)) {
-        // an app that was removed leaves its pin behind: a slot with nothing to open is not shown
-        if (!pinsGiven && QStandardPaths::locate(QStandardPaths::ApplicationsLocation, id + QStringLiteral(".desktop")).isEmpty()) continue;
-        host.m_pins << QStringLiteral("applications:%1.desktop").arg(id);
+        host.m_keptPins << QStringLiteral("applications:%1.desktop").arg(id);
     }
+    host.m_pins = pinsGiven ? host.m_keptPins : Host::installed(host.m_keptPins);
     QGuiApplication app(argc, argv);
     // The portal looks the id up as <id>.desktop; the file itself ships with the unit in step 14.
     app.setDesktopFileName(QStringLiteral(RIBBON_DESKTOP_ID));
@@ -762,6 +783,15 @@ int main(int argc, char **argv)
         QObject::connect(&trashWatch, &QFileSystemWatcher::directoryChanged, &host, [&host] { host.refreshTrash(); });
         host.refreshTrash();
     }
+    // Pinned apps that are removed or put back: the folders of the installed apps are watched. An update replaces
+    // a file in one step or two, so it is looked at a moment later.
+    QFileSystemWatcher appsWatch;
+    QTimer appsDebounce;
+    appsDebounce.setSingleShot(true); appsDebounce.setInterval(1000);
+    QObject::connect(&appsDebounce, &QTimer::timeout, &host, [&host] { host.appsChanged(); });
+    for (const QString &d : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation))
+        if (QFileInfo(d).isDir()) appsWatch.addPath(d);
+    if (!pinsGiven) QObject::connect(&appsWatch, &QFileSystemWatcher::directoryChanged, &host, [&appsDebounce] { appsDebounce.start(); });
     QPixmapCache::setCacheLimit(2048);   // KB. Each icon is measured on a large pixmap once; Qt would keep ten MB of them.
     host.m_qmlDir = QStringLiteral(RIBBON_QML_DIR);
     QQmlEngine engine;

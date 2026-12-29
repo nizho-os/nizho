@@ -4,14 +4,18 @@
 # Nizho settings in first. Settings an account already has are never replaced.
 for d in KDE generic; do
     D=$HOME/.config/crystal-dock/$d
-    if [ ! -f "$D/panel_1.conf" ]; then
-        mkdir -p "$D" && cp /etc/skel/.config/crystal-dock/$d/*.conf "$D/"
-        seeded=1
-    fi
+    # A power cut can leave a file empty: that is no choice of the person's either.
+    [ -s "$D/panel_1.conf" ] && [ -s "$D/appearance.conf" ] && continue
+    mkdir -p "$D"
+    for f in panel_1.conf appearance.conf; do
+        [ -s "$D/$f" ] && continue
+        cp "/etc/skel/.config/crystal-dock/$d/$f" "$D/"
+        [ "$f" = appearance.conf ] && seeded="${seeded:-} $d"
+    done
 done
 # The copied settings are the dark ones; match an account that chose Light.
 if [ -n "${seeded:-}" ] && [ "$(cat "$HOME/.config/nizho-look" 2>/dev/null)" = light ]; then
-    for d in KDE generic; do
+    for d in $seeded; do
         f=$HOME/.config/crystal-dock/$d/appearance.conf
         kwriteconfig6 --file "$f" --group General --key backgroundColor2D '#99f6f7f9'
         kwriteconfig6 --file "$f" --group General --key borderColor '#33000000'

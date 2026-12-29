@@ -163,6 +163,7 @@ Window {
                         visible: !!row.modelData
                         x: Math.round(40 * mw.sz) - mw.pad; anchors.verticalCenter: parent.verticalCenter
                         text: row.modelData ? row.modelData.text : ""
+                        textFormat: Text.PlainText
                         color: mw.dock.pal.ink
                         opacity: row.modelData && row.modelData.off ? 0.4 : 1
                         font.pixelSize: Math.round(13 * mw.sz); font.weight: Font.Medium

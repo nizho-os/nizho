@@ -7,7 +7,7 @@
 
 use super::{kread, run_ok};
 
-const FIXED: &str = "From 8 pm to 6 am the screen turns warmer and easier on the eyes. Uses no location.";
+const FIXED: &str = "From 8 pm to 6 am the screen turns warmer. Uses no location.";
 
 #[derive(Default)]
 struct Now {
@@ -56,13 +56,13 @@ impl Now {
 
     fn subtitle(&self) -> &'static str {
         if self.mode == "Constant" {
-            "The screen is warmer and easier on the eyes all day, as set in System Settings."
+            "The screen is warmer all day, as set in System Settings."
         } else if self.untouched() || self.source == "Times" && self.sunset.starts_with("20:00") && self.sunrise.starts_with("06:00") {
             FIXED
         } else if self.source == "Times" {
-            "The screen turns warmer and easier on the eyes at the hours set in System Settings. Uses no location."
+            "The screen turns warmer at the hours set in System Settings. Uses no location."
         } else {
-            "The screen turns warmer and easier on the eyes at sunset, as set in System Settings."
+            "The screen turns warmer at sunset, as set in System Settings."
         }
     }
 }
@@ -104,6 +104,15 @@ mod tests {
             ["kwinrc", "NightColor", "Active", "true"],
         ]);
         assert_eq!(Now::default().subtitle(), FIXED);
+    }
+
+    #[test]
+    fn no_line_says_anything_about_the_eyes() {
+        // Warmer colours are all that is known; nothing shows that they ease the eyes.
+        for line in [Now::default(), now("", "", NONE, "Constant", ""), now("Times", "", ("22:30:00", "07:15:00"), "", "true"),
+                     now("Location", "", NONE, "", "true")].map(|n| n.subtitle()) {
+            assert!(line.contains("warmer") && !line.contains("eyes"), "{line}");
+        }
     }
 
     #[test]

@@ -61,8 +61,8 @@ Item {
     // "=12*8", or a bare "12*8" (digits and operators only, so never an app name): a sum, worked out
     // here. Null when the text is not one.
     readonly property bool sumAsked: searchField.text.startsWith("=")
-    readonly property var sum: sumAsked ? Calc.evaluate(searchField.text.slice(1))
-        : /[0-9]/.test(searchField.text) && /[0-9.)]\s*[-+*\/%^×÷]/.test(searchField.text) ? Calc.evaluate(searchField.text) : null
+    readonly property var sum: sumAsked ? Calc.evaluate(searchField.text.slice(1), Qt.locale().decimalPoint)
+        : /[0-9]/.test(searchField.text) && /[0-9.)]\s*[-+*\/%^×÷]/.test(searchField.text) ? Calc.evaluate(searchField.text, Qt.locale().decimalPoint) : null
     readonly property bool asGrid: Plasmoid.configuration.allAppsAsGrid
 
     // modelForRow() creates no binding dependency, so `refreshes` is bumped
@@ -672,6 +672,7 @@ Item {
 
             PC3.Label {
                 text: kuser.fullName || kuser.loginName
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 Layout.maximumWidth: full.unit * 14
             }
@@ -818,6 +819,7 @@ Item {
                 Layout.leftMargin: Kirigami.Units.smallSpacing
                 Layout.rightMargin: Kirigami.Units.smallSpacing
                 text: tile.model.display
+                textFormat: Text.PlainText   // an app chooses its own name: no pictures or links in it
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight
                 maximumLineCount: 2
@@ -896,6 +898,7 @@ Item {
                 PC3.Label {
                     Layout.fillWidth: true
                     text: row.model.display
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.weight: row.lead ? Font.DemiBold : Font.Medium
                     font.pointSize: Kirigami.Theme.defaultFont.pointSize * (row.lead ? 1.3 : 1)
@@ -904,6 +907,7 @@ Item {
                     Layout.fillWidth: true
                     visible: text !== "" && text !== row.model.display
                     text: row.details
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font: row.lead ? Kirigami.Theme.defaultFont : Kirigami.Theme.smallFont
                     opacity: 0.75

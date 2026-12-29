@@ -15,7 +15,9 @@ void Box::start(QProcess &p, const QStringList &more, const QString &script, int
         QStringLiteral("--symlink"), QStringLiteral("usr/lib64"), QStringLiteral("/lib64"),
         QStringLiteral("--dev"), QStringLiteral("/dev")}
         + more + QStringList{QStringLiteral("--remount-ro"), QStringLiteral("/"), QStringLiteral("--"),
-                             QStringLiteral("/bin/sh"), QStringLiteral("-c"), script});
+                             QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                             // Set in the box: outside it, the limit would count all the person has running.
+                             QStringLiteral("ulimit -u 64 || exit 1\n") + script});
     p.setStandardErrorFile(QProcess::nullDevice());
     const rlim_t bytes = rlim_t(megabytes) << 20, cpu = rlim_t(seconds);
     p.setChildProcessModifier([bytes, cpu] {

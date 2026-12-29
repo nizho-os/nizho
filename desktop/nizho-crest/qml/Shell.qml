@@ -513,7 +513,7 @@ Window {
                 if (urls.length !== 1) return urls.length + " files"
                 var n = urls[0].toString().replace(/\/+$/, "").split("/").pop()
                 try { n = decodeURIComponent(n) } catch (e) { }
-                return n.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, " ").slice(0, 200) || "1 file"
+                return n.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff9-\ufffc]/g, " ").trim().slice(0, 200) || "1 file"
             }
             onEntered: (d) => { d.accepted = can; if (can) { win.dragged = called(d.urls); hoverCloseTimer.stop(); if (!win.wantOpen) hoverOpenTimer.restart() } }
             onExited: { win.dragged = ""; hoverOpenTimer.stop(); if (win.wantOpen && !win.pinned) hoverCloseTimer.restart() }

@@ -373,6 +373,10 @@ private slots:
         QVERIFY(!runs(QStringLiteral("unshare -Ur true")));
         QVERIFY(!runs(QStringLiteral("head -c 400M /dev/zero | tail -c 400M | wc -c | grep -q 419430400")));   // memory
         QCOMPARE(server.hasPendingConnections(), false);
+        QVERIFY(runs(QStringLiteral("test $(ulimit -u) -le 64")));
+        if (::geteuid() == 0) return;   // the kernel does not count root's processes
+        QVERIFY(runs(QStringLiteral("for i in $(seq 20); do sleep 20 & done")));
+        QVERIFY(!runs(QStringLiteral("for i in $(seq 100); do sleep 20 & done")));
     }
     void aGitThatHangs()
     {

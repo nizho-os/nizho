@@ -2,10 +2,11 @@
 //!
 //! That driver has the kernel switch to another console for sleep. KWin loses the graphics card for
 //! that moment, and after waking every screen can stay switched off until someone switches it on by
-//! hand (HP Victus, 27 December 2026). So, a few seconds after logind says the computer is awake
-//! again, the screens are switched on, only if the lid is open and every screen is off. Nothing is
-//! done while the lid is closed, when a screen is on, or when either cannot be told. It acts once per
-//! waking, so a screen that someone switches off afterwards stays off. Nothing is polled: without
+//! hand (HP Victus, 27 December 2026). So, from the moment logind says the computer is awake again,
+//! the screens are looked at every half second for up to three seconds, and switched on only if the
+//! lid is open and every screen is off. Nothing is done while the lid is closed, when a screen is on,
+//! or when either cannot be told. It stops with the first picture after switching on, so a screen
+//! that someone switches off afterwards stays off. Outside those seconds nothing is polled: without
 //! that driver's module the signal is not even looked at.
 
 use std::path::Path;
@@ -15,7 +16,9 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use zbus::Connection;
 
+/// The last look after waking, and the time between the looks before it.
 const WAIT: Duration = Duration::from_secs(3);
+const EVERY: Duration = Duration::from_millis(500);
 /// Present while NVIDIA's display driver is loaded.
 const DRIVER: &str = "/sys/module/nvidia_drm";
 
@@ -88,6 +91,50 @@ pub fn after_waking(lid_closed: Option<bool>, screens: &impl Screens) -> Done {
     }
 }
 
+pub trait Clock {
+    /// Time since the computer was said to be awake.
+    fn now(&self) -> Duration;
+    fn sleep(&self, how_long: Duration);
+}
+
+/// The looks of one waking: one at once, then every `EVERY`, the last one `WAIT` after the start. Dark screens
+/// are switched on at each look, as the card can come back late, and it ends with the first picture after that.
+/// Without a switch it looks to the end: a screen can still be called on right after waking and go off then, and
+/// the lid can be told open late.
+pub fn watch(mut lid_closed: impl FnMut() -> Option<bool>, screens: &impl Screens, clock: &impl Clock) -> Done {
+    let (mut switched, mut failed) = (false, None);
+    loop {
+        let done = after_waking(lid_closed(), screens);
+        match &done {
+            Done::SwitchedOn => switched = true,
+            Done::Failed(why) => failed = Some(why.clone()),
+            Done::Nothing("a screen is on") if switched => return Done::SwitchedOn,
+            Done::Nothing(_) => {}
+        }
+        let left = WAIT.saturating_sub(clock.now());
+        if left.is_zero() {
+            return match failed {
+                _ if switched => Done::SwitchedOn,
+                Some(why) => Done::Failed(why),
+                None => done,
+            };
+        }
+        clock.sleep(left.min(EVERY));
+    }
+}
+
+/// The real clock, for a thread that may wait.
+struct Since(std::time::Instant);
+
+impl Clock for Since {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+    fn sleep(&self, how_long: Duration) {
+        std::thread::sleep(how_long);
+    }
+}
+
 pub(crate) async fn lid_closed(system: &Connection) -> Option<bool> {
     let up = zbus::Proxy::new(system, "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower")
         .await
@@ -122,9 +169,9 @@ pub async fn run(system: Connection) {
         if !awake || !Path::new(DRIVER).exists() {
             continue;
         }
-        tokio::time::sleep(WAIT).await;
-        let lid = lid_closed(&system).await;
-        match tokio::task::spawn_blocking(move || after_waking(lid, &KScreenDpms)).await {
+        let (bus, runtime) = (system.clone(), tokio::runtime::Handle::current());
+        let looks = move || watch(|| runtime.block_on(lid_closed(&bus)), &KScreenDpms, &Since(std::time::Instant::now()));
+        match tokio::task::spawn_blocking(looks).await {
             // nvidia/check-sleep.sh of the NVIDIA image looks for the words "every screen off: switched
             // them on" in this program, to stop a build on a default image without this. Keep them.
             Ok(Done::SwitchedOn) => tracing::warn!("awake with the lid open and every screen off: switched them on"),

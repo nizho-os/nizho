@@ -177,3 +177,16 @@ index e08f612..4655982 100644
    }
    items_[i]->addTask(task);
  
+diff --git a/src/view/trash.cc b/src/view/trash.cc
+--- a/src/view/trash.cc
++++ b/src/view/trash.cc
+@@ -106,6 +106,9 @@
+   
+   QDir().mkpath(trashFilesPath_);
+   QDir().mkpath(trashInfoPath_);
++  // The watcher lets go of a folder that is removed: without this, the icon never changes again.
++  trashWatcher_->removePaths(trashWatcher_->directories());
++  trashWatcher_->addPaths({trashFilesPath_, trashInfoPath_});
+   
+   updateTrashState();
+ }

@@ -1,5 +1,6 @@
 use super::*;
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 struct Fake {
     modes: &'static str,
@@ -78,4 +79,81 @@ fn only_the_awake_signal_from_logind_is_followed() {
     for part in ["type='signal'", "sender='org.freedesktop.login1'", "member='PrepareForSleep'"] {
         assert!(rule.contains(part), "{rule}");
     }
+}
+
+#[derive(Clone, Default)]
+struct FakeClock(std::rc::Rc<Cell<u64>>);
+
+impl FakeClock {
+    fn ms(&self) -> u64 {
+        self.0.get()
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Duration {
+        Duration::from_millis(self.ms())
+    }
+    fn sleep(&self, how_long: Duration) {
+        self.0.set(self.ms() + how_long.as_millis() as u64);
+    }
+}
+
+/// Screens over time: `dark(ms, switched)` says whether all are off then, `switched` being when it was first switched on.
+struct Timed {
+    clock: FakeClock,
+    dark: fn(u64, Option<u64>) -> bool,
+    switched: RefCell<Vec<u64>>,
+}
+
+impl Screens for Timed {
+    fn modes(&self) -> String {
+        let dark = (self.dark)(self.clock.ms(), self.switched.borrow().first().copied());
+        if dark { OFF.to_string() } else { "dpms mode for screen eDP-1: on\n".to_string() }
+    }
+    fn switch_on(&self) -> Result<(), String> {
+        self.switched.borrow_mut().push(self.clock.ms());
+        Ok(())
+    }
+}
+
+/// What happened, when it ended, and when it switched.
+fn timed(dark: fn(u64, Option<u64>) -> bool) -> (Done, u64, Vec<u64>) {
+    let clock = FakeClock::default();
+    let screens = Timed { clock: clock.clone(), dark, switched: RefCell::default() };
+    let done = watch(|| Some(false), &screens, &clock);
+    let switched = screens.switched.borrow().clone();
+    (done, clock.ms(), switched)
+}
+
+#[test]
+fn dark_screens_are_switched_on_at_once_and_it_stops_when_the_picture_is_there() {
+    assert_eq!(timed(|_, switched| switched.is_none()), (Done::SwitchedOn, 500, vec![0]));
+}
+
+#[test]
+fn a_card_that_is_not_back_yet_is_asked_again_every_half_second() {
+    assert_eq!(timed(|ms, _| ms < 1200), (Done::SwitchedOn, 1500, vec![0, 500, 1000]));
+}
+
+#[test]
+fn it_gives_up_no_later_than_before() {
+    let (done, ended, switched) = timed(|_, _| true);
+    assert_eq!((done, ended, switched.len()), (Done::SwitchedOn, 3000, 7));
+}
+
+/// The screens can still be called on at the first look and go off a moment later.
+#[test]
+fn a_screen_that_goes_off_after_the_first_look_is_still_switched_on() {
+    assert_eq!(timed(|ms, switched| ms >= 700 && switched.is_none()), (Done::SwitchedOn, 1500, vec![1000]));
+    assert_eq!(timed(|_, _| false), (Done::Nothing("a screen is on"), 3000, vec![]));
+}
+
+#[test]
+fn a_lid_that_is_told_open_late_still_counts() {
+    let clock = FakeClock::default();
+    let screens = Timed { clock: clock.clone(), dark: |_, switched| switched.is_none(), switched: RefCell::default() };
+    let lid = clock.clone();
+    assert_eq!(watch(move || Some(lid.ms() < 500), &screens, &clock), Done::SwitchedOn);
+    assert_eq!(screens.switched.borrow().clone(), [500]);
 }
