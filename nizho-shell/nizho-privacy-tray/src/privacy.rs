@@ -33,6 +33,14 @@ pub fn dns_paused(value: &str) -> bool {
     DnsStatus::from(value) == DnsStatus::PausedForSignIn
 }
 
+/// A VPN is on and its own DNS server answers the lookups (nizhod: VpnDns).
+pub fn dns_vpn(value: &str) -> bool {
+    DnsStatus::from(value) == DnsStatus::VpnDns
+}
+
+/// The tray's wording for that state.
+pub const DNS_VPN_TEXT: &str = "Using the VPN's DNS server";
+
 /// Encrypted DNS is set up and its server answers on port 443, but name
 /// lookups fail on this network (nizhod: ServerUnreachable).
 pub fn dns_unreachable(value: &str) -> bool {
@@ -63,6 +71,8 @@ pub struct Enforcement {
     pub dns_user_off: bool,
     /// Encrypted DNS is paused for this network's sign-in page.
     pub dns_paused: bool,
+    /// A VPN's own DNS server answers the lookups.
+    pub dns_vpn: bool,
     /// Lookups to the encrypted DNS server fail on this network.
     pub dns_unreachable: bool,
     /// Lookups fail and the server can't be connected to either.
@@ -93,6 +103,8 @@ impl Enforcement {
                     "Unencrypted on this network (your choice)".into()
                 } else if self.dns_paused {
                     "Paused for this network's sign-in page".into()
+                } else if self.dns_vpn {
+                    DNS_VPN_TEXT.into()
                 } else if self.dns_unreachable {
                     DNS_UNREACHABLE_TEXT.into()
                 } else if self.dns_offline {
@@ -122,7 +134,7 @@ impl Enforcement {
     pub fn down(&self) -> Vec<&'static str> {
         self.rows()
             .into_iter()
-            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused || self.dns_unreachable || self.dns_offline)))
+            .filter(|r| !r.active && !(r.name == "Encrypted DNS" && (self.dns_user_off || self.dns_paused || self.dns_vpn || self.dns_unreachable || self.dns_offline)))
             .map(|r| r.name)
             .collect()
     }
@@ -522,6 +534,7 @@ mod tests {
             dns_ok: true,
             dns_user_off: false,
             dns_paused: false,
+            dns_vpn: false,
             dns_unreachable: false,
             dns_offline: false,
             hostname: true,
@@ -698,6 +711,24 @@ mod tests {
         assert!(n.evaluate(&[], &e, 1100).is_none());
         assert!(e.rows().iter().any(|r| r.name == "Encrypted DNS" && r.detail.contains("sign-in")));
         assert!(!dns_paused("ForcedPlaintext") && !dns_paused("Encrypted"));
+    }
+
+    #[test]
+    fn a_vpn_dns_is_named_as_such_and_never_alarms() {
+        let mut e = enf_all_on();
+        e.dns_ok = dns_active("VpnDns");
+        e.dns_vpn = dns_vpn("VpnDns");
+        e.dns_detail = "VpnDns".into();
+        assert!(!e.dns_ok && e.dns_vpn);
+        assert!(!e.all_active(), "never claims everything is in place");
+        assert!(e.down().is_empty(), "a VPN the user turned on is not a failure");
+        assert_eq!(level(&e, false), Level::Warn);
+        let mut n = Notifier::new(60, 0);
+        assert!(n.evaluate(&[], &e, 1000).is_none());
+        let dns = e.rows().into_iter().find(|r| r.name == "Encrypted DNS").unwrap();
+        assert_eq!(dns.detail, "Using the VPN's DNS server");
+        assert!(!dns.active);
+        assert!(!dns_vpn("Encrypted") && !dns_vpn("ForcedPlaintext"));
     }
 
     #[test]

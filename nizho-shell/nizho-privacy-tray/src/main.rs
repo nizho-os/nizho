@@ -15,7 +15,7 @@ mod privacy;
 
 use nizho_shell_common::DnsStatus;
 use privacy::{
-    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off,
+    browser_active, check_is_fresh, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
     drifts_since, level, methods_args, parse_log, pause_args, uuid_args, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
     device_is_full, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
     PortalAction, ACTION_PAUSE,
@@ -65,6 +65,9 @@ impl NizhoTray {
         }
         if self.level == Level::Warn && self.enf.dns_paused {
             return "Encrypted DNS is paused for this network's sign-in page".to_string();
+        }
+        if self.level == Level::Warn && self.enf.dns_vpn {
+            return "Website names are looked up at the VPN's DNS server".to_string();
         }
         if self.level == Level::Warn && self.enf.dns_unreachable {
             return DNS_UNREACHABLE_TEXT.to_string();
@@ -211,6 +214,7 @@ async fn read_enforcement(p: &NizhodProxy<'_>) -> Option<Enforcement> {
         dns_ok,
         dns_user_off: dns_off_by_choice,
         dns_paused: dns_is_paused,
+        dns_vpn: dns_vpn(&dns),
         dns_unreachable: dns_blocked,
         dns_offline: dns_no_internet,
         dns_detail: dns,

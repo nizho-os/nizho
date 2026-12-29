@@ -106,7 +106,7 @@ fn page(title: &str, sub: &str, body: &impl IsA<gtk4::Widget>) -> gtk4::Scrolled
 const ROW_MIN_WIDTH: i32 = 360;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked }
+enum Row { Checking, Configured, Attention, Unavailable, Stale, OffHere, Paused, Blocked, Vpn }
 
 /// One setting: what it does (never a promise of protection) + its status.
 #[derive(Clone)]
@@ -178,14 +178,18 @@ impl SettingRow {
             // Encrypted DNS is set up but its server can't be reached here. The
             // note under the list says so, and Re-apply cannot change a network.
             Row::Blocked => ("Needs attention", Some("warn")),
+            // Neither in place nor a fault: the VPN the user turned on answers the lookups.
+            Row::Vpn => ("Using the VPN's DNS", None),
         };
         self.state.set_text(text);
         if let Some(c) = class {
             self.dot.add_css_class(c);
             self.state.add_css_class(c);
         }
-        self.act.set_visible(matches!(st, Row::Attention | Row::OffHere | Row::Paused));
-        self.act.set_text(if st == Row::OffHere {
+        self.act.set_visible(matches!(st, Row::Attention | Row::OffHere | Row::Paused | Row::Vpn));
+        self.act.set_text(if st == Row::Vpn {
+            VPN_DNS_NOTE
+        } else if st == Row::OffHere {
             "You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."
         } else if st == Row::Paused {
             "Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."
@@ -194,6 +198,9 @@ impl SettingRow {
         });
     }
 }
+
+/// Shown under the DNS row while a VPN's own DNS server answers the lookups.
+const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends when the VPN is turned off.";
 
 /// The card above the settings: how many of the six are in place, as a count, never a score.
 #[derive(Clone)]
@@ -1009,6 +1016,7 @@ fn dns_row(status: &DnsStatus) -> Row {
         DnsStatus::Unknown(_) => Row::Checking,
         DnsStatus::ForcedPlaintext => Row::OffHere,
         DnsStatus::PausedForSignIn => Row::Paused,
+        DnsStatus::VpnDns => Row::Vpn,
         DnsStatus::ServerUnreachable => Row::Blocked,
         DnsStatus::Offline => Row::Unavailable,
         d => if d.is_encrypted() { Row::Configured } else { Row::Attention },
@@ -1360,6 +1368,7 @@ mod dns_status_tests {
         assert_eq!(dns_row(&DnsStatus::Offline), Row::Unavailable);
         assert_eq!(dns_row(&DnsStatus::PausedForSignIn), Row::Paused);
         assert_eq!(dns_row(&DnsStatus::ForcedPlaintext), Row::OffHere);
+        assert_eq!(dns_row(&DnsStatus::VpnDns), Row::Vpn);
         assert_eq!(dns_row(&DnsStatus::Unknown("x".into())), Row::Checking);
         for d in [DnsStatus::Plaintext, DnsStatus::Degraded, DnsStatus::Error] {
             assert_eq!(dns_row(&d), Row::Attention);
@@ -1373,6 +1382,10 @@ mod dns_status_tests {
         let with = |d: Row| { let mut v = vec![d]; v.extend(rest); v };
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::ServerUnreachable))), "5 of 6 in place, 1 needs attention");
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::Offline))), "5 of 6 settings in place");
+        // A VPN's own DNS is not counted as in place and is not a fault either.
+        assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
+        assert_eq!(dns_box_mode(&DnsStatus::VpnDns), None, "nothing to allow or restore");
+        assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
     }
 
     #[test]
