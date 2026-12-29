@@ -42,6 +42,15 @@ power-programs)
         [ -f "$r/usr/lib/udev/$f" ] || fail "$f is missing"
     done
     ;;
+selinux-popup)
+    # setroubleshoot's applet starts at every sign-in and puts "New SELinux security alert" over the desktop, with
+    # nothing there for the person to decide. Only its start is hidden. SELinux stays as it is, setroubleshootd still
+    # writes each refusal to the journal, and "SELinux Troubleshooter" stays in the list of apps.
+    f=$r/etc/xdg/autostart/sealertauto.desktop
+    [ -f "$f" ] || fail "$f is missing"
+    grep -qx 'Exec=/usr/bin/seapplet' "$f" || fail "the SELinux pop-up's Exec line has changed"
+    echo 'Hidden=true' >> "$f"
+    ;;
 hotspot-refuse)
     # wpa_supplicant gets "-O /run/wpa_supplicant", so each Wi-Fi card NetworkManager hands it has a control socket
     # there (root only). nizho-hotspot-devices uses it to disconnect a blocked address and refuse it. "-g" is not

@@ -24,4 +24,5 @@ power-programs	Some of the programs that save power	The battery may last less lo
 calendar-memory	Starting the calendar reminders only for people who use them	KDE starts them for everybody. This takes more memory.
 hotspot-refuse	Turning blocked devices away from the hotspot	A blocked device can still join, but its internet traffic is stopped.
 compiled-desktop	The desktop prepared for a faster start	After you sign in, the desktop takes longer to appear.
+selinux-popup	Hiding the pop-up about SELinux	A pop-up may appear when SELinux stops something. The system works as before.
 crash-limits	Nizho's limits for crash files	The system's own limits are used.

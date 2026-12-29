@@ -27,7 +27,7 @@ stand_in() {  # PACKAGE FILE
 }
 
 case ${1:-} in
-lockscreen | clipboard-paste | dock | hotspot-refuse | battery-profiles | power-programs | calendar-memory | crash-limits | compiled-desktop)
+lockscreen | clipboard-paste | dock | hotspot-refuse | battery-profiles | power-programs | calendar-memory | crash-limits | compiled-desktop | selinux-popup)
     # KDE's or Fedora's own files are in place, and nothing of ours names what is missing.
     ;;
 paste-program)

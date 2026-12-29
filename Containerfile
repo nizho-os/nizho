@@ -1429,7 +1429,7 @@ RUN mkdir -p /etc/fwupd && touch /etc/fwupd/fwupd.conf && \
 # Remove abrt, Fedora's crash reporter. It runs several services at every boot and a tray applet at every
 # sign-in (about 15 MiB), and collects crashes to report them to Fedora. systemd-coredump keeps the dumps
 # and DrKonqi still shows the crash dialog; it sends a report to KDE only if the user chooses to. The SELinux
-# alert tray stays, and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
+# alert package stays (selinux-popup below hides its pop-up), and gdb stays for DrKonqi's backtraces (abrt pulled it in, so it is marked first;
 # a Fedora release that no longer pulls in abrt or gdb gets gdb installed here, and nothing to remove).
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked \
     { rpm -q gdb-headless >/dev/null || dnf install --setopt=keepcache=True -y -q gdb-headless; } && \
@@ -1462,6 +1462,8 @@ RUN fc-cache -s /usr/share/fonts/nizho-doto /usr/share/fonts/nizho-departure-mon
 RUN --mount=type=bind,source=system/build,target=/tmp/part sh /tmp/part/nizho-part try calendar-memory /etc/xdg/autostart/org.kde.kalendarac.desktop -- bash /tmp/part/fedora-changes calendar-memory
 RUN --mount=type=bind,source=system/build,target=/tmp/part sh /tmp/part/nizho-part try battery-profiles /etc/tuned/ppd.conf -- bash /tmp/part/fedora-changes battery-profiles
 RUN --mount=type=bind,source=system/build,target=/tmp/part sh /tmp/part/nizho-part try power-programs -- bash /tmp/part/fedora-changes power-programs
+# No pop-up about SELinux at sign-in; the journal keeps each refusal (selinux-popup in system/build/fedora-changes).
+RUN --mount=type=bind,source=system/build,target=/tmp/part sh /tmp/part/nizho-part try selinux-popup /etc/xdg/autostart/sealertauto.desktop -- bash /tmp/part/fedora-changes selinux-popup
 # Memory: rsyslog duplicates journald, atd is unused, and ModemManager starts from a udev rule when a
 # modem appears (the rule file is copied above). Fedora already starts CUPS only on demand
 # (cups.socket and cups.path, not cups.service). A service that this Fedora does not have needs no switching off.

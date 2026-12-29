@@ -474,11 +474,12 @@ class FedoraChanges(Image):
         "etc/tuned/ppd.conf": "[main]\ndefault=balanced\n\n[battery]\nbalanced=balanced-battery\n",
         "etc/xdg/autostart/org.kde.kalendarac.desktop": "[Desktop Entry]\nExec=kalendarac\n",
         "etc/sysconfig/wpa_supplicant": '# x\nOTHER_ARGS="-s"\n',
+        "etc/xdg/autostart/sealertauto.desktop": "[Desktop Entry]\nName=SELinux Troubleshooter\nExec=/usr/bin/seapplet\nType=Application\n",
     }
 
     def test_each_change_fits_or_leaves_fedoras_file_as_it_was(self):
         for part, name in (("battery-profiles", "etc/tuned/ppd.conf"), ("calendar-memory", "etc/xdg/autostart/org.kde.kalendarac.desktop"),
-                           ("hotspot-refuse", "etc/sysconfig/wpa_supplicant")):
+                           ("hotspot-refuse", "etc/sysconfig/wpa_supplicant"), ("selinux-popup", "etc/xdg/autostart/sealertauto.desktop")):
             for way in ("fits", "changed", "switch", "gone"):
                 with self.subTest(part=part, way=way):
                     shutil.rmtree(self.root)
