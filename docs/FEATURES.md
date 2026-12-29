@@ -63,14 +63,14 @@ exactly that: we haven't tried it.
   setup creates your account on first boot. Tested in a VM on 2026-10-12:
   install, unlocking at boot, setup with all six settings configured, the
   desktop, and automatic rollback after a broken update. Known problems: the
-  installer still shows Fedora's branding, it asks for the passphrase twice, the
+  installer still shows Fedora's branding, it asks for the disk password twice, the
   unlock prompt shows the disk's internal name, every restart of an encrypted
-  computer (rollback retries included) needs the passphrase, and the 6.7 GB ISO
+  computer (rollback retries included) needs the disk password, and the 6.7 GB ISO
   is not published. Not tested on real hardware.
-- **How Nizho starts.** On a disk opened with a PIN (TPM chip and PIN) or a passphrase, setup
-  suggests "Only my disk PIN" (or passphrase): you type it when the computer starts and your
+- **How Nizho starts.** On a disk opened with a PIN (TPM chip and PIN) or a disk password, setup
+  suggests "Only my disk PIN" (or password): you type it when the computer starts and your
   desktop opens. Anyone who knows it reaches the desktop, and so does anyone with the disk's
-  recovery key. The other choice asks for your password as well. On a disk that is not
+  recovery key. The other choice asks for your sign-in password as well. On a disk that is not
   encrypted, that the chip opens without a PIN, or that Nizho cannot read, setup suggests
   asking for the password. Settings › General › How Nizho starts shows the present choice and
   changes it with an administrator's password. One account at most is signed in this way, and

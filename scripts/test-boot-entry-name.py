@@ -68,7 +68,9 @@ class BootEntryName(unittest.TestCase):
     def test_it_is_not_the_name_the_installer_looks_for(self):
         # An entry called exactly "Nizho" is one the installer made: bootupd deletes it before it adds its own, and the
         # installer wants to find one of them. A stick that was tried before must not count as that.
-        self.assertIn('"--label", "Nizho"]', (ROOT / "nizho-install/src/apply.rs").read_text())
+        # The installer takes its entry's name from /etc/system-release, without " release ...".
+        self.assertIn('"--label", &p.entry_label]', (ROOT / "nizho-install/src/apply.rs").read_text())
+        self.assertIn('s.split(" release")', (ROOT / "nizho-install/src/plan.rs").read_text())
         self.assertIn("printf 'Nizho release", (ROOT / "Containerfile").read_text())
         _, (path,) = self.step(FEDORA)
         self.assertNotEqual(entries(path.read_bytes())[0][1].lower(), "nizho")

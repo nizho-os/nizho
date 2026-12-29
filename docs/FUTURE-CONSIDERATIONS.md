@@ -68,7 +68,7 @@ This page becomes one of the most valuable things in the project.
 ## Security
 
 - **Full-disk encryption — required before Nizho stops being a preview.** The installer ISO already
-  encrypts the disk with LUKS2 and a passphrase by default (VM-tested, not on
+  encrypts the disk with LUKS2 and a disk password by default (VM-tested, not on
   hardware; see [FEATURES.md](FEATURES.md)). What is still open is TPM-sealed
   unlocking, which needs real TPM hardware to prove, and a test on real hardware.
   A privacy-by-default OS where a stolen laptop's SSD reads clean needs this

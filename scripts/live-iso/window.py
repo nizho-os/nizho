@@ -238,6 +238,12 @@ def install(disk, other, pin):
         go()
         win.wait("the encryption page", lambda: win.page == "Disk encryption")
         if number == 1:
+            # The disk password is asked for first; the PIN is there once the chip opened the installer's test.
+            instead = lambda: win.button("Use a PIN instead of a disk password")
+            if instead()["set"]:
+                stop("the PIN is chosen already")
+            win.click("the PIN instead of the disk password", instead)
+            win.wait("the page asks for a PIN", lambda: instead()["set"])
             fields = [w for w in win.all if w["role"] == "password"]
             if len(fields) != 2:
                 stop(f"{len(fields)} fields for the PIN, not 2")

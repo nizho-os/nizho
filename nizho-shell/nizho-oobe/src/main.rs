@@ -767,7 +767,7 @@ fn build_ui(app: &adw::Application) {
 
     // ── closing: "hello <name>" ───────────────────────────────────────────
     let (bye_row, bye_lbl) = typed_line();
-    let bye_sub = gtk4::Label::new(Some("Restarting. If you chose a disk PIN or passphrase, type it once more."));
+    let bye_sub = gtk4::Label::new(Some("Restarting. If you chose a disk PIN or disk password, type it once more."));
     bye_sub.add_css_class("oobe-hint");
     bye_sub.add_css_class("oobe-fade");
     bye_sub.set_wrap(true);
@@ -929,7 +929,7 @@ fn build_ui(app: &adw::Application) {
     pass_body.append(&label("At least 8 characters.", "oobe-note"));
     pages.add_named(
         &page(&label("Choose a password", "oobe-title"),
-              &label("You'll use it to sign in and to approve system changes. This is not your disk PIN.", "oobe-sub"), &pass_body),
+              &label("You'll use it to sign in and to approve system changes. This is not your disk password or disk PIN.", "oobe-sub"), &pass_body),
         Some("password"),
     );
 

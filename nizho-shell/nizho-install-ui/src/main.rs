@@ -372,6 +372,9 @@ fn disk_bar(parts: Vec<(Seg, u64)>, name: &str) -> gtk4::DrawingArea {
 }
 
 /// The words under or over a bar: one at each end.
+/// Under the heading while the PIN is chosen.
+const PIN_WORDS: &str = "Nizho encrypts your files and settings. You type this PIN every time the computer starts. It is not your Windows PIN, and not the sign-in password you choose later. After some firmware or Secure Boot updates the chip can refuse the PIN. Then the Nizho recovery key, which you get at the end, opens the disk. If you lose both, there is no other way for you or for us to open your files.";
+
 fn bar_words(left: &str, right: &str) -> gtk4::Box {
     let b = gtk4::Box::new(gtk4::Orientation::Horizontal, sp(12));
     let l = label(left, "ai-key-line");
@@ -576,9 +579,9 @@ struct St {
     /// "I have the BitLocker recovery key", for the choice that is picked.
     key_ticked: bool,
     encrypt: bool,
-    /// This computer has a TPM 2.0 chip.
-    tpm_chip: bool,
-    /// Unlock with the chip and a PIN (else a passphrase).
+    /// What the chip's test said: None until it answers, then why there can be no PIN, or an empty text.
+    chip: Option<String>,
+    /// Unlock with the chip and a PIN (else a disk password).
     use_tpm: bool,
     /// The last page shows a recovery key and the person said it is saved.
     key_shown: bool,
@@ -639,7 +642,8 @@ struct App {
     pass: gtk4::PasswordEntry,
     again: gtk4::PasswordEntry,
     no_encrypt: gtk4::CheckButton,
-    use_pass: gtk4::CheckButton,
+    use_pin: gtk4::CheckButton,
+    pin_note: gtk4::Label,
     pass_box: gtk4::Box,
     enc_note: gtk4::Label,
     enc_sub: gtk4::Label,
@@ -742,7 +746,7 @@ impl App {
         a11y::name_drop_down(&keymap, "Keyboard layout");
         wbody.append(&label("Keyboard layout", "ai-section"));
         wbody.append(&keymap);
-        wbody.append(&label("You type the disk PIN or passphrase with it, here and each time the computer starts. If you change it, the screen goes dark for a moment.", "oobe-note"));
+        wbody.append(&label("You type the disk password or disk PIN with it, here and each time the computer starts. If you change it, the screen goes dark for a moment.", "oobe-note"));
         let before = gtk4::Box::new(gtk4::Orientation::Vertical, sp(12));
         before.set_margin_top(sp(36));
         before.append(&label("Before you start", "ai-section"));
@@ -781,7 +785,7 @@ impl App {
         let pass_box = gtk4::Box::new(gtk4::Orientation::Vertical, sp(10));
         let pass = gtk4::PasswordEntry::new();
         pass.set_show_peek_icon(true);
-        pass.set_property("placeholder-text", "Passphrase");
+        pass.set_property("placeholder-text", "Disk password");
         pass.add_css_class("oobe-field");
         let again = gtk4::PasswordEntry::new();
         again.set_show_peek_icon(true);
@@ -793,18 +797,18 @@ impl App {
         let enc_note = label("", "oobe-note");
         pass_box.append(&enc_note);
         ebody.append(&pass_box);
-        let tpm_chip = backend::has_tpm2();
-        let use_pass = gtk4::CheckButton::with_label("Use a long passphrase instead of a PIN");
-        use_pass.add_css_class("oobe-tool");
-        use_pass.set_margin_top(sp(24));
-        use_pass.set_visible(tpm_chip);
-        ebody.append(&use_pass);
+        let use_pin = gtk4::CheckButton::with_label("Use a PIN instead of a disk password");
+        use_pin.add_css_class("oobe-tool");
+        use_pin.set_margin_top(sp(24));
+        ebody.append(&use_pin);
+        let pin_note = label("", "oobe-note");
+        ebody.append(&pin_note);
         let no_encrypt = gtk4::CheckButton::with_label("Don't encrypt Nizho");
         no_encrypt.add_css_class("oobe-tool");
-        no_encrypt.set_margin_top(sp(if tpm_chip { 4 } else { 24 }));
+        no_encrypt.set_margin_top(sp(4));
         ebody.append(&no_encrypt);
         let esub = label("", "oobe-sub");
-        pages.add_named(&page(if tpm_chip { "Disk encryption" } else { "Choose a disk passphrase" }, &esub, &ebody), Some("encrypt"));
+        pages.add_named(&page("Disk encryption", &esub, &ebody), Some("encrypt"));
 
         // ── review ──
         let review_body = gtk4::Box::new(gtk4::Orientation::Vertical, sp(14));
@@ -947,7 +951,7 @@ impl App {
             cur: Cell::new(0),
             planning: Cell::new(0),
             run: new_run(),
-            st: RefCell::new(St { keyboard: keyboards[us].clone(), encrypt: true, tpm_chip, use_tpm: tpm_chip, ..Default::default() }),
+            st: RefCell::new(St { keyboard: keyboards[us].clone(), encrypt: true, ..Default::default() }),
             image,
             preview,
             check_body,
@@ -964,7 +968,8 @@ impl App {
             pass: pass.clone(),
             again: again.clone(),
             no_encrypt: no_encrypt.clone(),
-            use_pass: use_pass.clone(),
+            use_pin: use_pin.clone(),
+            pin_note,
             pass_box,
             enc_note,
             enc_sub: esub,
@@ -1013,9 +1018,9 @@ impl App {
         }
         {
             let a = a.clone();
-            use_pass.connect_toggled(move |c| {
-                a.st.borrow_mut().use_tpm = a.st.borrow().tpm_chip && !c.is_active();
-                // A PIN and a passphrase are different secrets: start the fields again.
+            use_pin.connect_toggled(move |c| {
+                a.st.borrow_mut().use_tpm = c.is_active();
+                // A PIN and a disk password are different secrets: start the fields again.
                 a.pass.set_text("");
                 a.again.set_text("");
                 a.refresh();
@@ -1187,24 +1192,32 @@ impl App {
                     (true, true) => backend::pin_problem(&self.pass.text(), &self.again.text()).map(String::from),
                     (true, false) => backend::passphrase_problem(&self.pass.text(), &self.again.text()).map(String::from),
                 };
-                self.pass.set_property("placeholder-text", if pin { "PIN" } else { "Passphrase" });
-                a11y::name(&self.pass, if pin { "PIN" } else { "Passphrase" });
-                self.use_pass.set_sensitive(st.encrypt);
+                self.pass.set_property("placeholder-text", if pin { "PIN" } else { "Disk password" });
+                a11y::name(&self.pass, if pin { "PIN" } else { "Disk password" });
+                self.use_pin.set_sensitive(st.encrypt && st.chip.as_deref() == Some(""));
+                self.pin_note.set_text(&match st.chip.as_deref() {
+                    None => "Trying out whether this computer's chip can hold a PIN…".into(),
+                    Some("") => String::new(),
+                    Some(why) => format!("A PIN is not possible here. {why}"),
+                });
+                self.pin_note.set_visible(st.chip.as_deref() != Some(""));
                 self.enc_sub.set_text(if pin {
-                    "Nizho encrypts your files and settings. You type this PIN every time the computer starts. It is not your Windows PIN, and not the password you choose later. At the end you get a Nizho recovery key, for when the PIN can't be used. If you lose both, there is no other way for you or for us to open your files."
+                    PIN_WORDS
                 } else {
-                    "Nizho encrypts your files and settings. You type this passphrase every time the computer starts. It is not the password you choose later. At the end you get a Nizho recovery key, for when you forget the passphrase. If you lose both, there is no other way for you or for us to open your files."
+                    "Nizho encrypts your files and settings. You type this disk password every time the computer starts. It is not the sign-in password you choose later. At the end you get a Nizho recovery key, for when you forget the disk password. If you lose both, there is no other way for you or for us to open your files."
                 });
                 let typed = !self.pass.text().is_empty() || !self.again.text().is_empty();
                 let show_problem = typed && problem.is_some();
                 let hint = backend::typing_hint(&st.keyboard, here);
+                let number = !pin && here && backend::number_alone(&self.pass.text());
                 let note = match (&problem, typed) {
                     (Some(p), true) => p.clone(),
+                    _ if number => backend::NUMBER_ALONE.into(),
                     _ if !here => format!("At least {} digits.{hint}", if pin { 6 } else { 8 }),
                     _ if pin => format!("At least 6 characters. Digits are quickest to type; letters work too.{hint}"),
-                    _ => format!("At least 8 characters. A few unrelated words are easier to type and remember than a short password.{hint}"),
+                    _ => format!("At least 8 characters, because whoever has the disk can try as many passwords as they like. Two or three unrelated words are easy to remember.{hint}"),
                 };
-                if show_problem && self.enc_note.text() != note {
+                if (show_problem || number) && self.enc_note.text() != note {
                     power::announce(&self.enc_note, &note);
                 }
                 self.enc_note.set_text(&note);
@@ -1331,6 +1344,12 @@ impl App {
         glib::spawn_future_local(async move {
             let said = gio::spawn_blocking(backend::check).await.unwrap_or_else(|_| Said::Failed(format!("The check stopped unexpectedly. {}", backend::AGAIN)));
             a.fill_check(said);
+            // After the check, so that an administrator's password is asked for once and not twice at the same time.
+            if a.st.borrow().chip.as_deref() != Some("") {
+                let why = gio::spawn_blocking(backend::chip).await.unwrap_or_else(|_| Some(backend::NOT_TRIED.into()));
+                a.st.borrow_mut().chip = Some(why.unwrap_or_default());
+                a.refresh();
+            }
         });
     }
 
@@ -1862,11 +1881,11 @@ impl App {
         let security = group("Security");
         if p.encrypt {
             let keyboard = self.st.borrow().keyboard.shown();
-            let what = if p.tpm { "PIN" } else { "passphrase" };
+            let what = if p.tpm { "PIN" } else { "disk password" };
             if p.tpm {
                 security.append(&dot_line("Encrypted. It opens with the PIN you chose. Don't change Secure Boot in the BIOS settings afterwards, or Nizho asks for its recovery key.", "create"));
             } else {
-                security.append(&dot_line("Encrypted with the passphrase you chose.", "create"));
+                security.append(&dot_line("Encrypted with the disk password you chose.", "create"));
             }
             security.append(&dot_line("A Nizho recovery key is made and shown once, at the end of the install.", "create"));
             security.append(&dot_line(&format!("Keyboard for the {what} at start-up: {keyboard}."), ""));
@@ -2139,9 +2158,9 @@ impl App {
         kb.append(&key_field(&shown));
         kb.append(&label(
             if tpm {
-                "You need this key if you forget the PIN, if Secure Boot is changed in the BIOS settings, or if the disk moves to another computer. Normally you don't need it. It has only letters: what looks like a 1 is the letter l. Type the dashes too. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+                "You need this key if you forget the PIN, if Secure Boot is changed, after some firmware updates, or if the disk moves to another computer. Normally you don't need it. It has only letters: what looks like a 1 is the letter l. Type the dashes too. Write it down or take a photo, and keep it away from this computer. It is shown only now."
             } else {
-                "This key opens the disk if you forget the passphrase. It has only letters: what looks like a 1 is the letter l. Type the dashes too. Write it down or take a photo, and keep it away from this computer. It is shown only now."
+                "This key opens the disk if you forget the disk password. It has only letters: what looks like a 1 is the letter l. Type the dashes too. Write it down or take a photo, and keep it away from this computer. It is shown only now."
             },
             "oobe-note",
         ));
@@ -2187,6 +2206,9 @@ impl App {
                     let p = st.plan.as_ref();
                     (p.is_some_and(|p| p.mode == "free"), p.is_some_and(|p| p.windows_in_menu), st.encrypt, p.is_some_and(|p| p.tpm))
                 };
+                if let Some(note) = &o.start_note {
+                    checked.append(&dot_line(note, "warn"));
+                }
                 // Only next to existing partitions is there anything to have kept.
                 if free && o.kept_unchanged {
                     checked.append(&dot_line("The partitions that were already on the disk are where they were, with the same size and type.", "create"));
@@ -2202,18 +2224,6 @@ impl App {
                 }
                 if !o.firmware.is_empty() {
                     checked.append(&dot_line("The computer's other start options are still there.", "create"));
-                }
-                match o.other_nizho_back {
-                    Some(true) => checked.append(&dot_line("The start option of the Nizho on your other disk is back, behind the new one. Both are called Nizho.", "create")),
-                    Some(false) => checked.append(&dot_line(
-                        "The start option of the Nizho on your other disk could not be put back. That disk is not changed. To start it, try picking that disk in the computer's boot menu.",
-                        "",
-                    )),
-                    None if o.other_nizho_unchecked => checked.append(&dot_line(
-                        "Nizho could not check whether a Nizho on another disk still has its start option. Other disks are not changed. If that Nizho is missing from the computer's boot menu, try picking its disk there.",
-                        "",
-                    )),
-                    None => {}
                 }
                 if let Some(e) = &o.boot_entry {
                     let name = e.split_once(' ').map(|(_, n)| n).unwrap_or(e);
@@ -2254,6 +2264,9 @@ impl App {
                         "Before you change Windows files from Nizho, turn off Fast Startup in Windows: Control Panel, Power Options, Choose what the power buttons do.",
                         "",
                     ));
+                }
+                // Only an entry that is there can be put first.
+                if windows && o.start_note.is_none() {
                     next.append(&dot_line(
                         "If Windows starts at once, without the Nizho menu, the computer kept its own order. Open the BIOS settings (the menu before Windows starts, often F2, Del or F10) and put Nizho first in the boot order. On some computers that list is inside the disk's own line.",
                         "",
@@ -2267,7 +2280,7 @@ impl App {
                     if encrypt && tpm {
                         "Nizho asks for your PIN, then sets up your account the first time it starts."
                     } else if encrypt {
-                        "Nizho asks for the disk passphrase, then sets up your account the first time it starts."
+                        "Nizho asks for the disk password, then sets up your account the first time it starts."
                     } else {
                         "Nizho sets up your account the first time it starts."
                     },
@@ -2445,6 +2458,12 @@ impl App {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_pin_words_promise_nothing_that_is_not_there() {
+        // Settings has no page yet that sets a new PIN (it comes with the disk series).
+        assert!(PIN_WORDS.contains("recovery key") && !PIN_WORDS.contains("new PIN"), "{PIN_WORDS}");
+    }
 
     #[test]
     fn the_recovery_key_is_said_only_after_a_warning_and_in_groups() {
@@ -2902,6 +2921,13 @@ esac
         assert!(a.next.is_sensitive() && dir.join("events").exists());
         a.window.destroy();
 
+        // The computer's start list did not take Nizho: it is installed, and the page says what to do.
+        std::fs::write(dir.join("end"), r#"{"event":"done","result":{"kept_unchanged":true,"boot_entry":null,"start_note":"Pick the disk."}}"#).unwrap();
+        let a = App::build(&app);
+        page(&a, "done");
+        assert!(words(&a).contains("Pick the disk.") && !words(&a).contains("is in place"), "{}", words(&a));
+        a.window.destroy();
+
         // An install that failed: its message, and after that it is forgotten. Its key opens a disk that is erased again.
         std::fs::write(dir.join("end"), r#"{"event":"error","message":"The installer stopped without a result."}"#).unwrap();
         let a = App::build(&app);
@@ -3077,8 +3103,18 @@ esac
         assert_eq!((a.name(), a.st.borrow().keyboard.keymap.as_str()), ("check", "fr"));
         assert!(!file.exists());
         a.st.borrow_mut().encrypt = true;
-        a.st.borrow_mut().use_tpm = true;
         a.show(3, false);
+        // The disk password, typed with the French keyboard as at the start of the computer.
+        assert!(a.enc_note.text().ends_with("hold Shift for digits."));
+        for (typed, ok) in [("zebre wagon mardi", true), ("zèbre wagon mardi", false), ("wagon d'or", false), ("48159273", true)] {
+            a.pass.set_text(typed);
+            a.again.set_text(typed);
+            assert_eq!(a.next.is_sensitive(), ok, "{typed}: {}", a.enc_note.text());
+        }
+        // The PIN.
+        a.st.borrow_mut().chip = Some(String::new());
+        a.refresh();
+        a.use_pin.set_active(true);
         assert!(a.enc_note.text().ends_with("hold Shift for digits."));
         for (typed, ok) in [("é\"'(-é", false), ("123456", true), ("12345'", false)] {
             a.pass.set_text(typed);
@@ -3093,6 +3129,61 @@ esac
         let a = start();
         assert!(a.name() == "welcome" && a.err.is_visible() && !file.exists());
         a.window.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn the_disk_password_comes_first_and_a_pin_needs_a_chip_that_works() {
+        let dir = std::env::temp_dir().join(format!("nizho-chip-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("chip.sh"), format!("[ \"$1\" = chip ] || exit 1\nwhile ! cat {}; do sleep 0.05; done\n", dir.join("says").display())).unwrap();
+        std::env::set_var("NIZHO_INSTALL_BACKEND", format!("/bin/sh {}", dir.join("chip.sh").display()));
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        for (says, why) in [
+            (r#"{"works":true,"why":null}"#, None),
+            (r#"{"works":false,"why":"This computer's chip refuses every PIN now."}"#, Some("A PIN is not possible here. This computer's chip refuses every PIN now.")),
+            ("no answer", Some("A PIN is not possible here. This computer's chip could not be tried out.")),
+        ] {
+            let _ = std::fs::remove_file(dir.join("says"));
+            let a = App::build(&app);
+            a.st.borrow_mut().keyboard = backend::Keyboard { keymap: "us".into(), name: "English (US)".into(), unsafe_signs: "<>".into(), shift_digits: false };
+            std::env::set_var("NIZHO_KEYBOARD", "us");
+            a.run_check();
+            a.show(3, false);
+            let field = || a.pass.property::<String>("placeholder-text");
+            // The chip has not answered yet: the disk password can be typed already.
+            assert_eq!((field().as_str(), a.use_pin.is_active(), a.use_pin.is_sensitive()), ("Disk password", false, false));
+            assert!(shown(&a.window, "Trying out whether this computer's chip can hold a PIN…").is_some());
+            assert!(a.enc_note.text().starts_with("At least 8 characters, because"), "the reason stands there before anything is typed");
+            let ready = |text: &str| {
+                a.pass.set_text(text);
+                a.again.set_text(text);
+                (a.next.is_sensitive(), a.enc_note.text().to_string(), a.enc_note.has_css_class("oobe-err"))
+            };
+            assert!(!ready("password1").0 && a.enc_note.has_css_class("oobe-err"));
+            assert_eq!(ready("48159273"), (true, backend::NUMBER_ALONE.into(), false), "a calm line, and it goes on");
+            assert!(ready("river lamp cotton").0);
+            std::fs::write(dir.join("new"), says).unwrap();
+            std::fs::rename(dir.join("new"), dir.join("says")).unwrap();
+            assert!(run(3000, || a.st.borrow().chip.is_some()));
+            assert_eq!((a.pass.text().as_str(), a.next.is_sensitive()), ("river lamp cotton", true), "the answer changes nothing that was typed");
+            assert_eq!(a.use_pin.is_sensitive(), why.is_none());
+            match why {
+                Some(why) => assert!(shown(&a.window, why).is_some(), "{}", a.pin_note.text()),
+                None => {
+                    assert!(!a.pin_note.is_visible());
+                    a.use_pin.set_active(true);
+                    assert_eq!((field().as_str(), a.pass.text().as_str(), a.st.borrow().use_tpm), ("PIN", "", true));
+                    assert!(ready("481592").0);
+                    a.use_pin.set_active(false);
+                    assert_eq!((field().as_str(), a.pass.text().as_str(), a.st.borrow().use_tpm), ("Disk password", "", false));
+                }
+            }
+            a.window.destroy();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

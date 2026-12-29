@@ -10,6 +10,8 @@ pub const ESP: &str = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B";
 pub const MS_BASIC_DATA: &str = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
 pub const MS_RESERVED: &str = "E3C9E316-0B5C-4DB8-817D-F92DF00215AE";
 pub const MS_RECOVERY: &str = "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC";
+/// A disk Windows uses as "dynamic": its volumes are listed in a database of Windows', not in the table (GPT, then MBR).
+const MS_DYNAMIC: &[&str] = &["5808C8AA-7E8F-42E0-85D2-E1E90434CFB3", "AF9B60A0-1431-4F62-BC68-3311714A69AD", "42"];
 /// Partition types that mean another Linux system lives on the disk.
 pub const LINUX_TYPES: &[&str] = &[
     "0FC63DAF-8483-4772-8E79-3D69D8477DE4", // Linux filesystem
@@ -231,6 +233,9 @@ pub struct Disk {
     pub path: String,
     pub model: Option<String>,
     pub serial: Option<String>,
+    /// The number the maker gave this one disk (its WWN), when it says one: a dock can give every disk one serial number.
+    #[serde(default)]
+    pub wwn: Option<String>,
     pub size_bytes: u64,
     pub transport: Option<String>,
     pub removable: bool,
@@ -266,6 +271,9 @@ pub struct Disk {
     /// Only for a disk without partitions: sha256 of the places `sample` reads. The plan is refused if it changes.
     #[serde(default)]
     pub sample: Option<String>,
+    /// It did not answer: nothing on it is known.
+    #[serde(default)]
+    pub silent: bool,
 }
 
 /// `Disk::fs` for data that no tool knows, and for a disk that could not be read.
@@ -273,6 +281,11 @@ pub const UNKNOWN: &str = "unknown";
 pub const UNREADABLE: &str = "unreadable";
 
 impl Disk {
+    /// Windows uses it as a dynamic disk.
+    pub fn dynamic(&self) -> bool {
+        self.partitions.iter().any(|p| MS_DYNAMIC.iter().any(|t| p.part.ptype.eq_ignore_ascii_case(t)))
+    }
+
     /// What is on the disk belongs to a RAID set or to LVM, as a whole or in a partition: "RAID", "LVM".
     pub fn volumes(&self) -> Option<&'static str> {
         let all = || self.partitions.iter().map(|p| &p.fs).chain([&self.fs]).flatten();
@@ -312,7 +325,7 @@ impl Disk {
 struct LsblkDoc {
     blockdevices: Vec<LsblkDev>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct LsblkDev {
     path: String,
     #[serde(rename = "type")]
@@ -329,6 +342,8 @@ struct LsblkDev {
     model: Option<String>,
     #[serde(default)]
     serial: Option<String>,
+    #[serde(default)]
+    wwn: Option<String>,
     #[serde(default)]
     fstype: Option<String>,
     #[serde(default)]
@@ -358,16 +373,18 @@ pub fn sha256(data: &[u8]) -> String {
 
 /// The fingerprint of a disk's partition table, or None when it has no table.
 pub fn fingerprint(disk: &str) -> Option<String> {
-    let o = run::capture("sfdisk", &["--json", disk]).ok()?;
+    let o = run::look("sfdisk", &["--json", disk]).ok()?;
     o.ok.then(|| sha256(o.stdout.as_bytes()))
 }
 
 /// Disks that hold the running system: they are never offered as a target.
-fn disks_in_use() -> Vec<String> {
+fn disks_in_use() -> Result<Vec<String>, String> {
     let mut sources = Vec::new();
     for m in ["/", "/sysroot", "/boot", "/boot/efi", "/run/initramfs/live", "/var"] {
-        if let Ok(s) = run::stdout("findmnt", &["-no", "SOURCE", m]) {
-            for line in s.lines() {
+        // Nothing is mounted there: findmnt fails. One that does not answer stops here: a disk in use would be offered.
+        let found = run::look("findmnt", &["-no", "SOURCE", m])?;
+        if found.ok {
+            for line in found.stdout.lines() {
                 let src = line.trim().split('[').next().unwrap_or("").to_string();
                 if src.starts_with("/dev/") {
                     sources.push(src);
@@ -378,8 +395,9 @@ fn disks_in_use() -> Vec<String> {
     let mut disks = Vec::new();
     for src in sources {
         // -s lists the device and everything under it (partition, then disk; through LUKS too).
-        if let Ok(out) = run::stdout("lsblk", &["-J", "-s", "-o", "PATH,TYPE", &src]) {
-            if let Ok(doc) = serde_json::from_str::<LsblkDoc>(&out) {
+        let out = run::look("lsblk", &["-J", "-s", "-o", "PATH,TYPE", &src])?;
+        if out.ok {
+            if let Ok(doc) = serde_json::from_str::<LsblkDoc>(&out.stdout) {
                 fn walk(d: &LsblkDev, acc: &mut Vec<String>) {
                     if d.dtype == "disk" {
                         acc.push(d.path.clone());
@@ -396,13 +414,13 @@ fn disks_in_use() -> Vec<String> {
     }
     disks.sort();
     disks.dedup();
-    disks
+    Ok(disks)
 }
 
 /// Looks inside an EFI partition (mounted read-only) for Windows and other systems.
 pub fn inspect_esp(node: &str, partuuid: Option<String>, name: Option<String>) -> Result<EspInfo, String> {
     // Already mounted somewhere (a second mount of the same FAT volume is refused): read it there.
-    let existing = run::stdout("findmnt", &["-no", "TARGET", "--first-only", "--source", node])
+    let existing = run::look_stdout("findmnt", &["-no", "TARGET", "--first-only", "--source", node])
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -410,17 +428,17 @@ pub fn inspect_esp(node: &str, partuuid: Option<String>, name: Option<String>) -
     let dir = existing.unwrap_or_else(|| format!("/run/nizho-install/probe-{}", node.trim_start_matches("/dev/").replace('/', "-")));
     if mounted_here {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        run::stdout("mount", &["-o", "ro,nodev,nosuid,noexec", "-t", "vfat", node, &dir])?;
+        run::look_stdout("mount", &["-o", "ro,nodev,nosuid,noexec", "-t", "vfat", node, &dir])?;
     }
     let result = (|| {
         let mut files = BTreeMap::new();
         collect_hashes(Path::new(&dir), &dir, &mut files);
-        let df = run::stdout("df", &["-B1", "--output=size,avail", &dir])?;
+        let df = run::look_stdout("df", &["-B1", "--output=size,avail", &dir])?;
         let nums: Vec<u64> = df.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|n| n.parse().ok()).collect();
         Ok(esp_info(node, partuuid, name, *nums.first().unwrap_or(&0), *nums.get(1).unwrap_or(&0), files))
     })();
     if mounted_here {
-        let _ = run::capture("umount", &[&dir]);
+        let _ = run::look("umount", &[&dir]);
         let _ = std::fs::remove_dir(&dir);
     }
     result
@@ -478,7 +496,7 @@ pub fn combine_signature(table: Option<&str>, fstype: Option<&str>, pttype: Opti
 
 /// Reads what the whole disk holds with `wipefs -n -J` (no-act: nothing is erased).
 pub fn whole_disk_signature(path: &str, table: Option<&str>, fstype: Option<&str>, pttype: Option<&str>) -> Option<String> {
-    let probe = run::capture("wipefs", &["-n", "-J", path]).and_then(|o| if o.ok { Ok(o.stdout) } else { Err(o.stderr) });
+    let probe = run::look("wipefs", &["-n", "-J", path]).and_then(|o| if o.ok { Ok(o.stdout) } else { Err(o.stderr) });
     combine_signature(table, fstype, pttype, probe)
 }
 
@@ -527,7 +545,7 @@ fn found_on(signature: Option<String>, sample: &std::io::Result<Sample>) -> Opti
     })
 }
 
-/// A serial number as compared: trimmed, empty means none.
+/// A serial number or a WWN as compared: trimmed, empty means none.
 pub fn norm_serial(s: Option<&str>) -> Option<String> {
     s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
@@ -565,10 +583,10 @@ fn shown(name: &str) -> String {
 /// Reads every disk Nizho could be installed on.
 pub fn probe() -> Result<Vec<Disk>, String> {
     std::fs::create_dir_all("/run/nizho-install").map_err(|e| e.to_string())?;
-    let in_use = disks_in_use();
-    let out = run::stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,FSTYPE,PTTYPE,LOG-SEC"])?;
+    let in_use = disks_in_use()?;
+    let out = run::look_stdout("lsblk", &["-J", "-b", "-d", "-o", "PATH,TYPE,SIZE,RO,RM,TRAN,MODEL,SERIAL,WWN,FSTYPE,PTTYPE,LOG-SEC"])?;
     let doc: LsblkDoc = serde_json::from_str(&out).map_err(|e| format!("could not read the disk list: {e}"))?;
-    let mut disks = Vec::new();
+    let mut asked = Vec::new();
     for d in doc.blockdevices {
         let name = d.path.trim_start_matches("/dev/");
         if d.dtype != "disk" || d.ro.unwrap_or(false) || d.size.unwrap_or(0) == 0 {
@@ -577,33 +595,89 @@ pub fn probe() -> Result<Vec<Disk>, String> {
         if name.starts_with("zram") || name.starts_with("loop") || name.starts_with("sr") {
             continue;
         }
-        let mut disk = read_disk(
-            &d.path,
-            d.model.map(|s| shown(&s)),
-            norm_serial(d.serial.as_deref()),
-            d.size.unwrap_or(0),
-            d.tran,
-            d.rm.unwrap_or(false),
-            in_use.contains(&d.path),
-            d.log_sec,
-        );
-        disk.fs = if disk.partitions.is_empty() {
-            // No table that sfdisk can read, or one that is empty: anything else that is found on the whole disk is data.
-            let table = disk.table.as_deref();
-            let look = sample(&d.path, disk.size_bytes, table.is_some());
-            if let Err(e) = &look {
-                run::log(&format!("could not read {}: {e}", d.path));
-            }
-            let fs = found_on(whole_disk_signature(&d.path, table, d.fstype.as_deref(), d.pttype.as_deref()), &look);
-            disk.sample = look.ok().map(|s| s.sum);
-            fs
-        } else {
-            d.fstype
-        };
-        disk.gpt_gone = disk.unread_gpt() && no_gpt_header(&d.path, disk.size_bytes);
-        disks.push(disk);
+        asked.push(Asked::new(d, in_use.as_slice()));
     }
-    Ok(disks)
+    // All of them read at the same time, so several that do not answer take no longer than one.
+    let end = std::time::Instant::now() + run::patience();
+    let answers: Vec<_> = asked.into_iter().map(|a| std::thread::spawn(move || a.answer(end))).collect();
+    answers.into_iter().map(|a| a.join().map_err(|_| "reading the disks stopped".to_string())).collect()
+}
+
+/// A disk that is being read, by a second nizho-install: this one can go on without it. A disk can hold a program
+/// that reads it inside the kernel, where nothing can end it.
+struct Asked {
+    dev: LsblkDev,
+    in_use: bool,
+    child: Result<std::process::Child, String>,
+}
+
+impl Asked {
+    fn new(dev: LsblkDev, in_use: &[String]) -> Asked {
+        use std::os::unix::process::CommandExt;
+        let in_use = in_use.contains(&dev.path);
+        let ask = || -> std::io::Result<_> {
+            let mut c = std::process::Command::new(std::env::current_exe()?);
+            c.args(["look", &serde_json::to_string(&dev)?, if in_use { "in-use" } else { "free" }]).process_group(0);
+            // Its log goes to the file. A pipe of this one's caller would stay open as long as it.
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn()
+        };
+        let child = match std::fs::read_to_string(silent_file(&dev.path)) {
+            Ok(seq) if seq == disk_seq(&dev.path) => Err("it did not answer before".into()),
+            _ => ask().map_err(|e| e.to_string()),
+        };
+        Asked { dev, in_use, child }
+    }
+
+    fn answer(self, end: std::time::Instant) -> Disk {
+        let (path, asked) = (self.dev.path.clone(), self.child.is_ok());
+        let said = self.child.and_then(|c| run::in_time(c, end).ok_or_else(|| "it did not answer in time".into()));
+        match said.and_then(|o| serde_json::from_str(&o.stdout).map_err(|e| format!("what was read is not clear: {e}"))) {
+            Ok(disk) => disk,
+            Err(e) => {
+                run::log(&format!("{path}: {e}"));
+                if asked {
+                    // Not asked again, so not every page waits, until it is connected again or the computer restarts.
+                    let _ = std::fs::write(silent_file(&path), disk_seq(&path));
+                }
+                Disk {
+                    silent: true,
+                    fs: Some(UNREADABLE.into()),
+                    ..described(&self.dev, self.in_use, None)
+                }
+            }
+        }
+    }
+}
+
+fn silent_file(disk: &str) -> String {
+    format!("/run/nizho-install/silent-{}", disk.trim_start_matches("/dev/").replace('/', "-"))
+}
+
+/// The kernel's number for this disk, which another one under the same name does not get. Empty when it has none.
+fn disk_seq(disk: &str) -> String {
+    std::fs::read_to_string(format!("/sys/class/block/{}/diskseq", disk.trim_start_matches("/dev/").replace('/', "!"))).unwrap_or_default()
+}
+
+/// Everything about one disk, for `Asked`: `dev` as lsblk said it.
+pub fn look(dev: &str, in_use: bool) -> Result<Disk, String> {
+    run::no_limit();
+    let d: LsblkDev = serde_json::from_str(dev).map_err(|e| e.to_string())?;
+    let mut disk = read_disk(&d, in_use);
+    disk.fs = if disk.partitions.is_empty() {
+        // No table that sfdisk can read, or one that is empty: anything else that is found on the whole disk is data.
+        let table = disk.table.as_deref();
+        let look = sample(&d.path, disk.size_bytes, table.is_some());
+        if let Err(e) = &look {
+            run::log(&format!("could not read {}: {e}", d.path));
+        }
+        let fs = found_on(whole_disk_signature(&d.path, table, d.fstype.as_deref(), d.pttype.as_deref()), &look);
+        disk.sample = look.ok().map(|s| s.sum);
+        fs
+    } else {
+        d.fstype
+    };
+    disk.gpt_gone = disk.unread_gpt() && no_gpt_header(&d.path, disk.size_bytes);
+    Ok(disk)
 }
 
 /// Partition types that only Windows makes.
@@ -617,15 +691,48 @@ fn of_linux(ptype: &str, fs: Option<&str>) -> bool {
     LINUX_TYPES.iter().any(|t| ptype.eq_ignore_ascii_case(t)) || fs.is_some_and(|f| LINUX_FS.contains(&f))
 }
 
-fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u64, tran: Option<String>, rm: bool, in_use: bool, log_sec: Option<u64>) -> Disk {
-    let sf = run::capture("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
+/// What lsblk says about a disk, and `table`, before anything on it is read.
+fn described(d: &LsblkDev, in_use: bool, table: Option<&Table>) -> Disk {
+    Disk {
+        path: d.path.clone(),
+        model: d.model.as_deref().map(shown),
+        serial: norm_serial(d.serial.as_deref()),
+        wwn: norm_serial(d.wwn.as_deref()),
+        size_bytes: d.size.unwrap_or(0),
+        transport: d.tran.clone(),
+        removable: d.rm.unwrap_or(false),
+        table: table.map(|t| t.label.clone()),
+        partitions: Vec::new(),
+        gaps: match table {
+            Some(t) if t.label == "gpt" => gaps(t),
+            _ => Vec::new(),
+        },
+        esps: Vec::new(),
+        has_windows: false,
+        bitlocker: Vec::new(),
+        lock: Lock::No,
+        room: None,
+        other_linux: Vec::new(),
+        in_use,
+        fingerprint: None,
+        fs: None,
+        sector: sector_of(d.log_sec, table),
+        gpt_gone: false,
+        sample: None,
+        silent: false,
+    }
+}
+
+fn read_disk(d: &LsblkDev, in_use: bool) -> Disk {
+    let path = d.path.as_str();
+    let sf = run::look("sfdisk", &["--json", path]).ok().filter(|o| o.ok);
     let table = sf.as_ref().and_then(|o| parse_sfdisk(&o.stdout).ok());
     let fingerprint = sf.as_ref().map(|o| sha256(o.stdout.as_bytes()));
     let mut partitions = Vec::new();
     let (mut has_windows, mut bitlocker, mut other_linux, mut esps) = (false, Vec::new(), Vec::new(), Vec::new());
     if let Some(t) = &table {
         for p in &t.partitions {
-            let b = run::capture("blkid", &["-p", "-o", "export", &p.node])
+            let b = run::look("blkid", &["-p", "-o", "export", &p.node])
                 .ok()
                 .filter(|o| o.ok)
                 .map(|o| parse_blkid(&o.stdout))
@@ -636,7 +743,8 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
                 bitlocker.push(p.node.clone());
                 has_windows = true;
             }
-            if ptype == MS_BASIC_DATA && fs.as_deref() == Some("ntfs") {
+            // 7: the same in an old table (MBR).
+            if matches!(ptype.as_str(), MS_BASIC_DATA | "7") && fs.as_deref() == Some("ntfs") || MS_DYNAMIC.contains(&ptype.as_str()) {
                 has_windows = true;
             }
             // In the table, but the system does not have it (an install that stopped can leave that): nothing
@@ -657,34 +765,8 @@ fn read_disk(path: &str, model: Option<String>, serial: Option<String>, size: u6
             partitions.push(PartInfo { part: p.clone(), fs, fs_label: b.get("LABEL").cloned() });
         }
     }
-    let gaps = match &table {
-        Some(t) if t.label == "gpt" => gaps(t),
-        _ => Vec::new(),
-    };
     let lock = windows_lock(&partitions, &bitlocker);
-    let mut disk = Disk {
-        path: path.to_string(),
-        model,
-        serial,
-        size_bytes: size,
-        transport: tran,
-        removable: rm,
-        table: table.as_ref().map(|t| t.label.clone()),
-        partitions,
-        gaps,
-        esps,
-        has_windows,
-        bitlocker,
-        lock,
-        room: None,
-        other_linux,
-        in_use,
-        fingerprint,
-        fs: None,
-        sector: sector_of(log_sec, table.as_ref()),
-        gpt_gone: false,
-        sample: None,
-    };
+    let mut disk = Disk { partitions, esps, has_windows, bitlocker, lock, other_linux, fingerprint, ..described(d, in_use, table.as_ref()) };
     disk.room = crate::plan::room_needed(&disk);
     disk
 }

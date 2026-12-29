@@ -5,7 +5,7 @@ is gone. Copy the files you need first if you can.
 
 If another account on this computer is an administrator, use it: Settings, General, "Users and password".
 
-Otherwise you need to be at the computer. If the disk is encrypted you still need the disk passphrase or PIN;
+Otherwise you need to be at the computer. If the disk is encrypted you still need the disk password or disk PIN;
 these steps do not get around it, and without it the files cannot be opened.
 
 1. Restart. When the start menu appears, leave the first line ("Nizho") chosen and press `e`. If no menu appears, restart

@@ -202,18 +202,18 @@ while true; do
 done
 
 # ── Step 3: how Nizho starts ──────────────────────────────────────────────────
-# The same rule and words as the graphical setup (nizho-shell-common, disk_unlock.rs): after a PIN or passphrase for
+# The same rule and words as the graphical setup (nizho-shell-common, disk_unlock.rs): after a PIN or password for
 # the disk, the desktop opens by itself unless the user wants the password too. In every other case, also when it is
 # not known how the disk is opened, the password is asked. nizho-disk-unlock.service wrote the word.
 start_choices() { # the word in /run/nizho/disk-unlock
-    local secret=
-    case "$1" in pin) secret=PIN ;; passphrase) secret=passphrase ;; esac
+    local secret="" own=password
+    case "$1" in pin) secret=PIN ;; passphrase) secret="disk password"; own="sign-in password" ;; esac
     if [ -n "$secret" ]; then
         first_auto=1
-        first_title="Only my disk $secret"
+        first_title="Only my disk ${secret#disk }"
         first_text="Type the $secret when the computer starts, and your desktop opens. Anyone who knows the $secret can open it."
-        second_title="My disk $secret, then my password"
-        second_text="For a computer you share. Your desktop opens only with your password."
+        second_title="My disk ${secret#disk }, then my $own"
+        second_text="For a computer you share. Your desktop opens only with your $own."
         start_note="Nizho still asks for your password when the screen is locked, after sleep, and for important changes such as remote login."
     else
         first_auto=0

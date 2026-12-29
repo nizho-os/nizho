@@ -229,7 +229,7 @@ pub fn collect() -> Facts {
         Ok(d) => f.disks = Some(d),
         Err(e) => f.disk_error = e,
     }
-    let names = run::stdout("lspci", &["-D", "-mm"]).map(|o| parse_lspci(&o)).unwrap_or_default();
+    let names = run::look_stdout("lspci", &["-D", "-mm"]).map(|o| parse_lspci(&o)).unwrap_or_default();
     for p in f.pci.iter_mut().flatten() {
         p.name = names.get(&p.address).cloned();
     }
@@ -350,7 +350,9 @@ fn disk_item(d: &Disk) -> Option<Item> {
         Some(_) => "partition table of another kind",
         None => "no partition table found",
     };
-    let what = if d.unread_gpt() {
+    let what = if d.silent {
+        "What is on this disk is not known.".to_string()
+    } else if d.unread_gpt() {
         "The partition table could not be read.".to_string()
     } else {
         format!(
@@ -411,6 +413,9 @@ fn bitlocker_item(f: &Facts) -> Item {
     let hidden = f.pci.iter().flatten().any(|p| p.remapped_nvme > 0);
     if hidden || !f.disks.iter().flatten().any(internal) {
         return item(id, T, Status::Unknown, "The internal disk could not be read, so BitLocker could not be looked for.", "If Windows is on this laptop, save its BitLocker recovery key before changing BIOS settings.");
+    }
+    if let Some(d) = f.disks.iter().flatten().find(|d| d.silent) {
+        return item(id, T, Status::Unknown, format!("The disk {} did not answer, so BitLocker could not be looked for on it.", d.path), "If Windows is on it, have its BitLocker recovery key written down before you install.");
     }
     item(id, T, Status::Fine, "No BitLocker partition was found on the disks listed here.", "")
 }

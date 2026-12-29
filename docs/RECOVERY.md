@@ -82,7 +82,7 @@ unclear:
 - A service that is slow and was never restarted passes with a warning.
 
 A bad update that does fail these checks costs time before the rollback: up to about 3 minutes of
-waiting on each of 3 starts. If you type a PIN or a passphrase to open the disk, every one of
+waiting on each of 3 starts. If you type a disk PIN or a disk password to open the disk, every one of
 those starts asks for it.
 
 ## What is covered and what is not
@@ -130,7 +130,7 @@ Updates does the other two steps without a terminal as well. In a terminal they 
 Updates these two ask for no password when you are signed in at the computer.
 
 **The screen stays black, or neither the login screen nor your desktop appears.** With "Only my
-disk PIN" (or passphrase) the desktop opens without the login screen, so a missing login screen
+disk PIN" (or password) the desktop opens without the login screen, so a missing login screen
 alone is no fault.
 
 1. Hold the power button until the computer turns off. Turn it on again.

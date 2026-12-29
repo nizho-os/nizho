@@ -98,7 +98,7 @@ everything on that disk.
 **Try this first:**
 
 1. If it restarts by itself just after an update, leave it alone and keep the charger in. After a failed update Nizho
-   tries a few times and then goes back to the version before. If you have a disk PIN or passphrase, type it at every
+   tries a few times and then goes back to the version before. If you have a disk PIN or disk password, type it at every
    start.
 2. Otherwise turn the computer off, unplug USB sticks, drives and memory cards, and turn it on again.
 3. Open the computer's own boot menu and choose "Nizho". The line can also say "Nizho OS" or "Fedora".
@@ -110,7 +110,7 @@ BitLocker key ready first. Change only the order, nothing else, above all not Se
 "Nothing starts at all" in [RECOVERY.md](RECOVERY.md#what-to-do).
 
 **Stop here:** installing again deletes your Nizho files. If you have no backup and need them, first ask someone who can
-read the disk on another computer. They need your recovery key or passphrase. Who has the key can read everything on the
+read the disk on another computer. They need your recovery key or disk password. Who has the key can read everything on the
 disk. Type it yourself if you can. The PIN alone works only in this computer.
 
 ## It stops at the Nizho logo
@@ -134,8 +134,8 @@ it hangs.
 
 ## My PIN or password is refused
 
-First see which one is asked. "Enter the PIN to unlock the disk" (or "the passphrase") comes on the dark screen with
-the logo: it is the **disk PIN or passphrase** you chose while installing. The screen with your name or picture asks
+First see which one is asked. "Enter your disk password or disk recovery key" (or "Enter the PIN to unlock the disk") comes
+on the dark screen with the logo: it is the **disk PIN or disk password** you chose while installing. The screen with your name or picture asks
 for your **sign-in password**. They are two different things.
 
 **Try this first:**
@@ -155,7 +155,7 @@ the right one for a while. Use the recovery key.
 
 ## I forgot my password or PIN
 
-- **The disk PIN or passphrase:** you need your Nizho recovery key. See [It asks for a recovery
+- **The disk PIN or disk password:** you need your Nizho recovery key. See [It asks for a recovery
   key](#it-asks-for-a-recovery-key).
 - **The sign-in password, and someone else is an administrator on this computer:** they sign in and open Settings ›
   General › "Users and password", choose your name and then "Change Password".
@@ -166,7 +166,7 @@ the right one for a while. Use the recovery key.
 wants the old one. Without it, make a new wallet and type those passwords again. Passwords saved in Firefox are not in
 that wallet.
 
-**Stop here:** without the PIN or passphrase and without the recovery key, we know of no way to open the disk, and the
+**Stop here:** without the PIN or disk password and without the recovery key, we know of no way to open the disk, and the
 people who make Nizho cannot do it either. Do not pay anyone who says they can. Look for the key first, everywhere,
 before you erase anything.
 
@@ -174,8 +174,10 @@ before you erase anything.
 
 **You see one of two very different screens.**
 
-**Nizho's own, with the Nizho logo: "Enter the recovery key to unlock the disk".** This happens after wrong PINs, when
-Secure Boot was switched in the computer's own settings, or when the disk was moved to another computer.
+**Nizho's own, with the Nizho logo: "Enter your disk recovery key".** This happens on a disk with a PIN: after wrong PINs,
+when Secure Boot was switched in the computer's own settings, after some firmware or Secure Boot updates, or when the
+disk was moved to another computer. A disk with a disk password asks "Enter your disk password or disk recovery key" at
+every start: type the key there if you forgot the password.
 
 1. If you or someone else has just changed Secure Boot, change it back. The PIN should then work again.
 2. Find the key. It is 8 groups of 8 letters with dashes between them, and you wrote it down or photographed it at the

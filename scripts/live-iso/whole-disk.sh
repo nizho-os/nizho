@@ -119,7 +119,7 @@ if [ "$BASE" = erase ]; then
     done
     say "INFO the live system did not start the old $1 disk's volume by itself"
     plan_erase "plan-$n"
-    grep -q "is part of a RAID set\|holds LVM volumes" "$OUT/plan-$n.json" || fail "the plan does not say that the disk is $1"
+    grep -q "as part of a RAID set\|holds LVM volumes" "$OUT/plan-$n.json" || fail "the plan does not say that the disk is $1"
 
     S "$4" >> "$OUT/$n.txt" 2>&1 && held || fail "the $1 volume did not start: $(tail -c 600 "$OUT/$n.txt")"
     S "lsblk -o PATH,TYPE,SERIAL,FSTYPE $DISK; sleep 2; sync; blockdev --flushbufs $DISK" >> "$OUT/$n.txt" 2>&1

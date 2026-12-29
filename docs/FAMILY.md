@@ -44,7 +44,7 @@ CleanBrowsing's free tier is throttled. A child can bypass any of these by using
 | Child gains admin rights through the UI | Stops, while the admin password stays secret | Same |
 | Live USB stick | Does not stop | Does not stop |
 | Boot menu options such as editing the kernel line | Does not stop. A firmware password and a GRUB password would help. Not set up by Nizho | Same |
-| Offline access to the disk | Disk encryption stops it if the passphrase is kept from the child. The installer is meant to encrypt by default, which I did not check in this branch | Same |
+| Offline access to the disk | Disk encryption stops it if the disk password is kept from the child. The installer is meant to encrypt by default, which I did not check in this branch | Same |
 | Second user account | Needs admin rights to create. Stops | Same |
 | Changing the clock | Not relevant | Stops only if the clock needs admin rights to change. Untested |
 | Firefox private mode | Stops only with the Firefox policy, and it applies to all users | Same |

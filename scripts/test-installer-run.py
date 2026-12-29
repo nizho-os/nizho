@@ -39,7 +39,9 @@ for n in (name, f"{name}-{verb}", f"{name}-write" if "--dry-run=no" in args else
         sys.exit(open(f"/box/fail-{n}").read())
 box = json.load(open("/box/state.json"))
 if name == "lsblk":
-    if "-bdJ" in args:
+    if "PARTN" in args:
+        print(1)
+    elif "-bdJ" in args:
         d = next(x for x in box["disks"] if x["path"] == args[-1])
         print(json.dumps({"blockdevices": [{"size": d["size"], "serial": d["serial"]}]}))
     elif "PATH,TYPE,SIZE" in " ".join(args):
@@ -82,15 +84,15 @@ elif name == "cryptsetup":
     print({"luksUUID": "11111111-2222-3333-4444-555555555555"}.get(verb, "Key slot 0 unlocked."))
 elif name == "mount":
     os.makedirs(f"{args[-1]}/ostree/deploy/default/deploy/abc.0", exist_ok=True)
-elif name == "bootc":
-    for f in ("efi/EFI/fedora/shimx64.efi", "loader/entries/ostree-1.conf"):
+elif name in ("bootc", "bootupctl"):
+    for f in ["loader/entries/ostree-1.conf"] if name == "bootc" else ["efi/EFI/fedora/shimx64.efi"]:
         if os.path.basename(f) not in box["lies"]:
             os.makedirs(os.path.dirname(f"{args[-1]}/boot/{f}"), exist_ok=True)
             open(f"{args[-1]}/boot/{f}", "w").write("x")
 elif name == "efibootmgr":
     print(f"BootOrder: 0001\nBoot0001* Nizho\tHD(1,GPT,{box['esp']},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi")
 '''
-TOOLS = "lsblk findmnt systemd-inhibit systemd-repart systemd-cryptenroll cryptsetup mount umount efibootmgr udevadm partx blockdev blkid bootc df dmsetup".split()
+TOOLS = "lsblk findmnt systemd-inhibit systemd-repart systemd-cryptenroll cryptsetup mount umount efibootmgr udevadm partx blockdev blkid bootc bootupctl df dmsetup".split()
 
 
 class Box:
@@ -182,8 +184,8 @@ class Box:
     def plan(self, disk, mode, *more):
         return self.call("plan", "--disk", disk, "--mode", mode, "--image", "oci:/iso/image", "--out", f"/run/nizho-install/{os.path.basename(disk)}.json", *more)
 
-    def apply(self, disk, mode, secret="a long passphrase", serial=()):
-        p = self.start("apply", "--plan", f"/run/nizho-install/{os.path.basename(disk)}.json", "--disk", disk, "--size", str(SIZE), *serial, "--mode", mode, "--encrypt", "yes")
+    def apply(self, disk, mode, secret="a long passphrase", serial=(), **kw):
+        p = self.start("apply", "--plan", f"/run/nizho-install/{os.path.basename(disk)}.json", "--disk", disk, "--size", str(SIZE), *serial, "--mode", mode, "--encrypt", "yes", **kw)
         p.stdin.write(secret + "\n")
         p.stdin.close()
         p.stdin = None
@@ -557,6 +559,418 @@ rm /box/hang-umount; wait; $nizho follow""", run=size).communicate(timeout=60)
             self.assertEqual(f.read(), "mine")
 
 
+class StartList(Test):
+    """The computer's own start list, kept in /box/list by a stand-in that can refuse, as efibootmgr shows it."""
+    EFIBOOTMGR = r'''#!/usr/bin/python3 -I
+import json, os, sys
+args = sys.argv[1:]
+with open("/box/ran", "a") as f:
+    f.write(json.dumps(["efibootmgr"] + args) + "\n")
+word = lambda n: args[args.index(n) + 1]
+entries, order, kept = json.load(open("/box/list"))
+if os.path.exists("/box/list-gone"):
+    sys.exit("EFI variables are not supported on this system.")
+end = None
+if args != ["-v"] and os.path.exists("/box/list-read-only"):
+    sys.exit("Could not prepare Boot variable: Read-only file system")
+if "--create" in args or "--create-only" in args:
+    if len(entries) + kept >= (int(open("/box/list-room").read()) if os.path.exists("/box/list-room") else 99):
+        sys.exit("Could not prepare Boot variable: No space left on device")
+    if not os.path.exists("/box/list-forgets"):
+        num = min({f"{n:04X}" for n in range(1, 99)} - {e[0] for e in entries})
+        entries.append([num, word("--label"), json.load(open("/box/state.json"))["esp"], word("--loader")])
+        if "--create" in args and os.path.exists("/box/order-refused"):
+            end = 6
+        elif "--create" in args and not os.path.exists("/box/order-forgets"):
+            order.insert(0, num)
+elif "--delete-bootnum" in args:
+    kept += os.path.exists("/box/list-keeps-room")
+    entries = [e for e in entries if e[0] != word("--bootnum")]
+    order = [n for n in order if n != word("--bootnum")]
+elif "--bootorder" in args and not os.path.exists("/box/order-forgets"):
+    order = word("--bootorder").split(",")
+json.dump([entries, order, kept], open("/box/list", "w"))
+if end:
+    print("Could not add entry to BootOrder: No space left on device", file=sys.stderr)
+    sys.exit(end)
+print("BootOrder: " + ",".join(order) if order else "No BootOrder is set; firmware will attempt recovery")
+for num, label, part, path in entries:
+    print(f"Boot{num}* {label}\tHD(1,GPT,{part},0x800,0x12c000)/{path}")
+'''
+    FILES = r'''#!/usr/bin/python3 -I
+import json, os, subprocess, sys
+args = sys.argv[1:]
+name = os.path.basename(sys.argv[0])
+with open("/box/ran", "a") as f:
+    f.write(json.dumps([name] + args) + "\n")
+def put(*files):
+    for f in files:
+        os.makedirs(os.path.dirname(f"{args[-1]}/boot/{f}"), exist_ok=True)
+        open(f"{args[-1]}/boot/{f}", "w").write("x")
+if name == "bootc":
+    put("loader/entries/ostree-1.conf")
+else:
+    put("efi/EFI/fedora/shimx64.efi", *["efi/EFI/BOOT/BOOTX64.EFI"] * (not os.path.exists("/box/no-spare")))
+'''
+    LOADER = "\\EFI\\fedora\\shimx64.efi"
+    WINDOWS = ["0001", "Windows Boot Manager", "5a6b7c8d-0000-4000-8000-000000000001", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]
+    # What an earlier Nizho left on the disk that is installed to, on another one, and on one that is not there now.
+    HERE, OTHER, AWAY = (f"5a6b7c8d-0000-4000-8000-00000000000{n}" for n in (2, 3, 4))
+
+    def install(self, *how, entries=(WINDOWS,), order=None, mode="empty", disks=(("a", []),), ids=None):
+        b = self.box(*disks)
+        for name, id in (ids or {}).items():
+            subprocess.run(["sfdisk", "--no-reread", "--no-tell-kernel", "-q", b.file(f"dev/{name}")], input=f"label: gpt\nsize=600M, uuid={id}\n", text=True, check=True)
+        b.tool("efibootmgr", self.EFIBOOTMGR)
+        b.tool("bootc", self.FILES)
+        b.tool("bootupctl", self.FILES)
+        b.set("list", json.dumps([list(entries), [e[0] for e in entries] if order is None else order, 0]))
+        plan = b.plan("/dev/a", mode)
+        self.assertEqual(plan.code, 0, plan.message)
+        self.said = json.loads(plan.out)["warnings"]
+        for h in how:
+            b.set(*h.split("="))
+        p = b.apply("/dev/a", mode)
+        out, err = p.communicate(timeout=30)
+        return b, Said(out, err, p.returncode)
+
+    def nizho(self, num, where):
+        return [num, "Nizho", where, self.LOADER]
+
+    def in_place(self, r, num):
+        self.assertEqual(r.last["event"], "done", r.message)
+        self.assertEqual((r.last["result"]["boot_entry"], r.last["result"]["start_note"]), (f"Boot{num} Nizho", None))
+
+    def entries(self, b):
+        with open(b.file("box/list")) as f:
+            return [e[:2] for e in json.load(f)[0]]
+
+    def order(self, b):
+        with open(b.file("box/list")) as f:
+            return json.load(f)[1]
+
+    def test_a_list_that_takes_nizho_gets_one_entry_and_no_trial(self):
+        # The room of an entry that was deleted comes back only after a restart on much firmware.
+        b, r = self.install("list-room=2", "list-keeps-room")
+        self.in_place(r, "0002")
+        self.assertEqual((self.entries(b), self.order(b)), ([["0001", "Windows Boot Manager"], ["0002", "Nizho"]], ["0002", "0001"]))
+        self.assertEqual([c[1] for c in b.ran("efibootmgr") if c[1:] != ["-v"]], ["--create"])
+        # bootc would stop the whole install where the list refuses the entry, and would delete those of other disks.
+        self.assertEqual(b.ran("bootc")[0][b.ran("bootc")[0].index("--bootloader") + 1], "none")
+
+    def test_an_earlier_nizho_of_this_disk_is_replaced_and_one_of_another_disk_stays(self):
+        old = [self.WINDOWS, self.nizho("0002", self.HERE), self.nizho("0003", self.OTHER), self.nizho("0004", self.AWAY)]
+        disks, ids = (("a", []), ("b", [])), {"a": self.HERE, "b": self.OTHER}
+        b, r = self.install(entries=old, mode="erase", disks=disks, ids=ids)
+        self.in_place(r, "0005")
+        self.assertEqual((self.order(b), len(self.entries(b))), (["0005", "0001", "0003", "0004"], 4))
+        self.assertEqual([w for w in self.said if "earlier Nizho" in w], [
+            "The start option of an earlier Nizho install will be replaced.",
+            "An earlier Nizho install has a start option with the same name. It stays, so the computer's boot menu can show Nizho more than once."])
+        # The same partition on two disks (a copy of a disk): which of them the entry starts is not known.
+        b, r = self.install(entries=old[:2], mode="erase", disks=disks, ids={"a": self.HERE, "b": self.HERE})
+        self.in_place(r, "0003")
+        self.assertEqual(self.order(b), ["0003", "0001", "0002"])
+
+    def test_a_full_list_drops_the_entry_of_an_earlier_nizho(self):
+        old = [self.WINDOWS, self.nizho("0002", self.HERE)]
+        b, r = self.install("list-room=2", entries=old, mode="erase", ids={"a": self.HERE})
+        self.in_place(r, "0002")
+        self.assertEqual(self.order(b), ["0002", "0001"])
+        # One of another disk is not dropped for it.
+        b, r = self.install("list-room=2", entries=[self.WINDOWS, self.nizho("0002", self.AWAY)], mode="erase", ids={"a": self.HERE})
+        self.finished(r, self.NONE)
+        self.assertEqual(self.order(b), ["0001", "0002"])
+
+    def test_the_order_is_changed_when_an_earlier_nizho_made_room_for_it(self):
+        b, r = self.install("order-refused", entries=[self.WINDOWS, self.nizho("0002", self.HERE)], mode="erase", ids={"a": self.HERE})
+        self.in_place(r, "0003")
+        self.assertEqual((self.order(b), len(self.entries(b))), (["0003", "0001"], 2))
+
+    NONE = "but the computer's own start list has no entry for it, so the computer may not start Nizho by itself."
+    LEFT_OUT = "but it was not found in the computer's start order, so the computer may not start Nizho by itself."
+    UNREAD = "but the computer's own start list could not be read, so it is not known whether the computer starts Nizho by itself."
+
+    def finished(self, r, words):
+        """An install that ended well, with this said about the start list, and no word that Nizho's option is in place."""
+        self.assertEqual(r.last["event"], "done", r.message)
+        done = r.last["result"]
+        self.assertEqual((done["boot_entry"], done["recovery_key"]), (None, KEY))
+        self.assertTrue(done["start_note"].startswith("Nizho is on the disk, " + words), done["start_note"])
+        self.assertIn("pick the disk Dock, 48.0 GB", done["start_note"])
+        return done
+
+    def test_a_list_that_does_not_take_nizho_is_not_a_failed_install(self):
+        for how in ("list-room=1", "list-forgets", "list-read-only"):
+            with self.subTest(how):
+                b, r = self.install(how)
+                self.assertIn("1 earlier entries kept", self.finished(r, self.NONE)["firmware"])
+                self.assertEqual(self.entries(b), [["0001", "Windows Boot Manager"]])
+
+    def test_a_list_that_can_not_be_read_is_not_called_empty(self):
+        _, r = self.install("list-gone")
+        # Nothing is said about the others either.
+        self.assertEqual(self.finished(r, self.UNREAD)["firmware"], "")
+
+    def test_an_entry_the_computer_does_not_try_is_not_called_in_place(self):
+        for how in ("order-refused", "order-forgets"):
+            for order in (["0001"], []):
+                with self.subTest(how=how, order=order):
+                    b, r = self.install(how, order=order)
+                    self.assertIn("1 earlier entries kept", self.finished(r, self.LEFT_OUT)["firmware"])
+                    self.assertEqual((self.entries(b)[1:], self.order(b)), ([["0002", "Nizho"]], order))
+
+    def test_nothing_is_said_about_the_boot_menu_without_the_spare_start_file(self):
+        _, r = self.install("list-room=1", "no-spare")
+        self.assertNotIn("boot menu", r.last["result"]["start_note"])
+        self.assertIn("pick the file \\EFI\\fedora\\shimx64.efi", r.last["result"]["start_note"])
+
+
+class ADiskThatDoesNotAnswer(Test):
+    WORDS = "This disk did not answer, so Nizho cannot be installed on it."
+
+    def stuck(self, tool, words):
+        """Two empty disks. This tool never comes back when it is asked about the first one."""
+        b = self.box(("a", []), ("b", []))
+        body = TOOL if tool in TOOLS else f'#!/bin/sh\nexec /usr/bin/{tool} "$@"\n'
+        b.tool(f"{tool}-then", body.replace("os.path.basename(sys.argv[0])", repr(tool)))
+        b.tool(tool, f'#!/bin/sh\ncase "$*" in {words}) echo "$$" >> /box/stuck; exec sleep 1000;; esac\nexec /bin-box/{tool}-then "$@"\n')
+        return b
+
+    def soon(self, b, *args):
+        env = dict(os.environ, NIZHO_INSTALL_WAIT="2")
+        begun = time.monotonic()
+        r = b.call(*args, env=env)
+        self.assertLess(time.monotonic() - begun, 8, args)
+        return r
+
+    def times(self, b):
+        with open(b.file("box/stuck")) as f:
+            return len(f.read().split())
+
+    def test_a_disk_that_never_answers_can_not_be_chosen(self):
+        b = self.stuck("sfdisk", "*/dev/a*")
+        a, other = json.loads(self.soon(b, "probe").out)
+        self.assertEqual((a["silent"], a["partitions"], other["silent"], other["fs"]), (True, [], False, None))
+        plan = lambda disk, mode: self.soon(b, "plan", "--disk", disk, "--mode", mode, "--image", "oci:/iso/image", "--out", "/run/nizho-install/p.json")
+        for mode in ("empty", "erase", "free"):
+            r = plan("/dev/a", mode)
+            self.assertEqual(r.code, 3)
+            self.assertIn(self.WORDS, r.message)
+        r = plan("/dev/b", "empty")
+        self.assertEqual(r.code, 0, r.message)
+        self.assertIn("Another disk (Dock, 48.0 GB) did not answer. What is on it is not known.", json.loads(r.out)["warnings"])
+        item = lambda r, id: next(i for i in json.loads(r.out)["items"] if i["id"] == id)
+        r = self.soon(b, "check")
+        self.assertEqual((item(r, "disk:/dev/a")["status"], item(r, "disk:/dev/b")["status"]), ("action", "fine"))
+        self.assertIn(self.WORDS, item(r, "disk:/dev/a")["action"])
+        self.assertEqual(item(r, "bitlocker")["status"], "unknown")
+        self.assertEqual(self.times(b), 1, "every page waits for it again")
+        self.assertEqual(b.wait(lambda: b.pid(["sleep"]) is None or None, "the tool to be ended"), True)
+
+    def test_a_tool_that_never_answers_ends_the_question(self):
+        b = self.stuck("lsblk", "*SERIAL*")
+        r = self.soon(b, "probe")
+        self.assertEqual((r.code, r.message), (1, "lsblk did not answer in time"))
+        b = self.stuck("systemd-repart", "*--dry-run=yes*")
+        r = self.soon(b, "plan", "--disk", "/dev/a", "--mode", "empty", "--image", "oci:/iso/image", "--out", "/run/nizho-install/p.json")
+        self.assertEqual((r.code, r.message), (3, "systemd-repart did not answer in time. Nothing was written. Go back and pick another option or disk."))
+
+    def test_writing_and_what_follows_has_no_limit(self):
+        b = self.box(("a", []))
+        self.assertEqual(b.plan("/dev/a", "empty").code, 0)
+        for t in ("systemd-repart-write", "cryptsetup", "mount", "bootc", "efibootmgr", "umount"):
+            b.set(f"hang-{t}")
+        p = b.apply("/dev/a", "empty", env=dict(os.environ, NIZHO_INSTALL_WAIT="1"))
+        for t in ("systemd-repart-write", "cryptsetup", "mount", "bootc", "efibootmgr", "umount"):
+            before = len(b.ran(t.removesuffix("-write")))
+            b.wait(lambda: len(b.ran(t.removesuffix("-write"))) >= max(1, before), t)
+            time.sleep(1.5)
+            self.assertIsNone(p.poll(), t)
+            b.unset(f"hang-{t}")
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(Said(out, err, p.returncode).last["event"], "done", err[-400:])
+
+
+class TheChip(Test):
+    TESTED = "/run/nizho-install/chip-test"
+    WORKS = {"works": True, "why": None}
+
+    def chip(self, tool=None, body=None):
+        b = self.box(("a", []))
+        if tool:
+            b.tool(tool, TOOL.replace(f'elif name == "{tool}":', f'elif name == "{tool}" and {body}\nelif name == "{tool}":'))
+        return b
+
+    def test_a_chip_is_tried_out_in_memory_before_a_pin_is_offered(self):
+        b = self.chip()
+        for _ in "first", "again":
+            self.assertEqual(json.loads(b.call("chip").out), self.WORKS)
+            shutil.rmtree(b.file("run/nizho-install"))
+        for name, *args in b.ran():
+            self.assertNotIn("/dev/a", args)
+            self.assertIn(name, ("tpm2", "cryptsetup", "systemd-cryptenroll"))
+        opened = [c for c in b.ran("systemd-cryptenroll") if "--unlock-tpm2-device=auto" in c]
+        self.assertEqual(opened, [["systemd-cryptenroll", "--unlock-tpm2-device=auto", "--recovery-key", f"{self.TESTED}/disk"]] * 2)
+        self.assertEqual(os.path.exists(b.file("run/nizho-install/chip-test")), False)
+        self.untouched(b, "a")
+
+    def test_a_chip_that_fails_the_test_gets_no_pin_and_nothing_is_written(self):
+        opening = "any(a.startswith('--unlock-tpm2') for a in args)"
+        for says, words in (("TPM is in dictionary attack lock-out mode.", "refuses every PIN now"), ("Failed to unseal secret using TPM2: No locks available", "refuses every PIN now"), ("State not recoverable", "did not work, so a PIN is not offered")):
+            with self.subTest(says):
+                b = self.chip("systemd-cryptenroll", f"{opening}:\n    sys.exit({says!r})")
+                r = json.loads(b.call("chip").out)
+                self.assertEqual(r["works"], False)
+                self.assertIn(words, r["why"])
+                self.assertEqual(b.plan("/dev/a", "empty", "--tpm").code, 0)
+                p = b.apply("/dev/a", "empty", "481592")
+                out, err = p.communicate(timeout=30)
+                r = Said(out, err, p.returncode)
+                self.assertTrue(r.message.endswith("Nothing was written. Start over and use a disk password."), r.message)
+                self.assertNotIn("partition", [e.get("step") for e in r.events])
+                self.untouched(b, "a")
+                self.assertNotIn("481592", err + b.work()["install.log"])
+
+    def test_a_chip_that_does_not_open_the_new_disk_stops_the_install(self):
+        b = self.chip("systemd-cryptenroll", "args[-1].endswith('chip-test/header'):\n    sys.exit('State not recoverable')")
+        self.assertEqual(b.plan("/dev/a", "empty", "--tpm").code, 0)
+        p = b.apply("/dev/a", "empty", "481592")
+        out, err = p.communicate(timeout=30)
+        r = Said(out, err, p.returncode)
+        self.assertEqual(r.message, "It could not be shown that this computer's chip opens the new disk with the PIN, so the install was stopped. Start the install again and use a disk password.")
+        self.assertEqual((b.ran("bootc"), [e for e in r.events if e["event"] == "recovery_key"]), ([], []))
+        self.assertEqual([c for c in b.ran("cryptsetup") if "luksKillSlot" in c], [], "the one-time key was removed")
+
+
+class Layouts(Test):
+    """Disks as people have them: a real partition table in a file. What is in the partitions, and on the EFI partition,
+    comes from stand-ins. Every one is installed to, or refused with words that hold."""
+    ESP, MSR, DATA, RECOVERY = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "E3C9E316-0B5C-4DB8-817D-F92DF00215AE", "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "DE94BBA4-06D1-4D40-A16A-BFD50179D6AC"
+    LINUX, HOME, LDM_META, LDM_DATA = "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "933AC7E1-2EB4-4F13-B844-0E14E2AEF915", "5808C8AA-7E8F-42E0-85D2-E1E90434CFB3", "AF9B60A0-1431-4F62-BC68-3311714A69AD"
+    BLKID = """#!/usr/bin/python3 -I
+import json, sys
+fs = json.load(open("/box/fs.json")).get(sys.argv[-1])
+print("TYPE=" + fs) if fs else sys.exit(2)
+"""
+    MOUNT = r"""#!/usr/bin/python3 -I
+import json, os, sys
+with open("/box/ran", "a") as f:
+    f.write(json.dumps(["mount"] + sys.argv[1:]) + "\n")
+os.makedirs(f"{sys.argv[-1]}/ostree/deploy/default/deploy/abc.0" if "vfat" not in sys.argv else sys.argv[-1], exist_ok=True)
+for f in json.load(open("/box/esp.json")).get(sys.argv[-2], []):
+    os.makedirs(os.path.dirname(f"{sys.argv[-1]}/{f}"), exist_ok=True)
+    open(f"{sys.argv[-1]}/{f}", "w").write(f)
+"""
+    # In the free space the real one makes the plan. It has no mkfs.xfs to ask for on every computer: a dry run does not need it.
+    REPART = """#!/bin/sh
+case "$*" in *--empty=refuse*--dry-run=no*|*--dry-run=no*--empty=refuse*) exit 1;; *--empty=refuse*) ;; *) exec /bin-box/repart-stand-in "$@";; esac
+for a; do case $a in --definitions=*) cp -r "${a#*=}" /tmp/defs; sed -i /^Format=/d /tmp/defs/*;; esac; last=$a; done
+exec /usr/bin/systemd-repart --dry-run=yes --discard=no --seed=random --definitions=/tmp/defs --empty=refuse --json=short --no-pager "$last"
+"""
+    WINDOWS_FILES = ["EFI/Microsoft/Boot/bootmgfw.efi", "EFI/BOOT/BOOTX64.EFI"]
+
+    def disk(self, table, fs, esp=(), whole=None, content=()):
+        """`table` for sfdisk, `fs`: what is in each partition, `esp`: files on the first one."""
+        b = self.box(("a", list(content)), ("b", []))
+        path = b.file("dev/a")
+        if table:
+            subprocess.run(["sfdisk", "--no-reread", "--no-tell-kernel", "-q", path], input=table, text=True, check=True)
+        b.disks[0]["fstype"] = whole
+        b.state()
+        b.set("fs.json", json.dumps({f"/dev/a{n}": f for n, f in fs.items()}))
+        b.set("esp.json", json.dumps({"/dev/a1": list(esp)}))
+        b.tool("blkid", self.BLKID)
+        b.tool("mount", self.MOUNT)
+        b.tool("df", "#!/bin/sh\necho '1B-blocks Avail'; echo 272629760 200000000\n")
+        b.tool("repart-stand-in", TOOL.replace("os.path.basename(sys.argv[0])", "'systemd-repart'"))
+        b.tool("systemd-repart", self.REPART)
+        return b
+
+    def refused(self, b, mode, *words):
+        r = b.plan("/dev/a", mode)
+        self.assertEqual(r.code, 3, r.out)
+        for w in words:
+            self.assertIn(w, r.message)
+        return r.message
+
+    def planned(self, b, mode):
+        r = b.plan("/dev/a", mode)
+        self.assertEqual(r.code, 0, r.message)
+        return json.loads(r.out)
+
+    def erased(self, b):
+        p = b.apply("/dev/a", "erase")
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(Said(out, err, p.returncode).last["event"], "done", err[-500:])
+
+    GPT = "label: gpt\n"
+    WIN = f"size=260M, type={ESP}\nsize=16M, type={MSR}\nsize=4G, type={DATA}\n"
+
+    def test_erase_with_bitlocker_on_the_disk(self):
+        for esp, whose in ((self.WINDOWS_FILES, "Windows is on this disk. Erasing deletes Windows and all of its files."), ((), "Windows files are on this disk. Erasing deletes them.")):
+            b = self.disk(self.GPT + self.WIN, {1: "vfat", 3: "BitLocker"}, esp)
+            p = self.planned(b, "erase")
+            self.assertEqual((p["disk"]["bitlocker"], p["disk"]["lock"], p["lock"]), (["/dev/a3"], "yes", "no"))
+            self.assertIn(whose + " Don't count on the BitLocker recovery key to bring them back.", p["warnings"])
+            self.assertEqual([w for w in p["review"] + p["warnings"] if "keep" in w.lower() or "locks this disk" in w], [], "a promise about files that go")
+            self.erased(b)
+        # Of another disk nothing is said to go.
+        self.refused(b, "empty", "This disk has partitions on it.")
+
+    def test_windows_and_another_linux(self):
+        if not os.path.exists("/usr/bin/systemd-repart"):
+            self.skipTest("NOT TESTED: systemd-repart is not installed")
+        linux = lambda vendor, kind: self.disk(self.GPT + self.WIN.replace("size=4G", "size=2G") + f"size=2G, type={kind}\n", {1: "vfat", 3: "ntfs", 4: "ext4"}, [*self.WINDOWS_FILES, f"EFI/{vendor}/shimx64.efi"])
+        # systemd-repart would take the partition for its own: refused before anything is written, with the way out.
+        b = linux("ubuntu", self.LINUX)
+        self.refused(b, "free", "A partition of another Linux or of an earlier Nizho is on this disk (/dev/a4), and the installer can't tell it apart from its own. Nothing was written.")
+        self.assertIn("Erasing deletes Windows and all of its files.", self.planned(b, "erase")["warnings"][0])
+        # A partition of a kind Nizho does not make.
+        for vendor, own in (("ubuntu", False), ("fedora", True)):
+            with self.subTest(vendor):
+                p = self.planned(linux(vendor, self.HOME), "free")
+                self.assertIn("Another Linux system is on this disk. It is left as it is.", p["warnings"])
+                self.assertEqual([k["node"] for k in p["kept"]], ["/dev/a1", "/dev/a2", "/dev/a3", "/dev/a4"])
+                self.assertTrue(p["windows_in_menu"])
+                self.assertEqual("New" in p["esp_choice"], own, "the folder of another system with our name must not be written into")
+
+    def test_an_old_table_with_three_systems(self):
+        table = "label: dos\nsize=4G, type=7\nsize=4G, type=83\nsize=16G, type=5\nsize=4G, type=83\nsize=4G, type=82\n"
+        b = self.disk(table, {1: "ntfs", 2: "ext4", 5: "ext4", 6: "swap"})
+        said = self.refused(b, "free", "This disk is set up the old way (MBR), and Nizho can't share it. To keep what is on it, pick another disk.")
+        self.assertNotIn("MBR2GPT", said, "Microsoft's tool converts a disk of Windows alone, with three partitions at most")
+        self.assertIn("Erasing deletes them.", self.planned(b, "erase")["warnings"][0])
+        self.erased(b)
+        b = self.disk("label: dos\nsize=100M, type=7\nsize=4G, type=7\n", {1: "ntfs", 2: "ntfs"})
+        self.refused(b, "free", "MBR2GPT")
+
+    def test_a_windows_dynamic_disk(self):
+        gpt = f"size=1M, type={self.LDM_META}\nsize=127M, type={self.MSR}\nsize=4G, type={self.LDM_DATA}\n"
+        for table in (self.GPT + f"size=260M, type={self.ESP}\n" + gpt, "label: dos\nsize=40G, type=42\n"):
+            b = self.disk(table, {1: "vfat"} if "gpt" in table else {}, self.WINDOWS_FILES)
+            said = self.refused(b, "free", "Windows uses this disk as a dynamic disk, so Nizho can't be installed next to what is on it.")
+            self.assertNotIn("MBR2GPT", said)
+            p = self.planned(b, "erase")
+            self.assertTrue(p["disk"]["has_windows"])
+            self.assertIn("This is a Windows dynamic disk. If a volume on it also uses another disk, its files there can be lost too.", p["warnings"])
+            self.erased(b)
+
+    def test_what_is_left_of_a_raid_set(self):
+        linux, intel = bytearray(4096), b"Intel Raid ISM Cfg Sig. 1.2.02".ljust(512, b"\0")
+        linux[:24] = b"".join(n.to_bytes(4, "little") for n in (0xA92B4EFC, 0, 90, 0, 0, 1))
+        for kind, content in (("linux_raid_member", (SIZE // 65536 - 1) * 65536), ("isw_raid_member", SIZE - 1024)):
+            with self.subTest(kind):
+                b = self.disk(None, {}, whole=None, content=[(content, bytes(linux) if kind[0] == "l" else intel)])
+                self.refused(b, "empty", "This disk holds data (a RAID member) without a partition table.")
+                p = self.planned(b, "erase")
+                self.assertIn("This disk is marked as part of a RAID set. Files on the set's other disks can be lost with it.", p["warnings"])
+                self.erased(b)
+                # Seen through the set: its partitions are there too.
+                b = self.disk(self.GPT + self.WIN, {1: "vfat", 3: "ntfs"}, self.WINDOWS_FILES, whole=kind)
+                self.refused(b, "free", "This disk is marked as part of a RAID set, so Nizho cannot be installed next to what is on it.")
+
+
 class AnotherDisk(Test):
     CHANGED = "The disk changed after the plan was made. Nothing was written; plan again."
 
@@ -587,6 +1001,32 @@ class AnotherDisk(Test):
 
     def test_an_erased_disk_changed_for_another_one(self):
         self.assertEqual(self.swap([(0, noise(4096))], [(0, noise(4096))], "erase").message, self.CHANGED)
+
+    def test_a_disk_with_another_number_of_its_own(self):
+        """Same size, same serial number (some docks give every disk their own), same content: only the WWN differs."""
+        NOW = TOOL.replace('"serial": d["serial"]', '"serial": d["serial"], "wwn": d.get("wwn")')
+        numbers = lambda b, wwn: (b.disks[0].update(serial="DOCK-1", wwn=wwn), b.state())
+        for now, ended in (("0x5000c500a1b2c3d4", "done"), ("0x5000c500ffffffff", "error"), (None, "error")):
+            with self.subTest(now):
+                b = self.box(("a", []))
+                b.tool("lsblk", NOW)
+                numbers(b, " 0x5000c500a1b2c3d4")
+                self.assertEqual(b.plan("/dev/a", "empty").code, 0)
+                numbers(b, now)
+                p = b.apply("/dev/a", "empty", serial=("--serial", "DOCK-1"))
+                out, err = p.communicate(timeout=30)
+                r = Said(out, err, p.returncode)
+                self.assertEqual(r.last["event"], ended, r.message)
+                if ended == "error":
+                    self.assertEqual(r.message, "/dev/a is no longer the disk that was planned (another size, serial number or disk number). Nothing was written; plan again.")
+                    self.untouched(b, "a")
+        # The window says which disk was confirmed; the plan in the file is for another one.
+        b = self.box(("a", []))
+        numbers(b, "0x5000c500a1b2c3d4")
+        self.assertEqual(b.plan("/dev/a", "empty").code, 0)
+        p = b.apply("/dev/a", "empty", serial=("--serial", "DOCK-1", "--wwn", "0x5000c500ffffffff"))
+        out, err = p.communicate(timeout=30)
+        self.assertIn("is not the disk that was confirmed", Said(out, err, 0).message)
 
 
 if __name__ == "__main__":

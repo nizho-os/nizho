@@ -39,6 +39,8 @@ pub struct Disk {
     /// As the backend read it; `apply` is told it with the disk that was confirmed.
     #[serde(default)]
     pub serial: Option<String>,
+    #[serde(default)]
+    pub wwn: Option<String>,
     pub size_bytes: u64,
     #[serde(default)]
     pub transport: Option<String>,
@@ -184,12 +186,9 @@ pub struct Outcome {
     /// The installer's firmware check line; non-empty only when that check passed.
     #[serde(default)]
     pub firmware: String,
-    /// Whether the start option of a Nizho on another disk was put back; None when there was none to put back.
+    /// What to do when Nizho is not in the computer's start list or start order, or the list can't be read.
     #[serde(default)]
-    pub other_nizho_back: Option<bool>,
-    /// It could not be checked whether one was lost.
-    #[serde(default)]
-    pub other_nizho_unchecked: bool,
+    pub start_note: Option<String>,
 }
 
 /// One line of "Check this laptop". The backend decides everything; the screen only shows it.
@@ -322,6 +321,22 @@ pub fn probe() -> Said<Vec<Disk>> {
     run(&["probe"])
 }
 
+/// Why this computer's chip can't be used for a PIN, or None when it opened a test. Nothing is said about the disk.
+pub fn chip() -> Option<String> {
+    #[derive(Deserialize)]
+    struct Tried {
+        works: bool,
+        why: Option<String>,
+    }
+    match run::<Tried>(&["chip"]) {
+        Said::Ok(t) if t.works => None,
+        Said::Ok(Tried { why: Some(why), .. }) => Some(why),
+        _ => Some(NOT_TRIED.into()),
+    }
+}
+
+pub const NOT_TRIED: &str = "This computer's chip could not be tried out.";
+
 /// Plans an install; the plan is saved to `out` for apply.
 pub fn plan(disk: &str, mode: &str, encrypt: bool, tpm: bool, keymap: &str, image: &str, out: &str) -> Said<Plan> {
     let mut args = vec!["plan", "--disk", disk, "--mode", mode, "--image", image, "--keymap", keymap, "--out", out];
@@ -375,6 +390,7 @@ impl PartialEq for Outcome {
             && self.boot_entry == o.boot_entry
             && self.recovery_key == o.recovery_key
             && self.firmware == o.firmware
+            && self.start_note == o.start_note
     }
 }
 
@@ -401,6 +417,9 @@ pub fn confirmed_args(sure: &Plan) -> Vec<String> {
     let mut args = vec![word("--disk"), sure.disk.path.clone(), word("--size"), sure.disk.size_bytes.to_string()];
     if let Some(s) = sure.disk.serial.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         args.extend([word("--serial"), word(s)]);
+    }
+    if let Some(w) = sure.disk.wwn.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        args.extend([word("--wwn"), word(w)]);
     }
     args.extend([word("--mode"), sure.mode.clone(), word("--encrypt"), word(if sure.encrypt { "yes" } else { "no" })]);
     if let Some(node) = &sure.esp_node {
@@ -759,15 +778,68 @@ pub fn choices(d: &Disk, free: &Said<Plan>, empty: &Said<Plan>, erase: &Said<Pla
     out
 }
 
-/// Passphrase rules: at least 8 characters, typed the same twice. None when it is fine.
+/// Disk password rules: at least 8 characters, not one of the first that are tried, typed the same twice. None when it
+/// is fine.
 pub fn passphrase_problem(p: &str, again: &str) -> Option<&'static str> {
     if p.chars().count() < 8 {
         Some("Use at least 8 characters.")
+    } else if let Some(why) = easy_guess(p) {
+        Some(why)
     } else if p != again {
-        Some("The two passphrases are different.")
+        Some("The two disk passwords are different.")
     } else {
         None
     }
+}
+
+/// Said under a disk password that is taken but could be better.
+pub const NUMBER_ALONE: &str = "A number alone is quicker to guess. Adding a word makes it much stronger.";
+
+/// A number of 8 to 11 digits.
+pub fn number_alone(p: &str) -> bool {
+    (8..=11).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Why a disk password would be among the very first tries. Only what is really common: nobody has to use capitals or signs.
+fn easy_guess(p: &str) -> Option<&'static str> {
+    let p = p.to_lowercase();
+    if p.chars().all(|c| p.starts_with(c)) {
+        Some("This is one character again and again, which is among the first tries. Use two or three unrelated words.")
+    } else if in_a_row(&p) {
+        Some("This is a plain row of keys or numbers, which is among the first tries. Use two or three unrelated words.")
+    } else if common(&p) {
+        Some("This is one of the most used passwords, which are tried first. Use two or three unrelated words.")
+    } else {
+        None
+    }
+}
+
+/// Neighbours in the alphabet, in counting, or on the keys of a US, German or French keyboard, in either direction.
+fn in_a_row(p: &str) -> bool {
+    const ROWS: [&str; 5] = ["01234567890123456789", "abcdefghijklmnopqrstuvwxyz", "qwertyuiopasdfghjklzxcvbnm", "qwertzuiopasdfghjklyxcvbnm", "azertyuiopqsdfghjklmwxcvbn"];
+    let back: String = p.chars().rev().collect();
+    ROWS.iter().any(|r| r.contains(p) || r.contains(&back))
+}
+
+/// Short lists on purpose: the passwords at the top of every published list, also with something short behind them.
+fn common(p: &str) -> bool {
+    const WHOLE: &[&str] = &[
+        "11111112", "11112222", "11223344", "1122334455", "12121212", "12341234", "12344321", "1234554321", "123123123", "123321123", "123454321", "147258369", "147852369",
+        "741852963", "789456123", "987654321", "10203040", "1q2w3e4r", "1q2w3e4r5t", "q1w2e3r4", "q1w2e3r4t5", "1qaz2wsx", "1qaz2wsx3edc", "1qazxsw2", "zaq12wsx", "qazwsxedc", "a1b2c3d4",
+        "a1b2c3d4e5", "1234qwer", "12345qwert", "123qweasd", "123456ab", "123456abc", "aa123456", "asdfasdf", "abcabcabc", "passpass", "p@ssword",
+    ];
+    const WORDS: &[&str] = &[
+        "password", "passw0rd", "passwort", "passcode", "motdepasse", "contraseña", "contrasena", "qwerty", "qwertyuiop", "qwertz", "azerty", "asdf", "asdfgh", "asdfghjkl", "qwer", "zxcvbnm", "abc",
+        "abcd", "abcdef", "admin", "administrator", "root", "user", "guest", "login", "test", "default", "secret", "changeme", "letmein", "welcome", "hello", "iloveyou", "iloveu", "trustno",
+        "computer", "internet", "samsung", "google", "linux", "nizho", "windows", "india", "bharat", "krishna", "ganesh", "sairam", "jaihind", "sunshine", "princess", "football", "baseball",
+        "basketball", "cricket", "liverpool", "chelsea", "barcelona", "pokemon", "superman", "batman", "spiderman", "starwars", "naruto", "minecraft", "dragon", "monkey", "master", "shadow", "butterfly",
+        "chocolate", "babygirl", "lovely", "flower", "freedom", "whatever",
+    ];
+    let word = p.trim_end_matches(|c: char| !c.is_alphabetic());
+    let behind = &p[word.len()..];
+    // P@ssw0rd is no better than password.
+    let plain: String = word.chars().map(|c| match c { '@' => 'a', '0' => 'o', '1' => 'i', '3' => 'e', '$' | '5' => 's', c => c }).collect();
+    WHOLE.contains(&p) || (WORDS.contains(&word) || WORDS.contains(&plain.as_str())) && (behind.chars().count() <= 4 || in_a_row(behind))
 }
 
 /// PIN rules (the TPM chip unlocks the disk only with it): at least 6 characters, typed the
@@ -780,12 +852,6 @@ pub fn pin_problem(p: &str, again: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// True when this computer has a TPM 2.0 chip (the same test as the backend's).
-pub fn has_tpm2() -> bool {
-    std::fs::read_to_string("/sys/class/tpm/tpm0/tpm_version_major").map(|v| v.trim() == "2").unwrap_or(false)
-        && std::path::Path::new("/dev/tpmrm0").exists()
 }
 
 /// Asks logind to restart the computer over D-Bus. No program is started, so this still works
@@ -1072,7 +1138,7 @@ mod tests {
     #[test]
     fn a_refusal_at_the_last_look_leads_to_nothing_was_written() {
         // What apply says until then (apply.rs `begin_writing`): the step "check" and the refusal.
-        let said = [r#"{"event":"step","step":"check"}"#, r#"{"event":"error","message":"/dev/sdb is no longer the disk that was planned (another size or serial number). Nothing was written; plan again."}"#];
+        let said = [r#"{"event":"step","step":"check"}"#, r#"{"event":"error","message":"/dev/sdb is no longer the disk that was planned (another size, serial number or disk number). Nothing was written; plan again."}"#];
         let [Some(Event::Step(step)), Some(Event::Failed(message))] = said.map(event) else { panic!("not read") };
         for mode in ["free", "empty", "erase"] {
             let page = crate::screens::stopped(crate::screens::Failure { message: &message, step: Some((&step, "Checking the disk again")), mode, windows: true, encrypt: true, ..Default::default() });
@@ -1117,6 +1183,9 @@ mod tests {
             confirmed_args(&plan(r#"" S3Z9 ""#, "erase", true, "null")),
             ["--disk", "/dev/sdb", "--size", "250000000000", "--serial", "S3Z9", "--mode", "erase", "--encrypt", "yes"]
         );
+        let mut numbered = plan("null", "empty", true, "null");
+        numbered.disk.wwn = Some("0x5000c500a1b2c3d4".into());
+        assert!(confirmed_args(&numbered).join(" ").contains(" --wwn 0x5000c500a1b2c3d4 --mode empty"));
         assert_eq!(confirmed_args(&plan("null", "empty", false, "null")), ["--disk", "/dev/sdb", "--size", "250000000000", "--mode", "empty", "--encrypt", "no"]);
         assert_eq!(
             confirmed_args(&plan(r#"" ""#, "free", true, r#""/dev/sdb1""#)),
@@ -1159,13 +1228,42 @@ mod tests {
     }
 
     #[test]
-    fn passphrases() {
-        assert!(passphrase_problem("short", "short").is_some());
-        assert!(passphrase_problem("long enough", "long enougH").is_some());
-        assert_eq!(passphrase_problem("long enough", "long enough"), None);
+    fn disk_passwords() {
+        let ok = |p: &str| passphrase_problem(p, p);
+        assert!(ok("short").is_some());
+        assert_eq!(passphrase_problem("long enough", "long enougH"), Some("The two disk passwords are different."));
+        // Allowed as they are: no capitals, no signs, and a number that is nobody's favourite.
+        for p in ["long enough", "river lamp", "elephant", "48159273", "19940712", "07121994583", "correct horse battery staple", "password and more", "football583920174", "aaaaaaab", "123456789a", "Xk7#mQ2p"] {
+            assert_eq!(ok(p), None, "{p}");
+        }
+        for (why, all) in [
+            ("one character again and again", &["aaaaaaaa", "00000000", "        "][..]),
+            ("a plain row", &["12345678", "123456789012", "87654321", "abcdefgh", "qwertyui", "QWERTYUIOP", "poiuytrewq", "azertyui", "qwertzui"][..]),
+            ("one of the most used", &["password", "password1", "Password1234", "P@ssw0rd", "passw0rd!", "password123456", "qwerty123", "iloveyou12", "sunshine2024", "Welcome@123", "India@123", "admin123", "11223344", "1q2w3e4r"][..]),
+        ] {
+            for p in all {
+                assert!(ok(p).is_some_and(|w| w.contains(why)), "{p}: {:?}", ok(p));
+                assert!(passphrase_problem(p, "").unwrap().contains(why), "said before it is typed again");
+            }
+        }
+        for (p, alone) in [("48159273", true), ("48159273465", true), ("481592734651", false), ("4815927", false), ("4815927a", false), ("", false)] {
+            assert_eq!(number_alone(p), alone, "{p}");
+        }
         assert!(pin_problem("12345", "12345").is_some());
         assert!(pin_problem("123456", "123457").is_some());
         assert_eq!(pin_problem("123456", "123456"), None);
+    }
+
+    #[test]
+    fn signs_that_the_start_screen_could_not_type() {
+        let list = parse_keyboards("us\tus\t\tEnglish (US)\t<>\t\nde\tde\t\tGerman\t^`\t\nfr\tfr\t\tFrench\t\"'^`\tshift\n");
+        let says = |p: &str, k: usize, here: bool| typing_problem(p, &list[k], here);
+        assert_eq!(says("zwei Gelbe Tueren", 1, true), None);
+        assert_eq!(says("zwei gelbe Türen ^", 1, true).unwrap(), "Leave out ü ^. It can come out differently when the computer starts.");
+        assert_eq!(says("நிழல்", 0, true).unwrap().split('.').next(), Some("Leave out ந ி ழ ல ்"));
+        // Typed here with another keyboard than at the start: z and y change places, so only a number.
+        assert!(says("zwei gelbe", 1, false).unwrap().starts_with("Use digits only."));
+        assert_eq!(says("48159273", 1, false), None);
     }
 }
 

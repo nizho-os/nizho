@@ -2,9 +2,12 @@
 //! full command line goes to the install log.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const LOG: &str = "/run/nizho-install/install.log";
 
@@ -115,6 +118,89 @@ pub fn capture(prog: &str, args: &[&str]) -> Result<Output, String> {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
+}
+
+static NO_LIMIT: AtomicBool = AtomicBool::new(false);
+
+/// From here on `look` ends nothing for being slow. Called when the first write begins, and in a nizho-install that
+/// is itself given a time.
+pub fn no_limit() {
+    NO_LIMIT.store(true, Ordering::SeqCst);
+}
+
+/// How long a disk, or a tool that only reads, may take. A healthy one needs seconds; an old disk that has to start
+/// turning first, and is asked several things, still far less than this. The tests set less.
+pub fn patience() -> Duration {
+    Duration::from_secs(std::env::var("NIZHO_INSTALL_WAIT").ok().and_then(|s| s.parse().ok()).unwrap_or(90))
+}
+
+/// What a program says, or None when it did not end in time. It is ended then, with everything it started, and not
+/// waited for: a program that waits for a dead disk inside the kernel can't be ended.
+pub fn in_time(mut child: Child, end: Instant) -> Option<Output> {
+    let (tell, told) = mpsc::channel();
+    let read = |n: usize, from: Option<Box<dyn Read + Send>>| {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = from.map(|mut f| f.read_to_end(&mut said));
+            let _ = tell.send((n, String::from_utf8_lossy(&said).into_owned()));
+        });
+    };
+    read(0, child.stdout.take().map(|o| Box::new(o) as _));
+    read(1, child.stderr.take().map(|o| Box::new(o) as _));
+    let mut said = [String::new(), String::new()];
+    for _ in 0..2 {
+        match told.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok((n, text)) => said[n] = text,
+            Err(_) => break,
+        }
+    }
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            let [stdout, stderr] = said;
+            return Some(Output { ok: status.success(), code: status.code(), stdout, stderr });
+        }
+        if Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    std::thread::spawn(move || child.wait());
+    None
+}
+
+/// Like `capture`, for a program that only reads: it has to answer in time, see `no_limit`.
+pub fn look(prog: &str, args: &[&str]) -> Result<Output, String> {
+    if NO_LIMIT.load(Ordering::SeqCst) {
+        capture(prog, args)
+    } else {
+        within(prog, args, &[])
+    }
+}
+
+/// Runs a program that touches no disk and has to answer in time, also during an install. The values of `env` never
+/// reach the log.
+pub fn within(prog: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
+    log(&format!("$ {}{} {}", env.iter().map(|(k, _)| format!("{k}=… ")).collect::<String>(), prog, args.join(" ")));
+    // Not the install's lock as input: what can't be ended would hold it.
+    let child = Command::new(prog).args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    let child = child.map_err(|e| format!("could not start {prog}: {e}"))?;
+    in_time(child, Instant::now() + patience()).ok_or_else(|| {
+        let why = format!("{prog} did not answer in time");
+        log(&why);
+        why
+    })
+}
+
+/// Like `stdout`, for a program that only reads.
+pub fn look_stdout(prog: &str, args: &[&str]) -> Result<String, String> {
+    let o = look(prog, args)?;
+    if o.ok {
+        Ok(o.stdout)
+    } else {
+        Err(failed(prog, &o))
+    }
 }
 
 /// Like `capture`, with extra environment variables. Their values never reach the log: this is

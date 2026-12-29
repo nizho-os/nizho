@@ -649,7 +649,7 @@ is not measured by us. Immutability alone does not defend against theft of an un
 disk, firmware attacks or a privileged attacker.
 
 On an encrypted disk setup suggests signing in without the password after the disk
-is opened. Then the disk's PIN, passphrase or recovery key is all that stands between
+is opened. Then the disk PIN, disk password or disk recovery key is all that stands between
 a person with the computer and the desktop, its files and the signed-in accounts in
 its apps. That person still needs the password to unlock a locked screen and to make
 changes that ask for an administrator. People who share a computer, or its PIN,

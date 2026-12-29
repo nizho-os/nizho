@@ -231,9 +231,9 @@ LUKS2 + XFS root, no failed units, all Nizho kernel arguments present
 (`rd.luks.uuid` added by Anaconda), Nizho setup with all six settings
 Configured, then the desktop. A broken update rolled back automatically to the
 exact installed digest (`8d5d82f4`); each of the four boots needed the
-passphrase. Test-file hashes unchanged.
+disk password. Test-file hashes unchanged.
 
-Open: Fedora branding in the installer; the passphrase is asked twice (once at
+Open: Fedora branding in the installer; the disk password is asked twice (once at
 start, again after choosing the disk); the unlock prompt names the disk
 `luks-<uuid>`; updates track `localhost/nizho:dev` until a public registry
 exists; the 6.7 GB ISO exceeds GitHub's 2 GB release-asset limit; no hardware

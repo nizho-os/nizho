@@ -2,18 +2,21 @@
 //!
 //!   nizho-install probe                      list the disks and what is on them (JSON)
 //!   nizho-install check                      what can be read about this computer (JSON)
+//!   nizho-install chip                       whether this computer's chip can open a disk with a PIN: tries it in memory (JSON)
 //!   nizho-install plan --disk D --mode M     plan an install with systemd-repart's dry run (JSON)
-//!   nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial S] --mode M --encrypt yes|no [--shares /dev/Xn]
-//!                                           carry out a reviewed plan for exactly that disk and way (passphrase or PIN on stdin)
+//!   nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial S] [--wwn W] --mode M --encrypt yes|no [--shares /dev/Xn]
+//!                                           carry out a reviewed plan for exactly that disk and way (disk password or PIN on stdin)
 //!   nizho-install follow                     say what the install that runs, or the last one, says (for a window that comes later)
 //!   nizho-install seen                       forget the last install's words and its recovery key
 //!
-//! One install at a time: while one runs, probe, check, plan and apply are refused (running.rs).
+//! One install at a time: while one runs, probe, check, chip, plan and apply are refused (running.rs).
+//! A disk that does not answer in 90 seconds is named and can't be chosen; writing has no time limit.
 //! probe, check and plan write nothing to any disk. apply writes only after checking that the disk is
 //! exactly as it was when the plan was made. Exit codes: 0 done, 1 error, 2 usage, 3 refused.
 
 mod apply;
 mod check;
+mod chip_test;
 mod disk;
 mod plan;
 mod run;
@@ -25,7 +28,7 @@ const DEFAULT_TARGET_IMGREF: &str = "ghcr.io/nizho-os/nizho:latest";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nizho-install probe\n  nizho-install check\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial SERIAL] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]\n  nizho-install follow | seen   (a running or just ended install)\n\napply: (what the plan must be for; reads the passphrase, or with --tpm the PIN, from stdin when the plan encrypts)"
+        "usage:\n  nizho-install probe\n  nizho-install check\n  nizho-install chip\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial SERIAL] [--wwn WWN] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]\n  nizho-install follow | seen   (a running or just ended install)\n\napply: (what the plan must be for; reads the disk password, or with --tpm the PIN, from stdin when the plan encrypts)"
     );
     ExitCode::from(2)
 }
@@ -40,6 +43,8 @@ struct Confirmed {
     path: String,
     size: u64,
     serial: Option<String>,
+    /// Only compared when it is given: a script need not know it.
+    wwn: Option<String>,
     /// Free space, an empty disk, or erasing the whole disk.
     mode: plan::Mode,
     encrypt: bool,
@@ -47,10 +52,11 @@ struct Confirmed {
     shares: Option<String>,
 }
 
-/// `--disk /dev/X --size BYTES [--serial S] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]`;
+/// `--disk /dev/X --size BYTES [--serial S] [--wwn W] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]`;
 /// None when one that is needed is missing or can't be read.
 fn confirmed(args: &[String]) -> Option<Confirmed> {
-    let serial = flag(args, "--serial").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let number = |name: &str| disk::norm_serial(flag(args, name).as_deref());
+    let (serial, wwn) = (number("--serial"), number("--wwn"));
     let encrypt = match flag(args, "--encrypt")?.as_str() {
         "yes" => true,
         "no" => false,
@@ -60,6 +66,7 @@ fn confirmed(args: &[String]) -> Option<Confirmed> {
         path: flag(args, "--disk")?,
         size: flag(args, "--size")?.parse().ok()?,
         serial,
+        wwn,
         mode: plan::Mode::parse(&flag(args, "--mode")?)?,
         encrypt,
         shares: flag(args, "--shares"),
@@ -81,13 +88,13 @@ fn other_layout(c: &Confirmed, mode: plan::Mode, encrypt: bool, shares: Option<&
 }
 
 /// Why this plan must not run: it is for another disk than the confirmed one. None when it is the same.
-fn other_disk(c: &Confirmed, path: &str, size: u64, serial: Option<&str>) -> Option<String> {
+fn other_disk(c: &Confirmed, path: &str, size: u64, serial: Option<&str>, wwn: Option<&str>) -> Option<String> {
     if c.path != path {
         return Some(format!("This plan is for {path}, and the disk that was confirmed is {}. Nothing was written; plan again.", c.path));
     }
     let serial = serial.map(str::trim).filter(|s| !s.is_empty());
-    if c.size != size || c.serial.as_deref() != serial {
-        return Some(format!("The disk {path} in this plan is not the disk that was confirmed (another size or serial number). Nothing was written; plan again."));
+    if c.size != size || c.serial.as_deref() != serial || c.wwn.is_some() && c.wwn != disk::norm_serial(wwn) {
+        return Some(format!("The disk {path} in this plan is not the disk that was confirmed (another size, serial number or disk number). Nothing was written; plan again."));
     }
     None
 }
@@ -107,7 +114,7 @@ fn main() -> ExitCode {
     let _ = std::fs::create_dir_all(plan::PLAN_DIR);
     let dir = std::path::Path::new(plan::PLAN_DIR);
     // Looking at the disks now would mount and hold what the install works on.
-    if matches!(cmd.as_str(), "probe" | "check" | "plan") && running::busy(dir) {
+    if matches!(cmd.as_str(), "probe" | "check" | "chip" | "plan") && running::busy(dir) {
         return fail(3, running::BUSY);
     }
     match cmd.as_str() {
@@ -126,6 +133,19 @@ fn main() -> ExitCode {
             }
             Err(e) => fail(1, &e),
         },
+        // Only for `probe` itself, see disk::Asked.
+        "look" => match disk::look(args.get(1).map_or("", |s| s), args.get(2).is_some_and(|a| a == "in-use")) {
+            Ok(d) => {
+                println!("{}", serde_json::to_string(&d).unwrap_or_default());
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(1, &e),
+        },
+        "chip" => {
+            let why = chip_test::why_not(None);
+            println!("{}", serde_json::json!({"works": why.is_none(), "why": why}));
+            ExitCode::SUCCESS
+        }
         "check" => {
             println!("{}", serde_json::to_string_pretty(&check::evaluate(&check::collect())).unwrap_or_default());
             ExitCode::SUCCESS
@@ -174,7 +194,7 @@ fn main() -> ExitCode {
             };
             // Before anything is written: a plan file that is not the one that was reviewed stops here.
             let shares = p.esp_node.as_deref().filter(|_| matches!(p.esp_choice, Some(plan::EspChoice::Shared { .. })));
-            let why = other_disk(&sure, &p.disk.path, p.disk.size_bytes, p.disk.serial.as_deref()).or_else(|| other_layout(&sure, p.mode, p.encrypt, shares));
+            let why = other_disk(&sure, &p.disk.path, p.disk.size_bytes, p.disk.serial.as_deref(), p.disk.wwn.as_deref()).or_else(|| other_layout(&sure, p.mode, p.encrypt, shares));
             if let Some(why) = why {
                 return fail(3, &why);
             }
@@ -215,11 +235,11 @@ mod tests {
         assert_eq!(sure(&["--mode", "erase"]), None, "no word about encryption");
         assert_eq!(sure(&["--mode", "all", "--encrypt", "yes"]), None);
         assert_eq!(sure(&["--mode", "erase", "--encrypt", "maybe"]), None);
-        let b = Confirmed { path: "/dev/sdb".into(), size: 250_000_000_000, serial: None, mode: plan::Mode::Erase, encrypt: true, shares: None };
+        let b = Confirmed { path: "/dev/sdb".into(), size: 250_000_000_000, serial: None, wwn: None, mode: plan::Mode::Erase, encrypt: true, shares: None };
         assert_eq!(sure(&["--mode", "erase", "--encrypt", "yes"]), Some(b));
         assert_eq!(
             sure(&["--serial", " S3Z9 ", "--mode", "free", "--encrypt", "no", "--shares", "/dev/sdb1"]),
-            Some(Confirmed { path: "/dev/sdb".into(), size: 250_000_000_000, serial: Some("S3Z9".into()), mode: plan::Mode::Free, encrypt: false, shares: Some("/dev/sdb1".into()) })
+            Some(Confirmed { path: "/dev/sdb".into(), size: 250_000_000_000, serial: Some("S3Z9".into()), wwn: None, mode: plan::Mode::Free, encrypt: false, shares: Some("/dev/sdb1".into()) })
         );
     }
 
@@ -243,18 +263,22 @@ mod tests {
     #[test]
     fn a_plan_for_another_disk_than_the_confirmed_one_is_refused() {
         let b = sure(&["--serial", "S3Z9", "--mode", "erase", "--encrypt", "yes"]).unwrap();
-        assert_eq!(other_disk(&b, "/dev/sdb", 250_000_000_000, Some("S3Z9 ")), None);
+        assert_eq!(other_disk(&b, "/dev/sdb", 250_000_000_000, Some("S3Z9 "), None), None);
         // The plan a late answer left behind is for the other disk.
-        let why = other_disk(&b, "/dev/sda", 500_000_000_000, Some("A111")).expect("refused");
+        let why = other_disk(&b, "/dev/sda", 500_000_000_000, Some("A111"), None).expect("refused");
         assert_eq!(why, "This plan is for /dev/sda, and the disk that was confirmed is /dev/sdb. Nothing was written; plan again.");
         // The same name, but not the same disk: the names can move when a disk is plugged in.
         for (size, serial) in [(250_000_000_001, Some("S3Z9")), (250_000_000_000, Some("OTHER")), (250_000_000_000, None)] {
-            let why = other_disk(&b, "/dev/sdb", size, serial).expect("refused");
-            assert_eq!(why, "The disk /dev/sdb in this plan is not the disk that was confirmed (another size or serial number). Nothing was written; plan again.");
+            let why = other_disk(&b, "/dev/sdb", size, serial, None).expect("refused");
+            assert_eq!(why, "The disk /dev/sdb in this plan is not the disk that was confirmed (another size, serial number or disk number). Nothing was written; plan again.");
         }
+        let numbered = sure(&["--serial", "S3Z9", "--wwn", "0x5000c500a1b2c3d4", "--mode", "erase", "--encrypt", "yes"]).unwrap();
+        assert_eq!(other_disk(&numbered, "/dev/sdb", 250_000_000_000, Some("S3Z9"), Some("0x5000c500a1b2c3d4")), None);
+        assert!(other_disk(&numbered, "/dev/sdb", 250_000_000_000, Some("S3Z9"), Some("0x5000c500ffffffff")).is_some());
+        assert!(other_disk(&numbered, "/dev/sdb", 250_000_000_000, Some("S3Z9"), None).is_some());
         let plain = sure(&["--mode", "erase", "--encrypt", "yes"]).unwrap();
-        assert_eq!(other_disk(&plain, "/dev/sdb", 250_000_000_000, None), None);
-        assert_eq!(other_disk(&plain, "/dev/sdb", 250_000_000_000, Some("  ")), None, "an empty serial number is none");
-        assert!(other_disk(&plain, "/dev/sdb", 250_000_000_000, Some("S3Z9")).is_some());
+        assert_eq!(other_disk(&plain, "/dev/sdb", 250_000_000_000, None, None), None);
+        assert_eq!(other_disk(&plain, "/dev/sdb", 250_000_000_000, Some("  "), None), None, "an empty serial number is none");
+        assert!(other_disk(&plain, "/dev/sdb", 250_000_000_000, Some("S3Z9"), None).is_some());
     }
 }

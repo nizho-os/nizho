@@ -81,7 +81,7 @@ transactional first-run flow remains future work.
 - `nizho-disk-unlock.service` reads the disk's LUKS header at every start and
   writes one word to `/run/nizho/disk-unlock`. Setup suggests signing in without
   the password only for `pin` and `passphrase`. A TPM key without a PIN, a key
-  file (also one systemd finds by itself), a PIN or passphrase given as a system
+  file (also one systemd finds by itself), a PIN or disk password given as a system
   credential, LUKS 1, an unknown token and every read error lead to asking for
   the password.
 - A screen that locked by itself asks for the password at once (`LockGrace=0` in

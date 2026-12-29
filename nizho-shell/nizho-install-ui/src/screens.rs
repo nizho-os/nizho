@@ -136,11 +136,6 @@ const HOW: &str = "Before trying again, delete the unfinished partitions. How: g
 const KEY_IN_PHOTO: &str = "Your Nizho recovery key is in the photo too: don’t send it to anyone. For help, photograph only the installer’s own message.";
 /// In place of `HOW` when the check of the other partitions did not finish.
 const NOT_YET: &str = "Do not delete anything before you have seen that the system that was there before starts.";
-/// The backend's words when the start option of a Nizho on another disk could not be put back.
-pub const NOT_PUT_BACK: &str = "The start option of the Nizho on your other disk could not be put back. That disk is not changed. To start it, try picking that disk in the computer's boot menu.";
-/// The same when it could not be checked whether there was one to put back.
-pub const NOT_CHECKED: &str = "Nizho could not check whether a Nizho on another disk still has its start option. Other disks are not changed. If that Nizho is missing from the computer's boot menu, try picking its disk there.";
-
 /// What was done before the install stopped, as far as the backend reported it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stop {
@@ -215,9 +210,7 @@ pub fn stopped(f: Failure) -> Stopped {
             _ => Stop::Copying,
         }
     };
-    let other = [NOT_PUT_BACK, NOT_CHECKED].into_iter().find(|said| f.message.contains(said));
-    let whole = other.map_or(f.message.to_string(), |said| f.message.replace(said, ""));
-    let lines: Vec<&str> = whole.lines().filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = f.message.lines().filter(|l| !l.trim().is_empty()).collect();
     let message = lines[lines.len().saturating_sub(4)..].join("\n");
     let stick = if f.windows {
         let ask = if f.lock == Lock::No { "" } else { " Windows may ask for its BitLocker recovery key. That does not mean your files are gone." };
@@ -227,7 +220,7 @@ pub fn stopped(f: Failure) -> Stopped {
     };
     let unfinished = ("erase", "The disk may now hold unfinished Nizho partitions in what was free space.".to_string());
     let again = vec![PHOTO.to_string(), format!("Restart and check that the system that was there before still starts. {stick}"), HOW.to_string()];
-    let (mut changed, mut next) = match case {
+    let (changed, mut next) = match case {
         Stop::Nothing => (
             vec![("", "Nothing was written to any disk.".to_string())],
             vec!["Choose Start over to read the disks again and make a new plan.".to_string()],
@@ -269,7 +262,7 @@ pub fn stopped(f: Failure) -> Stopped {
         ),
         Stop::Finished => {
             let mut v = vec![("erase", "Nizho was copied to the disk, but a check afterwards failed.".to_string())];
-            if let Some((_, found)) = whole.split_once("a check afterwards failed: ") {
+            if let Some((_, found)) = f.message.split_once("a check afterwards failed: ") {
                 let found = found.split(" The details are in").next().unwrap_or(found).trim();
                 if !found.is_empty() {
                     v.push(("erase", found.to_string()));
@@ -285,9 +278,6 @@ pub fn stopped(f: Failure) -> Stopped {
             (v, next)
         }
     };
-    if let Some(said) = other {
-        changed.push(("warn", said.to_string()));
-    }
     // The backend asks for it when this session cannot go on with the disk (apply.rs).
     let restart = f.message.contains("Restart from the stick");
     if restart {
@@ -772,16 +762,11 @@ mod tests {
     }
 
     #[test]
-    fn the_message_box_has_the_last_lines_and_the_other_nizho_its_own_line() {
-        for other in [NOT_PUT_BACK, NOT_CHECKED] {
-            let m = format!("a\nb\nc\nd\nerror: x\nbootc failed (exit 1).\n\n{other}");
-            let s = stopped(Failure { message: &m, ..after(Some("install"), "free") });
-            assert_eq!(s.message, "c\nd\nerror: x\nbootc failed (exit 1).");
-            assert_eq!(s.changed.last().unwrap(), &("warn", other.to_string()));
-            // The check of the other partitions was not done either, and that is not left out.
-            assert!(s.changed.iter().any(|(_, l)| l.ends_with("comes after copying. It was not done.")), "{:?}", s.changed);
-            assert!(include_str!("../../../nizho-install/src/apply.rs").contains(other), "the backend's words changed");
-        }
+    fn the_message_box_has_the_last_lines() {
+        let s = stopped(Failure { message: "a\nb\nc\nd\nerror: x\nbootc failed (exit 1).\n\n", ..after(Some("install"), "free") });
+        assert_eq!(s.message, "c\nd\nerror: x\nbootc failed (exit 1).");
+        // The check of the other partitions was not done, and that is not left out.
+        assert!(s.changed.iter().any(|(_, l)| l.ends_with("comes after copying. It was not done.")), "{:?}", s.changed);
     }
 
     #[test]
