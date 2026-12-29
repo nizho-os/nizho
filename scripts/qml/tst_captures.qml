@@ -67,6 +67,13 @@ TestCase {
         compare(Captures.tooltip([cap("camera", { name: "X", source: "app" }), cap("camera", { name: "X", source: "program" }), cap("camera", { name: "X", source: "app" })]),
                 "Camera: X (name given by the app), X")
     }
+    // Another account's program that opened the camera itself has no name, so none was given by it either.
+    function test_no_name() {
+        var c = cap("camera", { name: "", source: "app" })
+        compare(Captures.tooltip([c]), "Camera: An app (could not be named)")
+        compare(Captures.detail(c), "Camera · could not be named")
+        verify(!Captures.selfNamed(c) && Captures.selfNamed(cap("camera", { name: "X", source: "app" })))
+    }
     function test_detail() {
         compare(Captures.detail(cap("camera", { source: "program", path: "/usr/bin/zoom" })), "Camera · /usr/bin/zoom")
         compare(Captures.detail(cap("microphone", { source: "portal", app_id: "org.example.App" })), "Microphone · org.example.App")

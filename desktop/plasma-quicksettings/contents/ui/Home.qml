@@ -78,7 +78,7 @@ Item {
              : i18n("Screen shared by %1", names)
     }
     // A name the app chose itself is not something we checked.
-    function unchecked(kind) { return captures.some(function (c) { return c.kind === kind && c.source === "app" }) }
+    function unchecked(kind) { return captures.some(function (c) { return c.kind === kind && C.selfNamed(c) }) }
 
     function batteryNote() {
         if (!hasBattery) return ""

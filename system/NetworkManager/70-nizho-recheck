@@ -1,5 +1,5 @@
 #!/bin/sh
-# NetworkManager dispatcher: when a connection comes up or goes, ask nizhod to check the DNS setting now. Without
+# NetworkManager dispatcher: when a connection comes up or goes, ask nizhod to check the DNS setting now, and with it the MAC address and IPv6. Without
 # this a network that is allowed to use its own DNS server is asked beside the usual one until nizhod's next check,
 # up to 60 seconds. And when it goes, the next network's own server can be asked as well for as long. The same for
 # a VPN with its own DNS server, which is to be the only one asked. Nothing from here is passed on: nizhod looks at everything itself, and only root may ask it. Installed

@@ -38,7 +38,7 @@ impl History {
     /// Take a reading in, as `Board::apply` does.
     pub fn apply(&mut self, reading: &Reading, now: u64) {
         match reading {
-            Reading::Unknown => {
+            Reading::Unknown | Reading::Partly(_) => {
                 self.end(now, |_| true);
                 if self.since > 0 && self.unchecked.last().is_none_or(|g| g.1 > 0) {
                     self.unchecked.push((now, 0));

@@ -1,0 +1,112 @@
+[
+  {
+    "id": 14,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "media.class": "Audio/Source/Virtual",
+        "node.description": "Made-up microphone",
+        "node.name": "fake-microphone"
+      },
+      "state": "running"
+    }
+  },
+  {
+    "id": 16,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "WirePlumber (policy)",
+        "pipewire.sec.pid": 1
+      }
+    }
+  },
+  {
+    "id": 30,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "media.class": "Audio/Sink",
+        "node.name": "launder"
+      },
+      "state": "running"
+    }
+  },
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {},
+      "state": "active",
+      "output-node-id": 14,
+      "input-node-id": 30
+    }
+  },
+  {
+    "id": 35,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {},
+      "state": "active",
+      "output-node-id": 14,
+      "input-node-id": 30
+    }
+  },
+  {
+    "id": 36,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "pw-cat",
+        "pipewire.sec.pid": 100
+      }
+    }
+  },
+  {
+    "id": 37,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "hidden-recorder",
+        "client.id": 36,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "running"
+    }
+  },
+  {
+    "id": 42,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "active",
+      "output-node-id": 30,
+      "input-node-id": 37
+    }
+  },
+  {
+    "id": 43,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "active",
+      "output-node-id": 30,
+      "input-node-id": 37
+    }
+  },
+  {
+    "id": 44,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "pw-dump",
+        "pipewire.sec.pid": 1
+      }
+    }
+  }
+]

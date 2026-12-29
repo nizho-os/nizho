@@ -120,5 +120,9 @@ for bad in ("garbage", "", "300,0,0", "10,20"):
 check(by["239,68,68,255"][0] == "#ef4444", "alpha component ignored")
 check(1.05 / (luminance("#1f7a5c") + 0.05) >= 4.5, "#1f7a5c itself below 4.5:1")
 
+# The tooltip names who is capturing, and a program chooses its own name: "Zoom<!--" would hide "(name given by the app)".
+pill = (ROOT / "desktop/plasma-statuspill/contents/ui/main.qml").read_text()
+check("toolTipSubText: captureTip" in pill and "toolTipTextFormat: Text.PlainText" in pill, "the pill's tooltip draws tags in a program's name")
+
 print("FAILED" if fails else "OK: %d copies x %d files identical (plus the Crest accent.js), colour maths pass" % (len(DIRS), len(FILES)))
 sys.exit(1 if fails else 0)

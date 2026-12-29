@@ -39,10 +39,10 @@ function holder(captures, kind) {
     for (var i = 0; i < list.length; i++) {
         var c = list[i], id = [c.kind, c.name, c.path, c.app_id].join("\u0000")
         if (seen.indexOf(id) < 0) seen.push(id)
-        if (c.source === "app") selfNamed = true
+        if (c.source === "app" && c.name) selfNamed = true
         if (c.source === "program" && c.path && !fromSystemFolder(c.path)) outside = true
     }
-    return { name: displayName(first), quoted: first.source === "app", more: seen.length - 1, selfNamed: selfNamed, outside: outside }
+    return { name: displayName(first), quoted: first.source === "app" && !!first.name, more: seen.length - 1, selfNamed: selfNamed, outside: outside }
 }
 
 // What the model should remember about a device that has just stopped, so the tile can say RECENTLY USED.

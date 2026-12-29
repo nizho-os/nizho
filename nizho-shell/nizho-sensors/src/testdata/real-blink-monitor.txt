@@ -1,0 +1,255 @@
+[
+  {
+    "id": 14,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "media.class": "Audio/Source/Virtual",
+        "node.description": "Made-up microphone",
+        "node.name": "fake-microphone"
+      },
+      "state": "suspended"
+    }
+  },
+  {
+    "id": 16,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "WirePlumber (policy)",
+        "pipewire.sec.pid": 1
+      }
+    }
+  },
+  {
+    "id": 29,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "pw-dump",
+        "pipewire.sec.pid": 1
+      }
+    }
+  }
+]
+[
+  {
+    "id": 30,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "pw-cat",
+        "pipewire.sec.pid": 100
+      }
+    }
+  },
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "blink",
+        "client.id": 30,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "suspended"
+    }
+  }
+]
+[
+  {
+    "id": 30,
+    "type": "PipeWire:Interface:Client",
+    "info": {
+      "props": {
+        "application.name": "pw-cat",
+        "pipewire.sec.pid": 100
+      }
+    }
+  }
+]
+[
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "blink",
+        "client.id": 30,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "suspended"
+    }
+  }
+]
+[
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "blink",
+        "client.id": 30,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "suspended"
+    }
+  }
+]
+[
+  {
+    "id": 36,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "negotiating",
+      "output-node-id": 14,
+      "input-node-id": 31
+    }
+  },
+  {
+    "id": 37,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "negotiating",
+      "output-node-id": 14,
+      "input-node-id": 31
+    }
+  }
+]
+[
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "blink",
+        "client.id": 30,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "suspended"
+    }
+  },
+  {
+    "id": 36,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "active",
+      "output-node-id": 14,
+      "input-node-id": 31
+    }
+  },
+  {
+    "id": 37,
+    "type": "PipeWire:Interface:Link",
+    "info": {
+      "props": {
+        "client.id": 16
+      },
+      "state": "active",
+      "output-node-id": 14,
+      "input-node-id": 31
+    }
+  }
+]
+[
+  {
+    "id": 14,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "media.class": "Audio/Source/Virtual",
+        "node.description": "Made-up microphone",
+        "node.name": "fake-microphone"
+      },
+      "state": "running"
+    }
+  },
+  {
+    "id": 31,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "application.name": "blink",
+        "client.id": 30,
+        "media.class": "Stream/Input/Audio",
+        "node.name": "pw-record"
+      },
+      "state": "running"
+    }
+  }
+]
+[
+  {
+    "id": 36,
+    "info": null
+  }
+]
+[
+  {
+    "id": 32,
+    "info": null
+  }
+]
+[
+  {
+    "id": 37,
+    "info": null
+  }
+]
+[
+  {
+    "id": 33,
+    "info": null
+  }
+]
+[
+  {
+    "id": 34,
+    "info": null
+  }
+]
+[
+  {
+    "id": 35,
+    "info": null
+  }
+]
+[
+  {
+    "id": 31,
+    "info": null
+  }
+]
+[
+  {
+    "id": 30,
+    "info": null
+  }
+]
+[
+  {
+    "id": 14,
+    "type": "PipeWire:Interface:Node",
+    "info": {
+      "props": {
+        "media.class": "Audio/Source/Virtual",
+        "node.description": "Made-up microphone",
+        "node.name": "fake-microphone"
+      },
+      "state": "idle"
+    }
+  }
+]

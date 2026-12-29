@@ -400,7 +400,9 @@ Nizho does not set it again.
   are asked. After the allowed network has gone and until that check, a DNS server of the next
   network that speaks DNS-over-TLS with a certificate that fits can be asked beside Quad9. If the
   script cannot reach nizhod, both last until the next check of all settings. Only root may ask. Nothing is passed on from the network, and many requests in a
-  row lead to at most three checks in 3.5 seconds. While the network's server is the only one
+  row lead to at most three checks in 3.5 seconds. With the last of them nizhod also looks at the MAC
+  address and the temporary IPv6 addresses of that network, and at all settings when the last
+  look at them is 90 seconds or more ago, as after sleep. While the network's server is the only one
   asked, nizhod looks up `example.org` there at each check, at most once in 9 seconds, to
   notice when it stops answering. That server, and anybody on that network, sees this name
   about once a minute, and so can tell that the computer is on and probably runs Nizho.

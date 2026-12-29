@@ -6,10 +6,13 @@
 //!
 //! It only reads: `pw-dump --monitor` says when the audio and video graph
 //! changes, a fresh `pw-dump` gives the picture, and nizho-sensors turns that
-//! into "who is capturing". Nothing is written, logged or sent anywhere.
+//! into "who is capturing". A second watcher in nizho-sensors (`devices`) finds
+//! programs that open a camera or recording device without PipeWire.
+//! Nothing is written, logged or sent anywhere.
 //!
 //! `State` is "unknown" until the first complete read and whenever a read
-//! fails (PipeWire not running); `Captures` is "[]" then. Readers must treat
+//! fails (PipeWire not running); `Captures` then has at most the programs that
+//! use a device without PipeWire. It is also "unknown" while the devices can not be watched. Readers must treat
 //! that as "not checked", not as "no use". `State` is "ok" otherwise. One
 //! failed read while a list is on show is read again after a second first;
 //! only when that fails too does the list go and `State` become "unknown".
@@ -19,14 +22,15 @@
 //!
 //! What it can honestly say, and what it cannot, is in
 //! docs/NIZHO-PRIVACY-DOTS-PLAN.md. Names marked "name given by the app" come
-//! from the app itself; the dot is reliable either way, because it appears only
-//! when an active capture stream exists.
+//! from the app itself; the dot does not depend on them: it appears for an active
+//! capture stream or an open device.
 
 mod history;
 mod motion;
 mod state;
 
-use nizho_sensors::{find_uses, EventFilter, Kind, Use};
+use nizho_sensors::devices::{self, is_pipewire, Watcher};
+use nizho_sensors::{find_uses, Change, Kind, Monitor, Use};
 use motion::Place;
 use state::{Reading, Step};
 use gtk4::prelude::*;
@@ -57,15 +61,18 @@ fn unix_now() -> u64 {
 }
 
 fn exe_of(pid: u32) -> Option<String> {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned())
+    devices::program_of(std::path::Path::new("/proc"), pid)
+}
+
+/// What a program prints, or `None` when it fails or takes longer than `secs`.
+fn printed(program: &[&str], secs: &str) -> Option<Vec<u8>> {
+    let out = Command::new("timeout").arg(secs).args(program).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then_some(out.stdout)
 }
 
 fn snapshot() -> Option<Vec<Use>> {
-    let out = Command::new("pw-dump").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let dump: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    // A PipeWire that hangs keeps pw-dump waiting for ever. That is a failed read like any other.
+    let dump: serde_json::Value = serde_json::from_slice(&printed(&["pw-dump"], "5")?).ok()?;
     Some(find_uses(&dump, &exe_of))
 }
 
@@ -74,12 +81,57 @@ enum News {
     Read(Reading),
     /// The computer slept from, to (unix seconds; the time of the first look after it, so at most a minute late).
     Slept(u64, u64),
+    /// Whether the camera and sound devices can not be watched.
+    Unwatched(bool),
+}
+
+/// What wakes the reading thread.
+enum Event {
+    /// The graph may have changed, and these captures have just begun.
+    Graph(Vec<Use>),
+    /// Who has a device open without PipeWire.
+    Devices(devices::News),
+    /// Whether the devices can not be watched.
+    Unwatched(bool),
+}
+
+/// Watch the devices themselves for programs that do without PipeWire.
+fn watch_devices(tx: mpsc::Sender<Event>, places: impl Fn() -> devices::Places) {
+    let (mut told, mut off) = (false, false);
+    loop {
+        let e = match Watcher::new(places(), |pid| is_pipewire(std::path::Path::new("/proc"), pid)) {
+            Ok(mut w) => loop {
+                if std::mem::take(&mut off) && tx.send(Event::Unwatched(false)).is_err() {
+                    return;
+                }
+                match w.next() {
+                    Ok(news) => {
+                        if tx.send(Event::Devices(news)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => break e,
+                }
+            },
+            Err(e) => e,
+        };
+        if !std::mem::replace(&mut told, true) {
+            eprintln!("nizho-privacy-dots: cannot watch the camera and sound devices, trying again every minute: {e}");
+        }
+        off = true;
+        if tx.send(Event::Unwatched(true)).is_err() || tx.send(Event::Devices(devices::News::default())).is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
 }
 
 /// Watch the graph on background threads; send a fresh list of captures whenever it may have changed.
 /// `wake` is written to after each send so the main loop sleeps until there is news.
 fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
-    let (ev_tx, ev_rx) = mpsc::channel::<()>();
+    let (ev_tx, ev_rx) = mpsc::channel::<Event>();
+    let dev_tx = ev_tx.clone();
+    std::thread::spawn(move || watch_devices(dev_tx, devices::Places::default));
     std::thread::spawn(move || {
         let mut backoff = Duration::from_secs(3);
         loop {
@@ -88,18 +140,23 @@ fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
             let mut got_output = false;
             if let Ok(mut child) = Command::new("pw-dump").arg("--monitor").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
                 if let Some(out) = child.stdout.take() {
-                    // Only changes that can alter who is capturing count; see EventFilter.
-                    let mut filter = EventFilter::default();
+                    // Only changes that can alter who is capturing count; see Monitor.
+                    let mut monitor = Monitor::default();
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
                         got_output = true;
-                        if filter.push_line(&line) && ev_tx.send(()).is_err() {
+                        let began = match monitor.push_line(&line, &exe_of) {
+                            Change::Nothing => continue,
+                            Change::Look => Vec::new(),
+                            Change::Began(uses) => uses,
+                        };
+                        if ev_tx.send(Event::Graph(began)).is_err() {
                             return;
                         }
                     }
                 }
                 let _ = child.wait();
                 // The graph was rebuilt: look again once it is back. Not when PipeWire never answered.
-                if got_output && ev_tx.send(()).is_err() {
+                if got_output && ev_tx.send(Event::Graph(Vec::new())).is_err() {
                     return;
                 }
             }
@@ -122,6 +179,10 @@ fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
         let mut refresh = SAFETY_REFRESH;
         // The last read failed and the quick retry has not been used up yet.
         let mut retried = false;
+        // Captures that have just begun stay on show for a moment, also when they are over already.
+        let mut held = state::Held::default();
+        // Programs that have a device open without PipeWire.
+        let mut direct: Vec<Use> = Vec::new();
         // NIZHO_DOTS_DEBUG=1 prints how often the graph is re-read (for tuning idle cost).
         let debug = std::env::var_os("NIZHO_DOTS_DEBUG").is_some();
         let mut count = 0u64;
@@ -129,11 +190,38 @@ fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
             // Sleep until the debounce ends or the safety refresh is due; an event ends the sleep early.
             let wait = match pending {
                 Some((last, first)) => DEBOUNCE.saturating_sub(last.elapsed()).min(MAX_WAIT.saturating_sub(first.elapsed())),
-                None => refresh.saturating_sub(last_run.elapsed()),
+                None => refresh.saturating_sub(last_run.elapsed()).min(held.wait(Instant::now()).unwrap_or(refresh)),
             };
             match ev_rx.recv_timeout(wait) {
-                Ok(()) => {
+                Ok(event) => {
                     let n = Instant::now();
+                    let (began, of_devices) = match event {
+                        Event::Graph(began) => (began, false),
+                        Event::Unwatched(off) => {
+                            if tx.send(News::Unwatched(off)).is_err() {
+                                return;
+                            }
+                            let _ = wake.write_all(&[1]);
+                            continue;
+                        }
+                        Event::Devices(news) => {
+                            direct = news.now;
+                            (news.began, true)
+                        }
+                    };
+                    // Shown now: by the time the graph is read again it may be gone.
+                    let mut reading = held.begin(began, &last_sent, n);
+                    if of_devices && !matches!(last_sent, Some(Reading::Known(_))) {
+                        // PipeWire has not answered (yet): what the devices say does not wait for it.
+                        reading = state::to_send(&last_sent, None, &held.with(direct.clone()));
+                    }
+                    if let Some(reading) = reading {
+                        last_sent = Some(reading.clone());
+                        if tx.send(News::Read(reading)).is_err() {
+                            return;
+                        }
+                        let _ = wake.write_all(&[1]);
+                    }
                     pending = Some((n, pending.map_or(n, |(_, f)| f)));
                     continue;
                 }
@@ -156,7 +244,9 @@ fn watch(tx: mpsc::Sender<News>, mut wake: UnixStream) {
                 eprintln!("snapshot #{count} took {:?}", started.elapsed());
             }
             refresh = if result.is_some() { SAFETY_REFRESH } else { RETRY_AFTER_FAILURE };
-            let step = state::after_read(&last_sent, result, retried);
+            held.forget_old(Instant::now());
+            let direct = held.with(direct.clone());
+            let step = state::after_read(&last_sent, result, &direct, retried);
             retried = step == Step::RetrySoon;
             match step {
                 // One failed read: keep the list for one more second and read again.
@@ -1072,6 +1162,15 @@ fn build(app: &gtk4::Application) {
         while let Ok(news) = rx.try_recv() {
             let reading = match news {
                 News::Read(reading) => reading,
+                News::Unwatched(off) => {
+                    let changed = published.board.borrow_mut().unwatched(off);
+                    if changed {
+                        let state = published.board.borrow().state;
+                        emit_changed(&published.conn, "State", state.to_variant());
+                        history_changed(&published.conn);
+                    }
+                    continue;
+                }
                 News::Slept(from, to) => {
                     published.board.borrow_mut().history.slept(from, to);
                     history_changed(&published.conn);
@@ -1079,9 +1178,9 @@ fn build(app: &gtk4::Application) {
                 }
             };
             publish(&mut published, &reading);
-            // Unknown shows no dots: a dot is only drawn for a capture a read has found.
+            // Unknown shows no dots: a dot is only drawn for a capture that was found.
             let uses = match reading {
-                Reading::Known(uses) => uses,
+                Reading::Known(uses) | Reading::Partly(uses) => uses,
                 Reading::Unknown => Vec::new(),
             };
             shared.borrow_mut().uses = uses.clone();
@@ -1124,4 +1223,25 @@ fn main() -> glib::ExitCode {
     std::mem::forget(app.hold());
     app.connect_activate(build);
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_that_can_not_be_watched_are_told_as_such() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || watch_devices(tx, || devices::Places { dev: "/nonexistent/nizho".into(), ..Default::default() }));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Unwatched(true))));
+    }
+
+    #[test]
+    fn a_hanging_pipewire_is_a_failed_read() {
+        let t = Instant::now();
+        assert_eq!(printed(&["sleep", "30"], "0.2"), None);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert_eq!(printed(&["echo", "x"], "5").as_deref(), Some(&b"x\n"[..]));
+        assert_eq!(printed(&["false"], "5"), None);
+    }
 }

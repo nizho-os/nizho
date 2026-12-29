@@ -107,7 +107,7 @@ Page {
         var out = [start > 0 ? "Since " + dayOf(start) + clockAt(start) + "." : "Already in use when the dots " + (begin > told.since + 1 ? "looked again." : "started.")], none = []
         if (together.length === 2 && start > 0 && together.every(function (u) { return u.name !== "" }))
             out = [[together[1], together[0]].map(function (u) { return u.name + " since " + dayOf(u.from) + clockAt(u.from) }).join(", ") + "."]
-        if (newest.own) out.push("The app gave this name itself.")    // early: the end is cut where there is no room
+        if (newest.own && newest.name !== "") out.push("The app gave this name itself.")    // early: the end is cut where there is no room
         lanes.forEach(function (l) {
             var other = here.filter(function (u) { return u.kind === l.kind })
             if (!other.length) none.push(l.kind === "screen" ? "screen sharing" : l.kind)

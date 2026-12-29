@@ -30,6 +30,9 @@ function icon(kind) { return ICONS[kind] || "" }
 
 // What to call the app: its name, else its portal app ID, else "An app".
 function displayName(c) { return (c && (c.name || c.app_id)) || "An app" }
+// Its name is only what it says about itself. Without any name (another account's program that opened the device
+// itself) nothing was said.
+function selfNamed(c) { return c.source === "app" && c.name !== "" }
 
 // JSON text -> array of captures, camera first, then microphone, then screen. Bad JSON, non-arrays and
 // entries of an unknown kind give nothing. Order inside a kind is kept as received.
@@ -78,7 +81,8 @@ function tooltip(list) {
             if (list[j].kind !== kinds[i]) continue
             var n = displayName(list[j])
             // A name the app chose itself is not something we checked: say so.
-            if (list[j].source === "app") n += " (name given by the app)"
+            if (selfNamed(list[j])) n += " (name given by the app)"
+            else if (!list[j].name && list[j].source === "app") n += " (could not be named)"
             if (names.indexOf(n) < 0) names.push(n)
         }
         parts.push(label(kinds[i]) + ": " + names.join(", "))
@@ -91,7 +95,7 @@ function detail(c) {
     var l = label(c.kind)
     if (c.source === "program" && c.path) return l + " · " + c.path
     if (c.source === "portal" && c.app_id) return l + " · " + c.app_id
-    return l + " · name given by the app"
+    return l + (c.name === "" ? " · could not be named" : " · name given by the app")
 }
 
 // "HH:mm" in local time, 24-hour. Callers that follow the locale pass their own formatter(Date).

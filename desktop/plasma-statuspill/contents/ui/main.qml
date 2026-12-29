@@ -37,6 +37,8 @@ PlasmoidItem {
     // Plasma's own tooltip is the only one: a second ToolTip over the dots stacked on top of it. Its second
     // line names who is capturing; empty when nobody is (otherwise Plasma shows metadata Description).
     toolTipSubText: captureTip
+    // A program chooses the name it is called by there: tags in it are not to be drawn as tags.
+    toolTipTextFormat: Text.PlainText
 
     readonly property var props: ["LastCheck"].concat(R.ROWS.map(function (r) { return r.prop })).concat(R.EXCEPTIONS)
     // Null when nizhod is not on the bus or any setting is missing from its answer.

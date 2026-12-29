@@ -8,11 +8,13 @@ the code does.
 
 ## 1. Status
 
-Status as of 7 December 2026.
+Status as of 28 December 2026.
 
 Built:
 
 - A session detector, `nizho-privacy-dots`, that reads PipeWire.
+- In it, a watch on the camera and recording devices for programs that open them
+  without PipeWire (section 2a).
 - Dots in the top bar after the privacy pill.
 - A short run animation on the built-in screen.
 - Corner dots on any screen where no bar shows them.
@@ -20,8 +22,8 @@ Built:
 
 The old toast and the amber top-right pill are removed.
 
-Not built: the hardware layer (a root check of `/dev/video*` and
-`/dev/snd/pcm*c*`). Not yet tried on the Nokia or the G14.
+Not built: a part of the device watch that runs as root and could name programs
+of other users. Not yet tried on the Nokia or the G14.
 
 ## 2. How a program is named
 
@@ -52,13 +54,53 @@ Each capture therefore has a `source`:
 - `app`: only the name the app gave itself. It is shown with "(name given by the
   app)".
 
-What a dot may claim: an active capture stream exists, and which program or app
-ID it belongs to, as above. What it may not claim: that nothing else is
-capturing.
+A name is shown without line breaks and without characters that turn the text around, and cut at 64 characters.
+
+A capture is every node the data of a microphone, camera or shared screen reaches over active links, so one that
+goes through a sink or filter the program made itself is shown too, with the node in between. A capture is shown
+from the moment its link becomes active and stays for at least 3 seconds, also when it ended after a tenth of
+a second; its end in the last 24 hours can be told up to 3 seconds late.
+
+What a dot may claim: an active capture stream exists or a program has a capture
+device open, and which program or app ID it belongs to, as above. What it may not
+claim: that nothing else is capturing.
 
 Not covered: a compromised kernel or root, virtual inputs (a loopback or a
-monitor of speaker output counts as an input), and apps that open a capture
-device directly, because the hardware layer is not built.
+monitor of speaker output counts as an input), and what section 2a lists.
+
+## 2a. Programs that do without PipeWire
+
+`nizho-sensors/src/devices.rs`. The kernel (inotify) reports each open and close of
+`/dev/video*` and `/dev/snd/pcmC*D*c`, and new files in `/dev` and `/dev/snd`; watching
+a device file does not open it. While nothing opens one, this part sleeps without a
+time limit: on a laptop with four camera files and one recording device it woke up
+2 times in 40 s, at the start and at the end of the measurement (28 Dec 2026).
+
+- **Who.** A sound card names the process in `/proc/asound/card*/pcm*c/sub*/status`.
+  For a camera the open files of this user's processes are searched. The program is
+  shown with its path, as `source` `program`.
+- **A program in its own view of the files** (a box such as bubblewrap, also the one around
+  Firefox here) can lay any file under any path. It gets no path, with PipeWire or without,
+  and is shown with the name it gives itself.
+- **Another user's program**, or one that hides its open files, can not be looked up. On
+  a sound card it is shown with the name it gives itself (`source` `app`). On a camera it
+  has no name: the dot shows, and the text says "An app (could not be named)". That it
+  still has the camera open is read from the number of opens the driver's module counts.
+- **PipeWire and WirePlumber** open the same files for everybody else. They are left out
+  when they are `/usr/bin/pipewire` or `/usr/bin/wireplumber` in the service of that name;
+  a program that is only called so is shown.
+- **Open counts as use.** The kernel does not tell every user whether pictures are being
+  taken. A program that lists the cameras opens each one for a moment: opens
+  shorter than 15 ms show no dot, unless they add up to 45 ms in 10 s. A program that
+  looks longer than that shows a dot although it took no picture.
+- **Shown** for at least 3 seconds and kept in the last 24 hours, like the others.
+
+What stays invisible here: a root program or kernel module that hides; a device file
+made by root in another place, as in a container run by root; a camera another user's
+program had open before the detector started; a camera or USB microphone driven over raw
+USB, past the kernel's driver; the time in which this user has no right to the devices
+(another user is at the screen); and a detector that was stopped, which any
+program of the same user can do.
 
 ## 3. Session D-Bus interface
 
@@ -74,8 +116,8 @@ settings.
   same while a capture continues.
 - `State` (s, read): `unknown` until the first complete read of the PipeWire
   graph and whenever a read fails (PipeWire not running, `pw-dump` failing or
-  printing incomplete JSON); `ok` otherwise. While it is `unknown`, `Captures`
-  is `[]` and the start times are forgotten. A reader must show that as "not
+  printing incomplete JSON), and while the device watch of section 2a does not run; `ok` otherwise. While it is `unknown`, `Captures`
+  has at most the programs of section 2a and the start times of the others are forgotten. A reader must show that as "not
   checked", never as "no use". A reader that does not know `State` sees an
   empty list, as it did before. One failed read while a list from a complete
   read is on show does not empty it yet: the graph is read again after 1 s, and
@@ -193,7 +235,8 @@ Anything not listed here was not seen live.
 
 - Over a full-screen window the corner dots should show; not yet seen on a real
   screen.
-- There is no hardware layer, so an app that opens a device directly is not shown.
+- The device watch (section 2a) was tested with stand-in device files and `/dev/full` in
+  place of a camera, not with a real camera, sound card or virtual machine.
 - The kinds differ by colour only; the tooltip and quick settings name them.
 - The light-bar colours (10 Dec) are calculated, not yet re-measured on a light bar in the VM.
 - While the screen is locked no dot shows, even though capture can go on.
@@ -210,8 +253,8 @@ Anything not listed here was not seen live.
 - A test app that lies about its name still shows its real program, or is shown
   as "name given by the app".
 - Camera through the portal and screen sharing from Firefox each show a dot.
-- An app that opens a capture device directly shows a dot through the hardware
-  layer.
+- An app that opens a capture device directly shows a dot through the device
+  watch.
 - Light and Dark both read clearly.
 - Idle CPU use is near zero. Strings pass the honesty audit.
 

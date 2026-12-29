@@ -46,7 +46,7 @@ function step(history, captures, now) {
                 var n = mine[j].name || mine[j].app_id || ""
                 if (names.indexOf(n) < 0)
                     names.push(n)
-                if (mine[j].source === "app")
+                if (mine[j].source === "app" && mine[j].name)
                     reported = true
                 if (mine[j].since > 0 && (since === 0 || mine[j].since < since))
                     since = mine[j].since

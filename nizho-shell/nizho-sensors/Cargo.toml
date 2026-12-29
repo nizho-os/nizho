@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 # Who is using the microphone, camera or screen, read from a PipeWire graph
-# dump (`pw-dump`). Pure logic with no GTK or D-Bus, so it is fast to test.
+# dump (`pw-dump`) and from the kernel for programs that open a device themselves.
+# No GTK or D-Bus, so it is fast to test.
 # See docs/NIZHO-PRIVACY-DOTS-PLAN.md for what it can and cannot claim.
 [dependencies]
 serde_json = "1"
+libc = "0.2"
