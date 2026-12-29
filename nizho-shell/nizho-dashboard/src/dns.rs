@@ -413,7 +413,9 @@ fn active_networks(nmcli: &str, route: Option<&str>) -> Vec<Net> {
         // The name comes last and is the only field that can hold a ":", written as "\\:".
         let mut f = l.splitn(4, ':');
         let (uuid, kind, dev, name) = (f.next()?, f.next()?, f.next()?, f.next()?);
-        let net = Net { dev: dev.into(), name: unescape_nmcli(name), uuid: uuid.into(), main: route == Some(dev), open: Some(false) };
+        // A network can be called by spaces only.
+        let name = Some(unescape_nmcli(name)).filter(|n| !n.trim().is_empty()).unwrap_or(dev.into());
+        let net = Net { dev: dev.into(), name, uuid: uuid.into(), main: route == Some(dev), open: Some(false) };
         (matches!(kind, "802-11-wireless" | "802-3-ethernet" | "gsm" | "wifi" | "ethernet") && !dev.is_empty()).then_some(net)
     }).collect()
 }
@@ -961,6 +963,7 @@ mod network_tests {
         }
         assert_eq!(has_no_password("802-11-wireless", None), None, "not known");
         assert_eq!(list.iter().map(|n| (n.name.as_str(), n.uuid.as_str(), n.main)).collect::<Vec<_>>(), [("Cafe: Free", "u1", false), ("Home", "u4", true)]);
+        assert_eq!(active_networks("u6:802-11-wireless:wlan1:  \n", None)[0].name, "wlan1");
         let head = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n";
         let four = format!("{head}wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\nenp1s0\t00000000\t0202000A\t0003\t0\t0\t100\t00000000\nenp1s0\t0002000A\t00000000\t0001\t0\t0\t1\t00FFFFFF\n");
         assert_eq!(default_route(&four, "").as_deref(), Some("enp1s0"));

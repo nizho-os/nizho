@@ -43,9 +43,10 @@ Four smaller things belong here:
   code, and it fits two captures of 22 December: each of the 19 groups of tries came less than a second before one of these
   checks. With a server that takes them: not measured.
 - **Names of the network itself.** If your network announces a name of its own, for example the domain of an office, names
-  under it are asked at the DNS server of that network for about a second, encrypted or not at all. Then Nizho takes the
-  announced name off, and they are asked at Quad9 like all others. A name you typed into the network's own settings stays. Seen on 29
-  December 2026 in a closed test network, not on a real one.
+  under it are asked at the DNS server of that network for about a second, up to 60, encrypted or not at all. Then Nizho
+  takes the announced name off, and they are asked at Quad9 like all others. Private endings such as `lan` and `home` stay
+  with the network, and so does a name you typed into the network's own settings. Seen on 29 December 2026 in a closed
+  test network, not on a real one.
 - **When the internet does not seem to work,** Nizho looks up one name (`fedoraproject.org`) and can open one empty
   connection to `9.9.9.9` on port 443, each at most 6 times an hour. This tells it whether only the lookups are
   blocked. Read in the code, not measured.

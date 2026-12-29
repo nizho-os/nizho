@@ -123,6 +123,8 @@ struct PauseTracker {
     full: BTreeMap<String, (u8, Instant)>,
     /// Since when each connection has been paused, as far as this run has seen.
     since: BTreeMap<String, Instant>,
+    /// Where turning encrypted DNS back on failed: tried again at every check, and said once.
+    failed: BTreeSet<String>,
 }
 
 /// A pause ends after this time at the latest. Without it a network that never lets the check for the
@@ -161,6 +163,7 @@ impl PauseTracker {
     fn keep(&mut self, paused: &BTreeMap<String, String>, at: Instant) {
         self.full.retain(|name, _| paused.contains_key(name));
         self.since.retain(|name, _| paused.contains_key(name));
+        self.failed.retain(|name| paused.contains_key(name));
         for name in paused.keys() { self.since.entry(name.clone()).or_insert(at); }
     }
 
@@ -760,7 +763,13 @@ impl DnsEnforcer {
             };
             if !online && !over { continue; }
             let why = if online { "The network reports full internet access" } else { "The pause for the sign-in page has lasted 30 minutes" };
-            let msg = if crate::command::run(nmcli, &["device", "reapply", dev]).await.is_ok() {
+            let done = crate::command::run(nmcli, &["device", "reapply", dev]).await.is_ok();
+            let said = {
+                let mut t = self.pauses.lock().unwrap_or_else(|p| p.into_inner());
+                if done { t.failed.remove(conn); false } else { !t.failed.insert(conn.clone()) }
+            };
+            if said { continue; }
+            let msg = if done {
                 format!("{why}, so encrypted DNS was turned back on for the connection \"{}\"", shown(conn))
             } else {
                 format!("{why}, but turning encrypted DNS back on for the connection \"{}\" failed", shown(conn))
@@ -1032,31 +1041,42 @@ impl DnsEnforcer {
     async fn drop_announced(&self, tools: &Tools<'_>, text: String, networks: &[Network]) -> String {
         let mut changed = false;
         for link in scopes(&text) {
-            let Some(n) = networks.iter().find(|n| link.name.as_ref() == Some(&n.dev)) else { continue };
-            if !link.has_dns || !link.strict || n.alone.as_ref().is_some_and(|t| t.is_on(&link)) { continue; }
+            let Some(dev) = link.name.as_deref().filter(|d| !is_tunnel(tools.sys, d)) else { continue };
+            let n = networks.iter().find(|n| n.dev == dev);
+            if !link.has_dns || !link.strict || n.and_then(|n| n.alone.as_ref()).is_some_and(|t| t.is_on(&link)) { continue; }
+            if link.domains.iter().all(|d| private_domain(d)) { continue; }
+            let (uuid, search) = match n {
+                Some(n) => (n.uuid.clone(), n.search.clone()),
+                None => {
+                    let Some(uuid) = uuid_by_ip_interface(tools.nmcli, dev).await else { continue };
+                    let Ok(out) = crate::command::run(tools.nmcli, &["-g", "ipv4.dns-search,ipv6.dns-search", "connection", "show", "uuid", &uuid]).await else { continue };
+                    let search = String::from_utf8_lossy(&out.stdout).split([',', ';', ' ', '\n']).filter(|d| !d.is_empty()).map(plain_domain).collect();
+                    (uuid, search)
+                }
+            };
             let (keep, announced): (Vec<&str>, Vec<&str>) = link.domains.iter().map(String::as_str)
-                .partition(|d| private_domain(d) || (n.search.contains(&plain_domain(d)) && !d.starts_with('-')));
-            if announced.is_empty() { continue; }
+                .partition(|d| private_domain(d) || (search.contains(&plain_domain(d)) && !d.starts_with('-')));
+            if announced.is_empty() || has_vpn_domains(tools.nmcli, &uuid).await { continue; }
             let often = {
                 let mut dropped = self.dropped.lock().unwrap_or_else(|p| p.into_inner());
-                let times = dropped.entry(n.dev.clone()).or_default();
+                let times = dropped.entry(dev.to_string()).or_default();
                 times.retain(|t| t.elapsed() < ANNOUNCED_AGAIN);
                 times.push(Instant::now());
                 times.len() > 2
             };
-            if often {
+            if let Some(n) = n.filter(|_| often) {
                 let args = n.ignore_announced(&link.servers);
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 if crate::command::run(tools.nmcli, &args).await.is_err() {
-                    tracing::warn!("NetworkManager could not be told to ignore the domains {} announces", n.dev);
+                    tracing::warn!("NetworkManager could not be told to ignore the domains {dev} announces");
                 }
             }
-            let mut args = vec!["domain", n.dev.as_str()];
+            let mut args = vec!["domain", dev];
             if keep.is_empty() { args.push(""); }
             args.extend(keep);
             match crate::command::run(tools.resolvectl, &args).await {
                 Ok(_) => changed = true,
-                Err(_) => tracing::warn!("the domains {} announces could not be taken off; it will be tried again", n.dev),
+                Err(_) => tracing::warn!("the domains {dev} announces could not be taken off; it will be tried again"),
             }
         }
         if changed { resolver_status(tools).await.unwrap_or(text) } else { text }
@@ -1461,6 +1481,35 @@ async fn saved_networks(nmcli: &str, resolvectl: &str, sys: &Path) -> Vec<Networ
     out
 }
 
+/// The UUID of the connection whose IP interface this is. A mobile modem and a PPPoE line are devices of another
+/// name (`cdc-wdm0`, the cable), so asking for the link's own name does not find them. None for every other link,
+/// also for the device of a PPP VPN: that has no connection of its own.
+async fn uuid_by_ip_interface(nmcli: &str, link: &str) -> Option<String> {
+    let out = crate::command::run(nmcli, &["-t", "-f", "GENERAL.IP-IFACE,GENERAL.CON-UUID", "device", "show"]).await.ok()?;
+    let mut here = false;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(name) = line.strip_prefix("GENERAL.IP-IFACE:") { here = name == link; }
+        if let Some(uuid) = line.strip_prefix("GENERAL.CON-UUID:").filter(|u| here && !u.is_empty()) { return Some(uuid.to_string()); }
+    }
+    None
+}
+
+/// Whether the domains on this connection's link are a VPN's own and not a network's. "generic" and "ip-tunnel" are
+/// what NetworkManager calls a tunnel that another program made, such as an IPsec device. Every other kind is a
+/// network, mobile broadband and PPPoE too.
+async fn has_vpn_domains(nmcli: &str, uuid: &str) -> bool {
+    let out = crate::command::run(nmcli, &["-g", "connection.type", "connection", "show", "uuid", uuid]).await;
+    out.is_ok_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "vpn" | "generic" | "ip-tunnel"))
+}
+
+/// The name of the connection on a device, only to show it. The device's own name when there is none to see:
+/// a network can be called by spaces only, and a pause on it has to end as on any other.
+async fn connection_name(nmcli: &str, dev: &str) -> String {
+    let out = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await;
+    let name = out.map(|o| unescaped(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n'))).unwrap_or_default();
+    if name.trim().is_empty() { dev.to_string() } else { name }
+}
+
 /// `nmcli -g` writes ":" as "\:" and a backslash as "\\".
 pub(super) fn unescaped(field: &str) -> String {
     let mut chars = field.chars();
@@ -1821,9 +1870,7 @@ async fn running_pauses(nmcli: &str, probe: &dyn NmProbe) -> BTreeMap<String, St
         if !NETWORK_TYPES.contains(&kind) || dev.is_empty() || probe.applied_dns_over_tls(dev).await != Some(0) { continue; }
         let Ok(out) = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", uuid]).await else { continue };
         if is_user_exception(&String::from_utf8_lossy(&out.stdout)) { continue; }
-        let Ok(out) = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await else { continue };
-        let name = unescaped(String::from_utf8_lossy(&out.stdout).trim());
-        if !name.is_empty() { paused.insert(name, dev.to_string()); }
+        paused.insert(connection_name(nmcli, dev).await, dev.to_string());
     }
     paused
 }
@@ -1846,9 +1893,7 @@ async fn classify_plaintext_links(nmcli: &str, probe: &dyn NmProbe, resolvectl: 
     let mut links = PlaintextLinks { excepted: BTreeSet::new(), paused: BTreeMap::new() };
     for scope in plain {
         let dev = scope.name.as_deref()?;
-        let out = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await.ok()?;
-        let conn = unescaped(String::from_utf8_lossy(&out.stdout).trim());
-        if conn.is_empty() { return None; }
+        let conn = connection_name(nmcli, dev).await;
         // By its number: two networks can have one name, and nmcli takes a name like "uuid" for a word of its own.
         let uuid = connection_uuid(nmcli, dev).await.filter(|u| !u.is_empty())?;
         let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", &uuid]).await.ok()?;
@@ -2221,16 +2266,28 @@ mod tests {
                 script.push_str(&format!("case \"$1\" in device|general) true ;; *) false ;; esac && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
             }
             script.push_str("case \"$2|$5|$6\" in\n");
+            let mut others = String::new();
             for (dev, conn, value) in table {
-                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') echo '{}' ;;\n", conn.replace(':', "\\:")));
-                script.push_str(&format!("'connection.dns-over-tls|{conn}|') echo '{value}' ;;\n"));
-                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"));
+                let shown = conn.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "'\\''");
+                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') printf '%s\\n' '{shown}' ;;\n"));
+                // A device without a connection has no name and no number.
+                let uuid = if conn.is_empty() { String::new() } else { format!("uuid-{dev}") };
+                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo '{uuid}' ;;\n"));
                 script.push_str(&format!("'connection.dns-over-tls|uuid|uuid-{dev}') echo '{value}' ;;\n"));
                 let search = if is_user_exception(value) { search } else { "" };
+                script.push_str(&format!("'connection.type|uuid|uuid-{dev}') echo '{}' ;;\n", match *dev {
+                    "ppp0" => "pppoe", "wwan0" => "gsm", "vpn0" => "vpn", "ipsec0" => "generic", "gre0" => "ip-tunnel", _ => "802-3-ethernet" }));
+                // NetworkManager knows these two by the name of the cable and of the modem.
+                if matches!(*dev, "ppp0" | "wwan0") {
+                    script = script.replace(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"), "");
+                    others.push_str(&format!("GENERAL.IP-IFACE:{dev}\nGENERAL.CON-UUID:uuid-{dev}\n\n"));
+                }
+                script.push_str(&format!("'ipv4.dns-search,ipv6.dns-search|uuid|uuid-{dev}') printf '%s\\n' '{search}' '' ;;\n"));
                 let (typed4, typed6) = typed.split_once(' ').unwrap_or((typed, ""));
                 script.push_str(&format!("'{PROFILE_FIELDS}|uuid|uuid-{dev}') printf '%s\\n' '{value}' '{search}' '' '{typed4}' '{typed6}' {} '{}' ;;\n",
-                    if PROFILE_FIELDS.contains("method") { format!("{} {} {} {}", ignored[0], ignored[1], methods[0], methods[1]) } else { String::new() }, conn.replace(':', "\\:")));
+                    if PROFILE_FIELDS.contains("method") { format!("{} {} {} {}", ignored[0], ignored[1], methods[0], methods[1]) } else { String::new() }, shown));
             }
+            script.push_str(&format!("'-f|show|') printf 'GENERAL.IP-IFACE:lo\\nGENERAL.CON-UUID:u-lo\\n\\nGENERAL.IP-IFACE:\\nGENERAL.CON-UUID:\\n\\n{}' ;;\n", others.replace('\n', "\\n")));
             script.push_str("*) exit 10 ;;\nesac\n");
             // Written by a child process. A file this process had open for
             // writing could still be open in a child another test forks at the
@@ -4576,6 +4633,19 @@ mod tests {
         assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 mine.example"], "what is saved stays, a VPN's own are its own");
     }
 
+    /// Every kind of network loses them, also one that NetworkManager knows by another name than the link's. A
+    /// VPN's domains stay: "vpn0" and the two tunnels by their type, "ppp1" because no connection is on it.
+    #[tokio::test]
+    async fn only_the_domains_of_a_vpn_stay() {
+        for (dev, taken) in [("wlp2s0", true), ("usb0", true), ("ppp0", true), ("wwan0", true), ("vpn0", false), ("ipsec0", false), ("gre0", false), ("ppp1", false)] {
+            let b = ResolvedBench::new(&format!("announced{dev}"));
+            let nm = FakeNmcli::acting(&[(dev, if dev == "ppp1" { "" } else { "Some" }, "-1 (default)")], "", "", Some(&b.dir));
+            b.links(&ANNOUNCES.replace("wlp2s0", dev));
+            b.check(nm.path()).await;
+            assert_eq!(domain_calls(&b), if taken { vec![format!("resolvectl domain {dev} ")] } else { vec![] }, "{dev}");
+        }
+    }
+
     /// Where the network's own server is asked for everything there is nothing to take off.
     #[tokio::test]
     async fn an_allowed_network_keeps_its_domains() {
@@ -4649,6 +4719,40 @@ mod tests {
         e.lift_pause_at(nmcli, &BTreeMap::new(), start + PAUSE_LIMIT).await;
         e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT + Duration::from_secs(60)).await;
         assert_eq!(reapplied(&log).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_cannot_be_ended_is_tried_at_every_check_and_said_once() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, m| sink.lock().unwrap().push(format!("{ev}|{m}"))),
+            probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1))]));
+        let paused: BTreeMap<String, String> = [("Cafe".to_string(), "wlp2s0".to_string())].into();
+        let start = Instant::now();
+        for minute in [0, 30, 31, 32] { e.lift_pause_at("false", &paused, start + Duration::from_secs(60 * minute)).await; }
+        let failed = "paused-restored|The pause for the sign-in page has lasted 30 minutes, but turning encrypted DNS back on for the connection \"Cafe\" failed";
+        assert_eq!(*events.lock().unwrap(), [failed]);
+        e.lift_pause_at("true", &paused, start + Duration::from_secs(60 * 33)).await;
+        assert!(events.lock().unwrap()[1].contains("so encrypted DNS was turned back on"));
+        // The next pause can say it again.
+        for (minute, now) in [(34, &BTreeMap::new()), (40, &paused), (70, &paused), (71, &paused)] { e.lift_pause_at("false", now, start + Duration::from_secs(60 * minute)).await; }
+        assert_eq!(events.lock().unwrap()[2..], [failed]);
+    }
+
+    /// A network picks its own name, which is only shown: everything is looked up by the connection's number.
+    #[tokio::test]
+    async fn a_pause_and_an_exception_are_seen_whatever_the_network_is_called() {
+        let paused = FakeProbe { applied: vec![("wlp2s0", 0)], device: Mutex::new(vec![]) };
+        let text = format!("{GLOBAL}{WIFI}");
+        for (name, shown) in [("Cafe: Free", "Cafe: Free"), (r"back\slash", r"back\slash"), (r"odd\:mix\\", r"odd\:mix\\"), ("it's \"open\" $(x)", "it's \"open\" $(x)"),
+            ("\u{b95}\u{bbe}\u{baa}\u{bbf}", "\u{b95}\u{bbe}\u{baa}\u{bbf}"), ("uuid", "uuid"), ("  two ", "  two "), ("   ", "wlp2s0"), ("\t", "wlp2s0")] {
+            let nm = FakeNmcli::new(&[("wlp2s0", name, "-1 (default)")]);
+            let links = classify_plaintext_links(nm.path(), &paused, &text, &BTreeSet::new()).await;
+            assert_eq!(links.map(|l| l.paused), Some([(shown.to_string(), "wlp2s0".to_string())].into()), "{name:?}");
+            let nm = FakeNmcli::new(&[("wlp2s0", name, "0 (no)")]);
+            let links = classify_plaintext_links(nm.path(), &paused, &text, &BTreeSet::new()).await;
+            assert_eq!(links.map(|l| l.excepted), Some([shown.to_string()].into()), "{name:?}");
+        }
     }
 
     /// A stand-in for nmcli with a Wi-Fi network, a cable and a VPN in use. Writes what it was

@@ -25,6 +25,7 @@ import importlib.util
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -169,13 +170,20 @@ def take_copy(path):
                     shutil.rmtree(old.path, ignore_errors=True)
             folder = tempfile.mkdtemp(dir=base)
             copy = os.path.join(folder, "package.rpm")
-            with open(copy, "xb") as target:
+            with open(copy, "x+b") as target:
                 shutil.copyfileobj(source, target, 1 << 20)
-        return (None, copy)
-    except OSError:
+                target.seek(0)
+                good = target.read(4) == RPM_MAGIC  # the file can have been written over since the first look
+        if good:
+            return (None, copy)
+        shutil.rmtree(folder, ignore_errors=True)
+        return ("invalid", None)
+    except BaseException as e:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
-        return ("unreadable", None)
+        if isinstance(e, OSError):
+            return ("unreadable", None)
+        raise
 
 
 def plan(path, run=None):
@@ -443,8 +451,18 @@ def run_ui(what, path, info):
         "system-done": lambda: message("system", TEXT["system_done_heading"], TEXT["system_done_body"]),
     }
 
+    # Asked to end (SIGTERM, as at logout): stop an install as Cancel does and close, so that main() removes the copy.
+    def on_term(_signal, _frame):
+        if ui["job"] is not None:
+            ui["job"].send_signal(15)
+        ui["ended"] = True
+        app.quit()
+
     def on_activate(application):
         application.hold()
+        if ui.get("ended"):
+            application.quit()
+            return
         shot_state = os.environ.get("NIZHO_SHOT_STATE")
         if what in ("missing", "invalid", "unreadable"):
             message(what, TEXT[what]["heading"], TEXT[what]["body"])
@@ -461,6 +479,7 @@ def run_ui(what, path, info):
             GLib.timeout_add(1500, take)
 
     app.connect("activate", on_activate)
+    signal.signal(signal.SIGTERM, on_term)
     try:
         app.run([sys.argv[0]])
     except Exception:
@@ -473,6 +492,8 @@ def main(argv):
         print("usage: nizho-open-rpm FILE", file=sys.stderr)
         return 2
     path = os.path.abspath(argv[0])
+    # Ends through the finally below. The window has its own way (on_term).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     what, copy = take_copy(path)
     try:
         return ask_about(what, copy)

@@ -8,9 +8,11 @@ rpm -qp is replaced by a function that returns canned answers; no real package o
 import importlib.machinery
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,6 +163,31 @@ class CopyTest(unittest.TestCase):
         self.assertEqual(M.take_copy(str(self.file("a.txt"))), ("invalid", None))
         self.assertEqual(M.take_copy(str(self.dir / "no.rpm")), ("missing", None))
         self.assertFalse((self.dir / "cache/nizho-open-rpm").exists())
+
+    def swapped(self, during):
+        """take_copy of a package while `during` runs in the middle of the copying."""
+        copy, M.shutil.copyfileobj = M.shutil.copyfileobj, lambda s, t, n: during(s, t)
+        self.addCleanup(setattr, M.shutil, "copyfileobj", copy)
+        return str(self.file("tool.rpm"))
+
+    def test_a_file_written_over_while_it_is_copied_is_refused(self):
+        path = self.swapped(lambda source, target: target.write(b"http://example.org/x.rpm\n"))
+        self.assertEqual(M.take_copy(path), ("invalid", None))
+        self.assertEqual(list(Path(M.copies_dir()).iterdir()), [])
+
+    def test_the_copy_is_gone_when_the_program_is_told_to_end(self):
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        end = lambda *_: os.kill(os.getpid(), signal.SIGTERM) or time.sleep(5)
+        ask, M.ask_about = M.ask_about, end
+        self.addCleanup(setattr, M, "ask_about", ask)
+        with self.assertRaises(SystemExit) as ended:
+            M.main([str(self.file("tool.rpm"))])
+        self.assertEqual((ended.exception.code, list(Path(M.copies_dir()).iterdir())), (143, []))
+        # Also in the middle of copying a large file.
+        with self.assertRaises(SystemExit):
+            M.main([self.swapped(end)])
+        self.assertEqual(list(Path(M.copies_dir()).iterdir()), [])
 
     def test_no_copy_can_be_made(self):
         (self.dir / "cache").write_text("a file where the folder should be")

@@ -398,7 +398,8 @@ Nizho does not set it again.
   then asks the network's own server for every name under them. nizhod takes them off again, except those saved
   in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
   `intranet`, `private`, `home.arpa`), which stay with the network. That is about a second after the network connects or announces something new,
-  and up to 60 seconds when the message about it does not arrive. Until then such a server gets
+  and up to 60 seconds when the message about it does not arrive. Mobile broadband and PPPoE are meant to be
+  handled the same way but were not tried. Until then such a server gets
   these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are not found. Tried on
   29 December 2026 with NetworkManager 1.58 and systemd-resolved 261 in a closed test network, not on a real one: with a
   network that announced `com` every 2 seconds, its server got 120 of 120 names before this change and 5 of 120 after it. Destination IPs,
@@ -497,8 +498,12 @@ Nizho does not set it again.
   or a phone hotspot cannot cause this by announcing a domain: only the kernel's device
   type counts. A program running as the user can, without a password: it can create a
   VPN connection in NetworkManager with its own DNS server. That shows as "Using the
-  VPN's DNS" and in the Activity page. Not recognised as a VPN, so unchanged (names go
-  to both): IPsec without a device of its own, and PPP-based VPNs (PPTP, L2TP).
+  VPN's DNS" and in the Activity page. Two kinds are not recognised
+  as a VPN. PPP-based VPNs (PPTP, L2TP) are left as they are: names go to Quad9 and, if it speaks
+  DNS over TLS, to the VPN's server as well. IPsec without a device of its own has its DNS server on
+  the network's own link, so nizhod takes public domains of that VPN off there as if the network had
+  announced them, and its claim on all names (`~.`) as well: names then go to Quad9 and not to the VPN's
+  server. Neither kind was tried.
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
@@ -507,7 +512,12 @@ Nizho does not set it again.
   The pause ends when that check gets through, when a VPN with its own DNS server for all names starts, when the
   network disconnects, and after 30 minutes in any case: the network decides whether the check gets through, so without
   a limit it could keep encrypted DNS off. The 30 minutes count from when nizhod first sees the pause and start
-  again if nizhod does.
+  again if nizhod does. If turning encrypted DNS back on fails, it is tried again at every check. If NetworkManager
+  reported a sign-in page during the pause and never full internet access, Nizho then offers the pause again; after a
+  VPN, once it is off. If no offer comes, disconnect and connect, or allow that network to use its own DNS server.
+  On a network that blocks Quad9 from the start, NetworkManager does not find the address of this check and does not
+  report a sign-in page, so no offer comes at all (seen in a closed test network on 29 December 2026). The dashboard
+  then says that names don't load and lets you allow the network's own DNS server.
   One name goes past Quad9 here: NetworkManager checks each network card by itself and
   first asks the DNS server that card's network announced for `fedoraproject.org`, on
   port 853 with DNS over TLS, once per check: every 5 minutes, and more often until the
