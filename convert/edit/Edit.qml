@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Dialogs
+import org.nizho.edit
 import org.nizho.motion
 
 Window {
@@ -712,7 +713,6 @@ Window {
             x: stage.ox; y: stage.oy
             width: win.imgSize.width * stage.sc; height: win.imgSize.height * stage.sc
             fillMode: Image.Stretch
-            autoTransform: true
             smooth: true
             mipmap: true
             source: win.picTool ? edit.pictureUrl : ""
@@ -1113,9 +1113,8 @@ Window {
                 y: win.padding * bgStage.s
                 width: win.imgSize.width * bgStage.s
                 height: win.imgSize.height * bgStage.s
-                autoTransform: true
                 smooth: true
-                source: edit.tool === "background" ? edit.fileUrl : ""
+                source: edit.tool === "background" ? edit.pictureUrl : ""
             }
         }
     }
@@ -1151,11 +1150,10 @@ Window {
                     height: parent.height
                     width: frame.implicitHeight > 0 ? Math.min(parent.width, height * frame.implicitWidth / frame.implicitHeight)
                                                     : parent.width
-                    Image { id: frame; anchors.fill: parent; fillMode: Image.PreserveAspectFit; source: edit.hasFrame ? edit.pictureUrl : ""
-                            visible: !(player.item && player.item.playing) }
-                    // Only the sound and video tools play; pictures never load Qt Multimedia.
-                    Loader { id: player; anchors.fill: parent; active: win.timeTool; source: "Player.qml"
-                             onLoaded: item.source = edit.fileUrl }
+                    Image { id: frame; anchors.fill: parent; fillMode: Image.PreserveAspectFit; source: edit.pictureUrl
+                            visible: !(player.item && player.item.showing) }
+                    Loader { id: player; anchors.fill: parent; active: win.timeTool
+                             sourceComponent: Component { Player { file: edit.filePath; video: edit.isVideo } } }
                 }
             }
             Row {

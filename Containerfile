@@ -102,7 +102,7 @@ RUN sh /part/nizho-part make ribbon-dock /out /build-ribbon/main.cpp -- sh -ec '
 # Stage 2c: the format wheel (convert/wheel), a small Qt Quick program that
 # waits in the session and shows a ring of formats at the cursor.
 FROM public.ecr.aws/docker/library/fedora:${FEDORA_VERSION} AS wheel-builder
-RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
+RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel layer-shell-qt-devel \
     wayland-devel wayland-protocols-devel plasma-wayland-protocols
 COPY desktop/nizho-motion/ /build-motion/
 COPY convert/wheel/ /build/

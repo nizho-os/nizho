@@ -4,7 +4,7 @@
     nizho-convert FORMAT FILE...        convert each FILE to FORMAT (pictures: png, jpg, webp,
                                        avif, tiff, bmp, pdf)
     nizho-convert --targets FILE        list the formats FILE can become
-    nizho-convert --find-private PICTURE  suggest boxes over email addresses, card and phone numbers
+    nizho-convert --find-private PICTURE | VIDEO TIME  suggest boxes over email addresses, card and phone numbers
                                        and IBANs that OCR reads in a picture (JSON; nothing changed)
     nizho-convert text FILE...          save the words in a picture or PDF as a .txt (OCR when the
                                        PDF has no text of its own; it can make mistakes)
@@ -47,10 +47,13 @@ is moved out of it afterwards. If bubblewrap is missing nothing is converted.
 Used by the "Convert to" entry in the Dolphin right-click menu.
 """
 
+import contextlib
 import errno
+import fcntl
 import html
 import os
 import re
+import resource
 from pathlib import Path
 import shutil
 import stat
@@ -58,6 +61,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 IMAGE = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif"}
@@ -129,7 +133,8 @@ PDF_LEVELS = {"light": ["-dPDFSETTINGS=/ebook"], "medium": ["-dPDFSETTINGS=/eboo
 
 
 def pdf_smaller_cmd(level, out, src):
-    """The Ghostscript command that writes a smaller copy of the PDF src to out."""
+    """The Ghostscript command that writes a smaller copy of the PDF src to out, in the folder it runs in: a %
+    in that folder's own name would mean a page number to it."""
     opts, settings = list(PDF_LEVELS[level]), []
     if level in PDF_PICTURES:
         dpi, q = PDF_PICTURES[level]
@@ -141,7 +146,7 @@ def pdf_smaller_cmd(level, out, src):
         settings = ["-c", "<< /ColorACSImageDict << /QFactor %s /Blend 1 /HSamples [2 1 1 2] /VSamples [2 1 1 2] >> "
                     "/GrayACSImageDict << /QFactor %s /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1] >> >> "
                     "setdistillerparams" % (q, q), "-f"]
-    return ["gs", "-sDEVICE=pdfwrite", *opts, "-dNOPAUSE", "-dBATCH", "-dSAFER", "-dQUIET", f"-sOutputFile={out}",
+    return ["gs", "-sDEVICE=pdfwrite", *opts, "-dNOPAUSE", "-dBATCH", "-dSAFER", "-dQUIET", f"-sOutputFile={Path(out).name}",
             *settings, str(src)]
 
 
@@ -201,6 +206,7 @@ def save_dir(folder):
     """Where the copy goes: beside the original, or in Downloads when that folder is read-only."""
     global SAVED_ELSEWHERE
     if os.access(folder, os.W_OK):
+        remove_old_work(folder)
         return folder
     fallback = Path.home() / "Downloads"
     try:
@@ -217,20 +223,29 @@ SAVED_ELSEWHERE = False
 
 
 def free_name(directory, stem, ext):
-    """A file name in directory that does not exist yet."""
-    candidate = directory / f"{stem}.{ext}"
-    n = 1
-    while candidate.exists():
-        candidate = directory / f"{stem} ({n}).{ext}"
+    """A file name in directory that does not exist yet. A link that leads nowhere counts as a file too.
+    A drive takes 255 bytes for a name: a longer one loses the end of its stem, never its ending."""
+    n = 0
+    while True:
+        end = (f" ({n})" if n else "") + f".{ext}"
+        room = 255 - len(os.fsencode(end))
+        while len(os.fsencode(stem)) > room:
+            stem = stem[:-1]
+        candidate = directory / f"{stem}{end}"
+        if not os.path.lexists(candidate):
+            return candidate
         n += 1
-    return candidate
 
 
 # Where people's files live on a Fedora system (image-based ones link /home, /root, /mnt, /opt, /srv and /media
 # into /var and /run). Each is hidden behind an empty folder in the sandbox, whichever of the link or its target
 # exists. Everything the converter may read is then added back, one file at a time.
 USER_DATA_DIRS = ("/var/home", "/home", "/root", "/var/roothome", "/run/media", "/media", "/mnt", "/var/mnt",
-                  "/srv", "/var/srv", "/opt", "/var/opt", "/var/tmp", "/var/spool/mail", "/var/mail")
+                  "/srv", "/var/srv", "/opt", "/var/opt", "/var/tmp", "/var/spool/mail", "/var/mail",
+                  # An installed system shows its whole disk here, with every home folder on it a second time.
+                  "/sysroot", "/ostree",
+                  # Logs and crash dumps: the person may read them, a converter has no use for them.
+                  "/var/log", "/var/lib/systemd/coredump")
 # Files here are already visible through the read-only copy of the system.
 SYSTEM_DIRS = ("/usr/", "/etc/", "/lib/", "/lib64/", "/bin/", "/sbin/", "/sys/", "/proc/", "/dev/")
 
@@ -259,6 +274,67 @@ def files_in(scratch, cmd):
     return found
 
 
+MAX_PROCESSES = 512   # processes and threads of one box; LibreOffice and ffmpeg on many cores need far fewer
+
+
+def process_memory():
+    """What one program may use: half of the computer's memory, but never under 3 GiB (a 4K 10-bit video needs 2.9)."""
+    return max(3 << 30, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2)
+
+
+CGROUP = [None]   # the folder that counts the memory of everything this run starts, or None
+
+
+def share_memory():
+    """Put this program, and with it everything it starts, into a systemd scope with one limit for all of it: many
+    programs of one box could each take what a single one may. A little more than one program may use, for the files
+    a box keeps in memory. Without a systemd user session (a test, a rescue shell) only the limits per program hold."""
+    busctl, runtime = shutil.which("busctl"), os.environ.get("XDG_RUNTIME_DIR")
+    if not busctl or not runtime or not os.path.exists(f"{runtime}/systemd/private"):
+        return
+    name = f"nizho-convert-{os.getpid()}-{os.urandom(4).hex()}.scope"
+    wanted = [("Description", "s", "Nizho convert"), ("CollectMode", "s", "inactive-or-failed"),
+              ("Slice", "s", "app.slice"), ("PIDs", "au", "1", str(os.getpid())),
+              ("MemoryMax", "t", str(process_memory() + (512 << 20))), ("MemorySwapMax", "t", str(1 << 30)),
+              # Only the program that is too big ends, so this one is left to say what happened.
+              ("OOMPolicy", "s", "continue")]
+    try:
+        done = subprocess.run([busctl, "--user", "--quiet", "--timeout=3", "call", "org.freedesktop.systemd1",
+                               "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "StartTransientUnit",
+                               "ssa(sv)a(sa(sv))", name, "fail", str(len(wanted)), *(w for prop in wanted for w in prop), "0"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        for _ in range(100 if done.returncode == 0 else 0):   # systemd answers before it has moved the program
+            with open("/proc/self/cgroup") as f:
+                mine = next((l.strip()[3:] for l in f if l.startswith("0::")), "")
+            if mine.endswith("/" + name):
+                CGROUP[0] = Path("/sys/fs/cgroup" + mine)
+                return
+            time.sleep(0.01)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def programs_out_of_memory():
+    """How many programs of this run the kernel has ended because all of them together used too much."""
+    try:
+        events = (CGROUP[0] / "memory.events").read_text()
+        return int(re.search(r"^oom_kill (\d+)$", events, re.M)[1])
+    except (OSError, TypeError):
+        return 0
+
+
+def box_limits():
+    """The start of the command inside the box: limits, then the converter in its place. The limit on processes
+    has to be set in there: outside it would count everything the person has running. Memory is per process here;
+    share_memory limits all of them together."""
+    def at_most(wanted, kind):   # a lower limit that is already there stays: raising it would be refused
+        hard = resource.getrlimit(kind)[1]
+        return wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
+    kib = at_most(process_memory(), resource.RLIMIT_DATA) // 1024
+    count = at_most(MAX_PROCESSES, resource.RLIMIT_NPROC)
+    return ["/bin/sh", "-c", f'ulimit -c 0 && ulimit -d {kib} && ulimit -u {count} && exec "$@"', "box"]
+
+
 def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     """The bubblewrap command that runs a converter with no network. The system
     is read-only, the places user data lives are empty, /tmp is empty, and only the scratch folder (writable)
@@ -284,7 +360,7 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     for d in (*USER_DATA_DIRS, *extra):
         # A link such as /home -> var/home is hidden through its target.
         if os.path.isdir(d) and not os.path.islink(d):
-            hidden += ["--tmpfs", d]
+            hidden += ["--size", str(1 << 20), "--tmpfs", d]
     binds = []
     for item in inputs:
         path, real = item if isinstance(item, tuple) else (str(item), os.path.realpath(item))
@@ -295,18 +371,25 @@ def sandbox_prefix(scratch, private_tmp=False, inputs=()):
     # same host user (files stay readable and writable) but holds no capability on the host; the nested
     # bubblewrap then makes its own user namespace, as it does for a normal user.
     as_user = ["--unshare-user", "--uid", "1000", "--gid", "1000"] if os.geteuid() == 0 else []
+    # Whatever started this program can have keys and tokens in its environment.
+    env = ["--clearenv"]
+    for name, value in os.environ.items():
+        if name in ("PATH", "LANG", "LANGUAGE", "TZ") or name.startswith("LC_"):
+            env += ["--setenv", name, value]
     # tmpfs mounts come first: whatever is bound beneath them has to be bound after.
-    return [bwrap, *as_user, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
+    return [bwrap, *as_user, *env, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent",
             "--unshare-uts", "--unshare-cgroup-try",
             # As root bubblewrap keeps every capability unless told otherwise.
             "--cap-drop", "ALL",
             "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            # These two are memory: without a size each could take half of it.
+            "--size", str(64 << 20), "--tmpfs", "/dev/shm", "--size", str(512 << 20), "--tmpfs", "/tmp",
             # /run is empty: no system message bus, no X socket, no other user's runtime files.
             # Inputs under /run/media are hidden with the rest of the user data and bound back below.
-            "--tmpfs", "/run", "--tmpfs", "/tmp", *hidden,
+            "--size", str(1 << 20), "--tmpfs", "/run", *hidden,
             "--bind", str(scratch), str(scratch), *binds,
             "--chdir", str(scratch), "--setenv", "HOME", str(scratch),
-            "--setenv", "TMPDIR", str(scratch)]
+            "--setenv", "TMPDIR", str(scratch), *box_limits()]
 
 
 def boxed(scratch, cmd):
@@ -362,11 +445,12 @@ def explain(e):
     what they plainly say; a read-only drive is reported only by put_file, which knows the output folder."""
     import errno
     text = str(e)
-    if text.startswith("bwrap: execvp ") and text.endswith(": No such file or directory"):
+    missing = re.fullmatch(r"box: (?:line \d+: )?exec: ([\w.-]+): not found", text)
+    if missing or (text.startswith("bwrap: execvp ") and text.endswith(": No such file or directory")):
         # The sandbox started but the program it was asked to run is not there (not installed, or kept
         # somewhere the sandbox hides). Only a program this script runs is named: the last line a converter
         # printed can carry text from a crafted file, and it must not come back worded as advice.
-        tool = text[len("bwrap: execvp "):-len(": No such file or directory")]
+        tool = missing[1] if missing else text[len("bwrap: execvp "):-len(": No such file or directory")]
         if tool in SANDBOX_TOOLS:
             return f"the tool it needs ({tool}) could not be found"
     if text.startswith("bwrap: "):
@@ -525,19 +609,60 @@ def work_folder():
                 raise OSError("not private")
     except OSError as e:
         raise RuntimeError("it can't make a private work folder in the cache") from e
-    # Folders an earlier run left behind (it was killed before it could clean up) go after a day.
+    remove_old_work(base)
+    return base
+
+
+WORKING = {}      # work folder -> the open handle whose lock says that this run uses it
+
+
+def lock_folder(folder):
+    """An open handle that holds the folder's lock, or None: somebody else holds it, or this drive has no locks.
+    The lock ends with the program, however it ends. systemd-tmpfiles leaves a locked folder alone too."""
+    try:
+        handle = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(handle)
+        return None
+    return handle
+
+
+def new_work(parent):
+    """A new hidden work folder in `parent`, locked for as long as this program uses it."""
+    for done in [f for f in WORKING if not os.path.exists(f)]:
+        os.close(WORKING.pop(done))
+    folder = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=parent))
+    handle = lock_folder(folder)
+    if handle is not None:
+        WORKING[str(folder)] = handle
+    return folder
+
+
+def remove_old_work(folder):
+    """Folders an earlier run left behind (it was killed before it could clean up) go after a day. A date alone
+    says nothing about a run that slept with the computer, so one that is locked stays. On a drive without locks
+    nothing is removed."""
     cutoff = time.time() - 86400
     try:
-        with os.scandir(base) as entries:
+        with os.scandir(folder) as entries:
             for entry in entries:
-                if not entry.name.startswith(".nizho-convert-"):
+                if not re.fullmatch(r"\.nizho-convert-[a-z0-9_]{8}", entry.name):
                     continue
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mtime < cutoff:
-                    shutil.rmtree(entry.path, ignore_errors=True)
+                    handle = lock_folder(entry.path)
+                    if handle is None:
+                        continue
+                    try:
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    finally:
+                        os.close(handle)
     except OSError:
         pass
-    return base
 
 
 def say_failure(line):
@@ -547,31 +672,90 @@ def say_failure(line):
         print(f"nizho-convert: {line}".replace("\n", "; "), file=sys.stderr)
 
 
-def run(scratch, cmd, timeout=None, private_tmp=False, said=None):
-    """said: a list that receives what the program printed on stdout (only asked for where it is needed)."""
+STEP_TIME = 1800          # seconds for one program, where the caller names no other limit
+TOTAL_TIME = 12 * 3600    # seconds for everything one file needs: long films take hours, a file made to hang takes for ever
+MOST_TEXT = 64 << 20      # bytes a program may print that are kept in memory
+ENDS_AT = [time.monotonic() + TOTAL_TIME]
+NEEDS_MEMORY = "this file needs more memory than one conversion may use on this computer"
+
+
+def start_clock():
+    """The time limit counts for one file, however many programs it needs."""
+    ENDS_AT[0] = time.monotonic() + TOTAL_TIME
+
+
+def in_box(scratch, cmd, timeout=STEP_TIME, on_line=None, keep=True, to_caller=False):
+    """Run cmd in the sandbox until it ends or its time is up: (exit code, what it printed, the last lines of its
+    errors). on_line is called with each line it prints; nothing is kept then, nor without keep. A file can be made
+    to flood both outputs, so no more than a fixed amount is held in memory. to_caller: what it prints goes to
+    whoever started this program, unread."""
+    name = "it" if cmd[0] == sys.executable else cmd[0]
+    late, kept, errors, ended = threading.Event(), bytearray(), [b""], programs_out_of_memory()
+    proc = subprocess.Popen(boxed(scratch, cmd), stdin=subprocess.DEVNULL, stdout=None if to_caller else subprocess.PIPE,
+                            stderr=subprocess.PIPE, cwd=scratch)
+
+    def stop():
+        late.set()
+        proc.kill()   # bubblewrap takes everything in the box with it
+
+    def read_errors():
+        while chunk := proc.stderr.read1(1 << 16):
+            errors[0] = (errors[0] + chunk)[-(1 << 16):]
+
+    reader = threading.Thread(target=read_errors, daemon=True)
+    clock = threading.Timer(max(0.0, min(timeout, ENDS_AT[0] - time.monotonic())), stop)
+    clock.daemon = True
     try:
-        done = subprocess.run(sandbox_prefix(scratch, private_tmp, files_in(scratch, cmd)) + cmd, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE if said is not None else subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, text=True, errors="replace", timeout=timeout, cwd=scratch)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"{cmd[0]} took too long and was stopped") from None
+        reader.start()
+        clock.start()
+        if to_caller:
+            pass
+        elif on_line:
+            while line := proc.stdout.readline(1 << 16):
+                on_line(line.decode("utf-8", errors="replace"))
+        else:
+            while chunk := proc.stdout.read1(1 << 16):
+                if not keep:
+                    continue
+                if len(kept) + len(chunk) > MOST_TEXT:
+                    raise RuntimeError("it holds more text than this can read")
+                kept += chunk
+        proc.wait()
+    finally:
+        clock.cancel()
+        if proc.poll() is None:   # stopped part-way: end the program before its folder goes
+            proc.kill()
+            proc.wait()
+        reader.join(10)           # its end is the end of everything in the box
+        if proc.stdout:
+            proc.stdout.close()
+        if not reader.is_alive():
+            proc.stderr.close()
+    if late.is_set():
+        raise RuntimeError(f"{name} took too long and was stopped")
+    if proc.returncode != 0 and programs_out_of_memory() > ended:
+        raise RuntimeError(NEEDS_MEMORY)
+    lines = [l for l in errors[0].decode("utf-8", errors="replace").splitlines() if l.strip()]
+    return proc.returncode, kept.decode("utf-8", errors="replace"), lines
+
+
+def run(scratch, cmd, timeout=STEP_TIME, private_tmp=False, said=None, to_caller=False):
+    """said: a list that receives what the program printed on stdout (only asked for where it is needed)."""
+    code, printed, errors = in_box(scratch, cmd, timeout, keep=said is not None, to_caller=to_caller)
     if said is not None:
-        said.append(done.stdout or "")
-    if done.returncode != 0:
-        lines = [l for l in done.stderr.strip().splitlines() if l.strip()]
-        raise RuntimeError(lines[-1] if lines else f"{cmd[0]} failed")
+        said.append(printed)
+    if code != 0:
+        raise RuntimeError(errors[-1] if errors else f"{cmd[0]} failed")
 
 
 def media_seconds(scratch, inp):
     """The length of a sound or video file in seconds, or None if unknown."""
-    done = subprocess.run(boxed(scratch, [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", inp]),
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    printed = in_box(scratch, ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", inp], 60)[1]
     try:
-        seconds = float(done.stdout.strip())
+        seconds = float(printed.strip())
     except ValueError:
         return None
-    return seconds if seconds > 0 else None
+    return seconds if 0 < seconds < float("inf") else None
 
 
 def progress_fraction(line, total):
@@ -587,25 +771,16 @@ def progress_fraction(line, total):
 
 def run_ffmpeg(scratch, cmd, total, on_progress):
     """Run ffmpeg in the sandbox, calling on_progress(fraction) as it goes."""
-    errors = scratch / "ffmpeg-errors.txt"
-    with open(errors, "w") as err, subprocess.Popen(
-            boxed(scratch, cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:]),
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, text=True) as proc:
-        try:
-            for line in proc.stdout:
-                fraction = progress_fraction(line, total)
-                if fraction is not None and on_progress:
-                    on_progress(fraction)
-            proc.wait()
-        finally:
-            if proc.poll() is None:  # stopped part-way: end ffmpeg before its folder goes
-                proc.terminate()
-                proc.wait()
-    if proc.returncode != 0:
-        try:
-            lines = [l for l in read_scratch(errors).splitlines() if l.strip()]
-        except RuntimeError:
-            lines = []
+    def on_line(line):
+        fraction = progress_fraction(line, total)
+        if fraction is not None and on_progress:
+            on_progress(fraction)
+
+    code, _, lines = in_box(scratch, cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:], TOTAL_TIME, on_line)
+    if code != 0:
+        # The last line then speaks of the file ("Invalid data"), as if it were damaged.
+        if any(words in line for line in lines for words in ("Memory allocation error", "Failed to allocate", "Cannot allocate memory")):
+            raise RuntimeError(NEEDS_MEMORY)
         raise RuntimeError(lines[-1] if lines else "ffmpeg failed")
 
 
@@ -616,9 +791,8 @@ def readable_image(scratch, src):
         return str(src)
     png = scratch / "decoded.png"
     # An AVIF with see-through parts keeps them as a second, grey picture: put it back as alpha.
-    streams = subprocess.run(boxed(scratch, ["ffprobe", "-v", "error", "-select_streams", "v",
-                             "-show_entries", "stream=index", "-of", "csv=p=0", str(src)]),
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout.split()
+    streams = in_box(scratch, ["ffprobe", "-v", "error", "-select_streams", "v",
+                               "-show_entries", "stream=index", "-of", "csv=p=0", str(src)], 60)[1].split()
     # Exactly two pictures is a colour picture and its alpha; anything else (a grid, an animation) is
     # read as its first picture only.
     alpha = ["-filter_complex", "[0:v:0][0:v:1]alphamerge,format=rgba"] if len(streams) == 2 else []
@@ -630,18 +804,20 @@ def avif_to_png(scratch, src, png, extra=()):
     """ffmpeg reads an AVIF's first picture. Its last line names streams and addresses, so a file it could not
     read gets a plain sentence; what went wrong around it (the sandbox, a full drive) is passed on."""
     try:
-        run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), *extra, "-frames:v", "1", str(png)],
+        run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), *extra, "-frames:v", "1", os.path.relpath(png, scratch)],
             timeout=120)
     except RuntimeError as e:
-        if str(e).startswith(("bwrap: ", "ffmpeg ")) or "No space left on device" in str(e):
+        if str(e).startswith(("bwrap: ", "box: ", "ffmpeg ")) or "No space left on device" in str(e):
             raise
         raise RuntimeError(DAMAGED) from None
 
 
 def has_alpha(path):
-    from PIL import Image
-    with Image.open(path) as im:
-        return im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+    """Whether a PNG the sandbox made has see-through parts, from its first bytes: this runs outside the
+    sandbox, so the picture is not decoded and a link is not followed."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        head = f.read(1 << 20).split(b"IDAT", 1)[0]
+    return head[25:26] in (b"\x04", b"\x06") or b"tRNS" in head
 
 
 def write_avif(scratch, png, out):
@@ -670,10 +846,17 @@ def save_tiff(im, dst, **extra):
             raise
 
 
+def open_picture(src):
+    """Only the kinds the menus offer. Pillow goes by the content, so a file called .png could be PostScript, which it
+    hands to Ghostscript to run."""
+    from PIL import Image
+    return Image.open(src, formats=("PNG", "JPEG", "WEBP", "GIF", "BMP", "DIB", "TIFF"))
+
+
 def image_worker(src, dst, fmt):
     """Runs inside the sandbox: convert one picture with Pillow."""
     from PIL import Image, ImageOps
-    with Image.open(src) as im:
+    with open_picture(src) as im:
         im.seek(0)  # animated pictures: first frame only
         # Turned the way it is seen: a phone photo is often stored sideways with a rotation note,
         # and the note is not carried over, so the pixels themselves are turned.
@@ -703,7 +886,7 @@ def image_smaller_worker(src, dst, ext, level="light"):
     taller than 2560 px is scaled down to that. JPEG and WebP are saved at quality 78; PNG is saved as
     small as it goes without losing anything. Camera and location details are not copied over."""
     from PIL import Image, ImageOps
-    with Image.open(src) as im:
+    with open_picture(src) as im:
         im.seek(0)
         im = ImageOps.exif_transpose(im)  # keeps the picture turned the right way up
         side, quality = IMAGE_LEVELS[level]
@@ -765,7 +948,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
     # name, so its work happens in the private folder too, away from the name of the user's folder.
     libre = fmt == "docx" or (kind in ("office", "text") and fmt != "zip")
     private = fmt == "clean" or libre
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=work_folder() if private else out_dir))
+    scratch = new_work(work_folder() if private else out_dir)
     try:
         inp = str(src)
         if fmt == "clean":
@@ -776,7 +959,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             shutil.copyfile(src, work)
             said = []
             try:
-                run(scratch, ["mat2", work.name], said=said)
+                run(scratch, ["mat2", work.name], timeout=900, said=said)
             except RuntimeError as e:
                 # mat2 prints its reasons on stdout. Its text can carry words from a crafted file, so it is only
                 # matched, never shown: a file its reader could not open gets the plain reason, anything else
@@ -791,7 +974,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
             # Plain archiving: the file is read and stored, nothing in it is opened or run.
             import zipfile
             tmp = scratch / "out.zip"
-            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9, strict_timestamps=False) as archive:
                 archive.write(src, arcname=src.name)
             made = [tmp]
         elif fmt == "smaller-image":
@@ -841,8 +1024,7 @@ def convert_one(src, fmt, on_progress=None, level="light"):
         elif fmt == "docx":
             # Word from a PDF carries the text over; the layout will differ, and a scanned PDF
             # has no text to carry (there is no text recognition yet), so that is said plainly.
-            text = subprocess.run(boxed(scratch, ["pdftotext", "-l", "10", inp, "-"]),
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+            text = in_box(scratch, ["pdftotext", "-l", "10", inp, "-"], 300)[1]
             if len(text.strip()) < 20:
                 raise RuntimeError("this PDF has no text to carry over (it looks scanned); "
                                    "use Text (read by OCR) to get its words")
@@ -897,7 +1079,9 @@ def convert_one(src, fmt, on_progress=None, level="light"):
                    "smaller-audio": "mp3", "smaller-video": "mp4",
                    "clean": src.suffix.lstrip(".")}.get(fmt, fmt)
             final = free_name(out_dir, stem, ext)
-            put_file(m, final, src_mode if fmt == "clean" else None)
+            # A copy of a file that others may not read is not readable for them either.
+            own = stat.S_IMODE(os.lstat(m).st_mode)
+            put_file(m, final, src_mode if fmt == "clean" else own & (src_mode | 0o700))
             results.append(final)
         return results
     finally:
@@ -909,7 +1093,7 @@ def image_fit_worker(src, dst, ext, limit):
     import io
     from PIL import Image, ImageOps
     limit = int(limit)
-    with Image.open(src) as im:
+    with open_picture(src) as im:
         im.seek(0)
         im = ImageOps.exif_transpose(im)
         fmt = {"jpg": "JPEG", "webp": "WEBP"}.get(ext, "JPEG")
@@ -944,7 +1128,7 @@ def fit_to_size(path, level, on_progress=None):
     if src.stat().st_size <= limit:
         raise RuntimeError(f"it is already {label}")
     out_dir = save_dir(src.parent)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         inp = str(src)
         if kind == "image":
@@ -996,7 +1180,7 @@ def fit_to_size(path, level, on_progress=None):
             raise RuntimeError("only pictures, sound, video and PDFs can be fitted to a size")
         if not tmp.exists() or tmp.stat().st_size > limit:
             raise RuntimeError(f"it could not be made {label}")
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1054,29 +1238,46 @@ def extract_worker(src, dest):
             tar.extractall(dest, filter="data")
 
 
+def stays_inside(top):
+    """Whether every link in the folder top leads to something in top, once top stands alone."""
+    top = os.path.abspath(top)
+    for root, dirs, files in os.walk(top):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                to = os.path.normpath(os.path.join(root, os.readlink(path)))
+                if to != top and not to.startswith(top + os.sep):
+                    return False
+    return True
+
+
 def extract_archive(path):
     """Unpack one archive into a folder beside it, named after it. When everything inside sits in
-    one folder already, that folder is what appears (no folder inside a folder of the same name)."""
+    one folder already, that folder is what appears (no folder inside a folder of the same name), unless its
+    name is a hidden one or a link in it leads out of it: it would then reach the person's files beside it."""
     src = Path(path).resolve()
     stem = archive_stem(src)
     if not stem:
         raise RuntimeError(f"{src.name} isn't a ZIP or TAR archive")
     out_dir = save_dir(src.parent)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         unpacked = scratch / "out"
         unpacked.mkdir()
         run(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--extract-worker", str(src), str(unpacked)],
             timeout=1800)
+        if unpacked.is_symlink():   # never move what a link points at
+            raise RuntimeError("the archive could not be unpacked")
         inside = list(unpacked.iterdir())
         if not inside:
             raise RuntimeError("the archive is empty")
         if len(inside) == 1 and inside[0].is_symlink():
             raise RuntimeError("the archive holds only a link")
-        top = inside[0] if len(inside) == 1 and inside[0].is_dir() else unpacked
+        alone = len(inside) == 1 and inside[0].is_dir() and not inside[0].name.startswith(".") and stays_inside(inside[0])
+        top = inside[0] if alone else unpacked
         name = top.name if top is not unpacked else stem
         final, n = out_dir / name, 1
-        while final.exists():
+        while os.path.lexists(final):
             final = out_dir / f"{name} ({n})"
             n += 1
         top.rename(final)
@@ -1091,7 +1292,7 @@ def combine_worker(out, title, srcs):
     pages = []
     for s in srcs:
         try:
-            im = ImageOps.exif_transpose(Image.open(s))
+            im = ImageOps.exif_transpose(open_picture(s))
             if im.mode in ("RGBA", "LA", "P"):
                 flat = Image.new("RGB", im.size, "white")
                 flat.paste(im.convert("RGBA"), mask=im.convert("RGBA").split()[-1])
@@ -1111,7 +1312,7 @@ def pictures_to_pdf(paths):
         if kind_of(s) != "image":
             raise RuntimeError(f"{s.name} isn't a picture")
     out_dir = save_dir(srcs[0].parent)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         inputs = []
         for i, s in enumerate(srcs):
@@ -1127,7 +1328,7 @@ def pictures_to_pdf(paths):
         tmp = scratch / "out.pdf"
         label = f"{srcs[0].stem} and {srcs[1].stem}" if len(srcs) == 2 else f"{srcs[0].stem} and {len(srcs) - 1} more"
         run(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--combine-worker", str(tmp), label, *inputs])
-        return edit_done(scratch, [tmp], [(out_dir, label, "pdf")])
+        return edit_done(scratch, [tmp], [(out_dir, label, "pdf")], srcs)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1142,10 +1343,9 @@ def searchable_pdf(path):
     if not shutil.which("tesseract"):
         raise RuntimeError("text recognition (tesseract) is not installed")
     out_dir = save_dir(src.parent)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
-        text = subprocess.run(boxed(scratch, ["pdftotext", "-l", "10", str(src), "-"]),
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+        text = in_box(scratch, ["pdftotext", "-l", "10", str(src), "-"], 300)[1]
         if len(text.strip()) >= 20:
             raise RuntimeError("this PDF already has text you can search and copy")
         run(scratch, ["pdftoppm", "-r", "300", "-png", str(src), str(scratch / "page")], timeout=1800)
@@ -1163,7 +1363,7 @@ def searchable_pdf(path):
             Path(parts[0]).rename(tmp)
         else:
             run(scratch, ["pdfunite", *parts, str(tmp)])
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (searchable)", "pdf")])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (searchable)", "pdf")], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1174,7 +1374,7 @@ RESIZE_KEEP_EXT = {"png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"}
 def resize_worker(src, dst, size):
     """Inside the sandbox: a copy `size` pixels wide ('1280') or `size` percent wide ('50%')."""
     from PIL import Image, ImageOps
-    im = ImageOps.exif_transpose(Image.open(src))
+    im = ImageOps.exif_transpose(open_picture(src))
     w, h = im.size
     new_w = round(w * int(size[:-1]) / 100) if size.endswith("%") else int(size)
     if new_w >= w:
@@ -1203,15 +1403,27 @@ def resize_images(size, paths):
         if kind_of(src) != "image" or ext not in RESIZE_KEEP_EXT:
             raise RuntimeError(f"{src.name} isn't a picture that can be resized")
         out_dir = save_dir(src.parent)
-        scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+        scratch = new_work(out_dir)
         try:
             tmp = scratch / f"out.{ext}"
             run(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--resize-worker", str(src), str(tmp), size])
             label = f"{src.stem} ({size})" if size.endswith("%") else f"{src.stem} ({size} wide)"
-            made += edit_done(scratch, [tmp], [(out_dir, label, ext)])
+            made += edit_done(scratch, [tmp], [(out_dir, label, ext)], [src])
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     return made
+
+
+SEEN = [None]   # (file, "SIZE:TIME"): what the edit window looked at, when this came from it
+
+
+def as_seen():
+    """The boxes and times someone chose belong to the file they saw. In another one under the same name they would
+    leave open what was to be covered."""
+    if SEEN[0]:
+        info = os.stat(SEEN[0][0])
+        if f"{info.st_size}:{info.st_mtime_ns}" != SEEN[0][1]:
+            raise RuntimeError("the file has changed since it was opened, so nothing was saved; open it again")
 
 
 def parse_time(text):
@@ -1228,15 +1440,20 @@ def parse_time(text):
     return seconds
 
 
-def edit_done(scratch, made, stems_exts):
-    """Move finished files out of the scratch folder under names that are free."""
+def edit_done(scratch, made, stems_exts, of):
+    """Move finished files out of the scratch folder under names that are free. of: the originals; what others
+    may not read of one of them, they may not read of the copy either."""
+    as_seen()
+    allowed = 0o777
+    for original in of:
+        allowed &= stat.S_IMODE(os.stat(original).st_mode) | 0o700
     made = [m for m in made if is_plain_file(m) and m.stat().st_size > 0]
     if not made:
         raise RuntimeError("the tool made no file")
     results = []
     for m, (out_dir, stem, ext) in zip(made, stems_exts):
         final = free_name(out_dir, stem, ext)
-        put_file(m, final)
+        put_file(m, final, stat.S_IMODE(os.lstat(m).st_mode) & allowed)
         results.append(final)
     return results
 
@@ -1251,11 +1468,11 @@ def merge_pdfs(paths):
             raise RuntimeError(f"{s.name} isn't a PDF")
     out_dir = srcs[0].parent
     out_dir = save_dir(out_dir)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         tmp = scratch / "out.pdf"
         run(scratch, ["pdfunite", *map(str, srcs), str(tmp)])
-        return edit_done(scratch, [tmp], [(out_dir, f"{srcs[0].stem} (merged)", "pdf")])
+        return edit_done(scratch, [tmp], [(out_dir, f"{srcs[0].stem} (merged)", "pdf")], srcs)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1287,7 +1504,7 @@ def zip_all(paths):
         if not (item.is_file() or item.is_dir()):
             raise RuntimeError(f"{item.name} is neither a file nor a folder")
     out_dir = save_dir(items[0].parent)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         tmp = scratch / "out.zip"
         used, count = set(), 0
@@ -1301,6 +1518,9 @@ def zip_all(paths):
             used.add(candidate.lower())
             return candidate
 
+        def unreadable(error):   # else the ZIP would lack this folder and say nothing
+            raise RuntimeError(f"the folder {Path(error.filename).name} could not be read, so no ZIP was made")
+
         def add_file(archive, path, arcname):
             nonlocal count
             packed = path.suffix.lower().lstrip(".") in ALREADY_PACKED
@@ -1309,13 +1529,13 @@ def zip_all(paths):
                           compresslevel=None if packed else 9)
             count += 1
 
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True, strict_timestamps=False) as archive:
             for item in items:
                 name = top_name(item.name)
                 if item.is_file():
                     add_file(archive, item, name)
                     continue
-                for root, dirs, files in os.walk(item, followlinks=False):
+                for root, dirs, files in os.walk(item, onerror=unreadable, followlinks=False):
                     root = Path(root)
                     if scratch == root or scratch in root.parents:
                         dirs[:] = []
@@ -1339,7 +1559,7 @@ def zip_all(paths):
             label = f"{first} and {items[1].stem if items[1].is_file() else items[1].name}"
         else:
             label = f"{first} and {len(items) - 1} more"
-        return edit_done(scratch, [tmp], [(out_dir, label, "zip")])
+        return edit_done(scratch, [tmp], [(out_dir, label, "zip")], items)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1351,13 +1571,13 @@ def split_pdf(path):
         raise RuntimeError(f"{src.name} isn't a PDF")
     out_dir = src.parent
     out_dir = save_dir(out_dir)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
-        run(scratch, ["pdfseparate", str(src), str(scratch / "page-%d.pdf")])
+        run(scratch, ["pdfseparate", str(src), "page-%d.pdf"])
         pages = sorted(scratch.glob("page-*.pdf"), key=lambda m: int(m.stem.split("-")[1]))
         if len(pages) < 2:
             raise RuntimeError("it has only one page")
-        return edit_done(scratch, pages, [(out_dir, f"{src.stem} page {i + 1}", "pdf") for i in range(len(pages))])
+        return edit_done(scratch, pages, [(out_dir, f"{src.stem} page {i + 1}", "pdf") for i in range(len(pages))], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1378,7 +1598,7 @@ def trim_media(path, start, end, on_progress=None):
     opts = maps + codec_opts(ext)
     out_dir = src.parent
     out_dir = save_dir(out_dir)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         total = media_seconds(scratch, str(src))
         if total is not None and t0 >= total:
@@ -1388,7 +1608,7 @@ def trim_media(path, start, end, on_progress=None):
         run_ffmpeg(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src),
                              "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", *opts, str(tmp)],
                    min(t1, total) - t0 if total else t1 - t0, on_progress)
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (trimmed)", ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (trimmed)", ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1442,13 +1662,12 @@ def sound_opts(ext):
 def probe(scratch, inp):
     """What ffprobe says about a file: duration, picture size and frame rate, and whether it has sound."""
     import json
-    done = subprocess.run(boxed(scratch, [
+    printed = in_box(scratch, [
         "ffprobe", "-v", "error", "-show_entries",
         "format=duration:stream=codec_type,width,height,avg_frame_rate:stream_tags=rotate:stream_side_data=rotation",
-        "-of", "json", inp]),
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        "-of", "json", inp], 60)[1]
     try:
-        data = json.loads(done.stdout or "{}")
+        data = json.loads(printed or "{}")
     except ValueError:
         data = {}
     streams = data.get("streams") or []
@@ -1486,7 +1705,7 @@ def media_job(path, kinds):
     if kind not in kinds:
         raise RuntimeError("this only works on " + " and ".join({"audio": "sound", "video": "video"}[k] for k in kinds))
     out_dir = save_dir(src.parent)
-    return src, kind, out_dir, Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    return src, kind, out_dir, new_work(out_dir)
 
 
 def time_ranges(args):
@@ -1573,7 +1792,7 @@ def edit_video(op, path, args, on_progress=None):
                              *picture_opts(ext), *sound, str(tmp)],
                    info["seconds"], on_progress)
         label = {"crop": "cropped", "redact": "redacted"}[op]
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1595,7 +1814,7 @@ def split_media(path, at, on_progress=None):
         run_ffmpeg(scratch, common + ["-ss", f"{t:.3f}", *maps, *codec_opts(ext), str(second)],
                    total - t if total else None, on_progress)
         return edit_done(scratch, [first, second],
-                         [(out_dir, f"{src.stem} (part 1)", ext), (out_dir, f"{src.stem} (part 2)", ext)])
+                         [(out_dir, f"{src.stem} (part 1)", ext), (out_dir, f"{src.stem} (part 2)", ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1665,7 +1884,7 @@ def join_media(paths, on_progress=None):
         run_ffmpeg(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", *inputs, "-filter_complex", graph,
                              *maps, *codec_opts(ext), str(tmp)], total, on_progress)
         label = f"{first.stem} and {len(srcs) - 1} more" if len(srcs) > 2 else f"{first.stem} and {srcs[1].stem}"
-        return edit_done(scratch, [tmp], [(out_dir, f"{label} (joined)", ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{label} (joined)", ext)], srcs)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1697,24 +1916,116 @@ def bleep_media(path, args, on_progress=None):
                              # place), as a blacked-out video does. Trim and split keep them: they are not privacy tools.
                              "-map_metadata", "-1", "-map_chapters", "-1",
                              *sound_opts(ext), str(tmp)], info["seconds"], on_progress)
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (bleeped)", ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} (bleeped)", ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def save_frame(path, at, out):
-    """Write one frame of a video as a PNG, for the edit window to draw on. Prints its size."""
+def from_video(scratch, src, args, **how):
+    """ffmpeg reads a file for the edit window. As for an AVIF, its own last line is not one for a person."""
+    try:
+        run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", *args], **how)
+    except RuntimeError as e:
+        if str(e) == NEEDS_MEMORY or str(e).startswith(("bwrap: ", "box: ", "ffmpeg took")) or "No space left on device" in str(e):
+            raise
+        raise RuntimeError(f"the {'video' if kind_of(src) == 'video' else 'sound'} looks damaged or cut short") from None
+
+
+def frame_png(scratch, src, at):
+    """One frame of a video as a PNG in the scratch folder."""
+    png = scratch / "frame.png"
+    from_video(scratch, src, ["-ss", f"{parse_time(at):.3f}", "-i", str(src), "-frames:v", "1", str(png)], timeout=60)
+    if not is_plain_file(png) or png.stat().st_size == 0:
+        raise RuntimeError("no frame at that time")
+    return png
+
+
+# The edit window shows other people's files, so it opens none of them itself. It gets the points of a picture as
+# plain bytes: one line of text, "nizho-picture WIDTH HEIGHT ORIGINAL-WIDTH ORIGINAL-HEIGHT", then four bytes for each
+# point (blue, green, red, alpha; the colours multiplied by alpha). There is nothing in that to decode.
+PREVIEW_POINTS = 1 << 26   # 256 MB; a larger picture is shown smaller (Qt itself stopped at the same size)
+
+
+def preview_worker(src):
+    """Runs inside the sandbox: one picture, upright, as points on stdout."""
+    from PIL import Image, ImageOps
+    with open_picture(src) as im:
+        im.seek(0)
+        w, h = im.size
+        if im.getexif().get(0x0112) in (5, 6, 7, 8):
+            w, h = h, w
+        if max(w, h) > 999999:   # the edit window takes six digits
+            raise Image.DecompressionBombError
+        if im.mode.startswith("I;16"):   # 16 bits of grey: the upper eight
+            im = im.convert("I").point(lambda v: v * (1 / 256)).convert("L")
+        elif im.mode in ("P", "PA"):
+            im = im.convert("RGBA")
+        if im.width * im.height > PREVIEW_POINTS:
+            part = (PREVIEW_POINTS / (im.width * im.height)) ** 0.5
+            im.thumbnail((max(1, int(im.width * part)), max(1, int(im.height * part))))
+        im = ImageOps.exif_transpose(im).convert("RGBA").convert("RGBa")
+        out = sys.stdout.buffer
+        out.write(f"nizho-picture {im.width} {im.height} {w} {h}\n".encode())
+        for y in range(0, im.height, 256):
+            out.write(im.crop((0, y, im.width, min(y + 256, im.height))).tobytes("raw", "BGRa"))
+        out.flush()
+
+
+def send_picture(scratch, picture):
+    run(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--preview-worker", str(picture)], timeout=60,
+        to_caller=True)
+
+
+def preview(path, at=None):
+    """A picture, or the frame of a video at a time, for the edit window to draw on: on stdout, as points."""
+    src = Path(path).resolve()
+    if kind_of(src) != ("image" if at is None else "video"):
+        raise RuntimeError("this works on pictures (and video frames)")
+    with work_in_memory() as scratch:
+        send_picture(scratch, readable_image(scratch, src) if at is None else frame_png(scratch, src, at))
+
+
+def play_frames(path, start, length, width, height):
+    """The picture of a video from START for LENGTH seconds (0: to the end), at most WIDTH x HEIGHT, for the edit
+    window to play: on stdout the line "nizho-frames WIDTH HEIGHT FRAMES-IN-1000-SECONDS", then each frame as points."""
     src = Path(path).resolve()
     if kind_of(src) != "video":
         raise RuntimeError("only videos have frames")
+    with work_in_memory() as scratch:
+        info = probe(scratch, str(src))
+        w, h = info["width"], info["height"]
+        if not isinstance(w, int) or not isinstance(h, int) or not (0 < w < 100000 and 0 < h < 100000):
+            raise RuntimeError("its picture size could not be read")
+        part = min(1, int(width) / w, int(height) / h)
+        w, h = max(1, round(w * part)), max(1, round(h * part))
+        rate = round(min(info["fps"] or 25, 60) * 1000)
+        print(f"nizho-frames {w} {h} {rate}", flush=True)
+        play(scratch, src, start, length, ["-map", "0:v:0", "-an", "-sn", "-vf",
+                                           f"fps={rate}/1000:start_time=0,scale={w}:{h}:flags=bilinear,format=bgra", "-f", "rawvideo"])
+
+
+def play_sound(path, start, length):
+    """The sound of a file from START for LENGTH seconds (0: to the end), for the edit window to play: on stdout,
+    as samples (48000 a second, two channels, 16 bits)."""
+    src = Path(path).resolve()
+    if kind_of(src) not in ("audio", "video"):
+        raise RuntimeError("only sound and video can be played")
+    with work_in_memory() as scratch:
+        play(scratch, src, start, length, ["-map", "0:a:0", "-vn", "-sn", "-af", "aresample=48000:async=1:first_pts=0",
+                                           "-ac", "2", "-f", "s16le"])
+
+
+def play(scratch, src, start, length, opts):
+    seconds = parse_time(length)
+    from_video(scratch, src, ["-ss", f"{parse_time(start):.3f}", "-i", str(src), *(["-t", f"{seconds:.3f}"] if seconds else []),
+                              *opts, "pipe:1"], timeout=TOTAL_TIME, to_caller=True)
+
+
+@contextlib.contextmanager
+def work_in_memory():
     scratch = Path(tempfile.mkdtemp(prefix="nizho-convert-"))
     try:
-        tmp = scratch / "frame.png"
-        run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{parse_time(at):.3f}", "-i", str(src),
-                      "-frames:v", "1", str(tmp)], timeout=60)
-        if not tmp.exists() or tmp.stat().st_size == 0:
-            raise RuntimeError("no frame at that time")
-        shutil.move(str(tmp), out)
+        yield scratch
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1790,11 +2101,9 @@ def file_details(path):
         return {"supported": False}
     scratch = Path(tempfile.mkdtemp(prefix="nizho-convert-"))
     try:
-        done = subprocess.run(boxed(scratch, [sys.executable, "-I", os.path.realpath(__file__),
-                              "--details-worker", str(src)]), stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=60)
+        printed = in_box(scratch, [sys.executable, "-I", os.path.realpath(__file__), "--details-worker", str(src)], 60)[1]
         try:
-            return json.loads(done.stdout)
+            return json.loads(printed)
         except ValueError:
             raise RuntimeError("its details could not be read") from None
     finally:
@@ -1828,22 +2137,20 @@ def read_text(scratch, src, kind):
     scanned one (no text in it) is read page by page with OCR."""
     out = scratch / "text.txt"
     if kind == "pdf":
-        info = subprocess.run(boxed(scratch, ["pdfinfo", str(src)]), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=60).stdout
+        info = in_box(scratch, ["pdfinfo", str(src)], 60)[1]
         import re
         m = re.search(r"^Pages:\s+(\d+)", info, re.M)
         count = int(m.group(1)) if m else 0
         if count > 200:
             raise RuntimeError(f"it has {count} pages; text recognition reads up to 200 at a time")
-        done = subprocess.run(boxed(scratch, ["pdftotext", "-layout", str(src), "-"]),
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        printed = in_box(scratch, ["pdftotext", "-layout", str(src), "-"], 300)[1]
         # Real text on at least half the pages (pdftotext ends each page with a form feed), not a
         # footer over scanned pages, is copied out as it is.
-        pages_text = [pg for pg in done.stdout.split("\f") if pg.strip()] if done.stdout.strip() else []
+        pages_text = [pg for pg in printed.split("\f") if pg.strip()]
         # 80 characters: more than a footer such as "Page 3 of 10 - Confidential" carries.
         with_text = sum(1 for pg in pages_text if len(pg.strip()) >= 80)
         if with_text and with_text * 2 >= max(1, count):
-            write_scratch(out, done.stdout)
+            write_scratch(out, printed)
             return out
         run(scratch, ["pdftoppm", "-r", "200", "-l", "200", "-scale-to", "3500", "-png", str(src),
                       str(scratch / "page")], timeout=900)
@@ -1911,18 +2218,15 @@ def luhn(digits):
     return total % 10 == 0
 
 
-def find_private(path):
+def find_private(path, at=None):
     """Boxes (X Y W H, picture pixels, upright) around email addresses, card and phone numbers and
     IBANs that OCR reads in a picture. Suggestions only: the person checks them before anything is saved."""
     import re
     src = Path(path).resolve()
-    if kind_of(src) != "image":
+    if kind_of(src) != ("image" if at is None else "video"):
         raise RuntimeError("this works on pictures (and video frames)")
-    scratch = Path(tempfile.mkdtemp(prefix="nizho-convert-"))
-    try:
-        tsv = ocr(scratch, upright_png(scratch, src), ["tsv"])
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    with work_in_memory() as scratch:
+        tsv = ocr(scratch, upright_png(scratch, src) if at is None else frame_png(scratch, src, at), ["tsv"])
     lines, page_w, page_h = {}, None, None
     for row in tsv.splitlines()[1:]:
         f = row.split("\t")
@@ -1966,23 +2270,20 @@ def find_private(path):
     return [{"kind": k, "box": b} for k, b in found]
 
 
-def save_waveform(path, out, dark="1"):
-    """Draw the sound of a file as a waveform PNG for the edit window's timeline (1600 x 160)."""
+def waveform(path, dark="1"):
+    """The sound of a file drawn as a waveform (1600 x 160) for the edit window's timeline: on stdout, as points."""
     src = Path(path).resolve()
     if kind_of(src) not in ("audio", "video"):
         raise RuntimeError("only sound and video have a waveform")
-    scratch = Path(tempfile.mkdtemp(prefix="nizho-convert-"))
-    try:
-        tmp = scratch / "wave.png"
+    with work_in_memory() as scratch:
+        png = scratch / "wave.png"
         colour = "#C9CED6" if dark == "1" else "#4A5260"
         run(scratch, ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(src), "-filter_complex",
                       f"[0:a:0]aformat=channel_layouts=mono,showwavespic=s=1600x160:colors={colour}:scale=sqrt",
-                      "-frames:v", "1", str(tmp)], timeout=120)
-        if not tmp.exists() or tmp.stat().st_size == 0:
+                      "-frames:v", "1", str(png)], timeout=120)
+        if not is_plain_file(png) or png.stat().st_size == 0:
             raise RuntimeError("it has no sound to draw")
-        shutil.move(str(tmp), out)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        send_picture(scratch, png)
 
 
 ANNOTATE_KINDS = {"pen", "arrow", "box", "highlight", "text"}
@@ -2119,7 +2420,7 @@ def draw_shapes(im, shapes):
 def edit_image_worker(op, src, dst, args):
     """Runs inside the sandbox: one picture edit with Pillow."""
     from PIL import Image, ImageDraw, ImageOps
-    with Image.open(src) as im:
+    with open_picture(src) as im:
         im.seek(0)
         im = ImageOps.exif_transpose(im)  # edit what is seen, not the raw pixels
         if op == "rotate":
@@ -2203,7 +2504,7 @@ def edit_image(op, path, args):
         out_ext = ext
     out_dir = src.parent
     out_dir = save_dir(out_dir)
-    scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=out_dir))
+    scratch = new_work(out_dir)
     try:
         tmp = scratch / f"out.{out_ext}"
         if op == "annotate":
@@ -2215,7 +2516,7 @@ def edit_image(op, path, args):
                       readable_image(scratch, src), str(tmp), *args], timeout=300)
         label = {"rotate": "rotated", "crop": "cropped", "redact": "redacted", "background": "with background",
                  "annotate": "annotated"}[op]
-        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", out_ext)])
+        return edit_done(scratch, [tmp], [(out_dir, f"{src.stem} ({label})", out_ext)], [src])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -2248,7 +2549,7 @@ def notify(text, body="", replace=None, urgency="normal"):
     cmd = [exe, "-a", "Nizho", "-i", "document-export", "-u", urgency, "-p"]
     if replace:
         cmd += ["-r", str(replace)]
-    done = subprocess.run(cmd + [text, as_text(body)], capture_output=True, text=True)
+    done = subprocess.run(cmd + ["--", text, as_text(body)], capture_output=True, text=True)
     return done.stdout.strip() or None
 
 
@@ -2282,13 +2583,18 @@ def notify_wait(path, text, replace=None):
         show_in_folder(path)
 
 
+def file_uri(path):
+    """dbus-send takes a comma for the end of one entry in a list, so a comma in a name is written as %2C."""
+    return Path(path).resolve().as_uri().replace(",", "%2C")
+
+
 def show_in_folder(path):
     """Ask the file manager (Dolphin) to open the folder with the file selected."""
     if shutil.which("dbus-send"):
         subprocess.run(["dbus-send", "--session", "--type=method_call",
                         "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
                         "org.freedesktop.FileManager1.ShowItems",
-                        f"array:string:{Path(path).resolve().as_uri()}", "string:nizho-convert"],
+                        f"array:string:{file_uri(path)}", "string:nizho-convert"],
                        stdin=subprocess.DEVNULL, capture_output=True)
 
 
@@ -2297,8 +2603,8 @@ def refresh_folder(paths):
     and makes their thumbnails now instead of waiting for its own watcher."""
     if not paths or os.environ.get("NIZHO_CONVERT_QUIET") == "1" or not shutil.which("dbus-send"):
         return
-    uris = [Path(p).resolve().as_uri() for p in paths]
-    for member, arg in (("FilesAdded", f"string:{Path(paths[0]).resolve().parent.as_uri()}"),
+    uris = [file_uri(p) for p in paths]
+    for member, arg in (("FilesAdded", f"string:{file_uri(Path(paths[0]).resolve().parent)}"),
                         ("FilesChanged", "array:string:" + ",".join(uris))):
         subprocess.run(["dbus-send", "--session", "--type=signal", "/", f"org.kde.KDirNotify.{member}", arg],
                        stdin=subprocess.DEVNULL, capture_output=True)
@@ -2306,8 +2612,6 @@ def refresh_folder(paths):
 
 def run_edit(tool, args):
     """merge-pdf, split-pdf and trim: run one, tell the user, refresh Dolphin."""
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     wanted = {"merge-pdf": (2, None), "split-pdf": (1, 1), "trim": (3, 3), "rotate": (2, 2), "crop": (5, 5),
               "redact": (5, None), "background": (3, 3), "zip-all": (2, None), "annotate": (2, 2),
               "split-media": (2, 2), "join-media": (2, None), "bleep": (3, None),
@@ -2336,6 +2640,7 @@ def run_edit(tool, args):
             notify(working[tool], f"{int(fraction * 100)}% done", nid, "low")
 
     try:
+        as_seen()
         if tool == "merge-pdf":
             made = merge_pdfs(args)
         elif tool == "extract":
@@ -2384,7 +2689,35 @@ def run_edit(tool, args):
 VERB_OF = {"clean": "clean", "smaller": "make smaller", "zip": "zip"}
 
 
+def print_duration(path):
+    with work_in_memory() as scratch:
+        seconds = media_seconds(scratch, str(Path(path).resolve()))
+    print(f"{seconds:.3f}" if seconds else "")
+    return 0 if seconds else 1
+
+
+def print_json(answer):
+    import json
+    print(json.dumps(answer))
+
+
+# What the edit window asks. Nothing here saves a file.
+ANSWERS = {
+    "--duration": print_duration,
+    "--details": lambda path: print_json(file_details(path)),
+    "--find-private": lambda path, at=None: print_json(find_private(path, at)),
+    "--preview": preview,                                      # says so on the screen when it can't
+    "--poster": preview,                                       # only an ornament: the window opens without it
+    "--waveform": waveform,
+    "--play-frames": play_frames,
+    "--play-sound": play_sound,
+}
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[1] == "--as-seen":   # from the edit window: --as-seen SIZE:TIME TOOL FILE ...
+        SEEN[0] = (os.path.realpath(argv[4]), argv[2])
+        argv = argv[:1] + argv[3:]
     if len(argv) >= 6 and argv[1] == "--edit-worker":
         return picture_work(edit_image_worker, argv[2], argv[3], argv[4], argv[5:])
     if len(argv) == 4 and argv[1] == "--extract-worker":
@@ -2407,47 +2740,28 @@ def main(argv):
     if len(argv) >= 4 and argv[1] == "--notify-wait":
         notify_wait(argv[2], argv[3], argv[4] if len(argv) > 4 else None)
         return 0
-    if len(argv) == 3 and argv[1] == "--duration":
-        with tempfile.TemporaryDirectory(prefix="nizho-convert-") as d:
-            seconds = media_seconds(Path(d), str(Path(argv[2]).resolve()))
-        print(f"{seconds:.3f}" if seconds else "")
-        return 0 if seconds else 1
     if len(argv) == 3 and argv[1] == "--targets":
         print("\n".join(targets_for(argv[2])))
-        return 0
-    if len(argv) == 3 and argv[1] == "--find-private":
-        import json
-        try:
-            print(json.dumps(find_private(argv[2])))
-        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            print(f"nizho-convert: {e}", file=sys.stderr)
-            return 1
         return 0
     if len(argv) == 3 and argv[1] == "--details-worker":
         details_worker(argv[2])
         return 0
-    if len(argv) == 3 and argv[1] == "--details":
-        import json
+    if len(argv) == 3 and argv[1] == "--preview-worker":
+        return picture_work(preview_worker, argv[2])
+    if len(argv) >= 3:
+        share_memory()
+        # Being stopped (logging out, a kill, a window that closes) unwinds like Ctrl+C, so the hidden
+        # scratch folder is removed and no half-made file is left.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
+    if len(argv) >= 3 and argv[1] in ANSWERS:
         try:
-            print(json.dumps(file_details(argv[2])))
+            return ANSWERS[argv[1]](*argv[2:])
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            print(f"nizho-convert: {e}", file=sys.stderr)
+            print(f"nizho-convert: {explain(e)}", file=sys.stderr)
+            if argv[1] == "--preview":   # no window opens then, so this is the only word about it
+                notify("Couldn't open", f"{Path(argv[2]).name}: {explain(e)}")
             return 1
-        return 0
-    if len(argv) in (4, 5) and argv[1] == "--waveform":
-        try:
-            save_waveform(argv[2], argv[3], argv[4] if len(argv) == 5 else "1")
-        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            print(f"nizho-convert: {e}", file=sys.stderr)
-            return 1
-        return 0
-    if len(argv) == 5 and argv[1] == "--frame":
-        try:
-            save_frame(argv[2], argv[3], argv[4])
-        except (RuntimeError, OSError) as e:
-            print(f"nizho-convert: {e}", file=sys.stderr)
-            return 1
-        return 0
     if len(argv) >= 2 and argv[1] in ("merge-pdf", "split-pdf", "trim", "rotate", "crop", "redact", "background",
                                       "zip-all", "annotate", "split-media", "join-media", "bleep",
                                       "extract", "pdf-combine", "searchable", "resize"):
@@ -2455,10 +2769,6 @@ def main(argv):
     if len(argv) < 3 or argv[1].startswith("-"):
         print(__doc__.strip().split("\n\n")[0], file=sys.stderr)
         return 2
-    # Being stopped (logging out, a kill) unwinds like Ctrl+C, so the hidden
-    # scratch folder is removed and no half-made file is left.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     fmt, files = argv[1].lower(), argv[2:]
     fmt = "jpg" if fmt == "jpeg" else fmt
     level = "light"
@@ -2487,6 +2797,7 @@ def main(argv):
 
     try:
         for i, f in enumerate(files):
+            start_clock()
             try:
                 one = per_file.get(kind_of(f), "") if fmt == "smaller" else fmt
                 if not one:

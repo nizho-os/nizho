@@ -9,6 +9,7 @@ Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
 BuildRequires:  cmake(Qt6Gui)
+BuildRequires:  cmake(Qt6Multimedia)
 BuildRequires:  cmake(Qt6Quick)
 BuildRequires:  cmake(Qt6DBus)
 BuildRequires:  cmake(Qt6QuickControls2)
@@ -27,6 +28,7 @@ Requires:       dbus-tools
 Requires:       kf6-kio
 Requires:       layer-shell-qt
 Requires:       qt6-qtdeclarative
+Requires:       qt6-qtmultimedia
 Recommends:     mat2
 
 %description

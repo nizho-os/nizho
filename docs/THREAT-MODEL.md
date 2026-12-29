@@ -164,6 +164,24 @@ because this computer has to hear the phone's answer.
 with pretend phones on a pretend network. The window has not been tried with a
 real phone.
 
+## Converting and editing files
+
+A picture, video or PDF from someone else can be made to attack the program that opens it. `nizho-convert` opens
+such files only in a bubblewrap sandbox: no network, an empty `/run` (no session or system bus), and one folder on
+disk to write to. The home folders and the places where drives appear are hidden, except the file itself. The rest
+of the system can be read there, `/etc` included. There is no system call filter, so a flaw in the kernel can still
+be reached from inside.
+
+The edit window opens none of these files itself. What it shows (the picture, a frame, the waveform, the playing
+video and its sound) is decoded in that sandbox and arrives as plain points and sound samples, whose size is checked
+first. If bubblewrap is missing, nothing of the file is shown. Looking at a file in Dolphin or in another app is
+outside of this: thumbnails and other viewers open it on their own.
+
+Limits: one program may use half of the memory, but at least 3 GiB, up to 512 processes, and at most 30 minutes
+(sound and video: as long as the whole file may take, 12 hours). All programs together get 512 MiB more memory than
+one program may use, and 1 GiB of swap, when systemd runs your session. That last limit was tested only with a
+stand-in for systemd, not yet on a Nizho image.
+
 ## Browser boundary
 
 The Firefox wrapper constructs a bubblewrap filesystem with read-only system

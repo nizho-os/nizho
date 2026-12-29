@@ -914,7 +914,7 @@ jobs:
         run: |
           dnf install -y -q ffmpeg-free python3-pillow poppler-utils ghostscript bubblewrap mat2 \
             tesseract tesseract-langpack-eng cmake gcc-c++ extra-cmake-modules qt6-qtbase-devel \
-            qt6-qtdeclarative-devel qt6-qtmultimedia kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
+            qt6-qtdeclarative-devel qt6-qtmultimedia-devel kf6-kglobalaccel-devel kf6-kwindowsystem-devel \
             layer-shell-qt-devel dbus-daemon kf6-kirigami qt6-qtsvg qt6-qtsvg-devel binutils rsms-inter-fonts \
             rust cargo python3-cryptography nodejs-npm iproute procps-ng util-linux git-core
       - name: Allow user namespaces on the runner
@@ -1028,9 +1028,9 @@ jobs:
           /tmp/crest-test-build/tst_projects
           QT_QPA_PLATFORM=offscreen /tmp/crest-test-build/tst_shelf
       - name: Build the edit window and the wheel
-        run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/convert-build -j"$(nproc)"
+        run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release -DNIZHO_EDIT_TESTS=ON && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
-        run: NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit python3 scripts/test-edit-window.py
+        run: NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit NIZHO_EDIT_PLAYER_TEST=/tmp/convert-build/edit/tst_player python3 scripts/test-edit-window.py
       - name: Build the screen saver's picture from shaders that match their sources
         # The .qsb files are built by hand (build-shaders.sh), which also writes the checksums of both.
         # Its picture, overlay, gate and idle tests need a running KWin: docs/TESTING.md.

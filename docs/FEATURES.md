@@ -636,7 +636,9 @@ exactly that: we haven't tried it.
   For PDFs: *Merge into one PDF* (select two or more) and *Split into pages*. For
   sound and video: *Trim* (type a start and an end). The result is a copy next to
   the original and never replaces a file. The work runs in the same no-network
-  sandbox as converting. *Black out* replaces the pixels in the copy, so what was
+  sandbox as converting, and so does opening the file for the window: what you see
+  and hear in it comes out of that sandbox as plain points and sound samples. If the
+  file is replaced by another one while the window is open, nothing is saved. *Black out* replaces the pixels in the copy, so what was
   under a box can't be read back from the copy. It does not touch the file's name
   or its hidden details (use *Remove hidden details* for those).
   Tested in a VM (2026-10-26) with a real mouse and keyboard: the menu entries for

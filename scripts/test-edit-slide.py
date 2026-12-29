@@ -30,7 +30,10 @@ def run(open_at_start):
     (home / ".config" / "nizho" / "nizho-edit.conf").write_text("[General]\ninspector=%s\n" % ("true" if open_at_start else "false"))
     pic = home / "p.png"
     Image.new("RGB", (400, 300), (90, 120, 200)).save(pic)
-    env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), QT_QPA_PLATFORM="offscreen",
+    (home / "bin").mkdir()
+    (home / "bin" / "nizho-convert").symlink_to(Path(__file__).resolve().parent.parent / "convert" / "nizho-convert")
+    env = dict(os.environ, HOME=str(home), PATH=f"{home / 'bin'}:{os.environ['PATH']}", NIZHO_CONVERT_QUIET="1",
+               XDG_CONFIG_HOME=str(home / ".config"), QT_QPA_PLATFORM="offscreen",
                NIZHO_EDIT_SLIDE_DIR=str(out))
     subprocess.run([EDIT, "crop", str(pic)], env=env, timeout=60, capture_output=True)
     frames = []

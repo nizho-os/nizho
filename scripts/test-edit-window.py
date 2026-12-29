@@ -6,7 +6,8 @@ test hook (NIZHO_EDIT_EVENTS), saves with Enter, and checks the file nizho-conve
 makes next to the original. The window must not print any QML warning.
 
 Needs a built nizho-edit: set NIZHO_EDIT to its path (CMake builds it in
-convert/edit). Without one, the tests are skipped. Needs ffmpeg and Pillow, like
+convert/edit). Without one, the tests are skipped. The player's own test is built with
+-DNIZHO_EDIT_TESTS=ON: set NIZHO_EDIT_PLAYER_TEST to its path (tst_player). Needs ffmpeg and Pillow, like
 scripts/test-nizho-convert.py. Run: NIZHO_EDIT=/path/to/nizho-edit python3 scripts/test-edit-window.py
 """
 
@@ -14,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -21,9 +23,8 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 EDIT = os.environ.get("NIZHO_EDIT", "")
 CONVERT = ROOT / "convert" / "nizho-convert"
-PLAYER = ROOT / "convert" / "edit" / "Player.qml"
-# The only line a window may print: Qt Multimedia names its FFmpeg when a sound or video tool loads
-# the player. Anything else on stderr (a QML warning, an audio-device error) fails the test.
+# The only line a window may print: Qt Multimedia names its FFmpeg when Play looks for a sound card.
+# Anything else on stderr (a QML warning, an audio-device error) fails the test.
 ALLOWED = ("qt.multimedia.ffmpeg: Using Qt multimedia with FFmpeg",)
 
 
@@ -44,7 +45,7 @@ class EditWindowTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_window(self, tool, path, events, extra=()):
+    def run_window(self, tool, path, events, extra=(), says=()):
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen",
                    NIZHO_CONVERT_QUIET="1", XDG_CONFIG_HOME=str(self.dir / "config"),
                    NIZHO_EDIT_EVENTS=events, XDG_RUNTIME_DIR=str(self.dir), QT_FORCE_STDERR_LOGGING="1",
@@ -52,7 +53,7 @@ class EditWindowTest(unittest.TestCase):
                    NIZHO_EDIT_SCREENSHOT=str(self.dir / "config" / "last.png"))
         done = subprocess.run([EDIT, tool, str(path), *extra], env=env, capture_output=True, text=True, timeout=120)
         noise = [l for l in done.stderr.splitlines() if l.strip() and not l.startswith(ALLOWED)]
-        self.assertEqual(noise, [], "the window printed to stderr")
+        self.assertEqual(noise, list(says), "the window printed to stderr")
         return done
 
     def wait_for(self, name, seconds=60):
@@ -140,7 +141,7 @@ class EditWindowTest(unittest.TestCase):
         fake.unlink()
         fake.write_text("#!/bin/sh\n"
                         "if [ \"$1\" = --find-private ]; then echo '[{\"kind\": \"email\", \"box\": [40, 30, 200, 60]}]'; exit 0; fi\n"
-                        f"exec {CONVERT} \"$@\"\n")
+                        f"exec '{CONVERT}' \"$@\"\n")
         fake.chmod(0o755)
         self.run_window("redact", src, "k enter", extra=("--find-private",))
         out = self.wait_for("(redacted)")[0]
@@ -148,6 +149,138 @@ class EditWindowTest(unittest.TestCase):
             rgb = im.convert("RGB")
             self.assertEqual(rgb.getpixel((100, 50)), (0, 0, 0))          # inside the suggested box
             self.assertEqual(rgb.getpixel((500, 300)), (255, 255, 255))   # elsewhere untouched
+
+    def answer(self, question, script):
+        """Put a program in nizho-convert's place that answers one question itself."""
+        fake = self.bin / "nizho-convert"
+        fake.unlink()
+        fake.write_text(f"#!/usr/bin/env python3\nimport os, sys\nif sys.argv[1] == {question!r}:\n"
+                        + "".join(f"    {line}\n" for line in script.splitlines())
+                        + f"    sys.exit()\nos.execv({str(CONVERT)!r}, [{str(CONVERT)!r}] + sys.argv[1:])\n")
+        fake.chmod(0o755)
+
+    def open_quietly(self, tool, path):
+        """Open the window for a moment: (exit code, its picture or None, what it printed)."""
+        shot = self.dir / "config" / "shot.png"
+        shot.unlink(missing_ok=True)
+        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen", NIZHO_CONVERT_QUIET="1",
+                   XDG_CONFIG_HOME=str(self.dir / "config"), XDG_RUNTIME_DIR=str(self.dir), QT_FORCE_STDERR_LOGGING="1",
+                   NIZHO_EDIT_SCREENSHOT=str(shot))
+        done = subprocess.run([EDIT, tool, str(path)], env=env, capture_output=True, text=True, timeout=120)
+        return done.returncode, shot if shot.exists() else None, done.stderr
+
+    def colours(self, shot):
+        from PIL import Image
+        with Image.open(shot) as im:
+            return set(im.convert("RGB").get_flattened_data())
+
+    def test_the_window_shows_the_points_from_the_box_and_never_the_file(self):
+        """The file is blue. The box says it is red, so a window that opened the file itself would show blue."""
+        from PIL import Image
+        src = self.dir / "photo.png"
+        Image.new("RGB", (300, 200), (0, 0, 255)).save(src)
+        self.answer("--preview", "sys.stdout.buffer.write(b'nizho-picture 300 200 300 200\\n' + bytes((0, 0, 255, 255)) * 60000)")
+        for tool in ("crop", "redact", "annotate", "background"):
+            code, shot, said = self.open_quietly(tool, src)
+            self.assertEqual((code, said), (0, ""), tool)
+            seen = self.colours(shot)
+            self.assertNotIn((0, 0, 255), seen, tool)
+            self.assertIn((255, 0, 0), seen, tool)
+
+    def test_a_drawing_under_a_pictures_name_is_not_drawn(self):
+        """Qt went by the content, so the window itself drew an SVG called "photo.png"."""
+        from PIL import Image
+        Image.new("RGB", (300, 200), (255, 0, 255)).save(self.dir / "private.png")
+        src = self.dir / "photo.png"
+        src.write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="200">'
+                       '<rect width="300" height="200" fill="#00ffff"/>'
+                       f'<image width="150" height="200" xlink:href="file://{self.dir}/private.png"/></svg>')
+        for tool in ("crop", "background"):
+            code, shot, said = self.open_quietly(tool, src)
+            self.assertEqual((code, shot), (1, None), tool)
+            self.assertIn("photo.png could not be shown", said)
+
+    def test_what_the_box_says_about_itself_is_checked(self):
+        """The program in the box may be the file's by now: a size that lies must not reach memory or the screen."""
+        src = self.picture()
+        for lie in ("b'nizho-picture 100000 100000 100000 100000\\n'",
+                    "b'nizho-picture 999999 999999 999999 999999\\n' + b'x' * 100000",
+                    "b'nizho-picture -1 -1 5 5\\n'", "b'nizho-picture 0 5 5 5\\n'",
+                    "b'nizho-picture 20 20 10 10\\n' + b'x' * 1600",         # larger than the original it is made from
+                    "b'nizho-picture 10 10 10 10\\n' + b'x' * 399",           # one byte short
+                    "b'nizho-picture 10 10 10 10\\n' + b'x' * 90000",         # more than it said
+                    "b'nizho-picture 10 10 10 10 10\\n'", "b'\\x89PNG\\r\\n\\x1a\\n'", "b''",
+                    "b'x' * 3000000",
+                    "open(sys.argv[2], 'rb').read()"):                        # the file itself in place of points
+            self.answer("--preview", f"sys.stdout.buffer.write({lie})")
+            code, shot, said = self.open_quietly("crop", src)
+            self.assertEqual((code, shot, said.strip()), (1, None, "nizho-edit: photo.png could not be shown"), lie)
+
+    def test_a_box_that_talks_for_ever_or_not_at_all_does_not_open_a_window(self):
+        src = self.picture()
+        self.answer("--preview", "sys.stdout.buffer.write(b'nizho-picture 10 10 10 10\\n' + b'x' * 400)\n"
+                                 "sys.stdout.flush()\nsys.exit(1)")            # the points came, then it failed
+        self.assertEqual(self.open_quietly("crop", src)[:2], (1, None))
+        self.answer("--waveform", "sys.exit(1)")
+        code, shot, said = self.open_quietly("trim", self.sound())            # a sound without a drawing still opens
+        self.assertEqual(code, 0)
+        self.assertIsNotNone(shot)
+
+    def test_damaged_and_oversized_files_open_no_window_and_leave_nothing(self):
+        import struct
+        import zlib
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        huge = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 100000, 100000, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"\0" * 1000)) + chunk(b"IEND", b""))
+        (self.dir / "huge.png").write_bytes(huge)
+        whole = self.dir / "whole.mkv"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2", "-c:v", "mpeg4",
+                        str(whole)], check=True)
+        (self.dir / "cut.mkv").write_bytes(whole.read_bytes()[:300])
+        (self.dir / "empty.png").touch()
+        (self.dir / "text.jpg").write_text("not a picture")
+        before = sorted(self.dir.iterdir())
+        for name in ("huge.png", "cut.mkv", "empty.png", "text.jpg"):
+            code, shot, said = self.open_quietly("crop", self.dir / name)
+            self.assertEqual((code, shot, said.strip()), (1, None, f"nizho-edit: {name} could not be shown"))
+        self.assertEqual(sorted(p for p in self.dir.iterdir()), before)
+
+    def test_a_file_replaced_while_it_is_open_is_not_edited(self):
+        """The box covers a word in the picture on screen; the file is another picture by the time it is saved."""
+        from PIL import Image
+        src = self.picture()
+        self.answer("--find-private", f"""from PIL import Image
+im = Image.new('RGB', (900, 500), (0, 0, 255))
+im.save({str(self.dir / 'other.png')!r})
+os.replace({str(self.dir / 'other.png')!r}, sys.argv[2])
+print('[{{"kind": "email", "box": [40, 30, 200, 60]}}]')""")
+        self.run_window("redact", src, "m 1 1;" * 30 + "k enter", extra=("--find-private",),
+                        says=["nizho-convert: Couldn't redact: photo.png: the file has changed since it was opened, "
+                              "so nothing was saved; open it again"])
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.is_file()], ["photo.png"])
+        with Image.open(src) as im:
+            self.assertEqual(im.size, (900, 500))
+
+    def test_odd_names_and_links_open_and_save(self):
+        from PIL import Image
+        for name in ("-rf.png", "it's \"quoted\".png", "two\nlines.png", "%d 100%25 #1?.png", " lead.png", "a,b;c$(id)`id`.png"):
+            Image.new("RGB", (300, 200), (255, 255, 255)).save(self.dir / name)
+            self.run_window("background", self.dir / name, "k enter")
+            self.wait_for(Path(name).stem + " (with background)")
+        (self.dir / "link.png").symlink_to(self.dir / " lead.png")
+        self.run_window("redact", self.dir / "link.png", "p 300 300;m 360 340;r 360 340;k enter")
+        self.wait_for(" lead (redacted)")                                     # beside the file the link leads to
+        self.assertTrue((self.dir / "link.png").is_symlink())
+
+    def test_nothing_opens_without_the_sandbox(self):
+        """No bubblewrap: the window must not fall back to opening the file itself."""
+        src = self.picture()
+        (self.bin / "nizho-convert").unlink()
+        (self.bin / "nizho-convert").write_text(f"#!/bin/sh\nPATH=/nonexistent exec {sys.executable} '{CONVERT}' \"$@\"\n")
+        (self.bin / "nizho-convert").chmod(0o755)
+        self.assertEqual(self.open_quietly("crop", src)[:2], (1, None))
 
     def test_zoom_in_makes_the_same_drag_cover_less(self):
         """After one zoom in (x1.5), a drag across the same screen area covers 1/1.5 as much in each direction."""
@@ -173,7 +306,7 @@ class EditWindowTest(unittest.TestCase):
         src = self.picture()
         # The "1:1" shape button sits second in the row of shapes, then Enter.
         done = self.run_window("crop", src, "p 112 590;r 112 590;k enter")
-        self.assertNotIn("multimedia", done.stderr)                  # pictures never load the player
+        self.assertNotIn("multimedia", done.stderr)                  # pictures never start the player
         out = self.wait_for("(cropped)")[0]
         with Image.open(out) as im:
             self.assertEqual(im.size, (500, 500))
@@ -204,6 +337,22 @@ class EditWindowTest(unittest.TestCase):
         self.run_window("trim", src, "k enter")
         self.wait_for("(trimmed)")
 
+    def test_play_shows_the_video_in_the_window(self):
+        from PIL import Image
+        src = self.dir / "clip.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=red:size=320x240:rate=25:duration=1.5[a];color=blue:size=320x240:rate=25:duration=9[b];[a][b]concat=n=2",
+                        "-c:v", "mpeg4", "-q:v", "3", str(src)], check=True)
+
+        def middle():
+            with Image.open(self.dir / "config" / "last.png") as im:
+                return im.convert("RGB").getpixel((390, 190))
+        self.run_window("trim", src, "m 1 1")
+        self.assertGreater(middle()[0], 200)                                  # the frame a second in: red
+        self.run_window("trim", src, "p 100 301;r 100 301" + ";m 1 1" * 100)  # Play, then four seconds
+        self.assertGreater(middle()[2], 200)                                  # blue: it plays
+        self.assertLess(middle()[0], 60)
+
     def test_a_missing_file_is_refused_plainly(self):
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
         done = subprocess.run([EDIT, "crop", str(self.dir / "nothing.png")], env=env, capture_output=True,
@@ -212,80 +361,46 @@ class EditWindowTest(unittest.TestCase):
         self.assertIn("usage", done.stderr)
 
 
-def qmltestrunner():
-    """Qt 6's qmltestrunner. A plain `qmltestrunner` on PATH can be Qt 5's, which cannot read these tests."""
-    for d in ("/usr/lib64/qt6/bin", "/usr/lib/qt6/bin"):
-        if os.access(f"{d}/qmltestrunner", os.X_OK):
-            return f"{d}/qmltestrunner"
-    return shutil.which("qmltestrunner6") or shutil.which("qmltestrunner-qt6")
+class SourceTest(unittest.TestCase):
+    def test_nothing_in_the_window_can_open_a_picture_or_a_video(self):
+        source = "".join((ROOT / "convert" / "edit" / f).read_text() for f in ("main.cpp", "Boxed.h", "Player.h", "Player.cpp", "Edit.qml"))
+        for opener in ("QImageReader", "QPixmap(m_file", "QImage(m_file", "loadFromData", "fromData", "QMovie", "QSvg", "AnimatedImage",
+                       "MediaPlayer", "QAudioDecoder", "SoundEffect"):
+            self.assertNotIn(opener, source)
+        self.assertNotRegex(source, r"source:[^\n]*file(Url|Path)")
 
 
-@unittest.skipUnless(qmltestrunner() and shutil.which("ffmpeg"), "needs qmltestrunner (Qt 6) and ffmpeg")
+PLAYER_TEST = os.environ.get("NIZHO_EDIT_PLAYER_TEST", "")
+
+
+@unittest.skipUnless(PLAYER_TEST and shutil.which("ffmpeg"), "set NIZHO_EDIT_PLAYER_TEST to a built tst_player")
 class PlayerTest(unittest.TestCase):
-    """Player.qml on its own: plays a part and stops at its end. No sound device is needed: without
-    one, Qt Multimedia plays against a clock."""
+    """convert/edit/tests/tst_player.cpp with real files: a part plays and stops at its end, shows the right picture,
+    leaves nothing running, and believes nothing that comes out of the box."""
 
-    def test_sound(self):
-        self.play(["-f", "lavfi", "-i", "sine=frequency=300:duration=6"], "talk.wav")
-
-    def test_video(self):
-        # mpeg4 and aac are encoders that Fedora's ffmpeg-free has too.
-        self.play(["-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=6", "-f", "lavfi", "-i",
-                   "sine=frequency=300:duration=6", "-c:v", "mpeg4", "-c:a", "aac", "-shortest"], "clip.mp4")
-
-    def play(self, make, name):
+    def test_player(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            sound = tmp / name
-            subprocess.run(["ffmpeg", "-loglevel", "error", *make, str(sound)], check=True)
-            (tmp / "Player.qml").write_text(PLAYER.read_text())
-            (tmp / "tst_player.qml").write_text(PLAYER_TEST.replace("SOUND", sound.as_uri()))
-            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1",
-                       XDG_RUNTIME_DIR=str(tmp), PULSE_SERVER="unix:/nonexistent", PIPEWIRE_REMOTE="/nonexistent")
-            done = subprocess.run([qmltestrunner(), "-input", str(tmp / "tst_player.qml")], env=env,
-                                  capture_output=True, text=True, timeout=120)
+            for name in ("bin", "tmp", "clips"):
+                (tmp / name).mkdir()
+            (tmp / "bin" / "nizho-convert").symlink_to(CONVERT)
+            clips = tmp / "clips"
+
+            def make(name, *args):
+                subprocess.run(["ffmpeg", "-loglevel", "error", *args, str(clips / name)], check=True)
+            tone = ("-f", "lavfi", "-i", "sine=frequency=300:duration=6")
+            colours = ("-f", "lavfi", "-i", "color=red:size=320x240:rate=25:duration=3[a];color=blue:size=320x240:rate=25:duration=3[b];"
+                       "[a][b]concat=n=2")
+            make("talk.wav", *tone)
+            # mpeg4 and aac are encoders that Fedora's ffmpeg-free has too.
+            make("clip.mp4", *colours, *tone, "-c:v", "mpeg4", "-q:v", "3", "-c:a", "aac", "-shortest")
+            make("silent.mp4", *colours, "-t", "2", "-c:v", "mpeg4")
+            (clips / "broken.mp4").write_bytes((clips / "clip.mp4").read_bytes()[:2000])
+            env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1", XDG_RUNTIME_DIR=str(tmp),
+                       PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", TMPDIR=str(tmp / "tmp"), CLIPS=str(clips),
+                       PULSE_SERVER="unix:/nonexistent", PIPEWIRE_REMOTE="/nonexistent")
+            done = subprocess.run([PLAYER_TEST], env=env, capture_output=True, text=True, timeout=240)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            self.assertIn(" 0 failed", done.stdout)
-            self.assertEqual(done.stdout.count("PASS   : qmltestrunner::Player::test_"), 4, done.stdout)
-            self.assertNotIn("qml:", done.stderr)
-
-
-PLAYER_TEST = """
-import QtQuick
-import QtTest
-
-TestCase {
-    name: "Player"
-    width: 200; height: 100
-    Player { id: p; source: "SOUND" }
-
-    function cleanup() { if (p.playing) p.toggle(0, 0); tryVerify(() => !p.playing, 3000) }
-
-    function test_a_the_file_is_opened_only_on_play() {
-        verify(!p.opened)
-    }
-    function test_b_a_part_plays_and_stops_at_its_end() {
-        p.toggle(1, 2)
-        tryVerify(() => p.playing, 3000)
-        tryVerify(() => !p.playing, 5000)
-        verify(p.position >= 1.9 && p.position < 2.6, "stopped at " + p.position)
-        compare(p.error, "")
-    }
-    function test_c_the_old_position_does_not_stop_the_next_part() {
-        p.toggle(3, 4)                               // ends at 4 s: later than the next part's end
-        tryVerify(() => !p.playing && p.position >= 3.9, 5000)
-        p.toggle(1, 2)
-        tryVerify(() => p.playing && p.position > 1.2 && p.position < 2, 3000)
-        tryVerify(() => !p.playing, 5000)
-        verify(p.position >= 1.9 && p.position < 2.6, "stopped at " + p.position)
-    }
-    function test_d_a_part_with_no_length_plays_nothing() {
-        p.toggle(2, 2.01)
-        wait(300)
-        verify(!p.playing)
-    }
-}
-"""
 
 
 if __name__ == "__main__":

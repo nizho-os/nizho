@@ -39,6 +39,17 @@ def convert(*args, env=None):
                           env=env or ENV)
 
 
+def preview(*question):
+    """What nizho-convert answers the edit window: (shown size, original size, points)."""
+    done = subprocess.run([sys.executable, str(SCRIPT), *question], env=ENV, capture_output=True)
+    if done.returncode:
+        raise AssertionError(done.stderr.decode())
+    head, _, points = done.stdout.partition(b"\n")
+    word, w, h, ow, oh = head.split()
+    assert word == b"nizho-picture" and len(points) == int(w) * int(h) * 4, head
+    return (int(w), int(h)), (int(ow), int(oh)), points
+
+
 def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
 
@@ -1505,14 +1516,246 @@ class MediaEditTest(unittest.TestCase):
         self.assertEqual((w, h, sound), (320, 240, True))
 
     @unittest.skipUnless(WEBM_OK, "ffmpeg has no VP9/Opus encoder here")
-    def test_frame_gives_the_picture_the_edit_window_draws_on(self):
-        from PIL import Image
+    def test_the_edit_window_gets_a_frame_and_a_waveform_as_points(self):
         src = self.video()
-        out = self.dir / "frame.png"
-        done = convert("--frame", str(src), "1", str(out))
-        self.assertEqual(done.returncode, 0, done.stderr)
-        with Image.open(out) as im:
-            self.assertEqual(im.size, (320, 240))
+        for question, size in ((("--preview", str(src), "1"), (320, 240)), (("--poster", str(src), "1"), (320, 240)),
+                               (("--waveform", str(src), "1"), (1600, 160))):
+            self.assertEqual(preview(*question)[:2], (size, size), question)
+        self.assertEqual(subprocess.run([sys.executable, str(SCRIPT), "--preview", str(src), "99"], env=ENV,
+                                        capture_output=True).returncode, 1)
+        self.assertEqual([n for n in os.listdir(self.dir) if n != src.name], [])
+
+
+class ReplacedWhileOpenTest(unittest.TestCase):
+    """The edit window says which state of the file it showed; another file under that name is not edited."""
+
+    def setUp(self):
+        from PIL import Image
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.pic = self.dir / "photo.png"
+        Image.new("RGB", (60, 40), "white").save(self.pic)
+        info = self.pic.stat()
+        self.seen = f"{info.st_size}:{info.st_mtime_ns}"
+
+    def test_the_same_file_is_edited(self):
+        (self.dir / "link.png").symlink_to(self.pic)
+        for path in (self.pic, self.dir / "link.png"):
+            self.assertEqual(convert("--as-seen", self.seen, "redact", str(path), "1", "1", "5", "5").returncode, 0)
+        self.assertEqual(sorted(os.listdir(self.dir)), ["link.png", "photo (redacted) (1).png", "photo (redacted).png", "photo.png"])
+
+    def test_another_one_is_not(self):
+        from PIL import Image
+        Image.new("RGB", (60, 40), "black").save(self.dir / "new.png")
+        os.replace(self.dir / "new.png", self.pic)
+        for args in (("redact", str(self.pic), "1", "1", "5", "5"), ("background", str(self.pic), "none", "9")):
+            done = convert("--as-seen", self.seen, *args, env=dict(ENV, PATH=os.environ["PATH"]))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("photo.png: the file has changed since it was opened", done.stderr)
+        self.assertEqual(os.listdir(self.dir), ["photo.png"])
+
+    def test_nor_one_that_is_replaced_during_the_work(self):
+        from unittest import mock
+        mod = load_script()
+        mod.SEEN[0] = (str(self.pic), self.seen)
+        real = mod.run
+
+        def slow(*args, **more):
+            real(*args, **more)
+            os.utime(self.pic, ns=(1, 1))
+        with mock.patch.object(mod, "run", slow), self.assertRaises(RuntimeError) as changed:
+            mod.edit_image("crop", self.pic, ["1", "1", "5", "5"])
+        self.assertIn("has changed", str(changed.exception))
+        self.assertEqual(os.listdir(self.dir), ["photo.png"])
+
+
+class ShowInFolderTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("dbus-send"), "needs dbus-tools")
+    def test_a_comma_in_a_name_stays_one_file(self):
+        """dbus-send splits a list at commas: "a,b.png" was asked for as "a" and "b.png", so nothing was selected."""
+        from unittest import mock
+        mod = load_script()
+        sent = []
+        with mock.patch.object(mod.subprocess, "run", lambda cmd, **_: sent.append(cmd)), \
+                mock.patch.dict(os.environ, {"NIZHO_CONVERT_QUIET": "0"}):
+            mod.show_in_folder("/tmp/a,b c.png")
+            mod.refresh_folder(["/tmp/x,y/a,b.png", "/tmp/x,y/c.png"])
+        lists = [arg[len("array:string:"):].split(",") for cmd in sent for arg in cmd if arg.startswith("array:string:")]
+        self.assertEqual(lists, [["file:///tmp/a%2Cb%20c.png"], ["file:///tmp/x%2Cy/a%2Cb.png", "file:///tmp/x%2Cy/c.png"]])
+
+
+class PreviewTest(unittest.TestCase):
+    """What the edit window shows of a picture: points, made in the sandbox."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def test_every_kind_of_picture_is_shown_as_it_is(self):
+        from PIL import Image
+        want = (200, 100, 40)
+        base = Image.new("RGB", (60, 40), want)
+        grey = base.convert("L").getpixel((0, 0))
+        for mode, ext in (("RGB", "png"), ("RGBA", "png"), ("RGB", "bmp"), ("RGB", "tiff"), ("RGB", "webp"), ("RGB", "jpg"),
+                          ("CMYK", "jpg"), ("L", "png"), ("LA", "png"), ("F", "tif"), ("I;16", "png"), ("P", "gif")):
+            im = (Image.new("I;16", (60, 40), grey * 257) if mode == "I;16" else
+                  base.convert("L").convert("F") if mode == "F" else
+                  base.quantize(4) if mode == "P" else base.convert(mode))
+            path = self.dir / f"{mode.replace(';', '')}.{ext}"
+            im.save(path)
+            shown, original, points = preview("--preview", str(path))
+            self.assertEqual((shown, original), ((60, 40), (60, 40)), path.name)
+            b, g, r, a = points[-4:]
+            seen = (grey,) * 3 if mode in ("L", "LA", "F", "I;16") else want
+            self.assertTrue(all(abs(x - y) <= 4 for x, y in zip((r, g, b), seen)) and a == 255, f"{path.name}: {(r, g, b, a)}")
+
+    def test_see_through_parts_and_sideways_photos(self):
+        from PIL import Image
+        Image.new("RGBA", (4, 2), (200, 100, 40, 128)).save(self.dir / "see.png")
+        self.assertEqual(preview("--preview", str(self.dir / "see.png"))[2][:4], bytes((20, 50, 100, 128)))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        photo = Image.new("RGB", (60, 40), "white")
+        photo.paste((255, 0, 0), (0, 0, 60, 20))                          # the top of the stored picture
+        photo.save(self.dir / "turned.png", exif=exif)
+        shown, original, points = preview("--preview", str(self.dir / "turned.png"))
+        self.assertEqual((shown, original), ((40, 60), (40, 60)))
+        self.assertEqual((points[4:8], points[-4:]), (bytes((255,) * 4), bytes((0, 0, 255, 255))))   # is on the right, upright
+
+    def test_a_very_large_picture_is_shown_smaller_and_its_real_size_is_told(self):
+        from PIL import Image
+        Image.new("1", (12000, 9000)).save(self.dir / "big.png")            # 108 megapixels, as some phones take
+        (w, h), original, points = preview("--preview", str(self.dir / "big.png"))
+        self.assertEqual(original, (12000, 9000))
+        self.assertTrue(1 << 25 < w * h <= 1 << 26, (w, h))
+        self.assertEqual(len(points), w * h * 4)
+
+    def test_a_picture_that_is_a_program_is_not_run(self):
+        """PostScript under a picture's name: Pillow gave it to Ghostscript (in the sandbox), which ran it."""
+        (self.dir / "a.png").write_text("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\n(IT RAN) print flush\nshowpage\n")
+        for args in (("--preview", str(self.dir / "a.png")), ("jpg", str(self.dir / "a.png"))):
+            done = convert(*args)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(done.stdout, "")
+            self.assertIn("it isn't a picture this can read", done.stderr)
+
+    def test_a_cut_off_video_is_called_that(self):
+        ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2", "-c:v", "mpeg4", str(self.dir / "v.mp4"))
+        whole = (self.dir / "v.mp4").read_bytes()
+        (self.dir / "v.mp4").write_bytes(whole[:len(whole) // 2])
+        for question in (("--preview", "1"), ("--play-frames", "0", "1", "200", "200"), ("--play-sound", "0", "1")):
+            done = subprocess.run([sys.executable, str(SCRIPT), question[0], str(self.dir / "v.mp4"), *question[1:]], env=ENV,
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(done.stderr.strip(), ("nizho-convert: the video looks damaged or cut short",
+                                                "nizho-convert: its picture size could not be read"))
+
+    def test_what_is_not_a_picture_is_refused_with_a_plain_reason(self):
+        (self.dir / "a.png").write_text("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>")
+        (self.dir / "b.svg").write_text("<svg/>")
+        for name, why in (("a.png", "it isn't a picture this can read"), ("b.svg", "this works on pictures (and video frames)"),
+                          ("gone.png", "")):
+            done = subprocess.run([sys.executable, str(SCRIPT), "--preview", str(self.dir / name)], env=ENV, capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout), (1, ""), name)
+            self.assertIn(why, done.stderr)
+            self.assertNotIn("Traceback", done.stderr)
+
+    def test_a_preview_that_is_stopped_leaves_no_folder(self):
+        import signal
+        import time
+        slow = self.dir / "bin"
+        slow.mkdir()
+        (slow / "bwrap").write_text("#!/bin/sh\nexec sleep 60\n")
+        (slow / "bwrap").chmod(0o755)
+        (self.dir / "a.png").write_bytes(b"x")
+        folder = self.dir / "tmp"
+        folder.mkdir()
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--preview", str(self.dir / "a.png")],
+                                env=dict(ENV, TMPDIR=str(folder), PATH=f"{slow}:{os.environ['PATH']}"))
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not list(folder.glob("nizho-convert-*")):   # Python tries the folder out first
+            time.sleep(0.05)
+        self.assertTrue(list(folder.glob("nizho-convert-*")))
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        self.assertNotEqual(proc.wait(timeout=20), 0)
+        self.assertEqual(os.listdir(folder), [])
+
+
+class WorkFolderTest(unittest.TestCase):
+    """The hidden work folders: an old one goes, one that a run still works in never does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.mod = load_script()
+
+    def old(self, folder):
+        os.utime(folder, (0, 0))      # as after a computer slept for days in the middle of a run
+
+    def test_one_that_a_run_works_in_stays_however_old(self):
+        scratch = self.mod.new_work(self.dir)
+        (scratch / "half-made").write_text("x")
+        self.old(scratch)
+        self.mod.remove_old_work(self.dir)
+        self.assertTrue((scratch / "half-made").exists())
+
+    def test_one_that_another_program_works_in_stays_and_goes_once_it_has_ended(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1])\n"
+                "from importlib.machinery import SourceFileLoader\n"
+                "m = SourceFileLoader('c', sys.argv[2]).load_module()\n"
+                "from pathlib import Path\n"
+                "print(m.new_work(Path(sys.argv[3])), flush=True); time.sleep(60)\n")
+        run = subprocess.Popen([sys.executable, "-B", "-c", code, str(SCRIPT.parent), str(SCRIPT), str(self.dir)],
+                               stdout=subprocess.PIPE, text=True)
+        self.addCleanup(run.stdout.close)
+        self.addCleanup(run.wait)
+        self.addCleanup(run.kill)
+        scratch = Path(run.stdout.readline().strip())
+        self.old(scratch)
+        self.mod.remove_old_work(self.dir)
+        self.assertTrue(scratch.is_dir())
+        run.kill()
+        run.wait()
+        self.mod.remove_old_work(self.dir)
+        self.assertFalse(scratch.exists())
+
+    def test_every_hidden_work_folder_is_made_that_way(self):
+        self.assertEqual(SCRIPT.read_text().count('prefix=".nizho-convert-"'), 1)
+
+    def test_folders_that_are_finished_with_hold_nothing_open(self):
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(30):
+            shutil.rmtree(self.mod.new_work(self.dir))
+        self.assertLessEqual(len(os.listdir("/proc/self/fd")) - before, 1)
+
+    def test_a_reading_of_private_text_is_asked_to_stop_and_leaves_no_folder(self):
+        window = (SCRIPT.parent / "edit" / "main.cpp").read_text()
+        reading = window.split("Q_INVOKABLE void findPrivate()")[1].split("~Edit()")[0]
+        self.assertIn("p->terminate()", reading)
+        import signal
+        import time
+        slow = self.dir / "bin"
+        slow.mkdir()
+        (slow / "bwrap").write_text("#!/bin/sh\nexec sleep 60\n")
+        (slow / "bwrap").chmod(0o755)
+        (self.dir / "a.png").write_bytes(b"x")
+        folder = self.dir / "tmp"
+        folder.mkdir()
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--find-private", str(self.dir / "a.png")],
+                                env=dict(ENV, TMPDIR=str(folder), PATH=f"{slow}:{os.environ['PATH']}"),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not list(folder.glob("nizho-convert-*")):
+            time.sleep(0.05)
+        self.assertTrue(list(folder.glob("nizho-convert-*")))
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        self.assertNotEqual(proc.wait(timeout=20), 0)
+        self.assertEqual(os.listdir(folder), [])
 
 
 AV1_OK = "libaom-av1" in encoders()
@@ -2085,7 +2328,7 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         def hidden(home):
             with mock.patch.dict(os.environ, {"HOME": home}):
                 args = mod.sandbox_prefix("/tmp/scratch-for-test")
-            return {args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"} - {"/run", "/tmp", *mod.USER_DATA_DIRS}
+            return {args[i + 1] for i, a in enumerate(args) if a == "--tmpfs"} - {"/run", "/tmp", "/dev/shm", *mod.USER_DATA_DIRS}
 
         with tempfile.TemporaryDirectory() as d:
             real = os.path.join(d, "real-home")
@@ -2224,7 +2467,7 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         mod = load_script()
         base = self.home / ".cache" / "nizho-convert"
         base.mkdir(parents=True, mode=0o700)
-        old, new, other = base / ".nizho-convert-old", base / ".nizho-convert-new", base / "keep-me"
+        old, new, other = base / ".nizho-convert-oldwork1", base / ".nizho-convert-newwork1", base / "keep-me"
         for d in (old, new, other):
             d.mkdir()
             (d / "f").write_text("x")
@@ -2234,8 +2477,8 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         victim = Path(self.tmp.name) / "victim-dir"
         victim.mkdir()
         (victim / "f").write_text("x")
-        (base / ".nizho-convert-link").symlink_to(victim)
-        os.utime(base / ".nizho-convert-link", (long_ago, long_ago), follow_symlinks=False)
+        (base / ".nizho-convert-linkto_1").symlink_to(victim)
+        os.utime(base / ".nizho-convert-linkto_1", (long_ago, long_ago), follow_symlinks=False)
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
             mod.work_folder()
         self.assertFalse(old.exists())
@@ -2323,6 +2566,303 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         finally:
             (Path.home() / ".cache" / "nizho-convert-test-sentinel").unlink(missing_ok=True)
             shutil.rmtree(top, ignore_errors=True)
+
+
+def has_gio():
+    return subprocess.run([sys.executable, "-c", "from gi.repository import Gio"], capture_output=True).returncode == 0
+
+
+FAKE_SYSTEMD = """
+import json, sys
+from gi.repository import Gio, GLib
+XML = ("<node><interface name='org.freedesktop.systemd1.Manager'><method name='StartTransientUnit'>"
+       "<arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='a(sv)' direction='in'/>"
+       "<arg type='a(sa(sv))' direction='in'/><arg type='o' direction='out'/></method></interface></node>")
+def call(conn, sender, path, iface, method, args, inv):
+    name, mode, props, aux = args.unpack()
+    print(json.dumps({"name": name, "mode": mode, "props": dict(props)}), flush=True)
+    inv.return_value(GLib.Variant("(o)", ("/org/freedesktop/systemd1/job/1",)))
+def on_bus(conn, name):
+    conn.register_object("/org/freedesktop/systemd1", Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], call, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.systemd1", 0, on_bus, lambda *a: print("ready", flush=True), None)
+GLib.timeout_add_seconds(30, sys.exit)
+GLib.MainLoop().run()
+"""
+ASK_SYSTEMD = """
+import json, os, subprocess, sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+manager = subprocess.Popen([sys.executable, sys.argv[1]], stdout=subprocess.PIPE, text=True)
+assert manager.stdout.readline() == "ready\\n"
+loader = SourceFileLoader("nizho_convert", "SCRIPT")
+mod = module_from_spec(spec_from_loader("nizho_convert", loader))
+loader.exec_module(mod)
+mod.share_memory()
+said = json.loads(manager.stdout.readline())
+manager.kill()
+print(json.dumps(dict(said, pid=os.getpid())))
+"""
+
+
+@unittest.skipUnless(shutil.which("bwrap") and subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0,
+                     "needs a working bubblewrap")
+class BoxTest(unittest.TestCase):
+    """What a converter that a crafted file has taken over can do in the box."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.mod = load_script()
+
+    def inside(self, code):
+        done = subprocess.run(self.mod.sandbox_prefix(self.dir) + [sys.executable, "-I", "-c", code],
+                              capture_output=True, text=True, timeout=60)
+        return (done.stdout + done.stderr).strip()
+
+    @unittest.skipIf(os.geteuid() == 0, "the kernel does not count root's processes")
+    def test_a_converter_can_not_start_processes_without_end(self):
+        got = self.inside("import subprocess\nn = 0\ntry:\n    for n in range(900): subprocess.Popen(['sleep', '1'])\n"
+                          "    print('no limit')\nexcept OSError: print(n)")
+        self.assertRegex(got, r"^\d+$")
+        self.assertTrue(100 < int(got) <= self.mod.MAX_PROCESSES, got)
+
+    def test_memory_of_a_converter_is_limited_and_it_leaves_no_crash_dump(self):
+        got = self.inside("import resource as r; print(r.getrlimit(r.RLIMIT_CORE)[1], r.getrlimit(r.RLIMIT_DATA)[1])").split()
+        self.assertEqual(got[0], "0")
+        self.assertTrue(0 < int(got[1]) <= max(3 << 30, os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2), got)
+
+    def test_a_small_computer_still_gives_a_conversion_three_gigabytes(self):
+        # A 4K 10-bit video needs up to 2.9 GiB.
+        import resource
+        from unittest import mock
+        unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+        with mock.patch.object(self.mod.os, "sysconf", lambda name: 4096 if name == "SC_PAGE_SIZE" else (4 << 30) // 4096), \
+                mock.patch.object(self.mod.resource, "getrlimit", lambda kind: unlimited):
+            self.assertIn(f"ulimit -d {(3 << 30) // 1024} ", self.mod.box_limits()[2])
+
+    def test_a_video_that_needs_too_much_memory_is_not_called_damaged(self):
+        from unittest import mock
+        for line in ("x265 [error]: Memory allocation error", "Failed to allocate frame", "[h264] Cannot allocate memory"):
+            said = f"echo '{line}' >&2; echo 'Terminating thread with return code -1 (Invalid data found when processing input)' >&2; exit 1"
+            with mock.patch.object(self.mod, "boxed", lambda scratch, cmd: ["sh", "-c", said]), \
+                    self.assertRaises(RuntimeError) as failed:
+                self.mod.run_ffmpeg(self.dir, ["ffmpeg"], 1.0, None)
+            self.assertEqual(self.mod.explain(failed.exception),
+                             "this file needs more memory than one conversion may use on this computer", line)
+
+    def test_no_program_runs_without_an_end(self):
+        """gs and mat2 had no time limit, nor the picture workers: a file made to hang them kept them busy for ever."""
+        import time
+        from unittest import mock
+        for tool, job in (("gs", ("a.pdf", "smaller-pdf")), ("mat2", ("a.pdf", "clean")), ("pdftoppm", ("a.pdf", "png"))):
+            bin_dir = self.dir / f"bin-{tool}"
+            bin_dir.mkdir()
+            (bin_dir / tool).write_text("#!/bin/sh\nexec sleep 60\n")
+            (bin_dir / tool).chmod(0o755)
+            (self.dir / "a.pdf").write_bytes(b"%PDF-1.4")
+            began = time.monotonic()
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "NIZHO_CONVERT_UNSANDBOXED": "1",
+                                              "HOME": str(self.dir)}), \
+                    mock.patch.object(self.mod, "TOTAL_TIME", 1):
+                self.mod.start_clock()
+                with self.assertRaises(RuntimeError) as late:
+                    self.mod.convert_one(str(self.dir / job[0]), job[1])
+            self.assertEqual(str(late.exception), f"{tool} took too long and was stopped")
+            self.assertLess(time.monotonic() - began, 30)
+        self.mod.start_clock()
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith((".nizho-convert", "a "))], [])
+
+    def test_the_time_limit_counts_all_programs_of_one_file(self):
+        from unittest import mock
+        with mock.patch.object(self.mod, "TOTAL_TIME", 2):
+            self.mod.start_clock()
+            with self.assertRaises(RuntimeError) as late:
+                for _ in range(8):
+                    self.mod.run(self.dir, ["sleep", "0.5"], timeout=60)
+            self.assertIn("took too long", str(late.exception))
+        self.mod.start_clock()
+        self.mod.run(self.dir, ["sleep", "0.1"])                       # the next file starts with a full clock
+
+    def test_all_programs_together_have_one_memory_limit(self):
+        """The real busctl against a stand-in for systemd on a bus of its own: the message must be one that systemd
+        takes, for this process, and its limit must not undercut what one program may use."""
+        from unittest import mock
+        if not shutil.which("busctl") or not shutil.which("dbus-run-session") or not has_gio():
+            self.skipTest("needs busctl, dbus-run-session and python3-gobject")
+        runtime = self.dir / "run"
+        (runtime / "systemd").mkdir(parents=True)
+        (runtime / "systemd" / "private").touch()
+        (self.dir / "manager.py").write_text(FAKE_SYSTEMD)
+        (self.dir / "ask.py").write_text(ASK_SYSTEMD.replace("SCRIPT", str(SCRIPT)))
+        done = subprocess.run(["dbus-run-session", "--", sys.executable, str(self.dir / "ask.py"), str(self.dir / "manager.py")],
+                              env=dict(ENV, XDG_RUNTIME_DIR=str(runtime)), capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+        self.assertTrue(got["name"].endswith(".scope"))
+        self.assertEqual((got["mode"], got["props"]["PIDs"], got["props"]["OOMPolicy"]), ("fail", [got["pid"]], "continue"))
+        self.assertGreaterEqual(got["props"]["MemoryMax"], self.mod.process_memory())
+        self.assertLessEqual(got["props"]["MemoryMax"], self.mod.process_memory() + (1 << 30))
+        # Without a user session nothing is asked and nothing fails.
+        with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.dir)}), \
+                mock.patch.object(self.mod.subprocess, "run", side_effect=AssertionError("asked for a scope")):
+            self.mod.share_memory()
+        self.assertIsNone(self.mod.CGROUP[0])
+
+    def test_a_program_ended_for_the_memory_of_all_is_told_plainly(self):
+        events = self.dir / "memory.events"
+        events.write_text("low 0\nmax 9\noom 1\noom_kill 1\noom_group_kill 0\n")
+        self.mod.CGROUP[0] = self.dir
+        self.assertEqual(self.mod.programs_out_of_memory(), 1)
+        with self.assertRaises(RuntimeError) as old:                   # that one was an earlier file's
+            self.mod.run(self.dir, ["sh", "-c", "exit 1"])
+        self.assertEqual(str(old.exception), "sh failed")
+        with self.assertRaises(RuntimeError) as killed:
+            self.mod.run(self.dir, ["sh", "-c", f"echo oom_kill 2 > '{events}'; kill -9 $$"])
+        self.assertEqual(str(killed.exception), "this file needs more memory than one conversion may use on this computer")
+
+    def test_a_stopped_program_leaves_nothing_running(self):
+        with self.assertRaises(RuntimeError):
+            self.mod.run(self.dir, ["sh", "-c", "sleep 4321 & sleep 4321"], timeout=1)
+        left = subprocess.run(["pgrep", "-fx", "sleep 4321"], capture_output=True, text=True).stdout
+        self.assertEqual(left, "")
+
+    def test_a_flood_of_messages_is_not_kept_in_memory(self):
+        import resource
+        flood = "import sys\nfor _ in range(4000): sys.stderr.write('x' * 65535 + chr(10))\nsys.exit('the end')"
+        before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        with self.assertRaises(RuntimeError) as failed:
+            self.mod.run(self.dir, [sys.executable, "-I", "-c", flood])
+        self.assertEqual(str(failed.exception), "the end")
+        self.assertLess(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before, 100_000)   # KiB; the flood is 256 MB
+
+    def test_the_second_way_to_the_home_folders_is_hidden(self):
+        from unittest import mock
+        real = os.path.isdir
+        with mock.patch.object(os.path, "isdir", lambda p: p in ("/sysroot", "/var/log") or real(p)):
+            args = self.mod.sandbox_prefix(self.dir)
+        for folder in ("/sysroot", "/var/log"):
+            self.assertIn(("--tmpfs", folder), list(zip(args, args[1:])))
+
+    def test_the_environment_stays_outside(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"SOME_TOKEN": "secret-value", "LC_ALL": "C.UTF-8"}):
+            got = self.inside("import os; print(sorted(os.environ))")
+        self.assertNotIn("SOME_TOKEN", got)
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", got)
+        self.assertIn("LC_ALL", got)
+
+    def test_folders_in_memory_can_not_be_filled_without_end(self):
+        for folder in ("/tmp", "/dev/shm", "/run"):
+            got = self.inside(f"import os; v = os.statvfs({folder!r}); print(v.f_blocks * v.f_frsize)")
+            self.assertTrue(0 < int(got) <= 512 << 20, (folder, got))
+
+    def test_a_picture_from_the_box_is_not_decoded_outside_it(self):
+        from PIL import Image
+        from unittest import mock
+        see_through = Image.new("RGBA", (9, 9), (1, 2, 3, 0))
+        for name, im, extra, alpha in (("a", see_through, {}, True), ("b", see_through.convert("LA"), {}, True),
+                                       ("c", see_through.convert("RGB"), {}, False), ("d", Image.new("P", (9, 9)), {}, False),
+                                       ("e", Image.new("P", (9, 9)), {"transparency": 0}, True)):
+            p = self.dir / f"{name}.png"
+            im.save(p, **extra)
+            with mock.patch.object(Image, "open", side_effect=AssertionError("decoded outside the box")):
+                self.assertEqual(self.mod.has_alpha(p), alpha, name)
+        (self.dir / "link.png").symlink_to(self.dir / "a.png")
+        with self.assertRaises(OSError):
+            self.mod.has_alpha(self.dir / "link.png")
+
+    def test_a_missing_tool_is_still_named(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.mod.run(self.dir, ["nizho-no-such-tool"])
+        self.assertIn("nizho-no-such-tool: not found", str(caught.exception))
+        self.assertEqual(self.mod.explain(RuntimeError("box: line 1: exec: soffice: not found")),
+                         "the tool it needs (soffice) could not be found")
+
+
+@unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+class NothingLostTest(unittest.TestCase):
+    """Names, links and folders that made a copy fail, lack something, or reach the person's other files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def picture(self, path):
+        from PIL import Image
+        path.parent.mkdir(exist_ok=True)
+        Image.new("RGB", (64, 48), (200, 30, 30)).save(path)
+        return path
+
+    def ok(self, *args):
+        r = convert(*map(str, args))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_link_that_leads_nowhere_does_not_block_the_name(self):
+        p = self.picture(self.dir / "x.png")
+        (self.dir / "x.jpg").symlink_to("/nowhere/y")
+        self.ok("jpg", p)
+        self.assertTrue((self.dir / "x (1).jpg").is_file())
+
+    def test_the_longest_name_and_a_percent_sign_in_a_folder(self):
+        self.ok("rotate", self.picture(self.dir / ("a" * 251 + ".png")), "left")
+        self.assertEqual(len(list(self.dir.glob("a*.png"))), 2)
+        if shutil.which("ffmpeg"):
+            p = self.picture(self.dir / "100%done" / "y.png")
+            self.ok("avif", p)
+            p.unlink()
+            self.ok("png", p.with_suffix(".avif"))
+
+    def test_a_copy_of_a_private_file_is_private(self):
+        p = self.picture(self.dir / "id.png")
+        p.chmod(0o600)
+        self.ok("jpg", p)
+        self.ok("rotate", p, "left")
+        for made in set(self.dir.iterdir()) - {p}:
+            self.assertEqual(made.stat().st_mode & 0o077, 0, made.name)
+
+    def test_a_zip_holds_everything_or_is_not_made(self):
+        old = self.dir / "a.dat"
+        old.write_text("x")
+        os.utime(old, (0, 0))   # a ZIP knows no year before 1980
+        self.ok("zip", old)
+        if os.geteuid() == 0:
+            return
+        (self.dir / "f" / "locked").mkdir(parents=True)
+        (self.dir / "f" / "locked").chmod(0)
+        self.addCleanup((self.dir / "f" / "locked").chmod, 0o700)
+        r = convert("zip-all", str(self.dir / "f"), str(old))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the folder locked could not be read", r.stderr)
+
+    def test_an_archive_can_not_name_a_hidden_folder_or_link_beside_itself(self):
+        import tarfile, zipfile
+        with zipfile.ZipFile(self.dir / "photos.zip", "w") as z:
+            z.writestr(".bashrc.d/x", "echo")
+        (self.dir / "private.txt").write_text("P")
+        with tarfile.open(self.dir / "b.tar", "w") as t:
+            for name, kind, to in (("top", tarfile.DIRTYPE, ""), ("top/l", tarfile.SYMTYPE, "../private.txt")):
+                info = tarfile.TarInfo(name)
+                info.type, info.linkname, info.mode = kind, to, 0o755
+                t.addfile(info)
+        self.ok("extract", self.dir / "photos.zip")
+        self.ok("extract", self.dir / "b.tar")
+        self.assertFalse((self.dir / ".bashrc.d").exists())
+        self.assertTrue((self.dir / "photos" / ".bashrc.d" / "x").is_file())
+        self.assertFalse((self.dir / "b" / "top" / "l").exists(), "it does not lead to private.txt")
+
+    def test_work_a_killed_run_left_beside_the_file_goes_after_a_day(self):
+        import time
+        p = self.picture(self.dir / "x.png")
+        old, new = self.dir / ".nizho-convert-abcd_123", self.dir / ".nizho-convert-abcd_124"
+        for d in (old, new):
+            d.mkdir()
+            (d / "copy").write_text("x")
+        os.utime(old, (time.time() - 2 * 86400,) * 2)
+        self.ok("jpg", p)
+        self.assertFalse(old.exists())
+        self.assertTrue(new.exists())
 
 
 if __name__ == "__main__":

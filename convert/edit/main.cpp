@@ -3,7 +3,11 @@
 // trim, split or beep over parts of a sound or video.
 //   nizho-edit crop|redact|annotate|background|trim|split|bleep FILE
 // It only collects what you chose. The work is done by nizho-convert, which
-// runs it in the sandbox and never changes the original.
+// runs it in the sandbox and never changes the original. What the window shows of the
+// file is made there too (Boxed.h): nothing here opens it.
+
+#include "Boxed.h"
+#include "Player.h"
 
 #include <QDateTime>
 #include <QDesktopServices>
@@ -20,7 +24,6 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QGuiApplication>
-#include <QImageReader>
 #include <QProcess>
 #include <QIcon>
 #include <QPainter>
@@ -33,10 +36,11 @@
 #include <QImage>
 #include <QQuickWindow>
 #include <QStandardPaths>
-#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QUrl>
+
+#include <sys/stat.h>
 
 // Theme icons for the tool buttons, by name ("image://icon/draw-freehand"), as the wheel does.
 class IconProvider : public QQuickImageProvider
@@ -73,17 +77,34 @@ public:
     }
 };
 
+// The pictures the sandbox made, by name: "image://boxed/picture" and "image://boxed/wave".
+class BoxedProvider : public QQuickImageProvider
+{
+public:
+    BoxedProvider(const QImage &picture, const QImage &wave)
+        : QQuickImageProvider(QQuickImageProvider::Image), m_picture(picture), m_wave(wave) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &) override
+    {
+        const QImage &image = id == QLatin1String("wave") ? m_wave : m_picture;
+        if (size)
+            *size = image.size();
+        return image;
+    }
+
+private:
+    const QImage m_picture, m_wave;
+};
+
 class Edit : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QString tool MEMBER m_tool CONSTANT)
     Q_PROPERTY(QString fileName READ fileName CONSTANT)
-    Q_PROPERTY(QUrl fileUrl READ fileUrl CONSTANT)
+    Q_PROPERTY(QString filePath MEMBER m_file CONSTANT)
     Q_PROPERTY(qreal duration READ duration CONSTANT)
     Q_PROPERTY(bool isVideo READ isVideo CONSTANT)
     Q_PROPERTY(QUrl pictureUrl READ pictureUrl CONSTANT)
     Q_PROPERTY(QUrl waveUrl READ waveUrl CONSTANT)
-    Q_PROPERTY(bool hasFrame READ hasFrame CONSTANT)
     Q_PROPERTY(QVariantMap hidden READ hidden NOTIFY hiddenChanged)
     Q_PROPERTY(bool autoFind MEMBER m_autoFind CONSTANT)
     Q_PROPERTY(bool inspectorOpen READ inspectorOpen WRITE setInspectorOpen NOTIFY inspectorOpenChanged)
@@ -91,10 +112,10 @@ class Edit : public QObject
 public:
     QString m_tool;
     QString m_file;
+    QString m_seen;             // which state of the file the window shows: "SIZE:TIME"
     bool m_autoFind = false;    // "Find private text": Black out that starts by finding private text
-    QString m_frame;            // for a video: one frame, saved where m_tmp is
-    QString m_wave;             // for sound and video: the waveform, saved where m_tmp is
-    QTemporaryDir m_tmp;
+    Boxed::Picture m_picture;   // the picture itself, or one frame of the video
+    QImage m_wave;              // for sound and video: the waveform
     mutable qreal m_duration = -1;
     QVariantMap m_hidden;       // the hidden details mat2 finds, read once before the window shows
 
@@ -108,23 +129,15 @@ public:
     }
 
     // What the picture tools draw on: the picture itself, or a frame of the video.
-    QUrl pictureUrl() const { return m_frame.isEmpty() ? fileUrl() : QUrl::fromLocalFile(m_frame); }
-    QUrl waveUrl() const { return m_wave.isEmpty() ? QUrl() : QUrl::fromLocalFile(m_wave); }
-    bool hasFrame() const { return !m_frame.isEmpty(); }
+    QUrl pictureUrl() const { return hasPicture() ? QUrl(QStringLiteral("image://boxed/picture")) : QUrl(); }
+    QUrl waveUrl() const { return m_wave.isNull() ? QUrl() : QUrl(QStringLiteral("image://boxed/wave")); }
+    bool hasPicture() const { return !m_picture.image.isNull(); }
 
     // The sound drawn as a waveform, for the timeline. A file with no sound simply has none.
-    void grabWave()
+    void loadWave()
     {
-        if (!m_tmp.isValid())
-            return;
-        const QString out = m_tmp.filePath(QStringLiteral("wave.png"));
-        QProcess p;
-        p.start(QStringLiteral("nizho-convert"), {QStringLiteral("--waveform"), m_file, out,
-                                                 dark() ? QStringLiteral("1") : QStringLiteral("0")});
-        if (p.waitForFinished(60000) && p.exitCode() == 0 && QFileInfo(out).isFile())
-            m_wave = out;
+        m_wave = Boxed::picture({QStringLiteral("--waveform"), m_file, dark() ? QStringLiteral("1") : QStringLiteral("0")}).image;
     }
-    QString picturePath() const { return m_frame.isEmpty() ? m_file : m_frame; }
 
     // Length of a sound or video in seconds, asked of nizho-convert (sandboxed). 0 if unknown.
     qreal duration() const
@@ -142,20 +155,28 @@ public:
         return m_duration;
     }
 
-    // A frame a second in (or from the middle of a short clip), for cropping or covering a video.
-    bool grabFrame()
+    // The frame a video is shown with: a second in, or the middle of a short clip.
+    QStringList frameTime() const
     {
-        if (!m_tmp.isValid())
-            return false;
+        if (!isVideo())
+            return {};
         const qreal len = duration();
-        const qreal at = len > 0 ? qMin<qreal>(1.0, len / 2) : 0;
-        const QString out = m_tmp.filePath(QStringLiteral("frame.png"));
-        QProcess p;
-        p.start(QStringLiteral("nizho-convert"), {QStringLiteral("--frame"), m_file, QString::number(at, 'f', 3), out});
-        if (!p.waitForFinished(60000) || p.exitCode() != 0 || !QFileInfo(out).isFile())
-            return false;
-        m_frame = out;
-        return true;
+        return {QString::number(len > 0 ? qMin<qreal>(1.0, len / 2) : 0, 'f', 3)};
+    }
+
+    // Read before anything else is, so that a file replaced in between counts as changed.
+    void see()
+    {
+        struct stat info;
+        if (::stat(QFile::encodeName(m_file).constData(), &info) == 0)
+            m_seen = QStringLiteral("%1:%2").arg(qint64(info.st_size)).arg(qint64(info.st_mtim.tv_sec) * 1000000000 + info.st_mtim.tv_nsec);
+    }
+
+    // question: --preview tells the person when the file can't be shown, --poster does not.
+    bool loadPicture(const QString &question)
+    {
+        m_picture = Boxed::picture(QStringList{question, m_file} + frameTime());
+        return hasPicture();
     }
 
     // The inspector panel on the right: open or closed, remembered for next time.
@@ -220,10 +241,7 @@ public:
         });
         p->start(QStringLiteral("nizho-convert"), {QStringLiteral("--details"), m_file});
         // A reading that hangs is stopped after a minute; "finished" then clears "Checking…".
-        QTimer::singleShot(60000, p, [p] {
-            if (p->state() != QProcess::NotRunning)
-                p->kill();
-        });
+        QTimer::singleShot(60000, p, [p] { p->terminate(); });
     }
 
     // Saves a copy without them, next to the file (nizho-convert clean, the same as the menu entry).
@@ -245,7 +263,8 @@ public:
         QProcess::startDetached(QStringLiteral("dbus-send"),
                                 {"--session", "--dest=org.freedesktop.FileManager1", "--type=method_call",
                                  "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
-                                 "array:string:" + fileUrl().toString(QUrl::FullyEncoded), "string:"});
+                                 // (a comma would end the entry)
+                                 "array:string:" + fileUrl().toString(QUrl::FullyEncoded).replace(QLatin1Char(','), QLatin1String("%2C")), "string:"});
     }
 
     // Black out: ask nizho-convert to read the picture (OCR, in the sandbox) and suggest boxes over
@@ -274,10 +293,11 @@ public:
             }
             Q_EMIT privateFound(QJsonDocument::fromJson(out).array().toVariantList(), QString());
         });
-        p->start(QStringLiteral("nizho-convert"), {QStringLiteral("--find-private"), picturePath()});
-        QTimer::singleShot(120000, p, [p] {   // reading a picture never takes this long; stop it
-            if (p->state() != QProcess::NotRunning)
-                p->kill();
+        p->start(QStringLiteral("nizho-convert"), QStringList{QStringLiteral("--find-private"), m_file} + frameTime());
+        // Reading a picture never takes this long. Asked first, so that it removes its work folder.
+        QTimer::singleShot(120000, p, [p] {
+            p->terminate();
+            QTimer::singleShot(10000, p, &QProcess::kill);
         });
     }
 
@@ -286,8 +306,7 @@ public:
     {
         for (QProcess *p : findChildren<QProcess *>()) {
             p->disconnect();
-            p->kill();
-            p->waitForFinished(2000);
+            Boxed::stop(*p);
         }
     }
 
@@ -313,15 +332,7 @@ public:
     }
 
     // The picture's size after its rotation tag is applied: the size the tools work in.
-    Q_INVOKABLE QSize imageSize() const
-    {
-        QImageReader r(picturePath());
-        r.setAutoTransform(true);
-        QSize size = r.size();   // the size stored in the file, before its rotation tag
-        if (r.transformation() & QImageIOHandler::TransformationRotate90)
-            size.transpose();    // a sideways photo is shown, and edited, upright
-        return size;
-    }
+    Q_INVOKABLE QSize imageSize() const { return m_picture.original; }
 
     // Hand the choice to nizho-convert and close. args are plain strings, never a shell line.
     Q_INVOKABLE void apply(const QStringList &args)
@@ -340,7 +351,8 @@ public:
             }
             pass = {QLatin1Char('@') + f.fileName()};
         }
-        if (!QProcess::startDetached(QStringLiteral("nizho-convert"), QStringList{command} + QStringList{m_file} + pass)) {
+        if (!QProcess::startDetached(QStringLiteral("nizho-convert"),
+                                     QStringList{QStringLiteral("--as-seen"), m_seen, command, m_file} + pass)) {
             qCritical("nizho-edit: could not start nizho-convert");
             return;   // keep the window, so the work is not lost
         }
@@ -380,19 +392,19 @@ int main(int argc, char **argv)
     edit.m_tool = a[1];
     edit.m_file = QFileInfo(a[2]).absoluteFilePath();
     edit.m_autoFind = find;
+    edit.see();
     edit.duration();   // asked once, before the window is drawn, so no property read waits on it later
     edit.readHidden();
     const bool timeTool = edit.m_tool == QLatin1String("trim") || edit.m_tool == QLatin1String("split")
                           || edit.m_tool == QLatin1String("bleep");
-    if ((edit.m_tool == QLatin1String("crop") || edit.m_tool == QLatin1String("redact")) && edit.isVideo()
-        && !edit.grabFrame()) {
-        qCritical("nizho-edit: could not read a frame of %s", qPrintable(edit.fileName()));
+    if (!timeTool && !edit.loadPicture(QStringLiteral("--preview"))) {
+        qCritical("nizho-edit: %s could not be shown", qPrintable(edit.fileName()));
         return 1;
     }
     if (timeTool) {
-        edit.grabWave();
+        edit.loadWave();
         if (edit.isVideo())
-            edit.grabFrame();   // a poster for the details panel; the tool works without it
+            edit.loadPicture(QStringLiteral("--poster"));   // shown until it plays; the tool works without it
     }
 
     // Icons come from the desktop's theme; without one (a bare session), Breeze in the matching shade.
@@ -405,9 +417,11 @@ int main(int argc, char **argv)
     if (QIcon::themeName().isEmpty() || QIcon::themeName() == QLatin1String("hicolor"))
         QIcon::setThemeName(edit.dark() ? QStringLiteral("breeze-dark") : QStringLiteral("breeze"));
 
+    qmlRegisterType<Player>("org.nizho.edit", 1, 0, "Player");
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral(":/"));   // org.nizho.motion, compiled in (desktop/nizho-motion)
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
+    engine.addImageProvider(QStringLiteral("boxed"), new BoxedProvider(edit.m_picture.image, edit.m_wave));
     engine.rootContext()->setContextProperty(QStringLiteral("edit"), &edit);
     engine.load(QUrl(QStringLiteral("qrc:/Edit.qml")));
     auto *window = engine.rootObjects().isEmpty() ? nullptr
