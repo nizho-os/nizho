@@ -44,12 +44,14 @@ class GateTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def supply(self, name, kind, online=None):
+    def supply(self, name, kind, online=None, **more):
         d = self.ps / name
         d.mkdir(exist_ok=True)
         (d / "type").write_text(kind + "\n")
         if online is not None:
             (d / "online").write_text(f"{online}\n")
+        for key, value in more.items():
+            (d / key).write_text(f"{value}\n")
 
     def route(self, *rows):
         lines = [ROUTE_HEAD, "lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0\n"]
@@ -71,6 +73,7 @@ class GateTest(unittest.TestCase):
             "NIZHO_GATE_NMCLI": str(self.dir / "nmcli"),
             "NIZHO_GATE_DATE": str(self.dir / "date"),
             "NIZHO_GATE_STAMP": str(self.stamp),
+            "NIZHO_GATE_SET_UP": str(self.dir / "set-up"),
         }
         return subprocess.run(["sh", str(SCRIPT), arg], env=env, capture_output=True, text=True)
 
@@ -132,8 +135,93 @@ class GateTest(unittest.TestCase):
     def test_metered_with_old_stamp_runs(self):
         self.supply("AC", "Mains", 1)
         (self.dir / "metered").write_text("yes\n")
-        self.age(4 * DAY)
+        for age, code in ((4 * DAY, 1), (14 * DAY, 1), (14 * DAY + 1, 0)):
+            self.age(age)
+            self.assertEqual(self.run_gate().returncode, code, age)
+
+    def test_a_new_install_on_a_metered_network_waits_from_its_setup_on(self):
+        self.supply("AC", "Mains", 1)
+        (self.dir / "metered").write_text("yes\n")
+        self.assertEqual(self.run_gate().returncode, 0, "no time to count from")
+        set_up = self.dir / "set-up"
+        set_up.touch()
+        for age, code in ((3600, 1), (14 * DAY, 1), (14 * DAY + 1, 0)):
+            os.utime(set_up, (NOW - age, NOW - age))
+            self.assertEqual(self.run_gate().returncode, code, age)
+        # The clock was years behind or ahead at the setup: that never holds updates back.
+        for wrong in (0, NOW + 1, NOW + 4000 * DAY):
+            os.utime(set_up, (wrong, wrong))
+            self.assertEqual(self.run_gate().returncode, 0, wrong)
+        # After the first download only that one counts, and an odd note counts as none.
+        os.utime(set_up, (NOW - 3600, NOW - 3600))
+        self.age(14 * DAY + 1)
         self.assertEqual(self.run_gate().returncode, 0)
+        self.stamp.write_text("hello\n")
+        self.assertEqual(self.run_gate().returncode, 0)
+        self.stamp.unlink()
+        (self.dir / "metered").write_text("no\n")
+        self.assertEqual(self.run_gate().returncode, 0, "not metered")
+
+    def test_a_low_battery_skips_however_old_the_last_download_is(self):
+        self.supply("AC", "Mains", 0)
+        for level, code in ((5, 1), (39, 1), (40, 0), (100, 0)):
+            self.supply("BAT0", "Battery", capacity=level)
+            for age in (4 * DAY, 400 * DAY):
+                self.age(age)
+                done = self.run_gate()
+                self.assertEqual(done.returncode, code, (level, age))
+                self.assertEqual("below 40 %" in done.stdout, code == 1)
+        self.supply("BAT0", "Battery", capacity=5)
+        self.stamp.unlink()
+        self.assertEqual(self.run_gate().returncode, 1, "no download yet")
+        self.supply("AC", "Mains", 1)
+        self.assertEqual(self.run_gate().returncode, 0, "the charger is in")
+
+    def test_a_level_that_cannot_be_read_does_not_block(self):
+        self.supply("AC", "Mains", 0)
+        self.age(4 * DAY)
+        for level in ("", "-1", "low", "99999999999999999999"):
+            self.supply("BAT0", "Battery", capacity=level)
+            self.assertEqual(self.run_gate().returncode, 0, level)
+
+    def test_two_batteries_count_together(self):
+        self.supply("AC", "Mains", 0)
+        self.age(4 * DAY)
+        for first, second, code in ((5, 90, 0), (45, 5, 1)):
+            self.supply("BAT0", "Battery", capacity=first)
+            self.supply("BAT1", "Battery", capacity=second)
+            self.assertEqual(self.run_gate().returncode, code, (first, second))
+
+    def test_the_battery_of_a_mouse_is_not_the_one_of_the_computer(self):
+        self.supply("hidpp_battery_0", "Battery", scope="Device", capacity=10)
+        self.age(10)
+        self.assertEqual(self.run_gate().returncode, 0, "a desktop")
+        self.supply("BAT0", "Battery", capacity=80)
+        self.supply("AC", "Mains", 0)
+        self.age(4 * DAY)
+        self.assertEqual(self.run_gate().returncode, 0, "a laptop at 80 %")
+
+    def test_the_gate_looks_after_a_meeting_and_a_click_never_asks_it(self):
+        root = SCRIPT.parent
+        unit = (root / "systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf").read_text()
+        self.assertEqual([l for l in unit.splitlines() if l.startswith("ExecCondition")],
+                         ["ExecCondition=+/usr/libexec/nizho-meeting-wait --hours 6", "ExecCondition=/usr/libexec/nizho-update-gate check"])
+        self.assertNotIn("update-gate", (root / "nizho-upgrade").read_text())
+
+    def test_the_words_name_the_numbers_of_the_gate(self):
+        script = SCRIPT.read_text()
+        self.assertIn(f"BATTERY_AGE={3 * DAY} ", script)
+        self.assertIn(f"METERED_AGE={14 * DAY} ", script)
+        self.assertIn("LEAST_CHARGE=40 ", script)
+        setup = script.split("NIZHO_GATE_SET_UP:-")[1].split("}")[0]
+        self.assertIn(f"touch {setup}\n", (SCRIPT.parent / "nizho-oobe-apply").read_text())
+        root = SCRIPT.parent.parent
+        self.assertIn("below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
+                      (root / "nizho-shell/nizho-settings/src/more.rs").read_text())
+        for name in ("PERFORMANCE.md", "CONTACTS.md"):
+            text = " ".join((root / "docs" / name).read_text().split())
+            for words in ("below 40 % charge", "under 3 days old", "under 14 days old"):
+                self.assertIn(words, text, name)
 
     def test_unknown_and_unmetered_values_run(self):
         self.supply("AC", "Mains", 1)

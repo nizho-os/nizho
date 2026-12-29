@@ -2,7 +2,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use nizho_shell_common::gestures;
 use nizho_shell_common::side_bar::{End, Item, SideBar};
-use nizho_update::status::{next_step, NextStep};
+use nizho_update::status::{next_step_with, NextStep};
 use libadwaita as adw;
 use adw::prelude::*;
 use std::process::Command;
@@ -1680,16 +1680,19 @@ fn page_updates() -> gtk4::Widget {
     let update_row = open_row.clone();
     b.connect_map(move |_| {
         let read = nizho_update::status::read_published_timed();
-        let step = read.as_ref().map_or(NextStep::Check, |r| next_step(&r.0, nizho_update::status::read_failed().as_ref(), false));
+        let step = read.as_ref().map_or(NextStep::Check, |r| next_step_with(&r.0, nizho_update::status::read_failed().as_ref(), nizho_update::status::read_left().as_ref(), false));
         next.set_label(step.words());
-        update_row.set_subtitle(match step {
+        let words = match step {
             // After "Previous version" in the start menu the other one is the newer one.
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued && r.0.other_is_newer()) => "The newer version starts after a restart. You are asked first.",
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued) => "The previous version starts after a restart. You are asked first.",
             NextStep::Restart => "A downloaded version takes over after a restart. You are asked first.",
             NextStep::Download => "Opens the Updates app, where you can download it.",
             NextStep::Check => "Opens the Updates app.",
-        });
+        };
+        // An older version comes when an update was taken back: said here too, before what the row does.
+        let older = read.as_ref().ok().filter(|_| step != NextStep::Check).and_then(|r| r.0.older.as_deref());
+        update_row.set_subtitle(&older.map_or(words.to_string(), |older| format!("{older} {words}")));
         versions.set_child(Some(&health::version_section(&read)));
     });
     add_all(&b, more::updates());
@@ -3243,10 +3246,13 @@ mod sidebar_tests {
         let page = page_updates();
         let window = gtk4::Window::builder().default_width(876).default_height(620).build();
         window.present();
-        for (json, want) in [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now"),
-                             (host(offered, "null"), "Download update"),
-                             (host(entry("1", "sha256:1"), "null"), "Check for updates")] {
+        for (json, want, record) in [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now", "{}"),
+                             (host(offered.clone(), "null"), "Download update", "{}"),
+                             // The one on offer is the one the person went back from: it is held back.
+                             (host(offered, "null"), "Check for updates", r#"{"left":{"digest":"sha256:2"}}"#),
+                             (host(entry("1", "sha256:1"), "null"), "Check for updates", "{}")] {
             std::fs::write(&file, json).unwrap();
+            std::fs::write(dir.join("none"), record).unwrap();
             // The page reads the status again each time it is shown.
             window.set_child(None::<&gtk4::Widget>);
             window.set_child(Some(&page));

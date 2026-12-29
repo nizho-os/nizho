@@ -71,7 +71,7 @@ pub enum Back {
     /// The version the person went back from is held back. `can_return`: it is on this computer, or the last check
     /// saw it on offer, so it can be taken again.
     Held { left: Left, can_return: bool },
-    /// A newer version is downloaded and waits for the restart: the held one will not come again.
+    /// Another version is downloaded and waits for the restart: the held one will not come again.
     Skipped(Left),
 }
 
@@ -140,7 +140,7 @@ pub fn back_words(status: &UpdateStatus, back: &Back) -> String {
             let check = if *can_return { "" } else { " To see if it is still offered, choose Check for updates." };
             format!("{} It is held back until a newer one comes.{check}", went(left))
         }
-        Back::Skipped(left) => format!("{} It is skipped now: a newer version is downloaded and takes over when you restart.", went(left)),
+        Back::Skipped(left) => format!("{} It is skipped now: another version is downloaded and takes over when you restart.", went(left)),
     }
 }
 
@@ -195,6 +195,14 @@ pub struct UpdateStatus {
     /// When the version in use and the previous one were built, as the images say it.
     pub running_built: Option<String>,
     pub previous_built: Option<String>,
+    /// What to say when the version that waits, or else the one on offer, was built before the one in use.
+    pub older: Option<String>,
+}
+
+/// An older version comes when a bad update was taken back. It is never passed off as a newer one.
+fn older_words(version: Option<&str>) -> String {
+    let version = version.map(|v| format!(": {v}")).unwrap_or_default();
+    format!("An older version is offered{version}. This can happen when an update was taken back.")
 }
 
 impl UpdateStatus {
@@ -222,8 +230,8 @@ pub enum Stopped {
     NeverLooked(i64),
     /// The update service last did its work then.
     NotLooking(i64),
-    /// It works, but the newest version it knows is that old.
-    NothingNew(i64),
+    /// It works, but the newest version it knows was built then, that many days ago.
+    NothingNew { built: i64, days: i64 },
 }
 
 /// What this computer knows about its own looking for updates. None is unknown.
@@ -235,33 +243,40 @@ pub struct Looked {
     pub status_written: Option<i64>,
 }
 
-/// A new version normally comes every week. After two weeks without one, or without looking for one, say so.
-const TOO_LONG: i64 = 14 * 24 * 3600;
+const DAY: i64 = 24 * 3600;
+
+/// On a metered network the update service waits 14 days by design (system/nizho-update-gate), after the
+/// last download or after the setup. A week more, then say so.
+const NOT_LOOKING: i64 = 21 * DAY;
+
+/// A new version normally comes every week. From this many days on without one, say so.
+const NOTHING_NEW: i64 = 30;
 
 /// 1 January 2026, before there was a Nizho: a time before it comes from a clock that was wrong.
 const FIRST_POSSIBLE: i64 = 1_767_225_600;
 
 /// Decided on this computer from what it knows itself; nothing is sent anywhere. Unknown and impossible times are no
 /// reason to warn, and a system that cannot be updated (the setup stick) is not behind.
-/// The age of the version alone says nothing: an installer can be older than two weeks. It counts only after the update
-/// service has looked, and until then the two weeks begin when the computer was set up.
+/// The age of the version alone says nothing: an installer can be older than a month. It counts only after the update
+/// service has looked, and until then the three weeks begin when the computer was set up.
 pub fn stopped(status: &UpdateStatus, looked: Looked, now: i64) -> Option<Stopped> {
     if status.read_only {
         return None;
     }
-    let old = |time: i64| now - time > TOO_LONG;
     let possible = |time: i64| (FIRST_POSSIBLE..=now).contains(&time);
     let Some(last_run) = looked.last_run else {
-        return looked.set_up.filter(|t| possible(*t) && old(*t)).map(Stopped::NeverLooked);
+        return looked.set_up.filter(|t| possible(*t) && now - t > NOT_LOOKING).map(Stopped::NeverLooked);
     };
     if !possible(last_run) {
         return None;
     }
-    if old(last_run) {
+    if now - last_run > NOT_LOOKING {
         return Some(Stopped::NotLooking(last_run));
     }
     let seen = looked.status_written.is_some_and(|written| written >= last_run);
-    status.newest_built.filter(|t| seen && possible(*t) && old(*t)).map(Stopped::NothingNew)
+    let built = status.newest_built.filter(|t| seen && possible(*t))?;
+    let days = (now - built) / DAY;
+    (days >= NOTHING_NEW).then_some(Stopped::NothingNew { built, days })
 }
 
 /// Where nizho-update-gate notes the time after each run of the update service that worked.
@@ -450,6 +465,27 @@ pub fn read_left() -> Option<Left> {
     parse_left_at(&read_record()?, start.as_deref().map(str::trim))
 }
 
+/// What to say when an update waited for the restart and the version from before still runs after it.
+pub const LOST: &str = "The last update was not applied at the restart. You still have the version you had before. \
+    Download it again and restart when it is ready.";
+
+/// The version in use when nizho-upgrade noted that ("lost" in its record).
+pub fn parse_lost(json: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(json).ok()?;
+    let lost = record.get("lost")?;
+    lost.get("digest")?.as_str()?;
+    lost.get("over")?.as_str().map(String::from)
+}
+
+/// Whether that is still so: the same version runs, and nothing waits for a restart.
+pub fn is_lost(status: &UpdateStatus, over: Option<&str>) -> bool {
+    over.is_some() && status.running_digest.as_deref() == over && !status.restart_needed && status.staged.is_none()
+}
+
+pub fn read_lost() -> Option<String> {
+    parse_lost(&read_record()?)
+}
+
 /// Where the status is read from: PUBLISHED, or the file named by NIZHO_BOOTC_STATUS (tests and
 /// previews only; the app runs unprivileged and only reads it).
 fn published_path() -> std::path::PathBuf {
@@ -506,7 +542,9 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
     let built = |entry: Option<&Entry>| entry.and_then(|e| e.image.as_ref()).and_then(|i| i.timestamp.clone());
     let (running_built, previous_built) = (built(Some(&booted)), built(status.rollback.as_ref()));
     let running_digest = running.clone();
-    let installed = booted.into();
+    let running_place = booted.image.as_ref().map(|i| i.image.image.clone());
+    let offered = booted.cached_update.clone();
+    let installed: Deployment = booted.into();
     let rollback_queued = status.rollback_queued.unwrap_or(host.spec.boot_order.as_deref() == Some("rollback"));
     if rollback_queued && status.rollback.is_none() {
         return Err("Rollback queued without a rollback deployment".into());
@@ -514,7 +552,26 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
     let next = if rollback_queued { status.rollback.as_ref() } else { status.staged.as_ref().filter(|s| !s.download_only) };
     let next_digest = next.and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
     let previous_digest = status.rollback.as_ref().and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
-    let staged: Option<Deployment> = status.staged.map(Into::into);
+    let older = |built: Option<&str>| match (built.and_then(seconds), running_built.as_deref().and_then(seconds)) {
+        (Some(built), Some(running)) => built < running,
+        _ => false,
+    };
+    // One from another place was chosen by hand with `bootc switch`.
+    let place = |d: &Entry| d.image.as_ref().map(|i| i.image.image.clone());
+    let older = match status.staged.as_ref() {
+        Some(entry) => entry.image.as_ref().filter(|i| older(i.timestamp.as_deref()) && place(entry) == running_place)
+            .map(|i| older_words(i.version.as_deref())),
+        None => offered.filter(|o| available.is_some() && older(o.get("timestamp").and_then(|t| t.as_str())))
+            .map(|o| older_words(o.get("version").and_then(|v| v.as_str()))),
+    };
+    let staged_digest = status.staged.as_ref().and_then(|e| e.image.as_ref()).and_then(|i| i.image_digest.clone());
+    let mut staged: Option<Deployment> = status.staged.map(Into::into);
+    // Two builds of one day have one number: then the number alone would look like the version in use.
+    if let Some(version) = staged.as_mut().filter(|_| staged_digest != running_digest).and_then(|s| s.version.as_mut()) {
+        if installed.version.as_ref() == Some(version) {
+            version.push_str(", another build");
+        }
+    }
     let restart_needed = rollback_queued || staged.as_ref().is_some_and(|s| !s.download_only);
     Ok(UpdateStatus {
         installed, staged, restart_needed, rollback_queued,
@@ -527,6 +584,7 @@ pub fn parse_status(json: &str) -> Result<UpdateStatus, String> {
         running_digest,
         running_built,
         previous_built,
+        older,
     })
 }
 
@@ -574,6 +632,50 @@ mod tests {
         assert!(read_published_at(&path, modified - std::time::Duration::from_secs(1)).is_err());
         std::fs::remove_file(&path).unwrap();
         assert!(read_published_at(&path, modified).is_err());
+    }
+    #[test]
+    fn an_older_version_on_offer_or_waiting_is_said_to_be_older() {
+        let words = "An older version is offered: 44.14. This can happen when an update was taken back.";
+        let mut h = host();
+        h["status"]["booted"]["image"]["timestamp"] = json!("2026-12-21T03:00:00Z");
+        for (built, older) in [("2026-12-14T03:00:00Z", Some(words)), ("2026-12-28T03:00:00Z", None)] {
+            h["status"]["staged"] = json!(null);
+            h["status"]["booted"]["cachedUpdate"] = json!({"imageDigest": "sha256:2", "version": "44.14", "timestamp": built});
+            let s = parse(h.clone());
+            assert_eq!(s.older.as_deref(), older, "{built}");
+            assert_eq!(next_step(&s, None, false), NextStep::Download, "it is the way back from a bad update");
+            h["status"]["staged"] = entry(json!("44.14"));
+            h["status"]["staged"]["image"]["timestamp"] = json!(built);
+            assert_eq!(parse(h.clone()).older.as_deref(), older, "{built}");
+            h["status"]["staged"]["image"]["image"]["image"] = json!("quay.io/example/other:latest");
+            assert_eq!(parse(h.clone()).older, None, "chosen by hand");
+        }
+    }
+    #[test]
+    fn a_lost_update_is_said_only_while_the_version_from_before_runs_and_nothing_waits() {
+        let over = parse_lost(r#"{"lost":{"digest":"sha256:456","version":"44.2","over":"sha256:123"}}"#);
+        assert_eq!(over.as_deref(), Some("sha256:123"));
+        for damaged in ["", "{}", r#"{"lost":"sha256:1"}"#, r#"{"lost":{"digest":"sha256:1"}}"#, r#"{"lost":{"over":"sha256:1"}}"#] {
+            assert_eq!(parse_lost(damaged), None, "{damaged}");
+        }
+        let mut h = host();
+        h["status"]["booted"]["image"]["imageDigest"] = json!("sha256:123");
+        h["status"]["staged"] = json!(null);
+        assert!(is_lost(&parse(h.clone()), over.as_deref()));
+        assert!(!is_lost(&parse(h.clone()), None));
+        assert!(!is_lost(&parse(h.clone()), Some("sha256:9")));
+        h["status"]["staged"] = entry(json!("44.2"));
+        assert!(!is_lost(&parse(h), over.as_deref()));
+    }
+    #[test]
+    fn two_builds_with_one_number_do_not_look_the_same() {
+        let mut h = host();
+        h["status"]["staged"] = entry(json!("44.1"));
+        assert_eq!(parse(h.clone()).staged.unwrap().version.as_deref(), Some("44.1"));
+        h["status"]["staged"]["image"]["imageDigest"] = json!("sha256:456");
+        assert_eq!(parse(h.clone()).staged.unwrap().version.as_deref(), Some("44.1, another build"));
+        h["status"]["staged"]["image"]["version"] = json!("44.2");
+        assert_eq!(parse(h).staged.unwrap().version.as_deref(), Some("44.2"));
     }
     #[test]
     fn installed_version_is_metadata_not_tag_and_no_update_is_inferred() {
@@ -833,7 +935,7 @@ mod tests {
         assert_eq!(state, Back::Skipped(left()));
         assert_eq!(state.button(), None);
         assert_eq!(back_words(&status, &state), "On 27 December 2026 you went back from the version built on 21 December 2026. \
-            It is skipped now: a newer version is downloaded and takes over when you restart.");
+            It is skipped now: another version is downloaded and takes over when you restart.");
         assert_eq!(next_step_with(&status, None, Some(&left()), false), NextStep::Restart);
         // Downloaded again by hand, or in use again: there is nothing left to say.
         v["status"]["staged"]["image"]["imageDigest"] = json!("sha256:new");
@@ -879,17 +981,17 @@ mod tests {
         assert_eq!(parse(v).newest_built, Some(1_799_641_049));
     }
     #[test]
-    fn a_new_install_from_an_old_installer_gets_its_two_weeks_to_look() {
+    fn a_new_install_from_an_old_installer_gets_its_three_weeks_to_look() {
         let (status, built) = from_the_installer();
         let set_up = built + 60 * DAY;
-        for (after, want) in [(0, None), (3600, None), (14 * DAY, None),
-                              (14 * DAY + 1, Some(Stopped::NeverLooked(set_up)))] {
+        for (after, want) in [(0, None), (3600, None), (15 * DAY, None), (21 * DAY, None),
+                              (21 * DAY + 1, Some(Stopped::NeverLooked(set_up)))] {
             let now = set_up + after;
             assert_eq!(stopped(&status, looked(set_up, None, now), now), want, "{after} s after setup");
         }
         // It has looked: the version from the installer is old, and that is all there is.
         let now = set_up + DAY;
-        assert_eq!(stopped(&status, looked(set_up, Some(now - 3600), now), now), Some(Stopped::NothingNew(built)));
+        assert_eq!(stopped(&status, looked(set_up, Some(now - 3600), now), now), Some(Stopped::NothingNew { built, days: 61 }));
         // Setup left no note: nothing is known about how long the computer has been here.
         assert_eq!(stopped(&status, Looked { status_written: Some(now), ..Looked::default() }, now), None);
     }
@@ -897,7 +999,7 @@ mod tests {
     fn a_run_the_status_does_not_show_yet_is_waited_for() {
         let (status, built) = from_the_installer();
         let now = built + 60 * DAY;
-        for (written, want) in [(Some(now - 120), None), (None, None), (Some(now - 60), Some(Stopped::NothingNew(built)))] {
+        for (written, want) in [(Some(now - 120), None), (None, None), (Some(now - 60), Some(Stopped::NothingNew { built, days: 60 }))] {
             let looked = Looked { set_up: Some(built), last_run: Some(now - 60), status_written: written };
             assert_eq!(stopped(&status, looked, now), want, "{written:?}");
         }
@@ -932,9 +1034,28 @@ mod tests {
         }
     }
     #[test]
+    fn it_does_not_go_silent_after_a_year() {
+        let (status, built) = from_the_installer();
+        for days in [365, 366, 11 * 366] {
+            let now = built + days * DAY;
+            assert_eq!(stopped(&status, looked(built, Some(now - 3600), now), now), Some(Stopped::NothingNew { built, days }));
+        }
+    }
+    #[test]
+    fn waiting_on_a_metered_network_is_not_called_a_fault() {
+        let gate = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../system/nizho-update-gate")).expect("the script");
+        assert!(gate.contains(&format!("METERED_AGE={} ", 14 * DAY)));
+        let (status, built) = from_the_installer();
+        for (since, want) in [(15 * DAY, false), (21 * DAY, false), (21 * DAY + 1, true)] {
+            let (last_run, now) = (built + DAY, built + DAY + since);
+            assert_eq!(stopped(&status, looked(built, Some(last_run), now), now) == Some(Stopped::NotLooking(last_run)), want, "{since}");
+        }
+    }
+    #[test]
     fn it_warns_when_nothing_new_came_and_not_a_moment_early() {
         let (status, built) = from_the_installer();
-        for (age, want) in [(14 * DAY, None), (14 * DAY + 1, Some(Stopped::NothingNew(built)))] {
+        for (age, want) in [(15 * DAY, None), (30 * DAY - 1, None), (30 * DAY, Some(Stopped::NothingNew { built, days: 30 })),
+                            (34 * DAY + 5, Some(Stopped::NothingNew { built, days: 34 }))] {
             let now = built + age;
             assert_eq!(stopped(&status, looked(built, Some(now - DAY), now), now), want);
         }

@@ -124,6 +124,19 @@ installed there). The limits themselves have not run on a Nizho image yet.
 New installs (the installer, the stick image, the ISO) and computers switched with `bootc switch`
 get the rule from the image's own `/etc`. The service is for computers whose `policy.json` differs.
 
+### What a signature does not say
+
+A good signature says that the image was signed with Nizho's key and was not changed after that. It does not say that
+the image is the newest one. An older signed version can be offered, and it is downloaded and used like any other.
+
+That is how a bad update is taken back: `latest` is set to an older version, and computers get that one. The same way is
+open to someone who controls the registry: they can offer an old signed version, with the faults it had. Nizho does
+not stop that. When the version offered was built before the one in use, Updates, Settings and the journal say "An
+older version is offered". The days come from the images; if one is missing, nothing is said.
+
+A version you went back from by hand is not downloaded again by itself while it is the one on offer. Another version is,
+also an older one. All of this was tested with stand-ins for bootc, not in a VM.
+
 ### Updates, going back a version, and where the stamp is
 
 Each installed version has its own `/etc`. `/var` is one folder for all of them. This is how

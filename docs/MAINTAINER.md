@@ -158,8 +158,8 @@ What there is instead:
 
 - **Before publishing:** the start test lets the new version download and start one more update. A version with a broken updater
   is not published.
-- **On each computer:** the Updates app shows a line when no automatic check for updates has worked for two weeks, or
-  when the checks work but the newest version they found is older than that. Only a person who opens the app sees it, and nothing
+- **On each computer:** the Updates app shows a line when no automatic check for updates has worked for three weeks
+  (on a new computer: since its setup), or when the checks work but the newest version they found is 30 days old or older. Only a person who opens the app sees it, and nothing
   is sent.
 - **From people:** a report that updates stopped. Take one such report seriously: others may have the same and not write.
   Publishing a repair does not reach a computer whose updater is broken. Its owner has to

@@ -2,27 +2,34 @@
 # Nizho: decide whether the background update download may run now.
 #   nizho-update-gate check   exit 0 = run; exit 1 = skip (systemd ExecCondition: a clean skip)
 #   nizho-update-gate stamp   record "the last update download succeeded just now"
-# Runs on AC power and on an unmetered network: always. On battery, or on a metered network:
-# only when the last successful download is more than 3 days old (or never recorded).
+# Runs on AC power and on an unmetered network: always. On battery: only at 40 % or more, and only when the last
+# successful download is more than 3 days old (or never recorded). On a metered network: only when it is more than
+# 14 days old; before the first download the 14 days count from the end of the first setup. "Download update" in the Updates app does not ask here: it always starts.
+# Asked once, right before the download. A download that runs is not stopped: bootc has no pause, and stopping it
+# throws the part away that it is fetching.
 # Anything this script cannot tell (no battery, no NetworkManager, no default route, no
 # or odd stamp, clock earlier than the stamp) counts as "allowed": it never blocks updates
 # for a reason it cannot show.
-# Test overrides (env): NIZHO_GATE_PS, NIZHO_GATE_ROUTE, NIZHO_GATE_NMCLI, NIZHO_GATE_STAMP,
+# Test overrides (env): NIZHO_GATE_SET_UP, NIZHO_GATE_PS, NIZHO_GATE_ROUTE, NIZHO_GATE_NMCLI, NIZHO_GATE_STAMP,
 # NIZHO_GATE_DATE.
 PS=${NIZHO_GATE_PS:-/sys/class/power_supply}
 ROUTE=${NIZHO_GATE_ROUTE:-/proc/net/route}
 NMCLI=${NIZHO_GATE_NMCLI:-nmcli}
 STAMP=${NIZHO_GATE_STAMP:-/var/lib/nizho-update/last-success}
 DATE=${NIZHO_GATE_DATE:-date}
-MAX_AGE=259200 # 3 days
+SET_UP=${NIZHO_GATE_SET_UP:-/var/lib/nizho-firstboot-done}
+BATTERY_AGE=259200  # 3 days
+METERED_AGE=1209600 # 14 days
+LEAST_CHARGE=40     # percent
 
 now() { "$DATE" +%s 2>/dev/null; }
 
-# Prints "battery" only when a battery exists and no mains/USB supply reports online.
+# True when the computer has a battery of its own and no mains/USB supply reports online.
 on_battery() {
     have_battery=no
     for d in "$PS"/*; do
         [ -r "$d/type" ] || continue
+        its_own "$d" || continue
         read -r t < "$d/type" || continue
         case "$t" in
         Battery) have_battery=yes ;;
@@ -35,6 +42,31 @@ on_battery() {
         esac
     done
     [ "$have_battery" = yes ]
+}
+
+# The battery of a wireless mouse or a headset is in the same folder, and says so.
+its_own() {
+    [ -r "$1/scope" ] || return 0
+    read -r scope < "$1/scope" || return 0
+    [ "$scope" != Device ]
+}
+
+# True only when a level can be read. With two batteries it is the middle of both: many laptops empty one first.
+low_battery() {
+    sum=0
+    count=0
+    for d in "$PS"/*; do
+        [ -r "$d/type" ] || continue
+        [ -r "$d/capacity" ] || continue
+        its_own "$d" || continue
+        read -r t < "$d/type" || continue
+        [ "$t" = Battery ] || continue
+        read -r level < "$d/capacity" || continue
+        case "$level" in '' | *[!0-9]* | ????*) continue ;; esac
+        sum=$((sum + level))
+        count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] && [ "$sum" -lt $((LEAST_CHARGE * count)) ]
 }
 
 # The device of the default route with the lowest metric, from /proc/net/route.
@@ -64,20 +96,44 @@ is_metered() {
     return 1
 }
 
+# stale SECONDS: the last download that worked is older than that.
 stale() {
     [ -r "$STAMP" ] || return 0
     read -r last < "$STAMP" || return 0
+    older_than "$1" "$last"
+}
+
+# new_here SECONDS: nothing was ever downloaded, and the setup ended less than that ago. Without that time, or with one
+# that lies ahead (the clock was wrong then), it is not new.
+new_here() {
+    [ ! -e "$STAMP" ] || return 1
+    last=$(stat -c %Y "$SET_UP" 2>/dev/null) || return 1
+    ! older_than "$1" "$last"
+}
+
+# older_than SECONDS TIME: also when that time is no number or lies ahead.
+older_than() {
+    last=$2
     case "$last" in '' | *[!0-9]*) return 0 ;; esac
     n=$(now)
     case "$n" in '' | *[!0-9]*) return 0 ;; esac
     [ "$n" -lt "$last" ] && return 0
-    [ $((n - last)) -gt "$MAX_AGE" ]
+    [ $((n - last)) -gt "$1" ]
 }
 
 case "$1" in
 check)
-    if { on_battery || is_metered; } && ! stale; then
-        echo "nizho-update-gate: on battery or a metered network, last update download is under 3 days old; skipping this run"
+    if on_battery; then
+        if low_battery; then
+            echo "nizho-update-gate: on battery below $LEAST_CHARGE %; skipping this run"
+            exit 1
+        elif ! stale "$BATTERY_AGE"; then
+            echo "nizho-update-gate: on battery, last update download is under 3 days old; skipping this run"
+            exit 1
+        fi
+    fi
+    if { new_here "$METERED_AGE" || ! stale "$METERED_AGE"; } && is_metered; then
+        echo "nizho-update-gate: on a metered network, last update download or the setup is under 14 days old; skipping this run"
         exit 1
     fi
     exit 0

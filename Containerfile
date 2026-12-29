@@ -410,8 +410,8 @@ COPY system/NetworkManager/10-nizho-no-dhcp-hostname.conf /usr/lib/NetworkManage
 # The identifier in DHCPv6 requests is made from the card's current (made-up) address instead of the
 # machine ID, so it is not the same on every network (the file quotes the source and says what changes).
 COPY system/NetworkManager/11-nizho-dhcp6-id.conf /usr/lib/NetworkManager/conf.d/11-nizho-dhcp6-id.conf
-# Gentler background updates: idle priority, skipped on battery or a metered network unless
-# the last successful download is over 3 days old (system/nizho-update-gate).
+# Gentler background updates: idle priority; skipped below 40 % battery, on battery for up to 3 days and on a
+# metered network for up to 14 days after the last download (system/nizho-update-gate).
 COPY system/nizho-update-gate /usr/libexec/nizho-update-gate
 COPY system/systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf
 # Nizho's own greenboot checks. required.d: the login screen and the privacy daemon

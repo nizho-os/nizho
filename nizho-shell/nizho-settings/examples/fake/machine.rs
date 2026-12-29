@@ -35,12 +35,13 @@ impl crate::overview::Machine for Machine {
             available: None,
             next_digest: None,
             previous_digest: None,
-            newest_built: None, running_digest: None, running_built: None, previous_built: None,
+            newest_built: None, running_digest: None, running_built: None, previous_built: None, older: None,
         };
         let day = now_secs() - 86_400;
         crate::overview::Computer {
             updates: Some(Ok((status, std::time::SystemTime::now() - std::time::Duration::from_secs(1800)))),
             failed: None,
+            left: None,
             apps: crate::app_update::parse_record(&format!("time={day}\nresult=updated\ncount=3\n")),
             battery: (self.view != "desktop").then(|| crate::overview::Battery {
                 percent: Some(72.0), state: 2, to_empty: 11_400, to_full: 0, capacity: Some(91.0), limit: Some(80),

@@ -136,7 +136,10 @@ class MeetingWaitTest(unittest.TestCase):
     def test_only_the_update_download_has_the_limit(self):
         gate = SCRIPT.parent / "systemd" / "meeting-gate"
         update = (gate / "50-nizho-meeting-update.conf").read_text()
-        self.assertIn("ExecStartPre=+/usr/libexec/nizho-meeting-wait --hours 6\n", update)
+        # The download unit waits once, with the limit: a second wait would add to the six hours, or have no end.
+        download = update + (gate.parent / "bootc-fetch-apply-updates.service.d" / "20-nizho-update-gate.conf").read_text()
+        self.assertEqual([l for l in download.splitlines() if l.startswith("Exec") and "nizho-meeting-wait" in l],
+                         ["ExecCondition=+/usr/libexec/nizho-meeting-wait --hours 6"])
         self.assertIn("TimeoutStartSec=infinity", update, "the wait is not a failure of the download")
         self.assertIn("ExecStartPre=+/usr/libexec/nizho-meeting-wait\n", (gate / "50-nizho-meeting.conf").read_text())
         containerfile = (SCRIPT.parent.parent / "Containerfile").read_text()

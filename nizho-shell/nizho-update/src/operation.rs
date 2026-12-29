@@ -27,6 +27,13 @@ pub const HELD: &str = "nizho-upgrade: held the version that did not finish star
 /// The line the helper prints when the only newer version is the one the person went back from.
 pub const HELD_LEFT: &str = "nizho-upgrade: held the version you went back from";
 
+/// How the helper's line begins when the version offered was built before the one in use. The version and why follow.
+pub const OLDER: &str = "nizho-upgrade: an older version is offered";
+/// The line the helper prints when bootc found the version that is in use already.
+pub const IN_USE: &str = "nizho-upgrade: the version offered is the one in use";
+/// The lines the helper prints when the downloaded version was taken back: it is removed, or that did not work.
+pub const TAKEN_BACK: &str = "nizho-upgrade: the version waiting for the restart is not offered any more. It is taken away.";
+pub const STILL_WAITS: &str = "nizho-upgrade: it could not be taken away. It starts at the next restart.";
 /// The lines the helper prints after `rollback` and `again`: the version in use was kept, the left one was chosen
 /// again, or it was already as asked.
 pub const KEPT: &str = "nizho-upgrade: the version in use starts from now on";
@@ -183,6 +190,19 @@ pub fn with_waiting(result: &'static str, waiting: bool) -> &'static str {
     if waiting && [NOT_FOUND, NOT_DOWNLOADED].contains(&result) { ALREADY_HERE } else { result }
 }
 
+/// An older version is not called an update: the helper's own sentence comes first.
+pub fn with_older(result: &str, output: &str) -> String {
+    let said = output.lines().find_map(|line| line.strip_prefix(OLDER)).map(|rest| format!("An older version is offered{rest}"));
+    match (said, result) {
+        (Some(said), NEWER) => format!("{said} Choose Download update to get it."),
+        (Some(said), DOWNLOADED) => format!("{said} It is downloaded and takes over when you restart."),
+        _ => result.into(),
+    }
+}
+/// For bootc nothing is new when it has downloaded that version before, also when it was not applied at the restart.
+pub fn with_lost(result: String, lost: bool) -> String {
+    if lost && result == NOT_FOUND { nizho_update::status::LOST.into() } else { result }
+}
 /// Whether this ending said that there is something newer to download.
 pub fn offers_update(result: &str) -> bool {
     result == NEWER
@@ -203,12 +223,14 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
             _ if version_chosen && output.contains(KEPT) => KEPT_THIS,
             _ if version_chosen && output.contains(AGAIN) => USED_AGAIN,
             Operation::Rollback | Operation::Keep => WENT_BACK,
+            _ if output.contains(TAKEN_BACK) => "The downloaded version was taken back, so it was removed. You keep the version in use.",
             _ if output.contains(HELD_LEFT) && operation == Operation::Check =>
                 "The newest version is the one you went back from. A later one downloads as usual.",
             _ if output.contains(HELD_LEFT) => "Not downloaded: the only newer version is the one you went back from.",
             _ if output.contains(HELD) && operation == Operation::Check =>
                 "The newest version is the one that did not finish starting. A later one downloads as usual.",
             _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not finish starting.",
+            Operation::Check if output.contains(IN_USE) => NOT_FOUND,
             Operation::Check if has(&["update available for", "availableupdate"]) => NEWER,
             Operation::Check if nothing => NOT_FOUND,
             Operation::Check => "The check finished. The details below show what it found.",
@@ -222,9 +244,11 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
         "Nothing was changed. Nizho's helper is missing or could not be started."
     } else if matches!(code, Some(126 | 127)) {
         "Nothing was changed. This needs an administrator's password."
+    } else if output.contains(STILL_WAITS) {
+        "The downloaded version was taken back, but it could not be removed. It starts at the next restart."
     } else if output.contains(BUSY) {
         "This is already running. Try again when it has finished."
-    } else if has(&["no space left"]) {
+    } else if has(&["no space left", "insufficient free space"]) {
         "There is not enough free disk space. Free some space, then try again."
     } else if has(&["no such host", "dial tcp", "connection refused", "connection reset", "network is unreachable",
                     "i/o timeout", "timed out", "name resolution", "could not resolve", "error sending request"]) {
@@ -298,6 +322,37 @@ mod tests {
         assert_eq!(outcome(Operation::Upgrade, Some(0), HELD_LEFT), "Not downloaded: the only newer version is the one you went back from.");
     }
 
+    #[test]
+    fn a_downloaded_version_that_was_taken_back_is_not_said_to_take_over() {
+        let gone = format!("No update available.\n{TAKEN_BACK}\n");
+        // The published status can still show it as waiting.
+        let said = with_waiting(outcome(Operation::Upgrade, Some(0), &gone), true);
+        assert_eq!(said, "The downloaded version was taken back, so it was removed. You keep the version in use.");
+        assert_eq!(outcome(Operation::Upgrade, Some(0), &format!("{HELD_LEFT}\n{TAKEN_BACK}\n")), said, "also when the one offered is held");
+        assert_eq!(outcome(Operation::Upgrade, Some(1), &format!("{gone}{STILL_WAITS}\n")),
+                   "The downloaded version was taken back, but it could not be removed. It starts at the next restart.");
+    }
+    #[test]
+    fn bootc_refusing_for_lack_of_space_is_said_in_plain_words() {
+        // check_disk_space_inner in bootc 1.17.6, before the download.
+        let said = outcome(Operation::Upgrade, Some(1), "error: Upgrading: Insufficient free space for ghcr.io/nizho-os/nizho:latest (available: 1.2 GB required: 2.3 GB)");
+        assert_eq!(said, "There is not enough free disk space. Free some space, then try again.");
+    }
+    #[test]
+    fn an_older_version_is_offered_and_never_called_an_update() {
+        let line = format!("{OLDER}: 44.14. This can happen when an update was taken back.");
+        let end = |op, out: String| { let r = outcome(op, Some(0), &out); (offers_update(r), with_older(r, &out)) };
+        let (offered, said) = end(Operation::Check, format!("Update available for: docker://x\n{line}\n"));
+        assert!(offered);
+        assert_eq!(said, "An older version is offered: 44.14. This can happen when an update was taken back. Choose Download update to get it.");
+        let (_, said) = end(Operation::Upgrade, format!("Queued for next boot: x\n{line}\n"));
+        assert_eq!(said, "An older version is offered: 44.14. This can happen when an update was taken back. It is downloaded and takes over when you restart.");
+        assert_eq!(end(Operation::Check, "Update available for: docker://x\n".into()).1, NEWER);
+        assert_eq!(end(Operation::Check, format!("Update available for: docker://x\n{IN_USE}\n")), (false, NOT_FOUND.into()));
+        assert_eq!(with_lost(NOT_FOUND.into(), true), nizho_update::status::LOST);
+        assert_eq!((with_lost(NOT_FOUND.into(), false), with_lost(DOWNLOADED.into(), true)), (NOT_FOUND.into(), DOWNLOADED.into()));
+        assert_eq!(end(Operation::Check, format!("{HELD_LEFT}\n")).1, "The newest version is the one you went back from. A later one downloads as usual.");
+    }
     #[test]
     fn a_download_is_refused_only_when_space_is_clearly_short() {
         assert_eq!(MIN_FREE_FOR_UPDATE, 3 * GIB);

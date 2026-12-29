@@ -27,6 +27,7 @@ if [ "$1" = status ]; then
   while IFS= read -r l; do printf '%s\\n' "$l"; done < "$FAKE_DIR/status.json"
   exit 0
 fi
+[ "$1" != cleanup ] || exit "${FAKE_CLEANUP:-0}"
 exit "${FAKE_EXIT:-0}"
 """
 BOOTC = """#!/bin/sh
@@ -37,6 +38,7 @@ if [ "$1" = status ]; then
   exit 0
 fi
 if [ "$2" = --check ] && [ -e "$FAKE_DIR/check.txt" ]; then cat "$FAKE_DIR/check.txt"; fi
+if [ "$1" = upgrade ] && [ "$2" != --check ]; then printf '%s' "$FAKE_SAYS"; fi
 if [ "$1" = rollback ] && [ -e "$FAKE_DIR/state/record.json" ]; then cp "$FAKE_DIR/state/record.json" "$FAKE_DIR/record-at-rollback.json"; fi
 exit "${FAKE_EXIT:-0}"
 """
@@ -186,7 +188,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotIn("bootc upgrade", text.replace("//", "\n"))
         # Every line of the helper that the app reads is one the helper really prints.
         lines = re.findall(r'pub const [A-Z_]+: &str = "(nizho-upgrade: [^"]+)";', text)
-        self.assertEqual(len(lines), 8, lines)
+        self.assertEqual(len(lines), 12, lines)
         for line in lines:
             self.assertIn('"' + line, SCRIPT.read_text(), line)
 
@@ -731,13 +733,62 @@ class FailedUpdateTest(unittest.TestCase):
         self.run_helper("record")
         self.assertEqual(self.record(), {})
 
-    def test_an_update_that_was_never_applied_is_not_a_failure(self):
+    def lose_update(self):
+        """NEW waited for the restart, and after it OLD still runs and NEW is not the other version either."""
         self.start("one")
-        self.bootc(OLD, staged=NEW)
+        self.bootc(OLD, staged=NEW, rollback=NEWER)
         self.run_helper("record")
         self.start("two")
         self.bootc(OLD, rollback=NEWER)
         self.run_helper("record")
+
+    def test_an_update_that_was_never_applied_is_lost_and_not_a_failure(self):
+        self.lose_update()
+        self.assertEqual({key: (one["digest"], one["over"]) for key, one in self.record().items()}, {"lost": (NEW, OLD)})
+        self.run_helper("record-good")                       # this start was fine, but the update is still missing
+        self.assertEqual(sorted(self.record()), ["lost"])
+        self.start("three")
+        self.run_helper("record")
+        self.assertEqual(sorted(self.record()), ["lost"])
+        self.bootc(OLD, staged=NEW, rollback=NEWER)          # downloaded again
+        self.run_helper("record")
+        self.assertEqual(sorted(self.record()), ["pending"])
+        self.start("four")
+        self.bootc(NEW, rollback=OLD)
+        self.run_helper("record")
+        self.run_helper("record-good")
+        self.assertEqual(self.record(), {})
+
+    def test_an_update_is_lost_only_when_the_record_proves_it(self):
+        def restart(**after):
+            self.start("two")
+            self.bootc(**after)
+            self.run_helper("record")
+            self.assertNotIn("lost", self.record(), after)
+        # Removed before the restart, or set to wait.
+        for left in ({}, {"staged": {**image(NEW), "downloadOnly": True}}):
+            self.start("one")
+            self.bootc(OLD, staged=NEW)
+            self.run_helper("record")
+            (self.dir / "bootc.json").write_text(json.dumps({"status": {"booted": image(OLD), **left}}))
+            self.run_helper("record")
+            self.assertNotIn("lost", self.record())
+            restart(booted=OLD)
+        # Another version than the one from before runs, or the update is there and did not finish starting.
+        for after in ({"booted": NEWER}, {"booted": OLD, "rollback": NEW}):
+            self.start("one")
+            self.bootc(OLD, staged=NEW)
+            self.run_helper("record")
+            restart(**after)
+        # A record from before this was noted.
+        (self.dir / "state/record.json").write_text(json.dumps({"pending": {"digest": NEW, "boot_id": "one"}}))
+        restart(booted=OLD)
+
+    def test_a_download_that_worked_ends_the_note_about_a_lost_one(self):
+        self.lose_update()
+        self.assertEqual(self.run_helper("upgrade", FAKE_EXIT="1").returncode, 1)
+        self.assertEqual(sorted(self.record()), ["lost"])
+        self.run_helper("upgrade", "--quiet")                # `latest` was put back to the one in use: nothing to take
         self.assertEqual(self.record(), {})
 
     def test_the_same_start_never_marks_a_failure(self):
@@ -1104,6 +1155,246 @@ exit \"${{FAKE_EXIT"""))
                 self.assertIn("Nothing was changed", result.stdout)
         self.assertEqual(self.runs(), [])
 
+    AN_OLDER = "nizho-upgrade: an older version is offered: 44.2. This can happen when an update was taken back."
+
+    def download(self, status, *words):
+        """What `bootc upgrade` does to the status, then the helper. `status` is what self.bootc takes."""
+        now = (self.dir / "bootc.json").read_text()
+        self.bootc(**status)
+        (self.dir / "after.json").write_text((self.dir / "bootc.json").read_text())
+        (self.dir / "bootc.json").write_text(now)
+        (self.dir / "bootc").write_text(BOOTC.replace("exit \"${FAKE_EXIT", """if [ "$1" = upgrade ] && [ "$2" != --check ]; then
+  cp "$FAKE_DIR/after.json" "$FAKE_DIR/bootc.json"
+fi
+exit \"${FAKE_EXIT"""))
+        self.log.write_text("")
+        return self.run_helper(*(words or ("upgrade", "--quiet")))
+
+    def test_an_update_that_was_taken_back_is_replaced_by_the_older_one_and_then_by_the_next(self):
+        """docs/RELEASE-GATE.md: NEW is bad and in use, `latest` is put back to OLD, and later NEWER comes."""
+        for here in (None, OLD):                            # OLD is still the previous version here, or not any more
+            with self.subTest(here=here):
+                self.start("one")
+                self.bootc(NEW, rollback=here)
+                self.offer(OLD)
+                result = self.download({"booted": NEW, "staged": OLD, "rollback": here})
+                self.assertEqual((result.returncode, self.runs()), (0, ["bootc upgrade --quiet"]))
+                self.assertIn(self.AN_OLDER, result.stdout)                 # the journal of the timer
+                self.assertEqual(self.record()["pending"]["digest"], OLD)   # it waits for the restart
+                self.assertEqual(self.runs().count("rpm-ostree cleanup --pending"), 0)
+                self.start("two")
+                self.bootc(OLD, rollback=NEW)
+                self.run_helper("record")
+                self.run_helper("record-good")
+                self.assertEqual(self.record(), {})                         # nothing failed and nothing is held
+                self.offer(NEWER)
+                result = self.download({"booted": OLD, "staged": NEWER, "rollback": NEW})
+                self.assertEqual((result.returncode, self.runs()), (0, ["bootc upgrade --quiet"]))
+                self.assertNotIn("older", result.stdout)
+                self.start("three")
+                self.bootc(NEWER, rollback=OLD)
+                self.run_helper("record")
+                self.run_helper("record-good")
+                self.assertEqual(self.record(), {})
+
+    NOTHING = "layers already present: 65\nNo update available.\n"       # bootc 1.17.6, cli.rs
+    CLEANUP = "rpm-ostree cleanup --pending"
+
+    def waits(self, staged=NEW, places=("x:latest", "x:latest"), **status):
+        """OLD runs. NEW is bad, was downloaded and waits for the restart. Then something happens to `latest`."""
+        self.start("one")
+        self.bootc(OLD, staged=staged)
+        self.place(places, **status)
+        self.run_helper("record")
+        self.log.write_text("")
+
+    def place(self, places, staged=(), **status):
+        text = json.loads((self.dir / "bootc.json").read_text())
+        for slot, place in zip(("booted", "staged"), places):
+            if text["status"][slot]:
+                text["status"][slot]["image"]["image"] = {"image": place, "transport": "registry"}
+        if staged:
+            text["status"]["staged"].update(staged)
+        text["status"].update(status)
+        (self.dir / "bootc.json").write_text(json.dumps(text))
+
+    def cleaning(self):
+        """rpm-ostree that really removes the waiting version from what bootc reports."""
+        (self.dir / "after.json").write_text(json.dumps({"status": dict(json.loads((self.dir / "bootc.json").read_text())["status"], staged=None)}))
+        (self.dir / "rpm-ostree").write_text(RPMOSTREE.replace('[ "$1" != cleanup ]', '[ "$1" = cleanup ] && [ "${FAKE_CLEANUP:-0}" = 0 ] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/bootc.json"\n[ "$1" != cleanup ]'))
+
+    def test_a_waiting_version_is_taken_away_when_latest_is_the_running_one_again(self):
+        for words in (("upgrade", "--quiet"), ("upgrade",)):                # the timer and the button
+            self.waits()
+            self.cleaning()
+            got = self.run_helper(*words, FAKE_SAYS=self.NOTHING)
+            self.assertEqual((got.returncode, self.runs()), (0, [" ".join(("bootc", *words)), self.CLEANUP]), got.stdout)
+            self.assertTrue(got.stdout.startswith(self.NOTHING), "what bootc says is passed on")
+            self.assertIn("nizho-upgrade: the version waiting for the restart is not offered any more. It is taken away.", got.stdout)
+            self.start("two")
+            self.bootc(OLD)
+            self.run_helper("record")
+            self.assertEqual(self.record(), {}, "it was removed on purpose, so it is not a lost update")
+
+    def test_going_back_right_before_the_taking_away_waits_for_it(self):
+        """Confirmed between the look at what waits and the clean-up: the clean-up must not come after the new choice."""
+        self.waits()
+        self.cleaning()
+        (self.dir / "bootc").write_text(BOOTC.replace('  cat "$FAKE_DIR/bootc.json"\n', """  cat "$FAKE_DIR/bootc.json"
+  if grep -q '^bootc upgrade' "$FAKE_LOG" && mkdir "$FAKE_DIR/once" 2>/dev/null; then
+    "$FAKE_PYTHON" -I "$FAKE_SCRIPT" rollback > /dev/null 2>&1 < /dev/null &
+    echo $! > "$FAKE_DIR/going-back"
+    for i in 1 2 3 4 5 6 7 8 9 10; do grep -q '^bootc rollback' "$FAKE_LOG" && break; sleep 0.1; done
+  fi
+"""))
+        got = self.run_helper("upgrade", FAKE_SAYS=self.NOTHING, FAKE_PYTHON=sys.executable, FAKE_SCRIPT=str(SCRIPT))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        pid = int((self.dir / "going-back").read_text())
+        end = time.monotonic() + 10
+        while time.monotonic() < end and Path(f"/proc/{pid}/cmdline").exists() and Path(f"/proc/{pid}/cmdline").read_bytes():
+            time.sleep(0.05)
+        self.assertEqual(self.runs(), ["bootc upgrade", self.CLEANUP, "bootc rollback"])
+        # Whoever can open the file can keep everyone else waiting.
+        self.assertEqual((self.dir / "state" / "lock").stat().st_mode & 0o777, 0o600)
+
+    def test_when_it_cannot_be_taken_away_it_says_that_it_starts(self):
+        self.waits()
+        self.cleaning()
+        got = self.run_helper("upgrade", "--quiet", FAKE_SAYS=self.NOTHING, FAKE_CLEANUP="1")
+        self.assertEqual((got.returncode, self.runs()[-1]), (1, self.CLEANUP))
+        self.assertIn("nizho-upgrade: it could not be taken away. It starts at the next restart.", got.stdout)
+        self.assertEqual(self.record()["pending"]["digest"], NEW)            # and it is watched when it starts
+
+    def test_a_waiting_version_is_replaced_by_the_one_that_is_offered(self):
+        """`latest` becomes older than the running one, or newer than the waiting one: bootc puts that in its place."""
+        for running, offered, older in ((NEW, OLD, True), (OLD, NEWER, False)):
+            with self.subTest(offered=offered):
+                self.start("one")
+                self.bootc(running, staged=NEWER if older else NEW)
+                self.run_helper("record")
+                got = self.download({"booted": running, "staged": offered}, "upgrade")
+                self.assertEqual((got.returncode, self.runs()), (0, ["bootc upgrade"]))
+                self.assertEqual(self.AN_OLDER in got.stdout, older, got.stdout)
+                self.assertEqual(self.record()["pending"]["digest"], offered)
+
+    def test_a_waiting_version_is_taken_away_when_latest_goes_back_to_a_held_one(self):
+        """OLD runs and NEW is held: left by hand, or it failed its start. NEWER waits, and `latest` becomes NEW again."""
+        def waits(why, places=("x:latest", "x:latest")):
+            self.start("two")
+            self.bootc(OLD, staged=NEWER, rollback=NEW)
+            self.place(places)
+            (self.dir / "state").mkdir(exist_ok=True)
+            pending = {"digest": NEWER, "boot_id": "two", "over": OLD}
+            (self.dir / "state/record.json").write_text(json.dumps({why: {"digest": NEW, "version": "44.2"}, "pending": pending}))
+            self.offer(NEW)
+            self.cleaning()
+            self.log.write_text("")
+        look = "bootc upgrade --check"
+        for why in ("left", "failed"):
+            with self.subTest(why):
+                waits(why)
+                got = self.run_helper("upgrade", "--quiet")
+                self.assertEqual((got.returncode, self.runs()), (0, [look, self.CLEANUP]), got.stdout)
+                self.assertIn("is not offered any more. It is taken away.", got.stdout)
+                self.start("three")
+                self.bootc(OLD, rollback=NEW)
+                self.run_helper("record")
+                self.assertEqual(sorted(self.record()), [why], "still held, and nothing got lost")
+                waits(why)
+                got = self.run_helper("upgrade", FAKE_CLEANUP="1")
+                self.assertEqual(got.returncode, 1)
+                self.assertIn("It starts at the next restart.", got.stdout)
+                # The registry cannot be read.
+                waits(why)
+                got = self.run_helper("upgrade", "--quiet", FAKE_EXIT="1")
+                self.assertEqual((got.returncode, self.runs()), (1, [look]))
+                # It names no digest: what it offers is what was downloaded last, so the waiting one, whatever was seen before.
+                waits(why)
+                text = json.loads((self.dir / "bootc.json").read_text())
+                text["status"]["booted"]["cachedUpdate"] = {"imageDigest": NEW}
+                (self.dir / "bootc.json").write_text(json.dumps(text))
+                (self.dir / "check.txt").write_text("No changes in: docker://x\n")
+                self.assertEqual((self.run_helper("upgrade", "--quiet").returncode, self.runs()), (0, [look]))
+                # `bootc switch` by hand.
+                waits(why, ("x:latest", "x:candidate"))
+                self.assertEqual((self.run_helper("upgrade", "--quiet").returncode, self.runs()), (0, [look]))
+
+    def test_everything_else_that_waits_stays(self):
+        for what, case, says in (("the newest version waits", {}, "Staged update present, not changed\n"),
+                                 ("nothing waits", {"staged": None}, self.NOTHING),
+                                 ("the same image with other settings", {"staged": OLD}, self.NOTHING),
+                                 ("`bootc switch` by hand", {"places": ("x:latest", "x:candidate")}, self.NOTHING),
+                                 ("`bootc switch` by hand to one version", {"places": ("x:latest", "x@" + NEW)}, self.NOTHING),
+                                 ("the person goes back", {"rollbackQueued": True}, self.NOTHING)):
+            with self.subTest(what):
+                self.waits(**case)
+                got = self.run_helper("upgrade", FAKE_SAYS=says)
+                self.assertEqual((got.returncode, self.runs()), (0, ["bootc upgrade"]))
+        self.waits()
+        self.place(("x:latest", "x:latest"), staged={"downloadOnly": True})
+        self.run_helper("upgrade", FAKE_SAYS=self.NOTHING)                   # it does not start by itself
+        self.waits()
+        self.assertEqual(self.run_helper("upgrade", FAKE_SAYS=self.NOTHING, FAKE_EXIT="3").returncode, 3, "bootc failed")
+        self.run_helper("check", FAKE_SAYS=self.NOTHING)                     # only looking
+        (self.dir / "bootc.json").write_text("not json")
+        self.assertEqual(self.run_helper("upgrade", FAKE_SAYS=self.NOTHING).returncode, 0)
+        self.assertNotIn(self.CLEANUP, self.runs())
+
+    def test_going_back_by_hand_does_not_block_a_version_that_is_put_back(self):
+        """Back from NEWER to NEW by hand. Then `latest` becomes NEW, or OLD, which is older still."""
+        def back_by_hand():
+            self.start("one")
+            self.bootc(NEWER, rollback=NEW)
+            self.run_helper("rollback")
+            self.start("two")
+            self.bootc(NEW, rollback=NEWER)
+            self.run_helper("record")
+        back_by_hand()
+        self.offer(NEW)
+        result = self.download({"booted": NEW, "rollback": NEWER})
+        self.assertEqual((result.returncode, "older" in result.stdout), (0, False), result.stdout)
+        self.assertEqual(self.record()["left"]["digest"], NEWER)            # still not offered again
+        back_by_hand()
+        self.offer(OLD)
+        result = self.download({"booted": NEW, "staged": OLD, "rollback": NEWER})
+        self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade --quiet"])
+        self.assertIn(self.AN_OLDER, result.stdout)
+        self.assertEqual(self.record()["pending"]["digest"], OLD)
+
+    def test_a_lost_download_comes_again_while_another_version_is_held(self):
+        """bootc says "No changes in" for what it downloaded last. That is the lost one here, not the held one."""
+        self.go_back()
+        self.bootc(OLD, staged=NEWER, rollback=NEW)
+        self.run_helper("record")
+        self.start("three")
+        self.bootc(OLD, rollback=NEW)
+        self.run_helper("record")
+        self.assertEqual(sorted(self.record()), ["left", "lost"])
+        (self.dir / "check.txt").write_text("No changes in: docker://x\n")
+        self.assertNotIn("held", self.run_helper("check").stdout)
+        self.download({"booted": OLD, "staged": NEWER, "rollback": NEW})
+        self.assertEqual(self.runs(), ["bootc upgrade --check", "bootc upgrade --quiet"])
+        self.assertEqual(sorted(self.record()), ["left", "pending"])
+
+    def test_check_says_that_the_version_offered_is_older_or_the_one_in_use(self):
+        for digest, words in ((OLD, self.AN_OLDER), (NEW, "nizho-upgrade: the version offered is the one in use"), (NEWER, None)):
+            self.bootc(NEW)
+            status = json.loads((self.dir / "bootc.json").read_text())
+            status["status"]["booted"]["cachedUpdate"] = {"imageDigest": digest, "version": "44.2", "timestamp": self.BUILT[digest]}
+            (self.dir / "bootc.json").write_text(json.dumps(status))
+            self.offer(digest)
+            said = self.run_helper("check").stdout
+            self.assertEqual("nizho-upgrade:" in said, words is not None, said)
+            self.assertIn(words or "", said)
+
+    def test_a_version_from_another_place_was_chosen_by_hand(self):
+        self.bootc(NEW, staged=OLD)
+        status = json.loads((self.dir / "bootc.json").read_text())
+        for slot, place in (("booted", "x"), ("staged", "y")):
+            status["status"][slot]["image"]["image"] = {"image": place}
+        (self.dir / "bootc.json").write_text(json.dumps(status))
+        self.assertNotIn("older", self.run_helper("upgrade", "--quiet").stdout)
+
     def test_a_look_at_it_from_the_start_menu_does_not_end_the_hold(self):
         self.go_back()
         self.start("three")
@@ -1150,7 +1441,7 @@ exit \"${{FAKE_EXIT"""))
         self.run_helper("record")
         self.assertEqual(sorted(self.record()), ["failed"])
         self.assertEqual(self.record()["failed"]["digest"], NEWER)
-        self.assertEqual(os.listdir(self.dir / "state"), ["record.json"])
+        self.assertEqual(sorted(os.listdir(self.dir / "state")), ["lock", "record.json"])
 
     def test_a_damaged_hold_never_stops_a_download(self):
         (self.dir / "state").mkdir()

@@ -32,13 +32,32 @@ starts well does (`retry`, or choosing it with `rollback`). When it cannot be to
 downloaded, and the timer tries again at its next run. This needs image digests from `bootc status`, so it does not
 cover a system with added packages.
 
+A download that got lost. A version that waited for the restart, and after it the same version as before runs and the
+waiting one is not even the other one on this computer: that is noted as "lost", so the Updates app can say it. It ends
+when a version waits again, or when a download finds that there is nothing to take. A version that somebody removed
+before the restart is not lost.
+
+An older version on offer. When an update was bad, `latest` is put back to an older signed version, and that is the way
+back for every computer. So an older version downloads and waits like any other, but it is not passed off as a newer one:
+`check` and `upgrade` say that it is older, also in the journal of the timer. The signature proves who made a version,
+not that it is the newest. A put-back is never held: only the very image that failed here or was left by hand is.
+
+A version that was taken back. When "Put a version back" makes `latest` the version this computer runs, and the bad one was
+downloaded here before, bootc (1.17.6, upgrade() in cli.rs) prints "No update available." and leaves the bad one waiting: the next
+restart would start it. So after such an answer a waiting image that is another one than the running one, under the same
+name, is removed with `rpm-ostree cleanup --pending`; bootc has no command for it. If bootc ever says it in other words,
+nothing is removed, as before. Read in the source and tested with stand-ins, not yet in a virtual machine.
+The same when `latest` goes back to a version that is held here: the held one stays held, and the one that waits is removed.
+That needs the digest the registry has just named. Nothing else is ever removed: an older version that is on offer replaces the waiting one, and one chosen with `bootc
+switch` has another name and stays.
+
 Going back by hand. `bootc rollback` swaps the two versions on the computer, so run twice it undoes itself.
 `rollback` here does not: it makes the earlier version the one that starts, and when that is already so it changes
 nothing and says so. After "Previous version" in the start menu the newer one still starts next, and bootc reports
 that as a queued rollback: `rollback` then keeps the version in use. The version the person goes back from is noted
 in the same record ("left", with the day), and `upgrade` does not download that image again either. It is not a
-failure and nothing is told. The hold ends when a newer image is offered (it downloads as usual, and the apps say
-that the left one was skipped until the newer one has started), when the person takes the version again (`again`,
+failure and nothing is told. The hold ends when another image is offered (it downloads as usual, and the apps say
+that the left one was skipped until the other one has started), when the person takes the version again (`again`,
 or by hand), or when it runs and is the one that starts. `again` is the only way here to the left version: it
 selects it if it is still on the computer, and downloads it if not. The record is written before the order changes
 and taken back if bootc refuses, so a power cut cannot leave the new order without it. Which of two versions is the
@@ -68,7 +87,9 @@ As root they are ignored.
 Exit codes: the exit status of the program that ran; 2 for wrong arguments.
 """
 import codecs
+import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -105,6 +126,14 @@ if TESTING:
 HELD = "nizho-upgrade: held the version that did not finish starting"
 # And this one: the only newer version is the one the person went back from.
 HELD_LEFT = "nizho-upgrade: held the version you went back from"
+# And this one, with the version in the middle: what is offered, or was just downloaded, is older than the one in use.
+OLDER = "nizho-upgrade: an older version is offered"
+WHY_OLDER = "This can happen when an update was taken back."
+# And this one: bootc calls it an update when another version was downloaded after the one in use.
+IN_USE = "nizho-upgrade: the version offered is the one in use"
+# And these: the version that waited was taken back and is removed, or it could not be removed.
+TAKEN_BACK = "nizho-upgrade: the version waiting for the restart is not offered any more. It is taken away."
+STILL_WAITS = "nizho-upgrade: it could not be taken away. It starts at the next restart."
 NOT_KNOWN = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
              "because an earlier version did not finish starting. Try again later.")
 NOT_KNOWN_LEFT = ("nizho-upgrade: could not find out which version is offered. Nothing was downloaded, "
@@ -216,6 +245,8 @@ def observe(record, status, boot_id):
             record["failed" if second or "check_failed" in mark else "again"] = mark
             # One thing is said at a time, and a later version than the left one has come by now.
             record.pop("left", None)
+        elif pending.get("over") == booted["digest"] and not pending.get("removed"):
+            record["lost"] = {key: pending.get(key) for key in ("digest", "version", "built", "over")}
         del record["pending"]
     staged = image_of(status, "staged")
     try:
@@ -223,7 +254,15 @@ def observe(record, status, boot_id):
     except (KeyError, TypeError, AttributeError):
         download_only = False
     if staged and not download_only:
-        record["pending"] = dict(staged, boot_id=boot_id)
+        record["pending"] = dict(staged, boot_id=boot_id, over=booted["digest"])
+        record.pop("lost", None)
+    elif "over" in record.get("pending", {}):
+        # Still the start that downloaded it, and it does not wait any more.
+        other = image_of(status, "rollback") or {}
+        if record["pending"].get("digest") not in (booted["digest"], other.get("digest")):
+            record["pending"] = dict(record["pending"], removed=True)
+    if record.get("lost", {}).get("over") != booted["digest"]:
+        record.pop("lost", None)
     return in_use_again(record, status)
 
 
@@ -286,7 +325,7 @@ def load_record():
         return {}
     if not isinstance(record, dict):
         return {}
-    return {k: v for k, v in record.items() if k in ("pending", "failed", "again", "left") and isinstance(v, dict)
+    return {k: v for k, v in record.items() if k in ("pending", "failed", "again", "left", "lost") and isinstance(v, dict)
             and isinstance(v.get("digest"), str) and v["digest"].startswith("sha256:")}
 
 
@@ -361,8 +400,10 @@ def note_staged(read=None):
     return update_record(lambda record, status: observe(record, status, boot_id()), read)
 
 
-def offered_digest(check_output, status):
+def offered_digest(check_output, status, lost=None):
     """The image `bootc upgrade --check` offered: from what it printed, else from the status it cached."""
+    if lost and "No changes in" in check_output:
+        return lost["digest"]       # bootc compares with what it downloaded last, and that is the lost one
     found = re.search(r"Digest:\s*(sha256:[0-9a-f]+)", check_output)
     if found:
         return found.group(1)
@@ -409,8 +450,8 @@ def upgrade_and_tell(argv):
         os.close(bootc_end)
     teller.join(5)
     if code == 2 and "--progress-fd" in output:
-        return stream(argv)[0]
-    return code
+        return stream(argv)
+    return code, output
 
 
 def stream(argv, *keep_open):
@@ -464,6 +505,80 @@ def publish_status():
     capture([SYSTEMCTL, "start", "--no-block", "nizho-bootc-status.service"], 30)
 
 
+def forget_lost():
+    """After a download that worked: what got lost waits again, or it is not on offer any more."""
+    record = load_record()
+    if record.pop("lost", None):
+        save_record(record)
+
+
+def place_of(status, slot):
+    try:
+        return status["status"][slot]["image"]["image"]["image"]
+    except (KeyError, TypeError):
+        return None
+
+
+def say_if_older(status, other):
+    """Say so when `other` was built before the version in use. Both days come from the images."""
+    if newer(image_of(status, "booted"), other):
+        say(f"{OLDER}{': ' + str(other['version']) if other.get('version') else ''}. {WHY_OLDER}")
+
+
+def taken_back(status):
+    """True when another image than the running one waits for the restart, under the same name."""
+    try:
+        staged, booted = status["status"]["staged"], status["status"]["booted"]
+        return (not status["status"].get("rollbackQueued") and bool(staged["image"]["imageDigest"])
+                and staged.get("downloadOnly") is not True
+                and staged["image"]["image"] == booted["image"]["image"]
+                and staged["image"]["imageDigest"] != booted["image"]["imageDigest"])
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+@contextlib.contextmanager
+def alone():
+    """One at a time: looking at what waits and removing it, and swapping the two versions. Without it a person who goes
+    back between the look and the removal could lose the version just chosen. Only root may open the file, or anyone
+    could hold it. If it can't be made, the work goes on as before."""
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        held_by = os.open(os.path.join(STATE_DIR, "lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        print(f"nizho-upgrade: could not make the lock file: {error}", file=sys.stderr)
+        yield
+        return
+    try:
+        fcntl.flock(held_by, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(held_by)
+
+
+def take_away(offered=None):
+    """Remove the version that waits. Only after the registry was read: it offers the version in use (bootc said so), or
+    the held one with the digest `offered`."""
+    with alone():
+        status = bootc_status()
+        if not taken_back(status) or image_of(status, "staged")["digest"] == offered:
+            return 0
+        say(TAKEN_BACK)
+        code, _ = stream([RPM_OSTREE, "cleanup", "--pending"])
+    if code != 0:
+        say(STILL_WAITS)
+    note_staged()
+    return code
+
+
+def held(line, offered, looked):
+    """The end of a run that offers only a held version. What waits here was taken back, if the registry named that one."""
+    say(line)
+    forget_lost()
+    named = re.search(r"Digest:\s*(sha256:[0-9a-f]+)", looked)
+    return take_away(offered) if named and named.group(1) == offered else 0
+
+
 def upgrade(quiet, retry):
     record = note_staged()
     failed = None if retry else record.get("failed")
@@ -477,13 +592,11 @@ def upgrade(quiet, retry):
                 say((look.stdout + look.stderr).rstrip("\n"))
             say(not_known)
             return 1
-        offered = offered_digest(look.stdout, bootc_status())
+        offered = offered_digest(look.stdout, bootc_status(), record.get("lost"))
         if failed and offered == failed.get("digest"):
-            say(HELD)
-            return 0
+            return held(HELD, offered, look.stdout)
         if left and offered == left.get("digest"):
-            say(HELD_LEFT)
-            return 0
+            return held(HELD_LEFT, offered, look.stdout)
         if offered is None:
             # "No changes in": what is offered is on this computer already, and that can be the held one.
             say(look.stdout.rstrip("\n"))
@@ -491,11 +604,10 @@ def upgrade(quiet, retry):
                 return 0
             say(not_known)
             return 1
-    # The timer's quiet run keeps the plain form; with someone watching, the output is passed on.
-    if quiet:
-        code = subprocess.run(argv).returncode
-    else:
-        code = upgrade_and_tell(argv) if argv[0] == BOOTC else stream(argv)[0]
+    # The timer's quiet run keeps the plain form.
+    code, output = upgrade_and_tell(argv) if argv[0] == BOOTC and not quiet else stream(argv)
+    if code == 0 and argv[0] == BOOTC and re.search(r"^No update available", output, re.M):
+        code = take_away()
     if code == 0:
         record = note_staged()
         if retry and (record.get("failed") or record.get("left")):
@@ -503,6 +615,11 @@ def upgrade(quiet, retry):
                 record["again"] = record.pop("failed")      # the one more try, now asked for
             record.pop("left", None)                        # whatever is newest was asked for
             save_record(record)
+        forget_lost()
+        status = bootc_status()
+        # One from another place was chosen by hand with `bootc switch`.
+        if place_of(status, "staged") == place_of(status, "booted"):
+            say_if_older(status, image_of(status, "staged"))
     return code
 
 
@@ -510,11 +627,21 @@ def check():
     code, output = stream(command("check", False))
     record = load_record()
     failed, left = record.get("failed"), record.get("left")
-    offered = offered_digest(output, bootc_status()) if code == 0 and (failed or left) else None
+    status = bootc_status() if code == 0 else None
+    offered = offered_digest(output, status, record.get("lost")) if code == 0 else None
     if failed and offered == failed.get("digest"):
         say(HELD)
     elif left and offered == left.get("digest"):
         say(HELD_LEFT)
+    elif offered and "Update available for" in output:
+        if offered == (image_of(status, "booted") or {}).get("digest"):
+            say(IN_USE)
+        try:
+            cached = status["status"]["booted"]["cachedUpdate"]
+            if cached["imageDigest"] == offered:
+                say_if_older(status, {"digest": offered, "version": cached.get("version"), "built": cached.get("timestamp")})
+        except (KeyError, TypeError):
+            pass
     return code
 
 
@@ -546,7 +673,8 @@ def swap(record, old, said, *more):
     """Write the record, then let bootc swap the two versions. Written first: a power cut after bootc's change must
     not leave the new order without the hold, and a hold whose change never came ends by itself (in_use_again)."""
     written = record == old or save_record(record)
-    code = stream([BOOTC, "rollback"])[0]
+    with alone():
+        code = stream([BOOTC, "rollback"])[0]
     if code != 0:
         if record != old and written:
             save_record(old)

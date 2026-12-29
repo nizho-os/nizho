@@ -95,7 +95,7 @@ fn build_ui(app: &adw::Application) {
     // What that button asks for in the state shown.
     let back_op = std::rc::Rc::new(std::cell::Cell::new(Operation::Keep));
 
-    // Shown only when nothing new has come for two weeks (status::stopped).
+    // Shown only when nothing new came for a month, or nobody looked (status::stopped).
     let stopped_text = label("", "up-warn");
     stopped_text.set_margin_top(16);
     stopped_text.set_selectable(true);
@@ -187,7 +187,7 @@ fn build_ui(app: &adw::Application) {
     details.set_child(Some(&gtk4::ScrolledWindow::builder().child(&log).height_request(160)
         .hscrollbar_policy(gtk4::PolicyType::Never).build()));
     progress.append(&details);
-    col.append(&progress);
+    col.insert_child_after(&progress, Some(&actions));
 
     // going back
     let back_h = label("Go back to the previous version", "up-h");
@@ -276,12 +276,15 @@ fn build_ui(app: &adw::Application) {
         let (ref_warning, stopped_text) = (ref_warning.clone(), stopped_text.clone());
         let failed_text = failed_text.clone();
         let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
+        let (progress, status_line, noted) = (progress.clone(), status.clone(), std::rc::Rc::new(std::cell::RefCell::new(String::new())));
         std::rc::Rc::new(move || {
+            let (progress, status_line, noted) = (progress.clone(), status_line.clone(), noted.clone());
             let failed = nizho_update::status::read_failed();
             if let Some(f) = &failed {
                 failed_text.set_label(&failed_sentence(f));
             }
             let left = nizho_update::status::read_left();
+            let lost = nizho_update::status::read_lost();
             let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
             let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
             let unconfirmed = unconfirmed.clone();
@@ -292,8 +295,9 @@ fn build_ui(app: &adw::Application) {
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
             gtk4::glib::spawn_future_local(async move {
                 let res = gtk4::gio::spawn_blocking(read_status).await.unwrap_or_else(|_| Err("status reader crashed".into()));
+                let lost = res.as_ref().is_ok_and(|u| nizho_update::status::is_lost(u, lost.as_deref()));
                 let step = res.as_ref().map_or(NextStep::Check, |u| {
-                    nizho_update::status::next_step_with(u, failed.as_ref(), left.as_ref(), found.get())
+                    nizho_update::status::next_step_with(u, failed.as_ref(), left.as_ref(), found.get() || lost)
                 });
                 let keep_first = show_back(&res, failed.as_ref(), left.as_ref());
                 let words = res.as_ref().ok().and_then(|u| {
@@ -306,6 +310,7 @@ fn build_ui(app: &adw::Application) {
                 if stopped_text.label() != words {
                     stopped_text.set_label(&words);
                 }
+                note(res.as_ref().map(|u| standing_words(u, step, lost)).unwrap_or_default(), &progress, &status_line, &noted);
                 emphasise(step, &check_btn, &update_btn, &strong_restart);
                 if keep_first {
                     strong_restart.remove_css_class("suggested-action");
@@ -379,6 +384,22 @@ fn build_ui(app: &adw::Application) {
     window.present();
     nizho_shell_common::theme::preview_shot(&window);
     nizho_shell_common::theme::layout_probe(&window);
+}
+
+/// What the status line says while nothing was done in this window.
+fn standing_words(status: &nizho_update::status::UpdateStatus, step: NextStep, lost: bool) -> String {
+    let lost = lost.then(|| nizho_update::status::LOST.to_string());
+    lost.into_iter().chain(status.older.clone().filter(|_| step != NextStep::Check)).collect::<Vec<_>>().join(" ")
+}
+
+/// Put it into the status line, but never over what is happening or how the last button ended.
+fn note(words: String, progress: &gtk4::Box, line: &gtk4::Label, noted: &std::cell::RefCell<String>) {
+    let mine = !noted.borrow().is_empty() && line.label() == *noted.borrow();
+    if (mine || !progress.is_visible()) && *noted.borrow() != words {
+        line.set_label(&words);
+        progress.set_visible(!words.is_empty());
+        noted.replace(words);
+    }
 }
 
 /// The next useful step is the one strong button; the others are plain.
@@ -495,9 +516,12 @@ fn stopped_sentence(why: nizho_update::status::Stopped) -> Option<String> {
             "No automatic check for updates has worked since this computer was set up on {}. {TRY}", day(time)?),
         Stopped::NotLooking(time) => format!(
             "The last automatic check for updates that worked was on {}. {TRY}", day(time)?),
-        Stopped::NothingNew(time) => format!(
-            "The newest version this computer knows of was built on {}. A new one normally comes every week, so \
-             updates may have stopped. News about it is at github.com/nizho-os/nizho.", day(time)?),
+        Stopped::NothingNew { built, days } => {
+            // After more than a year a clock that is ahead is as likely, and nothing here can tell the two apart.
+            let begin = if days > 365 { "By this computer's clock, no new version came for more than a year".into() }
+                else { format!("No new version for {days} days") };
+            format!("{begin}: the newest one this computer knows of was built on {}.", day(built)?)
+        }
     })
 }
 
@@ -660,7 +684,8 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         if matches!(operation, Operation::Check | Operation::Upgrade | Operation::Retry) {
             ui.found.set(operation::offers_update(result));
         }
-        ui.say(result);
+        let lost = read_status().is_ok_and(|u| nizho_update::status::is_lost(&u, nizho_update::status::read_lost().as_deref()));
+        ui.say(&operation::with_lost(operation::with_older(result, &output), lost));
         ui.details.set_visible(!output.is_empty());
         refresh();
     });
@@ -758,6 +783,18 @@ mod tests {
     }
 
     #[test]
+    fn no_new_version_is_one_plain_sentence_without_a_cause() {
+        let said = stopped_sentence(nizho_update::status::Stopped::NothingNew { built: 1_799_000_000, days: 34 }).unwrap();
+        assert!(said.starts_with("No new version for 34 days: the newest one this computer knows of was built on "), "{said}");
+        assert!(said.ends_with(" January 2027.") && said.matches('.').count() == 1, "{said}");
+        // It can also be the clock that is wrong, so the sentence says whose year it is.
+        let year = |days| stopped_sentence(nizho_update::status::Stopped::NothingNew { built: 1_799_000_000, days }).unwrap();
+        assert!(year(365).starts_with("No new version for 365 days: "));
+        assert!(year(366).starts_with("By this computer's clock, no new version came for more than a year: the newest one this computer knows of was built on "));
+        assert!(year(366).ends_with(" January 2027."));
+    }
+
+    #[test]
     fn a_version_is_blamed_only_when_a_check_failed() {
         let failed = |check_failed| nizho_update::status::Failed {
             digest: "sha256:1".into(), built: Some("2026-12-21T03:00:00Z".into()), version: None, check_failed };
@@ -783,7 +820,12 @@ mod tests {
         let host = |booted: String, staged: &str| format!(r#"{{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","status":{{"booted":{booted},"staged":{staged},"rollback":null}}}}"#);
         let offered = entry("1", "sha256:1").replace(r#""pinned":false"#, r#""pinned":false,"cachedUpdate":{"version":"2","imageDigest":"sha256:2"}"#);
         let app = adw::Application::builder().application_id("org.nizho.update.test").flags(gtk4::gio::ApplicationFlags::NON_UNIQUE).build();
-        let states = [(host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now"),
+        let dated = |json: &str, day: u32| json.replace(r#""imageDigest""#, &format!(r#""timestamp":"2026-12-{day}T03:00:00Z","imageDigest""#));
+        let older = "An older version is offered: 2. This can happen when an update was taken back.";
+        let older_offered = dated(&entry("1", "sha256:1"), 21).replace(r#""pinned":false"#, &dated(r#""pinned":false,"cachedUpdate":{"version":"2","imageDigest":"sha256:2"}"#, 14));
+        let states = [(host(older_offered, "null"), "Download update"),
+                      (host(dated(&entry("1", "sha256:1"), 21), &dated(&entry("2", "sha256:2"), 14)), "Restart now"),
+                      (host(entry("1", "sha256:1"), &entry("2", "sha256:2")), "Restart now"),
                       (host(offered, "null"), "Download update"),
                       (host(entry("1", "sha256:1"), "null"), "Check for updates")];
         app.connect_activate(move |app| {
@@ -799,6 +841,7 @@ mod tests {
                 let mut out = Vec::new();
                 strong(window.upcast_ref(), &mut out);
                 assert_eq!(out, [*want]);
+                assert_eq!(has_words(window.upcast_ref(), older), json.contains("timestamp"), "{json}");
                 if *want == "Restart now" {
                     restart_asks_first(window.upcast_ref());
                 }
@@ -927,10 +970,31 @@ mod tests {
             assert!(has_words(window.upcast_ref(), "That version starts after the next restart, with the sign-in password it had when you last used it."));
             window.destroy();
 
+            // It waited for the restart and was not applied. The usual button downloads it again.
+            std::fs::remove_file(&ran).unwrap();
+            let lost = r#"{"lost":{"digest":"sha256:2","version":"44.21","over":"sha256:1"}}"#;
+            let window = open(two_versions(("sha256:1", 14), ("sha256:0", 7), false, None), lost);
+            assert!(has_words(window.upcast_ref(), "The last update was not applied at the restart. You still have the version you had before."));
+            let mut out = Vec::new();
+            strong(window.upcast_ref(), &mut out);
+            assert_eq!(out, ["Download update"]);
+            shot(&window, "5-lost.png");
+            std::fs::write(&says, "No changes in: docker://x\n").unwrap();
+            find(window.upcast_ref(), "Check for updates").unwrap().emit_clicked();
+            for _ in 0..3 { settle(); }
+            assert!(has_words(window.upcast_ref(), "was not applied at the restart") && !has_words(window.upcast_ref(), "No newer version was found."));
+            window.destroy();
+            // And it goes away while the window is open, once a version waits again.
+            let window = open(two_versions(("sha256:1", 14), ("sha256:0", 7), false, None), lost);
+            std::fs::write(&file, two_versions(("sha256:1", 14), ("sha256:0", 7), false, Some(("sha256:2", 21)))).unwrap();
+            for _ in 0..12 { settle(); }
+            assert!(!has_words(window.upcast_ref(), "was not applied at the restart"));
+            window.destroy();
+
             // A newer one has come and is downloaded: the left one is skipped, and nothing offers it any more.
             let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, Some(("sha256:3", 28))), left);
             assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026. \
-                It is skipped now: a newer version is downloaded and takes over when you restart."));
+                It is skipped now: another version is downloaded and takes over when you restart."));
             assert!(!usable(&window, "Use it again") && !usable(&window, "Keep this version"));
             let mut out = Vec::new();
             strong(window.upcast_ref(), &mut out);

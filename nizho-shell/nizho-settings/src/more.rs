@@ -241,7 +241,7 @@ pub fn updates() -> Vec<gtk4::Box> {
             "It downloads in the background. Nothing changes until you restart, and you choose when.",
             "Nizho's update rule asks for the project's signature on each new version.",
             "After the restart, start-up checks run. If the new version fails them three times, the previous one comes back.",
-            "While meeting mode is on, downloads that have not started wait.",
+            "The automatic download waits while meeting mode is on, below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
         ]),
         related(&[("hard-drives", "Copies of your own files", "Backup"), ("gear-six", "Processor, memory and temperature", "General/health"), ("code", "Image status and logs", "Advanced")]),
     ]

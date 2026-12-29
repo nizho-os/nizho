@@ -125,9 +125,9 @@ than 9 days. It is one issue, not a reminder every week. It also opens one when 
 did not come through the start test.
 
 GitHub switches scheduled workflows off after 60 days without activity in the repository, the alarm too. What is left then
-is on each computer: the Updates app shows a line when no automatic check has worked for two weeks, or when the checks
-work but the newest version they found is older than that. On a new computer the two weeks begin with its setup, so an
-installer that is older does not set it off. It is decided there and sent to nobody.
+is on each computer: the Updates app shows a line when no automatic check has worked for three weeks (on a new
+computer, from its setup), or when the checks work but the newest version they found is 30 days old or older. An
+installer that is older does not set it off before the first check. It is decided there and sent to nobody.
 
 ## Prove it first
 

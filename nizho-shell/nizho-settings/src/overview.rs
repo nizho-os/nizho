@@ -12,7 +12,7 @@ use nizho_dashboard::activity::{category_label, LogEvent};
 use nizho_dashboard::checks::{self, clock_text, exceptions_note, now_secs, setting_rows, summary_title, Row};
 use nizho_dashboard::state::{DashboardState, ReliabilityState, StateUpdate};
 use nizho_shell_common::BrowserSandbox;
-use nizho_update::status::{next_step, Failed, NextStep, UpdateStatus};
+use nizho_update::status::{next_step_with, Failed, Left, NextStep, UpdateStatus};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -41,6 +41,8 @@ pub struct Computer {
     /// None until read.
     pub updates: Option<Result<(UpdateStatus, SystemTime), String>>,
     pub failed: Option<Failed>,
+    /// The version the person went back from. It is held back, so it is no update to download.
+    pub left: Option<Left>,
     pub apps: Option<app_update::Record>,
     pub battery: Option<Battery>,
     /// (free, size) of the file system with the home folder.
@@ -64,6 +66,7 @@ impl Machine for System {
         Computer {
             updates: Some(nizho_update::status::read_published_timed()),
             failed: nizho_update::status::read_failed(),
+            left: nizho_update::status::read_left(),
             apps: app_update::read_record(),
             battery: read_battery(),
             space: read_space(),
@@ -362,9 +365,11 @@ fn updates(computer: &Computer) -> Part {
         }
         Some(Ok((status, at))) => (status, at),
     };
-    let step = next_step(status, computer.failed.as_ref(), false);
+    let step = next_step_with(status, computer.failed.as_ref(), computer.left.as_ref(), false);
     part.headline = match step {
         NextStep::Restart if status.rollback_queued => nizho_update::status::other_starts_words(status),
+        NextStep::Restart if status.older.is_some() => "Restart to use an older version",
+        NextStep::Download if status.older.is_some() => "An older version can be downloaded",
         NextStep::Restart => "Restart to finish an update",
         NextStep::Download => "An update can be downloaded",
         // Downloaded, but it did not finish starting before: it is not offered again.
@@ -383,7 +388,8 @@ fn updates(computer: &Computer) -> Part {
         .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
         .map(|t| format!("As of {}.", clock_text(&t)))
         .unwrap_or_default();
-    part.line = apps.map(|w| format!("Apps: {w}.")).unwrap_or_default();
+    let older = status.older.clone().filter(|_| step != NextStep::Check);
+    part.line = older.into_iter().chain(apps.map(|w| format!("Apps: {w}."))).collect::<Vec<_>>().join(" ");
     part
 }
 
@@ -532,12 +538,13 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
         });
     }
     if let Some(Ok((status, _))) = &known.computer.updates {
-        if next_step(status, known.computer.failed.as_ref(), false) == NextStep::Restart {
+        if next_step_with(status, known.computer.failed.as_ref(), known.computer.left.as_ref(), false) == NextStep::Restart {
             let (title, sub) = if status.rollback_queued {
                 (nizho_update::status::other_starts_words(status), "You are asked first.".to_string())
             } else {
                 let what = status.staged.as_ref().map(version).unwrap_or_else(|| "The update".into());
-                ("An update waits for a restart", format!("{what} takes over after a restart. You are asked first."))
+                let title = if status.older.is_some() { "An older version waits for a restart" } else { "An update waits for a restart" };
+                (title, format!("{what} takes over after a restart. You are asked first."))
             };
             out.push(Alert { icon: "arrows-clockwise", title: title.into(), short: title.into(), sub, button: "Restart now", act: Act::Restart, decide: false });
         }
@@ -1417,7 +1424,7 @@ mod tests {
 
     fn status() -> UpdateStatus {
         let d = Deployment { version: Some("44.1".into()), image: None, download_only: false };
-        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None, running_digest: None, running_built: None, previous_built: None }
+        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None, running_digest: None, running_built: None, previous_built: None, older: None }
     }
 
     fn known(free: u64) -> Known {
@@ -1428,6 +1435,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_older_version_is_not_called_an_update() {
+        let words = "An older version is offered: 44.0. This can happen when an update was taken back.";
+        let mut u = status();
+        u.older = Some(words.into());
+        u.available = Some("sha256:0".into());
+        let mut k = known(148_200_000_000);
+        k.computer.updates = Some(Ok((u.clone(), SystemTime::UNIX_EPOCH)));
+        let m = model(&k, NOW);
+        assert_eq!((m.parts[0].headline.as_str(), m.parts[0].line.as_str()), ("An older version can be downloaded", words));
+        (u.restart_needed, u.available) = (true, None);
+        k.computer.updates = Some(Ok((u, SystemTime::UNIX_EPOCH)));
+        let m = model(&k, NOW);
+        assert_eq!((m.parts[0].headline.as_str(), m.parts[0].line.as_str()), ("Restart to use an older version", words));
+        assert!(m.alerts.iter().any(|a| a.title == "An older version waits for a restart"));
+        assert!(m.alerts.iter().all(|a| !a.title.contains("update")));
+    }
     #[test]
     fn a_day_with_nothing_wrong() {
         let m = model(&known(148_200_000_000), NOW);
@@ -1440,6 +1464,15 @@ mod tests {
         let space = m.parts.last().unwrap();
         assert_eq!((space.headline.as_str(), space.line.as_str()), ("148 GB free", "328 of 476 GB used, on the disk with your files."));
         assert!(m.parts.iter().all(|p| p.name != "Battery"), "no battery, no part");
+    }
+
+    #[test]
+    fn the_version_someone_went_back_from_is_not_offered_as_an_update() {
+        let mut k = known(148_200_000_000);
+        k.computer.updates = Some(Ok((UpdateStatus { available: Some("sha256:2".into()), ..status() }, SystemTime::UNIX_EPOCH)));
+        assert_eq!(model(&k, NOW).parts[0].headline, "An update can be downloaded");
+        k.computer.left = nizho_update::status::parse_left(r#"{"left":{"digest":"sha256:2"}}"#);
+        assert_eq!(model(&k, NOW).parts[0].headline, "No update downloaded");
     }
 
     /// The disk of the laptop where General said 34 GB and this page 33.
