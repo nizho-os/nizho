@@ -93,7 +93,7 @@ what bootc and greenboot really do.
 Called by the update timer (bootc-fetch-apply-updates.service drop-in), by the Updates app through pkexec
 (system/polkit/org.nizho.update.policy), by nizho-bootc-status.service and by greenboot. Test hook: with
 NIZHO_UPGRADE_TEST=1 and a user id other than root, NIZHO_UPGRADE_RPMOSTREE, NIZHO_UPGRADE_BOOTC,
-NIZHO_UPGRADE_SYSTEMCTL, NIZHO_UPGRADE_SYSTEMD_RUN, NIZHO_UPGRADE_GRUB_EDITENV and NIZHO_UPGRADE_GDBUS name the programs to run,
+NIZHO_UPGRADE_SYSTEMCTL, NIZHO_UPGRADE_SYSTEMD_RUN, NIZHO_UPGRADE_LOGGER, NIZHO_UPGRADE_GRUB_EDITENV and NIZHO_UPGRADE_GDBUS name the programs to run,
 NIZHO_UPGRADE_STATE the record's folder, NIZHO_UPGRADE_STARTED the note about this start, NIZHO_UPGRADE_BOOT_ID the file holding the boot id and NIZHO_UPGRADE_PUBLISHED the published status.
 As root they are ignored.
 Exit codes: the exit status of the program that ran; 2 for wrong arguments.
@@ -115,6 +115,7 @@ RPM_OSTREE = "/usr/bin/rpm-ostree"
 BOOTC = "/usr/bin/bootc"
 SYSTEMCTL = "/usr/bin/systemctl"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
+LOGGER = "/usr/bin/logger"
 GDBUS = "/usr/bin/gdbus"
 GRUB_EDITENV = "/usr/bin/grub2-editenv"
 STATE_DIR = "/var/lib/nizho-update"
@@ -131,6 +132,7 @@ if TESTING:
     BOOTC = os.environ.get("NIZHO_UPGRADE_BOOTC", BOOTC)
     SYSTEMCTL = os.environ.get("NIZHO_UPGRADE_SYSTEMCTL", "/bin/true")
     SYSTEMD_RUN = os.environ.get("NIZHO_UPGRADE_SYSTEMD_RUN", "/bin/false")
+    LOGGER = os.environ.get("NIZHO_UPGRADE_LOGGER", "/bin/true")
     GDBUS = os.environ.get("NIZHO_UPGRADE_GDBUS", "/bin/false")
     GRUB_EDITENV = os.environ.get("NIZHO_UPGRADE_GRUB_EDITENV", "/bin/false")
     STATE_DIR = os.environ.get("NIZHO_UPGRADE_STATE", "/nonexistent")
@@ -569,6 +571,20 @@ def stream(argv, *keep_open):
     return process.returncode, "".join(seen)
 
 
+def domain_for_bootc():
+    """systemd-run's option for SELinux's domain unconfined_t. bootc gets its own domain install_t from there, as it does
+    from a terminal, and not from a plain service (system/systemd/nizho-bootc-status.service). systemd ignores it where
+    SELinux is off. It would not start a service at all in a domain that it is refused, so that is tried first with a
+    program that does nothing. If it fails, the update runs in a plain service, and the journal says so."""
+    option = "--property=SELinuxContext=system_u:system_r:unconfined_t:s0"
+    tried = capture([SYSTEMD_RUN, "--quiet", "--wait", "--collect", "--service-type=exec", option, "/usr/bin/true"], 30)
+    if tried is not None and tried.returncode == 0:
+        return [option]
+    capture([LOGGER, "-t", "nizho-upgrade", "-p", "daemon.warning", "SELinux's domain unconfined_t was refused; the update "
+             "runs in a plain service, where a version with new file labels fails"], 10)
+    return []
+
+
 def in_a_service(argv):
     """Run these words in a system service and pass on what it prints. The service writes to a file with no name,
     so nothing that happens to this process or to its reader holds it up. A second one is refused, not queued."""
@@ -576,6 +592,7 @@ def in_a_service(argv):
     seen = ""
     with tempfile.TemporaryFile(dir=None if TESTING else "/run") as log:
         watcher = subprocess.Popen([SYSTEMD_RUN, "--quiet", "--pipe", "--wait", "--collect", "--service-type=exec",
+                                    *domain_for_bootc(),
                                     f"--unit=nizho-update-{argv[0]}", os.path.realpath(__file__), *argv],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         at = 0

@@ -430,16 +430,23 @@ pub const IMAGE_REF_WARNING: &str = "/run/nizho/image-ref-warning";
 
 /// The warning to show, or None. The file is written by root and shown as plain text.
 pub fn read_image_ref_warning() -> Option<String> {
-    warning_text(std::fs::read_to_string(IMAGE_REF_WARNING).ok().as_deref())
+    warning_in(IMAGE_REF_WARNING)
+}
+
+fn warning_in(file: &str) -> Option<String> {
+    warning_text(std::fs::read_to_string(file).ok().as_deref())
 }
 
 /// Where nizho-update-trust.service writes that updates are not known to need a signature.
 pub const UPDATE_TRUST_WARNING: &str = "/run/nizho/update-trust-warning";
 
-/// Both warnings of the start checks, one under the other.
+/// Where nizho-update-gate says that the daily download could not even be started. Gone after a run that did start.
+pub const UPDATE_NOT_STARTED: &str = "/run/nizho/update-not-started";
+
+/// The warnings of the start checks and of the daily download, one under the other.
 pub fn read_warnings() -> Option<String> {
     let trust = std::fs::read_to_string(UPDATE_TRUST_WARNING).ok();
-    let all: Vec<String> = [read_image_ref_warning(), trust_warning(trust.as_deref())].into_iter().flatten().collect();
+    let all: Vec<String> = [read_image_ref_warning(), trust_warning(trust.as_deref()), warning_in(UPDATE_NOT_STARTED)].into_iter().flatten().collect();
     (!all.is_empty()).then(|| all.join("\n\n"))
 }
 

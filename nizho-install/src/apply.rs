@@ -785,8 +785,14 @@ fn mount_all(root_dev: &str, boot: &str, esp: &str, c: &mut Cleanup) -> Result<(
     c.mounted_target = true;
     std::fs::create_dir_all(format!("{TARGET}/boot")).map_err(|e| e.to_string())?;
     run::stdout("mount", &[boot, &format!("{TARGET}/boot")])?;
-    std::fs::create_dir_all(format!("{TARGET}/boot/efi")).map_err(|e| e.to_string())?;
-    run::stdout("mount", &[esp, &format!("{TARGET}/boot/efi")])?;
+    let efi = format!("{TARGET}/boot/efi");
+    std::fs::create_dir_all(&efi).map_err(|e| e.to_string())?;
+    // The label Fedora's policy has for this folder. bootc labels /boot later, but skips mount points: without this the
+    // folder stays unlabeled_t, and SELinux refuses it to systemd-logind at every start of the installed system.
+    if let Err(e) = run::stdout("chcon", &["system_u:object_r:boot_t:s0", &efi]) {
+        log(&format!("/boot/efi has no SELinux label: {e}"));
+    }
+    run::stdout("mount", &[esp, &efi])?;
     Ok(())
 }
 

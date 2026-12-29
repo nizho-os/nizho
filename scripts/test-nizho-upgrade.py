@@ -59,8 +59,10 @@ if [ "$1" = show ]; then cat "$FAKE_DIR/greenboot" 2>/dev/null || echo 0; exit 0
 # Starts the command after its options the way systemd does: in a session of its own, away from the caller.
 SYSTEMD_RUN = """#!/bin/sh
 printf '%s\\n' "systemd-run $*" >> "$FAKE_LOG"
-[ -e "$FAKE_DIR/busy" ] && { echo "Failed to start transient service unit: Unit x.service was already loaded or has a fragment file." >&2; exit 1; }
+[ -e "$FAKE_DIR/busy" ] && [ "${*#*--unit=}" != "$*" ] && { echo "Failed to start transient service unit: Unit x.service was already loaded or has a fragment file." >&2; exit 1; }
+case "$*" in *SELinuxContext=*) [ ! -e "$FAKE_DIR/no-domain" ] || exit 1 ;; esac
 while [ "${1#--}" != "$1" ]; do shift; done
+[ "$1" != /usr/bin/true ] || exit 0
 unset PKEXEC_UID
 setsid python3 -I "$@"
 """
@@ -81,7 +83,7 @@ class UpgradeTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         for name, body in (("rpm-ostree", RPMOSTREE), ("bootc", BOOTC), ("systemctl", SYSTEMCTL), ("gdbus", OTHER),
-                           ("systemd-run", SYSTEMD_RUN), ("grub2-editenv", EDITENV)):
+                           ("logger", OTHER), ("systemd-run", SYSTEMD_RUN), ("grub2-editenv", EDITENV)):
             (self.dir / name).write_text(body)
             (self.dir / name).chmod(0o755)
         self.log = self.dir / "log"
@@ -95,6 +97,7 @@ class UpgradeTest(unittest.TestCase):
                "NIZHO_UPGRADE_RPMOSTREE": str(self.dir / "rpm-ostree"), "NIZHO_UPGRADE_BOOTC": str(self.dir / "bootc"),
                "NIZHO_UPGRADE_SYSTEMD_RUN": str(self.dir / "systemd-run"),
                "NIZHO_UPGRADE_GRUB_EDITENV": str(self.dir / "grub2-editenv"), "NIZHO_UPGRADE_STARTED": str(self.dir / "run/started.json"),
+               "NIZHO_UPGRADE_LOGGER": str(self.dir / "logger"),
                "NIZHO_UPGRADE_SYSTEMCTL": str(self.dir / "systemctl"), "NIZHO_UPGRADE_GDBUS": str(self.dir / "gdbus"),
                "NIZHO_UPGRADE_STATE": str(self.dir / "state"), "NIZHO_UPGRADE_BOOT_ID": str(self.dir / "boot_id"),
                "NIZHO_UPGRADE_PUBLISHED": str(self.dir / "published.json"),
@@ -240,6 +243,20 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(text.split("\ndef main", 1)[1].count("environ"), 1)
         self.assertIn('if "PKEXEC_UID" in os.environ:', text)
 
+    TRY = "systemd-run --quiet --wait --collect --service-type=exec --property=SELinuxContext=system_u:system_r:unconfined_t:s0 /usr/bin/true"
+
+    def test_the_button_works_where_the_domain_is_refused(self):
+        """systemd does not start a service in a domain that SELinux refuses it. Then it runs as it did before."""
+        (self.dir / "no-domain").touch()
+        self.status(deployment(booted=True))
+        self.assertEqual(self.run_helper("upgrade", PKEXEC_UID="1000").returncode, 0)
+        tried, told, first, *work = self.runs()
+        self.assertEqual(tried, self.TRY)
+        self.assertTrue(told.startswith("logger -t nizho-upgrade -p daemon.warning SELinux's domain unconfined_t was refused"), told)
+        self.assertEqual(first, "systemd-run --quiet --pipe --wait --collect --service-type=exec "
+                                f"--unit=nizho-update-upgrade {SCRIPT} upgrade")
+        self.assertEqual(len(work), 1, work)
+
     def test_what_pkexec_starts_runs_in_a_service_and_passes_on_output_and_status(self):
         (self.dir / "bootc.json").write_text(json.dumps({"status": {"booted": image(NEW), "rollback": image(OLD)}}))
         self.status(deployment(booted=True))
@@ -248,8 +265,10 @@ class UpgradeTest(unittest.TestCase):
             self.log.write_text("")
             result = self.run_helper(word, PKEXEC_UID="1000", FAKE_EXIT="7")
             self.assertEqual(result.returncode, 7, word)
-            first, *work = self.runs()
+            tried, first, *work = self.runs()
+            self.assertEqual(tried, self.TRY)
             self.assertEqual(first, "systemd-run --quiet --pipe --wait --collect --service-type=exec "
+                                    "--property=SELinuxContext=system_u:system_r:unconfined_t:s0 "
                                     f"--unit=nizho-update-{word} {SCRIPT} {word}")
             self.assertEqual(len(work), 1, work)
             if word == "check":
@@ -262,7 +281,7 @@ class UpgradeTest(unittest.TestCase):
         line = "nizho-upgrade: this is already running"
         self.assertIn(line, result.stdout)
         self.assertIn(f'"{line}"', (ROOT / "nizho-shell/nizho-update/src/operation.rs").read_text())
-        self.assertEqual(len(self.runs()), 1, "bootc must not be started")
+        self.assertEqual([l.split()[0] for l in self.runs()], ["systemd-run"] * 2, "bootc must not be started")
 
     def test_a_caller_that_stops_or_does_not_read_does_not_hold_up_the_work(self):
         """The fake bootc prints more than a pipe holds. Nobody reads it, and the process pkexec started is frozen
@@ -470,6 +489,14 @@ class FailedUpdateTest(unittest.TestCase):
         unit = (ROOT / "system" / "systemd" / "nizho-bootc-status.service").read_text()
         self.assertIn("ExecStartPost=-/usr/libexec/nizho-upgrade record --published\n", unit)
         self.assertEqual(self.run_helper("check", "--published").returncode, 2)
+
+    def test_the_units_give_bootc_the_domain_it_needs(self):
+        """bootc started by a script of a unit stays in initrc_t or unconfined_service_t, where it may not write a label
+        that the version in use does not know (seen in a VM: chcon refused mac_admin at every status)."""
+        for name in ("nizho-bootc-status.service", "bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf"):
+            lines = (ROOT / "system" / "systemd" / name).read_text().splitlines()
+            self.assertEqual([l for l in lines if l.startswith("SELinuxContext=")], ["SELinuxContext=-system_u:system_r:unconfined_t:s0"], name)
+            self.assertGreater(lines.index("SELinuxContext=-system_u:system_r:unconfined_t:s0"), lines.index("[Service]"), name)
 
     def test_a_version_that_did_not_start_is_marked_with_its_date(self):
         self.fail_update()

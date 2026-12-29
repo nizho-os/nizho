@@ -92,7 +92,7 @@ elif name in ("bootc", "bootupctl"):
 elif name == "efibootmgr":
     print(f"BootOrder: 0001\nBoot0001* Nizho\tHD(1,GPT,{box['esp']},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi")
 '''
-TOOLS = "lsblk findmnt systemd-inhibit systemd-repart systemd-cryptenroll cryptsetup mount umount efibootmgr udevadm partx blockdev blkid bootc bootupctl df dmsetup".split()
+TOOLS = "lsblk findmnt systemd-inhibit systemd-repart systemd-cryptenroll cryptsetup mount umount efibootmgr udevadm partx blockdev blkid bootc bootupctl chcon df dmsetup".split()
 
 
 class Box:
@@ -292,6 +292,24 @@ class OneInstall(Test):
         out, err = p.communicate(timeout=20)
         self.assertEqual((p.returncode, json.loads(out.splitlines()[-1])["event"]), (0, "done"), err[-600:])
         self.assertEqual(b.plan("/dev/b", "empty").code, 0, "free again after the end")
+
+    def test_the_folder_under_the_efi_partition_gets_its_label(self):
+        """bootc labels /boot but skips mount points, so the folder kept no label (unlabeled_t, seen on an installed disk)
+        and SELinux refused it to systemd-logind at every start. An install does not fail for it."""
+        for words in (None, "no such label"):
+            b = self.box(("a", []))
+            b.plan("/dev/a", "empty")
+            if words:
+                b.set("fail-chcon", words)
+            p = b.apply("/dev/a", "empty")
+            out, err = p.communicate(timeout=20)
+            self.assertEqual((p.returncode, json.loads(out.splitlines()[-1])["event"]), (0, "done"), err[-600:])
+            folder = "/run/nizho-install/target/boot/efi"
+            self.assertEqual(b.ran("chcon"), [["chcon", "system_u:object_r:boot_t:s0", folder]])
+            ran = b.ran()
+            self.assertLess(ran.index(b.ran("chcon")[0]), next(i for i, c in enumerate(ran) if c[0] == "mount" and c[-1] == folder),
+                            "after the mount it would be the partition's own folder")
+            self.assertEqual("no such label" in err, bool(words))
 
     def test_two_installs_at_the_same_moment(self):
         for _ in range(3):

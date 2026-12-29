@@ -205,7 +205,7 @@ class GateTest(unittest.TestCase):
         root = SCRIPT.parent
         unit = (root / "systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf").read_text()
         self.assertEqual([l for l in unit.splitlines() if l.startswith("ExecCondition")],
-                         ["ExecCondition=+/usr/libexec/nizho-meeting-wait --hours 6", "ExecCondition=/usr/libexec/nizho-update-gate check"])
+                         ["ExecCondition=+/usr/libexec/nizho-meeting-wait --hours 6", "ExecCondition=+/usr/libexec/nizho-update-gate check"])
         self.assertNotIn("update-gate", (root / "nizho-upgrade").read_text())
 
     def test_the_words_name_the_numbers_of_the_gate(self):
@@ -273,6 +273,31 @@ class GateTest(unittest.TestCase):
         self.assertEqual(self.run_gate().returncode, 1)
         self.now = NOW + 3 * DAY + 5
         self.assertEqual(self.run_gate().returncode, 0)
+
+    def test_a_download_that_could_not_be_started_is_told_until_one_starts(self):
+        file = self.dir / "run" / "update-not-started"
+        def ended(result, status=""):
+            done = subprocess.run(["sh", str(SCRIPT), "ended"], capture_output=True, text=True, env={
+                "PATH": "/usr/bin:/bin", "NIZHO_GATE_NOT_STARTED": str(file), "SERVICE_RESULT": result, "EXIT_STATUS": status})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stderr
+        for status in ("203", "229"):
+            self.assertIn(f"could not be started (systemd status {status})", ended("exit-code", status))
+            self.assertIn("press Download update here", file.read_text())
+            self.assertEqual(file.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(ended("exec-condition"), "")
+            self.assertTrue(file.exists(), "a skipped run shows nothing new")
+            self.assertEqual(ended(*{"203": ("exit-code", "1"), "229": ("success", "0")}[status]), "")
+            self.assertFalse(file.exists())
+        self.assertEqual([p.name for p in file.parent.iterdir()], [])
+
+    def test_a_refused_context_can_only_stop_the_download_itself(self):
+        """systemd takes any other end of ExecCondition than 0 and 255 for a clean skip, also 203: could not be executed."""
+        lines = (SCRIPT.parent / "systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf").read_text().splitlines()
+        first = [l for l in lines if l.startswith(("ExecCondition=", "ExecStartPre=", "ExecStopPost="))]
+        self.assertIn("ExecCondition=+/usr/libexec/nizho-update-gate check", first)
+        self.assertIn("ExecStopPost=+/usr/libexec/nizho-update-gate ended", first)
+        self.assertEqual([l for l in first if "=+" not in l], [])
 
     def test_unknown_argument_is_a_usage_error(self):
         self.assertEqual(self.run_gate("bogus").returncode, 2)
