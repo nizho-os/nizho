@@ -179,8 +179,21 @@ does not prove every browser path works.
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
-  domain the network or a VPN claims still go to that network's DNS server, and so can the
-  one name of the connectivity check (below). Destination IPs,
+  domain a VPN claims still go to that VPN's DNS server, and the
+  one name of the connectivity check (below) can go to the network's. A network can announce domains too
+  (DHCP, router advertisement), also one as large as `com`, and NetworkManager hands them to the resolver, which
+  then asks the network's own server for every name under them. nizhod takes them off again, except those saved
+  in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
+  `intranet`, `private`, `home.arpa`). That takes about a second after the network connects or announces something
+  new, and up to 60 seconds when the message about it does not arrive. Mobile broadband and PPPoE are meant to be
+  handled the same way but were not tried. Until then, and for the private endings always,
+  such a server gets these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are
+  not found. So names under a home's or an office's own domain, such as `fritz.box` or `server.lan`, are usually
+  found only when that network is allowed to use its own DNS server, or the domain is not private and has a public
+  address. A DNS server typed into a connection by hand, a filter at home for example, counts as that network's own:
+  it is not asked for general names unless the network is allowed to use its own DNS server. Tried on
+  29 December 2026 in a closed test network with NetworkManager 1.58 and systemd-resolved 261, not on a real one.
+  Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
@@ -208,8 +221,8 @@ does not prove every browser path works.
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
   list and has systemd-resolved reload it, so that names are looked up at the VPN's
-  server and not at Quad9, except names under a domain the network itself announces
-  (see above). (An empty list, not a missing line: a reload of
+  server and not at Quad9, except names under a domain the network itself announces,
+  until nizhod has taken it off (see above). (An empty list, not a missing line: a reload of
   systemd-resolved keeps a domain whose line is only gone.) nizhod then reads the
   running resolver. Only when the catch-all domain is gone from its global scope does
   the dashboard show "Using the VPN's DNS" and the Activity page say that names are
@@ -262,8 +275,12 @@ does not prove every browser path works.
   or a phone hotspot cannot cause this by announcing a domain: only the kernel's device
   type counts. A program running as the user can, without a password: it can create a
   VPN connection in NetworkManager with its own DNS server. That shows as "Using the
-  VPN's DNS" and in the Activity page. Not recognised as a VPN, so unchanged (names go
-  to both): IPsec without a device of its own, and PPP-based VPNs (PPTP, L2TP).
+  VPN's DNS" and in the Activity page. Two kinds are not recognised
+  as a VPN. PPP-based VPNs (PPTP, L2TP) are left as they are: names go to Quad9 and, if it speaks
+  DNS over TLS, to the VPN's server as well. IPsec without a device of its own has its DNS server on
+  the network's own link, so nizhod takes public domains of that VPN off there as if the network had
+  announced them, and its claim on all names (`~.`) as well: names then go to Quad9 and not to the VPN's
+  server. Neither kind was tried.
 - **Connectivity check:** Fedora's `NetworkManager-config-connectivity-fedora` is
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.

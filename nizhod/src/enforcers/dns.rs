@@ -779,6 +779,7 @@ impl DnsEnforcer {
     async fn check(&self, tools: &Tools<'_>, stub: bool, text: String) -> (Reading, bool) {
         let text = self.vpn_dns_first(tools, text).await;
         let (vpn, text) = self.follow_vpn(tools, text).await;
+        let text = drop_announced(tools, text).await;
         let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
         let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
         // A VPN device left behind without a link says nothing about where names go. Only
@@ -990,6 +991,70 @@ async fn own_dns_links(nmcli: &str, resolvectl: &str, sys: &Path) -> BTreeSet<St
         }
     }
     own
+}
+
+/// Endings that are used inside homes and offices and that no public name has: RFC 6762, appendix G, and
+/// home.arpa (RFC 8375). `domain` can have the "~" of a routing-only domain in front.
+fn private_domain(domain: &str) -> bool {
+    let d = domain.trim_start_matches('~').trim_end_matches('.').to_ascii_lowercase();
+    d == "home.arpa" || d.ends_with(".home.arpa")
+        || matches!(d.rsplit('.').next(), Some("intranet" | "internal" | "private" | "corp" | "home" | "lan"))
+}
+
+/// The UUID of the connection whose IP interface this is. A mobile modem and a PPPoE line are devices of another
+/// name (`cdc-wdm0`, the cable), so asking for the link's own name does not find them. None for every other link,
+/// also for the device of a PPP VPN: that has no connection of its own.
+async fn uuid_by_ip_interface(nmcli: &str, link: &str) -> Option<String> {
+    let out = crate::command::run(nmcli, &["-t", "-f", "GENERAL.IP-IFACE,GENERAL.CON-UUID", "device", "show"]).await.ok()?;
+    let mut here = false;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some(name) = line.strip_prefix("GENERAL.IP-IFACE:") { here = name == link; }
+        if let Some(uuid) = line.strip_prefix("GENERAL.CON-UUID:").filter(|u| here && !u.is_empty()) { return Some(uuid.to_string()); }
+    }
+    None
+}
+
+/// Whether the domains on this connection's link are a VPN's own and not a network's. "generic" and "ip-tunnel" are
+/// what NetworkManager calls a tunnel that another program made, such as an IPsec device. Every other kind is a
+/// network, mobile broadband and PPPoE too.
+async fn has_vpn_domains(nmcli: &str, uuid: &str) -> bool {
+    let out = crate::command::run(nmcli, &["-g", "connection.type", "connection", "show", "uuid", uuid]).await;
+    out.is_ok_and(|o| matches!(String::from_utf8_lossy(&o.stdout).trim(), "vpn" | "generic" | "ip-tunnel"))
+}
+
+/// Takes the domains a network announced (DHCP, router advertisement) off its link, except private ones. The
+/// resolver asks the network's own server for every name under such a domain, and a network may announce any,
+/// also `com`: it then gets all of those names, also beside a VPN, when its server has a certificate for its
+/// address, and otherwise none of them is found. systemd-networkd takes no domains from a network either
+/// unless told to (UseDomains= in systemd.network(5)). Domains saved in the connection stay. So do all of them
+/// where encrypted DNS is off: that network's server is asked there anyway. NetworkManager brings the domains
+/// back when a DNS setting changes; the dispatcher (70-nizho-recheck) then has nizhod look again.
+async fn drop_announced(tools: &Tools<'_>, text: String) -> String {
+    let mut changed = false;
+    for link in scopes(&text) {
+        let Some(dev) = link.name.as_deref().filter(|n| !is_tunnel(tools.sys, n)) else { continue };
+        if !link.has_dns || !link.strict || link.domains.iter().all(|d| private_domain(d)) { continue; }
+        let uuid = match connection_uuid(tools.nmcli, dev).await.filter(|u| !u.is_empty()) {
+            Some(uuid) => uuid,
+            None => match uuid_by_ip_interface(tools.nmcli, dev).await { Some(uuid) => uuid, None => continue },
+        };
+        if has_vpn_domains(tools.nmcli, &uuid).await { continue; }
+        let Ok(out) = crate::command::run(tools.nmcli, &["-g", PROFILE_FIELDS, "connection", "show", "uuid", &uuid]).await else { continue };
+        let plain = |d: &str| d.trim_end_matches('.').to_lowercase();
+        let saved: BTreeSet<String> = String::from_utf8_lossy(&out.stdout).lines().skip(1)
+            .flat_map(|l| l.split([',', ' '])).filter(|d| !d.is_empty()).map(plain).collect();
+        let keep: Vec<&str> = link.domains.iter().map(String::as_str)
+            .filter(|d| !d.starts_with('-') && (private_domain(d) || saved.contains(&plain(d)))).collect();
+        if keep.len() == link.domains.len() { continue; }
+        let mut args = vec!["domain", dev];
+        if keep.is_empty() { args.push(""); }
+        args.extend(keep);
+        match crate::command::run(tools.resolvectl, &args).await {
+            Ok(_) => changed = true,
+            Err(_) => tracing::warn!("the domains {dev} announces could not be taken off; it will be tried again"),
+        }
+    }
+    if changed { resolver_status(tools).await.unwrap_or(text) } else { text }
 }
 
 /// Whether only the VPN's DNS server is asked: the global scope is set up and strict but has
@@ -1307,7 +1372,8 @@ fn is_user_exception(value: &str) -> bool {
 /// `uses_dns`: what a link's "Current Scopes:" line says, Some(true) when DNS is among them
 /// and None without that line. The resolver keeps the servers and domains of a device that
 /// is down or has no carrier and shows "Current Scopes: none" for it: nothing is sent there.
-struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool, uses_dns: Option<bool> }
+/// `domains`: the words after "DNS Domain:".
+struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool, uses_dns: Option<bool>, domains: Vec<String> }
 
 impl Scope {
     /// A link the running resolver sends every name to: DNS servers, "~.", and DNS among
@@ -1330,7 +1396,7 @@ fn scopes(text: &str) -> Vec<Scope> {
                 let (a, b) = (l.find('(')?, l.rfind(')')?);
                 Some(l[a + 1..b].to_string())
             });
-            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None });
+            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None, domains: Vec::new() });
         } else if let Some(s) = cur.as_mut() {
             if let Some(p) = line.strip_prefix("Protocols:") {
                 s.strict = p.split_whitespace().any(|v| v == "+DNSOverTLS");
@@ -1343,8 +1409,9 @@ fn scopes(text: &str) -> Vec<Scope> {
             }
             let domains = line.strip_prefix("DNS Domain:");
             in_domains = domains.is_some() || (in_domains && !line.contains(':'));
-            if in_domains && domains.unwrap_or(line).split_whitespace().any(|d| d == "~.") {
-                s.routes_all = true;
+            if in_domains {
+                s.domains.extend(domains.unwrap_or(line).split_whitespace().map(String::from));
+                s.routes_all = s.domains.iter().any(|d| d == "~.");
             }
         }
     }
@@ -1529,6 +1596,7 @@ mod tests {
                 script.push_str(&format!("case \"$1\" in device|general) true ;; *) false ;; esac && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
             }
             script.push_str("case \"$2|$5|$6\" in\n");
+            let mut others = String::new();
             for (dev, conn, value) in table {
                 let conn = conn.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "'\\''");
                 script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') printf '%s\\n' '{conn}' ;;\n"));
@@ -1537,8 +1605,16 @@ mod tests {
                 script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo '{uuid}' ;;\n"));
                 script.push_str(&format!("'connection.dns-over-tls|uuid|uuid-{dev}') echo '{value}' ;;\n"));
                 let search = if is_user_exception(value) { search } else { "" };
+                script.push_str(&format!("'connection.type|uuid|uuid-{dev}') echo '{}' ;;\n", match *dev {
+                    "ppp0" => "pppoe", "wwan0" => "gsm", "vpn0" => "vpn", "ipsec0" => "generic", "gre0" => "ip-tunnel", _ => "802-3-ethernet" }));
+                // NetworkManager knows these two by the name of the cable and of the modem.
+                if matches!(*dev, "ppp0" | "wwan0") {
+                    script = script.replace(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"), "");
+                    others.push_str(&format!("GENERAL.IP-IFACE:{dev}\nGENERAL.CON-UUID:uuid-{dev}\n\n"));
+                }
                 script.push_str(&format!("'{PROFILE_FIELDS}|uuid|uuid-{dev}') printf '%s\\n' '{value}' '{search}' '' ;;\n"));
             }
+            script.push_str(&format!("'-f|show|') printf 'GENERAL.IP-IFACE:lo\\nGENERAL.CON-UUID:u-lo\\n\\nGENERAL.IP-IFACE:\\nGENERAL.CON-UUID:\\n\\n{}' ;;\n", others.replace('\n', "\\n")));
             script.push_str("*) exit 10 ;;\nesac\n");
             // Written by a child process. A file this process had open for
             // writing could still be open in a child another test forks at the
@@ -2784,6 +2860,74 @@ mod tests {
             let r = read_status(nm.path(), &paused, &text, true, false, true, &BTreeSet::new()).await;
             assert_eq!((r.status, r.paused), (DnsStatus::PausedForSignIn, [("wlp2s0".to_string(), "wlp2s0".to_string())].into()), "{name:?}");
         }
+    }
+
+    // ---- domains a network announces ----
+
+    /// A Wi-Fi network whose DHCP answer names domains, on lines that wrap.
+    const ANNOUNCES: &str = "Link 3 (wlp2s0)\n Current Scopes: DNS\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Servers: 192.168.1.1\n DNS Domain: mine.example com\n             lan ~co.uk\n Default Route: yes\n";
+
+    fn domain_calls(b: &VpnBench) -> Vec<String> {
+        b.calls().lines().filter(|l| l.starts_with("resolvectl domain")).map(String::from).collect()
+    }
+
+    /// Without this its server is asked for every .com name while the status says that the usual one is.
+    #[tokio::test]
+    async fn the_public_domains_a_network_announces_are_taken_off() {
+        let b = VpnBench::new("announced");
+        let nm = FakeNmcli::new(&[("wlp2s0", "Cafe", "-1 (default)")]);
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL_ALL}{WIFI_STRICT}")).unwrap();
+        let text = format!("{GLOBAL_ALL}{ANNOUNCES}");
+        let (r, _) = b.e.check(&b.tools(nm.path()), true, text.clone()).await;
+        assert_eq!(r.status, DnsStatus::Encrypted);
+        assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 lan"], "a private name stays with the network");
+        // They stay away: nothing more to do. NetworkManager gives no answer: left for the next check.
+        b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL_ALL}{WIFI_STRICT} DNS Domain: lan\n")).await;
+        b.e.check(&b.tools("/nonexistent/nmcli"), true, text).await;
+        assert_eq!(domain_calls(&b).len(), 1);
+    }
+
+    /// Also beside a VPN that answers for all names. What the person saved stays, a VPN's own are its own.
+    #[tokio::test]
+    async fn announced_domains_do_not_go_past_a_vpn() {
+        let b = VpnBench::new("announcedvpn");
+        let nm = FakeNmcli::with_search(&[("wlp2s0", "Cafe", "0 (no)"), ("wg9", "Work VPN", "-1 (default)")], "mine.example");
+        std::fs::write(&b.conf, b.e.conf_content(true)).unwrap();
+        let vpn = VPN_PLAIN.replace("~.", "~. office.example");
+        std::fs::write(b.dir.join("status"), format!("{GLOBAL}{WIFI_STRICT}{vpn}")).unwrap();
+        let (r, _) = b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL}{ANNOUNCES}{vpn}")).await;
+        assert_eq!(r.status, DnsStatus::VpnDns);
+        assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 mine.example lan"]);
+    }
+
+    /// Every kind of network loses them, also one that NetworkManager knows by another name than the link's. A
+    /// VPN's domains stay: "vpn0" and the two tunnels by their type, "ppp1" because no connection is on it.
+    #[tokio::test]
+    async fn only_the_domains_of_a_vpn_stay() {
+        for (dev, taken) in [("wlp2s0", true), ("usb0", true), ("ppp0", true), ("wwan0", true), ("vpn0", false), ("ipsec0", false), ("gre0", false), ("ppp1", false)] {
+            let b = VpnBench::new(&format!("announced{dev}"));
+            let nm = FakeNmcli::new(&[(dev, if dev == "ppp1" { "" } else { "Some" }, "-1 (default)")]);
+            std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+            b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL_ALL}{}", ANNOUNCES.replace("wlp2s0", dev))).await;
+            assert_eq!(domain_calls(&b), if taken { vec![format!("resolvectl domain {dev} lan")] } else { vec![] }, "{dev}");
+        }
+    }
+
+    /// Where the network's own server is asked in the clear there is nothing to take off.
+    #[tokio::test]
+    async fn an_allowed_network_keeps_its_domains() {
+        let b = VpnBench::new("announcedown");
+        let nm = FakeNmcli::new(&[("wlp2s0", "Home", "0 (no)")]);
+        std::fs::write(&b.conf, b.e.conf_content(false)).unwrap();
+        b.e.check(&b.tools(nm.path()), true, format!("{GLOBAL_ALL}{}", ANNOUNCES.replace("+DNSOverTLS", "-DNSOverTLS"))).await;
+        assert!(domain_calls(&b).is_empty());
+    }
+
+    #[test]
+    fn only_endings_no_public_name_has_are_private() {
+        for d in ["lan", "home", "corp", "ad.corp", "Office.Internal.", "~lan", "home.arpa", "x.home.arpa", "intranet", "private"] { assert!(private_domain(d), "{d}"); }
+        for d in ["com", "co.uk", "fritz.box", "box", "arpa", "in-addr.arpa", "lan.com", "xlan", "", "~.", ".", "company.example", "home.arpa.net"] { assert!(!private_domain(d), "{d}"); }
     }
 
     // ---- is encrypted DNS reachable on this network ----

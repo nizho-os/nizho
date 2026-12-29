@@ -42,9 +42,13 @@ class Recheck(unittest.TestCase):
         log = self.dir / "calls"
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_only_a_connection_that_comes_up_or_goes_asks(self):
+    def test_a_dns_change_asks_and_names_no_card(self):
+        done = self.run_script("", "dns-change")
+        self.assertEqual((done.returncode, done.stdout, done.stderr, self.calls()), (0, "", "", [CALL]))
+
+    def test_a_connection_that_comes_up_or_goes_asks(self):
         for action in ("pre-up", "pre-down", "vpn-pre-up", "dhcp4-change", "dhcp6-change", "connectivity-change",
-                       "dns-change", "reapply", "hostname", ""):
+                       "reapply", "hostname", ""):
             self.assertEqual(self.run_script("wlan0", action).returncode, 0, action)
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.run_script("lo", "up").returncode, 0)
