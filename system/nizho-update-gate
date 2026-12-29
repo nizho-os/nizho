@@ -2,16 +2,19 @@
 # Nizho: decide whether the background update download may run now.
 #   nizho-update-gate check   exit 0 = run; exit 1 = skip (systemd ExecCondition: a clean skip)
 #   nizho-update-gate stamp   record "the last update download succeeded just now"
+#   nizho-update-gate ended   after each run (ExecStopPost): when systemd could not even start the download, say so for
+#                             the Updates app; take that back after a run that did start
 # Runs on AC power and on an unmetered network: always. On battery, or on a metered network:
 # only when the last successful download is more than 3 days old (or never recorded).
 # Anything this script cannot tell (no battery, no NetworkManager, no default route, no
 # or odd stamp, clock earlier than the stamp) counts as "allowed": it never blocks updates
 # for a reason it cannot show.
-# Test overrides (env): NIZHO_GATE_PS, NIZHO_GATE_ROUTE, NIZHO_GATE_NMCLI, NIZHO_GATE_STAMP,
+# Test overrides (env): NIZHO_GATE_PS, NIZHO_GATE_ROUTE, NIZHO_GATE_NMCLI, NIZHO_GATE_STAMP, NIZHO_GATE_NOT_STARTED,
 # NIZHO_GATE_DATE.
 PS=${NIZHO_GATE_PS:-/sys/class/power_supply}
 ROUTE=${NIZHO_GATE_ROUTE:-/proc/net/route}
 NMCLI=${NIZHO_GATE_NMCLI:-nmcli}
+NOT_STARTED=${NIZHO_GATE_NOT_STARTED:-/run/nizho/update-not-started}
 STAMP=${NIZHO_GATE_STAMP:-/var/lib/nizho-update/last-success}
 DATE=${NIZHO_GATE_DATE:-date}
 MAX_AGE=259200 # 3 days
@@ -89,8 +92,22 @@ stamp)
     printf '%s\n' "$n" > "$STAMP.new" && mv -f "$STAMP.new" "$STAMP"
     exit 0
     ;;
+ended)
+    # systemd sets these two. 203: the program could not be executed, also when SELinux refused its context. 229: the
+    # context could not be set. A skipped run (exec-condition) shows nothing new.
+    case "$SERVICE_RESULT:$EXIT_STATUS" in
+    exit-code:203 | exit-code:229)
+        said="The daily download of updates could not be started on this computer. To get a new version, press Download update here."
+        echo "nizho-update-gate: the daily download could not be started (systemd status $EXIT_STATUS)" >&2
+        mkdir -p "$(dirname "$NOT_STARTED")"
+        printf '%s\n' "$said" > "$NOT_STARTED.new" && chmod 644 "$NOT_STARTED.new" && mv -f "$NOT_STARTED.new" "$NOT_STARTED"
+        ;;
+    success:* | exit-code:*) rm -f "$NOT_STARTED" ;;
+    esac
+    exit 0
+    ;;
 *)
-    echo "usage: nizho-update-gate check|stamp" >&2
+    echo "usage: nizho-update-gate check|stamp|ended" >&2
     exit 2
     ;;
 esac

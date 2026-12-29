@@ -80,9 +80,17 @@ pub const PUBLISHED: &str = "/run/nizho/bootc-status.json";
 /// other than Nizho's published one. The file is absent when there is nothing to warn about.
 pub const IMAGE_REF_WARNING: &str = "/run/nizho/image-ref-warning";
 
-/// The warning to show, or None. The file is written by root and shown as plain text.
-pub fn read_image_ref_warning() -> Option<String> {
-    warning_text(std::fs::read_to_string(IMAGE_REF_WARNING).ok().as_deref())
+/// Where nizho-update-gate says that the daily download could not even be started. Gone after a run that did start.
+pub const UPDATE_NOT_STARTED: &str = "/run/nizho/update-not-started";
+
+/// The warnings to show, one under the other, or None. The files are written by root and shown as plain text.
+pub fn read_warnings() -> Option<String> {
+    warnings_in(&[IMAGE_REF_WARNING, UPDATE_NOT_STARTED])
+}
+
+fn warnings_in(files: &[&str]) -> Option<String> {
+    let all: Vec<String> = files.iter().filter_map(|f| warning_text(std::fs::read_to_string(f).ok().as_deref())).collect();
+    (!all.is_empty()).then(|| all.join("\n\n"))
 }
 
 /// Trimmed and capped; an absent, empty or blank file is no warning.
@@ -172,6 +180,20 @@ mod tests {
         let text = "This computer is not set to receive Nizho updates.\nsudo bootc switch ghcr.io/nizho-os/nizho:latest\n";
         assert_eq!(warning_text(Some(text)).as_deref(), Some(text.trim()));
         assert_eq!(warning_text(Some(&"x".repeat(5000))).unwrap().chars().count(), 600);
+    }
+    #[test]
+    fn each_warning_file_is_shown_under_the_other() {
+        let dir = std::env::temp_dir().join(format!("nizho-warnings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let files = [a.to_str().unwrap(), b.to_str().unwrap()];
+        assert_eq!(warnings_in(&files), None);
+        std::fs::write(&b, "The second.\n").unwrap();
+        assert_eq!(warnings_in(&files).as_deref(), Some("The second."));
+        std::fs::write(&a, "The first.\n").unwrap();
+        assert_eq!(warnings_in(&files).as_deref(), Some("The first.\n\nThe second."));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(include_str!("main.rs").contains("status::read_warnings()"), "the window does not show them");
     }
     #[test]
     fn published_snapshot_expires_and_rejects_future_timestamps() {
