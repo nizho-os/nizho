@@ -20,7 +20,7 @@ for f in "$work"/p-*.png; do args+=("$f" "$work/$n-rest.png"); n=$((n + 1)); don
 exec 6<> <(:); Xvfb -displayfd 6 -screen 0 ${W}x${H}x24 -nolisten tcp >/dev/null 2>&1 & XP=$!
 read -r -t 10 display <&6
 env -i PATH=/usr/bin:/usr/lib64/qt6/bin:/usr/lib/qt6/bin LANG=C.UTF-8 HOME="$work" XDG_RUNTIME_DIR="$work/run" DISPLAY=":$display" LIBGL_ALWAYS_SOFTWARE=1 \
-    QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl QT_FORCE_STDERR_LOGGING=1 timeout 120 "$(command -v qml6 || echo qml)" "$here/Rest.qml" -- "$walls/reveal" "${2%%-*}" $W $H "${args[@]}"
+    QT_QPA_PLATFORM=xcb QSG_RHI_BACKEND=opengl QT_FORCE_STDERR_LOGGING=1 timeout 120 "$(command -v qml6 || echo qml)" "$here/Rest.qml" -- "$walls/reveal" $W $H "${args[@]}"
 i=0
 for f in "$work"/p-*.png; do
     for kind in "" -rest; do

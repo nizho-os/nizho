@@ -37,7 +37,6 @@ Item {
         sourceComponent: NizhoReveal {
             sourceItem: overlay.view
             style: overlay.config.NizhoRevealStyle === "wave" ? "wave" : "expand"
-            emerald: Wanted.emerald(overlay.config.Image)
             time: gate.time
             onBrokenChanged: if (broken) gate.finish()
         }

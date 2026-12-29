@@ -686,7 +686,8 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
 COPY --chown=nizhosetup:nizhosetup --chmod=644 system/nizho-setup-profile /home/nizhosetup/.bash_profile
 
 # Nizho default wallpapers. The green desktop defaults are the emerald ribbon pictures (desktop/wallpapers/ribbon-*.png),
-# one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). The blue ones and the login and
+# one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). Both show the same ribbon at
+# the same place; the dark one is the artwork itself, so it first loses the border the light one was cut to. The blue ones and the login and
 # lock screen pictures are the generated outline of the Nizho mark, with three neutral contour lines around it, no text,
 # rendered at 4K so HiDPI panels stay sharp (desktop/wallpapers/make-default.sh). default.png (the dark mark) backs the
 # dark login screen, login-light.png the light one; the lock screen shows Nizho-Ribbon-Night. Users can change them.
@@ -694,6 +695,7 @@ COPY desktop/wallpapers/make-default.sh desktop/wallpapers/make-ribbon.sh /tmp/
 COPY desktop/wallpapers/ribbon-light.png desktop/wallpapers/ribbon-dark.png /tmp/
 RUN --mount=type=cache,target=/var/cache/libdnf5,sharing=locked dnf install --setopt=keepcache=True -y -q ImageMagick && \
     mkdir -p /usr/share/nizho/wallpapers && \
+    magick /tmp/ribbon-dark.png -crop 1647x927+12+3 +repage /tmp/ribbon-dark-cut.png && mv /tmp/ribbon-dark-cut.png /tmp/ribbon-dark.png && \
     for l in light dark; do \
       L=$(echo "$l" | sed 's/^./\U&/'); \
       sh /tmp/make-ribbon.sh /tmp/ribbon-$l.png /usr/share/wallpapers/Nizho-$L/contents/images 0.60 0.42 /usr/share/nizho/wallpapers/default-$l.png; \

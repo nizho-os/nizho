@@ -9,14 +9,14 @@ Item {
 
     property Item sourceItem
     property string style: "expand"     // "expand": from the middle outwards; "wave": left to right
-    property bool emerald: false        // the picture is Emerald Waves
     property real time: 0               // seconds since it began to open
     property real dim: 0.45             // darkens the resting picture, clears while it opens
 
     property real length: Wanted.REVEAL_SECONDS
 
     // As shares of the length: stagger between strands, growth of one strand, run across the screen.
-    // For four strands 3 x stagger + grow + spread is 1, so the last one settles as the time ends.
+    // There are two strands and two lights above them: 3 x stagger + grow + spread is 1, so the last one settles as the
+    // time ends.
     readonly property var timing: style === "wave" ? { stagger: 0.03, grow: 0.66, spread: 0.25, outward: 0 }
                                                    : { stagger: 0.08, grow: 0.68, spread: 0.08, outward: 1 }
     readonly property real total: length
@@ -61,7 +61,6 @@ Item {
         // The window's scale: the screen's is a whole number on Wayland (2 on a screen at 125 %).
         property real pixel: 1 / Math.max(1, height * (Window.window ? Window.window.devicePixelRatio : 1))
         property real dim: reveal.dim
-        property real emerald: reveal.emerald ? 1 : 0
 
         fragmentShader: Qt.resolvedUrl("reveal.frag.qsb")
     }

@@ -10,6 +10,7 @@ Runs system/nizho-layout.js in node against made-up desktops (skipped without no
 the image installs the step that runs before Plasma and no later one.
 """
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -114,6 +115,16 @@ class Wiring(unittest.TestCase):
             self.assertIn(b"plasma:dynamic-wallpaper-solar", (folder / name).read_bytes())
             self.assertIn("desktop/wallpapers/dynamic/" + name, image)
         self.assertIn('#emerald$/, ', (ROOT / "desktop" / "wallpapers" / "dynamic" / "patch-location.py").read_text())
+
+    def test_light_and_dark_show_the_ribbon_at_the_same_place(self):
+        """The still dark picture is cut in the Containerfile by the border that the other pictures lost in make-edges.py."""
+        text = (ROOT / "desktop" / "wallpapers" / "reveal" / "make-edges.py").read_text()
+        left, top, size = map(float, re.search(r"(?m)^LEFT, TOP, SIZE = ([\d.]+), ([\d.]+), ([\d.]+)", text).groups())
+        cut = re.search(r"ribbon-dark\.png -crop (\d+)x(\d+)\+(\d+)\+(\d+) \+repage", (ROOT / "Containerfile").read_text())
+        head = (ROOT / "desktop" / "wallpapers" / "ribbon-dark.png").read_bytes()[16:24]
+        w, h = int.from_bytes(head[:4], "big"), int.from_bytes(head[4:], "big")
+        for got, want in zip(map(int, cut.groups()), (w * size, h * size, w * left, h * top)):
+            self.assertLess(abs(got - want), 1)
 
 
 if __name__ == "__main__":

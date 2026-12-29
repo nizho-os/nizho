@@ -18,10 +18,11 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   desktop's widgets on a grid, with the pointer or the keyboard. The places are kept for each screen size.
   If it does not fit a new Plasma or does not load, the account has Plasma's own desktop. Tried in a hidden session
   on a development computer, not yet in a Nizho image.
-- In Dark, the wallpaper is now Emerald Waves; in Light it is the Ribbon that changes through the day, dark blue at
-  night. It changes with the look. A wallpaper you chose stays; an account that never chose one gets Emerald Waves
-  in Dark at the next sign-in. The Ribbon chosen in Plasma's own window before this version counts as Nizho's own
-  and changes once. Tried in hidden sessions on a development computer, not yet in a Nizho image.
+- In Dark, the wallpaper is now Emerald Waves. In Light it is the same ribbon at the same place, in colours that
+  change through the day, dark blue at night. The wallpaper changes with the look. A wallpaper you chose stays; an
+  account that never chose one gets Emerald Waves in Dark at the next sign-in. The Ribbon chosen in Plasma's own
+  window before this version counts as Nizho's own and changes once. Tried in hidden sessions on a development
+  computer, not yet in a Nizho image.
 - After sign-in the wallpaper comes first, then the top bar and the dock together. It is the Ribbon at the light of the
   hour, Emerald Waves, the Dot style's or your own picture; with a slide show, a colour, or different wallpapers
   on two screens the start looks as before. Tried in hidden sessions on a development computer, not yet in a Nizho

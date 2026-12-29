@@ -15,11 +15,6 @@ function wanted(config, view, animationDuration, software) {
         && !software
 }
 
-// Emerald Waves has two strands and light above them, the day's Ribbon four strands, also at night.
-function emerald(image) {
-    return /emerald(-waves\.avif)?$/.test(String(image));
-}
-
 // True on every screen of the first desktop after the computer started. The note is taken when it is
 // first read, so Plasma restarting later does not play again; a screen connected after the opening
 // gets the plain wallpaper.

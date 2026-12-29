@@ -368,8 +368,9 @@ exactly that: we haven't tried it.
     on a new account's desktop are not sorted; *Icons* › *Sort By* in the desktop's menu changes it. Not covered:
     sorted files, which Plasma moves along for each new one, and a widget and a file that are both there already, as
     on another screen size.
-- **Wallpaper for Light and Dark.** Light has the Ribbon that changes through the day, dark blue at night; Dark
-  has Emerald Waves all day. The wallpaper changes with the look, and back again, as long as it is Nizho's own.
+- **Wallpaper for Light and Dark.** Dark has Emerald Waves all day. Light has the same ribbon at the same
+  place, in colours that change through the day: sunrise, morning, day, afternoon, evening, and dark blue at
+  night. The wallpaper changes with the look, and back again, as long as it is Nizho's own.
   One you chose stays, also the changing Ribbon chosen for Dark (Settings › Appearance › Nizho wallpapers). The Ribbon
   chosen in Plasma's own window before this version counts as Nizho's own and changes once. An
   account from an earlier version that uses Dark and never chose a wallpaper gets Emerald Waves at its first sign-in

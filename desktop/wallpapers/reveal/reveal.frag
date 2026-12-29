@@ -1,8 +1,8 @@
 #version 440
 // The Ribbon opens strand by strand, from a low fold. Every output pixel is a pixel of the wallpaper that is on screen,
-// moved only up or down: in each column the strands are stacked from the bottom of the screen, each one
-// grows from its fold to its own height, front strand first, and the sky above takes the room that is
-// left. No layer pictures, so nothing can double or leave a hole, and at the end every pixel is at home.
+// moved only up or down: in each column the two strands (the grey shape and the ribbon) are stacked from the bottom of
+// the screen, each one grows from its fold to its own height, front strand first, and the light and the sky above take
+// the room that is left. It is the same for every picture of the Ribbon, by day and by night. No layer pictures, so nothing can double or leave a hole, and at the end every pixel is at home.
 // Rebuild reveal.frag.qsb with build-shader.sh after any change.
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -19,14 +19,13 @@ layout(std140, binding = 0) uniform buf {
     float pixel;     // one device pixel, as a fraction of the height
     float dim;       // darkens the resting picture; clears while it opens
     float fade;      // how long that takes, in seconds
-    float emerald;   // 1: Emerald Waves, whose two upper strands are light, not sheets
 } u;
 
 layout(binding = 1) uniform sampler2D source;   // the wallpaper as it is on screen
-layout(binding = 2) uniform sampler2D edges;    // 1024 x 4, see make-edges.py
+layout(binding = 2) uniform sampler2D edges;    // 1024 x 2, see make-edges.py
 
 float edgeTexel(float col, float row) {
-    vec2 c = texture(edges, vec2((col + 0.5) / 1024.0, (row + 0.5) / 4.0)).rg;
+    vec2 c = texture(edges, vec2((col + 0.5) / 1024.0, (row + 0.5) / 2.0)).rg;
     return 1.5 * (c.r * 65280.0 + c.g * 255.0) / 65535.0;
 }
 
@@ -63,25 +62,7 @@ vec3 art(float x, float y) {
 }
 
 // sky:begin
-vec3 daySky(float x, float y) {
-    vec3 a = vec3(1.0, x, y);
-    vec3 b = vec3(x * x, x * y, y * y);
-    vec3 c = vec3(0.0);
-    c += art(0.06, 0.04) * (dot(a, vec3(1.05425, -3.00830, -3.63517)) + dot(b, vec3(2.00654, 4.79129, 3.09769)));
-    c += art(0.30, 0.04) * (dot(a, vec3(0.27485, 0.83470, -1.80945)) + dot(b, vec3(-1.21777, -1.14526, 2.48274)));
-    c += art(0.50, 0.04) * (dot(a, vec3(-0.07300, 2.04400, -0.76415)) + dot(b, vec3(-1.96955, -3.23500, 1.80584)));
-    c += art(0.70, 0.04) * (dot(a, vec3(-0.14662, 1.44130, -0.15169)) + dot(b, vec3(-0.96210, -2.72710, 0.97945)));
-    c += art(0.94, 0.04) * (dot(a, vec3(0.12702, -1.67377, 0.01189)) + dot(b, vec3(2.56902, 1.31124, -0.20952)));
-    c += art(0.06, 0.28) * (dot(a, vec3(0.14300, -1.10327, 2.99241)) + dot(b, vec3(1.03206, -2.24538, -5.21935)));
-    c += art(0.20, 0.28) * (dot(a, vec3(-0.06182, 0.01075, 2.39752)) + dot(b, vec3(-0.06565, -0.63934, -4.24225)));
-    c += art(0.36, 0.20) * (dot(a, vec3(-0.12109, 0.63787, 1.55128)) + dot(b, vec3(-0.69518, 0.65591, -3.21990)));
-    c += art(0.52, 0.16) * (dot(a, vec3(-0.14989, 0.69380, 0.97460)) + dot(b, vec3(-0.61594, 1.69379, -2.34871)));
-    c += art(0.06, 0.50) * (dot(a, vec3(-0.05385, 0.29398, 0.66494)) + dot(b, vec3(-0.05032, -4.75107, 1.71623)));
-    c += art(0.18, 0.50) * (dot(a, vec3(-0.00363, 0.16800, -1.19570)) + dot(b, vec3(-0.18677, 0.88760, 3.58726)));
-    c += art(0.30, 0.44) * (dot(a, vec3(0.01079, -0.33905, -1.03646)) + dot(b, vec3(0.15566, 5.40332, 1.57052)));
-    return c;
-}
-vec3 emeraldSky(float x, float y) {
+vec3 skyAt(float x, float y) {
     vec3 a = vec3(1.0, x, y);
     vec3 b = vec3(x * x, x * y, y * y);
     vec3 c = vec3(0.0);
@@ -102,19 +83,18 @@ vec3 emeraldSky(float x, float y) {
 // sky:end
 
 // The strands' resting edges and where each stands now, for this column.
-float rest[4];
-float top[4];       // resting edge, never below the strand in front
-float now[4];       // edge now
-float grown[4];
+float rest[2];
+float top[2];       // resting edge, never below the strand in front
+float now[2];       // edge now
+float grown[2];
+float light[2];     // how far the two lights above the ribbon are up
 
-// Which row of the wallpaper belongs at screen row y inside the first `count` strands, and how squeezed
+// Which row of the wallpaper belongs at screen row y inside the strands, and how squeezed
 // the picture is there. Above them: skyRow is the resting row that sits on their outline.
 float outline;      // where that outline is now
 float skyRow;       // and the row of the wallpaper that belongs on it
-float rowAt(float y, int count, out float rate) {
-    for (int i = 0; i < 4; ++i) {
-        if (i >= count)
-            break;
+float rowAt(float y, out float rate) {
+    for (int i = 0; i < 2; ++i) {
         if (y >= now[i]) {
             rate = 1.0 / grown[i];
             float below = i == 0 ? 1.0 : top[i - 1];
@@ -145,10 +125,10 @@ float upTo(float v, float m) {
 }
 
 // The picture at screen row y: the strands, and over them the sky.
-vec3 pick(float x, float y, int count, bool lights) {
+vec3 pick(float x, float y) {
     float rate;
     if (y >= outline) {
-        float sy = rowAt(y, count, rate);
+        float sy = rowAt(y, rate);
         if (sy >= 0.0)
             return rows(x, sy, rate).rgb;
     }
@@ -157,26 +137,12 @@ vec3 pick(float x, float y, int count, bool lights) {
     float artY = u.crop.y + y * u.crop.w;
     float d = max(outline - y, 0.0);
     vec3 near = texture(source, vec2(x, clamp(skyRow - d, 0.0, 1.0))).rgb;
-    if (lights) {
-        // Emerald Waves' upper strands are light, not sheets: the glow rides on the bright edge and its
-        // reach grows softly upwards until the whole sky is the picture's own.
-        float reach = 0.04 + 0.22 * grown[2] + 3.2 * grown[3] * grown[3] * grown[3] * grown[3];
-        float glow = (1.0 - smoothstep(0.3 * reach, reach, d))
-                     * smoothstep(0.1, 0.4, grown[1]);      // no glow before its strand is there
-        return mix(emeraldSky(artX, upTo(artY, 0.22)), near, glow);
-    }
-    // The day's Ribbon: the smooth stand-in, and the sky's own pixels along the top strand's edge as it arrives (the
-    // rows above a lower strand's edge are other strands, not sky).
-    // (only from above the sheets' real edges, or a sheet shows through before it arrives)
-    float skyFrom = min(skyRow, min(rest[2], rest[3]) - 0.004);
-    vec3 above = texture(source, vec2(x, clamp(skyFrom - d, 0.0, 1.0))).rgb;
-    vec3 fill = mix(daySky(artX, upTo(artY, 0.60)), above,
-                    (1.0 - smoothstep(0.0, 0.05, d)) * smoothstep(0.7, 1.0, grown[3]));
-    // As the last strand settles, the real sky takes over wherever no strand will ever be.
-    // Until it has settled, stop short of the sheet's real edge, or the edge shows twice.
-    float clear = mix(min(top[3], min(rest[2], rest[3])) - 0.004, outline, step(0.9999, grown[3]));
-    float settle = smoothstep(0.97, 1.0, grown[3]) * step(y, clear);
-    return mix(fill, texture(source, vec2(x, y)).rgb, settle);
+    // Above the ribbon there is light, not sheets: the glow rides on the bright edge and its reach grows softly upwards
+    // until the whole sky is the picture's own.
+    float reach = 0.04 + 0.22 * light[0] + 3.2 * light[1] * light[1] * light[1] * light[1];
+    float glow = (1.0 - smoothstep(0.3 * reach, reach, d))
+                 * smoothstep(0.1, 0.4, grown[1]);      // no glow before its strand is there
+    return mix(skyAt(artX, upTo(artY, 0.22)), near, glow);
 }
 
 void main() {
@@ -184,22 +150,13 @@ void main() {
     float y = qt_TexCoord0.y;
     float artX = u.crop.x + x * u.crop.z;
 
-    // The sky is asked as well, so a daytime picture in the file of the dark look opens like the day's.
-    float sky = dot(texture(source, vec2(0.5, 0.02)).rgb, vec3(0.2126, 0.7152, 0.0722));
-    bool lights = u.emerald > 0.5 && sky < 0.29;
-    int count = lights ? 2 : 4;
-
     rest[0] = edgeAt(artX, 0.0);
     rest[1] = edgeAt(artX, 1.0);
-    rest[2] = edgeAt(artX, 2.0);
-    rest[3] = edgeAt(artX, 3.0);
 
     float below = 1.0;      // where the strand in front rests
     float base = 1.0;       // where it is now
-    for (int i = 0; i < 4; ++i) {
-        // The top sheet takes its true height: rounded down, its edge would be cut off until the end,
-        // rounded up, a sliver of sky would be carried along as if it were a sheet.
-        float th = min(i == 3 ? max(below - rest[i], 0.0) : footHeight(below - rest[i], i == 0 ? 0.20 : 0.12), below);
+    for (int i = 0; i < 2; ++i) {
+        float th = min(footHeight(below - rest[i], i == 0 ? 0.20 : 0.12), below);
         below -= th;
         float p = opened(float(i), x);
         // In "expand" the front strand rises as one piece, so it stays a smooth curve; the others open
@@ -213,26 +170,24 @@ void main() {
         top[i] = below;
         now[i] = base;
     }
-    outline = now[count - 1];
-    skyRow = top[0];
-    for (int i = 1; i < 4; ++i) {
-        if (i < count)
-            skyRow = mix(skyRow, top[i], smoothstep(0.0, 0.3, grown[i]));
-    }
+    for (int i = 0; i < 2; ++i)
+        light[i] = mix(FOLD, 1.0, opened(float(i + 2), x));
+    outline = now[1];
+    skyRow = mix(top[0], top[1], smoothstep(0.0, 0.3, grown[1]));
 
     // Two rows per pixel only near a strand's outline, so it stays smooth while it moves.
     bool near = false;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 2; ++i) {
         if (abs(y - now[i]) < u.pixel && grown[i] < 0.999)
             near = true;
     }
-    vec3 colour = near ? 0.5 * (pick(x, y - 0.25 * u.pixel, count, lights) + pick(x, y + 0.25 * u.pixel, count, lights))
-                       : pick(x, y, count, lights);
+    vec3 colour = near ? 0.5 * (pick(x, y - 0.25 * u.pixel) + pick(x, y + 0.25 * u.pixel))
+                       : pick(x, y);
 
     // The picture comes up from the lock screen's darkening, so the first frame is the lock's picture.
     colour *= 1.0 - u.dim * (1.0 - smoothstep(0.0, u.fade, u.time));
     // half a level of noise while the picture is filled in, so the smooth sky does not step
     float grain = fract(sin(dot(qt_TexCoord0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    colour += grain / 255.0 * (1.0 - step(0.9999, grown[3]));
+    colour += grain / 255.0 * (1.0 - step(0.9999, light[1]));
     fragColor = vec4(colour, 1.0) * u.qt_Opacity;
 }

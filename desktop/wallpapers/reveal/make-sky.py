@@ -11,10 +11,8 @@ import sys
 
 import numpy as np
 
-DAY = [(.06, .04), (.30, .04), (.50, .04), (.70, .04), (.94, .04), (.06, .28), (.20, .28), (.36, .20),
-       (.52, .16), (.06, .50), (.18, .50), (.30, .44)]
-EMERALD = [(.06, .04), (.30, .04), (.50, .04), (.70, .04), (.94, .04), (.06, .22), (.20, .22), (.36, .12),
-           (.52, .10), (.75, .10), (.94, .12), (.06, .34)]
+POINTS = [(.06, .04), (.30, .04), (.50, .04), (.70, .04), (.94, .04), (.06, .22), (.20, .22), (.36, .12),
+          (.52, .10), (.75, .10), (.94, .12), (.06, .34)]
 
 
 def weights(points):
@@ -25,19 +23,14 @@ def weights(points):
 
 
 def block():
-    out = []
-    for name, pts in (('day', DAY), ('emerald', EMERALD)):
-        w = weights(pts)
-        out.append(f'vec3 {name}Sky(float x, float y) {{')
-        out.append('    vec3 a = vec3(1.0, x, y);')
-        out.append('    vec3 b = vec3(x * x, x * y, y * y);')
-        out.append('    vec3 c = vec3(0.0);')
-        for i, (px, py) in enumerate(pts):
-            lo = ', '.join(f'{v:.5f}' for v in w[:3, i])
-            hi = ', '.join(f'{v:.5f}' for v in w[3:, i])
-            out.append(f'    c += art({px:.2f}, {py:.2f}) * (dot(a, vec3({lo})) + dot(b, vec3({hi})));')
-        out.append('    return c;')
-        out.append('}')
+    w = weights(POINTS)
+    out = ['vec3 skyAt(float x, float y) {', '    vec3 a = vec3(1.0, x, y);', '    vec3 b = vec3(x * x, x * y, y * y);',
+           '    vec3 c = vec3(0.0);']
+    for i, (px, py) in enumerate(POINTS):
+        lo = ', '.join(f'{v:.5f}' for v in w[:3, i])
+        hi = ', '.join(f'{v:.5f}' for v in w[3:, i])
+        out.append(f'    c += art({px:.2f}, {py:.2f}) * (dot(a, vec3({lo})) + dot(b, vec3({hi})));')
+    out += ['    return c;', '}']
     return '\n'.join(out)
 
 
