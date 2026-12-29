@@ -682,8 +682,14 @@ impl DnsEnforcer {
             // check sees it.
             for attempt in 0..10 {
                 if attempt > 0 { tokio::time::sleep(Duration::from_millis(200)).await; }
+                if attempt == 5 { tell_resolver_again(tools.nmcli).await; }
                 if let Some(after) = resolver_status(tools).await { text = after; }
-                if link(&text, &dev).is_none_or(|s| is_asked(&s) != vpn) {
+                let after = link(&text, &dev);
+                if after.as_ref().is_some_and(|s| is_asked(s) != vpn) {
+                    if vpn { tracing::info!("the DNS server of {} is not asked while a VPN brings its own", dev); }
+                    else { tracing::info!("the DNS setting in use on {} was not the saved one, as after a VPN or a change by another program; it was set back", dev); }
+                }
+                if after.is_none_or(|s| is_asked(&s) != vpn) {
                     self.vpn_first_tried.lock().unwrap_or_else(|p| p.into_inner()).remove(&dev);
                     break;
                 }
@@ -1196,6 +1202,16 @@ async fn user_exception_connections(nmcli: &str, resolvectl: &str) -> Option<BTr
     links.paused.is_empty().then_some(links.excepted)
 }
 
+/// Has NetworkManager give the resolver its DNS settings again. By itself it does so only when a
+/// connection's settings differ from those it gave last. After a change made past it, as with
+/// `resolvectl`, they do not, and neither "device modify" nor "device reapply" brings them back
+/// (seen with NetworkManager 1.56.1). No connection is interrupted.
+async fn tell_resolver_again(nmcli: &str) {
+    if crate::command::run(nmcli, &["general", "reload", "dns-rc"]).await.is_err() {
+        tracing::warn!("NetworkManager could not be asked to give the resolver its DNS settings again");
+    }
+}
+
 /// Runs `route_user_exceptions` until it has succeeded once, then leaves `marker` so it
 /// never runs again: after that the dashboard sets the domain together with the exception,
 /// and a domain the user removes by hand stays removed.
@@ -1482,7 +1498,7 @@ mod tests {
         fn with_search(table: &[(&str, &str, &str)], search: &str) -> Self { Self::acting(table, search, None) }
         /// `acts`: a folder in which "device modify" and "device reapply" write what they were called with
         /// to nm-calls and put the file links-modify or links-reapply in place of links, as the resolver
-        /// sees it afterwards.
+        /// sees it afterwards. "general reload" does the same with links-reload.
         fn acting(table: &[(&str, &str, &str)], search: &str, acts: Option<&Path>) -> Self {
             use std::os::unix::fs::PermissionsExt;
             static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -1497,7 +1513,7 @@ mod tests {
             // As the real one, -g writes a ":" in a name as "\:".
             let mut script = String::from("#!/bin/sh\n");
             if let Some(dir) = acts.map(Path::display) {
-                script.push_str(&format!("[ \"$1\" = device ] && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
+                script.push_str(&format!("case \"$1\" in device|general) true ;; *) false ;; esac && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
             }
             script.push_str("case \"$2|$5|$6\" in\n");
             for (dev, conn, value) in table {
@@ -2337,6 +2353,39 @@ mod tests {
         assert_eq!(b.check(strict.path()).await, DnsStatus::Encrypted);
         assert!(b.running_all());
         assert_eq!(b.nm_calls().len(), 2, "nothing to take back there");
+    }
+
+    thread_local! { static JOURNAL: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+    /// Keeps what this test's thread would write to the journal. One subscriber for the whole process:
+    /// with one for each thread, tracing can leave a line out while other tests run.
+    fn keep_journal() {
+        struct Here;
+        impl std::io::Write for Here {
+            fn write(&mut self, line: &[u8]) -> std::io::Result<usize> { JOURNAL.with_borrow_mut(|j| j.extend(line)); Ok(line.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let _ = tracing_subscriber::fmt().with_ansi(false).with_writer(|| Here).try_init();
+        JOURNAL.with_borrow_mut(|j| j.clear());
+    }
+
+    #[tokio::test]
+    async fn a_change_by_resolvectl_on_an_allowed_network_is_taken_back() {
+        let b = ResolvedBench::new("byhand");
+        let nm = FakeNmcli::acting(OWN_AND_VPN, "~.", Some(&b.dir));
+        b.links(OWN);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext);
+        keep_journal();
+        // resolvectl domain enp1s0 "": NetworkManager's own settings are as before, so it has nothing to
+        // tell the resolver until it is asked to.
+        b.links(OWN_QUIET);
+        b.after(OWN_QUIET, OWN_QUIET);
+        std::fs::write(b.dir.join("links-reload"), OWN).unwrap();
+        for _ in 0..3 { assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext); }
+        assert_eq!(b.nm_calls(), ["device reapply enp1s0", "general reload dns-rc"]);
+        let journal = JOURNAL.with_borrow(|j| String::from_utf8_lossy(j).into_owned());
+        assert_eq!(journal.matches("the DNS setting in use on enp1s0 was not the saved one").count(), 1, "{journal}");
+        assert!(!b.running_all());
     }
 
     #[tokio::test]

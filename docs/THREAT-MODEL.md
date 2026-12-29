@@ -179,7 +179,8 @@ does not prove every browser path works.
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
-  domain the network or a VPN claims still go to that network's DNS server. Destination IPs,
+  domain the network or a VPN claims still go to that network's DNS server, and so can the
+  one name of the connectivity check (below). Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
@@ -224,7 +225,10 @@ does not prove every browser path works.
   or whether the VPN carries all traffic. It notices a VPN that NetworkManager
   starts or stops within a few seconds, and any other at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
   to both Quad9 and the VPN's server: a few seconds, or up to 60 when NetworkManager did not start
-  the VPN or its script cannot reach nizhod. After a VPN stops, names go to Quad9 at once; until
+  the VPN or its script cannot reach nizhod. On a network where you allowed unencrypted
+  DNS, that network's server can get these names too, in plain text. In a virtual machine on
+  28 December 2026, names still went to the server used before for up to 2.8 seconds after a VPN
+  started; up to 60 seconds are possible. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
   that claims only its own domains, changes nothing. Nor does a VPN device that is still
@@ -245,8 +249,10 @@ does not prove every browser path works.
   until nizhod's check names go to its server in plain text as well. That is meant to be about a
   second, and is up to 60 seconds when the script cannot reach nizhod. The dashboard then shows "Off on this network", and the Activity
   page says that another connection's DNS server, usually that of the network you are on,
-  is asked as well. This is checked by tests with a stand-in for NetworkManager, not yet with a real
-  VPN and a packet capture, so do not rely on it. A VPN device that the resolver lists but does not use is
+  is asked as well. This was checked with a packet capture in one virtual machine on
+  28 December 2026, with a cable network, a WireGuard connection without a real server, and a
+  stand-in for the device of a VPN program. A real VPN service, Wi-Fi and sleep were not tried,
+  so do not rely on it. A VPN device that the resolver lists but does not use is
   left out of these checks. A network device is never left out, used or not: a Wi-Fi
   network that drops for a moment is back before the next check. The setting
   without the catch-all domain is a file: if nizhod is stopped or the computer is
