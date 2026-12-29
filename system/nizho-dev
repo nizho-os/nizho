@@ -578,18 +578,28 @@ def cmd_lang(ctx, args):
     return OK
 
 
-def prepare_rpm(ctx, item):
-    """Return an absolute path the container can read. A file outside the home folder is copied into the cache."""
+def is_rpm(path):
+    """Whether the file starts like a package. rpm reads any other file as a list of packages to open, web addresses too."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\xed\xab\xee\xdb"
+    except OSError:
+        return False
+
+
+def prepare_rpm(ctx, item, container=True):
+    """Return an absolute path the container can read. A file outside the home folder is copied into the cache, and
+    so is one whose path rpm or dnf could take as a pattern or as two words: [ ] * ? { } % and spaces."""
     path = Path(item).expanduser()
-    if not path.is_file() or path.suffix.lower() != ".rpm":
+    if not path.is_file() or path.suffix.lower() != ".rpm" or not is_rpm(path):
         raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
     real = Path(os.path.realpath(path))
     home = Path(os.path.realpath(ctx.home))
-    if home in real.parents:
+    if re.fullmatch(r"[\w/.+-]+", str(real)) and (home in real.parents or not container):
         return real
     cache = ctx.home / ".cache" / NAME
     cache.mkdir(parents=True, exist_ok=True)
-    target = cache / real.name
+    target = cache / re.sub(r"[^\w.+-]", "_", real.name)
     shutil.copy2(real, target)
     return target
 
@@ -1045,9 +1055,9 @@ def cmd_system_add(ctx, args):
     for item in args.items:
         if item.lower().endswith(".rpm") or "/" in item:
             path = Path(item).expanduser()
-            if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".rpm":
+            if path.is_symlink():
                 raise Fail(TEXT["bad_file"].format(item=item), BAD_ARGS)
-            real = Path(os.path.realpath(path))
+            real = prepare_rpm(ctx, item, container=False)
             targets.append(str(real))
             names.append(rpm_name(ctx, real))
         elif plain_name(item):

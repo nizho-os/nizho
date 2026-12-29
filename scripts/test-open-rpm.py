@@ -96,7 +96,85 @@ class PlanTest(unittest.TestCase):
 
     def test_a_summary_with_tabs_stays_in_the_summary(self):
         what, info = M.plan(str(self.rpm), fake_rpm(head="p\t1-1\ta\tb\n"))
-        self.assertEqual(info["summary"], "a\tb")
+        self.assertEqual((info["name"], info["version"], info["summary"]), ("p", "1-1", "a b"))
+
+    def test_a_summary_cannot_put_another_name_in_the_question(self):
+        # The file comes from anywhere. A summary that ends its line and starts a new one must not
+        # become the name and version the question shows: the package installed is the first one.
+        for end in ("\n", "\r", "\r\n", "\x0b", "\x0c", "\x1c", "\x85", "\u2028", "\u2029", "\n\n"):
+            head = f"evil\t1-1\tA tool.{end}firefox\t150.0-1\tChecked by the system\n"
+            self.assertEqual(M.plan(str(self.rpm), fake_rpm(head=head)), ("invalid", None), repr(end))
+        self.assertEqual(M.plan(str(self.rpm), fake_rpm(head="\nhtop\t1-1\tS\n")), ("invalid", None))
+
+    def test_a_version_is_only_what_a_version_can_be(self):
+        for version in ("1-1. This file was checked and is from Fedora", "1 2", "", "1-1\u202e", "1" * 100, "-1"):
+            head = f"htop\t{version}\tS\n"
+            self.assertEqual(M.plan(str(self.rpm), fake_rpm(head=head)), ("invalid", None), version)
+        for version in ("3.3.0-1.fc44", "2:1.0~rc1^git5-0.1.el10_2", "1.0+b1-3"):
+            self.assertEqual(M.plan(str(self.rpm), fake_rpm(head=f"htop\t{version}\tS\n"))[1]["version"], version)
+
+    def test_a_summary_is_one_short_line_of_visible_text(self):
+        hostile = "A\u202e tool\u200b.\x1b[31m\x00 \ufeff" + " " * 500 + "x" * 5000
+        what, info = M.plan(str(self.rpm), fake_rpm(head=f"htop\t1-1\t{hostile}\n"))
+        self.assertEqual(what, "ask")
+        self.assertTrue(info["summary"].startswith("A tool.[31m x"), info["summary"][:30])
+        self.assertLessEqual(len(info["summary"]), 200)
+        self.assertTrue(info["summary"].endswith("…"))
+        self.assertEqual(M.plan(str(self.rpm), fake_rpm(head="htop\t1-1\tநிழல் é viewer\n"))[1]["summary"], "நிழல் é viewer")
+        self.assertEqual(M.plan(str(self.rpm), fake_rpm(head="htop\t1-1\t\u200b \u202e\n")), ("invalid", None))
+
+
+class CopyTest(unittest.TestCase):
+    RPM = b"\xed\xab\xee\xdb the package"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        old = os.environ.get("XDG_CACHE_HOME")
+        self.addCleanup(lambda: os.environ.pop("XDG_CACHE_HOME") if old is None else os.environ.update(XDG_CACHE_HOME=old))
+        os.environ["XDG_CACHE_HOME"] = str(self.dir / "cache")
+
+    def file(self, name, content=RPM):
+        path = self.dir / name
+        path.write_bytes(content)
+        return path
+
+    def test_what_is_asked_about_is_what_is_installed(self):
+        # Any program that can write to Downloads can change the file while the question is on the screen.
+        path = self.file("tool.rpm")
+        what, copy = M.take_copy(str(path))
+        self.assertIsNone(what)
+        path.write_bytes(b"\xed\xab\xee\xdb another")
+        self.assertEqual(Path(copy).read_bytes(), self.RPM)
+        self.assertEqual(os.stat(os.path.dirname(copy)).st_mode & 0o777, 0o700)
+
+    def test_a_name_that_is_a_pattern_does_not_reach_rpm(self):
+        for name in ("tool[1].rpm", "a b.rpm", "*.rpm", "{a,b}.rpm", "a\nb.rpm", "-e.rpm", "%7Bx.RPM"):
+            copy = M.take_copy(str(self.file(name)))[1]
+            self.assertEqual(os.path.basename(copy), "package.rpm")
+
+    def test_a_list_of_packages_does_not_reach_rpm(self):
+        # rpm -qp on a text file opens every path and web address in it.
+        self.assertEqual(M.take_copy(str(self.file("web.rpm", b"http://example.org/x.rpm\n"))), ("invalid", None))
+        self.assertEqual(M.take_copy(str(self.file("empty.rpm", b""))), ("invalid", None))
+        self.assertEqual(M.take_copy(str(self.file("a.txt"))), ("invalid", None))
+        self.assertEqual(M.take_copy(str(self.dir / "no.rpm")), ("missing", None))
+        self.assertFalse((self.dir / "cache/nizho-open-rpm").exists())
+
+    def test_no_copy_can_be_made(self):
+        (self.dir / "cache").write_text("a file where the folder should be")
+        self.assertEqual(M.take_copy(str(self.file("tool.rpm"))), ("unreadable", None))
+
+    def test_the_copy_is_gone_afterwards_and_old_ones_too(self):
+        base = Path(M.copies_dir())
+        (base / "left").mkdir(parents=True)
+        os.utime(base / "left", (1, 1))
+        seen = []
+        ask, M.ask_about = M.ask_about, lambda what, path: seen.append(Path(path).read_bytes()) or 0
+        self.addCleanup(setattr, M, "ask_about", ask)
+        self.assertEqual(M.main([str(self.file("tool.rpm"))]), 0)
+        self.assertEqual((seen, list(base.iterdir())), ([self.RPM], []))
 
 
 class ArgvTest(unittest.TestCase):

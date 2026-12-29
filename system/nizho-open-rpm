@@ -6,7 +6,9 @@
 Double-clicking a .rpm shows what the package says about itself and offers two things: install it into the
 developer container (nizho-dev add), or add it to the system image (nizho-dev system-add, which asks for an
 administrator password). Nothing is installed without a click. The file is read as the user, with rpm -qp, and is
-never run. No shell is used: FILE stays one argument whatever its name, and a name with spaces or a leading dash
+never run. What is read and what is installed is one copy of FILE, made when the dialog opens, in a folder of this
+program's own under ~/.cache and deleted when the dialog closes: another program can change a file in Downloads
+while the question is on the screen. No shell is used: FILE stays one argument whatever its name, and a name with spaces or a leading dash
 inside the package is refused.
 
 The container shares your home folder and network and is not a sandbox. The package's install scripts run there.
@@ -22,13 +24,23 @@ import importlib.machinery
 import importlib.util
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+import unicodedata
 
 DEV = os.environ.get("NIZHO_OPEN_RPM_DEV", "/usr/bin/nizho-dev")
 PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 BIN_FILE = re.compile(r"^/usr/bin/([A-Za-z0-9][A-Za-z0-9._+-]*)$")
 DESKTOP_FILE = re.compile(r"^/usr/share/applications/([A-Za-z0-9][A-Za-z0-9._+-]*)\.desktop$")
+# What rpm itself lets a version and release be made of, with the epoch's colon.
+VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+~^:-]{0,63}")
+SUMMARY_LONGEST = 160
+# The first bytes of every package. rpm reads a file without them as a list of packages to open, web addresses too.
+RPM_MAGIC = b"\xed\xab\xee\xdb"
 
 # Every word the dialogs show, in one place so it is easy to check.
 TEXT = {
@@ -36,8 +48,10 @@ TEXT = {
                 "close": "Close"},
     "invalid": {"heading": "This file isn't a package that can be installed",
                 "body": "Nizho can't read a package name and version from it.", "close": "Close"},
+    "unreadable": {"heading": "This file can't be opened",
+                   "body": "Nizho can't read it, or there is no room on the disk for a copy of it.", "close": "Close"},
     "ask_heading": "Install {name}?",
-    "ask_body": ("Version {version}. The package describes itself as: {summary}.\n\n"
+    "ask_body": ("Version {version}. The package describes itself as: {summary}{stop}\n\n"
                  "It installs into your developer container, in your account. The container shares your home "
                  "folder and network; it is not a sandbox. The package's install scripts run there and can "
                  "change files in your home folder. Nizho doesn't check who made this file."),
@@ -96,6 +110,13 @@ def _rpm(run, *args):
     return result.stdout if getattr(result, "returncode", 1) == 0 else None
 
 
+def shown_summary(text):
+    """The package's own description as one short line: nothing invisible and nothing that turns the text round."""
+    seen = "".join(" " if c.isspace() else c for c in text if c.isspace() or unicodedata.category(c)[0] != "C")
+    seen = " ".join(seen.split())
+    return seen if len(seen) <= SUMMARY_LONGEST else seen[:SUMMARY_LONGEST - 1].rstrip() + "…"
+
+
 def query(path, run=None):
     """Read a package file with rpm -qp. Returns a dict with name, version, summary, apps, commands, or None."""
     run = run or (lambda cmd: subprocess.run(cmd, capture_output=True, text=True, timeout=30,
@@ -103,14 +124,58 @@ def query(path, run=None):
     head = _rpm(run, "-qp", "--qf", "%{NAME}\\t%{VERSION}-%{RELEASE}\\t%{SUMMARY}\\n", path)
     if not head:
         return None
-    parts = head.strip().splitlines()[-1].split("\t", 2)
-    if len(parts) != 3 or not PLAIN.match(parts[0]):
+    # The answer is one line. A file whose summary starts another line could put a second name and version
+    # there, and the question would then name a package other than the one that is installed.
+    if head.endswith("\n"):
+        head = head[:-1]
+    if len(head.splitlines()) != 1:
+        return None
+    parts = head.split("\t", 2)
+    if len(parts) != 3 or not PLAIN.fullmatch(parts[0]) or not VERSION.fullmatch(parts[1]):
+        return None
+    parts[2] = shown_summary(parts[2])
+    if not parts[2]:
         return None
     listing = _rpm(run, "-qpl", path) or ""
     files = listing.splitlines()
     return {"name": parts[0], "version": parts[1], "summary": parts[2],
             "apps": sorted({m.group(1) for f in files for m in [DESKTOP_FILE.match(f)] if m}),
             "commands": sorted({m.group(1) for f in files for m in [BIN_FILE.match(f)] if m})}
+
+
+def copies_dir():
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    return os.path.join(base if os.path.isabs(base) else os.path.expanduser("~/.cache"), "nizho-open-rpm")
+
+
+def take_copy(path):
+    """Copies the file as it is now into a new folder only this user can enter. Returns (what, copy): what is None
+    when that worked, else the message to show. The copy has a plain name: rpm takes [ ] * ? in a name as a
+    pattern and could read the file beside this one."""
+    if not os.path.isfile(path):
+        return ("missing", None)
+    if not path.lower().endswith(".rpm"):
+        return ("invalid", None)
+    folder = None
+    try:
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode) or source.read(4) != RPM_MAGIC:
+                return ("invalid", None)
+            source.seek(0)
+            base = copies_dir()
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            for old in os.scandir(base):  # left behind when the computer went off with a dialog open
+                if old.stat(follow_symlinks=False).st_mtime < time.time() - 86400:
+                    shutil.rmtree(old.path, ignore_errors=True)
+            folder = tempfile.mkdtemp(dir=base)
+            copy = os.path.join(folder, "package.rpm")
+            with open(copy, "xb") as target:
+                shutil.copyfileobj(source, target, 1 << 20)
+        return (None, copy)
+    except OSError:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        return ("unreadable", None)
 
 
 def plan(path, run=None):
@@ -175,7 +240,7 @@ def run_ui(what, path, info):
         if os.environ.get("NIZHO_SHOT_DARK"):
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
     except Exception:
-        return _fallback(TEXT[what]["heading"] + ". " + TEXT[what]["body"] if what in ("missing", "invalid")
+        return _fallback(TEXT[what]["heading"] + ". " + TEXT[what]["body"] if what in ("missing", "invalid", "unreadable")
                          else "a display and GTK 4 with libadwaita are needed")
     app = Adw.Application(application_id="org.nizho.OpenRpm", flags=Gio.ApplicationFlags.NON_UNIQUE)
     ui = {"dialog": None, "handler": None, "job": None, "progress": None}
@@ -270,7 +335,8 @@ def run_ui(what, path, info):
 
     def ask():
         show(TEXT["ask_heading"].format(name=info["name"]),
-             TEXT["ask_body"].format(version=info["version"], summary=info["summary"].rstrip(".")),
+             TEXT["ask_body"].format(version=info["version"], summary=info["summary"].rstrip("."),
+                                     stop="" if info["summary"].endswith("…") else "."),
              [("cancel", TEXT["cancel"], None), ("system", TEXT["system"], None),
               ("install", TEXT["install"], SUGGESTED)],
              default="install", close="cancel", on_response=on_ask)
@@ -380,7 +446,7 @@ def run_ui(what, path, info):
     def on_activate(application):
         application.hold()
         shot_state = os.environ.get("NIZHO_SHOT_STATE")
-        if what in ("missing", "invalid"):
+        if what in ("missing", "invalid", "unreadable"):
             message(what, TEXT[what]["heading"], TEXT[what]["body"])
         elif shot_state in shots:
             shots[shot_state]()
@@ -407,13 +473,22 @@ def main(argv):
         print("usage: nizho-open-rpm FILE", file=sys.stderr)
         return 2
     path = os.path.abspath(argv[0])
-    what, info = plan(path)
+    what, copy = take_copy(path)
+    try:
+        return ask_about(what, copy)
+    finally:
+        if copy:
+            shutil.rmtree(os.path.dirname(copy), ignore_errors=True)
+
+
+def ask_about(what, path):
+    what, info = plan(path) if path else (what, None)
     if os.environ.get("NIZHO_SHOT_INFO"):
         name, version, summary = (os.environ["NIZHO_SHOT_INFO"].split("\t") + ["", ""])[:3]
         what, info = "ask", {"name": name, "version": version, "summary": summary,
                              "apps": os.environ.get("NIZHO_SHOT_APPS", "").split(), "commands": ["foo"]}
     code = run_ui(what, path, info)
-    return 3 if what in ("missing", "invalid") else code
+    return 3 if what in ("missing", "invalid", "unreadable") else code
 
 
 if __name__ == "__main__":
