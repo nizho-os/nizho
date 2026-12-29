@@ -399,7 +399,7 @@ class AddRemoveTest(Prepared):
 
     def test_a_file_outside_home_is_copied_into_the_cache(self):
         outside = self.env.dir / "tool.rpm"
-        outside.write_text("rpm")
+        outside.write_bytes(RPM)
         result = self.env.run("add", str(outside), FAKE_RPM_NAME="tool")
         self.assertEqual(result.returncode, 0, result.stderr)
         copy = self.env.home / ".cache" / "nizho-dev" / "tool.rpm"
@@ -410,10 +410,29 @@ class AddRemoveTest(Prepared):
     def test_a_file_inside_home_is_used_where_it_is(self):
         inside = self.env.home / "Downloads" / "tool.rpm"
         inside.parent.mkdir()
-        inside.write_text("rpm")
+        inside.write_bytes(RPM)
         self.env.run("add", str(inside), FAKE_RPM_NAME="tool")
         self.assertIn(self.enter(f"sudo -n dnf install -y {inside}"), self.env.calls())
         self.assertFalse((self.env.home / ".cache" / "nizho-dev").exists())
+
+    def test_a_name_rpm_would_take_as_a_pattern_is_copied_under_a_plain_one(self):
+        # rpm reads "tool[1].rpm" as a pattern: it names tool1.rpm beside it and not this file.
+        odd = self.env.home / "tool[1] {a,b}*?.rpm"
+        odd.write_bytes(RPM)
+        self.env.run("add", str(odd), FAKE_RPM_NAME="tool")
+        copy = self.env.home / ".cache/nizho-dev/tool_1___a_b___.rpm"
+        self.assertEqual(copy.read_bytes(), RPM)
+        self.assertIn(self.enter(f"sudo -n dnf install -y {copy}"), self.env.calls())
+
+    def test_a_text_file_named_rpm_is_refused(self):
+        # rpm would read it as a list of packages and fetch the address.
+        text = self.env.home / "web.rpm"
+        text.write_text("http://example.org/x.rpm\n")
+        for command in ("add", "system-add"):
+            result = self.env.run(command, str(text), FAKE_RPM_NAME="tool")
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn("is not a .rpm file that can be read", result.stderr)
+        self.assertFalse([c for c in self.env.calls() if "rpm" in c.split()[:1] or "dnf install" in c])
 
     def test_a_missing_rpm_file_exits_two(self):
         self.assertEqual(self.env.run("add", "/nope/x.rpm").returncode, 2)
@@ -716,6 +735,7 @@ class VscodeTest(Prepared):
 WARNING = ("Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
            "to apply. A package that conflicts with a future Nizho update can stop updates until it is removed "
            "(nizho-dev system-remove).")
+RPM = b"\xed\xab\xee\xdb rpm"
 HELPER = "pkexec /usr/libexec/nizho-system-add"
 
 
@@ -740,7 +760,7 @@ class SystemAddTest(Prepared):
         (self.env.hostbin / "rpm").write_text("#!/bin/sh\nprintf '%s\\n' \"$FAKE_RPM_NAME\"\n")
         (self.env.hostbin / "rpm").chmod(0o755)
         rpm = self.env.dir / "tool.rpm"
-        rpm.write_text("rpm")
+        rpm.write_bytes(RPM)
         link = self.env.dir / "link"
         link.symlink_to(self.env.dir)
         result = self.env.run("system-add", str(link / "tool.rpm"), FAKE_RPM_NAME="tool")
