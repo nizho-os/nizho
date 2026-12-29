@@ -92,7 +92,7 @@ pub fn disk_view(p: &Plan) -> DiskView {
     let uses = format!("Nizho uses {used}");
     let (keeps, lines) = match p.mode.as_str() {
         "erase" => ("Nothing stays".to_string(), vec![("erase", "Everything on this disk is deleted.".to_string())]),
-        "empty" => ("The disk is empty".to_string(), vec![("fg", "Nizho uses the whole disk.".to_string())]),
+        "empty" => ("No data was found".to_string(), vec![("fg", "Nizho uses the whole disk.".to_string())]),
         _ => {
             // Windows is named only for a disk it starts from: NTFS alone can be a data disk.
             let windows = p.disk.has_windows && p.disk.starts_windows();

@@ -11,7 +11,8 @@ if [ "$(tty)" = /dev/tty1 ]; then
   fi
   fails=0
   while [ "$fails" -lt 3 ]; do
-    if cage -- /usr/bin/nizho-install-ui >>"$HOME/nizho-install-ui.log" 2>&1; then
+    # Once an install has said something, the window did start: during an install it must come back.
+    if cage -- /usr/bin/nizho-install-ui >>"$HOME/nizho-install-ui.log" 2>&1 || [ -e /run/nizho-install/events ]; then
       fails=0
     else
       fails=$((fails + 1))

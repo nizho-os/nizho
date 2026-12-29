@@ -8,6 +8,7 @@ test machine (QMP), looking at what the window says (its accessibility tree, see
 run.sh starts it (layout `window`). DISK holds Windows and is erased; OTHER is the disk that must stay. On the way
 it makes the choices that once ended with another plan than the confirmed one: erase OTHER, back, install next to
 Windows, back, erase DISK. The first two plans are held back, so that they answer when the last question is open.
+While Nizho is copied the window is killed: the install must go on, and the next window must show it and the key.
 Prints PASS lines; on the first thing that is not as expected it stops with a message (exit 1).
 In OUT: a picture of every page and its words (window-pages.txt), the plan that was run (plan.json).
 In WORK: recovery-key, for run.sh only. The key is black in the pictures and left out of the words.
@@ -177,6 +178,36 @@ def stop(message):
 win = Window()
 
 
+def kill_window(calls):
+    """Kills the window as a crash does, while the disk is written. The login script starts another one, which must
+    show the same install and offer nothing else."""
+    held = run("systemd-inhibit --list --no-legend --no-pager")
+    if "Install Nizho" not in held:
+        stop(f"nothing holds the lid and the power button during the install: {held}")
+    old = run("pgrep -x nizho-install-u").split()  # the kernel keeps 15 letters of a name
+    if len(old) != 1:
+        stop(f"{len(old)} windows, not 1")
+    run(f"kill -KILL {old[0]}")
+    for _ in range(100):
+        new = run("pgrep -x nizho-install-u || true").split()
+        if new and new != old:
+            break
+        time.sleep(0.2)
+    else:
+        stop("no other window came within 20 s")
+    busy = "An install is still running. Leave the computer on."
+    win.wait("the running install in the new window", lambda: win.page == "Installing Nizho" and any(t.startswith(busy) for t in win.lines), 60)
+    win.picture("installing-other-window")
+    if json.loads(run(f"python3 -I {GUEST} apply")) != calls:
+        stop("the install did not go on, or another one was started")
+    offered = [w["text"] for w in win.all if w["role"] == "button"]
+    if [t for t in offered if t in ("Continue", "Back", "Restart", "Restart without installing", "Start over", "Try again")]:
+        stop(f"the new window offers more than the running install: {offered}")
+    refused = run("/usr/libexec/nizho-install probe || echo exit $?")
+    if busy not in refused or "exit 3" not in refused:
+        stop(f"the disks can be read for a second install: {refused[-300:]}")
+
+
 def install(disk, other, pin):
     with open(f"{HERE}/window-guest.py") as f:
         run(f"cat > {GUEST}", f.read())
@@ -304,11 +335,15 @@ def install(disk, other, pin):
                 if now and name not in seen:
                     seen.add(name)
                     win.picture(name)
+                    if name == "installing-copy":
+                        kill_window(calls)
         elif win.page in ("Nizho is installed", "The install stopped"):
             break
         time.sleep(1)
     win.wait("the end of the install", lambda: win.page in ("Nizho is installed", "The install stopped"))
     win.picture("end")
+    if "installing-copy" not in seen:
+        stop("the install ended before its window could be killed")
     if win.page != "Nizho is installed":
         stop(f"the install stopped: {' | '.join(win.lines)[:1500]}")
     if any(KEY.search(w["text"]) for w in win.all):
@@ -318,6 +353,13 @@ def install(disk, other, pin):
     if usable("Restart"):
         stop("Restart can be clicked before the recovery key's box is ticked")
     ok("window: the last page says that Nizho is installed and shows a recovery key, which is read aloud only when it is asked for; Restart waits for its box")
+    left = run("systemd-inhibit --list --no-legend --no-pager | grep 'Install Nizho' || true")
+    if json.loads(run(f"python3 -I {GUEST} apply")) or left:
+        stop(f"after the end the installer still runs or holds the lid: {left}")
+    kept = run("stat -c '%a %U' /run/nizho-install/events").strip()
+    if kept != "600 root":
+        stop(f"the file with the recovery key is '{kept}', not '600 root'")
+    ok("window: killed while Nizho was copied; the install went on to its end and the next window showed it, with the recovery key")
 
 
 def heard_key():

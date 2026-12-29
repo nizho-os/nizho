@@ -246,7 +246,9 @@ fn is_table_type(t: &str) -> bool {
 /// Why an empty-disk install is refused for a disk with a whole-disk signature.
 pub fn empty_refusal(fs: &str) -> String {
     const PICK: &str = "Pick another disk, or erase this one if nothing on it is needed.";
-    if fs == "unreadable" {
+    if fs == disk::UNKNOWN {
+        format!("This disk is not empty: there is data on it that the installer does not know, for example from deleted partitions or from encryption of the whole disk. {PICK}")
+    } else if fs == disk::UNREADABLE {
         format!("The installer could not read what is on this disk, so it is not offered as empty. {PICK}")
     } else if is_table_type(fs) {
         format!("This disk has {} that the installer cannot read. {PICK}", signature_name(fs))
@@ -258,7 +260,9 @@ pub fn empty_refusal(fs: &str) -> String {
 
 /// The review line for erasing a disk that has a whole-disk signature and no partitions.
 pub fn erase_review_line(fs: &str) -> String {
-    if fs == "unreadable" {
+    if fs == disk::UNKNOWN {
+        "Erases everything on this disk. There is data on it that the installer does not know.".into()
+    } else if fs == disk::UNREADABLE {
         "Erases everything on this disk. What is on it could not be read.".into()
     } else if is_table_type(fs) {
         format!("Erases everything on this disk, including {}.", signature_name(fs))
@@ -278,6 +282,8 @@ pub fn erase_warning(d: &Disk, mode: Mode) -> Option<String> {
         Some("Windows is on this disk. Erasing deletes Windows and all of its files.".into())
     } else if d.lost_gpt() {
         Some("The partition table of this disk could not be read: only an old entry for it is left. Windows or other files may still be on the disk, and Nizho cannot see them. Erasing deletes them.".into())
+    } else if d.partitions.is_empty() && d.fs.as_deref() == Some(disk::UNKNOWN) {
+        Some("There is data on this disk that the installer does not know, for example from deleted partitions or from encryption of the whole disk. Erasing deletes everything on it.".into())
     } else if !d.partitions.is_empty() || d.fs.as_deref().is_some_and(|f| !f.is_empty()) {
         Some("Everything on this disk is deleted.".into())
     } else {
@@ -300,6 +306,11 @@ pub fn readable(d: &Disk) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a disk without partitions is not empty, None when nothing was found on it. Pure.
+fn data_directly(d: &Disk) -> Option<String> {
+    d.fs.as_deref().filter(|f| d.partitions.is_empty() && !f.is_empty()).map(empty_refusal)
+}
+
 /// Whether a disk allows a mode, and why not. Pure: used by both the plan and the screens.
 pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     if d.in_use {
@@ -315,12 +326,12 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
     match mode {
         Mode::Erase => Ok(()),
         Mode::Empty => {
-            if !d.partitions.is_empty() {
-                Err("This disk has partitions on it. Pick another disk, or erase this one if nothing on it is needed.".into())
-            } else if let Some(fs) = d.fs.as_deref().filter(|f| !f.is_empty()) {
-                Err(empty_refusal(fs))
-            } else {
+            if let Some(why) = data_directly(d) {
+                Err(why)
+            } else if d.partitions.is_empty() {
                 Ok(())
+            } else {
+                Err("This disk has partitions on it. Pick another disk, or erase this one if nothing on it is needed.".into())
             }
         }
         Mode::Free => {
@@ -330,6 +341,10 @@ pub fn check_mode(d: &Disk, mode: Mode, vendor: &str) -> Result<(), String> {
             }
             if d.table.as_deref() != Some("gpt") {
                 return Err("This disk is set up the old way (MBR), and Nizho can't share it. To keep what is on it, pick another disk. Or back it up and convert it to GPT in Windows (Microsoft's tool is MBR2GPT).".into());
+            }
+            // An empty table: the free space is the whole disk, and what was found there would be written over.
+            if let Some(why) = data_directly(d) {
+                return Err(why);
             }
             let largest = d.largest_gap().map(|g| g.size).unwrap_or(0);
             choose_esp(&d.esps, largest, vendor)?;
@@ -976,7 +991,7 @@ pub fn review_for(d: &Disk, mode: Mode, encrypt: bool, rows: &[Row], esp: Option
                 review.push(format!("Keeps {} ({}, {}): not changed", p.part.node, gb(p.part.size * d.sector), what));
             }
         }
-        Mode::Empty => review.push("The disk is empty.".into()),
+        Mode::Empty => review.push("No partitions and no data were found on this disk. The installer looked at its start, its end and some places between, not at all of it. Anything on it is lost.".into()),
         Mode::Erase if d.lost_gpt() => review.push("Erases everything on this disk. What is on it could not be read.".into()),
         Mode::Erase if d.partitions.is_empty() && d.fs.as_deref().is_some_and(|f| !f.is_empty()) => review.push(erase_review_line(d.fs.as_deref().unwrap_or(""))),
         Mode::Erase => review.push(format!(
@@ -1210,13 +1225,13 @@ mod tests {
     #[test]
     fn mac_partition_map_is_data_not_an_empty_disk() {
         let mut d = blank_disk();
-        d.fs = disk::combine_signature(None, Some("mac"), Ok(include_str!("../tests/fixtures/wipefs-mac.json").to_string()));
+        d.fs = disk::combine_signature(None, None, Some("mac"), Ok(include_str!("../tests/fixtures/wipefs-mac.json").to_string()));
         assert_eq!(d.fs.as_deref(), Some("mac"));
         let e = check_mode(&d, Mode::Empty, "fedora").unwrap_err();
         assert!(e.contains("an Apple partition map that the installer cannot read") && e.contains("erase this one"), "{e}");
         assert!(check_mode(&d, Mode::Erase, "fedora").is_ok());
         // lsblk alone (the probe printed nothing) is enough too
-        assert_eq!(disk::combine_signature(None, Some("mac"), Ok(String::new())).as_deref(), Some("mac"));
+        assert_eq!(disk::combine_signature(None, None, Some("mac"), Ok(String::new())).as_deref(), Some("mac"));
     }
 
     #[test]
@@ -1243,7 +1258,7 @@ mod tests {
     fn nothing_found_is_an_empty_disk() {
         for out in ["", "  \n", "{\"signatures\": []}"] {
             let mut d = blank_disk();
-            d.fs = disk::combine_signature(None, None, Ok(out.to_string()));
+            d.fs = disk::combine_signature(None, None, None, Ok(out.to_string()));
             assert!(d.fs.is_none(), "{out:?}");
             assert!(check_mode(&d, Mode::Empty, "fedora").is_ok());
         }
@@ -1253,7 +1268,7 @@ mod tests {
     fn a_failed_probe_counts_as_data() {
         let mut d = blank_disk();
         for probe in [Err("could not start wipefs".to_string()), Ok("not json".to_string())] {
-            d.fs = disk::combine_signature(None, None, probe);
+            d.fs = disk::combine_signature(None, None, None, probe);
             assert_eq!(d.fs.as_deref(), Some("unreadable"));
             let e = check_mode(&d, Mode::Empty, "fedora").unwrap_err();
             assert!(e.starts_with("The installer could not read what is on this disk, so it is not offered as empty."), "{e}");
@@ -1609,6 +1624,35 @@ mod tests {
         let made: Vec<(u64, u64)> = r.iter().map(|r| (r.offset.unwrap(), r.raw_size.unwrap())).collect();
         assert_eq!(made, [(MIB, ESP_SIZE), (MIB + ESP_SIZE, BOOT_SIZE), (MIB + ESP_SIZE + BOOT_SIZE, 83121647616)]);
         assert!(made.iter().all(|(a, n)| a % 4096 == 0 && n % 4096 == 0));
+    }
+
+    #[test]
+    fn a_disk_with_anything_on_it_is_not_empty() {
+        let mut d = disk_of("win260");
+        (d.partitions, d.gaps, d.table, d.has_windows) = (Vec::new(), Vec::new(), None, false);
+        assert_eq!(check_mode(&d, Mode::Empty, "fedora"), Ok(()));
+        for (fs, says, review) in [("mac", "an Apple partition map that the installer cannot read", "including an Apple partition map"), ("unreadable", "could not read what is on this disk", "What is on it could not be read.")] {
+            d.fs = Some(fs.into());
+            assert!(check_mode(&d, Mode::Empty, "fedora").unwrap_err().contains(says));
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert_eq!(erase_warning(&d, Mode::Erase).as_deref(), Some("Everything on this disk is deleted."));
+            assert!(review_for(&d, Mode::Erase, true, &[], None)[1].contains(review));
+        }
+        // Random bytes, also behind an empty table: no way to install that would write over them without a word.
+        d.fs = Some(disk::UNKNOWN.into());
+        for table in [None, Some("gpt")] {
+            (d.table, d.gaps) = (table.map(String::from), vec![Gap { offset: MIB, size: 80 * GIB }]);
+            for mode in [Mode::Empty, Mode::Free] {
+                let why = check_mode(&d, mode, "fedora").expect_err("offered as empty or free");
+                assert!(table.is_none() && mode == Mode::Free || why.starts_with("This disk is not empty: there is data on it that the installer does not know"), "{why}");
+            }
+            assert_eq!(check_mode(&d, Mode::Erase, "fedora"), Ok(()));
+            assert!(erase_warning(&d, Mode::Erase).unwrap().ends_with("Erasing deletes everything on it."));
+            assert_eq!(review_for(&d, Mode::Erase, true, &[], None)[1], "Erases everything on this disk. There is data on it that the installer does not know.");
+        }
+        // Nothing found: what was looked at is said, not that the disk is empty.
+        d.fs = None;
+        assert!(review_for(&d, Mode::Empty, true, &[], None)[1].starts_with("No partitions and no data were found on this disk."));
     }
 
     fn only_erase(d: &Disk) {

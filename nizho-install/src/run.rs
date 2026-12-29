@@ -1,15 +1,56 @@
 //! Running the system tools. Every command is run directly (never through a shell), and its
 //! full command line goes to the install log.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 pub const LOG: &str = "/run/nizho-install/install.log";
+
+/// Set once an install starts: its lock, and the file that keeps what it says (running.rs).
+static LOCK: OnceLock<File> = OnceLock::new();
+static EVENTS: OnceLock<File> = OnceLock::new();
+/// Memory put aside for the last lines: /run can be full by then, and the recovery key is said only once.
+const SPARE: &str = "/run/nizho-install/spare";
+
+/// From here on `say` also keeps every line, and every program that is started holds the lock.
+pub fn is_the_install(lock: File, events: std::io::Result<File>) {
+    let _ = LOCK.set(lock);
+    match events {
+        Ok(f) => {
+            drop(EVENTS.set(f));
+            if let Err(e) = std::fs::write(SPARE, [0; 1 << 16]) {
+                log(&format!("no memory could be put aside for the last lines: {e}"));
+            }
+        }
+        Err(e) => log(&format!("what this install says can't be kept for another window: {e}")),
+    }
+}
+
+/// Keeps a line for a window that comes later.
+pub fn keep(line: impl std::fmt::Display) {
+    let Some(mut f) = EVENTS.get() else { return };
+    let kept = f.write_all(format!("{line}\n").as_bytes()).or_else(|_| {
+        std::fs::remove_file(SPARE)?;
+        // Half of the line may be there already.
+        f.write_all(format!("\n{line}\n").as_bytes())
+    });
+    if let Err(e) = kept {
+        log(&format!("a line for a later window could not be kept: {e}"));
+    }
+}
+
+/// The input of a program that is started: empty. In an install it is the lock's empty file. So the lock lasts until
+/// the last of them has ended, also when the installer itself was killed and bootc still writes.
+fn no_input() -> Stdio {
+    LOCK.get().and_then(|f| f.try_clone().ok()).map_or_else(Stdio::null, Stdio::from)
+}
 
 /// Says a line to the window. If the window is gone nobody reads it and the pipe is closed; `println!` would
 /// stop the install right there, before its last step.
 pub fn say(line: impl std::fmt::Display) {
+    keep(&line);
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{line}").and_then(|()| out.flush());
 }
@@ -29,8 +70,8 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// While this lives, closing the lid, the power button and sleep do nothing: the computer must not
-/// stop while a disk is written. Holding the power button still turns it off; that is the hardware.
+/// While this lives, closing the lid, the power button and sleep do nothing, and another window can't restart the
+/// computer: it must not stop while a disk is written. Holding the power button still turns it off; that is the hardware.
 /// The lock is held by a small process that ends when this side of its pipe closes, so it also goes
 /// away if the installer is killed.
 pub struct Awake(std::process::Child);
@@ -40,7 +81,7 @@ impl Awake {
     pub fn hold(prog: &str) -> Option<Awake> {
         use std::io::BufRead;
         // The low-level locks: logind ignores a plain "sleep" lock when the lid closes.
-        let args = ["--what=sleep:idle:handle-lid-switch:handle-power-key", "--mode=block", "--who=Install Nizho", "--why=The disk is being written", "sh", "-c", "echo held; exec cat"];
+        let args = ["--what=shutdown:sleep:idle:handle-lid-switch:handle-power-key", "--mode=block", "--who=Install Nizho", "--why=The disk is being written", "sh", "-c", "echo held; exec cat"];
         let child = Command::new(prog).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let mut awake = Awake(child.map_err(|e| log(&format!("could not start {prog}: {e}"))).ok()?);
         let mut said = String::new();
@@ -65,7 +106,7 @@ pub fn capture(prog: &str, args: &[&str]) -> Result<Output, String> {
     log(&format!("$ {} {}", prog, args.join(" ")));
     let out = Command::new(prog)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(no_input())
         .output()
         .map_err(|e| format!("could not start {prog}: {e}"))?;
     Ok(Output {
@@ -83,7 +124,7 @@ pub fn capture_env(prog: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Ou
     let out = Command::new(prog)
         .args(args)
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(no_input())
         .output()
         .map_err(|e| format!("could not start {prog}: {e}"))?;
     Ok(Output {
@@ -96,7 +137,11 @@ pub fn capture_env(prog: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Ou
 
 /// An error naming the program and its message, for a failed `Output`.
 pub fn failed(prog: &str, o: &Output) -> String {
-    format!("{prog} failed (exit {}): {}", o.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into()), o.stderr.trim())
+    format!("{prog} failed (exit {}): {}", exit(o.code), o.stderr.trim())
+}
+
+fn exit(code: Option<i32>) -> String {
+    code.map_or_else(|| "signal".into(), |c| c.to_string())
 }
 
 /// Runs a program and returns its standard output, or an error naming the program and its message.
@@ -105,11 +150,7 @@ pub fn stdout(prog: &str, args: &[&str]) -> Result<String, String> {
     if o.ok {
         Ok(o.stdout)
     } else {
-        Err(format!(
-            "{prog} failed (exit {}): {}",
-            o.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into()),
-            o.stderr.trim()
-        ))
+        Err(failed(prog, &o))
     }
 }
 
@@ -133,7 +174,7 @@ fn stream_to(into: &str, prog: &str, args: &[&str]) -> Result<(), String> {
     let before = logf.metadata().map(|m| m.len()).unwrap_or(0);
     let status = Command::new(prog)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(no_input())
         .stdout(logf.try_clone().map_err(|e| e.to_string())?)
         .stderr(logf)
         .status()
@@ -146,13 +187,14 @@ fn stream_to(into: &str, prog: &str, args: &[&str]) -> Result<(), String> {
         let new = String::from_utf8_lossy(all.get(before as usize..).unwrap_or_default()).into_owned();
         let lines: Vec<&str> = new.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
         for l in &lines[lines.len().saturating_sub(SEEN)..] {
-            eprintln!("{l}");
+            // The window may be gone: `eprintln!` would end the installer here.
+            let _ = writeln!(std::io::stderr(), "{l}");
         }
         let mut said = lines[lines.len().saturating_sub(SAID)..].join("\n");
         if !said.is_empty() {
             said.push('\n');
         }
-        Err(format!("{said}{prog} failed (exit {}). The details are in the install log.", status.code().map_or("signal".into(), |c| c.to_string())))
+        Err(format!("{said}{prog} failed (exit {}). The details are in the install log.", exit(status.code())))
     }
 }
 
@@ -190,7 +232,7 @@ mod tests {
         let (dir, prog) = fake("held", "echo \"$@\" > asked\nwhile [ \"${1#--}\" != \"$1\" ]; do shift; done\n\"$@\"\necho gone > gone");
         let awake = Awake::hold(&prog).expect("held");
         let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
-        for part in ["sleep", "idle", "handle-lid-switch", "handle-power-key", "--mode=block"] {
+        for part in ["shutdown", "sleep", "idle", "handle-lid-switch", "handle-power-key", "--mode=block"] {
             assert!(asked.contains(part), "{part}: {asked}");
         }
         assert!(!dir.join("gone").exists());

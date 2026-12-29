@@ -158,6 +158,15 @@ exit 1
 ''')
         self.assertEqual(log[:5], ["run none none", "run fr fr", "sleep", "run fr fr", "sleep"])
 
+    def test_the_window_always_comes_back_once_an_install_has_begun(self):
+        # Four crashes while an install has said something, then, without it, three starts that fail.
+        (self.dir / "live").write_text(PROFILE.read_text().replace("/run/nizho-install/events", f"{self.dir}/events"))
+        log = self.live('''echo run >> $DIR/log
+if [ $(grep -c run $DIR/log) -le 4 ]; then touch $DIR/events; else rm -f $DIR/events; fi
+exit 1
+''', self.dir / "live")
+        self.assertEqual(log.count("run"), 7)
+
     def test_the_setup_starts_with_the_keyboard_of_the_installer(self):
         self.assertIn("system/nizho-setup-profile /home/nizhosetup/.bash_profile", (ROOT / "Containerfile").read_text())
         text = SETUP.read_text()

@@ -204,8 +204,9 @@ on:
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
+      - "scripts/test-installer-run.py"
       - "scripts/live-iso/**"
-      - "nizho-install/src/main.rs"
+      - "nizho-install/**"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
@@ -494,8 +495,9 @@ on:
       - "scripts/test-grub-theme.py"
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
+      - "scripts/test-installer-run.py"
       - "scripts/live-iso/**"
-      - "nizho-install/src/main.rs"
+      - "nizho-install/**"
       - "scripts/test-start-menu.py"
       - "desktop/grub-theme-nizho/**"
       - "system/nizho-typing"
@@ -805,6 +807,15 @@ jobs:
         run: cargo test --locked --manifest-path nizhod/Cargo.toml
       - name: Test reliability core
         run: cargo test --locked --manifest-path nizho-pulse/Cargo.toml --features dbus
+      - name: Test what the installer plans, refuses and says when it stops
+        # Its window is tested with the other desktop crates below.
+        run: cargo test --locked --manifest-path nizho-install/Cargo.toml
+      - name: Test the real installer backend against made-up disks, with fake tools
+        # As root: this runner lets only root make the namespaces that close the box.
+        run: |
+          sudo apt-get install -y bubblewrap
+          cargo build --locked --manifest-path nizho-install/Cargo.toml
+          sudo python3 -I scripts/test-installer-run.py
       - name: Test shared privacy states and tray
         run: cargo test --locked --manifest-path nizho-shell/Cargo.toml -p nizho-shell-common -p nizho-privacy-tray
 

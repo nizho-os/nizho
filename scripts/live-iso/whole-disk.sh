@@ -311,7 +311,7 @@ same_other "after the installed system ran"
 need "install log: one real" "the erased disk has" "second disk byte for byte the same after the install" "firmware:" "installed boots" \
      "second disk byte for byte the same after the installed" || { finish; exit 1; }
 if [ "$BASE" = window ]; then
-  need "window: two older plans" "window: apply runs the plan" "window: the last page" "window: the machine ended" || { finish; exit 1; }
+  need "window: two older plans" "window: apply runs the plan" "window: the last page" "window: killed while" "window: the machine ended" || { finish; exit 1; }
 elif [ "$BASE" = erase ]; then
   need "apply refused the plan" "plan and apply refused a disk with a mounted" "plan and apply refused a disk that is LVM" "an old LVM disk was erased" \
        "plan and apply refused a disk that is RAID" "an old RAID disk was erased" "beside a Linux on LVM and RAID" "apply refused another disk" || { finish; exit 1; }

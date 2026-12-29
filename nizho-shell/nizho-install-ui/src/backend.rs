@@ -31,7 +31,7 @@ pub fn default_image() -> String {
 const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Disk {
     pub path: String,
     #[serde(default)]
@@ -125,7 +125,7 @@ impl Disk {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Row {
     #[serde(default)]
     pub raw_size: Option<u64>,
@@ -137,7 +137,7 @@ pub struct Row {
     pub activity: String,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Plan {
     pub mode: String,
     pub disk: Disk,
@@ -329,9 +329,30 @@ pub fn plan(disk: &str, mode: &str, encrypt: bool, tpm: bool, keymap: &str, imag
     run(&args)
 }
 
+/// The backend's words when an install runs that this window did not start (nizho-install, running.rs).
+pub const BUSY: &str = "An install is still running. Leave the computer on.";
+
+/// Whether there is an install that this window did not start and that nobody has seen the end of: the backend keeps
+/// what it says in a file that only root can read. Asked before the first page and before a restart.
+pub fn unseen() -> bool {
+    let file = std::env::var("NIZHO_INSTALL_EVENTS").unwrap_or_else(|_| "/run/nizho-install/events".into());
+    std::path::Path::new(&file).exists()
+}
+
+/// The person has seen how it ended: the backend forgets it, with the recovery key.
+pub fn seen() {
+    let _ = command(&["seen"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
 /// One thing apply reported while it ran.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// Only from `follow`: the plan that runs, as the person confirmed it.
+    Plan(Box<Plan>),
+    /// Only from `follow`: there is no install, neither running nor unseen.
+    Nothing,
+    /// Only from `follow`: one runs, but what it says is not known.
+    Busy,
     /// Whether the lid, the power button and sleep are held off while the disk is written.
     Awake(bool),
     Step(String),
@@ -358,6 +379,9 @@ pub fn event(line: &str) -> Option<Event> {
     let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
     match v["event"].as_str()? {
         "step" => Some(Event::Step(v["step"].as_str()?.to_string())),
+        "plan" => Some(Event::Plan(serde_json::from_value(v["plan"].clone()).ok()?)),
+        "none" => Some(Event::Nothing),
+        "busy" => Some(Event::Busy),
         "awake" => Some(Event::Awake(v["held"].as_bool()?)),
         "recovery_key" => Some(Event::Key(v["key"].as_str()?.to_string())),
         "done" => Some(Event::Done(serde_json::from_value(v["result"].clone()).ok()?)),
@@ -366,7 +390,6 @@ pub fn event(line: &str) -> Option<Event> {
     }
 }
 
-/// Runs apply on a thread, sending its events. The passphrase goes to stdin only.
 /// The words that tell `apply` what was confirmed, from the plan the person saw: the disk, the way
 /// to install, encryption and a start partition that is kept. It refuses a plan that differs.
 pub fn confirmed_args(sure: &Plan) -> Vec<String> {
@@ -382,12 +405,23 @@ pub fn confirmed_args(sure: &Plan) -> Vec<String> {
     args
 }
 
+/// Runs apply on a thread, sending its events. The passphrase goes to stdin only.
 pub fn apply(plan_file: String, sure: &Plan, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
-    let sure = confirmed_args(sure);
+    let mut args = vec!["apply".to_string(), "--plan".into(), plan_file];
+    args.extend(confirmed_args(sure));
+    listen(args, passphrase, tx);
+}
+
+/// Everything an install that this window did not start has said and still says, as `apply` sends it.
+pub fn follow(tx: std::sync::mpsc::Sender<Event>) {
+    listen(vec!["follow".into()], None, tx);
+}
+
+fn listen(args: Vec<String>, passphrase: Option<String>, tx: std::sync::mpsc::Sender<Event>) {
     std::thread::spawn(move || {
-        let mut args = vec!["apply", "--plan", &plan_file];
-        args.extend(sure.iter().map(String::as_str));
-        let child = command(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // A process group of its own: Ctrl+C on the terminal behind the window does not reach the install.
+        let child = std::os::unix::process::CommandExt::process_group(&mut command(&args), 0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -413,7 +447,7 @@ pub fn apply(plan_file: String, sure: &Plan, passphrase: Option<String>, tx: std
         if let Some(out) = child.stdout.take() {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 if let Some(e) = event(&line) {
-                    finished |= matches!(e, Event::Done(_) | Event::Failed(_));
+                    finished |= matches!(e, Event::Done(_) | Event::Failed(_) | Event::Nothing | Event::Busy);
                     let _ = tx.send(e);
                 }
             }
@@ -1124,13 +1158,3 @@ mod tests {
     }
 }
 
-impl PartialEq for Plan {
-    fn eq(&self, o: &Self) -> bool {
-        self.review == o.review && self.mode == o.mode
-    }
-}
-impl PartialEq for Disk {
-    fn eq(&self, o: &Self) -> bool {
-        self.path == o.path
-    }
-}

@@ -5,7 +5,10 @@
 //!   nizho-install plan --disk D --mode M     plan an install with systemd-repart's dry run (JSON)
 //!   nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial S] --mode M --encrypt yes|no [--shares /dev/Xn]
 //!                                           carry out a reviewed plan for exactly that disk and way (passphrase or PIN on stdin)
+//!   nizho-install follow                     say what the install that runs, or the last one, says (for a window that comes later)
+//!   nizho-install seen                       forget the last install's words and its recovery key
 //!
+//! One install at a time: while one runs, probe, check, plan and apply are refused (running.rs).
 //! probe, check and plan write nothing to any disk. apply writes only after checking that the disk is
 //! exactly as it was when the plan was made. Exit codes: 0 done, 1 error, 2 usage, 3 refused.
 
@@ -14,6 +17,7 @@ mod check;
 mod disk;
 mod plan;
 mod run;
+mod running;
 
 use std::process::ExitCode;
 
@@ -21,7 +25,7 @@ const DEFAULT_TARGET_IMGREF: &str = "ghcr.io/nizho-os/nizho:latest";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  nizho-install probe\n  nizho-install check\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial SERIAL] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]   (what the plan must be for; reads the passphrase, or with --tpm the PIN, from stdin when the plan encrypts)"
+        "usage:\n  nizho-install probe\n  nizho-install check\n  nizho-install plan --disk /dev/X --mode free|empty|erase --image IMAGE [--target-imgref REF] [--no-encrypt | --tpm] [--keymap us] [--out FILE]\n  nizho-install apply --plan FILE --disk /dev/X --size BYTES [--serial SERIAL] --mode free|empty|erase --encrypt yes|no [--shares /dev/Xn]\n  nizho-install follow | seen   (a running or just ended install)\n\napply: (what the plan must be for; reads the passphrase, or with --tpm the PIN, from stdin when the plan encrypts)"
     );
     ExitCode::from(2)
 }
@@ -101,7 +105,20 @@ fn main() -> ExitCode {
         return fail(1, "nizho-install must run as root (it reads partition tables and EFI partitions). Run it with sudo, or start Install Nizho, which asks for the password.");
     }
     let _ = std::fs::create_dir_all(plan::PLAN_DIR);
+    let dir = std::path::Path::new(plan::PLAN_DIR);
+    // Looking at the disks now would mount and hold what the install works on.
+    if matches!(cmd.as_str(), "probe" | "check" | "plan") && running::busy(dir) {
+        return fail(3, running::BUSY);
+    }
     match cmd.as_str() {
+        "follow" => match running::follow(dir, &mut std::io::stdout(), &mut std::io::stderr()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        },
+        "seen" => match running::seen(dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => fail(3, &e),
+        },
         "probe" => match disk::probe() {
             Ok(d) => {
                 println!("{}", serde_json::to_string_pretty(&d).unwrap_or_default());
@@ -118,6 +135,11 @@ fn main() -> ExitCode {
                 return usage();
             };
             let Some(mode) = plan::Mode::parse(&m) else { return usage() };
+            let out = flag(&args, "--out");
+            // Through pkexec this writes as root for somebody who is not: into its own folder only.
+            if std::env::var_os("PKEXEC_UID").is_some() && out.as_deref().is_some_and(|o| std::path::Path::new(o).parent() != Some(dir)) {
+                return usage();
+            }
             let req = plan::Request {
                 disk: d,
                 mode,
@@ -130,7 +152,7 @@ fn main() -> ExitCode {
             match plan::make(&req) {
                 Ok(p) => {
                     let json = serde_json::to_string_pretty(&p).unwrap_or_default();
-                    let out = flag(&args, "--out").unwrap_or_else(|| format!("{}/plan.json", plan::PLAN_DIR));
+                    let out = out.unwrap_or_else(|| format!("{}/plan.json", plan::PLAN_DIR));
                     if let Err(e) = std::fs::write(&out, &json) {
                         return fail(1, &format!("could not save the plan to {out}: {e}. Choose a place that can be written to with --out and plan again."));
                     }
@@ -142,6 +164,10 @@ fn main() -> ExitCode {
         }
         "apply" => {
             let (Some(path), Some(sure)) = (flag(&args, "--plan"), confirmed(&args)) else { return usage() };
+            let lock = match running::lock(dir) {
+                Ok(l) => l,
+                Err(e) => return fail(3, &e),
+            };
             let p: plan::Plan = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())) {
                 Ok(p) => p,
                 Err(e) => return fail(1, &format!("could not read the plan {path}: {e}. Make a new one with nizho-install plan.")),
@@ -152,6 +178,8 @@ fn main() -> ExitCode {
             if let Some(why) = why {
                 return fail(3, &why);
             }
+            run::is_the_install(lock, running::events(dir));
+            run::keep(serde_json::json!({"event": "plan", "plan": p}));
             match apply::apply(&p) {
                 Ok(o) => {
                     run::say(serde_json::json!({"event": "done", "result": o}));

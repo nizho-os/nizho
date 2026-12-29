@@ -591,6 +591,8 @@ struct St {
     plan: Option<Plan>,
     /// The file that holds exactly that plan; `apply` gets this one.
     plan_file: Option<String>,
+    /// An install that another window started is on screen.
+    following: bool,
     last_step: Option<String>,
     installing: bool,
     clock: screens::StepClock,
@@ -646,6 +648,8 @@ struct App {
     /// Its battery line; None while there is no plan on screen.
     review_power: RefCell<Option<PowerLine>>,
     /// The lines under "While it runs".
+    /// Under "Installing Nizho".
+    install_sub: gtk4::Label,
     runs: gtk4::Box,
     /// The question about installing on a low battery, while it is open.
     low_dialog: RefCell<Option<adw::AlertDialog>>,
@@ -966,6 +970,7 @@ impl App {
             enc_sub: esub,
             review_body,
             review_power: RefCell::new(None),
+            install_sub: isub,
             runs,
             low_dialog: RefCell::new(None),
             step_rows,
@@ -1058,7 +1063,10 @@ impl App {
 
         a.show(0, false);
         window.present();
-        if let Some(asked) = asked {
+        if a.preview.is_none() && backend::unseen() {
+            // The window was closed or stopped during an install, or before its end was seen.
+            a.follow();
+        } else if let Some(asked) = asked {
             a.keyboard_came_back(&asked);
         }
         a.shot();
@@ -1160,7 +1168,8 @@ impl App {
         self.back.set_visible(both || matches!(name, "check" | "where" | "encrypt" | "review"));
         self.back.set_label(if both { "Restart the computer" } else { "Back" });
         self.back.set_sensitive(!both || !st.key_shown || st.key_saved);
-        self.next.set_visible(name != "installing");
+        // "Try again" only when an install could not be heard.
+        self.next.set_visible(name != "installing" || !st.installing);
         self.next.remove_css_class("ai-danger");
         let (text, ok) = match name {
             "welcome" => ("Continue", true),
@@ -1211,7 +1220,7 @@ impl App {
             }
             "done" => ("Restart", !st.key_shown || st.key_saved),
             "failed" => (if st.start_over { "Start over" } else { "Restart the computer" }, !st.key_shown || st.key_saved),
-            _ => ("Continue", false),
+            _ => ("Try again", true),
         };
         let waiting = (name == "where" && Self::needs_tick(&st) && !st.key_ticked) || (name == "failed" && st.key_shown && !st.key_saved);
         self.note.set_text(if waiting { "Tick the box to go on" } else { "" });
@@ -1280,9 +1289,20 @@ impl App {
                     let mut st = self.st.borrow_mut();
                     st.picked = None;
                     st.plan = None;
+                    st.encrypt = !self.no_encrypt.is_active();
                 }
-                self.go("welcome");
+                // Only now: until here, a window that is started again shows this page and the key again.
+                self.next.set_sensitive(false);
+                let a = self.clone();
+                glib::spawn_future_local(async move {
+                    if backend::unseen() {
+                        let _ = gio::spawn_blocking(backend::seen).await;
+                    }
+                    a.go("welcome");
+                });
             }
+            // An install that could not be heard: ask again.
+            "installing" => self.follow(),
             _ => {}
         }
     }
@@ -1317,6 +1337,9 @@ impl App {
     fn fill_check(self: &Rc<Self>, said: Said<backend::Report>) {
         clear(&self.check_body);
         self.st.borrow_mut().checking = false;
+        if said == Said::Refused(backend::BUSY.into()) {
+            return self.follow();
+        }
         match said {
             Said::Ok(r) => {
                 self.check_view.replace(Some(CheckView::new(r, &self.check_body)));
@@ -1351,6 +1374,9 @@ impl App {
 
     /// Leaving from the check, for example to change a firmware setting.
     fn confirm_restart(self: &Rc<Self>) {
+        if self.preview.is_none() && self.name() != "failed" && backend::unseen() {
+            return self.follow();
+        }
         let after = self.st.borrow().stopped.filter(|_| self.name() == "failed");
         let d = adw::AlertDialog::new(Some("Restart the computer?"), Some(screens::restart_body(after)));
         d.add_response("cancel", "Cancel");
@@ -1414,6 +1440,7 @@ impl App {
         clear(&self.where_body);
         let (disks, mut choices) = match found {
             Ok(v) => v,
+            Err(m) if m == backend::BUSY => return self.follow(),
             Err(m) => {
                 self.where_body.append(&label(&m, "oobe-err"));
                 self.where_body.append(&label("Go back and continue to read the disks again.", "oobe-note"));
@@ -1782,6 +1809,7 @@ impl App {
         clear(&self.review_body);
         let p = match said {
             Said::Ok(p) => p,
+            Said::Refused(m) if m == backend::BUSY => return self.follow(),
             Said::Refused(m) | Said::Failed(m) => {
                 self.review_body.append(&label(&m, "oobe-err"));
                 self.review_body.append(&label("Go back to pick another option.", "oobe-note"));
@@ -1941,13 +1969,27 @@ impl App {
     /// Runs the plan in `file`. `sure` is the plan the person saw and confirmed: the backend
     /// refuses a file that is for another disk or installs in another way.
     fn install(self: &Rc<Self>, file: &str, sure: &Plan) {
-        let passphrase = {
+        let passphrase = self.st.borrow().encrypt.then(|| self.pass.text().to_string());
+        self.st.borrow_mut().following = false;
+        self.install_sub.set_text(screens::TAKES);
+        self.listen(|tx| backend::apply(file.into(), sure, passphrase, tx));
+    }
+
+    /// Shows an install that this window did not start, from its first step to its end. No page that offers a
+    /// restart or another disk is open meanwhile.
+    fn follow(self: &Rc<Self>) {
+        self.st.borrow_mut().following = true;
+        self.install_sub.set_text(&format!("{} {}", backend::BUSY, screens::TAKES));
+        self.listen(backend::follow);
+    }
+
+    fn listen(self: &Rc<Self>, start: impl FnOnce(mpsc::Sender<Event>)) {
+        {
             let mut st = self.st.borrow_mut();
             st.installing = true;
             st.last_step = None;
             st.log.clear();
-            st.encrypt.then(|| self.pass.text().to_string())
-        };
+        }
         // The passphrase leaves the fields as soon as it is handed over.
         self.pass.set_text("");
         self.again.set_text("");
@@ -1979,7 +2021,7 @@ impl App {
         }
         self.go("installing");
         let (tx, rx) = mpsc::channel();
-        backend::apply(file.into(), sure, passphrase, tx);
+        start(tx);
         let a = self.clone();
         glib::timeout_add_local(Duration::from_millis(120), move || {
             let running = a.st.borrow().clock.running(std::time::Instant::now());
@@ -1993,6 +2035,21 @@ impl App {
                         a.st.borrow_mut().held = Some(held);
                         a.follow_runs(backend::power().on_battery());
                     }
+                    Event::Plan(p) => {
+                        let mut st = a.st.borrow_mut();
+                        st.encrypt = p.encrypt;
+                        st.plan = Some(*p);
+                    }
+                    Event::Nothing | Event::Busy => {
+                        a.st.borrow_mut().installing = false;
+                        if e == Event::Nothing {
+                            a.st.borrow_mut().following = false;
+                            a.go("welcome");
+                        } else {
+                            a.not_heard(&format!("{} What it does now can't be shown.", backend::BUSY));
+                        }
+                        return glib::ControlFlow::Break;
+                    }
                     Event::Log(l) => {
                         let mut st = a.st.borrow_mut();
                         st.log.push(l);
@@ -2002,6 +2059,11 @@ impl App {
                     Event::Key(k) => a.st.borrow_mut().late_key = Some(k),
                     Event::Done(o) => {
                         a.finished(Ok(o));
+                        return glib::ControlFlow::Break;
+                    }
+                    // Another window was faster by a moment.
+                    Event::Failed(m) if m == backend::BUSY && !a.st.borrow().following => {
+                        a.follow();
                         return glib::ControlFlow::Break;
                     }
                     Event::Failed(m) => {
@@ -2014,6 +2076,12 @@ impl App {
         });
     }
 
+    /// An install may run, and this window can't hear it: nothing is said about any disk, and it can ask again.
+    fn not_heard(self: &Rc<Self>, text: &str) {
+        self.install_sub.set_text(text);
+        self.refresh();
+    }
+
     fn mark_step(&self, step: &str) {
         // "mount" has no line of its own: the line before it stays current.
         if step == "mount" {
@@ -2024,7 +2092,8 @@ impl App {
         let ended = {
             let mut st = self.st.borrow_mut();
             st.last_step = Some(shown.to_string());
-            st.clock.start(k, std::time::Instant::now())
+            // When a step of an install that another window started began is not known: no time beside it.
+            if st.following { None } else { st.clock.start(k, std::time::Instant::now()) }
         };
         if let Some((i, t)) = ended {
             self.step_rows[i].say("done,", Some(t));
@@ -2095,6 +2164,11 @@ impl App {
         {
             let mut st = self.st.borrow_mut();
             st.installing = false;
+            if st.following && st.plan.is_none() && r.is_err() {
+                // The backend could not be asked, for example because no password was given.
+                drop(st);
+                return self.not_heard("An install may still be running, or it ended and nobody has seen how. Leave the computer on and try again.");
+            }
         }
         let ended = self.st.borrow_mut().clock.stop(std::time::Instant::now());
         if let Some((k, t)) = ended {
@@ -2744,6 +2818,113 @@ esac
         tick.set_active(true);
         assert!(a.next.is_sensitive());
         a.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_window_started_during_an_install_follows_it_and_shows_its_end() {
+        let dir = std::env::temp_dir().join(format!("nizho-follow-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = ["cbdefghi"; 8].join("-");
+        // The backend as another window left it: it copies until the file `end` says how it ended.
+        let script = format!(
+            r#"cd {0}; echo "$1" >> asked
+case $1 in
+check) echo '{{"event":"refused","message":"{1}"}}'; exit 3;;
+seen) rm -f events;;
+follow) [ -e deaf ] && exit 126
+  if [ -e hidden ]; then echo '{{"event":"busy"}}'; exit; fi
+  [ -e events ] || {{ echo '{{"event":"none"}}'; exit; }}
+  echo '{{"event":"plan","plan":{{"mode":"erase","disk":{{"path":"/dev/b","size_bytes":5}},"encrypt":true,"tpm":true,"rows":[],"entry_label":"Nizho","warnings":[],"review":[]}}}}'
+  echo '{{"event":"awake","held":true}}'
+  for s in check partition keys; do echo '{{"event":"step","step":"'$s'"}}'; done
+  echo '{{"event":"recovery_key","key":"{2}"}}'; echo '{{"event":"step","step":"install"}}'; echo "copying layers" >&2
+  while [ ! -e end ]; do sleep 0.05; done; cat end;;
+esac
+"#,
+            dir.display(), backend::BUSY, key
+        );
+        std::fs::write(dir.join("follow.sh"), script).unwrap();
+        std::env::set_var("NIZHO_INSTALL_BACKEND", format!("/bin/sh {}", dir.join("follow.sh").display()));
+        std::env::set_var("NIZHO_INSTALL_EVENTS", dir.join("events"));
+        std::env::set_var("NIZHO_INSTALL_POWER", "mains");
+        std::env::set_var("NIZHO_INSTALL_SIZE", "1280x800");
+        let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).expect("GTK display");
+        fn texts(w: &gtk4::Widget, out: &mut Vec<String>) {
+            if let Some(l) = w.downcast_ref::<gtk4::Label>() {
+                out.push(l.text().into());
+            }
+            std::iter::successors(w.first_child(), |c| c.next_sibling()).for_each(|c| texts(&c, out));
+        }
+        let words = |a: &Rc<App>| { let mut v = vec![]; texts(a.pages.visible_child().unwrap().upcast_ref(), &mut v); v.join("\n") };
+        let page = |a: &Rc<App>, name: &str| {
+            assert!(run(4000, || a.pages.visible_child_name().as_deref() == Some(name)), "the page {name} never came: {}", words(a));
+            run(200, || false);
+        };
+        let tick = |a: &Rc<App>| {
+            fn boxes(w: &gtk4::Widget) -> Option<gtk4::CheckButton> {
+                w.downcast_ref::<gtk4::CheckButton>().cloned().or_else(|| std::iter::successors(w.first_child(), |c| c.next_sibling()).find_map(|c| boxes(&c)))
+            }
+            boxes(a.pages.visible_child().unwrap().upcast_ref()).expect("the recovery key's box").set_active(true);
+        };
+        let half = format!("{}-", ["cbdefghi"; 4].join("-"));
+
+        // An ordinary start; the install begins elsewhere before this window reads the laptop.
+        let a = App::build(&app);
+        page(&a, "welcome");
+        std::fs::write(dir.join("events"), "").unwrap();
+        a.next.emit_clicked();
+        page(&a, "installing");
+        a.window.destroy();
+
+        // The window is started again during the install: no first page, nothing to restart or choose.
+        let a = App::build(&app);
+        page(&a, "installing");
+        assert!(run(3000, || a.st.borrow().last_step.as_deref() == Some("install")));
+        assert!(a.install_sub.text().starts_with(&format!("{} Copying takes longest", backend::BUSY)), "{}", a.install_sub.text());
+        assert!(!a.next.is_visible() && !a.back.is_visible(), "a button beside a running install");
+        assert!(run(1000, || a.log_lbl.text().contains("copying layers")));
+        assert!(a.step_rows.iter().all(|r| r.time.text().is_empty()), "a time that nobody measured");
+        a.window.close();
+        run(200, || false);
+        assert!(a.window.is_visible(), "the window can't be closed during an install");
+        std::fs::write(dir.join("end"), format!(r#"{{"event":"done","result":{{"kept_unchanged":true,"windows_boot_files_unchanged":null,"boot_entry":"Boot0001 Nizho","recovery_key":"{key}"}}}}"#)).unwrap();
+        page(&a, "done");
+        assert!(words(&a).contains(&half) && !a.next.is_sensitive(), "{}", words(&a));
+        a.window.destroy();
+
+        // Nobody ticked the box: the next window shows the key again.
+        let a = App::build(&app);
+        page(&a, "done");
+        assert!(words(&a).contains(&half));
+        tick(&a);
+        assert!(a.next.is_sensitive() && dir.join("events").exists());
+        a.window.destroy();
+
+        // An install that failed: its message, and after that it is forgotten. Its key opens a disk that is erased again.
+        std::fs::write(dir.join("end"), r#"{"event":"error","message":"The installer stopped without a result."}"#).unwrap();
+        let a = App::build(&app);
+        page(&a, "failed");
+        let said = words(&a);
+        assert!(said.contains("treat what was on it as gone") && !said.contains("Nothing was written"), "{said}");
+        a.next.emit_clicked();
+        page(&a, "welcome");
+        assert!(!dir.join("events").exists(), "the key is still there");
+        a.window.destroy();
+
+        // The backend can't be asked, for example without the password: no claim about any disk, and a way to ask again.
+        std::fs::write(dir.join("events"), "").unwrap();
+        std::fs::write(dir.join("deaf"), "").unwrap();
+        let a = App::build(&app);
+        assert!(run(3000, || a.next.is_visible() && a.next.label().as_deref() == Some("Try again")), "{}", words(&a));
+        assert!(a.name() == "installing" && a.install_sub.text().starts_with("An install may still be running"));
+        std::fs::write(dir.join("hidden"), "").unwrap();
+        std::fs::remove_file(dir.join("deaf")).unwrap();
+        a.next.emit_clicked();
+        assert!(run(3000, || a.install_sub.text() == format!("{} What it does now can't be shown.", backend::BUSY)), "{}", words(&a));
+        a.window.destroy();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
