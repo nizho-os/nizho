@@ -189,15 +189,20 @@ does not prove every browser path works.
   real address from Quad9. What the network's server sees and answers is not encrypted, and
   anybody on that network can read and change it. A network cannot get this by itself: nizhod
   reads the saved connection, not what the network announces by DHCP or router advertisement.
+  A Wi-Fi network without a password can be copied: whoever sets up one with the same name gets
+  what was allowed on it.
   A program running as the user can change the saved connection without a password. While a
   second network is in use that was not allowed, Quad9 is asked again beside the allowed
   network's server. When the allowed network goes, its server goes with it, and Quad9 over TLS
   is still the global server, so it is asked at once; the next check puts the catch-all domain
   back. The check does not wait for its turn (up to 60 seconds): when NetworkManager reports
-  that a connection came up, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
+  that a connection came up or went, its dispatcher runs `70-nizho-recheck`, which asks nizhod over
   D-Bus to check DNS now. Between the connection and that check, about a second, both servers
-  are asked. Only root may ask. Nothing is passed on from the network, and many requests in a
-  row lead to at most two checks in 3.5 seconds.
+  are asked. After the allowed network has gone and until that check, a DNS server of the next
+  network that speaks DNS-over-TLS with a certificate that fits can be asked beside Quad9. If the
+  script cannot reach nizhod, both last until the next check of all settings. Only root may ask.
+  Nothing is passed on from the network, and many requests in a row lead to at most three checks
+  in 3.5 seconds.
 - **DNS with a VPN:** when a VPN's network device (WireGuard, or a TUN/TAP device as
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
@@ -216,9 +221,10 @@ does not prove every browser path works.
   plain DNS. When NetworkManager does not answer, the device is left as it is until the
   next check, and lookups can fail until then. The dashboard shows "Using the VPN's DNS", never "Configured", and the
   Activity page records the start and the end. nizhod does not check the VPN's server
-  or whether the VPN carries all traffic. It notices a WireGuard VPN that NetworkManager
-  starts within a few seconds, and any other start or stop at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
-  to both Quad9 and the VPN's server. After a VPN stops, names go to Quad9 at once; until
+  or whether the VPN carries all traffic. It notices a VPN that NetworkManager
+  starts or stops within a few seconds, and any other at its next check (at most 60 seconds). Until the first check after a VPN starts, names go
+  to both Quad9 and the VPN's server: a few seconds, or up to 60 when NetworkManager did not start
+  the VPN or its script cannot reach nizhod. After a VPN stops, names go to Quad9 at once; until
   the next check puts the catch-all domain back, a network DNS server that speaks
   DNS-over-TLS can be asked as well. A VPN without DNS servers, or one
   that claims only its own domains, changes nothing. Nor does a VPN device that is still
@@ -230,15 +236,17 @@ does not prove every browser path works.
   in between. If another network device claims all names as well, its server is asked
   too and the dashboard shows "Needs attention", not "Using the VPN's DNS". A network
   on which you allowed unencrypted DNS is such a device: its saved connection has the
-  catch-all domain. If the resolver keeps that network's DNS server
-  while a VPN is on, every name goes to the VPN's server and, in plain text, to that
-  network's server too. The dashboard then shows "Off on this network", and the Activity
+  catch-all domain. While a VPN brings its own DNS server for all names, nizhod takes that domain
+  off the running connection of the network and asks its server over TLS again, and it puts back
+  what is saved when the VPN ends. The saved connection is not changed. If that does not work,
+  nizhod tries again after ten minutes, and until then every name goes to the VPN's server and, in
+  plain text, to that network's server too. The same happens for a short time when such a network
+  connects again while the VPN is on, for example after sleep: it comes back with what is saved, so
+  until nizhod's check names go to its server in plain text as well. That is meant to be about a
+  second, and is up to 60 seconds when the script cannot reach nizhod. The dashboard then shows "Off on this network", and the Activity
   page says that another connection's DNS server, usually that of the network you are on,
-  is asked as well. NetworkManager decides whether that server stays. In a virtual machine
-  on 24 December 2026, with a WireGuard VPN and a cable network, it was removed while the
-  VPN was on, and nizhod reported that the VPN's DNS was in use. No packet capture has
-  confirmed yet that nothing went to the network's server. Wi-Fi and other kinds of VPN
-  were not tried, so do not rely on it. A VPN device that the resolver lists but does not use is
+  is asked as well. This is checked by tests with a stand-in for NetworkManager, not yet with a real
+  VPN and a packet capture, so do not rely on it. A VPN device that the resolver lists but does not use is
   left out of these checks. A network device is never left out, used or not: a Wi-Fi
   network that drops for a moment is back before the next check. The setting
   without the catch-all domain is a file: if nizhod is stopped or the computer is
