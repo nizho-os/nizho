@@ -89,7 +89,7 @@ PlasmoidItem {
     }
 
     function refresh() {
-        run("sh -c 'nmcli -t -f TYPE dev | grep -qx wifi || { echo none; exit 0; }; timeout 3 nmcli -t -f WIFI g; timeout 3 nmcli -t -f ACTIVE,SSID dev wifi | sed -n \"s/^yes://p\" | head -1'",
+        run("sh -c 'nmcli -t -f TYPE dev | grep -qx wifi || { echo none; exit 0; }; timeout 3 nmcli -t -f WIFI g; timeout 3 nmcli -t -e no -f ACTIVE,SSID dev wifi | sed -n \"s/^yes://p\" | head -1'",
             function (code, out) {
                 var l = out.trim().split("\n")
                 if (code !== 0) { root.wifi = "unknown"; return }

@@ -1155,6 +1155,20 @@ struct PlaintextLinks {
     paused: BTreeMap<String, String>,
 }
 
+/// The name of the connection on a device, only to show it: never to look the connection up. The device's own
+/// name when there is none to see (a network can be called by spaces only). `nmcli -g` writes ":" as "\:" and a
+/// backslash as "\\".
+async fn connection_name(nmcli: &str, dev: &str) -> String {
+    let out = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await;
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut name = String::new();
+    let mut chars = text.trim_end_matches('\n').chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' { name.extend(chars.next()); } else { name.push(c); }
+    }
+    if name.trim().is_empty() { dev.to_string() } else { name }
+}
+
 /// The connection names, when the global scope is strict and every non-strict
 /// link is either a connection the user exempted (saved connection.dns-over-tls
 /// "no") or one paused for a sign-in page (running setting "no"). None in every
@@ -1170,10 +1184,10 @@ async fn classify_plaintext_links(nmcli: &str, probe: &dyn NmProbe, resolvectl: 
     let mut links = PlaintextLinks { excepted: BTreeSet::new(), paused: BTreeMap::new() };
     for scope in plain {
         let dev = scope.name.as_deref()?;
-        let out = crate::command::run(nmcli, &["-g", "GENERAL.CONNECTION", "device", "show", dev]).await.ok()?;
-        let conn = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if conn.is_empty() { return None; }
-        let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", &conn]).await.ok()?;
+        // By its number: the network picks its own name, two can have the same, and nmcli takes a name like "uuid" for a word of its own.
+        let uuid = connection_uuid(nmcli, dev).await.filter(|u| !u.is_empty())?;
+        let conn = connection_name(nmcli, dev).await;
+        let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", &uuid]).await.ok()?;
         if is_user_exception(&String::from_utf8_lossy(&out.stdout)) {
             links.excepted.insert(conn);
         } else if probe.applied_dns_over_tls(dev).await == Some(0) {
@@ -1506,20 +1520,21 @@ mod tests {
                 "nizhod-fake-nmcli-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             ));
             // Called as: -g GENERAL.CONNECTION device show DEV
-            //        or: -g connection.dns-over-tls connection show NAME
             //        or: -g GENERAL.CON-UUID device show DEV
             //        or: -g connection.dns-over-tls connection show uuid UUID
             //        or: -g PROFILE_FIELDS connection show uuid UUID (one value per line)
-            // As the real one, -g writes a ":" in a name as "\:".
+            // As the real one, -g writes a ":" in a name as "\:" and a "\" as "\\".
             let mut script = String::from("#!/bin/sh\n");
             if let Some(dir) = acts.map(Path::display) {
                 script.push_str(&format!("case \"$1\" in device|general) true ;; *) false ;; esac && {{ echo \"$*\" >> '{dir}/nm-calls'; [ -e '{dir}/nm-fails' ] && exit 1; [ -e '{dir}/links-'$2 ] && cp '{dir}/links-'$2 '{dir}/links'; exit 0; }}\n"));
             }
             script.push_str("case \"$2|$5|$6\" in\n");
             for (dev, conn, value) in table {
-                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') echo '{}' ;;\n", conn.replace(':', "\\:")));
-                script.push_str(&format!("'connection.dns-over-tls|{conn}|') echo '{value}' ;;\n"));
-                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo 'uuid-{dev}' ;;\n"));
+                let conn = conn.replace('\\', "\\\\").replace(':', "\\:").replace('\'', "'\\''");
+                script.push_str(&format!("'GENERAL.CONNECTION|{dev}|') printf '%s\\n' '{conn}' ;;\n"));
+                // A device without a connection has no name and no number.
+                let uuid = if conn.is_empty() { String::new() } else { format!("uuid-{dev}") };
+                script.push_str(&format!("'GENERAL.CON-UUID|{dev}|') echo '{uuid}' ;;\n"));
                 script.push_str(&format!("'connection.dns-over-tls|uuid|uuid-{dev}') echo '{value}' ;;\n"));
                 let search = if is_user_exception(value) { search } else { "" };
                 script.push_str(&format!("'{PROFILE_FIELDS}|uuid|uuid-{dev}') printf '%s\\n' '{value}' '{search}' '' ;;\n"));
@@ -2745,6 +2760,30 @@ mod tests {
         assert_eq!(events.len(), 1, "{events:?}");
         assert!(events[0].starts_with("dns|paused-restored|") && events[0].contains("\"Cafe\""));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Names a network can give itself. The name is only shown, everything is looked up by the connection's number.
+    const NAMES: [&str; 11] = ["Cafe: Free", "a:b:c:", r"back\slash", r"odd\:mix\\", "two  spaces ", "it's \"open\" $(x) `y`", "\u{b95}\u{bbe}\u{baa}\u{bbf} \u{1f4f6}",
+        "uuid", "-e", "*", "--"];
+
+    #[tokio::test]
+    async fn a_pause_and_an_exception_are_seen_whatever_the_network_is_called() {
+        let paused = FakeProbe { applied: vec![("wlp2s0", 0)], device: Mutex::new(vec![]) };
+        let text = format!("{GLOBAL}{WIFI}");
+        for name in NAMES {
+            let nm = FakeNmcli::new(&[("wlp2s0", name, "-1 (default)")]);
+            let r = read_status(nm.path(), &paused, &text, true, false, true, &BTreeSet::new()).await;
+            assert_eq!((r.status, r.paused), (DnsStatus::PausedForSignIn, [(name.to_string(), "wlp2s0".to_string())].into()), "{name}");
+            let nm = FakeNmcli::new(&[("wlp2s0", name, "0 (no)")]);
+            let r = read_status(nm.path(), &NoNm, &text, true, false, true, &BTreeSet::new()).await;
+            assert_eq!((r.status, r.excepted), (DnsStatus::ForcedPlaintext, Some([name.to_string()].into())), "{name}");
+        }
+        // Spaces only: the device's name is shown instead.
+        for name in ["   ", "\t"] {
+            let nm = FakeNmcli::new(&[("wlp2s0", name, "-1 (default)")]);
+            let r = read_status(nm.path(), &paused, &text, true, false, true, &BTreeSet::new()).await;
+            assert_eq!((r.status, r.paused), (DnsStatus::PausedForSignIn, [("wlp2s0".to_string(), "wlp2s0".to_string())].into()), "{name:?}");
+        }
     }
 
     // ---- is encrypted DNS reachable on this network ----

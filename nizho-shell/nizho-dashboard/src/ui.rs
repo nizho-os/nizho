@@ -657,19 +657,19 @@ pub fn build(
     dns_revealer.set_transition_duration(nizho_shell_common::motion::BASE);
     dns_revealer.set_child(Some(&dns_box));
     rows_box.append(&dns_revealer);
-    // (what the button does, connection name), set by update_dns_box.
+    // Set by update_dns_box.
     let dns_target: DnsTarget = std::rc::Rc::new(std::cell::RefCell::new(None));
     {
         let (note, btn, target) = (dns_note.clone(), dns_btn.clone(), dns_target.clone());
         dns_btn.connect_clicked(move |b| {
-            let Some((mode, conn)) = target.borrow().clone() else { return };
+            let Some((mode, uuid)) = target.borrow().clone() else { return };
             b.set_sensitive(false);
             let (note, btn) = (note.clone(), btn.clone());
             glib::spawn_future_local(async move {
                 let result = gtk4::gio::spawn_blocking(move || match mode {
-                    DnsMode::Allow => set_dns_exception(&conn, true),
-                    DnsMode::Restore => set_dns_exception(&conn, false),
-                    DnsMode::Resume => resume_encrypted_dns(&conn),
+                    DnsMode::Allow => set_dns_exception(&uuid, true),
+                    DnsMode::Restore => set_dns_exception(&uuid, false),
+                    DnsMode::Resume => resume_encrypted_dns(&uuid),
                 }).await
                     .unwrap_or_else(|_| Err("Could not confirm whether the DNS setting changed. Recheck before retrying.".into()));
                 btn.set_sensitive(true);
@@ -1110,15 +1110,26 @@ fn apply_updates(r: Result<(UpdateStatus, std::time::SystemTime), String>, vals:
 
 // --- per-network encrypted-DNS exception --------------------------------------
 
-/// The active network connection's NetworkManager name (not loopback/bridges).
-fn active_connection() -> Option<String> {
-    let out = std::process::Command::new("nmcli")
-        .args(["-t", "-f", "NAME,TYPE", "connection", "show", "--active"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        let (name, ty) = l.rsplit_once(':')?;
-        matches!(ty, "802-11-wireless" | "802-3-ethernet" | "gsm" | "wifi" | "ethernet")
-            .then(|| name.replace("\\:", ":"))
-    })
+/// A connection in use. It is looked up by its number: the network picks the name, and two can have the same.
+#[derive(Clone, Debug, PartialEq)]
+struct ActiveNet { uuid: String, dev: String, name: String }
+
+/// `nmcli -t -f UUID,TYPE,DEVICE,NAME connection show --active`. The name comes last: only it can hold a ":".
+fn active_nets(text: &str) -> Vec<ActiveNet> {
+    text.lines().filter_map(|l| {
+        let mut f = l.splitn(4, ':');
+        let (uuid, ty, dev, name) = (f.next()?, f.next()?, f.next()?, f.next()?);
+        if dev.is_empty() || !matches!(ty, "802-11-wireless" | "802-3-ethernet" | "gsm" | "wifi" | "ethernet") { return None; }
+        let name = unescape_nmcli(name);
+        // A network can be called by spaces only.
+        let name = if name.trim().is_empty() { dev.to_string() } else { name };
+        Some(ActiveNet { uuid: uuid.into(), dev: dev.into(), name })
+    }).collect()
+}
+
+fn read_active_nets() -> Vec<ActiveNet> {
+    let out = std::process::Command::new("nmcli").args(["-t", "-f", "UUID,TYPE,DEVICE,NAME", "connection", "show", "--active"]).output();
+    out.map(|o| active_nets(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
 }
 
 /// nmcli's terse output writes ':' as "\\:" and a backslash as "\\\\".
@@ -1135,20 +1146,10 @@ fn unescape_nmcli(field: &str) -> String {
     out
 }
 
-/// The network interface a connection is active on.
-fn connection_device(conn: &str) -> Option<String> {
-    let out = std::process::Command::new("nmcli")
-        .args(["-t", "-f", "NAME,DEVICE", "connection", "show", "--active"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
-        let (name, dev) = l.rsplit_once(':')?;
-        (unescape_nmcli(name) == conn && !dev.is_empty()).then(|| unescape_nmcli(dev))
-    })
-}
-
 /// Turn encrypted DNS back on for a connection paused for its sign-in page:
 /// re-apply the saved profile to the running connection.
-fn resume_encrypted_dns(conn: &str) -> Result<(), String> {
-    let dev = connection_device(conn).ok_or_else(|| "Could not find the network interface for this connection.".to_string())?;
+fn resume_encrypted_dns(uuid: &str) -> Result<(), String> {
+    let dev = read_active_nets().into_iter().find(|n| n.uuid == uuid).map(|n| n.dev).ok_or_else(|| "Could not find the network interface for this connection.".to_string())?;
     resume_encrypted_dns_with(&dev, |args| {
         std::process::Command::new("nmcli").args(args)
             .status().map(|s| s.success()).unwrap_or(false)
@@ -1165,26 +1166,25 @@ fn resume_encrypted_dns_with(dev: &str, mut run: impl FnMut(&[&str]) -> bool) ->
 
 /// Allow (or stop allowing) unencrypted DNS on one connection. NetworkManager
 /// asks for permission itself; nizhod keeps every other network strict.
-fn set_dns_exception(conn: &str, allow: bool) -> Result<(), String> {
-    // "id" keeps a network named like an nmcli word ("uuid") from being read as one.
+fn set_dns_exception(uuid: &str, allow: bool) -> Result<(), String> {
     let out = std::process::Command::new("nmcli")
-        .args(["-g", "ipv4.method,ipv6.method", "connection", "show", "id", conn]).output();
+        .args(["-g", "ipv4.method,ipv6.method", "connection", "show", "uuid", uuid]).output();
     let methods = out.ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .ok_or("Could not read this connection's settings, so nothing was changed.")?;
     let mut methods = methods.lines().map(str::trim);
     let (ipv4, ipv6) = (methods.next().unwrap_or(""), methods.next().unwrap_or(""));
-    set_dns_exception_with(conn, allow, (ipv4, ipv6), |args| {
+    set_dns_exception_with(uuid, allow, (ipv4, ipv6), |args| {
         std::process::Command::new("nmcli").args(args)
             .status().map(|s| s.success()).unwrap_or(false)
     })
 }
 
-fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
+fn set_dns_exception_with(uuid: &str, allow: bool, (ipv4, ipv6): (&str, &str), mut run: impl FnMut(&[&str]) -> bool) -> Result<(), String> {
     // nizhod sends names to the encrypted server alone (the "~." routing domain). A network allowed
     // to use its own DNS gets "~." as well, so its server is asked too; stopping removes it.
     // NetworkManager refuses a search domain where the method does not allow one (IPv6 disabled).
     // One command, so either everything is saved or nothing is.
-    let mut args = vec!["connection", "modify", "id", conn, "connection.dns-over-tls", if allow { "no" } else { "default" }];
+    let mut args = vec!["connection", "modify", "uuid", uuid, "connection.dns-over-tls", if allow { "no" } else { "default" }];
     if allow {
         if matches!(ipv4, "auto" | "manual") { args.extend(["+ipv4.dns-search", "~."]); }
         if matches!(ipv6, "auto" | "dhcp" | "manual") { args.extend(["+ipv6.dns-search", "~."]); }
@@ -1194,7 +1194,7 @@ fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), m
     if !run(&args) {
         return Err("Could not save the DNS setting. Recheck the connection settings before retrying.".into());
     }
-    if !run(&["connection", "up", "id", conn]) {
+    if !run(&["connection", "up", "uuid", uuid]) {
         return Err("The DNS setting was saved, but reconnecting failed. It will apply when this connection next activates. Check the network settings.".into());
     }
     Ok(())
@@ -1202,13 +1202,22 @@ fn set_dns_exception_with(conn: &str, allow: bool, (ipv4, ipv6): (&str, &str), m
 
 #[cfg(test)]
 mod dns_resume_tests {
-    use super::{resume_encrypted_dns_with, summary_title, unescape_nmcli, Row};
+    use super::{active_nets, resume_encrypted_dns_with, summary_title, unescape_nmcli, Row};
 
     #[test]
     fn nmcli_escapes_are_undone() {
         assert_eq!(unescape_nmcli("Cafe\\: Free"), "Cafe: Free");
         assert_eq!(unescape_nmcli("a\\\\b"), "a\\b");
         assert_eq!(unescape_nmcli("plain"), "plain");
+    }
+
+    #[test]
+    fn a_connection_is_found_by_its_number_whatever_its_name_holds() {
+        let text = "u0:loopback:lo:lo\nu1:802-11-wireless:wlan0:Cafe\\: Free\nu2:802-3-ethernet:enp1s0:back\\\\slash\nu3:802-3-ethernet:enp2s0:  \n\
+                    u4:wireguard:wg0:Work\nu5:802-11-wireless::Old\nu6:802-11-wireless:wlan1:uuid\n";
+        let nets: Vec<_> = active_nets(text).into_iter().map(|n| (n.uuid, n.dev, n.name)).collect();
+        let want = [("u1", "wlan0", "Cafe: Free"), ("u2", "enp1s0", "back\\slash"), ("u3", "enp2s0", "enp2s0"), ("u6", "wlan1", "uuid")];
+        assert_eq!(nets, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
     }
 
     #[test]
@@ -1254,16 +1263,16 @@ mod dns_exception_tests {
     #[test]
     fn both_choices_save_in_one_step_before_reconnecting() {
         assert_eq!(calls(true, AUTO), [
-            "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~. +ipv6.dns-search ~.", "connection up id test"]);
+            "connection modify uuid test connection.dns-over-tls no +ipv4.dns-search ~. +ipv6.dns-search ~.", "connection up uuid test"]);
         assert_eq!(calls(false, AUTO), [
-            "connection modify id test connection.dns-over-tls default -ipv4.dns-search ~. -ipv6.dns-search ~.", "connection up id test"]);
+            "connection modify uuid test connection.dns-over-tls default -ipv4.dns-search ~. -ipv6.dns-search ~.", "connection up uuid test"]);
     }
     #[test]
     fn a_family_that_is_off_gets_no_search_domain() {
         for off in ["disabled", "ignore", "link-local", ""] {
-            assert_eq!(calls(true, ("auto", off))[0], "connection modify id test connection.dns-over-tls no +ipv4.dns-search ~.", "{off}");
+            assert_eq!(calls(true, ("auto", off))[0], "connection modify uuid test connection.dns-over-tls no +ipv4.dns-search ~.", "{off}");
         }
-        assert_eq!(calls(true, ("disabled", "dhcp"))[0], "connection modify id test connection.dns-over-tls no +ipv6.dns-search ~.");
+        assert_eq!(calls(true, ("disabled", "dhcp"))[0], "connection modify uuid test connection.dns-over-tls no +ipv6.dns-search ~.");
     }
 }
 
@@ -1274,6 +1283,7 @@ enum DnsMode {
     Resume,
 }
 
+/// What the button does, and for which connection (its number).
 type DnsTarget = std::rc::Rc<std::cell::RefCell<Option<(DnsMode, String)>>>;
 
 /// What the box under the list offers for nizhod's DNS status. nizhod decides
@@ -1343,14 +1353,14 @@ fn update_dns_box(s: &DashboardState, bx: &gtk4::Revealer, note: &gtk4::Label, b
     let status = s.dns_status.clone();
     let (bx, note, btn, target) = (bx.clone(), note.clone(), btn.clone(), target.clone());
     glib::spawn_future_local(async move {
-        let (conn, server) = gtk4::gio::spawn_blocking(move || {
-            let conn = active_connection();
-            (conn, if mode == DnsMode::Allow { dns_server_label() } else { String::new() })
+        let (net, server) = gtk4::gio::spawn_blocking(move || {
+            let net = read_active_nets().into_iter().next();
+            (net, if mode == DnsMode::Allow { dns_server_label() } else { String::new() })
         }).await.unwrap_or((None, String::new()));
-        let Some(conn) = conn else { bx.set_reveal_child(false); return };
-        note.set_text(&dns_box_note(&status, mode, &conn, &server));
+        let Some(net) = net else { bx.set_reveal_child(false); return };
+        note.set_text(&dns_box_note(&status, mode, &net.name, &server));
         btn.set_label(dns_box_button(mode));
-        *target.borrow_mut() = Some((mode, conn));
+        *target.borrow_mut() = Some((mode, net.uuid));
         bx.set_reveal_child(true);
     });
 }
