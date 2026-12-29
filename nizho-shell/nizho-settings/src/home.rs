@@ -341,15 +341,15 @@ pub fn add_key(path: &Path, key: &str) -> Result<(), &'static str> {
 mod tests {
     use super::*;
 
-    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3lFQh4C2bq5n4mFjI4Kq2xXz6aGvB0lRZ1m3vYbQx ram@laptop";
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3lFQh4C2bq5n4mFjI4Kq2xXz6aGvB0lRZ1m3vYbQx kim@laptop";
 
     #[test]
     fn the_list_is_parsed_and_odd_lines_are_skipped() {
-        let text = "u1\twifi\tyes\tno\tyes\t-\tCafé: Ram\\x\nu2\tethernet\tno\tyes\tyes\thome\tWired connection 1\n\
+        let text = "u1\twifi\tyes\tno\tyes\t-\tCafé: Kim\\x\nu2\tethernet\tno\tyes\tyes\thome\tWired connection 1\n\
                     u3\tbridge\tno\tno\tyes\t-\tbr9\nu4\twifi\tmaybe\tno\tyes\t-\tx\nbroken line\n\twifi\tno\tno\tyes\t-\tempty uuid\n";
         let nets = parse_list(text);
         assert_eq!(nets.len(), 2);
-        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, may: May::Yes, counts: None, name: "Café: Ram\\x".into() });
+        assert_eq!(nets[0], Network { uuid: "u1".into(), kind: "wifi".into(), home: true, active: false, may: May::Yes, counts: None, name: "Café: Kim\\x".into() });
         assert!(nets[1].active && !nets[1].home && nets[1].counts == Some(true));
         assert!(any_home(&nets));
         assert_eq!(current_not_home(&nets).map(|n| n.uuid.as_str()), Some("u2"));

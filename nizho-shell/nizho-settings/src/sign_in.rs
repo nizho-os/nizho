@@ -191,10 +191,10 @@ mod tests {
 
     #[test]
     fn the_present_choice_is_read_and_never_guessed() {
-        assert_eq!(start_from(Some("\n"), "ram"), Start::Password);
-        assert_eq!(start_from(Some("ram\n"), "ram"), Start::Me);
-        assert_eq!(start_from(Some("rama\n"), "ram"), Start::Other("rama".into()));
-        assert_eq!(start_from(None, "ram"), Start::Unknown);
+        assert_eq!(start_from(Some("\n"), "kim"), Start::Password);
+        assert_eq!(start_from(Some("kim\n"), "kim"), Start::Me);
+        assert_eq!(start_from(Some("kima\n"), "kim"), Start::Other("kima".into()));
+        assert_eq!(start_from(None, "kim"), Start::Unknown);
     }
 
     #[test]

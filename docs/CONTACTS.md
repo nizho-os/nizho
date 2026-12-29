@@ -76,7 +76,7 @@ Four smaller things belong here:
 
 - **Who:** GitHub, `ghcr.io`. The files come from `pkg-containers.githubusercontent.com`.
 - **When:** about an hour after the start, then every 8 hours, each up to 2 hours later. On battery or on a metered network it
-  is skipped, unless the last download is more than 3 days old. Meeting mode makes it wait. The Updates app also asks
+  is skipped, unless the last download is more than 3 days old. Meeting mode makes it wait, for 6 hours at most. The Updates app also asks
   when you press its buttons.
 - **Sent:** which image and which version is wanted. No account and no name.
 - **Turn off:** `sudo systemctl mask --now bootc-fetch-apply-updates.timer`. New versions, with their security fixes, then

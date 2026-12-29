@@ -19,8 +19,29 @@ struct AuthorizationResult {
     details: HashMap<String, String>,
 }
 
-/// Asks polkit whether the sender may do `action` (org.nizho.nizhod.policy).
-pub async fn check(conn: &Connection, header: &Header<'_>, action: &'static str) -> zbus::fdo::Result<()> {
+/// The accounts that have a question open. One question at a time for each account: its programs cannot
+/// stack password windows, and they cannot keep another account from being asked.
+static ASKING: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+struct Asking(u32);
+impl Asking {
+    fn begin(uid: u32) -> Option<Self> {
+        let mut open = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+        if open.contains(&uid) { return None; }
+        open.push(uid);
+        Some(Self(uid))
+    }
+}
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKING.lock().unwrap_or_else(|e| e.into_inner()).retain(|uid| *uid != self.0);
+    }
+}
+
+/// Asks polkit whether the sender may do `action` (org.nizho.nizhod.policy). `message`, when there is one,
+/// is the sentence of the password window in place of the action's own: it names what is changed. polkit
+/// takes it only from root, which nizhod is.
+pub async fn check(conn: &Connection, header: &Header<'_>, action: &'static str, message: Option<String>) -> zbus::fdo::Result<()> {
     let sender = header
         .sender()
         .ok_or_else(|| denied("Missing authenticated bus sender"))?;
@@ -28,7 +49,27 @@ pub async fn check(conn: &Connection, header: &Header<'_>, action: &'static str)
         .primary()
         .flags()
         .contains(zbus::message::Flags::AllowInteractiveAuth);
-    check_sender(conn, sender.as_str(), action, interactive, Duration::from_secs(60)).await
+    let user = tokio::time::timeout(Duration::from_secs(5), async {
+        zbus::fdo::DBusProxy::new(conn).await?.get_connection_unix_user(sender.to_owned().into()).await
+    }).await;
+    let Ok(Ok(uid)) = user else { return Err(denied("The caller could not be identified; no changes made")) };
+    let _asking = Asking::begin(uid)
+        .ok_or_else(|| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
+    check_sender(conn, sender.as_str(), action, message, interactive, Duration::from_secs(60)).await
+}
+
+/// "8080/tcp, 53/udp" from port names as the firewall has them. Anything else in a name is left out, so
+/// the sentence of the password window holds nothing but ports.
+pub fn port_list<'a>(ports: impl IntoIterator<Item = &'a str>) -> String {
+    let plain = |p: &&str| !p.is_empty() && p.len() <= 20 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'-' || b == b'_');
+    ports.into_iter().filter(plain).collect::<Vec<_>>().join(", ")
+}
+
+/// The sentence of the password window for ports that stay open, or None for the action's own: a sentence that
+/// cannot name every one of them names none.
+pub fn keep_message(names: &[&str]) -> Option<String> {
+    let named = port_list(names.iter().copied());
+    (!named.is_empty() && named.split(", ").count() == names.len()).then(|| format!("Administrator authentication is required to leave these ports open: {named}."))
 }
 
 /// Refuses every caller that is not root. The bus says who sent the message.
@@ -51,6 +92,7 @@ async fn check_sender(
     conn: &Connection,
     sender: &str,
     action: &'static str,
+    message: Option<String>,
     interactive: bool,
     timeout: Duration,
 ) -> zbus::fdo::Result<()> {
@@ -67,7 +109,7 @@ async fn check_sender(
     let args = (
         subject,
         action,
-        HashMap::<&str, &str>::new(),
+        message.iter().map(|m| ("polkit.message", m.as_str())).collect::<HashMap<&str, &str>>(),
         u32::from(interactive),
         &cancellation,
     );
@@ -150,6 +192,7 @@ mod tests {
         delay: Duration,
         cancelled: usize,
         calls: Vec<(String, String, u32)>,
+        said: Vec<String>,
     }
     struct Authority(Arc<Mutex<Replies>>);
 
@@ -159,7 +202,7 @@ mod tests {
             &self,
             subject: (String, HashMap<String, OwnedValue>),
             action: String,
-            _details: HashMap<String, String>,
+            details: HashMap<String, String>,
             flags: u32,
             _cancellation: String,
         ) -> AuthorizationResult {
@@ -170,6 +213,8 @@ mod tests {
             let (allow, delay) = {
                 let mut state = self.0.lock().unwrap();
                 state.calls.push((sender, action, flags));
+                assert!(details.keys().all(|k| k == "polkit.message"), "{details:?}");
+                state.said.push(details.get("polkit.message").cloned().unwrap_or_default());
                 (state.allow, state.delay)
             };
             tokio::time::sleep(delay).await;
@@ -275,7 +320,6 @@ mod tests {
                     state: Arc::new(tokio::sync::RwLock::new(crate::state::NizhodState::default())),
                     enforcers: Arc::new(Vec::new()),
                     enforcement_lock: Arc::new(tokio::sync::Mutex::new(())),
-                    authorization_lock: tokio::sync::Mutex::new(()),
                     recheck: recheck.clone(),
                 }).unwrap().build().await.unwrap();
             let client = zbus::connection::Builder::address(address.as_str()).unwrap().build().await.unwrap();
@@ -340,7 +384,6 @@ mod tests {
                     state,
                     enforcers: Arc::new(vec![Box::new(FakeEnforcer(mutations.clone())), Box::new(FakeFirewall(mutations.clone()))]),
                     enforcement_lock: Arc::new(tokio::sync::Mutex::new(())),
-                    authorization_lock: tokio::sync::Mutex::new(()),
                     recheck: Arc::new(tokio::sync::Notify::new()),
                 },
             )
@@ -436,11 +479,42 @@ mod tests {
         assert_eq!(policy.matches("<allow_active>auth_admin</allow_active>").count(), 3, "asked every time");
         // "Keep open" changes no port, so the question does not say so.
         assert!(policy.contains("<message>Administrator authentication is required to decide which open ports stay open.</message>") && !policy.contains("change which ports"));
+        // The password window names the ports: nizhod's own words, nothing of the caller's.
+        {
+            let reply = replies.lock().unwrap();
+            let said = |action: &str, flags: u32| reply.calls.iter().zip(&reply.said).filter(|(c, _)| c.1 == action && c.2 == flags).map(|(_, s)| s.clone()).collect::<Vec<_>>();
+            assert!(said(ENFORCE, 0).iter().chain(&said(PUT_BACK, 0)).chain(&said(FORGET, 0)).all(String::is_empty));
+            let ports = said(PORTS, 0);
+            assert_eq!(ports.iter().filter(|s| s.as_str() == "Administrator authentication is required to close the ports of Phone linking (1714-1764/tcp, 1714-1764/udp) and Remote login (22/tcp) on networks that are not marked as home.").count(), 2);
+            assert_eq!(ports.iter().filter(|s| s.as_str() == "Administrator authentication is required to open the ports of Phone linking (1714-1764/tcp, 1714-1764/udp) and Remote login (22/tcp) on home networks again, where their switch is on.").count(), 2);
+            assert_eq!(ports.iter().filter(|s| s.as_str() == "Administrator authentication is required to leave these ports open: 8080/tcp.").count(), 2);
+            assert_eq!(ports.len(), 6);
+        }
+        // firewalld ships services with capitals in their names.
+        assert_eq!(port_list(["8080/tcp", "1714-1764/udp", "22/tcp; rm", "", "0-AD", "RH-Satellite-6", "a_b", "x\ny"]), "8080/tcp, 1714-1764/udp, 0-AD, RH-Satellite-6, a_b");
+        // A window that leaves one of them out would ask for less than is done.
+        assert_eq!(keep_message(&["8080/tcp", "a name with spaces"]), None);
+        // One question at a time for each account, and a second one waits for nobody.
+        replies.lock().unwrap().delay = Duration::from_millis(300);
+        let slow = { let proxy = proxy.clone(); tokio::spawn(async move { proxy.call::<_, _, ()>("ClosePorts", &()).await }) };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let asked = replies.lock().unwrap().calls.len();
+        let second = tokio::time::timeout(Duration::from_millis(100), proxy.call::<_, _, ()>("EnforceAll", &())).await.expect("refused at once").unwrap_err().to_string();
+        assert!(second.contains("Another authorization request is pending"), "{second}");
+        assert_eq!(replies.lock().unwrap().calls.len(), asked, "no second window");
+        // Another account is asked all the same while the first one's window is open.
+        let other = Asking::begin(u32::MAX).expect("the other account is not held up");
+        assert!(Asking::begin(u32::MAX).is_none());
+        drop(other);
+        slow.await.unwrap().unwrap();
+        assert!(ASKING.lock().unwrap().is_empty(), "the place is free once the answer is there");
+        mutations.store(101, Ordering::SeqCst);
         replies.lock().unwrap().delay = Duration::from_millis(100);
         assert!(check_sender(
             &server,
             client.unique_name().unwrap().as_str(),
             ENFORCE,
+            None,
             true,
             Duration::from_millis(5)
         )

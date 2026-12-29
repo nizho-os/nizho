@@ -207,6 +207,8 @@ on:
       - "scripts/test-installer-run.py"
       - "scripts/test-text-setup.py"
       - "scripts/test-nizhod-callers.py"
+      - "scripts/test-settings-wiring.py"
+      - "desktop/**"
       - "scripts/live-iso/**"
       - "nizho-install/**"
       - "scripts/test-start-menu.py"
@@ -500,6 +502,8 @@ on:
       - "scripts/test-installer-run.py"
       - "scripts/test-text-setup.py"
       - "scripts/test-nizhod-callers.py"
+      - "scripts/test-settings-wiring.py"
+      - "desktop/**"
       - "scripts/live-iso/**"
       - "nizho-install/**"
       - "scripts/test-start-menu.py"
@@ -670,6 +674,8 @@ jobs:
         run: python3 -I scripts/test-install-callers.py
       - name: Test that every change asked of nizhod lets polkit ask for the password
         run: python3 -I scripts/test-nizhod-callers.py
+      - name: Test that every name Settings uses has another side
+        run: python3 -I scripts/test-settings-wiring.py
       - name: Test nizho-backup against the real restic
         run: sudo apt-get install -y restic && cd backup && python3 -m unittest test_nizho_backup
       - name: Test that the daily backup waits on a low battery, against fake power supplies

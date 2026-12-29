@@ -522,10 +522,10 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue((self.root / 'var/lib/nizho-firstboot-done').exists())
 
     def test_a_chosen_computer_name_goes_into_nizhods_settings(self):
-        result = self.run_helper(look='dark', host='ram-pc')
+        result = self.run_helper(look='dark', host='kim-pc')
         self.assertEqual(result.returncode, 0, result.stderr)
         toml = (self.root / 'etc/nizhod/nizhod.toml').read_text()
-        self.assertIn('[hostname]\nname = "ram-pc"', toml)
+        self.assertIn('[hostname]\nname = "kim-pc"', toml)
         self.assertIn('server = "9.9.9.9"', toml)
 
     def test_the_default_computer_name_leaves_nizhods_settings_alone(self):

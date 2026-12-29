@@ -78,9 +78,19 @@ pub fn run_helper(arg: &str) -> Outcome {
     }
 }
 
+/// What is said when pkexec could not start the helper at all.
+pub const NOT_STARTED: &str = "Nizho's helper is missing or could not be started.";
+
+/// pkexec ends with 127 for a refused password, and also when the helper is not there or cannot be started.
+/// Then nobody was asked, and it says so in one of these lines of its own (pkexec.c; they are not translated).
+pub fn not_started(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(127) && stderr.lines().any(|l| ["Error accessing /", "Error executing /", "Cannot run program "].iter().any(|own| l.starts_with(own)))
+}
+
 pub fn outcome_of(code: Option<i32>, stderr: &str) -> Outcome {
     match code {
         Some(0) => Outcome::Done,
+        Some(127) if not_started(code, stderr) => Outcome::Failed(NOT_STARTED.into()),
         Some(126) | Some(127) => Outcome::Cancelled,
         _ => {
             let msg = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("The helper did not finish.");
@@ -208,6 +218,14 @@ mod tests {
         assert_eq!(outcome_of(Some(0), ""), Outcome::Done);
         assert_eq!(outcome_of(Some(126), ""), Outcome::Cancelled);
         assert_eq!(outcome_of(Some(127), ""), Outcome::Cancelled);
+        // What pkexec prints when no agent answers or the password is refused: permission was not given.
+        assert_eq!(outcome_of(Some(127), "Error executing command as another user: Not authorized\n\nThis incident has been reported.\n"), Outcome::Cancelled);
+        // What it prints when the helper is not there: nobody was asked, so nobody refused.
+        for own in ["Error accessing /usr/libexec/nizho-phone-link: No such file or directory\n", "Error executing /usr/libexec/nizho-sign-in: Permission denied\n", "Cannot run program nizho-x: No such file or directory\n"] {
+            assert_eq!(outcome_of(Some(127), own), Outcome::Failed("Nizho's helper is missing or could not be started.".into()), "{own}");
+            assert_eq!(outcome_of(Some(126), own), Outcome::Cancelled, "only pkexec's own 127");
+            assert_eq!(outcome_of(Some(1), own), Outcome::Failed(own.trim().into()));
+        }
         assert_eq!(
             outcome_of(Some(1), "\nnizho-phone-link: could not write the rule\n"),
             Outcome::Failed("could not write the rule".into())

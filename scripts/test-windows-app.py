@@ -162,10 +162,23 @@ class MainFlowTest(unittest.TestCase):
         self.assertEqual(self.run_calls, [])
         self.assertEqual(self.exec_calls, [])
 
-    def test_timeout_is_not_installed(self):
+    def test_a_flatpak_that_hangs_is_not_called_not_installed(self):
         def run(cmd):
             raise subprocess.TimeoutExpired(cmd, 20)
-        self.assertIsNone(M.installation(run))
+        M._run_quiet = run
+        Path("a.exe").write_text("x")
+        self.assertEqual(M.main(["a.exe"]), 3)
+        self.assertEqual(self.dialogs, ["unchecked"])
+        self.assertEqual(self.exec_calls, [])
+        self.assertEqual(M.library_argv("unchecked", "a.exe"), M.APP_LIBRARY_ARGV)
+        self.assertNotIn("isn't installed", M.TEXT["unchecked"]["body"])
+
+    def test_one_scope_that_hangs_does_not_hide_the_other(self):
+        def run(cmd):
+            if cmd[2] == "--user":
+                raise subprocess.TimeoutExpired(cmd, 20)
+            return SimpleNamespace(returncode=0)
+        self.assertEqual(M.installation(run), "system")
 
 
 class SearchTest(unittest.TestCase):
@@ -187,7 +200,7 @@ class SearchTest(unittest.TestCase):
 
 class DialogTest(unittest.TestCase):
     def test_strings(self):
-        self.assertEqual(set(M.TEXT), {"ask", "deb", "appimage", "missing", "not-a-program"})
+        self.assertEqual(set(M.TEXT), {"ask", "unchecked", "deb", "appimage", "missing", "not-a-program"})
         every = [M.TEXT_NO_LIBRARY]
         for d in M.TEXT.values():
             every += list(d.values())
@@ -233,7 +246,7 @@ class DialogTest(unittest.TestCase):
             if name == "gi" or name.startswith("gi."):
                 raise ImportError("no gi")
             return real(name, *a, **k)
-        for what in ("ask", "deb", "appimage", "missing", "not-a-program"):
+        for what in ("ask", "unchecked", "deb", "appimage", "missing", "not-a-program"):
             err = io.StringIO()
             builtins.__import__ = fake
             try:
@@ -243,6 +256,16 @@ class DialogTest(unittest.TestCase):
                 builtins.__import__ = real
             self.assertEqual(code, 3)
             self.assertIn(M.TEXT[what]["heading"], err.getvalue())
+
+    def test_without_a_screen_the_words_go_to_the_terminal(self):
+        # Over SSH or on a text console. With GTK installed it used to end with a crash (signal 11) and no words.
+        with tempfile.TemporaryDirectory() as home:
+            path = os.path.join(home, "app.deb")
+            open(path, "w").close()
+            done = subprocess.run([sys.executable, str(SCRIPT), path], capture_output=True, text=True, timeout=60,
+                                  env={"PATH": "/usr/bin:/bin", "HOME": home})
+        self.assertEqual(done.returncode, 3, done.stderr[-400:])
+        self.assertIn(M.TEXT["deb"]["heading"], done.stderr)
 
 
 if __name__ == "__main__":

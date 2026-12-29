@@ -278,7 +278,7 @@ mod tests {
     #[test]
     fn the_password_is_in_the_settings_once_and_nowhere_in_an_error() {
         let p = Password::parse("s3cret-s3cret").unwrap();
-        let s = hotspot_settings("Nizho-4821", &p, "u", "ram");
+        let s = hotspot_settings("Nizho-4821", &p, "u", "kim");
         assert_eq!(s["802-11-wireless-security"]["psk"], Value::from("s3cret-s3cret"));
         let e = nm_error("starting the hotspot", zbus::Error::Failure("psk s3cret-s3cret is too weak".into()));
         assert!(!format!("{e} {e:?}").contains("s3cret"));

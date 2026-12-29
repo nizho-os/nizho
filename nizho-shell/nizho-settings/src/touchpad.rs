@@ -604,7 +604,7 @@ impl Page {
         } else {
             let mut links = Vec::new();
             if self.inner.backend.plasma("kcm_mouse") {
-                links.push(plasma("Mouse speed and buttons", "kcm_mouse"));
+                links.push(plasma(&self.inner.view, "Mouse speed and buttons", "kcm_mouse"));
             }
             links.push(parts::link(None, "More keys for windows", None, "Desktop", "Desktop"));
             columns.add(&parts::section("Related", links), Place::First);
@@ -878,7 +878,7 @@ impl Page {
         let mut facts: Vec<Fact> = shape.names.iter().filter(|n| !n.is_empty()).map(|name| parts::long_fact("Name", name)).collect();
         facts.push(parts::fact("Fingers it reports", &if most > 2 { format!("Up to {most}") } else { most.to_string() }));
         if self.inner.backend.plasma(devices::TOUCHPAD_MODULE) {
-            facts.push(plasma("Pointer speed, right-click and dragging", devices::TOUCHPAD_MODULE));
+            facts.push(plasma(&self.inner.view, "Pointer speed, right-click and dragging", devices::TOUCHPAD_MODULE));
         }
         parts::section(if shape.names.len() > 1 { "These touchpads" } else { "This touchpad" }, facts)
     }
@@ -933,9 +933,10 @@ fn count(fingers: u8) -> &'static str {
 }
 
 /// A line that opens one page of Plasma's settings.
-fn plasma(name: &str, module: &'static str) -> Fact {
+fn plasma(from: &impl IsA<gtk4::Widget>, name: &str, module: &'static str) -> Fact {
+    let from = from.upcast_ref::<gtk4::Widget>().downgrade();
     parts::opens(name, PLASMA, move || {
-        let _ = Command::new("systemsettings").arg(module).spawn();
+        if let Some(from) = from.upgrade() { parts::open_app(&from, "System Settings", &["systemsettings", module]); }
     })
 }
 

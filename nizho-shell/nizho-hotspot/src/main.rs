@@ -32,6 +32,8 @@ fn helper(args: &[&str]) -> Option<(i32, String)> {
     let mut all = vec![HELPER];
     all.extend(args);
     let (code, out) = run_limited("/usr/bin/pkexec", &all, true, HELPER_LIMIT)?;
+    // pkexec ends with 127 for a refusal, and also when the helper is not there: then nobody refused.
+    if code == 127 && !std::path::Path::new(HELPER).exists() { return None; }
     Some((code, String::from_utf8_lossy(&out).into_owned()))
 }
 

@@ -977,6 +977,59 @@ pub fn focus_named(within: &gtk4::Widget, name: &str) -> bool {
     false
 }
 
+/// What went wrong when Settings tried to open another app, if anything did. An app that cannot start,
+/// or one that fails within `QUICK_FAIL` of starting, counts; one that runs longer and fails later is
+/// that app's own business. (The Privacy row looked dead on a laptop: the app it opened closed at once
+/// and Settings showed nothing, 13 Dec.)
+pub const QUICK_FAIL: std::time::Duration = std::time::Duration::from_secs(3);
+
+pub fn open_failure(spawned: Result<(), String>, exit_ok: bool, ran_for: std::time::Duration) -> Option<String> {
+    match spawned {
+        Err(e) => Some(format!("It could not be started: {e}")),
+        Ok(()) if !exit_ok && ran_for < QUICK_FAIL => Some("It closed as it started.".into()),
+        Ok(()) => None,
+    }
+}
+
+/// Open another app (`argv[0]` plus its arguments) from a row. If it does not start, or closes with an
+/// error at once, say so in a dialog instead of doing nothing. `name` is what the row calls the app.
+pub fn open_app(from: &impl gtk4::prelude::IsA<gtk4::Widget>, name: &'static str, argv: &[&str]) {
+    open_app_then(from, name, argv, || {});
+}
+
+/// The same, and `closed` runs once the program is gone or did not start.
+pub fn open_app_then(from: &impl gtk4::prelude::IsA<gtk4::Widget>, name: &'static str, argv: &[&str], closed: impl FnOnce() + 'static) {
+    use libadwaita as adw;
+    use adw::prelude::*;
+    let program = argv[0].to_string();
+    let anchor: gtk4::Widget = from.clone().upcast();
+    let os: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    let started = std::time::Instant::now();
+    let report = move |anchor: &gtk4::Widget, why: String| {
+        let win = anchor.root().and_downcast::<gtk4::Window>();
+        let d = adw::MessageDialog::new(win.as_ref(), Some(&format!("Couldn't open {name}")), Some(&why));
+        d.add_response("ok", "OK");
+        d.present();
+    };
+    match gtk4::gio::Subprocess::newv(&os, gtk4::gio::SubprocessFlags::NONE) {
+        Err(e) => {
+            if let Some(why) = open_failure(Err(e.message().to_string()), false, started.elapsed()) {
+                report(&anchor, why);
+            }
+            closed();
+        }
+        Ok(child) => {
+            // Waiting also reaps the child, so no zombie is left behind while Settings stays open.
+            child.wait_check_async(None::<&gtk4::gio::Cancellable>, move |res| {
+                if let Some(why) = open_failure(Ok(()), res.is_ok(), started.elapsed()) {
+                    report(&anchor, format!("{why} The system log may say more: journalctl --user -b _COMM={program}"));
+                }
+                closed();
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

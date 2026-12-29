@@ -89,7 +89,7 @@ it saves. The checks still needed are in the last list of this section.
   `/var/lib/nizho-update/last-success` after each successful run. Nizho still never restarts the
   computer for an update. The skip is a clean skip, not a failed unit. Meeting mode's gate uses
   `ExecStartPre`, which runs after this check passes: a run is first allowed or skipped here, then
-  held back there while a meeting is on.
+  held back there while a meeting is on, the update download for six hours at most.
 - **NMI watchdog off.** `/usr/lib/sysctl.d/70-nizho-battery.conf` sets `kernel.nmi_watchdog=0`,
   on battery and on the charger. A processor core stuck with interrupts off is then not reported in
   the log. No saving was measured on Nizho.

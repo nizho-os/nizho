@@ -139,7 +139,9 @@ class Env:
     def run(self, *args, **extra):
         env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
-               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file")}
+               "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
+               # Stands for the root helper being there; it is only looked at.
+               "NIZHO_DEV_SYSTEM_HELPER": "/bin/sh"}
         env.update(self.extra)
         env.update(extra)
         env = {k: v for k, v in env.items() if v is not None}
@@ -786,6 +788,20 @@ class SystemAddTest(Prepared):
             self.assertEqual(result.returncode, 3, code)
             self.assertEqual(result.stderr.strip().splitlines()[-1], "Not added: permission was not given.")
             self.assertEqual(self.env.state()["system"], [])
+
+    def test_a_missing_helper_is_not_called_a_refusal(self):
+        # pkexec ends with 127 when the helper is not there, before it asks anybody.
+        gone = str(self.env.dir / "no-such-helper")
+        for command, said in (("system-add", "Not added"), ("system-remove", "Not removed")):
+            if command == "system-remove":
+                self.assertEqual(self.env.run("system-add", "htop").returncode, 0)
+            result = self.env.run(command, "htop", FAKE_PKEXEC_EXIT="127", NIZHO_DEV_SYSTEM_HELPER=gone)
+            last = result.stderr.strip().splitlines()[-1]
+            self.assertEqual((result.returncode, last), (1, "Nothing was changed: Nizho's helper is missing or could not be started."))
+            self.assertNotIn("permission", result.stderr)
+            # A closed password window is still a refusal, also then.
+            result = self.env.run(command, "htop", FAKE_PKEXEC_EXIT="126", NIZHO_DEV_SYSTEM_HELPER=gone)
+            self.assertEqual((result.returncode, result.stderr.strip().splitlines()[-1]), (3, f"{said}: permission was not given."))
 
     def test_a_failed_install_writes_no_state(self):
         result = self.env.run("system-add", "htop", FAKE_PKEXEC_EXIT="1")

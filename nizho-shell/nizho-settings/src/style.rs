@@ -57,7 +57,7 @@ fn kept(name: &str) -> std::path::PathBuf {
 }
 
 fn apply(args: &[&str]) -> bool {
-    Command::new("/usr/libexec/nizho-apply-look").args(args).status().map(|s| s.success()).unwrap_or(false)
+    Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"]).args(args).status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// Keep a choice of the Dot style and apply it.

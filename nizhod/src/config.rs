@@ -182,7 +182,7 @@ mod tests {
     fn good_values_are_kept() {
         assert_eq!(dns("2620:fe::fe", "dns.quad9.net"), ("2620:fe::fe".into(), "dns.quad9.net".into()));
         assert_eq!(dns("9.9.9.11", "dns11.quad9.net").0, "9.9.9.11");
-        for name in ["nizho", "ram-pc", "a", "laptop2"] {
+        for name in ["nizho", "kim-pc", "a", "laptop2"] {
             assert_eq!(Config::parse(&format!("[hostname]\nname = \"{name}\"\n")).hostname.name, name);
         }
         let shipped = Config::parse(include_str!("../nizhod.toml"));

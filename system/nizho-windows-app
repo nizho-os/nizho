@@ -44,6 +44,13 @@ TEXT = {
         "library": "Show Bottles in App Library",
         "close": "Close",
     },
+    "unchecked": {
+        "heading": "Windows programs open in Bottles",
+        "body": "Nizho could not check whether Bottles is installed. Open this file again, or look in App Library.",
+        "later": "Not now",
+        "library": "Show Bottles in App Library",
+        "close": "Close",
+    },
     "deb": {
         "heading": "This package is for Debian or Ubuntu",
         "body": "Nizho can't install .deb files. The same app may be in App Library.",
@@ -100,7 +107,7 @@ def search_words(path):
 
 def library_argv(what, path):
     """How App Library is started from the dialog: Bottles' page, or a search for the file's app."""
-    if what == "ask":
+    if what in ("ask", "unchecked"):
         return APP_LIBRARY_ARGV
     words = search_words(path)
     return ["nizho-capsule", "--page", "search:" + words] if words else ["nizho-capsule"]
@@ -109,25 +116,32 @@ def library_argv(what, path):
 def _flatpak_info(run, scope):
     try:
         result = run(["flatpak", "info", "--" + scope, BOTTLES])
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return False
     return getattr(result, "returncode", 1) == 0
 
 
 def installation(run=subprocess.run):
-    """Where Bottles is installed: 'user', 'system' or None. The user install wins."""
+    """Where Bottles is installed: 'user', 'system', None, or 'unchecked' when flatpak did not answer in time
+    and no answer found it. The user install wins."""
+    unchecked = None
     for scope in ("user", "system"):
-        if _flatpak_info(run, scope):
+        found = _flatpak_info(run, scope)
+        if found:
             return scope
-    return None
+        if found is None:
+            unchecked = "unchecked"
+    return unchecked
 
 
 def plan(path, inst):
-    """What to do: ('bottles', argv), ('ask', None) or ('not-a-program', None)."""
+    """What to do: ('bottles', argv), ('ask', None), ('unchecked', None) or ('not-a-program', None)."""
     if kind(path) != "program":
         return ("not-a-program", None)
-    if inst is None:
-        return ("ask", None)
+    if inst in (None, "unchecked"):
+        return (inst or "ask", None)
     argv = ["flatpak", "run", "--" + inst, "--file-forwarding", BOTTLES, "@@", path, "@@"]
     return ("bottles", argv)
 
@@ -207,6 +221,8 @@ def show_dialog(what, path=""):
         gi.require_version("Gtk", "4.0")
         gi.require_version("Adw", "1")
         from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+        if Gdk.Display.get_default() is None:  # Adw.init() crashes without one
+            return _fallback(what)
         Adw.init()
     except Exception:
         return _fallback(what)

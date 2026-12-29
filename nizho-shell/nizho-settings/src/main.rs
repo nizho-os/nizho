@@ -38,6 +38,9 @@ mod night;
 mod ondemand;
 mod overview;
 mod parts;
+use parts::open_app;
+#[cfg(test)]
+use parts::open_failure;
 mod permissions;
 mod phone;
 mod privacy;
@@ -289,8 +292,9 @@ fn build_ui(app: &adw::Application) {
     };
     let shell = shell::Shell::new(&content_toolbar, shell::Backends::system(), back);
     shell.add("General", page_general(&window).widget());
-    shell.add("Desktop", desktop_page::page(desktop_page::system(|| {
-        let _ = Command::new("systemsettings").arg("kcm_keys").spawn();
+    let anchor = window.downgrade();
+    shell.add("Desktop", desktop_page::page(desktop_page::system(move || {
+        if let Some(window) = anchor.upgrade() { open_app(&window, "System Settings", &["systemsettings", "kcm_keys"]); }
     })).widget());
     shell.add("Backup", &page_backup(&window));
     let to_bluetooth = app.downgrade();
@@ -448,13 +452,14 @@ fn build_ui(app: &adw::Application) {
 
 fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
+    let anchor = window.downgrade();
     let open = |rows: &'static [devices::Device]| -> Vec<general_page::Open> {
         devices::available(rows, |m| devices::module_installed(m, &dirs)).into_iter().map(|d| {
-            let module = d.module;
+            let (module, anchor) = (d.module, anchor.clone());
             general_page::Open {
                 title: d.title,
                 subtitle: d.subtitle,
-                run: std::rc::Rc::new(move || { let _ = Command::new("systemsettings").arg(module).spawn(); }),
+                run: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_app(&window, "System Settings", &["systemsettings", module]) }),
             }
         }).collect()
     };
@@ -472,14 +477,14 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
     facts.retain(|(_, v)| !v.is_empty());
 
     let starts = sign_in::SignIn::new();
-    let parent = window.downgrade();
+    let (parent, anchor) = (window.downgrade(), window.downgrade());
     general_page::page(general_page::General {
         language: open(general::LANGUAGE_AND_TIME),
         accounts: open(general::ACCOUNTS_AND_APPS),
         screen: open(general::SCREEN_AND_POWER),
         starts: std::rc::Rc::new(move || starts.view().upcast()),
         facts,
-        guides: std::rc::Rc::new(|| { let _ = Command::new("xdg-open").arg(help::HELP_URL).spawn(); }),
+        guides: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_app(&window, "the browser", &["xdg-open", help::HELP_URL]) }),
         report: std::rc::Rc::new(move || report_window(parent.upgrade().as_ref().map(|w| w.upcast_ref()))),
     })
 }
@@ -495,7 +500,7 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     row.add_suffix(&parts::chevron());
     row.set_activatable(true);
     let module = d.module;
-    row.connect_activated(move |_| { let _ = Command::new("systemsettings").arg(module).spawn(); });
+    row.connect_activated(move |row| open_app(row, "System Settings", &["systemsettings", module]));
     row
 }
 
@@ -906,7 +911,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             glib::spawn_future_local(async move {
                 let (look, follows) = (current_look(), wallpaper_follows_look());
                 let ok = gtk4::gio::spawn_blocking(move || {
-                    Command::new("/usr/libexec/nizho-apply-look").arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
+                    Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"]).arg(look).arg(name).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
                 if !ok {
                     wp.set_subtitle("Couldn't switch the accent. Try System Settings > Colors & Themes.");
@@ -931,7 +936,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             glib::spawn_future_local(async move {
                 let follows = wallpaper_follows_look();
                 let ok = gtk4::gio::spawn_blocking(move || {
-                    Command::new("/usr/libexec/nizho-apply-look").arg(look).status().map(|s| s.success()).unwrap_or(false)
+                    Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"]).arg(look).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
                 if !ok {
                     wp.set_subtitle("Couldn't switch the look. Try System Settings > Colors & Themes.");
@@ -1549,7 +1554,8 @@ fn say_closed_port(row: &adw::SwitchRow, switch: &'static str, words: Option<Str
 }
 
 fn kdeconnect_running() -> bool {
-    run_ok("pgrep", &["-x", "kdeconnectd"])
+    // Of this account only: another one that is signed in too may link its own phone.
+    run_ok("pgrep", &["-u", &desktop::uid(), "-x", "kdeconnectd"])
 }
 
 fn kdeconnect_autostart() -> std::path::PathBuf {
@@ -1581,7 +1587,7 @@ fn set_kdeconnect(on: bool) -> bool {
         spawned && wait_for_kdeconnect(true)
     } else {
         let _ = std::fs::remove_file(&entry);
-        let _ = Command::new("pkill").args(["-x", "kdeconnectd"]).status();
+        let _ = Command::new("pkill").args(["-u", &desktop::uid(), "-x", "kdeconnectd"]).status();
         wait_for_kdeconnect(false)
     }
 }
@@ -1807,7 +1813,7 @@ fn page_developer() -> gtk4::Widget {
     open_row.set_activatable(true);
     open_row.add_suffix(&parts::chevron());
     open_row.set_sensitive(hub_row.is_active());
-    open_row.connect_activated(|_| { let _ = Command::new("xdg-open").arg(HUB_URL).spawn(); });
+    open_row.connect_activated(|row| open_app(row, "the Hub", &["xdg-open", HUB_URL]));
 
     // Start or stop the service; the switch shows the result, not the wish.
     let set_hub: std::rc::Rc<dyn Fn(bool)> = {
@@ -1915,7 +1921,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     bootc_row.set_title("System image status");
     bootc_row.set_subtitle("bootc status");
     bootc_row.set_activatable(true);
-    bootc_row.connect_activated(|_| run_in_terminal("bootc status; read -p 'Press Enter...'"));
+    bootc_row.connect_activated(|row| run_in_terminal(row, "bootc status; read -p 'Press Enter...'"));
     bootc_row.add_suffix(&parts::chevron());
     group.add(&bootc_row);
 
@@ -1929,7 +1935,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     tpm_row.set_title("TPM measurements");
     tpm_row.set_subtitle("systemd-analyze pcrs");
     tpm_row.set_activatable(true);
-    tpm_row.connect_activated(|_| run_in_terminal("systemd-analyze pcrs 2>/dev/null || echo 'No TPM'; read -p 'Press Enter...'"));
+    tpm_row.connect_activated(|row| run_in_terminal(row, "systemd-analyze pcrs 2>/dev/null || echo 'No TPM'; read -p 'Press Enter...'"));
     tpm_row.add_suffix(&parts::chevron());
     group.add(&tpm_row);
 
@@ -1940,7 +1946,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     journal_row.set_title("System log");
     journal_row.set_subtitle("The last 50 entries");
     journal_row.set_activatable(true);
-    journal_row.connect_activated(|_| run_in_terminal("journalctl -n 50 --no-pager; read -p 'Press Enter...'"));
+    journal_row.connect_activated(|row| run_in_terminal(row, "journalctl -n 50 --no-pager; read -p 'Press Enter...'"));
     journal_row.add_suffix(&parts::chevron());
     logs_group.add(&journal_row);
 
@@ -1948,7 +1954,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
     nizhod_row.set_title("Privacy service log");
     nizhod_row.set_subtitle("nizhod, the last 30 entries");
     nizhod_row.set_activatable(true);
-    nizhod_row.connect_activated(|_| run_in_terminal("journalctl -u nizhod -n 30 --no-pager; read -p 'Press Enter...'"));
+    nizhod_row.connect_activated(|row| run_in_terminal(row, "journalctl -u nizhod -n 30 --no-pager; read -p 'Press Enter...'"));
     nizhod_row.add_suffix(&parts::chevron());
     logs_group.add(&nizhod_row);
 
@@ -2109,8 +2115,8 @@ fn add_all(page: &columns::Columns, sections: Vec<gtk4::Box>) {
     }
 }
 
-fn run_in_terminal(cmd: &str) {
-    let _ = Command::new("konsole").args(["-e", "sh", "-c", cmd]).spawn();
+fn run_in_terminal(from: &adw::ActionRow, cmd: &str) {
+    open_app(from, "Konsole", &["konsole", "-e", "sh", "-c", cmd]);
 }
 
 fn system_zone() -> Option<String> {
@@ -2311,49 +2317,6 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
     entry.grab_focus();
 }
 
-/// What went wrong when Settings tried to open another app, if anything did. An app that cannot start,
-/// or one that fails within `QUICK_FAIL` of starting, counts; one that runs longer and fails later is
-/// that app's own business. (The Privacy row looked dead on a laptop: the app it opened closed at once
-/// and Settings showed nothing, 13 Dec.)
-const QUICK_FAIL: std::time::Duration = std::time::Duration::from_secs(3);
-
-fn open_failure(spawned: Result<(), String>, exit_ok: bool, ran_for: std::time::Duration) -> Option<String> {
-    match spawned {
-        Err(e) => Some(format!("It could not be started: {e}")),
-        Ok(()) if !exit_ok && ran_for < QUICK_FAIL => Some("It closed as it started.".into()),
-        Ok(()) => None,
-    }
-}
-
-/// Open another app (`argv[0]` plus its arguments) from a row. If it does not start, or closes with an
-/// error at once, say so in a dialog instead of doing nothing. `name` is what the row calls the app.
-fn open_app(from: &impl IsA<gtk4::Widget>, name: &'static str, argv: &'static [&'static str]) {
-    let anchor: gtk4::Widget = from.clone().upcast();
-    let os: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
-    let started = std::time::Instant::now();
-    let report = move |anchor: &gtk4::Widget, why: String| {
-        let win = anchor.root().and_downcast::<gtk4::Window>();
-        let d = adw::MessageDialog::new(win.as_ref(), Some(&format!("Couldn't open {name}")), Some(&why));
-        d.add_response("ok", "OK");
-        d.present();
-    };
-    match gtk4::gio::Subprocess::newv(&os, gtk4::gio::SubprocessFlags::NONE) {
-        Err(e) => {
-            if let Some(why) = open_failure(Err(e.message().to_string()), false, started.elapsed()) {
-                report(&anchor, why);
-            }
-        }
-        Ok(child) => {
-            // Waiting also reaps the child, so no zombie is left behind while Settings stays open.
-            child.wait_check_async(None::<&gtk4::gio::Cancellable>, move |res| {
-                if let Some(why) = open_failure(Ok(()), res.is_ok(), started.elapsed()) {
-                    report(&anchor, format!("{why} The system log may say more: journalctl --user -b _COMM={}", argv[0]));
-                }
-            });
-        }
-    }
-}
-
 /// On or off: the Ribbon's strands opening on the first desktop after a start.
 fn reveal_row() -> adw::SwitchRow {
     const SUBTITLE: &str = "The Ribbon's strands open one after another the first time you sign in after a start. With Reduce motion on, it stays still.";
@@ -2384,19 +2347,32 @@ fn reveal_row() -> adw::SwitchRow {
     row
 }
 
+const NOT_SAVED: &str = "That could not be saved.";
+
+/// Records the wallpaper picked here in the folder `conf`. False when it could not be written.
+fn record_wallpaper(conf: &std::path::Path, value: &str) -> bool {
+    std::fs::create_dir_all(conf).and_then(|()| std::fs::write(conf.join("wallpaper"), value)).is_ok()
+}
+
+#[derive(Debug, PartialEq)]
+enum Reset { Done, NotApplied, NotForgotten }
+
+/// Runs `apply` and forgets the picked wallpaper only when it worked, so a failed reset keeps the choice.
+fn reset_then_forget(conf: &std::path::Path, apply: impl FnOnce() -> bool) -> Reset {
+    if !apply() { return Reset::NotApplied; }
+    match std::fs::remove_file(conf.join("wallpaper")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Reset::NotForgotten,
+        _ => Reset::Done,
+    }
+}
+
 /// Forget the picked wallpaper and set the default for the current look: in the Nizho style
 /// nizho-wallpaper sets the Ribbon or Emerald Waves, in the Dot style the dotted Ribbon package is applied.
 fn reset_wallpaper(row: adw::ActionRow) {
     glib::spawn_future_local(async move {
         let look = current_look();
         let style = style::current();
-        let ok = gtk4::gio::spawn_blocking(move || {
-            let rec = gtk4::glib::user_config_dir().join("nizho").join("wallpaper");
-            match std::fs::remove_file(rec) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return false,
-            }
+        let done = gtk4::gio::spawn_blocking(move || reset_then_forget(&gtk4::glib::user_config_dir().join("nizho"), move || {
             if style == "dot" {
                 return Command::new("plasma-apply-wallpaperimage")
                     .arg(default_wallpaper("dot", look))
@@ -2409,11 +2385,14 @@ fn reset_wallpaper(row: adw::ActionRow) {
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
-        }).await.unwrap_or(false);
-        if ok {
-            set_default_wallpaper(&row, look);
-        } else {
-            row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
+        })).await.unwrap_or(Reset::NotApplied);
+        match done {
+            Reset::Done => set_default_wallpaper(&row, look),
+            Reset::NotForgotten => {
+                set_default_wallpaper(&row, look);
+                row.set_subtitle(NOT_SAVED);
+            }
+            Reset::NotApplied => row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings."),
         }
     });
 }
@@ -2600,11 +2579,9 @@ fn pick_ours(name: &'static str, now: Now, row: adw::ActionRow) {
                 .unwrap_or(false)
         }).await.unwrap_or(false);
         if ok {
-            let conf = gtk4::glib::user_config_dir().join("nizho");
-            let _ = std::fs::create_dir_all(&conf);
-            let _ = std::fs::write(conf.join("wallpaper"), name);
+            let saved = record_wallpaper(&gtk4::glib::user_config_dir().join("nizho"), name);
             wallpaper_now::set_here(now);
-            row.set_subtitle(&wallpaper_now_label());
+            row.set_subtitle(&if saved { wallpaper_now_label() } else { NOT_SAVED.into() });
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
@@ -2618,15 +2595,35 @@ fn apply_wallpaper(path: String, row: adw::ActionRow) {
             Command::new("timeout").args(["15", "plasma-apply-wallpaperimage", &selected]).output()
         }).await;
         if matches!(result, Ok(Ok(ref out)) if out.status.success()) {
-            let conf = gtk4::glib::user_config_dir().join("nizho");
-            let _ = std::fs::create_dir_all(&conf);
-            let _ = std::fs::write(conf.join("wallpaper"), &path);
+            let saved = record_wallpaper(&gtk4::glib::user_config_dir().join("nizho"), &path);
             wallpaper_now::set_here(Now::Picture(path.clone()));
-            row.set_subtitle(&wallpaper_label(&path));
+            row.set_subtitle(&if saved { wallpaper_label(&path) } else { NOT_SAVED.into() });
         } else {
             row.set_subtitle("Could not apply wallpaper. Try Plasma Desktop Settings.");
         }
     });
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_forgets_the_choice_only_after_it_worked() {
+        let dir = std::env::temp_dir().join(format!("nizho-wallpaper-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(record_wallpaper(&dir, "ribbon"));
+        assert_eq!(reset_then_forget(&dir, || false), Reset::NotApplied);
+        assert_eq!(std::fs::read_to_string(dir.join("wallpaper")).unwrap(), "ribbon");
+        assert_eq!(reset_then_forget(&dir, || true), Reset::Done);
+        assert!(!dir.join("wallpaper").exists());
+        assert_eq!(reset_then_forget(&dir, || true), Reset::Done, "nothing was picked");
+        // A folder where the file belongs: it can be neither written nor removed.
+        std::fs::create_dir_all(dir.join("wallpaper")).unwrap();
+        assert!(!record_wallpaper(&dir, "emerald"));
+        assert_eq!(reset_then_forget(&dir, || true), Reset::NotForgotten);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -2683,7 +2680,7 @@ mod accent_tests {
         assert!(!is_default_wallpaper("/usr/share/wallpapers/Nizho-Ribbon-Morning/contents/images/3840x2160.jpg"));
         assert!(!is_default_wallpaper("ribbon"));
         assert!(!is_default_wallpaper("emerald"));
-        assert!(!is_default_wallpaper("/home/ram/Pictures/me.png"));
+        assert!(!is_default_wallpaper("/home/kim/Pictures/me.png"));
         assert!(!is_default_wallpaper(""));
     }
 

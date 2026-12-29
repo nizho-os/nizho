@@ -565,7 +565,7 @@ set_wallpaper() {
         fi
         js=$(apply_js "$force" dynamic "$url" "$lat" "$lon" "${4:-}")
         if [ "$DRY" = 1 ]; then printf '%s\n' "$js"; exit 0; fi
-        wait_bus || exit 0
+        wait_bus || exit $((force * 3))   # 3: chosen by the person, and nothing changed
         # Read before Plasma saves the change: a lock screen that follows the desktop goes along with it.
         [ "$force" = 1 ] || ! desktop_ours || ours=1
         if send_js_retry "$js"; then
@@ -581,8 +581,8 @@ set_wallpaper() {
         wait_bus && send_js_retry "$js" && sent=1
     fi
     # Last resort, only for an explicit reset: the script could not be sent.
-    if [ "$sent" = 0 ] && [ "$force" = 1 ] && [ -e "$pkg" ]; then
-        plasma-apply-wallpaperimage "$pkg" >/dev/null 2>&1
+    if [ "$sent" = 0 ] && [ "$force" = 1 ]; then
+        { [ -e "$pkg" ] && plasma-apply-wallpaperimage "$pkg" >/dev/null 2>&1; } || exit 3
     fi
     exit 0
 }

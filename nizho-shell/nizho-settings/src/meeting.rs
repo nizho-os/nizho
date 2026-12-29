@@ -25,7 +25,7 @@ const SURFACES: &str = "/usr/bin/nizho-crest";
 /// Sidebar icon: Phosphor "headset", regular weight (MIT).
 pub const ICON: &str = "nizho-headset-symbolic";
 
-const SUBTITLE: &str = "Turns on Do Not Disturb, keeps the screen on, and makes updates and backups wait until you turn it off.";
+const SUBTITLE: &str = "Turns on Do Not Disturb, keeps the screen on, and makes backups and upkeep wait until you turn it off, and update downloads for up to 6 hours.";
 const NOT_CHANGED: &str = "The firewall, Nizho's privacy settings, the camera and microphone dots, and urgent alerts work as usual.";
 const NOT_AVAILABLE: &str = "Not available in this session.";
 
@@ -36,7 +36,7 @@ const SCREEN_TEXT: &str = "No dimming, automatic locking or sleep while idle. Me
 /// When the screen hold works but the power hold does not, "or sleep" would not be true.
 const SCREEN_NO_SLEEP_TEXT: &str = "No dimming or automatic locking while idle. Meta+L still locks.";
 const UPKEEP_TITLE: &str = "Updates and upkeep wait";
-const UPKEEP_TEXT: &str = "Update downloads and maintenance jobs that have not started wait. One already running finishes.";
+const UPKEEP_TEXT: &str = "Update downloads and maintenance jobs that have not started wait, an update download for 6 hours at most. One already running finishes.";
 const BACKUP_TITLE: &str = "Backup waits";
 const BACKUP_TEXT: &str = "If the daily backup comes due, it runs when you turn meeting mode off.";
 const DOTS_TITLE: &str = "Camera, microphone and screen dots";

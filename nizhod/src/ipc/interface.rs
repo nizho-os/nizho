@@ -6,7 +6,6 @@ use crate::state::SharedState;
 use crate::reconcile;
 
 pub struct NizhodIface {
-    pub authorization_lock: tokio::sync::Mutex<()>,
     pub enforcement_lock: Arc<tokio::sync::Mutex<()>>,
     pub state:     SharedState,
     pub enforcers: Arc<Vec<Box<dyn AsyncEnforcer>>>,
@@ -104,12 +103,9 @@ impl NizhodIface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
-        // Bound pending authentication prompts without holding the periodic
-        // enforcement mutex while somebody is entering their password.
-        let auth_guard = self.authorization_lock.try_lock()
-            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, &header, super::authorization::ENFORCE).await?;
-        drop(auth_guard);
+        // The periodic enforcement mutex is not held while somebody is entering their password, and
+        // authorization::check lets each account have one question open at a time.
+        super::authorization::check(conn, &header, super::authorization::ENFORCE, None).await?;
         let _guard = self.enforcement_lock.try_lock()
             .map_err(|_| zbus::fdo::Error::Failed("Enforcement is already running; try again shortly".into()))?;
         let failed = reconcile::reconcile(&self.enforcers, &self.state, true).await;
@@ -155,10 +151,13 @@ impl NizhodIface {
         let e = self.enforcers.iter().find(|e| e.name() == "firewall");
         let known = { let st = self.state.read().await; !ports.is_empty() && ports.iter().all(|p| shown(p, &st)) };
         let e = e.filter(|_| known).ok_or_else(|| zbus::fdo::Error::InvalidArgs("Not an open port that is asked about".into()))?;
-        let auth_guard = self.authorization_lock.try_lock()
-            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, &header, super::authorization::PORTS).await?;
-        drop(auth_guard);
+        let message = {
+            let st = self.state.read().await;
+            let names: Vec<&str> = st.settings.iter().filter(|e| e.id == "firewall" && ports.contains(&e.scope))
+                .map(|e| e.more.get("ports").map_or_else(|| e.scope.split(' ').next().unwrap_or_default(), String::as_str)).collect();
+            super::authorization::keep_message(&names)
+        };
+        super::authorization::check(conn, &header, super::authorization::PORTS, message).await?;
         let _guard = self.enforcement_lock.lock().await;
         e.keep_open(&ports).await.map_err(|_| zbus::fdo::Error::Failed("The port is no longer open the same way".into()))?;
         reconcile::reconcile_only(&self.enforcers, &self.state, false, Some(e.name())).await;
@@ -195,10 +194,7 @@ impl NizhodIface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
-        let auth_guard = self.authorization_lock.try_lock()
-            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, &header, if id == "hostname" { super::authorization::PUT_BACK } else { super::authorization::FORGET }).await?;
-        drop(auth_guard);
+        super::authorization::check(conn, &header, if id == "hostname" { super::authorization::PUT_BACK } else { super::authorization::FORGET }, None).await?;
         let mut st = self.state.write().await;
         for e in st.settings.iter_mut().filter(|e| e.id == id && e.more.get("dev").map(String::as_str).unwrap_or_default() == dev) {
             if e.more.remove("missing").is_some() { crate::record::store().forget(e.id, &e.scope); }
@@ -212,10 +208,14 @@ impl NizhodIface {
     async fn ports(&self, conn: &zbus::Connection, header: &zbus::message::Header<'_>, open: bool) -> zbus::fdo::Result<()> {
         let e = self.enforcers.iter().find(|e| e.name() == "firewall")
             .ok_or_else(|| zbus::fdo::Error::Failed("The firewall is not looked after here".into()))?;
-        let auth_guard = self.authorization_lock.try_lock()
-            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, header, super::authorization::PORTS).await?;
-        drop(auth_guard);
+        let (phone, remote) = (super::authorization::port_list(crate::enforcers::firewall::KDECONNECT_PORTS.iter().copied()),
+                               super::authorization::port_list(crate::enforcers::firewall::SSH_PORTS.iter().copied()));
+        let message = if open {
+            format!("Administrator authentication is required to open the ports of Phone linking ({phone}) and Remote login ({remote}) on home networks again, where their switch is on.")
+        } else {
+            format!("Administrator authentication is required to close the ports of Phone linking ({phone}) and Remote login ({remote}) on networks that are not marked as home.")
+        };
+        super::authorization::check(conn, header, super::authorization::PORTS, Some(message)).await?;
         let _guard = self.enforcement_lock.lock().await;
         let done = tokio::time::timeout(std::time::Duration::from_secs(15), async { if open { e.open_ports().await } else { e.close_ports().await } }).await;
         // Something else can still be open: that is not about this.
@@ -231,10 +231,7 @@ impl NizhodIface {
     async fn set(&self, id: &str, conn: &zbus::Connection, header: &zbus::message::Header<'_>, back: bool) -> zbus::fdo::Result<()> {
         let e = self.enforcers.iter().find(|e| id == "hostname" && e.name() == id)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("Not a setting that can be changed here".into()))?;
-        let auth_guard = self.authorization_lock.try_lock()
-            .map_err(|_| zbus::fdo::Error::Failed("Another authorization request is pending".into()))?;
-        super::authorization::check(conn, header, super::authorization::PUT_BACK).await?;
-        drop(auth_guard);
+        super::authorization::check(conn, header, super::authorization::PUT_BACK, None).await?;
         let _guard = self.enforcement_lock.lock().await;
         let done = tokio::time::timeout(std::time::Duration::from_secs(15), if back { e.put_back() } else { e.use_again() }).await;
         let failed = reconcile::reconcile_only(&self.enforcers, &self.state, false, Some(e.name())).await;

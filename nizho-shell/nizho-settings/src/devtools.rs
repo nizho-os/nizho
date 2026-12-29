@@ -116,14 +116,8 @@ pub fn group() -> adw::PreferencesGroup {
             button.set_sensitive(false);
             let command = format!("nizho-dev {}; read -p 'Press Enter...'", all[index].command.borrow());
             let all = all.clone();
-            glib::spawn_future_local(async move {
-                // --nofork: this returns when the terminal closes, and the rows are read again.
-                let _ = gtk4::gio::spawn_blocking(move || {
-                    Command::new("konsole").args(["--nofork", "-e", "sh", "-c", &command]).status()
-                })
-                .await;
-                refresh(all);
-            });
+            // --nofork: the program ends when the terminal closes, and the rows are read again.
+            crate::parts::open_app_then(button, "Konsole", &["konsole", "--nofork", "-e", "sh", "-c", &command], move || refresh(all));
         });
     }
     group.connect_map(move |_| refresh(rows.clone()));

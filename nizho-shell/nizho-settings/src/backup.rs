@@ -125,15 +125,44 @@ fn run(args: &[&str]) -> Result<String, String> {
     run_said(args, "").map_err(|t| t.text)
 }
 
+/// The calls that only read: how many seconds each may take, and what is said after that. Setting up, opening,
+/// backing up, restoring and removing a lock have no limit: stopping one in the middle would lose its work.
+fn limit(args: &[&str]) -> Option<(&'static str, String)> {
+    let (seconds, words) = match args.first() {
+        Some(&"status") => ("30", Status::unknown().text),
+        Some(&"snapshots") => ("60", "The list of backups did not load.".into()),
+        Some(&"ls") => ("60", "The list of saved files did not load.".into()),
+        _ => return None,
+    };
+    Some((if cfg!(test) { "1" } else { seconds }, words))
+}
+
 fn run_said(args: &[&str], input: &str) -> Result<String, Trouble> {
     let missing = |_| Trouble { text: MISSING.into(), ..Default::default() };
-    let mut tool = Command::new(bin()).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(missing)?;
+    let limit = limit(args);
+    let mut command = match &limit {
+        // -k: a program that does not stop when asked is ended 5 seconds later.
+        Some((seconds, _)) => {
+            let mut c = Command::new("timeout");
+            c.args(["-k", "5", seconds]).arg(bin());
+            c
+        }
+        None => Command::new(bin()),
+    };
+    let mut tool = command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(missing)?;
     if let Some(mut to) = tool.stdin.take() {
         let _ = to.write_all(input.as_bytes());   // a tool that does not read it has closed it
     }
     let out = tool.wait_with_output().map_err(missing)?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    match (limit, out.status.code()) {
+        // 124: stopped at the limit. No code, or 137: it had to be killed.
+        (Some((_, words)), Some(124 | 137) | None) => return Err(Trouble { text: words, ..Default::default() }),
+        // What `timeout` says when there is no such program.
+        (Some(_), Some(126 | 127)) => return Err(Trouble { text: MISSING.into(), ..Default::default() }),
+        _ => {}
     }
     let err = String::from_utf8_lossy(&out.stderr);
     Err(Trouble { code: out.status.code().unwrap_or(-1), ..explain(&err) })
@@ -619,6 +648,25 @@ mod tests {
                    (false, "Another backup on this drive did not finish".into(), "Remove the lock.".into()));
         assert_eq!(one(&s(false, false), "The backup on that drive was not changed."),
                    (true, "Backups are not set up".into(), "The backup on that drive was not changed.".into()));
+    }
+
+    #[test]
+    fn a_call_that_only_reads_is_not_waited_for_without_an_end() {
+        let (_d, _g) = fake("sleep 4; echo '{\"text\": \"x\"}'");
+        let started = std::time::Instant::now();
+        assert_eq!(status(), Status::unknown());
+        assert_eq!(snapshots(), Err("The list of backups did not load.".into()));
+        assert_eq!(list("", "abc"), Err("The list of saved files did not load.".into()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_backup_and_a_restore_are_never_cut_off() {
+        let (_d, _g) = fake("sleep 2");
+        assert_eq!(backup_now(), Ok(()));
+        for args in [["setup"], ["open"], ["now"], ["restore"], ["unlock"]] {
+            assert_eq!(limit(&args), None, "{args:?}");
+        }
     }
 
     #[test]

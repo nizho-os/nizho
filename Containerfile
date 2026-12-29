@@ -452,7 +452,7 @@ COPY system/systemd/nizho-meeting.service /usr/lib/systemd/user/nizho-meeting.se
 # Meeting mode: update and upkeep jobs that have not started wait while it is on (system/nizho-meeting-wait).
 # Left out on purpose: nizho-bootc-status, systemd-tmpfiles-clean, grub-boot-success, greenboot, unbound-anchor.
 COPY system/nizho-meeting-wait /usr/libexec/nizho-meeting-wait
-COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-nizho-meeting.conf
+COPY system/systemd/meeting-gate/50-nizho-meeting-update.conf /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-nizho-meeting.conf
 COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/fstrim.service.d/50-nizho-meeting.conf
 COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/logrotate.service.d/50-nizho-meeting.conf
 COPY system/systemd/meeting-gate/50-nizho-meeting.conf /usr/lib/systemd/system/plocate-updatedb.service.d/50-nizho-meeting.conf

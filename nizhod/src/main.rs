@@ -60,7 +60,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _conn = zbus::connection::Builder::system()?
         .name("org.nizho.nizhod")?
         .serve_at("/org/nizho/nizhod", NizhodIface {
-            authorization_lock: tokio::sync::Mutex::new(()),
             state:     shared.clone(),
             enforcers: enforcers.clone(),
             enforcement_lock: enforcement_lock.clone(),

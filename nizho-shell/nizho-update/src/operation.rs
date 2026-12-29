@@ -216,8 +216,11 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
             _ => DOWNLOADED,
         };
     }
-    // pkexec: 126 is a closed password window, 127 a refused or wrong password.
-    if matches!(code, Some(126 | 127)) {
+    // pkexec: 126 is a closed password window, 127 a refused or wrong password. It also ends with 127 when the
+    // helper is not there or cannot be started; then nobody was asked, and it says so in a line of its own.
+    if code == Some(127) && output.lines().any(|l| ["Error accessing /", "Error executing /", "Cannot run program "].iter().any(|own| l.starts_with(own))) {
+        "Nothing was changed. Nizho's helper is missing or could not be started."
+    } else if matches!(code, Some(126 | 127)) {
         "Nothing was changed. This needs an administrator's password."
     } else if output.contains(BUSY) {
         "This is already running. Try again when it has finished."
@@ -394,6 +397,9 @@ Queued for next boot: ghcr.io/nizho-os/nizho:candidate
         let say = |code: Option<i32>, out: &str| outcome(Operation::Upgrade, code, out);
         assert!(say(Some(126), "").contains("password"));
         assert!(say(Some(127), "").contains("password"));
+        assert!(say(Some(127), "Error executing command as another user: Not authorized\n").contains("password"));
+        assert_eq!(say(Some(127), "Error accessing /usr/libexec/nizho-upgrade: No such file or directory\n"), "Nothing was changed. Nizho's helper is missing or could not be started.");
+        assert!(say(Some(126), "Error accessing /usr/libexec/nizho-upgrade: No such file or directory\n").contains("password"));
         assert!(say(Some(1), "error: dial tcp: lookup ghcr.io: no such host").contains("internet"));
         assert!(say(Some(1), "write: No space left on device").contains("disk space"));
         assert!(say(Some(1), "error: A signature was required").contains("signature"));

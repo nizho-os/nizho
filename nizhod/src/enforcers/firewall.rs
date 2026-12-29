@@ -48,10 +48,10 @@ struct Exception {
 
 /// firewalld's own service for KDE Connect: 1714-1764 tcp and udp.
 const KDECONNECT: &str = "kdeconnect";
-const KDECONNECT_PORTS: &[&str] = &["1714-1764/tcp", "1714-1764/udp"];
+pub const KDECONNECT_PORTS: &[&str] = &["1714-1764/tcp", "1714-1764/udp"];
 /// firewalld's own service for the SSH server.
 const SSH: &str = "ssh";
-const SSH_PORTS: &[&str] = &["22/tcp"];
+pub const SSH_PORTS: &[&str] = &["22/tcp"];
 
 /// firewalld's own service for finding printers and other devices: 5353 udp, to the two mDNS group addresses only.
 /// Always allowed on home networks, and never needed: somebody who takes it out keeps it out.

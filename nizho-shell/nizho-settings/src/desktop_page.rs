@@ -295,6 +295,9 @@ fn top_bar(state: &TopBar, height: i32, after: &After) -> Option<gtk4::Widget> {
 fn crest(state: &Desktop, failed: &Failed, height: i32, after: &After) -> Option<gtk4::Widget> {
     let item = state.crest.as_ref()?;
     let mut rows = vec![row(item, failed, height, after)];
+    // Said under the rows when the choice below the switch could not be written.
+    let note = parts::paragraph("", "pg-sub");
+    note.set_visible(false);
     if let Some(rest) = &state.rest {
         let (first, playing, _) = radio(PLAYING, "", 28, height);
         let (second, always, _) = radio(ALWAYS, ALWAYS_SUB, 28, height);
@@ -313,12 +316,15 @@ fn crest(state: &Desktop, failed: &Failed, height: i32, after: &After) -> Option
         on();
         after.borrow_mut().push(on);
         for (button, want) in [(&playing, false), (&always, true)] {
-            let (rest, playing, always) = (rest.clone(), playing.clone(), always.clone());
+            let (rest, playing, always, note) = (rest.clone(), playing.clone(), always.clone(), note.clone());
             button.connect_toggled(move |button| {
                 if !button.is_active() || (rest.always)() == want { return; }
-                if !(rest.set)(want) {
+                let written = (rest.set)(want);
+                note.set_visible(!written);
+                if !written {
                     // back to what the file says
                     let is = (rest.always)();
+                    note.set_text(&format!("Couldn\u{2019}t change this. It is still {}. Try again.", if is { "always shown" } else { "only while something plays" }));
                     let (playing, always) = (playing.clone(), always.clone());
                     glib::idle_add_local_once(move || if is { always.set_active(true) } else { playing.set_active(true) });
                 }
@@ -327,7 +333,9 @@ fn crest(state: &Desktop, failed: &Failed, height: i32, after: &After) -> Option
         rows.push(first);
         rows.push(second);
     }
-    Some(parts::settings("Crest", rows).upcast())
+    let group = parts::settings("Crest", rows);
+    group.append(&note);
+    Some(group.upcast())
 }
 
 /// A key combination never breaks over two lines; where room is short, the name beside it does.
@@ -522,6 +530,27 @@ mod tests {
         let mut words = Vec::new();
         shown(window.upcast_ref(), &mut words);
         assert!(words.iter().any(|w| w.contains("It is still always shown. Try again.")), "{words:?}");
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+    fn a_crest_choice_that_could_not_be_written_is_said() {
+        libadwaita::init().expect("GTK display for the page test");
+        let rest = Rest { always: Arc::new(|| false), set: Arc::new(|_| false) };
+        let crest = Switch { title: "Show Crest", subtitle: "A description.", get: Arc::new(|| true), set: Arc::new(|_| true) };
+        let paged = page(Desktop { top_bar: None, rest: Some(rest), programs: vec![], crest: Some(crest), helpers: vec![], change_key: Rc::new(|| {}) });
+        let window = gtk4::Window::builder().default_width(960).default_height(700).child(paged.widget()).build();
+        window.present();
+        settle();
+        let said = || { let mut words = Vec::new(); shown(window.upcast_ref(), &mut words); words.iter().any(|w| w.replace('\u{a0}', " ").contains("It is still only while something plays. Try again.")) };
+        assert!(!said());
+        let mut found = Vec::new();
+        radios(window.upcast_ref(), &mut found);
+        found[1].set_active(true);
+        settle();
+        assert!(said(), "a refusal is not silent");
+        assert_eq!(found.iter().map(|c| c.is_active()).collect::<Vec<_>>(), [true, false], "and the choice shows what is so");
         window.destroy();
     }
 

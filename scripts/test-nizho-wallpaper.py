@@ -52,7 +52,7 @@ os.chmod(os.path.join(FAKEBIN, "kwriteconfig6"), 0o755)
 with open(os.path.join(FAKEBIN, "dbus-send"), "w") as _f:
     _f.write("""#!/bin/sh
 [ -n "$NO_PLASMA" ] && exit 1
-for a in "$@"; do case "$a" in string:org.kde.plasmashell) echo "   boolean true"; exit 0;; string:*) printf '%s\\n' "${a#string:}" >> "$DBUS_RECORD";; esac; done
+for a in "$@"; do case "$a" in string:org.kde.plasmashell) echo "   boolean true"; exit 0;; string:*) [ -n "$NO_SCRIPT" ] && exit 1; printf '%s\\n' "${a#string:}" >> "$DBUS_RECORD";; esac; done
 exit 0
 """)
 os.chmod(os.path.join(FAKEBIN, "dbus-send"), 0o755)
@@ -442,6 +442,14 @@ if NODE:
         got = play(run(["--print-js", "apply", "dark"], pe, home)[1], [dyn(RIBBON)])
         check("before the first sign-in after the update, the Ribbon without a note is ours", shown(got[0]) == EMERALD, str(got))
 check("pick needs one of the two", run(["pick", "blue"])[0] == 2 and run(["pick"])[0] == 2)
+
+# The desktop takes no script: what the person chose by hand is reported as not done, so Settings keeps the old choice.
+with tempfile.TemporaryDirectory() as plug:
+    for args in (["pick", "ribbon"], ["apply", "--force", "dark"]):
+        rc = run(args, {"NIZHO_WALLPAPER_PLUGIN_DIR": plug, "NO_SCRIPT": "1", "DBUS_RECORD": os.devnull})[0]
+        check("not done is reported: " + " ".join(args), rc == 3, f"rc={rc}")
+    rc = run(["apply", "dark"], {"NIZHO_WALLPAPER_PLUGIN_DIR": plug, "NO_SCRIPT": "1", "DBUS_RECORD": os.devnull})[0]
+    check("a change of the look stays quiet", rc == 0, f"rc={rc}")
 
 # The zone is read from the /etc/localtime link; timedatectl, which starts a service, is only asked without one.
 with tempfile.TemporaryDirectory() as d:

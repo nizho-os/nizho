@@ -151,6 +151,7 @@ TEXT = {
     "system_removing": "Removes {names} from Nizho's system image. It needs a restart to apply.",
     "system_denied": "Not added: permission was not given.",
     "system_denied_remove": "Not removed: permission was not given.",
+    "system_no_helper": "Nothing was changed: Nizho's helper is missing or could not be started.",
     "system_add_failed": "{names} could not be added to the system image.",
     "system_remove_failed": "{names} could not be removed from the system image.",
     "system_not_ours": "{name} is not one of the packages added to the system image, so there is nothing to remove.",
@@ -219,6 +220,8 @@ class Context:
         self.distrobox = env.get("NIZHO_DEV_DISTROBOX", "distrobox")
         self.podman = env.get("NIZHO_DEV_PODMAN", "podman")
         self.pkexec = env.get("NIZHO_DEV_PKEXEC", "pkexec")
+        # Only looked at, never run from here: whether the root helper is there (tests name a stand-in).
+        self.system_helper = env.get("NIZHO_DEV_SYSTEM_HELPER", "/usr/libexec/nizho-system-add")
         self.rpm_ostree = env.get("NIZHO_DEV_RPMOSTREE", "rpm-ostree")
         self.systemctl = env.get("NIZHO_DEV_SYSTEMCTL", "systemctl")
         self.db_wait = int(env.get("NIZHO_DEV_DB_WAIT", "90"))
@@ -1011,17 +1014,20 @@ def cmd_database(ctx, args):
 
 
 SYSTEM_HELPER = "/usr/libexec/nizho-system-add"
+NO_HELPER = -127
 
 
 def run_helper(ctx, action, targets):
-    """Run the root helper through pkexec. Returns its exit status; 126 and 127 mean no permission was given."""
+    """Run the root helper through pkexec. Returns its exit status; 126 and 127 mean no permission was given.
+    pkexec also ends with 127 when the helper is not there, before it asks anybody: that is NO_HELPER here."""
     # Not through ctx.run: pkexec may ask for the password in this terminal, so it keeps our stdin, stdout and
     # stderr and stays in our session and process group.
     sys.stdout.flush()
     try:
-        return subprocess.run([ctx.pkexec, SYSTEM_HELPER, action, *targets]).returncode
+        code = subprocess.run([ctx.pkexec, SYSTEM_HELPER, action, *targets]).returncode
     except OSError:
-        return 127
+        return NO_HELPER
+    return NO_HELPER if code == 127 and not os.access(ctx.system_helper, os.X_OK) else code
 
 
 def rpm_name(ctx, path):
@@ -1051,6 +1057,8 @@ def cmd_system_add(ctx, args):
             raise Fail(TEXT["bad_name"].format(item=item), BAD_ARGS)
     print(TEXT["system_warning"].format(names=", ".join(names)), flush=True)
     code = run_helper(ctx, "install", targets)
+    if code == NO_HELPER:
+        raise Fail(TEXT["system_no_helper"])
     if code in (126, 127):
         raise Fail(TEXT["system_denied"], DECLINED)
     if code != 0:
@@ -1073,6 +1081,8 @@ def cmd_system_remove(ctx, args):
             raise Fail(TEXT["system_not_ours"].format(name=name))
     print(TEXT["system_removing"].format(names=", ".join(args.names)), flush=True)
     code = run_helper(ctx, "uninstall", args.names)
+    if code == NO_HELPER:
+        raise Fail(TEXT["system_no_helper"])
     if code in (126, 127):
         raise Fail(TEXT["system_denied_remove"], DECLINED)
     if code != 0:

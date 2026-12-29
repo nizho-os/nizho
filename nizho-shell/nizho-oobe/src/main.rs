@@ -905,7 +905,7 @@ fn build_ui(app: &adw::Application) {
     name_entry.set_placeholder_text(Some("username"));
     let name_body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     name_body.append(&name_entry);
-    name_body.append(&label("Lowercase letters and numbers, like alex or ram.", "oobe-note"));
+    name_body.append(&label("Lowercase letters and numbers, like alex or kim.", "oobe-note"));
     pages.add_named(
         &page(&label("Choose a username", "oobe-title"),
               &label("It is the name you sign in with.", "oobe-sub"), &name_body),
@@ -1932,14 +1932,14 @@ fn build_ui(app: &adw::Application) {
         }
         Some("bye") => {
             root.set_transition_duration(0);
-            finish("ram".into(), Vec::new());
+            finish("kim".into(), Vec::new());
         }
         Some(pg) => {
             root.set_transition_duration(0);
             pages.set_transition_duration(0);
             root.set_visible_child_name("setup");
             let i = ORDER.iter().position(|n| *n == pg).unwrap_or(0);
-            if i >= 1 { name_entry.set_text("ram"); }
+            if i >= 1 { name_entry.set_text("kim"); }
             show(i);
         }
     }
@@ -2093,7 +2093,7 @@ mod helper_tests {
 mod hostname_tests {
     #[test]
     fn computer_names_follow_the_helper_rule() {
-        for ok in ["nizho", "ram-pc", "a", "laptop2"] {
+        for ok in ["nizho", "kim-pc", "a", "laptop2"] {
             assert!(super::valid_hostname(ok), "{ok}");
         }
         for bad in ["", "1abc", "a-", "Abc", "my pc", "a_b", &"b".repeat(31)] {

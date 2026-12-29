@@ -103,7 +103,7 @@ pub fn system_autostart_dirs() -> Vec<PathBuf> {
 
 pub fn is_on(a: &Auto) -> bool { auto_is_on(&user_autostart_dir(), &system_autostart_dirs(), a) }
 
-fn uid() -> String {
+pub fn uid() -> String {
     // The numeric id of this account: the owner of our own /proc entry.
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").map(|m| m.uid().to_string()).unwrap_or_default()

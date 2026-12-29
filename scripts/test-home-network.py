@@ -62,7 +62,7 @@ class HomeNetwork(unittest.TestCase):
             fake.write_text(text)
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         self.firewall("enp0s3", "nizho")
-        self.add(WIFI, "802-11-wireless", "Café: Ram\\x", active="no")
+        self.add(WIFI, "802-11-wireless", "Café: Kim\\x", active="no")
         self.add(WIRED, "802-3-ethernet", "Wired connection 1", active="yes", devices="enp0s3")
         self.add(BRIDGE, "bridge", "br9")
 
@@ -98,13 +98,13 @@ class HomeNetwork(unittest.TestCase):
         r = self.run_helper("list")
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = sorted(l.split("\t") for l in r.stdout.splitlines())
-        self.assertEqual(rows, sorted([[WIFI, "wifi", "no", "no", "yes", "-", "Café: Ram\\x"],
+        self.assertEqual(rows, sorted([[WIFI, "wifi", "no", "no", "yes", "-", "Café: Kim\\x"],
                                        [WIRED, "ethernet", "no", "yes", "yes", "other", "Wired connection 1"]]))
 
     def test_list_marks_home_networks(self):
         self.run_helper("set", WIFI, "on")
         r = self.run_helper("list")
-        self.assertIn(f"{WIFI}\twifi\tyes\tno\tyes\t-\tCafé: Ram\\x", r.stdout.splitlines())
+        self.assertIn(f"{WIFI}\twifi\tyes\tno\tyes\t-\tCafé: Kim\\x", r.stdout.splitlines())
 
     def test_on_sets_the_home_zone_and_reapplies_an_active_connection(self):
         r = self.run_helper("set", WIRED, "on")

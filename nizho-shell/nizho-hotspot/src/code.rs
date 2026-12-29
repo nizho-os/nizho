@@ -33,8 +33,8 @@ mod tests {
 
     #[test]
     fn the_five_special_characters_get_a_backslash() {
-        assert_eq!(code(r#"Ram's; "Wi:Fi", \o/"#, r#"p;a:s,s"w\rd"#),
-                   r#"WIFI:T:WPA;S:Ram's\; \"Wi\:Fi\"\, \\o/;P:p\;a\:s\,s\"w\\rd;;"#);
+        assert_eq!(code(r#"Kim's; "Wi:Fi", \o/"#, r#"p;a:s,s"w\rd"#),
+                   r#"WIFI:T:WPA;S:Kim's\; \"Wi\:Fi\"\, \\o/;P:p\;a\:s\,s\"w\\rd;;"#);
     }
 
     #[test]

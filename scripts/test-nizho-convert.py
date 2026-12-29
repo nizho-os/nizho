@@ -1682,7 +1682,7 @@ class PrivacyToolsTest(unittest.TestCase):
         font = font or ImageFont.load_default(28)
         im = Image.new("RGB", (1000, 360), "white")
         d = ImageDraw.Draw(im)
-        for y, line in ((30, "Invoice 2026-118 for Ram K"), (90, "Contact: ram.k@example.com"),
+        for y, line in ((30, "Invoice 2026-118 for Kim K"), (90, "Contact: kim.k@example.com"),
                         (150, "Phone: +91 98765 43210"), (210, "Card: 4111 1111 1111 1111"),
                         (270, "Order total 2,450 rupees")):
             d.text((40, y), line, fill="black", font=font)
@@ -1709,8 +1709,8 @@ class PrivacyToolsTest(unittest.TestCase):
         self.assertEqual(kinds("9876543210"), ["phone"])
         self.assertEqual(kinds("4111 1111 1111 1111"), ["card"])
         self.assertEqual(kinds("4111 1111 1111 1112"), [])            # fails the card check digit
-        self.assertEqual(kinds("ram.k@example.com"), ["email"])
-        self.assertEqual(kinds("Pay ram@okhdfcbank now"), ["upi"])
+        self.assertEqual(kinds("kim.k@example.com"), ["email"])
+        self.assertEqual(kinds("Pay kim@okhdfcbank now"), ["upi"])
         self.assertIn("iban", kinds("GB82 WEST 1234 5698 7654 32"))
 
     def test_a_see_through_background_keeps_the_room_transparent(self):
@@ -1768,7 +1768,7 @@ class PrivacyToolsTest(unittest.TestCase):
         done = convert("text", str(self.invoice()))
         self.assertEqual(done.returncode, 0, done.stderr)
         text = (self.dir / "invoice (text).txt").read_text()
-        self.assertIn("ram.k@example.com", text)
+        self.assertIn("kim.k@example.com", text)
         self.assertIn("Invoice", text)
 
     def test_a_pdf_with_text_is_copied_out_without_ocr(self):
@@ -1784,7 +1784,7 @@ class PrivacyToolsTest(unittest.TestCase):
         from PIL import Image
         im = Image.new("RGB", (64, 48), (200, 40, 40))
         ex = im.getexif()
-        ex[0x010F], ex[0x0110], ex[0x013B] = "Canon", "EOS R6", "Ram K"
+        ex[0x010F], ex[0x0110], ex[0x013B] = "Canon", "EOS R6", "Kim K"
         gps = ex.get_ifd(0x8825)
         gps[1], gps[2], gps[3], gps[4] = "N", (13.0, 5.0, 0.0), "E", (80.0, 16.0, 0.0)
         path = self.dir / "photo.jpg"
@@ -1795,7 +1795,7 @@ class PrivacyToolsTest(unittest.TestCase):
         groups = dict(info["groups"])
         self.assertIn("Location", groups)
         self.assertIn(["Model", "EOS R6"], groups["Camera or device"])
-        self.assertIn(["Artist", "Ram K"], groups["People"])
+        self.assertIn(["Artist", "Kim K"], groups["People"])
         self.assertEqual(path.read_bytes()[:2], b"\xff\xd8")      # nothing was changed
 
 

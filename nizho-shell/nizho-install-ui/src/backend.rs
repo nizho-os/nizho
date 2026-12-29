@@ -299,11 +299,15 @@ pub fn parse<T: for<'de> Deserialize<'de>>(stdout: &str, ok: bool) -> Said<T> {
 pub const AGAIN: &str = "Restart the computer and try again. If it happens again, download the installer again and write the USB stick again.";
 
 /// pkexec exits 126 when the password dialog is dismissed or the password is wrong, and 127
-/// when this user may not run the installer at all.
+/// when this user may not run the installer at all. It is 127 too when the installer is not there: then nobody was asked.
 const NOT_ALLOWED: &str = "This needs an administrator password. It was not given, so nothing was read or written. Try again and enter it when asked.";
 
 fn denied(code: Option<i32>) -> bool {
-    std::env::var("NIZHO_INSTALL_BACKEND").map(|v| v.trim().is_empty()).unwrap_or(true) && !is_root() && matches!(code, Some(126 | 127))
+    std::env::var("NIZHO_INSTALL_BACKEND").map(|v| v.trim().is_empty()).unwrap_or(true) && !is_root() && refused(code, std::path::Path::new(BACKEND).exists())
+}
+
+fn refused(code: Option<i32>, there: bool) -> bool {
+    code == Some(126) || code == Some(127) && there
 }
 
 fn run<T: for<'de> Deserialize<'de>>(args: &[&str]) -> Said<T> {
@@ -806,6 +810,13 @@ pub fn restart() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_installer_is_not_called_a_missing_password() {
+        assert!(refused(Some(126), true) && refused(Some(126), false) && refused(Some(127), true));
+        assert!(!refused(Some(127), false), "pkexec asked nobody");
+        assert!(!refused(Some(1), true) && !refused(None, true));
+    }
 
     fn disk(windows: bool, parts: usize, _gap: u64) -> Disk {
         Disk {

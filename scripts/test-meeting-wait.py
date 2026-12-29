@@ -33,7 +33,7 @@ FAKE_SLEEP = r'''#!/bin/sh
 echo "$@" >> "$NIZHO_TEST_DIR/sleep.log"
 '''
 
-LOCAL = "c1 ram yes no seat0 user"
+LOCAL = "c1 kim yes no seat0 user"
 
 
 class MeetingWaitTest(unittest.TestCase):
@@ -72,7 +72,7 @@ class MeetingWaitTest(unittest.TestCase):
         r = self.run_script([LOCAL], on_for=3)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.sleeps(), ["30"] * 3)
-        self.assertEqual(self.calls()[0], "--user --machine=ram@.host is-active --quiet nizho-meeting.service")
+        self.assertEqual(self.calls()[0], "--user --machine=kim@.host is-active --quiet nizho-meeting.service")
         self.assertEqual(r.stdout.count("waiting"), 1)
 
     def test_off_passes_at_once(self):
@@ -80,8 +80,8 @@ class MeetingWaitTest(unittest.TestCase):
         self.assertEqual((r.returncode, self.sleeps()), (0, []))
 
     def test_only_the_local_active_seat0_user_counts(self):
-        for s in ("c2 ram no no seat0 user", "c2 ram yes yes seat0 user", "c2 ram yes no seat1 user",
-                  "c2 ram yes no seat0 greeter"):
+        for s in ("c2 kim no no seat0 user", "c2 kim yes yes seat0 user", "c2 kim yes no seat1 user",
+                  "c2 kim yes no seat0 greeter"):
             with self.subTest(s=s):
                 (self.dir / "calls").unlink(missing_ok=True)
                 r = self.run_script([s], on_for=99)
@@ -91,7 +91,7 @@ class MeetingWaitTest(unittest.TestCase):
         r = self.run_script(["c9 sam no no seat0 user", LOCAL], on_for=1)
         self.assertEqual(r.returncode, 0)
         self.assertEqual(self.sleeps(), ["30"])
-        self.assertIn("--machine=ram@.host", self.calls()[0])
+        self.assertIn("--machine=kim@.host", self.calls()[0])
 
     def test_broken_loginctl_passes(self):
         (self.dir / "loginctl-broken").write_text("")
@@ -111,8 +111,38 @@ class MeetingWaitTest(unittest.TestCase):
         self.assertEqual(len(self.sleeps()), 3)
 
     def test_bad_argument_does_not_block(self):
-        r = self.run_script([LOCAL], on_for=99, args=["--now"])
-        self.assertEqual((r.returncode, self.sleeps()), (0, []))
+        for bad in (["--now"], ["--hours"], ["--hours", "0"], ["--hours", "x"], ["--hours", "-1"], ["--hours", "100"],
+                    ["--hours", "6", "extra"], ["--user", "--now"]):
+            with self.subTest(bad=bad):
+                r = self.run_script([LOCAL], on_for=99, args=bad)
+                self.assertEqual((r.returncode, self.sleeps()), (0, []))
+
+    def test_with_hours_the_job_goes_ahead_although_meeting_mode_stays_on(self):
+        r = self.run_script([LOCAL], on_for=10**6, args=["--hours", "6"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sleeps(), ["30"] * 720, "six hours in steps of 30 seconds")
+        self.assertIn("still on after 6 hours; going ahead", r.stdout)
+
+    def test_with_hours_it_still_passes_as_soon_as_meeting_mode_ends(self):
+        r = self.run_script([LOCAL], on_for=2, args=["--hours", "6"])
+        self.assertEqual((r.returncode, self.sleeps()), (0, ["30"] * 2))
+        self.assertNotIn("going ahead", r.stdout)
+
+    def test_without_hours_nothing_ends_the_wait(self):
+        r = self.run_script([LOCAL], on_for=10**6, limit=1500)
+        self.assertEqual(len(self.sleeps()), 1499, "past six hours and still waiting")
+        self.assertIn("test limit", r.stdout)
+
+    def test_only_the_update_download_has_the_limit(self):
+        gate = SCRIPT.parent / "systemd" / "meeting-gate"
+        update = (gate / "50-nizho-meeting-update.conf").read_text()
+        self.assertIn("ExecStartPre=+/usr/libexec/nizho-meeting-wait --hours 6\n", update)
+        self.assertIn("TimeoutStartSec=infinity", update, "the wait is not a failure of the download")
+        self.assertIn("ExecStartPre=+/usr/libexec/nizho-meeting-wait\n", (gate / "50-nizho-meeting.conf").read_text())
+        containerfile = (SCRIPT.parent.parent / "Containerfile").read_text()
+        self.assertIn("COPY system/systemd/meeting-gate/50-nizho-meeting-update.conf "
+                      "/usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/50-nizho-meeting.conf\n", containerfile)
+        self.assertEqual(containerfile.count("meeting-gate/50-nizho-meeting.conf "), 5, "the other jobs wait as before")
 
 
 if __name__ == "__main__":
