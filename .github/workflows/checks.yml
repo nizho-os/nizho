@@ -7,6 +7,10 @@ on:
       - "system/build/**"
       - "scripts/test-left-out-parts.py"
       - "scripts/test-left-out-issues.py"
+      - "scripts/next-fedora/**"
+      - "scripts/test-next-fedora.py"
+      - "system/kernel/**"
+      - ".github/workflows/next-fedora.yml"
       - "scripts/test-wallpaper-still.py"
       - "system/nizho-wallpaper-still"
       - "scripts/test-dot-wallpaper.py"
@@ -309,6 +313,10 @@ on:
       - "system/build/**"
       - "scripts/test-left-out-parts.py"
       - "scripts/test-left-out-issues.py"
+      - "scripts/next-fedora/**"
+      - "scripts/test-next-fedora.py"
+      - "system/kernel/**"
+      - ".github/workflows/next-fedora.yml"
       - "scripts/test-wallpaper-still.py"
       - "system/nizho-wallpaper-still"
       - "scripts/test-dot-wallpaper.py"
@@ -672,6 +680,8 @@ jobs:
         run: >-
           shellcheck system/build/nizho-part system/build/leave-out.sh system/build/check-dot-imports system/build/fedora-changes desktop/crystal-dock/build-rpm.sh
           && python3 -I scripts/test-left-out-parts.py && python3 -I scripts/test-left-out-issues.py
+      - name: Test what must work on this Fedora and the next one, and the weekly trial build
+        run: shellcheck scripts/next-fedora/go-on.sh && python3 -I scripts/test-next-fedora.py
       - name: Test the still wallpaper of a version without the moving one
         run: shellcheck system/nizho-wallpaper-still && python3 -I scripts/test-wallpaper-still.py
       - name: Test that the repository layout matches what the image build copies

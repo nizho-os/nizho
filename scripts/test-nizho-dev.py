@@ -140,6 +140,7 @@ class Env:
         env = {"PATH": f"{self.bin}:{self.hostbin}", "HOME": str(self.home), "FAKE_LOG": str(self.log),
                "FAKE_DIR": str(self.dir), "NIZHO_DEV_FREE_BYTES": str(50 * 1024 ** 3),
                "NIZHO_DEV_CONTAINER_MARKS": str(self.dir / "no-such-file"),
+               "NIZHO_DEV_OS_RELEASE": str(self.dir / "os-release"),
                # Stands for the root helper being there; it is only looked at.
                "NIZHO_DEV_SYSTEM_HELPER": "/bin/sh"}
         env.update(self.extra)
@@ -163,6 +164,15 @@ class SetupTest(unittest.TestCase):
         result = self.env.run("setup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(" ".join(CREATE), self.env.calls())
+
+    def test_a_new_container_has_the_release_of_the_system(self):
+        for text, want in (("ID=fedora\nVERSION_ID=45\n", "45"), ('ID="fedora"\nVERSION_ID="46"\n', "46"),
+                           ("ID=fedora\nVERSION_ID=rawhide\n", "44"), ("ID=other\nVERSION_ID=12\n", "44")):
+            with self.subTest(text=text):
+                env = Env(self)
+                (env.dir / "os-release").write_text(text)
+                self.assertEqual(env.run("setup").returncode, 0)
+                self.assertIn(" ".join(CREATE)[:-2] + want, env.calls())
 
     def test_installs_git_inside_the_container_only(self):
         self.env.run("setup")

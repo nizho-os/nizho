@@ -684,6 +684,12 @@ RUN useradd -m -s /bin/bash nizhosetup && passwd -l nizhosetup && \
     touch /home/nizhosetup/.hushlogin && \
     chown nizhosetup:nizhosetup /home/nizhosetup/.hushlogin
 COPY --chown=nizhosetup:nizhosetup --chmod=644 system/nizho-setup-profile /home/nizhosetup/.bash_profile
+# From Fedora 45 on, kmscon takes tty1 instead of getty, and the sign-in above would never happen. On 44 this changes nothing.
+RUN printf 'disable kmsconvt@.service\nenable getty@.service\n' > /usr/lib/systemd/system-preset/10-nizho-text-console.preset && \
+    if [ -e /usr/lib/systemd/system/kmsconvt@.service ]; then systemctl disable kmsconvt@.service; fi && \
+    systemctl enable getty@.service && \
+    [ -L /etc/systemd/system/getty.target.wants/getty@tty1.service ] && \
+    [ ! -L /etc/systemd/system/getty.target.wants/kmsconvt@tty1.service ]
 
 # Nizho default wallpapers. The green desktop defaults are the emerald ribbon pictures (desktop/wallpapers/ribbon-*.png),
 # one per screen shape so Plasma shows the closest (desktop/wallpapers/make-ribbon.sh). Both show the same ribbon at

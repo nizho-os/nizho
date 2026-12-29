@@ -37,6 +37,13 @@ The parts, their names and what people have instead are in [`system/build/parts.
 
 People get their choice back with the part: the Ribbon dock, the moving wallpaper, the swipes and the widgets.
 
+## The next Fedora
+
+The workflow **Next Fedora** builds the image on the coming Fedora releases every week and publishes nothing. It uses a copy of
+the Containerfile in which a failed step does not end the build (`scripts/next-fedora/`). The summary lists every step
+that would stop the real image, with its line, and the parts that were left out. Repair from the top: a later one can be the
+result of an earlier one. The run is red when a step failed, and green when only parts were left out.
+
 ## Try it
 
 **Actions > Image > Run workflow** on a `test/` branch, with `break_parts` set to one or more ids (`dock wheel`) or

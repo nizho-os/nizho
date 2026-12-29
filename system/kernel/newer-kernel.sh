@@ -22,7 +22,8 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-key=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-$fedora-primary
+key=/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-$fedora-primary    # from Fedora 45 on
+[ -e "$key" ] || key=/etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-$fedora-primary
 rpmkeys --dbpath "$tmp/keys" --import "$key"
 mkdir -m 700 "$tmp/gpg"
 keyid=$(GNUPGHOME=$tmp/gpg gpg --show-keys --with-colons "$key" | awk -F: '$1 == "pub" { print tolower(substr($5, 9)); exit }')
@@ -40,7 +41,8 @@ done
 export KERNEL_INSTALL_BYPASS=1
 rpm -e --nodeps "${names[@]}"
 rm -rf "/usr/lib/modules/$have.x86_64"
-rpm -i "$tmp"/*.rpm
+# Each signature was checked above. From Fedora 45 on rpm would also ask for the other release's key in its own list.
+rpm --nosignature -i "$tmp"/*.rpm
 # The package also writes to /boot. The image keeps /boot empty: anything there makes
 # systemd mount the EFI partition at /efi, which does not exist, and efi.automount fails.
 find /boot -mindepth 1 -maxdepth 1 -name "*$version-$release*" -delete

@@ -15,7 +15,7 @@ change it. System updates come through System Updates.
 ## The developer container
 
 `nizho-dev` makes one distrobox container named `nizho-dev`, in your account, from
-`registry.fedoraproject.org/fedora-toolbox:44`. Nothing in it touches the system image.
+`registry.fedoraproject.org/fedora-toolbox`, with the same Fedora release as the system. Nothing in it touches the system image.
 
 It shares your home folder and network. It is not a sandbox: programs in it, and the install scripts of
 packages you add, can read and change what your account can.

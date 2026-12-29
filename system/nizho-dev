@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 
 NAME = "nizho-dev"
-IMAGE = "registry.fedoraproject.org/fedora-toolbox:44"
+IMAGE = "registry.fedoraproject.org/fedora-toolbox:"    # and the Fedora release of the system
 MIN_FREE_BYTES = 4 * 1024 ** 3
 CONTAINER_MARKS = ("/run/.containerenv", "/run/.toolboxenv")
 STAGES = ("image", "create", "packages", "export", "done")
@@ -236,8 +236,19 @@ class Context:
         # There while the python language is installed; system/profile.d/nizho-python.sh looks for it.
         self.python_mark = self.state_file.parent / "python-in-container"
         self.storage = self.home / ".local" / "share" / "containers"
+        self.os_release = Path(env.get("NIZHO_DEV_OS_RELEASE", "/usr/lib/os-release"))
         self.child = None
         self.lines = []
+
+    def image(self):
+        """The container has the same Fedora release as the system; one that exists already stays as it is."""
+        try:
+            text = self.os_release.read_text()
+        except OSError:
+            text = ""
+        found = re.search(r"^VERSION_ID=([\"']?)([0-9]+)\1$", text, re.M)
+        fedora = re.search(r"^ID=([\"']?)fedora\1$", text, re.M)
+        return IMAGE + (found.group(2) if found and fedora else "44")
 
     # -- output
     def say(self, stage, key=None, text=None):
@@ -502,7 +513,7 @@ def cmd_setup(ctx, args):
         if have < ctx.min_free:
             raise Fail(TEXT["space"].format(need=human(ctx.min_free), have=human(have)))
         ctx.say("image")
-        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", IMAGE])
+        code, _ = ctx.run([ctx.distrobox, "create", "--yes", "--no-entry", "--name", NAME, "--image", ctx.image()])
         if code != 0:
             raise Fail(TEXT["create_failed"])
         ctx.say("create")

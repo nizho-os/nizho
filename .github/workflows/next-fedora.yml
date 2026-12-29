@@ -2,9 +2,10 @@ name: Next Fedora
 
 # Early warning only. Builds the Nizho image on the next Fedora releases (45 and the
 # rawhide-based 46 tag) so a break shows up weeks before a rebase is needed.
-# Nothing is pushed or signed, and no secrets are used.
-# A part of ours that does not fit the next Fedora is left out and the build goes on (docs/LEFT-OUT-PARTS.md), so a green
-# run does not mean that all of Nizho fits: the summary lists what is missing.
+# Nothing is published or signed, and no secrets are used.
+# The build goes through every step and the summary lists each one that failed (scripts/next-fedora/next_fedora.py makes the
+# copy of the Containerfile that does so). The run is red when a step failed that would stop the real image. A part of
+# ours that does not fit is left out as in the real image (docs/LEFT-OUT-PARTS.md); the summary lists it and the run stays green.
 
 on:
   schedule:
@@ -27,6 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         v: [45, 46]
+    env:
+      RELEASE: ${{ matrix.v }}
     steps:
       - name: Make room (the image is about 12 GB)
         run: |
@@ -36,25 +39,26 @@ jobs:
           df -h / /mnt
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (v4.4.0)
+        with:
+          persist-credentials: false
 
+      - name: Make the Containerfile that goes on after a failed step
+        run: python3 -I scripts/next-fedora/next_fedora.py copy "$RELEASE" "$RUNNER_TEMP/Containerfile"
+
+      - name: Get the build images
+        run: sudo bash scripts/pull-bases.sh "$RUNNER_TEMP/Containerfile"
+
+      # "--format docker": without it podman ignores SHELL, and the first failed step ends the build. The summary step
+      # turns the run red, so it always gets its turn.
       - name: Build
         id: build
         run: |
-          sudo podman build --pull=newer \
-            --build-arg FEDORA_VERSION=${{ matrix.v }} \
-            -t localhost/nizho:next-${{ matrix.v }} .
+          sudo timeout --kill-after=60 270m podman build --pull=missing --format docker \
+            -f "$RUNNER_TEMP/Containerfile" -t "localhost/nizho:next-$RELEASE" . 2>&1 | tee "$RUNNER_TEMP/build.log" && code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Summary
         if: always()
         env:
-          RESULT: ${{ steps.build.outcome }}
-        run: |
-          if [ "$RESULT" = success ]; then
-            sudo podman run --rm --network=none localhost/nizho:next-${{ matrix.v }} cat /usr/share/nizho/left-out.tsv > "$RUNNER_TEMP/left-out.tsv" &&
-              python3 -I scripts/release/left_out.py summary "$RUNNER_TEMP/left-out.tsv"
-          fi
-          {
-            echo "### Fedora ${{ matrix.v }}: build $RESULT"
-            echo
-            echo "Build only. Nothing was pushed, signed or booted, so a passing build does not show the image works on that release."
-          } >> "$GITHUB_STEP_SUMMARY"
+          CODE: ${{ steps.build.outputs.code }}
+        run: python3 -I scripts/next-fedora/next_fedora.py report "$RELEASE" "$RUNNER_TEMP/build.log" "$CODE"
