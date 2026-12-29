@@ -20,4 +20,6 @@ if [ "$(tty)" = /dev/tty1 ] && [ ! -e /var/lib/nizho-firstboot-done ]; then
     mv -f "$NIZHO_SETUP_KEYBOARD_FILE" "$NIZHO_SETUP_KEYBOARD_FILE.now" || break
     nizho_keyboard "$(head -n 1 "$NIZHO_SETUP_KEYBOARD_FILE.now")"
   done
+  # Setup restarts the computer itself. When it ended before it could, this does it.
+  [ ! -e /var/lib/nizho-firstboot-done ] || systemctl reboot
 fi

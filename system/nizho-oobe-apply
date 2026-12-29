@@ -207,6 +207,10 @@ elif [ -n "$partial_user" ] && [ "$partial_user" != "$user" ] && id -u "$partial
     # Another account is half set up. Making a second one would leave it behind.
     echo "nizho-oobe-apply: setup stopped earlier while creating the account '$partial_user'; use that username to continue" >&2
     exit 2
+elif getent group "$user" >/dev/null; then
+    # A new account gets a group of its own name, and useradd stops at one that is there.
+    echo "nizho-oobe-apply: the system uses the name '$user' itself; choose another username" >&2
+    exit 2
 fi
 
 # Password arrives on stdin so it never appears in argv / process list.
@@ -232,9 +236,18 @@ if [ "$resume" = 0 ]; then
     fi
 else
     echo "nizho-oobe-apply: continuing the interrupted setup of the account '$user'" >&2
+    # useradd itself may have been interrupted, before the group or the home folder.
+    usermod -aG wheel "$user"
+    [ -d "/home/$user" ] || mkhomedir_helper "$user"
 fi
-printf '%s:%s\n' "$user" "$pass" | chpasswd
+# Looked at again: with a password that was not saved nobody can sign in, and setup does not come a second time.
+saved=0
+printf '%s:%s\n' "$user" "$pass" | chpasswd || saved=$?
 unset pass
+if [ "$saved" != 0 ] || [[ "$(getent shadow "$user" | cut -d: -f2)" != \$* ]]; then
+    echo "nizho-oobe-apply: the password could not be saved" >&2
+    exit 1
+fi
 
 # The new account can already log in. Never follow its .config links as root.
 # Apply this user-owned preference with that account's permissions instead.

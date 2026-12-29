@@ -94,26 +94,36 @@ fn apply_args(user: &str, autologin: bool, dark: bool, host: &str,
 
 fn create_account(user: &str, pass: &str, autologin: bool, dark: bool, host: &str,
                   dev: Option<(String, String, String)>, zone: &str, accent: &str, locale: &str, keyboard: &str,
-                  phone: bool, typing: &str) -> Result<(), String> {
+                  phone: bool, typing: &str) -> Result<Vec<String>, String> {
+    let mut sudo = std::process::Command::new("sudo");
+    sudo.args(apply_args(user, autologin, dark, host, dev, zone, accent, locale, keyboard, phone, typing));
+    run_helper(&mut sudo, pass)
+}
+
+/// Runs the helper. Ok: what it could not set, in its own words. Err: why there is no account.
+fn run_helper(helper: &mut std::process::Command, pass: &str) -> Result<Vec<String>, String> {
     use std::io::Write;
-    let args = apply_args(user, autologin, dark, host, dev, zone, accent, locale, keyboard, phone, typing);
-    let mut child = std::process::Command::new("sudo")
-        .args(&args)
+    // A file, not a pipe: a program that the helper leaves running would keep a pipe open, and setup would wait for it.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+    let words = dir.join(format!("nizho-setup-words-{}", std::process::id()));
+    let mut child = helper
         .stdin(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&words).map_err(|e| format!("{}: {e}", words.display()))?)
         .spawn()
         .map_err(|e| format!("sudo nizho-oobe-apply: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("apply: no stdin")?
-        .write_all(format!("{pass}\n").as_bytes())
-        .map_err(|e| format!("apply write: {e}"))?;
-    let st = child.wait().map_err(|e| format!("apply wait: {e}"))?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err(format!("account setup failed ({st})"))
+    // A helper that refuses ends without reading this. What it said counts then, not the closed pipe.
+    let written = child.stdin.take().ok_or("apply: no stdin")?.write_all(format!("{pass}\n").as_bytes());
+    let status = child.wait().map_err(|e| format!("apply wait: {e}"))?;
+    let said = String::from_utf8_lossy(&std::fs::read(&words).unwrap_or_default()).into_owned();
+    let _ = std::fs::remove_file(&words);
+    eprint!("{said}");
+    let (warnings, reasons): (Vec<&str>, Vec<&str>) =
+        said.lines().filter_map(|l| l.strip_prefix("nizho-oobe-apply: ")).partition(|l| l.starts_with("warning: "));
+    if !status.success() {
+        return Err(reasons.last().map_or_else(|| format!("account setup failed ({status})"), |r| r.to_string()));
     }
+    written.map_err(|e| format!("apply write: {e}"))?;
+    Ok(warnings.iter().map(|w| w.trim_start_matches("warning: ").to_string()).collect())
 }
 
 fn valid_username(u: &str) -> bool {
@@ -760,6 +770,9 @@ fn build_ui(app: &adw::Application) {
     let bye_sub = gtk4::Label::new(Some("Restarting. If you chose a disk PIN or passphrase, type it once more."));
     bye_sub.add_css_class("oobe-hint");
     bye_sub.add_css_class("oobe-fade");
+    bye_sub.set_wrap(true);
+    bye_sub.set_max_width_chars(60);
+    bye_sub.set_justify(gtk4::Justification::Center);
     let bye_box = gtk4::Box::new(gtk4::Orientation::Vertical, 40);
     bye_box.set_valign(gtk4::Align::Center);
     bye_box.set_halign(gtk4::Align::Center);
@@ -1646,21 +1659,27 @@ fn build_ui(app: &adw::Application) {
         move |msg: &str| { err.set_text(msg); err.set_visible(true); announce(&err, msg); }
     };
 
-    let finish: Rc<dyn Fn(String)> = {
+    let finish: Rc<dyn Fn(String, Vec<String>)> = {
         let (root, bye_lbl, bye_sub, app) = (root.clone(), bye_lbl.clone(), bye_sub.clone(), app.clone());
         let reboot = preview.is_none();
-        Rc::new(move |user: String| {
+        Rc::new(move |user: String, problems: Vec<String>| {
             root.set_visible_child_name("bye");
+            if !problems.is_empty() {
+                bye_sub.set_text(&format!("Restarting into your desktop…\n\nThis did not work: {}.", problems.join("; ")));
+            }
+            let read = if problems.is_empty() { 2600 } else { 12000 };
             let (bye_sub, app) = (bye_sub.clone(), app.clone());
             let l = bye_lbl.clone();
             glib::timeout_add_local_once(Duration::from_millis(700), move || {
                 decode_out(&l, &format!("hello {user}"), move || {
                     bye_sub.add_css_class("in");
                     if reboot {
-                        let app = app.clone();
-                        glib::timeout_add_local_once(Duration::from_millis(2600), move || {
-                            let _ = std::process::Command::new("systemctl").arg("reboot").spawn();
-                            app.quit();
+                        let (app, bye_sub) = (app.clone(), bye_sub.clone());
+                        glib::timeout_add_local_once(Duration::from_millis(read), move || {
+                            match std::process::Command::new("systemctl").arg("reboot").status() {
+                                Ok(s) if s.success() => app.quit(),
+                                _ => bye_sub.set_text("The computer could not be restarted. Hold the power button to turn it off, then turn it on again."),
+                            }
                         });
                     }
                 });
@@ -1693,6 +1712,8 @@ fn build_ui(app: &adw::Application) {
             "password" => {
                 let (p, c) = (pass_entry.text().to_string(), conf_entry.text().to_string());
                 if p.chars().count() < 8 { fail("Use at least 8 characters.") }
+                // Pasted with a line break: only its first line would be saved.
+                else if p.chars().any(char::is_control) { fail("Leave out line breaks and tabs.") }
                 else if p != c { fail("The passwords don't match.") }
                 else { retype.set(false); show(5) }
             }
@@ -1762,14 +1783,14 @@ fn build_ui(app: &adw::Application) {
                 let (show, busy, fail, finish) = (show.clone(), busy.clone(), fail.clone(), finish.clone());
                 glib::spawn_future_local(async move {
                     let res = if preview {
-                        Ok(())
+                        Ok(Vec::new())
                     } else {
                         gio::spawn_blocking(move || create_account(&u, &p, autologin, d, &host, dev, &zone, accent, &locale, &keyboard, phone, typing))
                             .await
                             .unwrap_or_else(|_| Err("account helper crashed".into()))
                     };
                     match res {
-                        Ok(()) => finish(user),
+                        Ok(problems) => finish(user, problems),
                         Err(e) => {
                             busy.set(false);
                             show(if no_wheel { 9 } else { 10 });
@@ -1911,7 +1932,7 @@ fn build_ui(app: &adw::Application) {
         }
         Some("bye") => {
             root.set_transition_duration(0);
-            finish("ram".into());
+            finish("ram".into(), Vec::new());
         }
         Some(pg) => {
             root.set_transition_duration(0);
@@ -2042,6 +2063,29 @@ mod freshness_tests {
         for (last, now) in [(0, 100), (101, 100), (100, 190), (100, 1000)] {
             assert!(!super::fresh_privacy_check(last, now));
         }
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    fn says(script: &str) -> Result<Vec<String>, String> {
+        super::run_helper(std::process::Command::new("sh").args(["-c", script]), "a password")
+    }
+
+    #[test]
+    fn what_the_helper_says_reaches_the_person() {
+        assert_eq!(says("read -r p; [ \"$p\" = 'a password' ]"), Ok(vec![]));
+        assert_eq!(
+            says("cat >/dev/null; echo 'nizho-oobe-apply: warning: could not set the time zone' >&2; echo other >&2"),
+            Ok(vec!["could not set the time zone".to_string()])
+        );
+        // The last reason counts, and a helper that ends before it read the password is not a broken pipe.
+        assert_eq!(says("echo 'nizho-oobe-apply: account already exists; choose a new username' >&2; exit 2").unwrap_err(), "account already exists; choose a new username");
+        assert_eq!(says("cat >/dev/null; echo 'nizho-oobe-apply: warning: x' >&2; exit 3").unwrap_err(), "account setup failed (exit status: 3)");
+        // A program that the helper leaves running does not hold setup up.
+        let start = std::time::Instant::now();
+        assert_eq!(says("cat >/dev/null; sleep 20 & exit 0"), Ok(vec![]));
+        assert!(start.elapsed().as_secs() < 5);
     }
 }
 
@@ -2285,6 +2329,9 @@ mod keyboard_page_tests {
         assert!(s.all::<gtk4::Entry>().iter().any(|e| e.text() == "ann"));
         s.press("Continue");
         assert!(s.says("Step 5 of 11") && !s.says("The keyboard changed, so type your password again."));
+        for f in s.fields() { f.set_text("azerty99\nmore") }
+        s.press("Continue");
+        assert!(s.says("Step 5 of 11") && s.says("Leave out line breaks and tabs."));
         for f in s.fields() { f.set_text("azerty99") }
 
         // Back to the keyboard page, another layout: the password is empty and the reason is said.

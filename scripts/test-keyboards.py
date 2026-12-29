@@ -140,7 +140,8 @@ class Start(unittest.TestCase):
         (self.dir / "bin/cage").write_text("#!/bin/bash\n" + cage)
         (self.dir / "bin/tty").write_text("#!/bin/sh\necho /dev/tty1\n")
         (self.dir / "bin/sleep").write_text("#!/bin/sh\necho sleep >> $DIR/log\n")
-        for name in ("cage", "tty", "sleep"):
+        (self.dir / "bin/systemctl").write_text("#!/bin/sh\necho systemctl $* >> $DIR/log\n")
+        for name in ("cage", "tty", "sleep", "systemctl"):
             (self.dir / "bin" / name).chmod(0o755)
         (self.dir / "bin/sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> $DIR/log\n")
         (self.dir / "bin/sudo").chmod(0o755)
@@ -185,6 +186,11 @@ exit 0
 exit 1
 ''', SETUP)
         self.assertEqual(log, ["run none", "run none", "-n /usr/libexec/nizho-firstboot"])
+        # One that dies when the account is ready: the computer restarts, instead of a command line that nobody asked for.
+        (self.dir / "log").unlink()
+        log = self.live("touch $DIR/nizho-firstboot-done\nexit 1\n", SETUP)
+        self.assertEqual(log, ["-n /usr/libexec/nizho-firstboot", "systemctl reboot"])
+        (self.dir / "nizho-firstboot-done").unlink()
 
     def test_the_text_setup_gives_the_sign_in_the_keyboard_the_password_was_typed_with(self):
         text = (ROOT / "system/nizho-firstboot").read_text()

@@ -192,10 +192,11 @@ while true; do
             "   ${D}Minimum 8 characters${E}" ""
     fi
     [[ -n "$err" ]] && printf "\n   ${R}! %s${E}\n" "$err" || printf "\n"
-    printf "   Password  > "; read -rsp "" password; printf "\n"
+    # IFS=: a space at its start or end belongs to a password.
+    printf "   Password  > "; IFS= read -rsp "" password; printf "\n"
     if [[ -z "$password" ]]; then err="password cannot be empty"; continue; fi
     if [[ ${#password} -lt 8 ]]; then err="password must be at least 8 characters"; continue; fi
-    printf "   Confirm   > "; read -rsp "" confirm; printf "\n"
+    printf "   Confirm   > "; IFS= read -rsp "" confirm; printf "\n"
     [[ "$password" == "$confirm" ]] && { err=""; break; }
     err="passwords do not match -- try again"
 done
@@ -298,12 +299,17 @@ fi
 configure_account() {
     printf '%s\n' "$password" | /usr/libexec/nizho-oobe-apply "$username" "$autologin" dark nizho "" "" "" "" green "" "$keyboard"
 }
-if ! spin "Creating account and configuring desktop" configure_account; then
+problems=$(mktemp)
+if ! spin "Creating account and configuring desktop" configure_account 2>"$problems"; then
     unset password confirm
+    printf '\n'
+    sed 's/^nizho-oobe-apply: /   /' "$problems"
     printf '\n   Setup failed. The first-run flow has not completed.\n'
     printf '   If setup stopped after making your account, use the same username to continue.\n'
     printf '   If the username belongs to another account, choose a new one.\n'
-    exit 1
+    printf '\n   Press Enter to start again. '
+    read -r _ || exit 1
+    exec "$0"
 fi
 unset password confirm
 
@@ -331,6 +337,13 @@ else
         "   Ctrl+Alt+T  terminal" \
         "   Meta+/      all shortcuts" ""
 fi
-printf '\n   %sRebooting into your desktop in 5 seconds...%s\n\n' "$Y" "$E"
-sleep 5
+if grep -q 'warning: ' "$problems"; then
+    printf '\n   This did not work:\n'
+    sed -n 's/^nizho-oobe-apply: warning: /     /p' "$problems"
+    printf '\n   Press Enter to restart into your desktop. '
+    read -r _
+else
+    printf '\n   %sRebooting into your desktop in 5 seconds...%s\n\n' "$Y" "$E"
+    sleep 5
+fi
 systemctl reboot

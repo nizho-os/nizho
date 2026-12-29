@@ -205,6 +205,7 @@ on:
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
       - "scripts/test-installer-run.py"
+      - "scripts/test-text-setup.py"
       - "scripts/live-iso/**"
       - "nizho-install/**"
       - "scripts/test-start-menu.py"
@@ -496,6 +497,7 @@ on:
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
       - "scripts/test-installer-run.py"
+      - "scripts/test-text-setup.py"
       - "scripts/live-iso/**"
       - "nizho-install/**"
       - "scripts/test-start-menu.py"
@@ -816,6 +818,8 @@ jobs:
           sudo apt-get install -y bubblewrap
           cargo build --locked --manifest-path nizho-install/Cargo.toml
           sudo python3 -I scripts/test-installer-run.py
+      - name: Go through the text setup on a made-up console
+        run: sudo python3 -I scripts/test-text-setup.py
       - name: Test shared privacy states and tray
         run: cargo test --locked --manifest-path nizho-shell/Cargo.toml -p nizho-shell-common -p nizho-privacy-tray
 

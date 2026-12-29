@@ -6,8 +6,10 @@ Run: python3 scripts/test-oobe-apply.py
 """
 
 import fcntl
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -23,6 +25,16 @@ with (root / 'calls').open('a') as log:
     log.write(json.dumps([name, *sys.argv[1:]]) + '\n')
 if name == os.environ.get('OOBE_TEST_FAIL'):
     sys.exit(1)
+if os.environ.get('OOBE_TEST_KILL'):
+    # The helper and everything it started die at this call, as when the power goes.
+    turn = root / 'turn'
+    turn.write_text(str(int(turn.read_text()) + 1 if turn.exists() else 1))
+    if turn.read_text() == os.environ['OOBE_TEST_KILL']:
+        os.killpg(0, 9)
+if name == os.environ.get('OOBE_TEST_LIE'):
+    sys.exit(0)
+if name in ('mkdir', 'mv', 'rm', 'touch'):
+    os.execv('/usr/bin/' + name, sys.argv)
 if name == 'id':
     user = sys.argv[-1]
     existing = {'root', 'nizhosetup', 'daemon'}
@@ -34,8 +46,15 @@ if name == 'useradd':
         seen.write(marker.read_text() if marker.exists() else 'absent\n')
     with (root / 'accounts').open('a') as accounts:
         accounts.write(sys.argv[-1] + '\n')
+    (root / 'home' / sys.argv[-1]).mkdir(parents=True, exist_ok=True)
+if name == 'mkhomedir_helper':
+    (root / 'home' / sys.argv[1]).mkdir(parents=True)
 if name == 'chpasswd':
     (root / 'password-input').write_text(sys.stdin.read())
+if name == 'getent' and sys.argv[1] == 'group':
+    sys.exit(0 if sys.argv[2] in ('wheel', 'video', 'users') else 2)
+if name == 'getent' and sys.argv[1] == 'shadow':
+    print(f"{sys.argv[2]}:{'$y$j9T$x' if (root / 'password-input').exists() else '!'}:20000::::::")
 if name == 'runuser':
     assert sys.argv[1] == '-u' and sys.argv[3] == '--'
     assert sys.argv[2] in (root / 'accounts').read_text().splitlines()
@@ -80,7 +99,7 @@ class ApplyTests(unittest.TestCase):
             source = source.replace(prefix, str(self.root) + prefix)
         self.helper = self.root / 'helper'
         self.helper.write_text(source)
-        for name in ('id', 'useradd', 'chpasswd', 'chown', 'systemctl', 'runuser', 'vara', 'git', 'timedatectl', 'localectl', 'kwriteconfig6'):
+        for name in ('id', 'useradd', 'chpasswd', 'chown', 'systemctl', 'runuser', 'vara', 'git', 'timedatectl', 'localectl', 'kwriteconfig6', 'getent', 'usermod', 'mkhomedir_helper'):
             command = self.root / 'bin' / name
             command.write_text(MOCK_COMMAND)
             command.chmod(0o755)
@@ -123,7 +142,7 @@ class ApplyTests(unittest.TestCase):
             args.append(typing)
         return subprocess.run(
             args, input=password,
-            text=True, capture_output=True, env=self.env, timeout=5,
+            text=True, capture_output=True, env=self.env, timeout=20, start_new_session=True,
         )
 
     def assert_no_account_changes(self):
@@ -296,6 +315,74 @@ class ApplyTests(unittest.TestCase):
         # The login screen's accent is put back to the chosen green (no theme copies any more).
         sddm = [c for c in self.written_settings() if any(a.endswith('var/lib/sddm/.config/kdeglobals') for a in c)]
         self.assertEqual(sddm[-2][-1], '77,180,145', sddm)
+
+    def test_killed_at_every_step_and_continued(self):
+        def run():
+            self.setUp()
+            for name in ('mkdir', 'mv', 'rm', 'touch'):
+                shutil.copy(self.root / 'bin/id', self.root / 'bin' / name)
+        choices = dict(dev=('git', 'Alice', 'alice@example.com'), zone='Europe/Berlin', locale='de_DE.UTF-8', keyboard='de', phone='yes', typing='ta-sound', host='laptop')
+        run()
+        self.assertEqual(self.run_helper(**choices).returncode, 0)
+        whole = self.after_setup()
+        calls = [json.loads(line)[0] for line in (self.root / 'calls').read_text().splitlines()]
+        self.assertGreater(len(calls), 40)
+        # Of several calls of one tool behind each other only the first: the others are the same step.
+        for n in [i + 1 for i, name in enumerate(calls) if i == 0 or calls[i - 1] != name]:
+            with self.subTest(call=n):
+                run()
+                self.env['OOBE_TEST_KILL'] = str(n)
+                self.assertEqual(self.run_helper(password='first-password\n', **choices).returncode, -9)
+                self.env.pop('OOBE_TEST_KILL')
+                if not (self.root / 'var/lib/nizho-firstboot-done').exists():
+                    self.assertTrue(self.sudo_rule().exists(), 'setup cannot be started again')
+                    result = self.run_helper(password='second-password\n', **choices)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((self.root / 'password-input').read_text(), 'alice:second-password\n')
+                self.assertEqual(self.after_setup(), whole)
+
+    def after_setup(self):
+        """What setup leaves behind that a person or the next start meets."""
+        # A continued setup writes the login theme also when it is the default one.
+        default = {'etc/sddm.conf.d/30-nizho-theme.conf': '[Theme]\nCurrent=nizho\n'}
+        return default | {str(p.relative_to(self.root)): p.read_text() for top in ('home', 'etc/sddm.conf.d', 'etc/nizhod', 'accounts')
+                for p in sorted([self.root / top, *(self.root / top).rglob('*')]) if p.is_file()}
+
+    def test_a_continued_account_is_whole(self):
+        # The power went while useradd worked: the account is there, without its group and its folder.
+        (self.root / 'accounts').write_text('alice\n')
+        self.marker().write_text('alice\n')
+        result = self.run_helper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls_to('usermod'), [['usermod', '-aG', 'wheel', 'alice']])
+        self.assertEqual(self.calls_to('mkhomedir_helper'), [['mkhomedir_helper', 'alice']])
+
+    def test_a_password_that_was_not_saved_does_not_end_setup(self):
+        for how in ('OOBE_TEST_LIE', 'OOBE_TEST_FAIL'):
+            with self.subTest(how):
+                self.setUp()
+                self.env[how] = 'chpasswd'
+                result = self.run_helper()
+                self.assertNotEqual(result.returncode, 0, 'nobody could sign in, and setup would not come again')
+                self.assertIn('the password could not be saved', result.stderr)
+                self.assertTrue(self.sudo_rule().exists())
+
+    def test_a_continued_account_with_a_password_that_was_not_saved_does_not_end_setup(self):
+        self.env['OOBE_TEST_FAIL'] = 'runuser'
+        self.assertNotEqual(self.run_helper(password='first-password\n').returncode, 0)
+        # The first password is saved. Its hash says nothing about the second one.
+        self.env['OOBE_TEST_FAIL'] = 'chpasswd'
+        result = self.run_helper(password='second-password\n')
+        self.assertNotEqual(result.returncode, 0, 'the password that was typed last does not open the account')
+        self.assertIn('the password could not be saved', result.stderr)
+        self.assertTrue(self.sudo_rule().exists())
+        self.assertFalse((self.root / 'var/lib/nizho-firstboot-done').exists())
+
+    def test_a_name_that_a_group_has_is_refused_with_the_reason(self):
+        result = self.run_helper(user='video')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('choose another username', result.stderr)
+        self.assert_no_account_changes()
 
     def test_a_marker_for_another_half_made_account_refuses(self):
         (self.root / 'accounts').write_text('bob\n')
