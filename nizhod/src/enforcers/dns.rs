@@ -22,6 +22,10 @@ const EXCEPTIONS_ROUTED: &str = "/etc/systemd/resolved.conf.d/.nizhod-exceptions
 /// again and again.
 const RESTART_GAP: Duration = Duration::from_secs(600);
 
+/// A network whose announced domains come back a third time within this time is told off in
+/// NetworkManager as well (`drop_announced`).
+const ANNOUNCED_AGAIN: Duration = Duration::from_secs(60);
+
 type EventLog = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
 
 pub struct DnsEnforcer {
@@ -57,6 +61,8 @@ pub struct DnsEnforcer {
     typed_tried: Mutex<BTreeMap<String, (Vec<String>, Instant)>>,
     /// The status the last check ended with.
     last_status: Mutex<Option<DnsStatus>>,
+    /// When a network's announced domains were taken off its link (`drop_announced`), by device.
+    dropped: Mutex<BTreeMap<String, Vec<Instant>>>,
     own_test: Arc<Mutex<OwnServerTest>>,
     /// What an earlier check of this run saw in use on a network the person made a choice for, by device: what
     /// it should be, and the state of NetworkManager's running connection then (`applied_version`).
@@ -115,7 +121,14 @@ impl ExceptionTracker {
 struct PauseTracker {
     active: BTreeSet<String>,
     full: BTreeMap<String, (u8, Instant)>,
+    /// Since when each connection has been paused, as far as this run has seen.
+    since: BTreeMap<String, Instant>,
 }
+
+/// A pause ends after this time at the latest. Without it a network that never lets the check for the
+/// internet through would keep encrypted DNS off for as long as the computer is connected, also after the
+/// sign-in. The words on the screen say 30 minutes (`Row::Paused`, `portal_offer`).
+const PAUSE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// Two "full access" checks closer together than this count as one: a reconcile
 /// can ask for the status twice within a moment.
@@ -144,9 +157,15 @@ impl PauseTracker {
         events
     }
 
-    /// Forgets the counts of connections that are no longer paused.
-    fn keep(&mut self, paused: &BTreeMap<String, String>) {
+    /// Forgets the counts of connections that are no longer paused, and notes the start of new pauses.
+    fn keep(&mut self, paused: &BTreeMap<String, String>, at: Instant) {
         self.full.retain(|name, _| paused.contains_key(name));
+        self.since.retain(|name, _| paused.contains_key(name));
+        for name in paused.keys() { self.since.entry(name.clone()).or_insert(at); }
+    }
+
+    fn too_long(&self, conn: &str, at: Instant) -> bool {
+        self.since.get(conn).is_some_and(|t| at.saturating_duration_since(*t) >= PAUSE_LIMIT)
     }
 
     /// Feed one reading for a paused connection's device: `full` is whether it
@@ -631,6 +650,7 @@ impl DnsEnforcer {
             typed_set: Mutex::new(BTreeMap::new()),
             typed_tried: Mutex::new(BTreeMap::new()),
             last_status: Mutex::new(None),
+            dropped: Mutex::default(),
             own_test: Arc::default(),
             seen: Mutex::default(),
             file_seen: std::sync::atomic::AtomicBool::new(false),
@@ -723,17 +743,27 @@ impl DnsEnforcer {
     /// While a pause is active: after two checks in a row in which the paused
     /// device itself has full internet access (IPv4 or IPv6), turn encrypted DNS
     /// back on for that connection.
+    ///
+    /// After `PAUSE_LIMIT` this happens without that report: the network decides whether it comes.
     async fn lift_pause_when_online(&self, nmcli: &str, paused: &BTreeMap<String, String>) {
-        self.pauses.lock().unwrap_or_else(|p| p.into_inner()).keep(paused);
+        self.lift_pause_at(nmcli, paused, Instant::now()).await;
+    }
+
+    async fn lift_pause_at(&self, nmcli: &str, paused: &BTreeMap<String, String>, at: Instant) {
+        self.pauses.lock().unwrap_or_else(|p| p.into_inner()).keep(paused, at);
         for (conn, dev) in paused {
             let full = self.probe.device_connectivity(dev).await
                 .is_some_and(|(ip4, ip6)| ip4 == NM_CONNECTIVITY_FULL || ip6 == NM_CONNECTIVITY_FULL);
-            let lift = self.pauses.lock().unwrap_or_else(|p| p.into_inner()).note_full(conn, full, Instant::now());
-            if !lift { continue; }
+            let (online, over) = {
+                let mut t = self.pauses.lock().unwrap_or_else(|p| p.into_inner());
+                (t.note_full(conn, full, at), t.too_long(conn, at))
+            };
+            if !online && !over { continue; }
+            let why = if online { "The network reports full internet access" } else { "The pause for the sign-in page has lasted 30 minutes" };
             let msg = if crate::command::run(nmcli, &["device", "reapply", dev]).await.is_ok() {
-                format!("The network reports full internet access, so encrypted DNS was turned back on for the connection \"{}\"", shown(conn))
+                format!("{why}, so encrypted DNS was turned back on for the connection \"{}\"", shown(conn))
             } else {
-                format!("The network reports full internet access, but turning encrypted DNS back on for the connection \"{}\" failed", shown(conn))
+                format!("{why}, but turning encrypted DNS back on for the connection \"{}\" failed", shown(conn))
             };
             (self.log)("dns", "paused-restored", &msg);
         }
@@ -754,7 +784,9 @@ impl DnsEnforcer {
     /// be asked for every name. Without it only the VPN's server is, for as long as the VPN's
     /// link carries "~.". The same form serves a network the user allowed to use its own DNS
     /// server (`own_dns_links`). LLMNR is off in both forms: it asks a one-word name of the whole local
-    /// network in plain text, beside encrypted DNS, and answers for this computer's name.
+    /// network in plain text, beside encrypted DNS, and answers for this computer's name. MulticastDNS does
+    /// the same on 5353; Fedora builds systemd with it off, others with it on, so the file says it too.
+    /// avahi, which only browses, still finds printers and `.local` names.
     ///
     /// The VPN form says "Domains=" with nothing after it and does not just leave the line
     /// out. A reload of systemd-resolved (seen in 259) keeps the global domains it already has:
@@ -766,7 +798,7 @@ impl DnsEnforcer {
     /// VPN form is in place.
     pub(super) fn conf_content(&self, vpn_dns: bool) -> String {
         format!(
-            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\n",
+            "[Resolve]\nDNS={}#{}\nDNSOverTLS=yes\n{}FallbackDNS=\nDNSSEC=allow-downgrade\nLLMNR=no\nMulticastDNS=no\n",
             self.server, self.tls_name, if vpn_dns { "Domains=\n" } else { "Domains=~.\n" }
         )
     }
@@ -900,6 +932,10 @@ impl DnsEnforcer {
             // Also what an earlier run of nizhod set, when the saved connection still says so.
             let set = lock(&self.typed_set).get(&n.dev)
                 .filter(|(uuid, _)| *uuid == n.uuid).map(|(_, t)| t.clone()).or_else(|| n.alone.clone());
+            // Paused for a sign-in page. A VPN that brings its own DNS for all names ends it: the network's
+            // server would get every name beside the VPN's, in the clear.
+            let paused = vpn && !n.allowed && n.alone.is_none() && now.has_dns && !now.strict
+                && self.probe.applied_dns_over_tls(&n.dev).await == Some(0);
             // What to run, and what the resolver then shows.
             type Shown<'a> = Box<dyn Fn(&Scope) -> bool + Send + 'a>;
             let step: Option<(Vec<String>, Shown)> = match (want, &set) {
@@ -908,6 +944,7 @@ impl DnsEnforcer {
                     let args = ["device", "modify", &n.dev, "connection.dns-over-tls", "yes", "-ipv4.dns-search", "~.", "-ipv6.dns-search", "~."];
                     Some((args.map(String::from).to_vec(), Box::new(|s: &Scope| !s.routes_all)))
                 }
+                (None, None) if paused => Some((reapply(), Box::new(|s: &Scope| s.strict))),
                 (None, Some(t)) if t.is_on(&now) => Some((reapply(), Box::new(|s: &Scope| !t.is_on(s)))),
                 // Allowed here, nothing typed.
                 (None, None) if n.allowed && n.all_names && !yields && now.has_dns && !is_plain(&now) => Some((reapply(), Box::new(is_plain))),
@@ -955,6 +992,10 @@ impl DnsEnforcer {
                     if in_effect { break; }
                 }
             }
+            if paused && in_effect {
+                (self.log)("dns", "paused-restored", &format!(
+                    "A VPN with its own DNS server is on, so the pause of encrypted DNS on the connection \"{}\" was ended", n.name));
+            }
             if by_hand && in_effect {
                 let msg = format!("The DNS setting in use on \u{201c}{}\u{201d} was changed, so Nizho set it back", n.name);
                 self.back.say("dns", &[key], &msg, |_| {
@@ -976,6 +1017,51 @@ impl DnsEnforcer {
         text
     }
 
+    /// Takes the domains a network announced (DHCP, router advertisement) off its link, except private ones. The resolver
+    /// asks the network's own server for every name under such a domain, and a network may announce any,
+    /// also `com`: without this it gets all of those names, also beside a VPN, as long as its server has a
+    /// certificate for its address, and otherwise none of them is found. systemd-networkd takes no domains
+    /// from a network either unless told to (UseDomains= in systemd.network(5)); NetworkManager has no such
+    /// setting for all networks. Domains saved in the connection stay. So do the announced ones where the
+    /// person lets this network's server answer, or pauses encrypted DNS: that server is asked for everything there.
+    ///
+    /// It is done in the resolver, because the same change through NetworkManager takes the IPv6
+    /// addresses away for some seconds (seen with 1.58). NetworkManager brings the domains back when any DNS
+    /// setting changes; the dispatcher (70-nizho-recheck) then has nizhod look again. A network that
+    /// announces others again and again is set to be ignored in NetworkManager, until it connects again.
+    async fn drop_announced(&self, tools: &Tools<'_>, text: String, networks: &[Network]) -> String {
+        let mut changed = false;
+        for link in scopes(&text) {
+            let Some(n) = networks.iter().find(|n| link.name.as_ref() == Some(&n.dev)) else { continue };
+            if !link.has_dns || !link.strict || n.alone.as_ref().is_some_and(|t| t.is_on(&link)) { continue; }
+            let (keep, announced): (Vec<&str>, Vec<&str>) = link.domains.iter().map(String::as_str)
+                .partition(|d| private_domain(d) || (n.search.contains(&plain_domain(d)) && !d.starts_with('-')));
+            if announced.is_empty() { continue; }
+            let often = {
+                let mut dropped = self.dropped.lock().unwrap_or_else(|p| p.into_inner());
+                let times = dropped.entry(n.dev.clone()).or_default();
+                times.retain(|t| t.elapsed() < ANNOUNCED_AGAIN);
+                times.push(Instant::now());
+                times.len() > 2
+            };
+            if often {
+                let args = n.ignore_announced(&link.servers);
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                if crate::command::run(tools.nmcli, &args).await.is_err() {
+                    tracing::warn!("NetworkManager could not be told to ignore the domains {} announces", n.dev);
+                }
+            }
+            let mut args = vec!["domain", n.dev.as_str()];
+            if keep.is_empty() { args.push(""); }
+            args.extend(keep);
+            match crate::command::run(tools.resolvectl, &args).await {
+                Ok(_) => changed = true,
+                Err(_) => tracing::warn!("the domains {} announces could not be taken off; it will be tried again", n.dev),
+            }
+        }
+        if changed { resolver_status(tools).await.unwrap_or(text) } else { text }
+    }
+
     /// One check, from the resolver's status text: follows a VPN, reads the status and logs a
     /// VPN's DNS coming into use or going. Returns the reading and whether one of our two
     /// resolver files is in place.
@@ -983,6 +1069,7 @@ impl DnsEnforcer {
         let networks = saved_networks(tools.nmcli, &text, tools.sys).await;
         let text = self.use_chosen_servers(tools, text, &networks).await;
         let (vpn, text) = self.follow_vpn(tools, text, &networks).await;
+        let text = self.drop_announced(tools, text, &networks).await;
         let conf = std::fs::read_to_string(tools.conf).unwrap_or_default();
         let (normal, vpn_form) = (conf == self.conf_content(false), conf == self.conf_content(true));
         if normal || vpn_form { self.file_seen.store(true, std::sync::atomic::Ordering::SeqCst); }
@@ -1215,6 +1302,40 @@ struct Network {
     /// network announces are switched off, or the address is set by hand as well. What a network
     /// announces is never among them.
     alone: Option<Typed>,
+    /// The search domains saved in the connection, as `plain_domain` writes them.
+    search: BTreeSet<String>,
+    /// The saved servers and the method, for IPv4 and IPv6, as nmcli prints them.
+    saved: [(String, String); 2],
+}
+
+/// Endings that are used inside homes and offices and that no public name has: RFC 6762, appendix G, and
+/// home.arpa (RFC 8375). `domain` can have the "~" of a routing-only domain in front.
+fn private_domain(domain: &str) -> bool {
+    let d = plain_domain(domain.trim_start_matches('~'));
+    d == "home.arpa" || d.ends_with(".home.arpa")
+        || matches!(d.rsplit('.').next(), Some("intranet" | "internal" | "private" | "corp" | "home" | "lan"))
+}
+
+/// A search domain in one form, to compare what is saved with what the resolver shows.
+fn plain_domain(d: &str) -> String {
+    d.trim_end_matches('.').to_lowercase()
+}
+
+impl Network {
+    /// The nmcli call that has the running connection take no DNS settings from the network any more, and
+    /// keep the servers it has now (`servers`). The saved connection is not changed.
+    fn ignore_announced(&self, servers: &[IpAddr]) -> Vec<String> {
+        let mut args: Vec<String> = ["device", "modify", &self.dev].map(String::from).into();
+        for (i, ip) in ["ipv4", "ipv6"].iter().enumerate() {
+            let (saved, method) = &self.saved[i];
+            if !matches!(method.as_str(), "auto" | "dhcp") { continue; }
+            let known: Vec<&str> = saved.split([',', ';', ' ']).filter(|w| !w.is_empty()).collect();
+            let more = servers.iter().filter(|s| s.is_ipv6() == (i == 1) && !known.iter().any(|w| server_address(w) == Some(**s)));
+            let list: Vec<String> = known.iter().map(|w| w.to_string()).chain(more.map(IpAddr::to_string)).collect();
+            args.extend([format!("{ip}.ignore-auto-dns"), "yes".into(), format!("{ip}.dns"), list.join(",")]);
+        }
+        args
+    }
 }
 
 /// How a network's running connection is set so that only the servers typed into it are asked.
@@ -1332,6 +1453,8 @@ async fn saved_networks(nmcli: &str, resolvectl: &str, sys: &Path) -> Vec<Networ
             typed: words(dns4, dns6).iter().filter_map(|w| server_address(w)).collect(),
             names: words(dns4, dns6).iter().filter_map(|w| Some((server_address(w)?, shown(w.split_once('#')?.1)))).filter(|(_, n)| !n.is_empty()).collect(),
             alone: Typed::read(tls, [dns4, dns6], [ignored4, ignored6], [method4, method6]),
+            search: words(search4, search6).iter().filter(|d| !d.is_empty()).map(|d| plain_domain(d)).collect(),
+            saved: [(dns4.clone(), method4.clone()), (dns6.clone(), method6.clone())],
             dev, uuid,
         });
     }
@@ -1847,9 +1970,9 @@ fn is_user_exception(value: &str) -> bool {
 /// `uses_dns`: what a link's "Current Scopes:" line says, Some(true) when DNS is among them
 /// and None without that line. The resolver keeps the servers and domains of a device that
 /// is down or has no carrier and shows "Current Scopes: none" for it: nothing is sent there.
-/// `servers`: the addresses after "DNS Servers:".
+/// `servers`: the addresses after "DNS Servers:". `domains`: the words after "DNS Domain:".
 #[derive(PartialEq)]
-struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool, uses_dns: Option<bool>, servers: Vec<IpAddr> }
+struct Scope { name: Option<String>, strict: bool, has_dns: bool, routes_all: bool, uses_dns: Option<bool>, servers: Vec<IpAddr>, domains: Vec<String> }
 
 impl Scope {
     /// A link the running resolver sends every name to: DNS servers, "~.", and DNS among
@@ -1874,7 +1997,7 @@ fn scopes(text: &str) -> Vec<Scope> {
                 let (a, b) = (l.find('(')?, l.rfind(')')?);
                 Some(l[a + 1..b].to_string())
             });
-            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None, servers: Vec::new() });
+            cur = Some(Scope { name, strict: false, has_dns: false, routes_all: false, uses_dns: None, servers: Vec::new(), domains: Vec::new() });
         } else if let Some(s) = cur.as_mut() {
             if let Some(p) = line.strip_prefix("Protocols:") {
                 s.strict = p.split_whitespace().any(|v| v == "+DNSOverTLS");
@@ -1891,8 +2014,9 @@ fn scopes(text: &str) -> Vec<Scope> {
             }
             let domains = line.strip_prefix("DNS Domain:");
             in_domains = domains.is_some() || (in_domains && !line.contains(':'));
-            if in_domains && domains.unwrap_or(line).split_whitespace().any(|d| d == "~.") {
-                s.routes_all = true;
+            if in_domains {
+                s.domains.extend(domains.unwrap_or(line).split_whitespace().map(String::from));
+                s.routes_all = s.domains.iter().any(|d| d == "~.");
             }
         }
     }
@@ -2360,7 +2484,7 @@ mod tests {
         assert!(vpn.contains("\nDomains=\n") && !vpn.contains("~."));
         assert_eq!(normal.replace("Domains=~.\n", "Domains=\n"), vpn, "nothing else differs");
         for form in [&normal, &vpn] {
-            assert!(form.starts_with("[Resolve]\n") && form.contains("\nLLMNR=no\n"), "LLMNR is off in both forms: {form}");
+            assert!(form.starts_with("[Resolve]\n") && form.contains("\nLLMNR=no\nMulticastDNS=no\n"), "both announce nothing in both forms: {form}");
         }
         // Ours and written for the other case: switched. Missing or someone else's: left to enforce.
         assert!(conf_needs_switch(Some(&normal), &normal, &vpn, true));
@@ -4412,7 +4536,120 @@ mod tests {
         }
     }
 
+    // ---- domains a network announces ----
+
+    /// A Wi-Fi network whose DHCP answer names domains, and what is left of them. "mine.example" is saved.
+    const ANNOUNCES: &str = "Link 3 (wlp2s0)\n Current Scopes: DNS\n Protocols: +DefaultRoute +DNSOverTLS\n DNS Servers: 192.168.1.1 fe80::1%3\n DNS Domain: mine.example com\n             net ~co.uk\n Default Route: yes\n";
+
+    fn domain_calls(b: &ResolvedBench) -> Vec<String> {
+        b.calls().lines().filter(|l| l.starts_with("resolvectl domain")).map(String::from).collect()
+    }
+
+    /// Without this its server is asked for every .com name while the status says that the usual one is.
+    #[tokio::test]
+    async fn the_domains_a_network_announces_are_taken_off() {
+        let b = ResolvedBench::new("announced");
+        let nm = FakeNmcli::acting(&[("wlp2s0", "Cafe", "-1 (default)")], "", "", Some(&b.dir));
+        b.links(ANNOUNCES);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 "]);
+        assert!(b.nm_calls().is_empty(), "the connection itself is left alone: {:?}", b.nm_calls());
+        // They stay away: nothing more to do.
+        b.links(WIFI_STRICT);
+        b.check(nm.path()).await;
+        assert_eq!(domain_calls(&b).len(), 1);
+        // Back twice more within a minute: NetworkManager is told to take none of them, and keeps the servers.
+        b.links(ANNOUNCES);
+        b.check(nm.path()).await;
+        assert!(b.nm_calls().is_empty());
+        b.check(nm.path()).await;
+        assert_eq!(b.nm_calls(), ["device modify wlp2s0 ipv4.ignore-auto-dns yes ipv4.dns 192.168.1.1 ipv6.ignore-auto-dns yes ipv6.dns fe80::1"]);
+    }
+
+    /// Also beside a VPN that answers for all names, and on an allowed network that waits for the VPN.
+    #[tokio::test]
+    async fn announced_domains_do_not_go_past_a_vpn() {
+        let b = ResolvedBench::new("announcedvpn");
+        let nm = FakeNmcli::acting(&[("wlp2s0", "Cafe", "0 (no)"), ("wg9", "Work VPN", "-1 (default)")], "mine.example,~.", "", Some(&b.dir));
+        b.links(&format!("{ANNOUNCES}{VPN_PLAIN}"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns);
+        assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 mine.example"], "what is saved stays, a VPN's own are its own");
+    }
+
+    /// Where the network's own server is asked for everything there is nothing to take off.
+    #[tokio::test]
+    async fn an_allowed_network_keeps_its_domains() {
+        let b = ResolvedBench::new("announcedown");
+        let nm = FakeNmcli::acting(&[("enp1s0", "Home", "0 (no)")], "~.", "", Some(&b.dir));
+        b.links(&OWN.replace("~.", "~. home.example"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::ForcedPlaintext);
+        assert!(domain_calls(&b).is_empty() && b.nm_calls().is_empty());
+    }
+
+    /// A public ending is not one of them, so a network cannot take over names of the internet this way.
+    #[tokio::test]
+    async fn a_private_name_stays_with_the_network() {
+        let b = ResolvedBench::new("announcedlan");
+        let nm = FakeNmcli::acting(&[("wlp2s0", "Home", "-1 (default)")], "", "", Some(&b.dir));
+        b.links(&ANNOUNCES.replace("mine.example com", "lan fritz.box"));
+        assert_eq!(b.check(nm.path()).await, DnsStatus::Encrypted);
+        assert_eq!(domain_calls(&b), ["resolvectl domain wlp2s0 lan"]);
+        for d in ["lan", "home", "corp", "ad.corp", "Office.Internal.", "~lan", "home.arpa", "x.home.arpa", "intranet", "private"] { assert!(private_domain(d), "{d}"); }
+        for d in ["com", "co.uk", "fritz.box", "box", "arpa", "in-addr.arpa", "lan.com", "xlan", "", "~.", ".", "company.example", "home.arpa.net", "-lan.com"] { assert!(!private_domain(d), "{d}"); }
+    }
+
+    #[test]
+    fn what_networkmanager_is_told_about_a_network_that_keeps_announcing() {
+        let net = |saved: [(&str, &str); 2]| Network { dev: "wlp2s0".into(), uuid: "u".into(), name: "Cafe".into(), allowed: false, all_names: false,
+            typed: Vec::new(), names: BTreeMap::new(), alone: None, search: BTreeSet::new(), saved: saved.map(|(s, m)| (s.into(), m.into())) };
+        let on: Vec<IpAddr> = ["9.9.9.10", "192.168.1.1", "fd00::1"].map(|a| a.parse().unwrap()).into();
+        let args = |n: Network| n.ignore_announced(&on)[3..].join(" ");
+        assert_eq!(args(net([("9.9.9.10#dns.example", "auto"), ("", "disabled")])), "ipv4.ignore-auto-dns yes ipv4.dns 9.9.9.10#dns.example,192.168.1.1");
+        assert_eq!(args(net([("", "manual"), ("", "dhcp")])), "ipv6.ignore-auto-dns yes ipv6.dns fd00::1");
+    }
+
+    /// Paused for its sign-in page, then a VPN with its own DNS server starts: the network's server must not
+    /// get every name beside the VPN's.
+    #[tokio::test]
+    async fn a_vpn_ends_a_pause_for_a_sign_in_page() {
+        let mut b = ResolvedBench::new("pausevpn");
+        let log = b.events.clone();
+        b.e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, msg| log.lock().unwrap().push(format!("{ev}|{msg}"))), probe(vec![("enp1s0", 0)], vec![]));
+        let nm = FakeNmcli::acting(&[("enp1s0", "Hotel", "-1 (default)"), ("wg9", "Work VPN", "-1 (default)")], "", "", Some(&b.dir));
+        b.links(OWN);
+        assert_eq!(b.check(nm.path()).await, DnsStatus::PausedForSignIn, "the pause itself is left alone");
+        assert!(b.nm_calls().is_empty());
+        b.links(&format!("{OWN}{VPN_PLAIN}"));
+        b.after("", &format!("{OWN_QUIET}{VPN_PLAIN}"));
+        for _ in 0..2 { assert_eq!(b.check(nm.path()).await, DnsStatus::VpnDns); }
+        assert_eq!(b.nm_calls(), ["device reapply enp1s0"]);
+        assert_eq!(b.messages(), ["paused-restored|A VPN with its own DNS server is on, so the pause of encrypted DNS on the connection \"Hotel\" was ended",
+            "vpn-dns|The VPN on \"wg9\" brings its own DNS server for all names, so names are looked up there and not at dns.quad9.net"]);
+    }
+
     // ---- a pause ends whatever else is going on ----
+
+    /// A network that never lets the check for the internet through cannot keep encrypted DNS off for ever.
+    #[tokio::test]
+    async fn a_pause_ends_after_thirty_minutes() {
+        let (nmcli, log) = pause_nmcli("long", "none");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, m| sink.lock().unwrap().push(format!("{ev}|{m}"))),
+            probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1))]));
+        let nmcli = nmcli.to_str().unwrap();
+        let start = Instant::now();
+        let paused = running_pauses(nmcli, e.probe.as_ref()).await;
+        for minute in 0..30 { e.lift_pause_at(nmcli, &paused, start + Duration::from_secs(60 * minute)).await; }
+        assert!(reapplied(&log).is_empty());
+        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT).await;
+        assert_eq!(reapplied(&log), ["device reapply wlp2s0"]);
+        assert_eq!(*events.lock().unwrap(), ["paused-restored|The pause for the sign-in page has lasted 30 minutes, so encrypted DNS was turned back on for the connection \"Cafe\""]);
+        // A new pause on the same network later has its own thirty minutes.
+        e.lift_pause_at(nmcli, &BTreeMap::new(), start + PAUSE_LIMIT).await;
+        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT + Duration::from_secs(60)).await;
+        assert_eq!(reapplied(&log).len(), 1);
+    }
 
     /// A stand-in for nmcli with a Wi-Fi network, a cable and a VPN in use. Writes what it was
     /// asked, and the saved setting of `excepted` is "no".

@@ -391,10 +391,16 @@ Nizho does not set it again.
   (neither works). At most 6 of
   each per hour. It does not inspect every packet, check reachability while
   connectivity looks full, or govern every application's resolver. Names under a
-  domain the network or a VPN claims still go to that network's DNS server, and so can the
-  one name of the connectivity check (below). The resolver takes any domain here, also one
-  as large as `com` (tried with systemd-resolved, not with a real network). These names are asked over TLS only:
-  a server without a certificate for its address gets none of them, and they are then not found. Destination IPs,
+  domain a VPN claims still go to that VPN's DNS server, and the
+  one name of the connectivity check (below) can go to the network's. A network can announce domains too
+  (DHCP, router advertisement), also one as large as `com`, and NetworkManager hands them to the resolver, which
+  then asks the network's own server for every name under them. nizhod takes them off again, except those saved
+  in the connection's own settings and private endings that no public name has (`lan`, `home`, `corp`, `internal`,
+  `intranet`, `private`, `home.arpa`), which stay with the network. That is about a second after the network connects or announces something new,
+  and up to 60 seconds when the message about it does not arrive. Until then such a server gets
+  these names if it takes DNS over TLS with a certificate valid for its address; otherwise they are not found. Tried on
+  29 December 2026 with NetworkManager 1.58 and systemd-resolved 261 in a closed test network, not on a real one: with a
+  network that announced `com` every 2 seconds, its server got 120 of 120 names before this change and 5 of 120 after it. Destination IPs,
   other hostname disclosures and traffic patterns can remain visible.
 - **DNS on a network you allowed:** "Allow on this network only" saves two things in the
   network's connection: no DNS-over-TLS, and the catch-all domain `~.`. While such a network
@@ -409,8 +415,8 @@ Nizho does not set it again.
   A program running as the user can change the saved connection without a password. With two
   networks in use, the one that carries the traffic (the kernel's default route with the lowest
   metric) decides: its own server if one was chosen there, or else Quad9. Only that server is
-  asked, so it also gets the names of programs that use the other network; a network's own
-  domain is still looked up at that network. If nizhod cannot make sure of it, or cannot tell
+  asked, so it also gets the names of programs that use the other network; names under
+  a search domain saved in a network's own settings, or under a private ending it announces, are still looked up at that network. If nizhod cannot make sure of it, or cannot tell
   which network carries the traffic, the setting needs attention and Settings says why. When only the
   route changes and no connection comes or goes, the next check of all settings sees it. When the allowed network goes, its server goes with it, and Quad9 over TLS
   is still the global server, so it is asked at once; the next check puts the catch-all domain
@@ -441,8 +447,8 @@ Nizho does not set it again.
   OpenVPN, OpenConnect and most VPN programs use) has its own DNS server and the
   catch-all domain `~.`, nizhod writes its own resolver setting with an empty domain
   list and has systemd-resolved reload it, so that names are looked up at the VPN's
-  server and not at Quad9, except names under a domain the network itself announces
-  (see above). (An empty list, not a missing line: a reload of
+  server and not at Quad9, except names under a domain the network itself announces,
+  until nizhod has taken it off (see above). (An empty list, not a missing line: a reload of
   systemd-resolved keeps a domain whose line is only gone.) nizhod then reads the
   running resolver. Only when the catch-all domain is gone from its global scope does
   the dashboard show "Using the VPN's DNS" and the Activity page say that names are
@@ -497,6 +503,10 @@ Nizho does not set it again.
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
   address. Nizho uses the result to offer the sign-in page DNS pause.
+  The pause ends when that check gets through, when a VPN with its own DNS server for all names starts, when the
+  network disconnects, and after 30 minutes in any case: the network decides whether the check gets through, so without
+  a limit it could keep encrypted DNS off. The 30 minutes count from when nizhod first sees the pause and start
+  again if nizhod does.
   One name goes past Quad9 here: NetworkManager checks each network card by itself and
   first asks the DNS server that card's network announced for `fedoraproject.org`, on
   port 853 with DNS over TLS, once per check: every 5 minutes, and more often until the
@@ -548,8 +558,8 @@ Nizho does not set it again.
   nizhod checks the saved static hostname, not every discovery
   protocol or application for personal information leaks. Two discovery
   protocols are set not to announce it: avahi (mDNS) is set to browse only
-  (`disable-publishing=yes`), and LLMNR is off
-  in the resolver file. Printers and other devices are found on networks marked as home
+  (`disable-publishing=yes`), and LLMNR and the
+  resolver's own mDNS are off in the resolver file. Printers and other devices are found on networks marked as home
   only: there the firewall lets in UDP 5353 to the mDNS group addresses, so anyone on
   that network can send such messages to avahi, which has nothing to announce, to
   KDE Connect while the phone link is on, and to any other program that listens there.

@@ -446,7 +446,7 @@ pub fn portal_offer(connection: &str) -> PortalOffer {
     PortalOffer {
         summary: "This network needs a sign-in page".to_string(),
         body: format!(
-            "Use the network\u{2019}s own DNS on \u{201c}{}\u{201d} until you sign in? Until then, the network can see the names you look up.",
+            "Use the network\u{2019}s own DNS on \u{201c}{}\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.",
             shown_name(connection)
         ),
         actions: vec![(ACTION_PAUSE, "Use network DNS"), (ACTION_DECLINE, "Not now")],
@@ -891,7 +891,7 @@ mod tests {
     fn the_portal_offer_says_what_the_network_can_see_and_never_promises_protection() {
         let o = portal_offer("Cafe Free WiFi");
         assert_eq!(o.summary, "This network needs a sign-in page");
-        assert_eq!(o.body, "Use the network\u{2019}s own DNS on \u{201c}Cafe Free WiFi\u{201d} until you sign in? Until then, the network can see the names you look up.");
+        assert_eq!(o.body, "Use the network\u{2019}s own DNS on \u{201c}Cafe Free WiFi\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.");
         assert_eq!(o.actions, vec![("pause", "Use network DNS"), ("no", "Not now")]);
         let text = format!("{} {}", o.summary, o.body).to_lowercase();
         for banned in ["secure", "safe", "private", "protect", "anonymous", "100%"] {

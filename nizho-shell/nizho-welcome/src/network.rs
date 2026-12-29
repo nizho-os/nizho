@@ -26,7 +26,7 @@ const NOT_NOW: &str = "Not now";
 const NO_INTERNET_SIGN_IN: &str = "Connected, but no internet was found. This network may want you to sign in first.";
 const LET: &str = "Let this network look up sites";
 const NOT_LOADING: &str = "Page does not load?";
-const IF_LET: &str = "If you let it, this network can see the names of the sites you look up. This ends when Nizho finds that the internet works here, or when you disconnect.";
+const IF_LET: &str = "If you let it, this network can see the names of the sites you look up. This ends when Nizho finds that the internet works here, after 30 minutes, or when you disconnect.";
 const SIGN_IN: &str = "You are connected, but this network wants you to sign in on its web page.";
 const IN_BROWSER: &str = "The page opens in your browser.";
 /// As Settings says it.

@@ -42,9 +42,9 @@ class Recheck(unittest.TestCase):
         log = self.dir / "calls"
         return log.read_text().splitlines() if log.exists() else []
 
-    def test_only_a_connection_that_comes_up_or_goes_asks(self):
+    def test_a_connection_that_comes_up_or_goes_asks(self):
         for action in ("pre-up", "pre-down", "vpn-pre-up", "dhcp4-change", "dhcp6-change", "connectivity-change",
-                       "dns-change", "reapply", "hostname", ""):
+                       "reapply", "hostname", ""):
             self.assertEqual(self.run_script("wlan0", action).returncode, 0, action)
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.run_script("lo", "up").returncode, 0)
@@ -54,6 +54,11 @@ class Recheck(unittest.TestCase):
             done = self.run_script("wlan0", action)
             self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
             self.assertEqual(self.calls(), [CALL] * n, action)
+
+    def test_a_dns_change_asks_and_names_no_card(self):
+        """NetworkManager then gives the resolver what a network announced again, and the VPN's link its old setting."""
+        self.assertEqual(self.run_script("", "dns-change").returncode, 0)
+        self.assertEqual(self.calls(), [CALL])
 
     def test_nothing_the_network_says_is_passed_on(self):
         self.run_script("wlan0;x $(x)", "up", CONNECTION_ID="$(touch x)", IP4_DOMAINS="~. evil", DHCP4_DOMAIN_NAME="`x`")

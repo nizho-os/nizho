@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""This computer's name on the local network: avahi browses but does not publish, and LLMNR is off.
+"""This computer's name on the local network: avahi browses but does not publish, and the resolver answers for no name.
 
 Runs the Containerfile's avahi RUN step against copies of avahi's settings file; never touches the machine.
 
@@ -98,12 +98,14 @@ class Avahi(unittest.TestCase):
         self.assertLess(final.rindex("dnf "), final.index(REAL), "a later package install could bring the file back")
 
 
-class Llmnr(unittest.TestCase):
-    def test_the_resolver_file_turns_llmnr_off(self):
+class Resolver(unittest.TestCase):
+    def test_the_resolver_file_turns_llmnr_and_mdns_off(self):
         source = (ROOT / "nizhod/src/enforcers/dns.rs").read_text()
         lines = [l for l in source.splitlines() if l.strip().startswith('"[Resolve]') and "DNSOverTLS=yes" in l]
         self.assertEqual(len(lines), 1, "one place writes the resolver file")
-        self.assertIn("\\nLLMNR=no\\n", lines[0])
+        self.assertIn("\\nLLMNR=no\\nMulticastDNS=no\\n", lines[0])
+        shipped = (ROOT / "nizhod/99-nizhod-dot.conf").read_text()
+        self.assertTrue({"LLMNR=no", "MulticastDNS=no"} <= set(shipped.splitlines()), shipped)
 
 
 if __name__ == "__main__":

@@ -670,7 +670,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         let nets = known.networks.clone().unwrap_or_default();
         // A server of the person's own, or a VPN's, is asked: the page is about that one.
         let own = fresh.map(|s| dns_own_lines(s, &nets)).filter(|l| !l.is_empty());
-        let vpn = fresh.zip(known.networks.as_ref()).and_then(|(s, nets)| Some((dns_vpn_words(s, nets)?, dns_vpn_lines(nets))));
+        let vpn = fresh.zip(known.networks.as_ref()).and_then(|(s, nets)| Some((dns_vpn_words(s, nets)?, dns_vpn_lines(s, nets))));
         let elsewhere_asked = own.is_some() || vpn.is_some();
         // These three have a sentence of their own below.
         let told = category == "dns" && matches!(row, Row::Vpn | Row::OffHere | Row::Paused);

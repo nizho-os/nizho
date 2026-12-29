@@ -43,7 +43,9 @@ Four smaller things belong here:
   code, and it fits two captures of 22 December: each of the 19 groups of tries came less than a second before one of these
   checks. With a server that takes them: not measured.
 - **Names of the network itself.** If your network announces a name of its own, for example the domain of an office, names
-  under it are asked at the DNS server of that network. Read in the code, not measured.
+  under it are asked at the DNS server of that network for about a second, encrypted or not at all. Then Nizho takes the
+  announced name off, and they are asked at Quad9 like all others. A name you typed into the network's own settings stays. Seen on 29
+  December 2026 in a closed test network, not on a real one.
 - **When the internet does not seem to work,** Nizho looks up one name (`fedoraproject.org`) and can open one empty
   connection to `9.9.9.9` on port 443, each at most 6 times an hour. This tells it whether only the lookups are
   blocked. Read in the code, not measured.
@@ -141,7 +143,9 @@ The whole list, with every host name, is in the threat model under
 | Turn on phone linking | Only devices on your network. Its ports open on home networks, but it announces its name on every network | The device name you see in KDE Connect | Read in the code, not measured. See [PHONE-LINK.md](PHONE-LINK.md) |
 | Send a file with Phone Transfer | No internet address. The phone gets the file from this computer, over your network | The file, its name and its preview, encrypted. Others on the network can see that a transfer takes place and about how big the file is. See [the threat model](THREAT-MODEL.md#phone-transfer) for what it does not stop | Read in the code, not measured |
 | Choose Quick Share there (only in the images of test branches) | Your network, for the phone that scanned the code (mDNS), on networks you marked as home | Whatever answers the code learns the file's name, type and size before a number is chosen | Read in the code, not measured |
-| Connect a Bluetooth device | The device, by radio. No internet address | What the device needs | Not measured |
+| Turn on Bluetooth | Devices near you, by radio. No internet address | This computer's name, to a device you connect and to any device that looks while this computer can be found. Settings, Bluetooth shows the name | Read in BlueZ's code, not measured |
+| Open a folder that another computer shares (Windows sharing, SMB) | That computer | The user name you type and this computer's name. That computer can write both down | Seen on 29 December 2026 on a development computer, with Samba's own program and a test server. Not seen on Nizho or with Dolphin |
+| Print on a network printer | The printer | The document, its title and the name of your account here | Read in the code of CUPS, not measured |
 | Press Help or "Report a problem" in Settings | `github.com`, in your browser | For a report, the text the window shows you first | Read in the code, not measured |
 | Use the developer container (`nizho-dev`, `toolbox`, `distrobox`) | `registry.fedoraproject.org` and Fedora's package servers. A database comes from `docker.io`, Visual Studio Code from `packages.microsoft.com` | Which files are wanted | Read in the code, not measured |
 

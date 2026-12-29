@@ -80,7 +80,7 @@ impl Row {
             Row::Vpn => Some(VPN_DNS_NOTE),
             Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. While that network carries the traffic, its server also gets the names used over a second network."),
             Row::Missing => Some("It was there before Nizho went to another version. Settings, Privacy asks if you want it again."),
-            Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."),
+            Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, after 30 minutes, when you disconnect, or when you turn it back on here."),
             Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
             _ => None,
         }

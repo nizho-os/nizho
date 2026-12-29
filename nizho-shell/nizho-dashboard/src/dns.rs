@@ -235,7 +235,7 @@ pub fn dns_server_words(s: &DashboardState, nets: &Nets) -> Option<String> {
         words.push("Only one of them should be asked, but Nizho could not make sure of that.".into());
     } else if get(first, "decides") == "yes" {
         let others: Vec<String> = dns_entries(s).filter(|e| get(e, "decides") == "no").map(|e| nets.quoted(e)).collect();
-        words.push(format!("Names used over {} go to this server too, except names of that network's own domain, if it has one.", others.join(" and ")));
+        words.push(format!("Names used over {} go to this server too, except names under a search domain set in that network's settings and home names such as nas.lan.", others.join(" and ")));
     } else if !usual {
         // Only nizhod knows whether another connection, such as a VPN for its own domain, answers too.
         if get(first, "alone") != "yes" { words.push("Another connection, such as a VPN, may look up names of its own.".into()); }
@@ -272,10 +272,17 @@ pub fn dns_own_lines(s: &DashboardState, nets: &Nets) -> Vec<(String, String)> {
     out
 }
 
+/// The VPN to name: its server is among those nizhod saw being asked. Another VPN, for its own domain
+/// only, can be the one NetworkManager has a server for while a VPN program of its own answers every lookup.
+fn asked_vpn<'a>(s: &DashboardState, nets: &'a Nets) -> Option<&'a Vpn> {
+    let asked: Vec<&str> = dns_entries(s).flat_map(|e| get(e, "in_use").split(", ")).filter(|a| !a.is_empty()).collect();
+    nets.vpn.as_ref().filter(|v| asked.is_empty() || v.servers.split(", ").any(|a| asked.contains(&a)))
+}
+
 /// What the page says while a VPN's own server answers every lookup.
 pub fn dns_vpn_words(s: &DashboardState, nets: &Nets) -> Option<[String; 2]> {
     if !s.available || s.dns_status != DnsStatus::VpnDns { return None; }
-    let vpn = nets.vpn.as_ref().map_or("A VPN is on".to_string(), |v| format!("The VPN \u{201c}{}\u{201d} is on", v.name));
+    let vpn = asked_vpn(s, nets).map_or("A VPN is on".to_string(), |v| format!("The VPN \u{201c}{}\u{201d} is on", v.name));
     // A server of the person's own comes back when the VPN ends (nizhod takes it out for that time).
     let mine = dns_entries(s).find(|e| matches!(get(e, "here"), "typed" | "allowed"));
     let back = match mine.map(|e| (get(e, "here"), get(e, "typed"), nets.quoted(e))) {
@@ -291,12 +298,13 @@ pub fn dns_vpn_words(s: &DashboardState, nets: &Nets) -> Option<[String; 2]> {
 }
 
 /// The lines under "Now" for the same.
-pub fn dns_vpn_lines(nets: &Nets) -> Vec<(String, String)> {
-    let servers = nets.vpn.as_ref().map(|v| listed(&v.servers)).filter(|s| !s.is_empty()).unwrap_or("The VPN's server".into());
+pub fn dns_vpn_lines(s: &DashboardState, nets: &Nets) -> Vec<(String, String)> {
+    let vpn = asked_vpn(s, nets);
+    let servers = vpn.map(|v| listed(&v.servers)).filter(|s| !s.is_empty()).unwrap_or("The VPN's server".into());
     vec![
         ("In use".into(), format!("{servers}, encryption not checked")),
         ("Nizho's default".into(), format!("{}, encrypted", nets.server)),
-        ("Where it was set".into(), nets.vpn.as_ref().map_or("In the VPN".into(), |v| format!("In the VPN \u{201c}{}\u{201d}", v.name))),
+        ("Where it was set".into(), vpn.map_or("In the VPN".into(), |v| format!("In the VPN \u{201c}{}\u{201d}", v.name))),
     ]
 }
 
@@ -774,7 +782,7 @@ mod dns_status_tests {
         let own = set(entry("typed", "10.0.2.53", "no", "no"), &[("alone", "no"), ("decides", "yes")]);
         assert_eq!(page(ForcedPlaintext, vec![own.clone(), cafe(&[("decides", "no")])]), "Names are looked up at 10.0.2.53, the server set for \u{201c}Home\u{201d}. \
             These lookups are not encrypted, so that network can see which sites you look up. \
-            Names used over \u{201c}Cafe\u{201d} go to this server too, except names of that network's own domain, if it has one.");
+            Names used over \u{201c}Cafe\u{201d} go to this server too, except names under a search domain set in that network's settings and home names such as nas.lan.");
         // The other one: Nizho's server, and what becomes of the typed one.
         let waits = set(entry("typed", "", "", "yes"), &[("typed", "10.0.2.53"), ("typed_used", "no"), ("typed_unused", "10.0.2.53"), ("decides", "no")]);
         let e = vec![waits.clone(), set(cafe(&[("decides", "yes")]), &[("usual", "yes")])];
@@ -836,15 +844,21 @@ mod dns_status_tests {
         assert_eq!(page(&nets, vec![]), ["The VPN \u{201c}Office\u{201d} is on and brings its own DNS server. Names are looked up there, not at dns.quad9.net. Nizho does not check whether the VPN's server uses encryption.",
             "Turn the VPN off to go back. Within a minute, names are looked up at dns.quad9.net again."]);
         let text = |l: Vec<(String, String)>| l.into_iter().map(|(a, b)| format!("{a}: {b}")).collect::<Vec<_>>();
-        assert_eq!(text(dns_vpn_lines(&nets)), ["In use: 10.8.0.1, encryption not checked", "Nizho's default: dns.quad9.net, encrypted", "Where it was set: In the VPN \u{201c}Office\u{201d}"]);
+        let none = with(DnsStatus::VpnDns, vec![]);
+        assert_eq!(text(dns_vpn_lines(&none, &nets)), ["In use: 10.8.0.1, encryption not checked", "Nizho's default: dns.quad9.net, encrypted", "Where it was set: In the VPN \u{201c}Office\u{201d}"]);
         // A server of the person's own comes back, not Nizho's.
         let mine = set(entry("typed", "", "", "no"), &[("typed", "192.168.1.5"), ("other", "yes")]);
         assert_eq!(page(&nets, vec![mine])[1], "Turn the VPN off to go back. Within a minute, names are looked up at 192.168.1.5, set for \u{201c}Home\u{201d}, again.");
         assert!(page(&nets, vec![entry("allowed", "", "", "no")])[1].contains("at the server of \u{201c}Home\u{201d}, again"));
+        // What nizhod saw being asked decides: another VPN than this one answers.
+        let seen = |servers: &str| vec![set(entry("", "", "", "no"), &[("in_use", servers)])];
+        assert!(page(&nets, seen("10.8.0.1"))[0].starts_with("The VPN \u{201c}Office\u{201d} is on"));
+        assert!(page(&nets, seen("10.64.0.1"))[0].starts_with("A VPN is on and brings"));
+        assert_eq!(text(dns_vpn_lines(&with(DnsStatus::VpnDns, seen("10.64.0.1")), &nets))[2], "Where it was set: In the VPN");
         // Two VPNs, or one NetworkManager does not have: not named.
         nets.vpn = None;
         assert!(page(&nets, vec![])[0].starts_with("A VPN is on and brings"));
-        assert_eq!(text(dns_vpn_lines(&nets))[0], "In use: The VPN's server, encryption not checked");
+        assert_eq!(text(dns_vpn_lines(&none, &nets))[0], "In use: The VPN's server, encryption not checked");
         assert_eq!(dns_vpn_words(&with(Encrypted, vec![]), &nets), None);
     }
 
