@@ -213,6 +213,15 @@ on:
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
       - "scripts/test-installer-run.py"
+      - "scripts/test-dns-after-clock.py"
+      - "scripts/test-rtc-mode.py"
+      - "scripts/test-motion-copies.py"
+      - "scripts/test-nizhod-unit-timeout.py"
+      - "scripts/test-edit-slide.py"
+      - "scripts/qml-isolated/**"
+      - "system/nizho-dns-after-clock"
+      - "system/nizho-rtc-mode"
+      - "family/**"
       - "scripts/test-text-setup.py"
       - "scripts/test-nizhod-callers.py"
       - "scripts/test-settings-wiring.py"
@@ -519,6 +528,15 @@ on:
       - "scripts/test-boot-entry-name.py"
       - "scripts/test-install-callers.py"
       - "scripts/test-installer-run.py"
+      - "scripts/test-dns-after-clock.py"
+      - "scripts/test-rtc-mode.py"
+      - "scripts/test-motion-copies.py"
+      - "scripts/test-nizhod-unit-timeout.py"
+      - "scripts/test-edit-slide.py"
+      - "scripts/qml-isolated/**"
+      - "system/nizho-dns-after-clock"
+      - "system/nizho-rtc-mode"
+      - "family/**"
       - "scripts/test-text-setup.py"
       - "scripts/test-nizhod-callers.py"
       - "scripts/test-settings-wiring.py"
@@ -717,6 +735,13 @@ jobs:
       - name: Test setup with isolated accounts and paths
         run: python3 scripts/test-oobe-apply.py
 
+      - name: Test the clock steps, the time nizhod may take to start, the sign-in screen's motion copy and nizho-family
+        run: |
+          python3 -I scripts/test-dns-after-clock.py
+          python3 -I scripts/test-rtc-mode.py
+          python3 -I scripts/test-nizhod-unit-timeout.py
+          python3 -I scripts/test-motion-copies.py
+          python3 family/test_nizho_family.py
       - name: Sleep again only with the lid closed
         run: python3 scripts/test-sleep-again.py
       - name: Test the braille key in pretend roots, and that the image has none
@@ -853,11 +878,12 @@ jobs:
         # Its window is tested with the other desktop crates below.
         run: cargo test --locked --manifest-path nizho-install/Cargo.toml
       - name: Test the real installer backend against made-up disks, with fake tools
-        # As root: this runner lets only root make the namespaces that close the box.
+        # As root: this runner lets only root make the namespaces that close the box. sudo drops CI, and without it
+        # the test skips a missing backend instead of failing.
         run: |
           sudo apt-get install -y bubblewrap
           cargo build --locked --manifest-path nizho-install/Cargo.toml
-          sudo python3 -I scripts/test-installer-run.py
+          sudo env CI=true python3 -I scripts/test-installer-run.py
       - name: Go through the text setup on a made-up console
         run: sudo python3 -I scripts/test-text-setup.py
       - name: Test shared privacy states and tray
@@ -1008,6 +1034,11 @@ jobs:
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_lists.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_rows.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_keyboard.qml -import scripts/qml/fakes -import scripts/qml/fakes-drives
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_hotspot.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_capturedot.qml
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_statuspill_dns.qml
+          # The sign-in screen must load without the image's own modules.
+          env -u QML_IMPORT_PATH QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml-isolated
       - name: Test the desktop widgets' drawing at four display scales, and what they read
         run: |
           mkdir -p /tmp/qml/org/nizho && ln -sfn "$PWD/desktop/plasma-widgets-common" /tmp/qml/org/nizho/widgets
@@ -1068,7 +1099,9 @@ jobs:
       - name: Build the edit window and the wheel
         run: cmake -S convert -B /tmp/convert-build -DCMAKE_BUILD_TYPE=Release -DNIZHO_EDIT_TESTS=ON && cmake --build /tmp/convert-build -j"$(nproc)"
       - name: Drive the edit window and check what it saves
-        run: NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit NIZHO_EDIT_PLAYER_TEST=/tmp/convert-build/edit/tst_player python3 scripts/test-edit-window.py
+        run: |
+          NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit NIZHO_EDIT_PLAYER_TEST=/tmp/convert-build/edit/tst_player python3 scripts/test-edit-window.py
+          NIZHO_EDIT=/tmp/convert-build/edit/nizho-edit python3 scripts/test-edit-slide.py
       - name: Build the screen saver's picture from shaders that match their sources
         # The .qsb files are built by hand (build-shaders.sh), which also writes the checksums of both.
         # Its picture, overlay, gate and idle tests need a running KWin: docs/TESTING.md.
