@@ -14,6 +14,8 @@
 //!     may notify. Routine/info events never do. Notifications are rate-limited
 //!     and coalesced so warning-fatigue can't set in.
 
+use std::time::{Duration, Instant};
+
 use serde::Deserialize;
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
 
@@ -389,6 +391,47 @@ pub fn portal_action(new: u32, dns: &DnsStatus, primary_is_vpn: bool, activation
     }
 }
 
+/// nizhod ends a pause after 30 minutes. It starts to count a little before this program does.
+const PAUSE_RAN_OUT: Duration = Duration::from_secs(29 * 60);
+
+/// Follows one pause in nizhod's status, to offer it again when the sign-in page is still there after nizhod ended
+/// it: after 30 minutes, or for a VPN, and then not before that VPN is off.
+#[derive(Default)]
+pub struct PauseWatch {
+    since: Option<Instant>,
+    vpn: bool,
+    /// NetworkManager reported a sign-in page during the pause.
+    page: bool,
+}
+
+impl PauseWatch {
+    /// One reading. None while the pause goes on, and when the status says nothing about it (a failed check).
+    /// When it is over, whether to offer it again: not when the person ended it.
+    pub fn over(&mut self, dns: &DnsStatus, connectivity: u32, now: Instant) -> Option<bool> {
+        match dns {
+            DnsStatus::PausedForSignIn => {
+                self.since.get_or_insert(now);
+                self.page |= connectivity == CONNECTIVITY_PORTAL;
+                None
+            }
+            DnsStatus::VpnDns => { self.vpn |= self.since.is_some(); None }
+            DnsStatus::Encrypted | DnsStatus::ServerUnreachable | DnsStatus::Offline => {
+                let since = self.since?;
+                let was = std::mem::take(self);
+                Some(was.page && connectivity != CONNECTIVITY_FULL && (was.vpn || now.duration_since(since) >= PAUSE_RAN_OUT))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether an offer on screen still stands. After a pause NetworkManager may no longer find the sign-in page, because
+/// the network blocks the encrypted DNS server and the address of its check is not found: that offer stays.
+pub fn offer_stands(connectivity: u32, after_a_pause: bool) -> bool {
+    connectivity == CONNECTIVITY_PORTAL || (after_a_pause && connectivity == CONNECTIVITY_LIMITED)
+}
+
+
 /// A paused connection goes back to encrypted DNS when the paused device itself
 /// has full access on IPv4 or IPv6 (its own Ip4Connectivity / Ip6Connectivity,
 /// not the Manager's overall value: a working ethernet link must not restore
@@ -413,7 +456,7 @@ pub fn portal_offer(connection: &str) -> PortalOffer {
     PortalOffer {
         summary: "This network needs a sign-in page".to_string(),
         body: format!(
-            "Use the network\u{2019}s own DNS on \u{201c}{}\u{201d} until you sign in? Until then, the network can see the names you look up.",
+            "Use the network\u{2019}s own DNS on \u{201c}{}\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.",
             shown_name(connection)
         ),
         actions: vec![(ACTION_PAUSE, "Use network DNS"), (ACTION_DECLINE, "Not now")],
@@ -814,10 +857,41 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_that_ran_out_is_offered_again_and_one_the_person_ended_is_not() {
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        use DnsStatus::*;
+        // (minute, nizhod, NetworkManager) for each reading, and what the last one gives.
+        let run = |readings: &[(u64, DnsStatus, u32)]| {
+            let mut w = PauseWatch::default();
+            let mut got = Vec::new();
+            for (m, dns, nm) in readings { got.push(w.over(dns, *nm, at(*m))); }
+            assert!(got[..got.len() - 1].iter().all(Option::is_none), "{got:?}");
+            // Said once for each pause, so "Not now" holds.
+            assert_eq!(w.over(&Encrypted, 2, at(90)), None);
+            got.pop().unwrap()
+        };
+        // Just pressed: nizhod has not looked yet. Then a failed check, and the end by nizhod.
+        assert_eq!(run(&[(0, Encrypted, 2), (1, PausedForSignIn, 2), (9, Error, 2), (10, Degraded, 2), (31, Encrypted, 2)]), Some(true));
+        // The network blocks the encrypted server: the page is only seen during the pause.
+        assert_eq!(run(&[(0, PausedForSignIn, 3), (1, PausedForSignIn, 2), (30, PausedForSignIn, 3), (31, Offline, 3)]), Some(true));
+        assert_eq!(run(&[(0, PausedForSignIn, 2), (2, VpnDns, 2), (9, VpnDns, 3), (10, ServerUnreachable, 3)]), Some(true), "ended by a VPN");
+        assert_eq!(run(&[(0, PausedForSignIn, 2), (5, Encrypted, 2)]), Some(false), "the person ended it");
+        assert_eq!(run(&[(0, PausedForSignIn, 2), (31, Encrypted, 4)]), Some(false), "signed in");
+        assert_eq!(run(&[(0, PausedForSignIn, 3), (31, Offline, 3)]), Some(false), "no sign-in page was seen");
+    }
+
+    #[test]
+    fn only_an_offer_after_a_pause_stays_when_the_page_is_no_longer_found() {
+        assert_eq!([0, 1, 2, 3, 4].map(|c| offer_stands(c, false)), [false, false, true, false, false]);
+        assert_eq!([0, 1, 2, 3, 4].map(|c| offer_stands(c, true)), [false, false, true, true, false]);
+    }
+
+    #[test]
     fn the_portal_offer_says_what_the_network_can_see_and_never_promises_protection() {
         let o = portal_offer("Cafe Free WiFi");
         assert_eq!(o.summary, "This network needs a sign-in page");
-        assert_eq!(o.body, "Use the network\u{2019}s own DNS on \u{201c}Cafe Free WiFi\u{201d} until you sign in? Until then, the network can see the names you look up.");
+        assert_eq!(o.body, "Use the network\u{2019}s own DNS on \u{201c}Cafe Free WiFi\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.");
         assert_eq!(o.actions, vec![("pause", "Use network DNS"), ("no", "Not now")]);
         let text = format!("{} {}", o.summary, o.body).to_lowercase();
         for banned in ["secure", "safe", "private", "protect", "anonymous", "100%"] {

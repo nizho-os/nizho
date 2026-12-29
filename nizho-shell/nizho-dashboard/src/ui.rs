@@ -192,7 +192,7 @@ impl SettingRow {
         } else if st == Row::OffHere {
             "You allowed unencrypted DNS on the network you're connected to. Other networks still require encryption."
         } else if st == Row::Paused {
-            "Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, when you disconnect, or when you turn it back on here."
+            "Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, after 30 minutes, when you disconnect, or when you turn it back on here."
         } else {
             "Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."
         });

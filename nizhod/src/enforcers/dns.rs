@@ -102,7 +102,16 @@ impl ExceptionTracker {
 struct PauseTracker {
     active: BTreeSet<String>,
     full: BTreeMap<String, (u8, Instant)>,
+    /// Since when each connection has been paused, as far as this run has seen.
+    since: BTreeMap<String, Instant>,
+    /// Where turning encrypted DNS back on failed: tried again at every check, and said once.
+    failed: BTreeSet<String>,
 }
+
+/// A pause ends after this time at the latest. Without it a network that never lets the check for the
+/// internet through keeps encrypted DNS off for as long as the computer is connected, also after the
+/// sign-in. The words on the screen say 30 minutes (dashboard, tray).
+const PAUSE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// Two "full access" checks closer together than this count as one: a reconcile
 /// can ask for the status twice within a moment.
@@ -130,7 +139,14 @@ impl PauseTracker {
         self.active = now;
         let active = &self.active;
         self.full.retain(|name, _| active.contains(name));
+        self.since.retain(|name, _| active.contains(name));
+        self.failed.retain(|name| active.contains(name));
         events
+    }
+
+    /// Whether this paused connection has been paused for too long. The first call starts its time.
+    fn too_long(&mut self, conn: &str, at: Instant) -> bool {
+        at.saturating_duration_since(*self.since.entry(conn.to_string()).or_insert(at)) >= PAUSE_LIMIT
     }
 
     /// Feed one reading for a paused connection's device: `full` is whether it
@@ -584,16 +600,39 @@ impl DnsEnforcer {
     /// While a pause is active: after two checks in a row in which the paused
     /// device itself has full internet access (IPv4 or IPv6), turn encrypted DNS
     /// back on for that connection.
+    ///
+    /// After `PAUSE_LIMIT` this happens without that report, because the network decides whether it comes.
+    /// It happens at once when a VPN brings its own DNS server for all names: the network's server would
+    /// get every name beside the VPN's.
     async fn lift_pause_when_online(&self, nmcli: &str, paused: &BTreeMap<String, String>) {
+        self.lift_pause_at(nmcli, paused, Instant::now()).await;
+    }
+
+    async fn lift_pause_at(&self, nmcli: &str, paused: &BTreeMap<String, String>, at: Instant) {
+        let vpn = !self.vpn_seen.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         for (conn, dev) in paused {
             let full = self.probe.device_connectivity(dev).await
                 .is_some_and(|(ip4, ip6)| ip4 == NM_CONNECTIVITY_FULL || ip6 == NM_CONNECTIVITY_FULL);
-            let lift = self.pauses.lock().unwrap_or_else(|p| p.into_inner()).note_full(conn, full, Instant::now());
-            if !lift { continue; }
-            let msg = if crate::command::run(nmcli, &["device", "reapply", dev]).await.is_ok() {
-                format!("The network reports full internet access, so encrypted DNS was turned back on for the connection \"{}\"", shown(conn))
+            let (online, over) = {
+                let mut t = self.pauses.lock().unwrap_or_else(|p| p.into_inner());
+                (t.note_full(conn, full, at), t.too_long(conn, at))
+            };
+            let why = match (online, vpn, over) {
+                (true, ..) => "The network reports full internet access",
+                (_, true, _) => "A VPN with its own DNS server is on",
+                (.., true) => "The pause for the sign-in page has lasted 30 minutes",
+                _ => continue,
+            };
+            let done = crate::command::run(nmcli, &["device", "reapply", dev]).await.is_ok();
+            let said = {
+                let mut t = self.pauses.lock().unwrap_or_else(|p| p.into_inner());
+                if done { t.failed.remove(conn); false } else { !t.failed.insert(conn.clone()) }
+            };
+            if said { continue; }
+            let msg = if done {
+                format!("{why}, so encrypted DNS was turned back on for the connection \"{}\"", shown(conn))
             } else {
-                format!("The network reports full internet access, but turning encrypted DNS back on for the connection \"{}\" failed", shown(conn))
+                format!("{why}, but turning encrypted DNS back on for the connection \"{}\" failed", shown(conn))
             };
             (self.log)("dns", "paused-restored", &msg);
         }
@@ -2838,6 +2877,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ---- a pause ends in any case ----
+
     /// Names a network can give itself. The name is only shown, everything is looked up by the connection's number.
     const NAMES: [&str; 11] = ["Cafe: Free", "a:b:c:", r"back\slash", r"odd\:mix\\", "two  spaces ", "it's \"open\" $(x) `y`", "\u{b95}\u{bbe}\u{baa}\u{bbf} \u{1f4f6}",
         "uuid", "-e", "*", "--"];
@@ -2860,6 +2901,81 @@ mod tests {
             let r = read_status(nm.path(), &paused, &text, true, false, true, &BTreeSet::new()).await;
             assert_eq!((r.status, r.paused), (DnsStatus::PausedForSignIn, [("wlp2s0".to_string(), "wlp2s0".to_string())].into()), "{name:?}");
         }
+    }
+
+    /// From what the resolver shows to the end of the pause, on a network with ":" in its name.
+    #[tokio::test]
+    async fn thirty_minutes_end_the_pause_on_a_network_with_a_colon_in_its_name() {
+        let (dir, nmcli, e, events) = at_a_sign_in_page("colon");
+        let paused = FakeProbe { applied: vec![("wlp2s0", 0)], device: Mutex::new(vec![]) };
+        let nm = FakeNmcli::new(&[("wlp2s0", "Cafe: Free", "-1 (default)")]);
+        let r = read_status(nm.path(), &paused, &format!("{GLOBAL}{WIFI}"), true, false, true, &BTreeSet::new()).await;
+        let start = Instant::now();
+        for at in [start, start + PAUSE_LIMIT] { e.lift_pause_at(nmcli.to_str().unwrap(), &r.paused, at).await; }
+        assert!(std::fs::read_to_string(dir.join("calls")).unwrap().ends_with("device reapply wlp2s0\n"));
+        assert!(events.lock().unwrap()[0].ends_with("for the connection \"Cafe: Free\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An nmcli that writes down its calls, and an enforcer at a sign-in page that never lets the check through.
+    fn at_a_sign_in_page(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, DnsEnforcer, Arc<Mutex<Vec<String>>>) {
+        let dir = std::env::temp_dir().join(format!("nizhod-pause-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tool, _, calls) = fake_tools(&dir);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let probe = Arc::new(FakeProbe { applied: vec![], device: Mutex::new(vec![("wlp2s0", (2, 1))]) });
+        let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, m| sink.lock().unwrap().push(format!("{ev}|{m}"))), probe);
+        assert_eq!(calls, dir.join("calls"));
+        (dir, tool.into(), e, events)
+    }
+
+    #[tokio::test]
+    async fn a_pause_ends_after_thirty_minutes() {
+        let (dir, nmcli, e, events) = at_a_sign_in_page("long");
+        let nmcli = nmcli.to_str().unwrap();
+        let calls = || std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().count();
+        let paused: BTreeMap<String, String> = [("Cafe".to_string(), "wlp2s0".to_string())].into();
+        let start = Instant::now();
+        for minute in 0..30 { e.lift_pause_at(nmcli, &paused, start + Duration::from_secs(60 * minute)).await; }
+        assert_eq!(calls(), 0);
+        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT).await;
+        assert!(std::fs::read_to_string(dir.join("calls")).unwrap().ends_with("device reapply wlp2s0\n"));
+        assert_eq!(*events.lock().unwrap(), ["paused-restored|The pause for the sign-in page has lasted 30 minutes, so encrypted DNS was turned back on for the connection \"Cafe\""]);
+        // A new pause on the same network later has its own thirty minutes.
+        e.pauses.lock().unwrap().observe(Some(BTreeSet::new()));
+        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT + Duration::from_secs(60)).await;
+        assert_eq!(calls(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pause_that_cannot_be_ended_is_tried_at_every_check_and_said_once() {
+        let (dir, nmcli, e, events) = at_a_sign_in_page("stuck");
+        let paused: BTreeMap<String, String> = [("Cafe".to_string(), "wlp2s0".to_string())].into();
+        let start = Instant::now();
+        for minute in [0, 30, 31, 32] { e.lift_pause_at("false", &paused, start + Duration::from_secs(60 * minute)).await; }
+        let failed = "paused-restored|The pause for the sign-in page has lasted 30 minutes, but turning encrypted DNS back on for the connection \"Cafe\" failed";
+        assert_eq!(*events.lock().unwrap(), [failed]);
+        e.lift_pause_at(nmcli.to_str().unwrap(), &paused, start + Duration::from_secs(60 * 33)).await;
+        assert!(events.lock().unwrap()[1].contains("so encrypted DNS was turned back on"));
+        // The next pause can say it again.
+        e.pauses.lock().unwrap().observe(Some(BTreeSet::new()));
+        for minute in [40, 70, 71] { e.lift_pause_at("false", &paused, start + Duration::from_secs(60 * minute)).await; }
+        assert_eq!(events.lock().unwrap()[2..], [failed]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_vpn_with_its_own_dns_ends_a_pause() {
+        let (dir, nmcli, e, events) = at_a_sign_in_page("vpn");
+        let paused: BTreeMap<String, String> = [("Hotel".to_string(), "wlp2s0".to_string())].into();
+        e.vpn_seen.lock().unwrap().insert("wg9".into(), VpnNames::Shared);
+        e.lift_pause_when_online(nmcli.to_str().unwrap(), &paused).await;
+        assert!(std::fs::read_to_string(dir.join("calls")).unwrap().ends_with("device reapply wlp2s0\n"));
+        assert_eq!(*events.lock().unwrap(), ["paused-restored|A VPN with its own DNS server is on, so encrypted DNS was turned back on for the connection \"Hotel\""]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // ---- domains a network announces ----

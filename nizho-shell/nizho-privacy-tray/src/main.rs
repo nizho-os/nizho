@@ -421,6 +421,9 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
     // full access, which is polled while it is paused (the Manager's overall
     // value may already be FULL through another link).
     let mut paused_iface: Option<String> = None;
+    let mut watch = privacy::PauseWatch::default();
+    // The offer on screen was made after a pause.
+    let mut again = false;
     let mut pending = mgr.connectivity().await.ok();
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -438,7 +441,7 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                     if args.id != id { continue }
                     offer = None;
                     if args.action_key == ACTION_PAUSE && pause_encrypted_dns(&iface).await {
-                        paused_iface = Some(iface);
+                        (paused_iface, watch) = (Some(iface), privacy::PauseWatch::default());
                         let uri = mgr.connectivity_check_uri().await.unwrap_or_default();
                         if let Some(uri) = sign_in_uri(&uri) {
                             let _ = tokio::process::Command::new("xdg-open").arg(uri).spawn();
@@ -465,11 +468,12 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             }
             if new == privacy::CONNECTIVITY_FULL { offered_for = None; }
             // Drop the offer together with its notification (it has no timeout), so no dead button stays on screen.
-            if new != privacy::CONNECTIVITY_PORTAL {
+            again &= offer.is_some();
+            if !privacy::offer_stands(new, again) {
                 if let Some((id, _)) = offer.take() { let _ = np.close_notification(id).await; }
             }
             // Every link is down: the pause ended with it.
-            if new <= 1 { paused_iface = None; }
+            if new <= 1 { (paused_iface, watch) = (None, privacy::PauseWatch::default()); }
             // Paused by a tray that was restarted, or by something else: nizhod says so.
             if paused_iface.is_none() && dns == DnsStatus::PausedForSignIn {
                 paused_iface = primary.map(|p| p.iface);
@@ -481,7 +485,16 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             if let Some((ip4, ip6)) = read_device_connectivity(&sys, &iface).await {
                 if device_is_full(ip4, ip6) {
                     run_nmcli(reapply_args(&iface)).await;
-                    paused_iface = None;
+                    (paused_iface, watch) = (None, privacy::PauseWatch::default());
+                    continue;
+                }
+            }
+            let now = mgr.connectivity().await.unwrap_or(0);
+            if let Some(offer_again) = watch.over(&read_dns_status(&sys).await, now, std::time::Instant::now()) {
+                paused_iface = None;
+                if offer_again {
+                    // As on the first report of the sign-in page, also when NetworkManager no longer finds it.
+                    (offered_for, again, pending) = (None, true, Some(privacy::CONNECTIVITY_PORTAL));
                 }
             }
         }

@@ -286,6 +286,15 @@ does not prove every browser path works.
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
   address. Nizho uses the result to offer the sign-in page DNS pause.
+  During the pause the network's server gets the names in the clear. The pause ends when NetworkManager reports full
+  internet access there, when the connection ends, when a VPN with its own DNS server for all names is on, and after
+  30 minutes at the latest (each seen at the next check, up to 60 seconds later; if turning encrypted DNS back on
+  fails, it is tried again at every check). If NetworkManager reported a sign-in page during the pause and never full
+  internet access, Nizho then offers the pause again; after a VPN, once it is off. If no offer comes, disconnect and
+  connect, or allow that network to use its own DNS server.
+  On a network that blocks Quad9 from the start, NetworkManager does not find the address of this check and does not
+  report a sign-in page, so no offer comes, or only for some seconds (seen in a closed test network on 29 December
+  2026). The dashboard then says that names don't load and lets you allow the network's own DNS server.
 - **MAC:** checks the address settings (Wi-Fi: a per-network address, cable: a new
   address each connection) and changed locally administered
   addresses on active physical interfaces. Reconnection can be required.
