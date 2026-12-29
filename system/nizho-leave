@@ -1,0 +1,496 @@
+#!/usr/bin/python3 -I
+"""nizho-leave: move this computer from Nizho to plain Fedora (Fedora Kinoite, KDE's desktop from Fedora itself).
+
+    sudo nizho-leave            show what stays, what changes and what is lost, check, ask, and get Fedora ready
+    sudo nizho-leave --check    the same, without the question: nothing is changed
+
+Fedora starts at the next restart, and Nizho stays on the disk. Nothing is written before the person has typed yes.
+
+Which Fedora. Fedora publishes Kinoite twice. As a container image, quay.io/fedora/fedora-kinoite, it has no signature
+(looked up on 28 Dec 2026; Fedora's own list of work still names signing as open:
+https://forge.fedoraproject.org/atomic-desktops/tracker/issues/26). As the branch fedora/<release>/<machine>/kinoite of
+https://ostree.fedoraproject.org it is signed with the key of that Fedora release. That is where a computer installed
+from Fedora's Kinoite stick gets its updates, so this program uses it, and never the container image.
+
+Who is believed. The source is added as Fedora writes it itself (system/leave/fedora.conf), with gpg-verify=true: ostree
+refuses a commit that no Fedora key signed. Then this program looks again, more narrowly: the version that waits must be
+signed by the key of this Fedora release, as this Nizho image carries it in /usr/etc. If not, it is taken away again.
+/etc/containers/policy.json is not touched, and no check is turned off.
+
+What would break without help, and what is done about it (system/leave):
+- nizhod's DNS setting would stay and nobody would pause it: moved aside at Fedora's first start.
+- the desktop would have no menu and no dock: each system gets its own set of Plasma's files.
+- Fedora 44 has the ostree and systemd in which a downloaded update gets lost at the restart (bootc issue 2402). Nizho
+  has a link in /etc against it, but ostree carries over only files that differ from the image. So the same link is
+  written another way.
+- Nizho's own timer could download Nizho over the waiting Fedora: it is held until the restart.
+- Remote login would be open to every network, because Fedora's firewall zone allows it: refused while it is on.
+greenboot does nothing here: it notes only container images as the next version (greenboot 0.16.4, handler.rs), so
+there is no automatic way back. The way back is the start menu.
+
+Test hook: with NIZHO_LEAVE_TEST=1 and a user id other than root, NIZHO_LEAVE_ROOT is put before the paths, programs are
+taken from NIZHO_LEAVE_BIN only, NIZHO_LEAVE_FREE gives the free bytes as "system boot", NIZHO_LEAVE_MIRRORS is the
+address of Fedora's list of servers and NIZHO_LEAVE_TODAY the day. As root they are ignored.
+Exit codes: 0 Fedora waits for the restart, or --check found nothing in the way; 1 something is in the way, the answer
+was not yes, or it did not work; 2 wrong arguments.
+"""
+import datetime
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+TESTING = os.environ.get("NIZHO_LEAVE_TEST") == "1" and os.geteuid() != 0
+ROOT = Path(os.environ.get("NIZHO_LEAVE_ROOT", "/nonexistent") if TESTING else "/")
+BIN = os.environ.get("NIZHO_LEAVE_BIN", "/nonexistent") if TESTING else "/usr/bin:/usr/sbin"
+MIRRORS = "https://ostree.fedoraproject.org/mirrorlist"
+if TESTING:
+    MIRRORS = os.environ.get("NIZHO_LEAVE_MIRRORS", "http://127.0.0.1:1/")
+
+GIB, MIB = 1024 ** 3, 1024 ** 2
+# Kinoite 44 is 3.1 GB as a compressed container image (28 Dec 2026). Its size on this disk beside Nizho was not
+# measured. 12 GB is a careful guess: all of it unpacked, nothing shared with Nizho, and some room.
+NEED_SYSTEM = 12 * GIB
+# Its kernel and first files are 253 MB (28 Dec 2026).
+NEED_BOOT = 400 * MIB
+NEED_CHARGE = 50
+TIMER, FETCH = "bootc-fetch-apply-updates.timer", "bootc-fetch-apply-updates.service"
+SHARE = "usr/share/nizho/leave"
+REMOTE = "etc/ostree/remotes.d/fedora.conf"
+AUTOMOUNT = "etc/systemd/system-generators/systemd-gpt-auto-generator"
+
+
+# The start options of the image nizho-nvidia. They stay through the move, and in Fedora no driver would take the card.
+NVIDIA_OPTIONS = ("rd.driver.blacklist=nouveau,nova_core", "modprobe.blacklist=nouveau,nova_core", "nvidia-drm.modeset=1")
+
+
+class Refuse(Exception):
+    """Something is in the way. The text is shown to the person."""
+
+
+def run(argv, timeout=120, show=False):
+    """The finished program, or None when it could not run. English words, because some are read."""
+    env = {"PATH": BIN, "LC_ALL": "C", "HOME": "/root"}
+    if TESTING:
+        env = dict(os.environ, PATH=BIN, LC_ALL="C")
+    try:
+        return subprocess.run(argv, env=env, text=True, timeout=timeout, stdin=subprocess.DEVNULL, capture_output=not show)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def works(argv, **how):
+    done = run(argv, **how)
+    return done is not None and done.returncode == 0
+
+
+def answer(argv, refuse):
+    """What a program prints as JSON."""
+    done = run(argv)
+    try:
+        return json.loads(done.stdout) if done and done.returncode == 0 else refuse_with(refuse)
+    except ValueError:
+        return refuse_with(refuse)
+
+
+def refuse_with(text):
+    raise Refuse(text)
+
+
+def os_release():
+    try:
+        lines = (ROOT / "usr/lib/os-release").read_text().splitlines()
+    except OSError:
+        return {}
+    return dict((k, v.strip().strip("\"'")) for k, _, v in (line.partition("=") for line in lines) if v)
+
+
+def unit_state(unit):
+    done = run(["systemctl", "is-active", unit])
+    return done.stdout.strip() if done else ""
+
+
+# ---- the checks: they only read -------------------------------------------
+
+def check_nizho():
+    """The Fedora release this Nizho is made from, the machine's name in Fedora's branches, and: is it nizho-nvidia?"""
+    unknown = "Could not read which system is running."
+    if not (ROOT / "usr/lib/nizho-release").exists():
+        raise Refuse("This computer does not run Nizho, so there is nothing to leave.")
+    status = answer(["bootc", "status", "--json", "--format-version=1"], unknown).get("status") or {}
+    try:
+        image = status["booted"]["image"]["image"]["image"]
+    except (KeyError, TypeError):
+        raise Refuse(unknown)
+    if not re.match(r"ghcr\.io/nizho-os/nizho(-[a-z]+)?([:@]|$)", image):
+        raise Refuse(f"This computer follows {image}, not Nizho's own image. This program does not know what would stay.")
+    if status.get("staged") or status.get("rollbackQueued"):
+        raise Refuse("Another version of Nizho waits for a restart. Restart first, then start this program again.")
+    if unit_state(FETCH) in ("active", "activating", "deactivating"):
+        raise Refuse("An update is being downloaded right now. Wait until Updates says that it is ready, restart, then start this program again.")
+    version = os_release().get("VERSION_ID", "")
+    machine = platform.machine()
+    if not re.fullmatch(r"\d{2}", version) or machine not in ("x86_64", "aarch64"):
+        raise Refuse("Could not read which Fedora this Nizho is made from.")
+    return version, machine, image.startswith("ghcr.io/nizho-os/nizho-nvidia")
+
+
+def check_added():
+    """Packages added to the system would be carried over and could stop the move halfway."""
+    status = answer(["rpm-ostree", "status", "--json"], "Could not read whether packages were added to the system.")
+    booted = next((d for d in status.get("deployments") or [] if d.get("booted")), None)
+    if booted is None:
+        raise Refuse("Could not read whether packages were added to the system.")
+    names = [n for key, value in booted.items() if key in ("requested-packages", "requested-local-packages", "requested-local-fileoverride-packages",
+                                                          "requested-base-removals", "requested-base-local-replacements") for n in value]
+    if names:
+        raise Refuse(f"Packages were added to the system or changed in it: {', '.join(map(str, names))}. Take that back first "
+                     "(nizho-dev system-remove NAME), restart, then start this program again.")
+    # rpm-ostree rollback puts the version after the running one first, so a third version would spoil the way back.
+    if any(d.get("pinned") for d in status["deployments"] if not d.get("booted")):
+        raise Refuse("Another version is kept on the disk on purpose (pinned). The way back would then lead to that one. Take "
+                     "that back first: \"ostree admin status\" lists the versions, and \"sudo ostree admin pin --unpin N\" "
+                     "releases one, with N counted from the top, starting with 0.")
+
+
+def check_settings():
+    """The changed files in /etc: they stay. Two of them would leave Fedora without a login screen."""
+    done = run(["ostree", "admin", "config-diff"])
+    if done is None or done.returncode != 0:
+        raise Refuse("Could not read which settings in /etc were changed on this computer.")
+    changed = [line.split(None, 1)[1].strip() for line in done.stdout.splitlines() if re.match(r"[MAD]\s+\S", line)]
+    for name in ("display-manager.service", "default.target"):
+        if any(re.fullmatch(rf"(etc/)?systemd/system/{re.escape(name)}", c) for c in changed):
+            raise Refuse(f"/etc/systemd/system/{name} was changed on this computer. It would stay, and Fedora has another "
+                         "login screen, so it might not come up. Put the file back as Nizho ships it (it is in /usr/etc), then try again.")
+    # New folders are in the list too, beside the files in them.
+    return sum(not (ROOT / "etc" / c).is_dir() for c in changed)
+
+
+def check_remote_login():
+    if works(["systemctl", "is-enabled", "--quiet", "sshd.service"]) or works(["systemctl", "is-enabled", "--quiet", "sshd.socket"]):
+        raise Refuse("Remote login is on. It would stay on, and Fedora's firewall lets every network reach it, not only your "
+                     "home. Turn it off first: Settings, Advanced, Remote login. You can turn it on again in Fedora.")
+
+
+def check_power():
+    """Refused on battery below half. A computer without a battery, or whose level cannot be read, goes on."""
+    levels, mains = [], False
+    for d in sorted((ROOT / "sys/class/power_supply").glob("*")):
+        def word(name):
+            try:
+                return (d / name).read_text().strip()
+            except OSError:
+                return ""
+        if word("scope") == "Device":       # a mouse, a headset
+            continue
+        if word("type") == "Battery" and word("capacity").isdigit():
+            levels.append(int(word("capacity")))
+        elif word("type") in ("Mains", "USB", "USB_C") and word("online") == "1":
+            mains = True
+    if levels and not mains and sum(levels) / len(levels) < NEED_CHARGE:
+        raise Refuse(f"The battery is below {NEED_CHARGE} % and the charger is not in. Plug it in, then try again.")
+
+
+def free(path, place):
+    if TESTING:
+        return int(os.environ.get("NIZHO_LEAVE_FREE", "0 0").split()[place])
+    room = os.statvfs(path)
+    return room.f_bavail * room.f_frsize
+
+
+def check_space():
+    for path, place, need, where in (("/sysroot", 0, NEED_SYSTEM, "on the system disk"), ("/boot", 1, NEED_BOOT, "on the start partition (/boot)")):
+        try:
+            have = free(path, place)
+        except OSError:
+            raise Refuse(f"Could not read how much room is free {where}.")
+        if have < need:
+            raise Refuse(f"Too little room {where}: {have / GIB:.1f} GB free, {need / GIB:.1f} GB asked for. That number is a "
+                         "careful guess. Fedora and Nizho are both on the disk for a while.")
+
+
+def check_key(version):
+    """The fingerprint of this Fedora release's key, from the image itself. ostree reads the copy in /etc."""
+    name = f"etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-{version}-primary"
+    missing = f"The key of Fedora {version} is not in this Nizho, or it was changed. Without it nobody can tell whether Fedora made what is downloaded."
+    try:
+        shipped = (ROOT / "usr" / name).read_bytes()
+        if (ROOT / name).read_bytes() != shipped:
+            raise Refuse(missing)
+    except OSError:
+        raise Refuse(missing)
+    with tempfile.TemporaryDirectory(prefix="nizho-leave-") as home:
+        done = run(["gpg", "--homedir", home, "--batch", "--show-keys", "--with-colons", str(ROOT / "usr" / name)])
+    lines = [line.split(":") for line in (done.stdout if done and done.returncode == 0 else "").splitlines()]
+    prints = [line[9] for line in lines if line[0] == "fpr"]
+    names = [line[9] for line in lines if line[0] == "uid"]
+    if sum(line[0] == "pub" for line in lines) != 1 or len(names) != 1 or not re.fullmatch(r"[0-9A-F]{40}", (prints or [""])[0]) \
+            or not re.fullmatch(rf"Fedora.* <fedora-{version}-primary@fedoraproject\.org>", names[0]):
+        raise Refuse(missing)
+    return prints[0]
+
+
+def check_remote():
+    """A source called "fedora" that is already there must be Fedora's own, with the check on."""
+    folder = ROOT / "etc/ostree/remotes.d"
+    ours = (ROOT / SHARE / "fedora.conf").read_text()
+    for f in sorted(folder.glob("*.conf")) if folder.is_dir() else []:
+        text = f.read_text(errors="replace")
+        if re.search(r'(?m)^\s*\[\s*remote\s+"?fedora"?\s*\]', text) and (f.name != "fedora.conf" or text.split() != ours.split()):
+            raise Refuse(f"{f} describes a source called fedora that is not as Fedora ships it. Rename or remove that file, then try again.")
+
+
+def check_network(branch):
+    """Is Fedora there, and does it still have this branch? Two small pages are read."""
+    try:
+        servers = urllib.request.urlopen(MIRRORS, timeout=30).read(4096).decode().split()
+        server = next(s for s in servers if s.startswith("https://") or TESTING)
+        if not re.fullmatch(rb"[0-9a-f]{64}\s*", urllib.request.urlopen(f"{server.rstrip('/')}/refs/heads/{branch}", timeout=30).read(200)):
+            raise ValueError
+    except (OSError, ValueError, StopIteration):
+        raise Refuse("Fedora's server could not be reached, or it does not have this version any more. Check the network, then try again.")
+
+
+# ---- what the person reads ------------------------------------------------
+
+def plan(version, key, changed, nvidia):
+    release = os_release()
+    today = os.environ.get("NIZHO_LEAVE_TODAY") if TESTING else None
+    end = release.get("SUPPORT_END", "")
+    ended = ""
+    if re.fullmatch(r"\d{4}-\d\d-\d\d", end) and (today or datetime.date.today().isoformat()) > end:
+        ended = (f"\nFedora {version} gets no updates any more since {end}. After the move, go on to the next Fedora: Discover\n"
+                 "offers it. Do that soon.\n")
+    lost = "\n  NVIDIA's own driver and CUDA. Fedora runs the card on the open driver." if nvidia else ""
+    return f"""Move this computer to plain Fedora {version} (Kinoite)
+
+This has not been tried on a computer yet, and not in a virtual machine either. Make a backup of your files first: Settings, Backup.
+Write down the backup's own recovery key too. Fedora opens those backups with the program restic, which you add there.
+{ended}
+STAYS
+  Your files. Your account and its password. Saved Wi-Fi networks. Apps from Flathub and their data.
+  The encrypted disk, with its password, PIN and recovery key. Windows, if it is there.
+  Settings files in /etc that differ from Nizho's own: {changed}.
+CHANGES
+  The desktop is Fedora's KDE desktop with its own panel and menu. Nizho's look and your panels are set aside.
+  Fedora always asks for your account password after the start, also if Nizho signed you in by itself. Know it before
+  you go on.
+  Firefox starts empty. To take your bookmarks and passwords along, type this in Fedora before you open it first:
+    cp -a -n ~/.local/share/nizho/firefox-profile/. ~/.mozilla
+  Updates come from Fedora, through Discover.
+  Website names are looked up where your network says, not through Quad9 any more.
+  Fedora's firewall lets other computers in your network reach programs that wait on ports above 1024. Nizho's does not.
+  Fedora counts its computers once a week. Nizho has that turned off.
+LOST IN FEDORA
+  Everything that is Nizho's own: Settings, Updates, App Library, Crest, the dock, Phone linking, Backup, the separate
+  box around Firefox, and going back by itself after a bad update.{lost}
+
+Have the disk password or the recovery key at hand if the disk is encrypted. Whether the PIN works in Fedora has not
+been tried. If it does not, Fedora asks for the password or the recovery key.
+
+Who made the download: Fedora signs this version. The key is
+  {key}
+It is checked before the restart. Fedora also offers Kinoite as a container image. That one is not signed, so it is
+not used."""
+
+
+# Not `bootc rollback`: from Nizho it refuses, because Fedora is then the other version and no container image ("Rollback
+# is not container image based", bootc 1.17.6, deploy.rs). rpm-ostree puts the running version first from either side.
+BACK = """
+THE WAY BACK
+  1. Restart, and in the start menu choose the line that says Nizho. That starts it once.
+  2. To stay with Nizho, open Terminal there and type:  sudo rpm-ostree rollback
+  3. Nizho was kept on the disk for this. If you did not pin it yourself:  sudo ostree admin pin --unpin booted
+  Files you make in Fedora are in Nizho too. A password you change in Fedora is not."""
+
+
+# ---- after the yes --------------------------------------------------------
+
+def carried():
+    """path below / -> contents, or a link's goal. These files differ from Nizho's image, so ostree takes them along."""
+    def text(name):
+        return (ROOT / SHARE / name).read_text()
+    return {
+        REMOTE: text("fedora.conf"),
+        "etc/nizho/leave/nizho-left": text("nizho-left"),
+        "etc/systemd/system/nizho-left.service": text("nizho-left.service"),
+        "etc/systemd/system/multi-user.target.wants/nizho-left.service": Path("../nizho-left.service"),
+        "etc/xdg/plasma-workspace/env/nizho-left.sh": text("nizho-left.sh"),
+        # Nizho's image has this link to "/dev/null". Written like this it means the same and counts as changed.
+        AUTOMOUNT: Path("../../../dev/null"),
+    }
+
+
+def now_there(path):
+    return Path(os.readlink(path)) if path.is_symlink() else path.read_text() if path.exists() else None
+
+
+def put(path, what):
+    if what is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(f".{path.name}.new")
+    new.unlink(missing_ok=True)
+    if isinstance(what, Path):
+        new.symlink_to(what)
+    else:
+        with open(new, "w", encoding="utf-8") as f:
+            f.write(what)
+            os.fchmod(f.fileno(), 0o644)
+            f.flush()
+            os.fsync(f.fileno())
+    os.replace(new, path)
+
+
+def deployments():
+    done = answer(["rpm-ostree", "status", "--json"], "Could not read which versions are on this computer.")
+    return [d for d in done.get("deployments") or [] if isinstance(d, dict)]
+
+
+def check_waiting(origin, version, key):
+    """The version that waits is Fedora's, signed by this release's key, and Nizho is still there."""
+    all_here = deployments()
+    waiting = next((d for d in all_here if d.get("staged")), {})
+    checksum = str(waiting.get("checksum"))
+    if waiting.get("origin") != origin or not re.fullmatch(r"[0-9a-f]{64}", checksum) \
+            or not str(waiting.get("version", "")).startswith(f"{version}."):
+        raise Refuse("What waits for the restart is not the Fedora version that was asked for.")
+    # ostree ends with 0 also when the signature is bad, so its words are read: only what follows its own last "Found".
+    # The words of the commit itself come before that.
+    done = run(["ostree", "show", "--gpg-verify-remote=fedora", checksum])
+    said = done.stdout.rpartition("\nFound ") if done and done.returncode == 0 else ("", "", "")
+    said = said[2] if said[1] else ""
+    if not re.search(rf"\n  Signature made .* using \w+ key ID (?:[0-9A-F]{{24}})?{key[-16:]}\n +Good signature from ", said) or re.search(r"BAD|expired|revoked", said):
+        raise Refuse(f"The version that waits is not signed with the key of Fedora {version}.")
+    if not any(d.get("booted") and d.get("pinned") for d in all_here):
+        raise Refuse("Nizho could not be kept on the disk.")
+    return waiting["version"]
+
+
+def still_kept():
+    """The running version is pinned, or it cannot be told."""
+    try:
+        return any(d.get("booted") and d.get("pinned") for d in deployments())
+    except Refuse:
+        return True
+
+
+def move(version, machine, key, nvidia):
+    branch = f"fedora/{version}/{machine}/kinoite"
+    was_kept = any(d.get("booted") and d.get("pinned") for d in deployments())
+    files = carried()
+    before = {}
+    asked = False
+    timer_ran = unit_state(TIMER) == "active"
+
+    def undo():
+        """What could not be taken back, one line each. Empty when this computer is again as it was."""
+        left = []
+        if asked:
+            works(["rpm-ostree", "cancel"])     # a download that was stopped can still be going on in its service
+            if not works(["rpm-ostree", "cleanup", "--pending"], timeout=600):
+                left.append("Fedora may still wait for the restart. Before you restart, type: sudo rpm-ostree cleanup --pending")
+        for path, what in before.items():
+            try:
+                put(ROOT / path, what)
+            except OSError:
+                left.append(f"The file /{path} could not be put back as it was.")
+        released = works(["systemctl", "unmask", "--runtime", TIMER, FETCH])
+        if timer_ran:
+            released = works(["systemctl", "start", TIMER]) and released
+        if not released:
+            left.append("Nizho's update timer could not be started again. It is held until you restart.")
+        if not was_kept and not works(["ostree", "admin", "pin", "--unpin", "booted"]) and still_kept():
+            left.append("Nizho is still pinned on the disk, which could not be undone. Type: sudo ostree admin pin --unpin booted")
+        return left
+
+    try:
+        # Nizho's daily download must not take the place of the waiting Fedora. --runtime ends with the restart.
+        if not works(["systemctl", "mask", "--runtime", "--now", TIMER, FETCH]):
+            raise Refuse("Nizho's own update timer could not be held.")
+        if not was_kept and not works(["ostree", "admin", "pin", "booted"]):
+            raise Refuse("Nizho could not be kept on the disk.")
+        # Before the download: whatever happens from there on, Fedora never starts without them.
+        for path, what in files.items():
+            before[path] = now_there(ROOT / path)
+            put(ROOT / path, what)
+        if not works(["restorecon", "-F", *(str(ROOT / path) for path in files)]):
+            raise Refuse("The files for Fedora could not be given their SELinux labels.")
+        print("\nDownloading Fedora. This can take long, up to about 3 GB. Keep the charger in.\n", flush=True)
+        asked = True
+        if not works(["rpm-ostree", "rebase", f"fedora:{branch}"], timeout=None, show=True):
+            raise Refuse("Fedora could not be downloaded or put in place.")
+        if nvidia and not works(["rpm-ostree", "kargs", *(f"--delete-if-present={o}" for o in NVIDIA_OPTIONS)], timeout=1200):
+            raise Refuse("The start options for NVIDIA's driver could not be taken out.")
+        return check_waiting(f"fedora:{branch}", version, key)
+    except BaseException as error:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        left = undo()
+        end = "\n".join(left) if left else "Nothing changed: this computer stays with Nizho."
+        if isinstance(error, Refuse):
+            raise Refuse(f"{error} {end}")
+        if isinstance(error, KeyboardInterrupt):
+            raise Refuse(f"Stopped. {end}")
+        print(end, file=sys.stderr)
+        raise
+
+
+def main(argv):
+    if argv not in ([], ["--check"]):
+        print("Use: sudo nizho-leave [--check]", file=sys.stderr)
+        return 2
+    if os.geteuid() != 0 and not TESTING:
+        print("This needs an administrator. Type: sudo nizho-leave", file=sys.stderr)
+        return 1
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, stop)
+    try:
+        version, machine, nvidia = check_nizho()
+        check_added()
+        changed = check_settings()
+        check_remote_login()
+        check_power()
+        check_space()
+        key = check_key(version)
+        check_remote()
+        check_network(f"fedora/{version}/{machine}/kinoite")
+        print(plan(version, key, changed, nvidia) + "\n" + BACK)
+        if argv:
+            print("\nNothing is in the way. Nothing was changed.")
+            return 0
+        print("\nNothing was changed so far. To get Fedora ready for the next restart, type yes. Anything else stops here.")
+        print("> ", end="", flush=True)
+        if sys.stdin.readline().strip() != "yes":
+            print("Nothing was changed.")
+            return 1
+        was_kept = any(d.get("booted") and d.get("pinned") for d in deployments())
+        got = move(version, machine, key, nvidia)
+    except Refuse as why:
+        print(f"\n{why}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was changed.", file=sys.stderr)
+        return 1
+    print(f"\nFedora {got} is ready and starts at the next restart. Its signature is from Fedora's key named above.")
+    print("Until then do not download anything in Updates: that would put Nizho in its place.")
+    unpin = "" if was_kept else " && sudo ostree admin pin --unpin booted"
+    print(f"Changed your mind before the restart? Type this, then restart:\n  sudo rpm-ostree cleanup --pending{unpin}")
+    print(BACK)
+    print("\nRestart when you are ready.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

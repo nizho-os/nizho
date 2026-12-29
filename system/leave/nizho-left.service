@@ -1,0 +1,15 @@
+# Installed into /etc by nizho-leave, not by the image. It runs only in the system the computer moved to.
+[Unit]
+Description=Set aside the network settings that only Nizho can look after
+ConditionPathExists=!/usr/lib/nizho-release
+After=local-fs.target
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60s
+ExecStart=/usr/bin/python3 -I /etc/nizho/leave/nizho-left first-start
+
+[Install]
+WantedBy=multi-user.target

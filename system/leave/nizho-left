@@ -1,0 +1,167 @@
+#!/usr/bin/python3 -I
+"""nizho-left: tidies up on a computer that left Nizho with nizho-leave. Nothing is deleted.
+
+nizho-leave puts a copy of this file into /etc/nizho/leave, because the system the computer moves to has no Nizho
+programs. ostree carries changed files in /etc over to the next system.
+
+    nizho-left first-start   root, at every start of the other system, before the network (nizho-left.service)
+    nizho-left desktop       the user, at sign-in, before Plasma starts (/etc/xdg/plasma-workspace/env/nizho-left.sh)
+
+first-start. nizhod writes a DNS setting that allows one encrypted service only, and pauses it on networks that block
+it. Without nizhod it would stay on for good, and on such a network no website would open. It is moved to
+/etc/nizho/leave/aside. A saved network that names a firewall zone of Nizho loses that name, unless the zone is there.
+In Nizho this does nothing. Both systems have their own /etc, so Nizho keeps its files for a way back.
+
+desktop. The home folder is shared. With Nizho's panel files another Plasma would show a desktop without a menu,
+because the widgets are not there. So each system gets its own set of the files below: at the first sign-in after a
+change they are saved to ~/.local/share/nizho/leave/<system>-<number>, taken out of the way, and those of the system
+that runs are put back, if there are any. It can be stopped at any point and goes on at the next sign-in.
+
+Test hook: with NIZHO_LEAVE_TEST=1 and a user id other than root, NIZHO_LEAVE_ROOT is put before the paths below / and
+NIZHO_LEAVE_SYSTEMCTL names the systemctl to run. As root they are ignored.
+"""
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+TESTING = os.environ.get("NIZHO_LEAVE_TEST") == "1" and os.geteuid() != 0
+ROOT = Path(os.environ.get("NIZHO_LEAVE_ROOT", "/nonexistent") if TESTING else "/")
+SYSTEMCTL = os.environ.get("NIZHO_LEAVE_SYSTEMCTL", "/bin/false") if TESTING else "/usr/bin/systemctl"
+
+DNS = "etc/systemd/resolved.conf.d/99-nizhod-dot.conf"
+ASIDE = "etc/nizho/leave/aside"
+NETWORKS = "etc/NetworkManager/system-connections"
+ZONES = ("etc/firewalld/zones", "usr/lib/firewalld/zones")
+ZONE = re.compile(r"(?m)^zone=(nizho[\w-]*)[ \t]*\n?")
+
+# Below the home folder: what Plasma reads for its look, panels, dock, shortcuts and first programs.
+DESKTOP = [".config/kdeglobals", ".config/plasmarc", ".config/plasma-org.kde.plasma.desktop-appletsrc", ".config/plasmashellrc",
+           ".config/kscreenlockerrc", ".config/kwinrc", ".config/ksplashrc", ".config/kcminputrc", ".config/kglobalshortcutsrc",
+           ".config/autostart/nizho-*.desktop"]
+# A link to a folder of the Nizho image, so only the link is moved.
+EDIT_MODE = ".local/share/plasma/plasmoids/org.kde.desktopcontainment"
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(path, text, mode=0o644):
+    """The whole file or the old one, never half of it."""
+    new = path.with_name(path.name + ".nizho-left")
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+        os.fchmod(f.fileno(), mode)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
+    sync_dir(path.parent)
+
+
+def in_nizho():
+    return (ROOT / "usr/lib/nizho-release").exists()
+
+
+def first_start():
+    if in_nizho():
+        return 0
+    dns = ROOT / DNS
+    if dns.is_file():
+        aside = ROOT / ASIDE
+        aside.mkdir(parents=True, exist_ok=True)
+        os.replace(dns, aside / dns.name)
+        sync_dir(aside)
+        print(f"moved Nizho's DNS setting to {aside / dns.name}; the network's own DNS server is used from now on")
+        # Not waited for: this runs while the system starts.
+        subprocess.run([SYSTEMCTL, "--no-block", "try-restart", "systemd-resolved.service"], check=False)
+    networks = ROOT / NETWORKS
+    for f in sorted(networks.glob("*.nmconnection")) if networks.is_dir() else []:
+        try:
+            text = f.read_text(encoding="utf-8", errors="surrogateescape")
+            here = ZONE.sub(lambda m: m[0] if any((ROOT / z / f"{m[1]}.xml").exists() for z in ZONES) else "", text)
+            if here != text:
+                write(f, here, os.stat(f).st_mode & 0o7777)
+                print("a saved network named a firewall zone of Nizho; it uses the default zone now")
+        except OSError as error:
+            print(f"a saved network stays as it is: {error}", file=sys.stderr)
+    return 0
+
+
+def present(base, home=False):
+    """The files of DESKTOP below `base`, as paths relative to it."""
+    found = [p.relative_to(base) for pattern in DESKTOP for p in sorted(base.glob(pattern)) if p.is_file() or p.is_symlink()]
+    link = base / EDIT_MODE
+    if link.is_symlink() and (not home or os.readlink(link).startswith("/usr/share/nizho/")):
+        found.append(Path(EDIT_MODE))
+    return found
+
+
+def copy(source, target):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    new = target.with_name(target.name + ".nizho-left")
+    if new.is_symlink() or new.exists():
+        new.unlink()
+    shutil.copy2(source, new, follow_symlinks=False)
+    if not new.is_symlink():
+        with open(new, "rb") as f:
+            os.fsync(f.fileno())
+    os.replace(new, target)
+    sync_dir(target.parent)
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def desktop():
+    home = Path(os.environ["HOME"])
+    state = home / ".local/share/nizho/leave"
+    here = "nizho" if in_nizho() else "other"
+    now = read(state / "now") or "nizho"
+    moving = read(state / "moving")
+    if now == here and not moving:
+        return 0
+    if not moving:
+        number = 1
+        while (state / f"{now}-{number}").exists():
+            number += 1
+        saved = state / f"{now}-{number}"
+        saved.mkdir(parents=True)
+        for rel in present(home, home=True):
+            copy(home / rel, saved / rel)
+        # From here on the files at home may be taken away. "moving" names the set and the system it is going to.
+        moving = f"{saved.name} {here}"
+        write(state / "moving", moving + "\n")
+    name, _, goal = moving.partition(" ")
+    if not re.fullmatch(r"(nizho|other)-\d+", name) or goal not in ("nizho", "other") or not (state / name).is_dir():
+        print("the note about the desktop files cannot be read, so they stay as they are", file=sys.stderr)
+        return 1
+    for rel in present(home, home=True):
+        (home / rel).unlink()
+    back = state / (read(state / f"last-{goal}") or "none")
+    for rel in present(back) if back.is_dir() else []:
+        copy(back / rel, home / rel)
+    write(state / f"last-{name.split('-')[0]}", name + "\n")
+    write(state / "now", goal + "\n")
+    (state / "moving").unlink()
+    print(f"saved the desktop files to {state / name}")
+    # The other system was started before the last change was finished.
+    return desktop() if goal != here else 0
+
+
+if __name__ == "__main__":
+    jobs = {"first-start": first_start, "desktop": desktop}
+    if len(sys.argv) != 2 or sys.argv[1] not in jobs:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(jobs[sys.argv[1]]())

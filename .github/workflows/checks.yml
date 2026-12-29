@@ -237,6 +237,9 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-leave"
+      - "system/leave/**"
+      - "scripts/test-nizho-leave.py"
       - "system/nizho-sign-in"
       - "system/polkit/org.nizho.sign-in.policy"
       - "system/systemd/nizho-disk-unlock.service"
@@ -534,6 +537,9 @@ on:
       - "scripts/test-open-rpm.py"
       - "system/nizho-upgrade"
       - "scripts/test-nizho-upgrade.py"
+      - "system/nizho-leave"
+      - "system/leave/**"
+      - "scripts/test-nizho-leave.py"
       - "system/nizho-sign-in"
       - "system/polkit/org.nizho.sign-in.policy"
       - "system/systemd/nizho-disk-unlock.service"
@@ -737,6 +743,8 @@ jobs:
         run: python3 -m py_compile system/nizho-open-rpm && python3 -I scripts/test-open-rpm.py && (! command -v desktop-file-validate >/dev/null || desktop-file-validate desktop/desktop-files/org.nizho.rpm.desktop)
       - name: Test the update helper against a fake rpm-ostree and bootc
         run: python3 -m py_compile system/nizho-upgrade && python3 -I scripts/test-nizho-upgrade.py
+      - name: Test the way out to plain Fedora against a fake bootc, rpm-ostree and ostree
+        run: shellcheck -s sh system/leave/nizho-left.sh && python3 -m py_compile system/nizho-leave system/leave/nizho-left && python3 -I scripts/test-nizho-leave.py
       - name: Test the sign-in helper, how it reads the disk, and the text setup's choices
         run: python3 -m py_compile system/nizho-sign-in && python3 -I scripts/test-sign-in.py
       - name: Test the start screen's words for the questions about the disk
