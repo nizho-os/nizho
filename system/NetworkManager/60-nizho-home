@@ -3,5 +3,7 @@
 # (system/nizho-home-network check). At each start that is soon after NetworkManager starts, as "lo" comes up too.
 # The helper looks at every saved network itself; nothing from here is passed on. Installed in
 # dispatcher.d/no-wait.d with a link from dispatcher.d, like 50-nizho-hotspot. What it says goes to the journal.
-[ "${2:-}" = up ] || exit 0
+# The same check puts a cable that is marked as home into the home zone only on the router it was marked on
+# (see the helper). The router is known once the address is there, and again after each change of it.
+case ${2:-} in up|dhcp4-change|reapply) ;; *) exit 0 ;; esac
 exec /usr/libexec/nizho-home-network check >/dev/null

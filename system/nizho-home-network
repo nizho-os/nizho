@@ -26,21 +26,44 @@
 #       (system/NetworkManager/60-nizho-home), so also after each start. What it unmarked is kept in RECORD,
 #       so that Settings can say why; the journal gets the connection's id, not its name.
 #
+# A cable has no name and no password: the saved connection is used on whatever the cable is plugged into. So
+#       "on" for a cable remembers the router it is on then: the hardware address of the IPv4 default gateway,
+#       and nothing else about the network, in ROUTERS ("uuid address" per line, for root only: such an address can
+#       be looked up in location lists). Beside it, for "list", MARKS says for everyone which cables have one
+#       ("uuid router", or "uuid -"). It is refused while that
+#       address cannot be read (not connected, or a network without an IPv4 router). That line is the mark:
+#       connection.zone stays empty, so NetworkManager always starts a cable in the default zone "nizho", and
+#       only "check" moves the card into the home zone, once the remembered router is there. Another router,
+#       none, or one that cannot be read: the card is in "nizho". Nothing is asked and nothing is shown; "list"
+#       says "router" (home, router remembered) or "unconfirmed" (marked before this rule: mark it again; the
+#       address in ROUTERS is "-") in the "can be home" field, and "counts" says what the firewall does now.
+#       Limits: somebody who knows the router's hardware address can give it to another router. With several
+#       default gateways on one card the first one counts. After firewalld was started again a cable at home
+#       does not count as home until its address is next renewed or it connects again.
+#
 # Tests: NIZHO_HOME_NETWORK_TEST=1 allows running set and check unprivileged and honours NIZHO_NMCLI,
-# NIZHO_FIREWALL_CMD and NIZHO_HOME_RECORD. Without that
+# NIZHO_FIREWALL_CMD, NIZHO_IP, NIZHO_PING, NIZHO_HOME_ROUTERS and NIZHO_HOME_RECORD. Without that
 # variable (or when run as root) it is ignored.
 
 HOME_ZONE=nizho-home
 NMCLI=nmcli
 FIREWALL_CMD=firewall-cmd
 RECORD=/var/lib/nizho/home-unmarked
+ROUTERS=/var/lib/nizho/home-routers
+IP=ip
+PING=ping
+OTHER_ZONE=nizho
 
 # The test variables are ignored when run as root.
 if [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] && [ "$(id -u)" -ne 0 ]; then
     NMCLI=${NIZHO_NMCLI:-$NMCLI}
     FIREWALL_CMD=${NIZHO_FIREWALL_CMD:-$FIREWALL_CMD}
     RECORD=${NIZHO_HOME_RECORD:-$RECORD}
+    ROUTERS=${NIZHO_HOME_ROUTERS:-$ROUTERS}
+    IP=${NIZHO_IP:-$IP}
+    PING=${NIZHO_PING:-$PING}
 fi
+MARKS=$ROUTERS.marks
 
 usage() { echo "usage: nizho-home-network list | set <uuid> on|off | check" >&2; exit 2; }
 die() { echo "nizho-home-network: $*" >&2; exit 1; }
@@ -74,6 +97,92 @@ sign_in_is_checked() { # uuid
 }
 
 unmarked() { grep -qxF "$1" "$RECORD" 2>/dev/null; } # uuid
+
+# The hardware address of a neighbour, lower case, or nothing. A neighbour that did not answer has none.
+neighbour() { # card address
+    "$IP" -4 neigh show "$2" dev "$1" 2>/dev/null |
+        awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr" && $0 !~ /FAILED|INCOMPLETE/) { print tolower($(i + 1)); exit } }'
+}
+
+# The hardware address of the router a card uses: its first IPv4 default gateway. Fails when there is none or it
+# does not answer.
+router_of() { # card
+    gw=$("$IP" -4 route show default dev "$1" 2>/dev/null | awk '$1 == "default" && $2 == "via" { print $3; exit }')
+    case $gw in ''|*[!0-9.]*) return 1 ;; esac
+    mac=$(neighbour "$1" "$gw")
+    if [ -z "$mac" ]; then
+        # Not asked yet, just after the cable went in: one question, then look again.
+        timeout 3 "$PING" -c 1 -W 1 -I "$1" "$gw" >/dev/null 2>&1
+        mac=$(neighbour "$1" "$gw")
+    fi
+    case $mac in
+        [0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+            # Nobody's address: all zeros, all ones.
+            case $mac in 00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) return 1 ;; esac
+            echo "$mac" ;;
+        *) return 1 ;;
+    esac
+}
+
+# The router remembered for a cable connection, or nothing.
+remembered() { # uuid ("-": marked before routers were remembered)
+    [ -f "$ROUTERS" ] && [ ! -L "$ROUTERS" ] || return 0
+    awk -v u="$1" '$1 == u && NF == 2 { print $2; exit }' "$ROUTERS" 2>/dev/null
+}
+
+# What everyone may know about a cable: "router" (one is remembered), "-", or nothing.
+marked() { # uuid
+    [ -f "$MARKS" ] && [ ! -L "$MARKS" ] || return 0
+    awk -v u="$1" '$1 == u && NF == 2 { print $2; exit }' "$MARKS" 2>/dev/null
+}
+
+# Writes MARKS from a list of routers, without the addresses.
+publish() { # list
+    marks=$(umask 022; mktemp "$(dirname "$ROUTERS")/.home-marks.XXXXXX") || return 1
+    awk 'NF == 2 { print $1, ($2 == "-" ? "-" : "router") }' "$1" >"$marks" && chmod 644 "$marks" && mv -f "$marks" "$MARKS" && return 0
+    rm -f "$marks"
+    return 1
+}
+
+# Writes the list without one connection, and with its new router if one is given.
+remember() { # uuid [address]
+    dir=$(dirname "$ROUTERS")
+    mkdir -p "$dir" || return 1
+    tmp=$(umask 077; mktemp "$dir/.home-routers.XXXXXX") || return 1
+    {
+        [ ! -f "$ROUTERS" ] || [ -L "$ROUTERS" ] || awk -v u="$1" '$1 != u && NF == 2' "$ROUTERS"
+        [ -z "${2:-}" ] || printf '%s %s\n' "$1" "$2"
+    } >"$tmp" && chmod 600 "$tmp" && publish "$tmp" && mv -f "$tmp" "$ROUTERS" && return 0
+    rm -f "$tmp"
+    return 1
+}
+
+# Puts each card of a cable connection where it belongs now: the home zone on the remembered router, the zone of
+# every other network otherwise. 0 all done, 1 a card could not be moved.
+place() { # uuid
+    want=$(remembered "$1")
+    bad=0
+    for dev in $(devices_of "$1"); do
+        to=$OTHER_ZONE
+        case $want in ''|-) ;; *) [ "$(router_of "$dev")" = "$want" ] && to=$HOME_ZONE ;; esac
+        [ "$(timeout 5 "$FIREWALL_CMD" --get-zone-of-interface="$dev" 2>/dev/null)" = "$to" ] && continue
+        if ! timeout 10 "$FIREWALL_CMD" --zone="$to" --change-interface="$dev" >/dev/null 2>&1; then
+            echo "nizho-home-network: could not put the card of $1 into the zone $to" >&2
+            bad=1
+        fi
+    done
+    return $bad
+}
+
+# One set or check at a time: NetworkManager starts several checks at once, and an older one must not have the
+# last word about a card.
+alone() {
+    # Private: flock works through a read-only descriptor, so anyone who could open it could stop every check.
+    { mkdir -p "$(dirname "$ROUTERS")" && (umask 077; : >>"$ROUTERS.lock") && chmod 600 "$ROUTERS.lock"; } \
+        || die "could not prepare $(dirname "$ROUTERS"); nothing was changed"
+    exec 9>>"$ROUTERS.lock"
+    flock -w 30 9 || die "another check is still running; nothing was changed"
+}
 
 need_root() {
     [ "${NIZHO_HOME_NETWORK_TEST:-}" = 1 ] || [ "$(id -u)" = 0 ] && return 0
@@ -139,6 +248,8 @@ do_list() {
         [ "$method" = shared ] && continue
         zone=$("$NMCLI" -g connection.zone connection show uuid "$uuid" 2>/dev/null) || continue
         home=no; [ "$zone" = "$HOME_ZONE" ] && home=yes
+        router=; [ "$type" != 802-3-ethernet ] || router=$(marked "$uuid")
+        [ -z "$router" ] || home=yes
         name=$(printf '%s' "$name" | sed -e 's/\\:/:/g' -e 's/\\\\/\\/g')
         may=no
         if can_be_home "$uuid" "$type"; then
@@ -146,6 +257,9 @@ do_list() {
             case $sec in wpa-eap*) sign_in_is_checked "$uuid" || may=unchecked ;; esac
         elif [ $home = no ] && unmarked "$uuid"; then
             may=removed
+        fi
+        if [ "$type" = 802-3-ethernet ] && [ $home = yes ]; then
+            case $router in ''|-) may=unconfirmed ;; *) may=router ;; esac
         fi
         now=-; [ "$active" = yes ] && now=$(counts_as "$uuid")
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$uuid" "$k" "$home" "$active" "$may" "$now" "$name"
@@ -166,6 +280,8 @@ do_set() {
     kind "$type" >/dev/null || die "only Wi-Fi and wired networks can be marked as home"
     method=$("$NMCLI" -g ipv4.method connection show uuid "$uuid" 2>/dev/null) || die "could not read the network"
     [ "$method" != shared ] || die "a network this computer shares cannot be marked as home"
+    alone
+    if [ "$type" = 802-3-ethernet ]; then set_cable "$uuid" "$want" "$zone"; return; fi
     case $want in
         on)  can_be_home "$uuid" "$type"
              case $? in
@@ -183,13 +299,43 @@ do_set() {
     return $done
 }
 
+# The same for a cable: the mark is its line in ROUTERS.
+set_cable() { # uuid on|off zone-saved
+    router=
+    if [ "$2" = on ]; then
+        # Marking again takes the router of now.
+        for dev in $(devices_of "$1"); do router=$(router_of "$dev") && break; done
+        [ -n "$router" ] || die "the router this cable is on could not be read, so it cannot be remembered as home; connect it to your home router and try again; nothing was changed"
+    fi
+    # A zone set some other way gives way to a mark, and stays when there is none.
+    if [ "$3" = "$HOME_ZONE" ] || { [ "$2" = on ] && [ -n "$3" ]; }; then
+        change_zone "$1" '' 2>/dev/null; [ $? != 1 ] || die "could not change the network; nothing was changed"
+    fi
+    remember "$1" "$router" || die "could not save it; the network does not count differently than before"
+    if [ "$2" = on ]; then place "$1"; told "$(counts_as "$1")" "$HOME_ZONE"; return; fi
+    [ "$(counts_as "$1")" != home ] || place "$1"
+    told "$(counts_as "$1")" ''
+}
+
 do_check() {
     need_root check
+    alone
     all=$("$NMCLI" -g UUID,TYPE connection show 2>/dev/null) \
         || die "could not read the saved networks (is NetworkManager running?)"
     keep='' failed=0
+    # A list from before, which everyone could read, is closed here.
+    [ ! -f "$ROUTERS" ] || [ -L "$ROUTERS" ] || { chmod 600 "$ROUTERS" && publish "$ROUTERS"; } || failed=1
     for line in $all; do
         uuid=${line%%:*} type=${line#*:}
+        if [ "$type" = 802-3-ethernet ]; then
+            if [ "$("$NMCLI" -g connection.zone connection show uuid "$uuid" 2>/dev/null)" = "$HOME_ZONE" ]; then
+                # Marked before routers were remembered.
+                { [ -n "$(remembered "$uuid")" ] || remember "$uuid" -; } && { change_zone "$uuid" '' 2>/dev/null; [ $? != 1 ]; } || failed=1
+            fi
+            # Without a line in ROUTERS (never marked, or the list is gone) no card stays in the home zone.
+            [ -z "$(remembered "$uuid")" ] && [ "$(counts_as "$uuid")" != home ] || place "$uuid" || failed=1
+            continue
+        fi
         [ "$type" = 802-11-wireless ] || continue
         # Only a clear "no" counts: what could not be read is left as it is.
         can_be_home "$uuid" "$type"; [ $? = 1 ] || continue
@@ -208,6 +354,12 @@ do_check() {
         fi
         keep="$keep$uuid
 "
+    done
+    # A cable connection that is gone takes its router with it.
+    [ ! -f "$ROUTERS" ] || for uuid in $(awk '{ print $1 }' "$ROUTERS"); do
+        case "
+$all" in *"
+$uuid:"*) ;; *) remember "$uuid" || failed=1 ;; esac
     done
     # Networks that are gone or have a password again leave the record.
     [ "$keep" = "$(cat "$RECORD" 2>/dev/null)${keep:+

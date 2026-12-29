@@ -107,6 +107,13 @@ pub fn barred(method: Option<&str>, wired: bool, key: Option<&str>) -> Option<Ba
     }
 }
 
+/// Whether the connection counts as home now. Wi-Fi: as saved. A cable is never saved as home
+/// (nizho-home-network): it is home while the firewall has it in the home zone. A firewall that does not
+/// answer is not home, and the window then asks first.
+pub fn home_now(saved_home: bool, wired: bool, zone: Option<&str>) -> bool {
+    if wired { zone == Some(HOME_ZONE) } else { saved_home }
+}
+
 impl Network for Nmcli {
     fn current(&self) -> Option<Reach> {
         let status = output(Command::new("nmcli").args(["-t", "-f", "DEVICE,TYPE,STATE,CON-UUID,CONNECTION", "device", "status"]))?;
@@ -117,7 +124,10 @@ impl Network for Nmcli {
             }
             let address = address(&output(Command::new("nmcli").args(["-g", "IP4.ADDRESS", "device", "show", &interface]))?)?;
             let saved = |field: &str| output(Command::new("nmcli").args(["-g", field, "connection", "show", "uuid", &uuid]));
-            let home = saved("connection.zone")? == HOME_ZONE;
+            // A cable marked as home counts only on the router it was marked on (nizho-home-network), so the
+            // firewall is asked what this connection is now.
+            let zone = if wired { output(Command::new("firewall-cmd").arg(format!("--get-zone-of-interface={interface}"))) } else { None };
+            let home = home_now(saved("connection.zone")? == HOME_ZONE, wired, zone.as_deref());
             let barred = if home {
                 None
             } else {
@@ -220,6 +230,17 @@ mod tests {
         assert_eq!(barred(None, false, None), None, "not readable: the helper decides");
         // The same list as the helper's, so a change there is noticed here.
         assert!(include_str!("../../../system/nizho-home-network").contains("wpa-psk|sae|wpa-eap|wpa-eap-suite-b-192) return 0"));
+    }
+
+    #[test]
+    fn a_cable_is_home_only_where_the_firewall_has_it_as_home() {
+        assert!(home_now(true, false, None), "Wi-Fi has its name and password");
+        assert!(home_now(false, true, Some("nizho-home")), "a cable has no saved zone");
+        assert!(!home_now(true, true, Some("nizho")), "the same cable on another router");
+        assert!(!home_now(true, true, None), "the firewall did not answer");
+        assert!(!home_now(false, false, None));
+        // The helper is what puts a cable there.
+        assert!(include_str!("../../../system/nizho-home-network").contains("--change-interface="));
     }
 
     #[test]

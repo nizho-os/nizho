@@ -1,7 +1,7 @@
 #!/bin/sh
 # nizho-send-port IFACE ADDRESS PORT: open one TCP port for one "Send to phone" transfer.
 # Runs as root only (through pkexec; see org.nizho.send-port.policy, which asks for no password). The caller
-# holds stdin open: the port stays open until stdin ends, the caller stops listening on it, the address, the
+# holds stdin open: the port stays open until stdin ends, the caller closes the socket it listens with, the address, the
 # zone or the rule changes, or thirty minutes pass. The code on the screen ends after ten minutes; the rest is
 # for a download that is still running then. It prints "open" once the rule is in place.
 #
@@ -90,13 +90,15 @@ could_be_ours() {
 
 # Every command started below closes fd 9, so no child can keep the lock.
 
-# The caller, and nobody else, listens on ADDRESS:PORT bound to IFACE. Only fields 4 and 6 are read: the line
-# ends with a cgroup path the user can influence. ss prints no uid field at all for root's sockets.
+# The caller, and nobody else, listens on ADDRESS:PORT bound to IFACE. Prints that socket's number, so that one
+# opened there later is not taken for it. Only fields 4, 6 and 7 are read: the line ends with a cgroup path the
+# user can influence. ss prints no uid field at all for root's sockets.
 listening() {
     if is_group "$ADDRESS" "$PORT"; then sockets=-Hlune; else sockets=-Hltne; fi
     "$SS" $sockets 2>/dev/null 9>&- |
         awk -v at="$ADDRESS%$IFACE:$PORT" -v uid="uid:$PKEXEC_UID" \
-            '$4 == at { n++; if ($6 == uid) mine++ } END { exit !(n == 1 && mine == 1) }' 9>&-
+            '$4 == at { n++; if ($6 == uid && $7 ~ /^ino:[1-9][0-9]*$/) socket = $7 }
+             END { if (n != 1 || socket == "") exit 1; print socket }' 9>&-
 }
 
 # rule ZONE ADDRESS PORT add|remove|query
@@ -137,7 +139,7 @@ has_address() {
 # The port is still what was asked for. A firewall that does not answer is asked again in the next round.
 silent=0
 unchanged() {
-    listening && has_address || return 1
+    [ "$(listening)" = "$SOCKET" ] && has_address || return 1
     zone=$("$FW" --get-zone-of-interface="$IFACE" 2>/dev/null 9>&-)
     case $? in
         0) [ "$zone" = "$ZONE" ] || return 1 ;;
@@ -189,7 +191,7 @@ valid_zone "$ZONE" || refuse "not a zone Send to phone may open"
 if is_group "$ADDRESS" "$PORT" && [ "$ZONE" != nizho-home ]; then
     refuse "phones are listened for only on networks marked as home"
 fi
-listening || refuse "the caller is not listening on that port"
+SOCKET=$(listening) || refuse "the caller is not listening on that port"
 
 # The lock file is private: flock works through a read-only descriptor, so anyone who could open it could
 # block every transfer.

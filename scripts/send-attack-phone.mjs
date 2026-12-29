@@ -40,6 +40,8 @@ try {
     const before = await text();
     await page.click('button.btn');
     await page.waitForFunction((b) => { const t = document.body.innerText; return t !== b && !/Getting the file/.test(t); }, before, { timeout: 30000 });
+    // The page tells the computer first and asks the browser to save after its answer, or after two seconds without one.
+    for (let t = 0; t < 40 && !pending.length && /whole file arrived/.test(await text()); t++) await page.waitForTimeout(100);
     await page.waitForTimeout(700);
   }
   await result('done');

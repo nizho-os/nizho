@@ -30,6 +30,11 @@ pub const HOME_OFF_UNREAD: &str = "Saved as not home. Whether this connection al
 /// Company sign-in with no certificate set.
 pub const HOME_ON_UNCHECKED: &str = "Home, but no certificate is set for this network, so someone nearby could pretend to be it. Whoever runs it can give you one.";
 pub const HOME_OFF_UNCHECKED: &str = "Not home. No certificate is set for this network, so someone nearby could pretend to be it.";
+/// A cable has no name or password, so the helper remembers the router it was marked on.
+pub const HOME_ON_ROUTER: &str = "Home. Nizho remembers this router by its hardware address. On a router with another address this cable does not count as home.";
+pub const HOME_OTHER_ROUTER: &str = "Marked as home, but it does not count as home now. This can be another router, a router that did not answer, or a firewall that was just restarted. At home, unplug the cable and plug it in again. To make another router home, turn this off and on again.";
+/// Marked before routers were remembered.
+pub const HOME_UNCONFIRMED: &str = "Marked as home before routers were remembered, so it does not count as home. Connect it to your home router, then turn this off and on again.";
 
 pub const REMOTE_OFF: &str = "Off. No other computer can sign in to this one.";
 pub const REMOTE_ON_KEYS: &str = "On, on home networks only. Computers with a key you added can sign in.";
@@ -68,11 +73,15 @@ pub enum May {
     No,
     /// The same, and it was home until the helper took the mark off.
     Removed,
+    /// A cable marked as home, with its router remembered.
+    Router,
+    /// A cable marked as home before routers were remembered: it does not count until it is marked again.
+    Unconfirmed,
 }
 
 impl May {
     pub fn allowed(self) -> bool {
-        matches!(self, May::Yes | May::Unchecked)
+        matches!(self, May::Yes | May::Unchecked | May::Router | May::Unconfirmed)
     }
 }
 
@@ -84,7 +93,7 @@ pub fn parse_list(text: &str) -> Vec<Network> {
             let mut f = l.splitn(7, '\t');
             let (uuid, kind, home, active, can, counts, name) = (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let yes = |v: &str| match v { "yes" => Some(true), "no" => Some(false), _ => None };
-            let may = match can { "yes" => May::Yes, "unchecked" => May::Unchecked, "no" => May::No, "removed" => May::Removed, _ => return None };
+            let may = match can { "yes" => May::Yes, "unchecked" => May::Unchecked, "no" => May::No, "removed" => May::Removed, "router" => May::Router, "unconfirmed" => May::Unconfirmed, _ => return None };
             let counts = match counts { "home" => Some(true), "other" => Some(false), "unknown" | "-" => None, _ => return None };
             if !matches!(kind, "wifi" | "ethernet") || uuid.is_empty() { return None; }
             Some(Network { uuid: uuid.into(), kind: kind.into(), home: yes(home)?, active: yes(active)?, may, counts, name: name.into() })
@@ -138,6 +147,10 @@ pub fn home_words(home: bool, may: May) -> &'static str {
         (false, May::Unchecked) => HOME_OFF_UNCHECKED,
         (false, May::No) => HOME_CANNOT,
         (false, May::Removed) => HOME_REMOVED,
+        (true, May::Router) => HOME_ON_ROUTER,
+        (true, May::Unconfirmed) => HOME_UNCONFIRMED,
+        // The helper says these two only for a cable that is marked.
+        (false, May::Router | May::Unconfirmed) => HOME_OFF,
     }
 }
 
@@ -148,6 +161,10 @@ pub fn home_line(home: bool, may: May, counts: Option<bool>, active: bool) -> &'
         (true, None) if active && may == May::Yes => HOME_ON_UNREAD,
         (false, None) if active && may == May::Yes => HOME_OFF_UNREAD,
         (false, Some(true)) => HOME_STILL,
+        // A cable on another router: connecting again changes nothing.
+        (true, Some(false)) if may == May::Router => HOME_OTHER_ROUTER,
+        (true, _) if may == May::Unconfirmed => HOME_UNCONFIRMED,
+        (true, None) if active && may == May::Router => HOME_ON_UNREAD,
         (true, Some(false)) if may.allowed() => HOME_NOT_YET,
         _ => home_words(home, may),
     }
@@ -342,6 +359,26 @@ mod tests {
     use super::*;
 
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3lFQh4C2bq5n4mFjI4Kq2xXz6aGvB0lRZ1m3vYbQx kim@laptop";
+
+    #[test]
+    fn a_cable_says_that_home_goes_with_its_router() {
+        let nets = parse_list("u1\tethernet\tyes\tyes\trouter\thome\tWired connection 1\nu2\tethernet\tyes\tyes\trouter\tother\tDock\n\
+                               u3\tethernet\tyes\tyes\tunconfirmed\tother\tOld\nu4\tethernet\tyes\tno\trouter\t-\tAway\n");
+        let line = |n: &Network| home_line(n.home, n.may, n.counts, n.active);
+        assert_eq!(nets.iter().map(line).collect::<Vec<_>>(), [HOME_ON_ROUTER, HOME_OTHER_ROUTER, HOME_UNCONFIRMED, HOME_ON_ROUTER]);
+        assert!(nets.iter().all(|n| n.may.allowed()), "the switch stays usable: off and on again marks it anew");
+        assert_eq!(home_line(true, May::Router, None, true), HOME_ON_UNREAD);
+        assert_eq!(home_line(true, May::Unconfirmed, Some(true), true), HOME_UNCONFIRMED);
+        // After a new start of the firewall it is the right router all the same, and connecting again settles it.
+        assert!(HOME_OTHER_ROUTER.contains("a firewall that was just restarted") && HOME_OTHER_ROUTER.contains("unplug the cable"));
+        // The address can be copied, so the words say what is compared.
+        assert!(HOME_ON_ROUTER.contains("by its hardware address"));
+        // No line says "Disconnect": that alone would not change it.
+        for words in [HOME_ON_ROUTER, HOME_OTHER_ROUTER, HOME_UNCONFIRMED] {
+            assert!(!words.contains("Disconnect") && words.contains("router"), "{words}");
+        }
+        assert!(current_not_home(&nets).is_none());
+    }
 
     #[test]
     fn the_list_is_parsed_and_odd_lines_are_skipped() {

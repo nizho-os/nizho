@@ -301,6 +301,17 @@ class SendPort(unittest.TestCase):
         self.ends(p, within=13)
         self.closed()
 
+    def test_closes_when_another_program_of_the_same_user_takes_the_port(self):
+        p = self.opened(self.start())
+        self.listen(line(f"{ADDRESS}%{IFACE}:{PORT}").replace("ino:1099408", "ino:1099409"))
+        self.ends(p, within=13)
+        self.closed()
+
+    def test_refuses_a_socket_without_a_number(self):
+        for number in ("", "ino:0 ", "ino:x "):
+            self.listen(line(f"{ADDRESS}%{IFACE}:{PORT}").replace("ino:1099408 ", number))
+            self.refused()
+
     def test_closes_when_another_user_takes_the_port(self):
         p = self.opened(self.start())
         self.listen(line(f"{ADDRESS}%{IFACE}:{PORT}", "uid:1001"))

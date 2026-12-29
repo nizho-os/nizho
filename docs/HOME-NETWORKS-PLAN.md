@@ -60,3 +60,13 @@ that needs an open port opens it only on networks the user marks as *home*, neve
 - Outgoing discovery away from home: blocked. The firewalld policy `nizho-away-quiet` drops UDP 1716
   from this computer to networks in the zone `nizho`.
 - Ethernet: asked like Wi-Fi; no connection is home until you mark it.
+  Since 28 December 2026 a cable marked as home is remembered with the router it is on (the hardware address of
+  the IPv4 default gateway, nothing else; only the administrator account can read it), because a saved cable
+  connection is used on whatever the cable is plugged into. Unlike Wi-Fi it is not saved with the zone `nizho-home`: each cable starts in `nizho`, and the
+  card is moved to `nizho-home` only once the remembered router is there. On another router, with no router, or
+  when the address cannot be read, it stays in `nizho`. Nothing is asked. A mark from before does not count
+  until it is set again. Limits: someone who knows your router's hardware address can give it to another
+  router; a network without an IPv4 router cannot be home; with several gateways the first counts; VLANs and
+  bridges cannot be marked, and a phone on USB can be, but does not count again if it changes its address;
+  after firewalld is started again the cable does not count as home until its address is renewed or it
+  connects again.

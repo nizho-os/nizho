@@ -30,6 +30,9 @@ struct Times {
     retry: Duration,
     linger: Duration,
     hold: Duration,
+    /// How long a reset after the last byte waits for the page's sealed "arrived". The page sends
+    /// it at once on a new connection and tries again every 1.5 s: this covers three tries.
+    grace: Duration,
 }
 
 struct Shared {
@@ -61,6 +64,9 @@ struct Attempt {
     delivered: bool,
     arrived: bool,
     until: Option<Instant>,
+    /// Every byte was handed to the network and the connection was then reset: how much the
+    /// "broken" line says if the phone's page does not say "arrived" in time.
+    reset: Option<u64>,
 }
 
 struct Held {
@@ -99,6 +105,8 @@ struct Conn {
     /// Set once everything is written and our side is shut.
     closing: Option<Instant>,
     peer_closed: bool,
+    /// This connection has sent something sealed with the key in the code, or with a session made from it.
+    keyed: bool,
 }
 
 enum Step {
@@ -298,6 +306,7 @@ pub fn run(control: RawFd, probe: Option<u16>) -> Result<(), String> {
         retry: Duration::from_secs(20),
         linger: Duration::from_secs(15),
         hold: Duration::from_secs(25),
+        grace: Duration::from_secs(5),
     };
     // Debug builds only, so that the tests need not wait a minute.
     if cfg!(debug_assertions) {
@@ -311,6 +320,7 @@ pub fn run(control: RawFd, probe: Option<u16>) -> Result<(), String> {
         test("retry_ms", &mut times.retry);
         test("linger_ms", &mut times.linger);
         test("hold_ms", &mut times.hold);
+        test("grace_ms", &mut times.grace);
     }
     sandbox::lock_down()?;
     if let Some(port) = probe {
@@ -508,15 +518,17 @@ impl Server {
             let ip = *peer.ip();
             let count = |conns: &[Conn], ip| conns.iter().filter(|c| c.ip == ip).count();
             // A full house must not keep the real phone out: a connection that is not downloading
-            // goes, this address's own first. Held requests go last, then the busiest address's,
-            // then the oldest.
+            // goes, this address's own first. One that has shown the key goes last of all, so that
+            // somebody without the code cannot push the phone out. Then held requests stay, then
+            // those still being answered (one already answered loses nothing), then the busiest
+            // address's go, then the oldest.
             let own_full = count(&self.conns, ip) >= MAX_PER_PHONE;
             if own_full || self.conns.len() >= MAX_CONNECTIONS {
                 let victim = (0..self.conns.len())
                     .filter(|i| self.conns[*i].download.is_none() && (!own_full || self.conns[*i].ip == ip))
                     .max_by_key(|i| {
                         let c = &self.conns[*i];
-                        (c.held.is_none(), count(&self.conns, c.ip), c.since.elapsed())
+                        (!c.keyed, c.held.is_none(), c.closing.is_some(), count(&self.conns, c.ip), c.since.elapsed())
                     });
                 match victim {
                     Some(i) => drop(self.conns.remove(i)),
@@ -538,6 +550,7 @@ impl Server {
                 held: None,
                 closing: None,
                 peer_closed: false,
+                keyed: false,
             });
         }
     }
@@ -737,21 +750,37 @@ impl Server {
             Step::Stalled if !others => self.end("not_finished"),
             // The phone's page already said, sealed, that this try arrived whole: that is the
             // stronger proof, whatever became of the connection afterwards.
-            Step::Broken if self.attempts.iter().any(|a| a.fsalt == d.fsalt && a.arrived) => {
+            // Only for a try whose every byte was handed to the network: a word about an unfinished
+            // one is not believed.
+            Step::Broken if d.last && d.written == d.chunk.len() && self.attempts.iter().any(|a| a.fsalt == d.fsalt && a.arrived) => {
                 self.last_sent = self.files[d.file].size;
                 if let Some(a) = self.attempts.iter_mut().find(|a| a.fsalt == d.fsalt) {
                     a.delivered = true;
                 }
                 self.settle();
             }
+            // Every byte went out and then the connection was reset, as some browsers end one. The
+            // page's word may be a moment behind: wait for it before calling this broken.
+            Step::Broken if !others && d.last && d.written == d.chunk.len() => {
+                let until = Instant::now() + self.times.grace;
+                match self.attempts.iter_mut().find(|a| a.fsalt == d.fsalt) {
+                    Some(a) => (a.delivered, a.until, a.reset) = (true, Some(until), Some(self.files[d.file].size)),
+                    None => self.broken(d.file, self.files[d.file].size),
+                }
+            }
             Step::Broken if !others => {
-                self.retry_until = Some(Instant::now() + self.times.retry);
                 let sent = d.offset.saturating_sub((d.chunk.len() - d.written) as u64);
                 self.attempts.retain(|a| a.fsalt != d.fsalt);
-                self.tell(json!({"event": "broken", "file": d.file, "sent": sent}));
+                self.broken(d.file, sent);
             }
             _ => {}
         }
+    }
+
+    /// The connection dropped; the phone has some time to ask again.
+    fn broken(&mut self, file: usize, sent: u64) {
+        self.retry_until = Some(Instant::now() + self.times.retry);
+        self.tell(json!({"event": "broken", "file": file, "sent": sent}));
     }
 
     fn clock(&mut self) {
@@ -759,6 +788,15 @@ impl Server {
         if let Some((_, until)) = self.over {
             if now >= until {
                 exit(0);
+            }
+            return;
+        }
+        // A reset after the last byte, and the page did not say "arrived" in time: broken after all.
+        let late = |a: &Attempt| a.reset.is_some() && !a.arrived && a.until.is_some_and(|u| now >= u);
+        if let Some(n) = self.attempts.iter().position(late) {
+            let a = self.attempts.remove(n);
+            if !self.conns.iter().any(|c| c.download.is_some()) {
+                self.broken(a.file, a.reset.unwrap_or(0));
             }
             return;
         }
@@ -838,6 +876,7 @@ impl Server {
     fn hello(&mut self, c: &mut Conn, message: &str) -> Step {
         let opened = nz::b64url(message).and_then(|m| nz::open_hello(self.key.as_bytes(), &m));
         let Some((salt, theirs)) = opened else { return self.refused(c) };
+        c.keyed = true;
         if self.hello_salts.len() >= MAX_SALTS || !self.hello_salts.insert(salt) {
             return self.refused(c);
         }
@@ -871,6 +910,7 @@ impl Server {
         };
         let opened = nz::b64url(message).and_then(|m| nz::open_ask(&self.phones[i].key, &m));
         let Some((salt, plain)) = opened else { return self.refused(c) };
+        c.keyed = true;
         let salts = &mut self.phones[i].salts;
         if salts.len() >= MAX_SALTS || !salts.insert(salt) {
             return self.refused(c);
@@ -1028,7 +1068,7 @@ impl Server {
         let mut out = headers("200 OK", "application/octet-stream", nz::sealed_len(file.size), "Accept-Ranges: none\r\n", None);
         out.extend(fsalt);
         self.retry_until = None;
-        self.attempts.push(Attempt { file: f, fsalt, delivered: false, arrived: false, until: None });
+        self.attempts.push(Attempt { file: f, fsalt, delivered: false, arrived: false, until: None, reset: None });
         c.download =
             Some(Download { file: f, offset: 0, stream, fsalt, last: false, chunk: Vec::new(), written: 0, progress: Instant::now(), queued: i32::MAX });
         self.reply(c, out)

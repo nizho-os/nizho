@@ -816,6 +816,29 @@ class Limits(Case):
         self.assertEqual(p.get(PHONE, p.path).status, 200)
         self.assertEqual([self.closed(s, 0.2) for s in eight], [True] + [False] * 7)
 
+    def test_strangers_do_not_push_out_a_connection_that_showed_the_key(self):
+        picture = b"\xff\xd8\xff" + os.urandom(400_000)
+        p = self.page(preview=picture)
+        phone = p.approve()
+        salt, path = phone.ask({"ask": "preview", "file": 0})
+        slow = p.connect(PHONE, rcvbuf=4096)  # the answer does not fit: it is still being written
+        self.addCleanup(slow.close)
+        p.send(slow, path)
+        time.sleep(0.2)
+        strangers = [self.idle(p, f"127.0.0.{10 + i}") for i in range(7)]
+        for i in range(8):
+            self.assertEqual(p.get(f"127.0.0.{30 + i}", "/").status, 200)
+        data = bytearray()
+        try:
+            while chunk := slow.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            pass
+        body = bytes(data).partition(b"\r\n\r\n")[2]
+        self.assertEqual(len(body), nz1_len(len(picture)))
+        self.assertEqual(phone.open_stream(salt, "preview", 0, len(picture), body), picture)
+        self.assertTrue(any(self.closed(s, 0.1) for s in strangers))
+
     def test_a_held_request_is_pushed_out_last(self):
         p = self.page()
         phone = p.open(PHONE)
@@ -874,15 +897,52 @@ class Downloads(Case):
         self.assertEqual(p.event("end")["reason"], "not_finished")
         self.assertEqual(p.fetch(phone)[0], 410)
 
-    def test_everything_received_but_not_closed_normally_is_not_sent(self):
-        p = self.page(test={"retry_ms": 300})
+    def test_everything_received_then_reset_is_sent_once_the_page_says_it_arrived(self):
+        # Some browsers end a finished download with a reset. The page's sealed word may come a moment
+        # after it: both orders end the same way.
+        p = self.page()
+        phone = p.approve()
+        s, length, have, attempt = p.begin(phone)
+        while have < length:
+            have += len(s.recv(65536))
+        reset(s)
+        p.quiet("broken", 0.3)
+        p.quiet("end", 0.1)
+        self.assertEqual(self.arrived(p, phone, attempt), (200, {"ok": True}))
+        p.event("sent")
+        self.assertEqual(p.event("end")["reason"], "sent")
+        self.assertNotIn("broken", [e["event"] for e in p.seen])
+
+    def test_everything_received_then_reset_and_no_word_from_the_page_is_not_sent(self):
+        p = self.page(test={"grace_ms": 300, "retry_ms": 300})
+        phone = p.approve()
+        s, length, have, attempt = p.begin(phone)
+        while have < length:
+            have += len(s.recv(65536))
+        reset(s)
+        self.assertEqual(p.event("broken")["sent"], len(MARK))
+        self.assertEqual(self.arrived(p, phone, attempt), (200, {"ok": False}))  # too late: that try is over
+        self.assertEqual(p.event("end")["reason"], "not_finished")
+        self.assertNotIn("sent", [e["event"] for e in p.seen])
+
+    def test_a_reset_after_the_last_byte_still_lets_the_phone_ask_again(self):
+        p = self.page(test={"grace_ms": 200})
         phone = p.approve()
         s, length, have, attempt = p.begin(phone)
         while have < length:
             have += len(s.recv(65536))
         reset(s)
         p.event("broken")
-        self.arrived(p, phone, attempt)  # even if the page says it arrived
+        self.assertEqual(p.fetch(phone), (200, MARK))
+        self.assertEqual(p.event("end")["reason"], "sent")
+
+    def test_arrived_about_a_download_that_did_not_finish_is_not_believed(self):
+        p = self.page([{"name": "kite.mp4", "data": BIG}], test={"retry_ms": 300})
+        phone = p.approve()
+        s, _, _, attempt = p.begin(phone)
+        self.assertEqual(self.arrived(p, phone, attempt), (200, {"ok": True}))
+        reset(s)
+        self.assertLess(p.event("broken")["sent"], BIG)
         self.assertEqual(p.event("end")["reason"], "not_finished")
         self.assertNotIn("sent", [e["event"] for e in p.seen])
 

@@ -1978,7 +1978,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
     passwords.set_subtitle(home::PASSWORDS_WARNING);
     let hour = adw::SwitchRow::new();
     hour.set_title("Turn off after an hour");
-    hour.set_subtitle("For a one-off: remote login switches itself off within an hour.");
+    hour.set_subtitle("For a one-off: remote login switches itself off within an hour and signs out whoever is connected. What they are running then stops.");
 
     let keys = adw::ActionRow::new();
     keys.set_title("Keys");

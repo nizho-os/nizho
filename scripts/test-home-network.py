@@ -16,6 +16,7 @@ DISPATCHER = ROOT / "system" / "NetworkManager" / "60-nizho-home"
 
 WIFI = "5f693841-2b78-4f80-a3fa-7693ad7133c6"
 WIRED = "0a408e41-e53d-3281-a13c-28368a135a3b"
+IN_USE = "5f693841-2b78-4f80-a3fa-7693ad7133c7"
 BRIDGE = "11111111-2222-3333-4444-555555555555"
 
 # Connections live in $FAKE_DIR/<uuid>/{type,zone,name,active,devices,method,sec,802-1x.*}. Every call is logged.
@@ -49,15 +50,36 @@ esac
 
 # The zone of each card lives in $FAKE_DIR/fw-<card>, apart from what is saved.
 FAKE_FIREWALL = r'''#!/bin/sh
-case "$1" in --get-zone-of-interface=*) cat "$FAKE_DIR/fw-${1#*=}" 2>/dev/null || exit 2 ;; *) exit 2 ;; esac
+echo "firewall-cmd $*" >> "$FAKE_DIR/log"
+case "$1" in
+  --get-zone-of-interface=*) cat "$FAKE_DIR/fw-${1#*=}" 2>/dev/null || exit 2 ;;
+  --zone=*) case "$2" in --change-interface=*) [ "${FAKE_MOVE_FAILS:-0}" = 0 ] || exit 1; echo "${1#*=}" > "$FAKE_DIR/fw-${2#*=}" ;; *) exit 2 ;; esac ;;
+  *) exit 2 ;;
+esac
 '''
+
+# The router of each card: $FAKE_DIR/gw-<card> holds its address, $FAKE_DIR/mac-<address> what answers there.
+# $FAKE_DIR/late-<address> appears as mac-<address> only after a ping.
+FAKE_IP = r'''#!/bin/sh
+case "$*" in
+  "-4 route show default dev "*) [ ! -f "$FAKE_DIR/gw-$6" ] || for g in $(cat "$FAKE_DIR/gw-$6"); do echo "default via $g proto dhcp src 192.168.1.20 metric 100"; done ;;
+  "-4 neigh show "*) [ ! -f "$FAKE_DIR/mac-$4" ] || cat "$FAKE_DIR/mac-$4" ;;
+  *) exit 2 ;;
+esac
+'''
+FAKE_PING = r'''#!/bin/sh
+for a; do last=$a; done
+echo "ping $last" >> "$FAKE_DIR/log"
+[ ! -f "$FAKE_DIR/late-$last" ] || mv "$FAKE_DIR/late-$last" "$FAKE_DIR/mac-$last"
+'''
+HOME_ROUTER, OTHER_ROUTER = "3c:84:6a:11:22:33", "00:1b:21:aa:bb:cc"
 
 
 class HomeNetwork(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="nizho-home-network-test-")
         self.dir = Path(self._tmp.name)
-        for name, text in (("nmcli", FAKE), ("firewall-cmd", FAKE_FIREWALL)):
+        for name, text in (("nmcli", FAKE), ("firewall-cmd", FAKE_FIREWALL), ("ip", FAKE_IP), ("ping", FAKE_PING)):
             fake = self.dir / name
             fake.write_text(text)
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
@@ -65,6 +87,28 @@ class HomeNetwork(unittest.TestCase):
         self.add(WIFI, "802-11-wireless", "Café: Kim\\x", active="no")
         self.add(WIRED, "802-3-ethernet", "Wired connection 1", active="yes", devices="enp0s3")
         self.add(BRIDGE, "bridge", "br9")
+        self.router("enp0s3", HOME_ROUTER)
+
+    def router(self, card, mac, gateway="192.168.1.1", state="REACHABLE", late=False):
+        """Plug the card into a network whose router has this hardware address (None: no router)."""
+        for old in self.dir.glob("mac-*"):
+            old.unlink()
+        for old in self.dir.glob("late-*"):
+            old.unlink()
+        gw = self.dir / f"gw-{card}"
+        if mac is None:
+            gw.unlink(missing_ok=True)
+            return
+        gw.write_text(gateway + "\n")
+        line = f"{gateway} lladdr {mac} {state}\n" if state != "FAILED" else f"{gateway} FAILED\n"
+        (self.dir / f"{'late' if late else 'mac'}-{gateway.split()[0]}").write_text(line)
+
+    def routers(self):
+        p = self.dir / "var" / "routers"
+        return p.read_text() if p.exists() else ""
+
+    def card_zone(self, card):
+        return (self.dir / f"fw-{card}").read_text().strip()
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -78,6 +122,10 @@ class HomeNetwork(unittest.TestCase):
     def firewall(self, card, zone):
         (self.dir / f"fw-{card}").write_text(zone + "\n")
 
+    def wifi_in_use(self):
+        self.add(IN_USE, "802-11-wireless", "Attic", active="yes", devices="wlan5")
+        self.firewall("wlan5", "nizho")
+
     def counts(self, uuid):
         return next(l.split("\t")[5] for l in self.run_helper("list").stdout.splitlines() if l.startswith(uuid))
 
@@ -87,7 +135,8 @@ class HomeNetwork(unittest.TestCase):
     def run_helper(self, *args, **env):
         e = {"PATH": os.environ["PATH"], "FAKE_DIR": str(self.dir), "NIZHO_HOME_NETWORK_TEST": "1",
              "NIZHO_NMCLI": str(self.dir / "nmcli"), "NIZHO_FIREWALL_CMD": str(self.dir / "firewall-cmd"),
-             "NIZHO_HOME_RECORD": str(self.dir / "var" / "unmarked"), **env}
+             "NIZHO_HOME_RECORD": str(self.dir / "var" / "unmarked"), "NIZHO_HOME_ROUTERS": str(self.dir / "var" / "routers"),
+             "NIZHO_IP": str(self.dir / "ip"), "NIZHO_PING": str(self.dir / "ping"), **env}
         return subprocess.run(["sh", str(HELPER), *args], env=e, capture_output=True, text=True)
 
     def log(self):
@@ -107,10 +156,11 @@ class HomeNetwork(unittest.TestCase):
         self.assertIn(f"{WIFI}\twifi\tyes\tno\tyes\t-\tCafé: Kim\\x", r.stdout.splitlines())
 
     def test_on_sets_the_home_zone_and_reapplies_an_active_connection(self):
-        r = self.run_helper("set", WIRED, "on")
+        self.wifi_in_use()
+        r = self.run_helper("set", IN_USE, "on")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.zone(WIRED), "nizho-home")
-        self.assertIn("device reapply enp0s3", self.log())
+        self.assertEqual(self.zone(IN_USE), "nizho-home")
+        self.assertIn("device reapply wlan5", self.log())
 
     def test_off_clears_only_the_home_zone(self):
         self.run_helper("set", WIFI, "on")
@@ -186,7 +236,7 @@ class HomeNetwork(unittest.TestCase):
             self.assertEqual(self.run_helper("set", uuid, "on").returncode, 0)
         r = self.run_helper("check")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.zone(old), self.zone(WIFI), self.zone(WIRED)), ("", "nizho-home", "nizho-home"))
+        self.assertEqual((self.zone(old), self.zone(WIFI), self.may(WIRED)), ("", "nizho-home", "router"))
         self.assertIn("device reapply wlan0", self.log())
         self.assertIn(old, r.stderr)
         self.assertNotIn("Old open", r.stderr, "the name of a network does not go to the journal")
@@ -241,13 +291,187 @@ class HomeNetwork(unittest.TestCase):
         stub = self.dir / "stub"
         stub.write_text('#!/bin/sh\necho "$*" >> "$(dirname "$0")/ran"\n')
         stub.chmod(0o755)
-        for action in ("down", "pre-up", "dhcp4-change", "up"):
+        for action in ("down", "pre-up", "dhcp6-change", "connectivity-change", "up"):
             self.assertEqual(subprocess.run(["sh", str(script), "wlan0", action]).returncode, 0)
         self.assertEqual((self.dir / "ran").read_text(), "check\n")
+        # The router of a cable is known when its address is, and may change with it.
+        for action in ("dhcp4-change", "reapply"):
+            self.assertEqual(subprocess.run(["sh", str(script), "enp0s3", action]).returncode, 0)
+        self.assertEqual((self.dir / "ran").read_text(), "check\n" * 3)
         build = (ROOT / "Containerfile").read_text()
         folder = "/usr/lib/NetworkManager/dispatcher.d"
         self.assertIn(f"COPY system/NetworkManager/60-nizho-home {folder}/no-wait.d/60-nizho-home\n", build)
         self.assertIn(f"ln -s no-wait.d/60-nizho-home {folder}/60-nizho-home", build)
+
+    # --- a cable is home only on the router it was marked on
+
+    def home_cable(self):
+        self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
+        self.assertEqual((self.zone(WIRED), self.card_zone("enp0s3")), ("", "nizho-home"))
+
+    def test_a_cable_starts_outside_the_home_zone_and_only_the_router_lets_it_in(self):
+        # Whatever zone is saved, NetworkManager puts the card there before there is an address, and again when
+        # firewalld was started anew. A router that never answers DHCP could hold a card in the home zone.
+        self.home_cable()
+        for mark_again in (False, True):
+            if mark_again:
+                self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
+            self.assertEqual(self.zone(WIRED), "")
+            self.router("enp0s3", OTHER_ROUTER)
+            subprocess.run([str(self.dir / "nmcli"), "device", "reapply", "enp0s3"], env={"PATH": os.environ["PATH"], "FAKE_DIR": str(self.dir)}, check=True)
+            self.assertEqual(self.card_zone("enp0s3"), "nizho", "before any check has run")
+            self.router("enp0s3", HOME_ROUTER)
+            self.assertEqual(self.run_helper("check").returncode, 0)
+            self.assertEqual(self.card_zone("enp0s3"), "nizho-home")
+
+    def test_an_old_mark_that_cannot_be_taken_out_is_still_not_home(self):
+        (self.dir / "c" / WIRED / "zone").write_text("nizho-home")
+        self.firewall("enp0s3", "nizho-home")
+        self.assertEqual(self.run_helper("check", FAKE_MODIFY_FAILS="1").returncode, 1)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+
+    def test_a_cable_connection_that_is_gone_takes_its_router_with_it(self):
+        self.home_cable()
+        gone = "99999999-2222-3333-4444-555555555555"
+        with open(self.dir / "var" / "routers", "a") as f:
+            f.write(f"{gone} {OTHER_ROUTER}\n")
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual(self.routers(), f"{WIRED} {HOME_ROUTER}\n")
+        self.assertEqual(self.run_helper("check", FAKE_DOWN="1").returncode, 1)
+        self.assertEqual(self.routers(), f"{WIRED} {HOME_ROUTER}\n", "NetworkManager away is not a connection gone")
+
+    def test_nobody_else_can_hold_the_lock(self):
+        # flock works through a read-only descriptor, so an account that could open the file could stop every check.
+        lock = self.dir / "var" / "routers.lock"
+        self.home_cable()
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+        lock.chmod(0o644)
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+    def test_two_cables_are_told_apart(self):
+        dock = "22222222-2222-3333-4444-555555555555"
+        self.add(dock, "802-3-ethernet", "Dock", active="yes", devices="enp9s0u1")
+        self.firewall("enp9s0u1", "nizho")
+        (self.dir / "gw-enp9s0u1").write_text("192.168.1.1\n")
+        self.home_cable()
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual((self.card_zone("enp9s0u1"), self.may(dock)), ("nizho", "yes"), "never marked, though on the same router")
+
+    def test_marking_a_cable_remembers_its_router_and_nothing_else(self):
+        self.home_cable()
+        self.assertEqual(self.routers(), f"{WIRED} {HOME_ROUTER}\n")
+        self.assertIn(f"{WIRED}\tethernet\tyes\tyes\trouter\thome\tWired connection 1", self.run_helper("list").stdout.splitlines())
+        self.run_helper("set", WIFI, "on")
+        self.assertEqual(self.routers(), f"{WIRED} {HOME_ROUTER}\n", "Wi-Fi has its name and password")
+
+    def test_only_root_reads_the_router_and_list_does_without_it(self):
+        # Such an address can be looked up in location lists.
+        self.home_cable()
+        routers, marks = self.dir / "var" / "routers", self.dir / "var" / "routers.marks"
+        self.assertEqual(stat.S_IMODE(routers.stat().st_mode), 0o600)
+        self.assertEqual((stat.S_IMODE(marks.stat().st_mode), marks.read_text()), (0o644, f"{WIRED} router\n"))
+        routers.chmod(0)  # as every other account sees it
+        self.assertIn(f"{WIRED}\tethernet\tyes\tyes\trouter\thome\tWired connection 1", self.run_helper("list").stdout.splitlines())
+        routers.chmod(0o600)
+        self.assertEqual(self.run_helper("set", WIRED, "off").returncode, 0)
+        self.assertEqual(marks.read_text(), "")
+
+    def test_a_list_that_everyone_could_read_is_closed_by_the_next_check(self):
+        self.home_cable()
+        routers, marks = self.dir / "var" / "routers", self.dir / "var" / "routers.marks"
+        routers.chmod(0o644)
+        marks.unlink()
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual((stat.S_IMODE(routers.stat().st_mode), marks.read_text()), (0o600, f"{WIRED} router\n"))
+
+    def test_the_same_cable_on_another_router_is_not_home(self):
+        self.home_cable()
+        self.router("enp0s3", OTHER_ROUTER)
+        (self.dir / "fw-enp0s3").write_text("nizho-home\n")  # NetworkManager puts it there when the cable goes in
+        r = self.run_helper("check")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho")
+        self.assertNotIn(OTHER_ROUTER, r.stderr + r.stdout, "the journal gets no address")
+        self.assertEqual(self.may(WIRED), "router", "the mark stays for the home router")
+        self.assertIn(f"{WIRED}\tethernet\tyes\tyes\trouter\tother\tWired connection 1", self.run_helper("list").stdout.splitlines())
+        # Back at home, with the address in capitals as some tools print it.
+        self.router("enp0s3", HOME_ROUTER.upper())
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho-home")
+
+    def test_a_router_that_cannot_be_read_is_not_home(self):
+        self.home_cable()
+        cases = {"no router": lambda: self.router("enp0s3", None),
+                 "it does not answer": lambda: self.router("enp0s3", HOME_ROUTER, state="FAILED"),
+                 "not an address": lambda: self.router("enp0s3", "3c:84:6a:11:22"),
+                 "all zeros": lambda: self.router("enp0s3", "00:00:00:00:00:00"),
+                 "more than an address": lambda: self.router("enp0s3", HOME_ROUTER + ":44"),
+                 "another gateway first": lambda: (self.router("enp0s3", HOME_ROUTER, gateway="192.168.1.1"),
+                                                   (self.dir / "gw-enp0s3").write_text("10.0.0.1\n192.168.1.1\n"))}
+        for why, plug in cases.items():
+            (self.dir / "fw-enp0s3").write_text("nizho-home\n")
+            plug()
+            self.assertEqual(self.run_helper("check").returncode, 0, why)
+            self.assertEqual(self.card_zone("enp0s3"), "nizho", why)
+
+    def test_a_router_that_answers_only_when_asked_is_found(self):
+        self.home_cable()
+        (self.dir / "fw-enp0s3").write_text("nizho-home\n")
+        self.router("enp0s3", HOME_ROUTER, late=True)
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual(self.card_zone("enp0s3"), "nizho-home")
+        self.assertIn("ping 192.168.1.1", self.log())
+
+    def test_a_cable_marked_before_routers_were_remembered_is_not_home_until_marked_again(self):
+        (self.dir / "c" / WIRED / "zone").write_text("nizho-home")
+        self.firewall("enp0s3", "nizho-home")
+        self.assertEqual(self.run_helper("check").returncode, 0)
+        self.assertEqual((self.card_zone("enp0s3"), self.zone(WIRED), self.routers()), ("nizho", "", f"{WIRED} -\n"))
+        self.assertIn(f"{WIRED}\tethernet\tyes\tyes\tunconfirmed\tother\tWired connection 1", self.run_helper("list").stdout.splitlines())
+        self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
+        self.assertEqual((self.routers(), self.card_zone("enp0s3")), (f"{WIRED} {HOME_ROUTER}\n", "nizho-home"))
+
+    def test_a_cable_without_a_readable_router_cannot_be_marked(self):
+        for plug in (lambda: self.router("enp0s3", None), lambda: self.router("enp0s3", HOME_ROUTER, state="FAILED")):
+            plug()
+            r = self.run_helper("set", WIRED, "on")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("nothing was changed", r.stderr)
+            self.assertEqual((self.zone(WIRED), self.routers(), self.card_zone("enp0s3")), ("", "", "nizho"))
+        (self.dir / "c" / WIRED / "devices").write_text("")  # saved, cable not in
+        self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 1)
+
+    def test_off_forgets_the_router_and_marking_again_takes_the_new_one(self):
+        self.home_cable()
+        self.assertEqual(self.run_helper("set", WIRED, "off").returncode, 0)
+        self.assertEqual((self.zone(WIRED), self.routers(), self.card_zone("enp0s3")), ("", "", "nizho"))
+        self.router("enp0s3", OTHER_ROUTER)
+        self.home_cable()
+        self.assertEqual(self.routers(), f"{WIRED} {OTHER_ROUTER}\n")
+
+    def test_a_mark_that_could_not_be_saved_leaves_no_router(self):
+        (self.dir / "file").write_text("")
+        self.assertEqual(self.run_helper("set", WIRED, "on", NIZHO_HOME_ROUTERS=str(self.dir / "file" / "routers")).returncode, 1)
+        (self.dir / "c" / WIRED / "zone").write_text("trusted")
+        self.assertEqual(self.run_helper("set", WIRED, "on", FAKE_MODIFY_FAILS="1").returncode, 1)
+        self.assertEqual((self.zone(WIRED), self.routers(), self.card_zone("enp0s3")), ("trusted", "", "nizho"))
+
+    def test_a_firewall_that_does_not_move_the_card_is_reported(self):
+        self.home_cable()
+        self.router("enp0s3", OTHER_ROUTER)
+        r = self.run_helper("check", FAKE_MOVE_FAILS="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not put the card", r.stderr)
+
+    def test_a_list_of_routers_that_was_tampered_with_gives_nothing_away(self):
+        self.home_cable()
+        self.router("enp0s3", OTHER_ROUTER)
+        for text in (f"{WIRED} {HOME_ROUTER} {OTHER_ROUTER}\n", f"{WIRED}\n", f"x {OTHER_ROUTER}\n", f"{WIRED} *\n", ""):
+            (self.dir / "var" / "routers").write_text(text)
+            (self.dir / "fw-enp0s3").write_text("nizho-home\n")
+            self.assertEqual(self.run_helper("check").returncode, 0, text)
+            self.assertEqual(self.card_zone("enp0s3"), "nizho", text)
 
     def test_unreadable_protection_changes_nothing(self):
         r = self.run_helper("set", WIFI, "on", FAKE_SEC_FAILS="1")
@@ -267,31 +491,34 @@ class HomeNetwork(unittest.TestCase):
             self.assertEqual(self.run_helper(*args).returncode, 2, args)
 
     def test_a_failed_change_reports_and_a_failed_reapply_still_saves(self):
-        r = self.run_helper("set", WIRED, "on", FAKE_MODIFY_FAILS="1")
+        self.wifi_in_use()
+        r = self.run_helper("set", IN_USE, "on", FAKE_MODIFY_FAILS="1")
         self.assertEqual(r.returncode, 1)
-        self.assertEqual(self.zone(WIRED), "")
-        r = self.run_helper("set", WIRED, "on", FAKE_REAPPLY_FAILS="1")
+        self.assertEqual(self.zone(IN_USE), "")
+        r = self.run_helper("set", IN_USE, "on", FAKE_REAPPLY_FAILS="1")
         self.assertEqual(r.returncode, 3)
-        self.assertEqual((self.zone(WIRED), self.counts(WIRED)), ("nizho-home", "other"))
+        self.assertEqual((self.zone(IN_USE), self.counts(IN_USE)), ("nizho-home", "other"))
         self.assertIn("next time", r.stderr)
 
     def test_off_that_does_not_reach_the_running_connection_is_told(self):
+        self.wifi_in_use()
         # The change is not taken, or taken without effect: what counts is the zone the firewall has.
         for how in ("FAKE_REAPPLY_FAILS", "FAKE_ZONE_STAYS"):
-            self.assertEqual(self.run_helper("set", WIRED, "on").returncode, 0)
-            self.assertEqual(self.counts(WIRED), "home")
-            r = self.run_helper("set", WIRED, "off", **{how: "1"})
+            self.assertEqual(self.run_helper("set", IN_USE, "on").returncode, 0)
+            self.assertEqual(self.counts(IN_USE), "home")
+            r = self.run_helper("set", IN_USE, "off", **{how: "1"})
             self.assertEqual(r.returncode, 3, how)
-            self.assertEqual((self.zone(WIRED), self.counts(WIRED)), ("", "home"), how)
+            self.assertEqual((self.zone(IN_USE), self.counts(IN_USE)), ("", "home"), how)
         # Connected again.
-        self.firewall("enp0s3", "nizho")
-        self.assertEqual(self.counts(WIRED), "other")
+        self.firewall("wlan5", "nizho")
+        self.assertEqual(self.counts(IN_USE), "other")
 
     def test_a_zone_that_cannot_be_read_is_not_taken_for_done(self):
-        self.run_helper("set", WIRED, "on")
-        (self.dir / "fw-enp0s3").unlink()
-        r = self.run_helper("set", WIRED, "off", FAKE_ZONE_STAYS="1")
-        self.assertEqual((r.returncode, self.zone(WIRED), self.counts(WIRED)), (4, "", "unknown"))
+        self.wifi_in_use()
+        self.run_helper("set", IN_USE, "on")
+        (self.dir / "fw-wlan5").unlink()
+        r = self.run_helper("set", IN_USE, "off", FAKE_ZONE_STAYS="1")
+        self.assertEqual((r.returncode, self.zone(IN_USE), self.counts(IN_USE)), (4, "", "unknown"))
         self.assertIn("could not be read", r.stderr)
 
     def test_check_says_when_the_mark_it_took_off_still_counts(self):
