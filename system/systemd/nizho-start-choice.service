@@ -1,0 +1,16 @@
+[Unit]
+Description=Keep the version chosen in the start menu
+Documentation=file:///usr/share/doc/nizho
+# greenboot can change which version starts next, a few seconds after the status for the apps was written. This runs
+# when greenboot has decided, also when its checks failed: it keeps an earlier version that was chosen in the start
+# menu, and has the status written again if it changed (system/nizho-upgrade, settle).
+After=greenboot-healthcheck.service nizho-bootc-status.service
+ConditionPathExists=/run/ostree-booted
+
+[Service]
+# Not oneshot: the start of the computer does not wait for it.
+Type=exec
+ExecStart=/usr/libexec/nizho-upgrade settle
+
+[Install]
+WantedBy=multi-user.target

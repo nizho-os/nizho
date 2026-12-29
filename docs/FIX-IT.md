@@ -83,7 +83,7 @@ Words used here:
    and a separate screen and keyboard. Then turn it on again.
 3. In the start menu, choose "Previous version" (or "Another version") with the arrow keys and press Enter.
 4. If that one works, go on with [Something is worse since the update](#something-is-worse-since-the-update).
-   Otherwise the next start brings the black screen back.
+   Leave the computer on for a minute or two, so that this version also starts the next time.
 
 **If that does not help:** more steps are in [RECOVERY.md](RECOVERY.md#what-to-do).
 
@@ -245,13 +245,14 @@ Nizho keeps the version from before the last update, and you can go back to it. 
    the password of an administrator.
 3. Restart. Until then Updates says which version starts next, and "Keep this version" takes your choice back.
 
-If the desktop does not come at all: choose "Previous version" in the start menu. This holds for one start only. To
-stay there, open Updates and press "Keep this version". In Terminal the same is:
+If the desktop does not come at all: choose "Previous version" in the start menu. It then starts from now on. That is
+set a minute or two after the start, when its checks are done, so leave the computer on. If Updates still says that the
+other version starts next, press "Keep this version". In Terminal the same is:
 
     sudo /usr/libexec/nizho-upgrade rollback
 
-The version you went back from is then held back until a newer one comes. Updates shows it, and "Use it again" takes
-it back.
+The version you went back from is then held back until a newer one comes. Until then its fixes are missing here, security
+fixes too. Updates shows it, and "Use it again" takes it back.
 
 What changes when you go back: system settings are those from before the update. If you changed your sign-in password
 after it, **the old password is valid again**.

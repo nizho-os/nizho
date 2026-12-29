@@ -225,8 +225,8 @@ pub fn outcome(operation: Operation, code: Option<i32>, output: &str) -> &'stati
             Operation::Rollback | Operation::Keep => WENT_BACK,
             _ if output.contains(TAKEN_BACK) => "The downloaded version was taken back, so it was removed. You keep the version in use.",
             _ if output.contains(HELD_LEFT) && operation == Operation::Check =>
-                "The newest version is the one you went back from. A later one downloads as usual.",
-            _ if output.contains(HELD_LEFT) => "Not downloaded: the only newer version is the one you went back from.",
+                "The newest version is the one held back here. A later one downloads as usual.",
+            _ if output.contains(HELD_LEFT) => "Not downloaded: the only newer version is the one held back here.",
             _ if output.contains(HELD) && operation == Operation::Check =>
                 "The newest version is the one that did not finish starting. A later one downloads as usual.",
             _ if output.contains(HELD) => "Not downloaded: the only newer version is the one that did not finish starting.",
@@ -317,9 +317,9 @@ mod tests {
     #[test]
     fn a_check_says_when_the_only_newer_version_is_the_one_the_person_left() {
         let out = format!("Update available for: docker://x\n{HELD_LEFT}\n");
-        assert_eq!(outcome(Operation::Check, Some(0), &out), "The newest version is the one you went back from. A later one downloads as usual.");
+        assert_eq!(outcome(Operation::Check, Some(0), &out), "The newest version is the one held back here. A later one downloads as usual.");
         assert!(!offers_update(outcome(Operation::Check, Some(0), &out)));
-        assert_eq!(outcome(Operation::Upgrade, Some(0), HELD_LEFT), "Not downloaded: the only newer version is the one you went back from.");
+        assert_eq!(outcome(Operation::Upgrade, Some(0), HELD_LEFT), "Not downloaded: the only newer version is the one held back here.");
     }
 
     #[test]
@@ -351,7 +351,7 @@ mod tests {
         assert_eq!(end(Operation::Check, format!("Update available for: docker://x\n{IN_USE}\n")), (false, NOT_FOUND.into()));
         assert_eq!(with_lost(NOT_FOUND.into(), true), nizho_update::status::LOST);
         assert_eq!((with_lost(NOT_FOUND.into(), false), with_lost(DOWNLOADED.into(), true)), (NOT_FOUND.into(), DOWNLOADED.into()));
-        assert_eq!(end(Operation::Check, format!("{HELD_LEFT}\n")).1, "The newest version is the one you went back from. A later one downloads as usual.");
+        assert_eq!(end(Operation::Check, format!("{HELD_LEFT}\n")).1, "The newest version is the one held back here. A later one downloads as usual.");
     }
     #[test]
     fn a_download_is_refused_only_when_space_is_clearly_short() {

@@ -63,9 +63,9 @@ again.
 1. Turn the computer on and wait for the list with "Nizho" in the first line. It stays for 5 seconds.
 2. No list? Turn it on again and press Esc several times as soon as it starts.
 3. Choose "Previous version" (or "Another version") with the arrow keys and press Enter.
-4. If it works, open Settings › Updates › "Check, download, or go back" and press "Keep this version". The same
-   in Terminal: `sudo /usr/libexec/nizho-upgrade rollback`. Without this step the next start uses the newer version
-   again.
+4. If it works, leave the computer on for a minute or two. This version then starts from now on. Settings › Updates ›
+   "Check, download, or go back" says so. If it says that the other version starts next, press "Keep this version". The
+   same in Terminal: `sudo /usr/libexec/nizho-upgrade rollback`.
 5. If you changed your sign-in password after the update, the old one is valid again.
 
 **Start Windows.** Choose "Windows" in the same list, or "Windows Boot Manager" in the computer's boot menu.

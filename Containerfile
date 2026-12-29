@@ -1008,8 +1008,8 @@ RUN gtk-update-icon-cache -q -f /usr/share/icons/Nizho-Dot && gtk-update-icon-ca
 
 # Update status for unprivileged apps (bootc status needs root): written to
 # /run/nizho/bootc-status.json at boot, every hour, and when deployments change.
-COPY system/systemd/nizho-bootc-status.service system/systemd/nizho-bootc-status.timer system/systemd/nizho-bootc-status.path /usr/lib/systemd/system/
-RUN systemctl enable nizho-bootc-status.timer nizho-bootc-status.path
+COPY system/systemd/nizho-bootc-status.service system/systemd/nizho-bootc-status.timer system/systemd/nizho-bootc-status.path system/systemd/nizho-start-choice.service /usr/lib/systemd/system/
+RUN systemctl enable nizho-bootc-status.timer nizho-bootc-status.path nizho-start-choice.service
 
 # Nizho wallpapers as real KDE wallpaper packages, and the system default
 # (plasmarc [Wallpapers] defaultWallpaperTheme): the very first frame of a new

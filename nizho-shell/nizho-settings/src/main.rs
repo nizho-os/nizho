@@ -1684,8 +1684,8 @@ fn page_updates() -> gtk4::Widget {
         next.set_label(step.words());
         let words = match step {
             // After "Previous version" in the start menu the other one is the newer one.
-            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued && r.0.other_is_newer()) => "The newer version starts after a restart. You are asked first.",
-            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.rollback_queued) => "The previous version starts after a restart. You are asked first.",
+            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts() && r.0.other_is_newer()) => "The newer version starts after a restart. You are asked first.",
+            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts()) => "The previous version starts after a restart. You are asked first.",
             NextStep::Restart => "A downloaded version takes over after a restart. You are asked first.",
             NextStep::Download => "Opens the Updates app, where you can download it.",
             NextStep::Check => "Opens the Updates app.",

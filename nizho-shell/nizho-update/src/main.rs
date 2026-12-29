@@ -225,14 +225,18 @@ fn build_ui(app: &adw::Application) {
     // step to make strong: it was started from the start menu, and a restart would start the other one.
     type ShowBack = dyn Fn(&Result<nizho_update::status::UpdateStatus, String>, Option<&nizho_update::status::Failed>, Option<&nizho_update::status::Left>) -> bool;
     let show_back: std::rc::Rc<ShowBack> = {
-        let (failed_box, back_box, back_text, back_btn, back_op) =
-            (failed_box.clone(), back_box.clone(), back_text.clone(), back_btn.clone(), back_op.clone());
+        let (failed_box, failed_text, back_box, back_text, back_btn, back_op) =
+            (failed_box.clone(), failed_text.clone(), back_box.clone(), back_text.clone(), back_btn.clone(), back_op.clone());
         let going_back = [back_h.clone().upcast::<gtk4::Widget>(), back_note.clone().upcast(), rb_btn.clone().upcast()];
         std::rc::Rc::new(move |res, failed, left| {
             // One thing at a time: which version starts next comes first, then a version that did not start.
             let back = res.as_ref().ok().and_then(|u| Some((u, nizho_update::status::back(u, left)?)));
             let starts_next = matches!(back, Some((_, Back::OtherStartsNext { .. })));
             failed_box.set_visible(failed.is_some() && !starts_next);
+            let words = failed.map(|f| failed_sentence(f, res.as_ref().ok())).unwrap_or_default();
+            if failed_text.label() != words {
+                failed_text.set_label(&words);
+            }
             let back = back.filter(|_| starts_next || failed.is_none());
             back_box.set_visible(back.is_some());
             // The part about going back is left out while the sentence above says it and its button could
@@ -274,15 +278,11 @@ fn build_ui(app: &adw::Application) {
         let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
         let (vals, restart_btn, rb_btn) = (vals.clone(), restart_btn.clone(), rb_btn.clone());
         let (ref_warning, stopped_text) = (ref_warning.clone(), stopped_text.clone());
-        let failed_text = failed_text.clone();
         let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
         let (progress, status_line, noted) = (progress.clone(), status.clone(), std::rc::Rc::new(std::cell::RefCell::new(String::new())));
         std::rc::Rc::new(move || {
             let (progress, status_line, noted) = (progress.clone(), status_line.clone(), noted.clone());
             let failed = nizho_update::status::read_failed();
-            if let Some(f) = &failed {
-                failed_text.set_label(&failed_sentence(f));
-            }
             let left = nizho_update::status::read_left();
             let lost = nizho_update::status::read_lost();
             let (back_btn, show_back) = (back_btn.clone(), show_back.clone());
@@ -487,7 +487,8 @@ fn free_bytes(path: &str) -> Option<u64> {
     info.has_attribute(FREE).then(|| info.attribute_uint64(FREE))
 }
 
-fn failed_sentence(failed: &nizho_update::status::Failed) -> String {
+fn failed_sentence(failed: &nizho_update::status::Failed, status: Option<&nizho_update::status::UpdateStatus>) -> String {
+    let missing = if status.is_some_and(|s| s.misses_fixes_of(failed.built.as_deref())) { nizho_update::status::MISSING } else { "" };
     let date = failed.built.as_deref()
         .and_then(|b| gtk4::glib::DateTime::from_iso8601(b, None).ok())
         .and_then(|d| d.format("%-d %B %Y").ok());
@@ -498,11 +499,11 @@ fn failed_sentence(failed: &nizho_update::status::Failed) -> String {
     };
     if failed.check_failed {
         return format!("{which} did not finish starting: one of Nizho's checks failed. This computer went back to the \
-                        version before it. It will not be downloaded again unless you ask.");
+                        version before it. It will not be downloaded again unless you ask.{missing}");
     }
     format!("{which} did not finish starting, so this computer went back to the version before it. No failed check \
              was noted. The computer may have been switched off too early, or the version stopped before the checks. \
-             It will not be downloaded again unless you ask.")
+             It will not be downloaded again unless you ask.{missing}")
 }
 
 fn stopped_sentence(why: nizho_update::status::Stopped) -> Option<String> {
@@ -664,7 +665,7 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
         }
         let waited = child.wait_future().await;
         let code = (waited.is_ok() && child.has_exited()).then(|| child.exit_status());
-        let waiting = read_status().is_ok_and(|u| u.restart_needed && !u.rollback_queued);
+        let waiting = read_status().is_ok_and(|u| u.restart_needed && !u.other_starts());
         let mut result = operation::with_waiting(operation::outcome(operation, code, &output), waiting);
         // The status is published after the helper ends, so what was done is not in it yet.
         if let Some(want) = operation::to_confirm(operation, code, &output) {
@@ -798,13 +799,19 @@ mod tests {
     fn a_version_is_blamed_only_when_a_check_failed() {
         let failed = |check_failed| nizho_update::status::Failed {
             digest: "sha256:1".into(), built: Some("2026-12-21T03:00:00Z".into()), version: None, check_failed };
-        assert_eq!(failed_sentence(&failed(true)),
+        assert_eq!(failed_sentence(&failed(true), None),
             "The update built on 21 December 2026 did not finish starting: one of Nizho's checks failed. This computer \
              went back to the version before it. It will not be downloaded again unless you ask.");
-        assert_eq!(failed_sentence(&failed(false)),
+        assert_eq!(failed_sentence(&failed(false), None),
             "The update built on 21 December 2026 did not finish starting, so this computer went back to the version \
              before it. No failed check was noted. The computer may have been switched off too early, or the version \
              stopped before the checks. It will not be downloaded again unless you ask.");
+        // It is held back like one the person left, so the page says what that costs, when the days prove it.
+        let running = |day| nizho_update::status::parse_status(&two_versions(("sha256:0", day), ("sha256:1", 21), false, None)).unwrap();
+        for check_failed in [true, false] {
+            assert!(failed_sentence(&failed(check_failed), Some(&running(14))).ends_with("unless you ask. Its fixes are missing here."));
+            assert!(!failed_sentence(&failed(check_failed), Some(&running(28))).contains("fixes"));
+        }
     }
 
     #[test]
@@ -952,7 +959,7 @@ mod tests {
             std::fs::remove_file(&ran).unwrap();
             let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, None), left);
             assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026. \
-                It is held back until a newer one comes."));
+                It is held back until a newer one comes. Until then its fixes are missing here."));
             assert!(has_words(window.upcast_ref(), "Available. You went back from it"));
             assert!(usable(&window, "Use it again"));
             assert!(!usable(&window, "Keep this version") && !usable(&window, "Use the previous version after restart"));
@@ -969,6 +976,26 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/usr/libexec/nizho-upgrade again\n");
             assert!(has_words(window.upcast_ref(), "That version starts after the next restart, with the sign-in password it had when you last used it."));
             window.destroy();
+
+            // Chosen in the start menu, and `nizho-upgrade settle` has made it the first one: nothing to press to stay on it.
+            std::fs::remove_file(&ran).unwrap();
+            for (how, words) in [("menu", "This version was chosen in the start menu instead of the version built on 21 December 2026. \
+                    This one starts from now on, and the other one is held back until a newer one comes. Until then its fixes are missing here."),
+                ("unclear", "This version started instead of the version built on 21 December 2026. It was chosen in the start menu, \
+                    or the other one could not start: Nizho can't tell which. \
+                    This one starts from now on, and the other one is held back until a newer one comes. Until then its fixes are missing here.")] {
+                let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, None),
+                    &left.replace(r#""since":"2026-12-27T08:00:00Z""#, &format!(r#""boot":"x","how":"{how}""#)));
+                assert!(has_words(window.upcast_ref(), words), "{how}");
+                assert!(has_words(window.upcast_ref(), "Available. It is held back until a newer one comes"));
+                assert!(usable(&window, "Use it again") && !usable(&window, "Keep this version") && !usable(&window, "Restart now"));
+                let mut out = Vec::new();
+                strong(window.upcast_ref(), &mut out);
+                assert_eq!(out, ["Check for updates"]);
+                shot(&window, &format!("6-{how}.png"));
+                window.destroy();
+            }
+            std::fs::write(&ran, "").unwrap();
 
             // It waited for the restart and was not applied. The usual button downloads it again.
             std::fs::remove_file(&ran).unwrap();
@@ -994,7 +1021,7 @@ mod tests {
             // A newer one has come and is downloaded: the left one is skipped, and nothing offers it any more.
             let window = open(two_versions(("sha256:1", 14), ("sha256:2", 21), false, Some(("sha256:3", 28))), left);
             assert!(has_words(window.upcast_ref(), "On 27 December 2026 you went back from the version built on 21 December 2026. \
-                It is skipped now: another version is downloaded and takes over when you restart."));
+                It is skipped now: another version is downloaded and takes over when you restart. Until then its fixes are missing here."));
             assert!(!usable(&window, "Use it again") && !usable(&window, "Keep this version"));
             let mut out = Vec::new();
             strong(window.upcast_ref(), &mut out);

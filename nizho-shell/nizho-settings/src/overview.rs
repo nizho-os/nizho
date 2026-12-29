@@ -367,7 +367,7 @@ fn updates(computer: &Computer) -> Part {
     };
     let step = next_step_with(status, computer.failed.as_ref(), computer.left.as_ref(), false);
     part.headline = match step {
-        NextStep::Restart if status.rollback_queued => nizho_update::status::other_starts_words(status),
+        NextStep::Restart if status.other_starts() => nizho_update::status::other_starts_words(status),
         NextStep::Restart if status.older.is_some() => "Restart to use an older version",
         NextStep::Download if status.older.is_some() => "An older version can be downloaded",
         NextStep::Restart => "Restart to finish an update",
@@ -539,7 +539,7 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
     }
     if let Some(Ok((status, _))) = &known.computer.updates {
         if next_step_with(status, known.computer.failed.as_ref(), known.computer.left.as_ref(), false) == NextStep::Restart {
-            let (title, sub) = if status.rollback_queued {
+            let (title, sub) = if status.other_starts() {
                 (nizho_update::status::other_starts_words(status), "You are asked first.".to_string())
             } else {
                 let what = status.staged.as_ref().map(version).unwrap_or_else(|| "The update".into());
@@ -1424,7 +1424,7 @@ mod tests {
 
     fn status() -> UpdateStatus {
         let d = Deployment { version: Some("44.1".into()), image: None, download_only: false };
-        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None, running_digest: None, running_built: None, previous_built: None, older: None }
+        UpdateStatus { installed: d, staged: None, restart_needed: false, rollback_available: true, rollback_queued: false, read_only: false, available: None, next_digest: None, previous_digest: None, newest_built: None, running_digest: None, running_built: None, previous_built: None, waiting_built: None, older: None }
     }
 
     fn known(free: u64) -> Known {

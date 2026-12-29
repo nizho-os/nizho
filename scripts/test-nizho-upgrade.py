@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -46,6 +47,14 @@ OTHER = """#!/bin/sh
 printf '%s\\n' "${0##*/} $*" >> "$FAKE_LOG"
 exit "${FAKE_EXIT:-0}"
 """
+# GRUB's small memory: the lines of a file, or no answer without it.
+EDITENV = """#!/bin/sh
+exec cat "$FAKE_DIR/grubenv"
+"""
+# Also says when greenboot began, in microseconds since the start; 0: not yet.
+SYSTEMCTL = """#!/bin/sh
+if [ "$1" = show ]; then cat "$FAKE_DIR/greenboot" 2>/dev/null || echo 0; exit 0; fi
+""" + OTHER.split("\n", 1)[1]
 # Starts the command after its options the way systemd does: in a session of its own, away from the caller.
 SYSTEMD_RUN = """#!/bin/sh
 printf '%s\\n' "systemd-run $*" >> "$FAKE_LOG"
@@ -70,8 +79,8 @@ class UpgradeTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        for name, body in (("rpm-ostree", RPMOSTREE), ("bootc", BOOTC), ("systemctl", OTHER), ("gdbus", OTHER),
-                           ("systemd-run", SYSTEMD_RUN)):
+        for name, body in (("rpm-ostree", RPMOSTREE), ("bootc", BOOTC), ("systemctl", SYSTEMCTL), ("gdbus", OTHER),
+                           ("systemd-run", SYSTEMD_RUN), ("grub2-editenv", EDITENV)):
             (self.dir / name).write_text(body)
             (self.dir / name).chmod(0o755)
         self.log = self.dir / "log"
@@ -84,6 +93,7 @@ class UpgradeTest(unittest.TestCase):
         env = {"PATH": "/usr/bin:/bin", "NIZHO_UPGRADE_TEST": "1", "FAKE_LOG": str(self.log), "FAKE_DIR": str(self.dir),
                "NIZHO_UPGRADE_RPMOSTREE": str(self.dir / "rpm-ostree"), "NIZHO_UPGRADE_BOOTC": str(self.dir / "bootc"),
                "NIZHO_UPGRADE_SYSTEMD_RUN": str(self.dir / "systemd-run"),
+               "NIZHO_UPGRADE_GRUB_EDITENV": str(self.dir / "grub2-editenv"), "NIZHO_UPGRADE_STARTED": str(self.dir / "run/started.json"),
                "NIZHO_UPGRADE_SYSTEMCTL": str(self.dir / "systemctl"), "NIZHO_UPGRADE_GDBUS": str(self.dir / "gdbus"),
                "NIZHO_UPGRADE_STATE": str(self.dir / "state"), "NIZHO_UPGRADE_BOOT_ID": str(self.dir / "boot_id"),
                "NIZHO_UPGRADE_PUBLISHED": str(self.dir / "published.json"),
@@ -985,8 +995,6 @@ class WentBackTest(unittest.TestCase):
         # says it is queued. One more `bootc rollback` puts the running one first.
         self.start("one")
         self.bootc(OLD, rollback=NEW, queued=True)
-        self.run_helper("record")
-        self.assertEqual(self.record(), {})                 # a look from the start menu holds nothing
         result = self.run_helper("rollback")
         self.assertEqual(self.runs(), ["bootc rollback"])
         self.assertIn("nizho-upgrade: the version in use starts from now on", result.stdout)
@@ -1441,7 +1449,7 @@ exit \"${FAKE_EXIT"""))
         self.run_helper("record")
         self.assertEqual(sorted(self.record()), ["failed"])
         self.assertEqual(self.record()["failed"]["digest"], NEWER)
-        self.assertEqual(sorted(os.listdir(self.dir / "state")), ["lock", "record.json"])
+        self.assertEqual(sorted(os.listdir(self.dir / "state")), ["lock", "record-lock", "record.json"])
 
     def test_a_damaged_hold_never_stops_a_download(self):
         (self.dir / "state").mkdir()
@@ -1479,6 +1487,504 @@ exit \"${FAKE_EXIT"""))
         self.assertEqual((result.returncode, self.runs()), (0, ["bootc rollback"]))
         self.assertIn("could not write the update record", result.stderr)
         self.assertNotIn("held back", result.stdout)
+
+    def test_two_at_once_do_not_lose_the_record(self):
+        # The virtual machine: "could not write the update record: No such file or directory: record.json.new".
+        self.start("one")
+        self.bootc(OLD, staged=NEWER)
+        (self.dir / "published.json").write_text((self.dir / "bootc.json").read_text())
+        (self.dir / "state").mkdir()
+        slow_disk = """
+import os, runpy, sys, time
+sync = os.fsync
+os.fsync = lambda fd: (time.sleep(0.4), sync(fd))
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        at_once = [subprocess.Popen([sys.executable, "-I", "-c", slow_disk, str(SCRIPT), "record", "--published"], env=self.environment(),
+                                    stderr=subprocess.PIPE, text=True) for _ in range(4)]
+        self.assertEqual({p.communicate()[1] for p in at_once}, {""})
+        self.assertEqual(self.record()["pending"]["digest"], NEWER)
+
+    def test_writing_the_record_does_not_wait_for_bootc(self):
+        # `rollback` waits for a download that runs, with the other lock held. The status service has 30 seconds.
+        import fcntl
+        (self.dir / "state").mkdir()
+        with open(self.dir / "state/lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.start("one")
+            self.bootc(OLD, staged=NEWER)
+            self.assertEqual(subprocess.run([sys.executable, "-I", str(SCRIPT), "record"], env=self.environment(), timeout=20).returncode, 0)
+        self.assertEqual(self.record()["pending"]["digest"], NEWER)
+
+    def test_what_another_one_notes_during_an_update_stays(self):
+        # The end of a download forgets what got lost, while someone else holds the record and notes something.
+        import fcntl
+        (self.dir / "state").mkdir()
+        record, lost = self.dir / "state/record.json", {"digest": NEW, "over": OLD}
+        record.write_text(json.dumps({"lost": lost}))
+        with open(self.dir / "state/record-lock", "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            code = "import runpy, sys\nhelper = runpy.run_path(sys.argv[1])\nprint(flush=True)\nhelper['forget_lost']()"
+            end = subprocess.Popen([sys.executable, "-I", "-c", code, str(SCRIPT)], env=self.environment(), stdout=subprocess.PIPE)
+            end.stdout.readline()
+            time.sleep(0.5)
+            record.write_text(json.dumps({"lost": lost, "left": {"digest": NEWER}}))
+        end.communicate()
+        self.assertEqual((end.returncode, self.record()), (0, {"left": {"digest": NEWER}}))
+
+
+# The virtual machine, 29 December 2026: "Previous version" was chosen in the start menu (candidate-0053a86, the lines
+# that matter, without the computer's name).
+VM_MENU = """\
+00:03:03.550383 systemd[1]: Starting nizho-bootc-status.service - Publish read-only system update status for Nizho apps...
+00:03:04.563511 systemd[1]: Finished nizho-bootc-status.service - Publish read-only system update status for Nizho apps.
+00:03:05.192868 systemd[1]: Starting greenboot-healthcheck.service - Greenboot Health Checks Runner...
+00:03:08.250624 greenboot[1426]:  WARN  greenboot          > GRUB kernel fallback detected: expected deployment sha256:451a62b54426623a2fe25288ce69c73c670bde17a48370d46d70abd3eb266823, booted sha256:03918393e3c23f26efb6f25a027e46b235cab8d7ae845493e515affa05405d26
+00:03:08.250624 greenboot[1426]:  INFO  greenboot          > GRUB kernel fallback detected - new deployment failed to boot
+00:03:08.250624 greenboot[1426]:  INFO  greenboot          > Making GRUB fallback permanent by rolling back to the currently booted deployment
+00:03:08.794696 greenboot[1509]: notice: Reverting queued rollback state
+00:03:18.639258 greenboot[1509]: Next boot: current deployment
+00:03:18.719924 greenboot[1426]:  INFO  greenboot::grub    > Clear grubenv: greenboot_next_deployment_id
+00:03:18.748038 greenboot[1426]:  INFO  greenboot::grub    > Clear grubenv: fallback
+00:03:19.117949 greenboot[1426]:  INFO  greenboot::greenboot > running green check /usr/lib/greenboot/green.d/20_nizho_update_good.sh
+00:03:19.391857 greenboot[1426]:  INFO  greenboot::grub      > Set grubenv: boot_success=1
+00:03:19.412640 greenboot[1426]:  INFO  greenboot::grub      > Clear grubenv: boot_counter
+00:03:19.458615 systemd[1]: Finished greenboot-healthcheck.service - Greenboot Health Checks Runner.
+"""
+
+
+class StartMenuTest(unittest.TestCase):
+    """The earlier version chosen in the start menu stays, and a start that failed is told apart as far as GRUB's notes
+    allow. A small model of what is around the helper: GRUB with greenboot's 08_greenboot.cfg, greenboot 0.16.4
+    (src/main.rs), ostree's order of versions and bootc's status."""
+
+    environment = UpgradeTest.environment
+    run_helper, runs = UpgradeTest.run_helper, UpgradeTest.runs
+    record, offer = FailedUpdateTest.record, FailedUpdateTest.offer
+    BUILT = dict(WentBackTest.BUILT)
+
+    def setUp(self):
+        UpgradeTest.setUp(self)
+        self.order, self.staged, self.grub, self.boots = [NEW, OLD], None, {}, 0
+        self.power_on()
+        self.start_services()
+
+    # ---- the computer
+    def write(self):
+        one = lambda digest: image(digest, self.BUILT[digest]) | {"image": {**image(digest, self.BUILT[digest])["image"], "image": {"image": "x"}}} \
+            if digest else None
+        others = [d for d in self.order if d != self.running]
+        other = others[0] if others else None
+        queued = bool(other) and self.order.index(other) < self.order.index(self.running)
+        status = {"booted": one(self.running), "staged": one(self.staged), "rollback": one(other), "rollbackQueued": queued}
+        (self.dir / "bootc.json").write_text(json.dumps({"status": status}))
+        (self.dir / "grubenv").write_text("# GRUB Environment Block\n" + "".join(f"{k}={v}\n" for k, v in self.grub.items()))
+        return queued
+
+    def helper(self, *words, **extra):
+        """Runs it, and does to the order of the versions what bootc would have done."""
+        self.write()
+        self.log.write_text("")
+        result = self.run_helper(*words, **extra)
+        if "bootc rollback" in self.runs() and not extra:
+            self.swap()
+        return result
+
+    def swap(self):
+        other = next(d for d in self.order if d != self.running)
+        self.order = [self.running, other] if self.write() else [other, self.running]
+        self.staged = None
+        self.write()
+
+    def power_on(self, line=None, loads=True):
+        """`line`: chosen by a person in the start menu; 1 is the previous version."""
+        self.boots += 1
+        (self.dir / "greenboot").write_text("0\n")
+        (self.dir / "published.json").unlink(missing_ok=True)   # /run is new
+        (self.dir / "boot_id").write_text(f"boot-{self.boots}\n")
+        default = 0
+        if "boot_counter" in self.grub and self.grub.get("boot_success") == "0":
+            if self.grub["boot_counter"] in ("0", "-1"):
+                default, self.grub["boot_counter"] = 1, "-1"
+            else:
+                self.grub["boot_counter"] = str(int(self.grub["boot_counter"]) - 1)
+        self.grub["boot_success"] = "0"
+        chosen = default if line is None else line
+        if not loads and chosen == 0 and self.grub.get("fallback") == "1":
+            chosen = 1
+        self.running = self.order[chosen]
+        self.write()
+
+    def status_unit(self):
+        self.write()
+        (self.dir / "published.json").write_text((self.dir / "bootc.json").read_text())
+        self.assertEqual(self.helper("record", "--published").stderr, "")
+
+    def greenboot(self, until="end"):
+        self.assertEqual(self.helper("record").returncode, 0)                    # ExecStartPre
+        self.greenboot_begins()
+        self.helper("record-good")
+        if until == "green":
+            return
+        self.grub["boot_success"] = "1"
+        for note in ("boot_counter", "greenboot_next_deployment_id"):
+            self.grub.pop(note, None)
+        self.write()
+
+    def greenboot_begins(self):
+        (self.dir / "greenboot").write_text("5192868\n")
+        trial = self.grub.get("greenboot_next_deployment_id")
+        if trial and trial != self.running:
+            if self.order[0] == self.running:                                    # nizho-stale-trigger-check
+                del self.grub["greenboot_next_deployment_id"]
+            else:
+                self.swap()
+                del self.grub["greenboot_next_deployment_id"]
+        self.grub.pop("fallback", None)
+        self.write()
+
+    def start_services(self):
+        self.status_unit()
+        self.greenboot()
+        return self.helper("settle")
+
+    def shut_down(self):
+        if self.staged:
+            self.helper("record")
+            self.grub |= {"greenboot_next_deployment_id": self.staged, "fallback": "1", "boot_counter": "3", "boot_success": "0"}
+            self.order, self.staged = [self.staged, self.running], None
+
+    def download(self, digest):
+        self.offer(digest)
+        said = self.helper("upgrade", "--quiet")
+        if "bootc upgrade --quiet" in self.runs():
+            self.staged = digest
+            self.status_unit()
+        return said.stdout
+
+    def update(self, digest=NEWER):
+        self.download(digest)
+        self.assertEqual(self.staged, digest)
+        self.shut_down()
+
+    def assert_stays(self, left, how):
+        """The version that runs is the first one, the other one is held, and the next start changes nothing."""
+        running = self.running
+        self.assertEqual(self.order[0], running)
+        self.assertEqual((self.record()["left"]["digest"], self.record()["left"]["how"]), (left, how))
+        self.assertNotIn("since", self.record()["left"])
+        for _ in range(2):
+            self.assertIn("held the version you went back from", self.download(left))
+            self.assertEqual((self.staged, self.runs()), (None, ["bootc upgrade --check"]))
+            self.shut_down()
+            self.power_on()
+            self.start_services()
+            self.assertEqual((self.running, self.order[0]), (running, running))
+            self.assertEqual(self.record()["left"]["digest"], left)
+
+    # ---- chosen in the start menu
+    def test_the_fault_the_virtual_machine_found(self):
+        left, runs = re.search(r"expected deployment (sha256:\w+), booted (sha256:\w+)", VM_MENU).groups()
+        self.assertLess(VM_MENU.index("Finished nizho-bootc-status"), VM_MENU.index("Making GRUB fallback permanent"))
+        self.assertLess(VM_MENU.index("Clear grubenv: greenboot_next"), VM_MENU.index("20_nizho_update_good.sh"))
+        self.BUILT |= {runs: "2026-12-28T11:02:09Z", left: "2026-12-28T18:30:15Z"}
+        # The newer version had passed (the record was {}), but greenboot's note about it was still in GRUB's memory.
+        self.order, self.running, self.grub = [runs], runs, {}
+        self.update(left)
+        self.power_on()
+        self.status_unit()
+        self.greenboot(until="green")
+        self.assertEqual(self.record(), {})
+        self.power_on(line=1)
+        self.status_unit()
+        self.assertTrue(json.loads((self.dir / "published.json").read_text())["status"]["rollbackQueued"])
+        self.greenboot()
+        self.assertEqual(self.runs(), [])
+        self.helper("settle")
+        self.assertEqual(self.runs(), [], "greenboot has swapped them already")
+        self.assertIn("systemctl start --no-block nizho-bootc-status.service", self.log.read_text(), "the apps were told the old order")
+        self.assert_stays(left, "menu")
+
+    def test_the_version_chosen_in_the_start_menu_stays_when_greenboot_does_nothing(self):
+        self.power_on(line=1)
+        said = self.start_services()
+        self.assertEqual(self.runs(), ["bootc rollback"])
+        self.assertIn("nizho-upgrade: the version in use starts from now on\nnizho-upgrade: held back", said.stdout)
+        self.assertIn("systemctl start --no-block nizho-bootc-status.service", self.log.read_text())
+        self.assert_stays(NEW, "menu")
+        # A newer one still comes, and ends the hold once it started.
+        self.update(NEWER)
+        self.power_on()
+        self.start_services()
+        self.assertEqual((self.running, self.record()), (NEWER, {}))
+
+    def test_a_usual_start_changes_nothing_and_publishes_nothing_again(self):
+        self.shut_down()
+        self.power_on()
+        self.start_services()
+        self.assertEqual((self.runs(), self.record()), ([], {}))
+        self.assertNotIn("systemctl", self.log.read_text())
+
+    def test_chosen_before_the_update_ever_started_it_is_not_known_who_chose(self):
+        for picked in (dict(line=1), dict(loads=False)):       # a person, or GRUB itself: its notes are the same
+            with self.subTest(picked=picked):
+                self.setUp()
+                self.update()
+                self.power_on(**picked)
+                self.start_services()
+                self.assertEqual(self.running, NEW)
+                self.assert_stays(NEWER, "unclear")
+
+    def test_an_update_whose_first_start_was_ended_for_the_earlier_version(self):
+        # The black screen: greenboot had begun, so the newer one was loaded, and a person switched off and chose.
+        self.update()
+        self.power_on()
+        self.status_unit()
+        self.grub.pop("fallback")
+        self.power_on(line=1)
+        self.start_services()
+        self.assert_stays(NEWER, "menu")
+
+    def test_a_start_that_failed_is_not_taken_for_a_choice(self):
+        self.update()
+        for _ in range(3):
+            self.power_on()                                     # and off again before greenboot
+            self.assertEqual(self.running, NEWER)
+        self.power_on()
+        self.assertEqual((self.running, self.grub["boot_counter"]), (NEW, "-1"))
+        self.start_services()
+        self.assertEqual(sorted(self.record()), ["again"])
+        self.assertEqual(self.order[0], NEW)
+        self.update()                                           # once more, as before
+        for _ in range(4):
+            self.power_on()
+        self.start_services()
+        self.assertEqual(self.record()["failed"]["digest"], NEWER)
+
+    def test_a_first_look_after_greenboot_began_does_not_say_who_chose(self):
+        # `bootc status` gave no answer in both looks before it, and greenboot has cleared GRUB's notes by now.
+        for late in ("before the checks end", "after them"):
+            for update in (False, True):
+                with self.subTest(late=late, update=update):
+                    self.setUp()
+                    if update:
+                        self.update()
+                    self.power_on(line=1)
+                    left = NEWER if update else NEW
+                    (self.dir / "bootc.json").unlink()
+                    self.log.write_text("")
+                    self.run_helper("record", "--published")
+                    self.run_helper("record")
+                    self.assertNotIn("left", self.record())
+                    self.greenboot_begins()
+                    if late == "after them":
+                        self.helper("record-good")
+                    self.status_unit()
+                    self.assertEqual((self.record()["left"]["digest"], self.record()["left"]["how"]), (left, "unclear"))
+                    self.assertNotIn("again", self.record())
+
+    def test_a_late_first_look_leaves_an_earlier_choice_alone(self):
+        self.helper("rollback")                                 # in Updates, then a restart
+        kept = self.record()
+        self.power_on()
+        self.greenboot_begins()
+        self.status_unit()
+        self.assertEqual((self.record(), self.record()["left"].get("how")), (kept, None))
+
+    def test_a_check_that_failed_counts_more_than_the_start_menu(self):
+        self.update()
+        self.power_on()
+        self.status_unit()
+        self.helper("record-bad")
+        self.grub.pop("fallback")
+        self.power_on(line=1)
+        self.start_services()
+        self.assertTrue(self.record()["failed"]["check_failed"])
+        self.assertNotIn("left", self.record())
+
+    def test_chosen_twice(self):
+        self.power_on(line=1)
+        self.start_services()
+        self.power_on(line=1)                                   # the second line is the newer one by now: a look at it
+        self.assertEqual(self.running, NEW)
+        self.start_services()
+        self.assertEqual((self.runs(), self.order[0], self.record()["left"]["digest"]), ([], OLD, NEW))
+        self.power_on()
+        self.start_services()
+        self.assertEqual(self.running, OLD)
+        self.assert_stays(NEW, "menu")
+
+    def test_a_version_that_waits_is_not_thrown_away(self):
+        self.power_on(line=1)
+        self.status_unit()
+        self.greenboot()
+        self.download(NEWER)
+        self.helper("settle")
+        self.assertEqual((self.runs(), self.staged), ([], NEWER))
+        self.shut_down()
+        self.power_on()
+        self.start_services()
+        self.assertEqual((self.running, self.record()), (NEWER, {}))
+
+    def test_the_power_goes_off_at_any_moment(self):
+        for services in ([], ["status"], ["status", "greenboot"], ["status", "greenboot", "cut"]):
+            with self.subTest(services=services):
+                self.setUp()
+                self.power_on(line=1)
+                if "status" in services:
+                    self.status_unit()
+                if "greenboot" in services:
+                    self.greenboot()
+                if "cut" in services:                           # the order is changed, and nothing after it
+                    self.helper("settle")
+                self.power_on()
+                self.start_services()
+                kept = "cut" in services
+                self.assertEqual(self.running, OLD if kept else NEW)
+                self.assertEqual("left" in self.record(), kept, "a hold without the choice")
+
+    def test_using_the_newer_one_again_right_after_the_start_is_not_undone(self):
+        self.power_on(line=1)
+        self.status_unit()
+        self.greenboot()
+        self.assertIn("the version you went back from starts after the next restart", self.helper("again").stdout)
+        self.assertEqual((self.runs(), self.record()), ([], {}))
+        self.status_unit()
+        self.helper("settle")
+        self.assertEqual((self.runs(), self.record(), self.order[0]), ([], {}, NEW))
+        # And after `settle`.
+        self.power_on(line=1)
+        self.start_services()
+        self.helper("again")
+        self.status_unit()
+        self.helper("settle")
+        self.assertEqual((self.runs(), self.record(), self.order[0]), ([], {}, NEW))
+
+    def test_a_look_at_the_newer_version_changes_nothing(self):
+        self.helper("rollback")
+        self.power_on()
+        self.start_services()
+        self.power_on(line=1)
+        self.start_services()
+        self.assertEqual((self.running, self.runs(), self.order[0], self.record()["left"]["digest"]), (NEW, [], OLD, NEW))
+
+    def test_nothing_is_done_on_a_doubt(self):
+        for doubt in ("days", "grub", "checks", "note"):
+            with self.subTest(doubt=doubt):
+                self.setUp()
+                if doubt == "days":
+                    self.BUILT = {OLD: None, NEW: None, NEWER: None}
+                self.power_on(line=1)
+                self.status_unit()
+                if doubt == "note":                             # greenboot could not clear its note
+                    self.helper("record-good")
+                    self.grub["greenboot_next_deployment_id"] = NEW
+                elif doubt != "checks":
+                    self.greenboot()
+                if doubt == "grub":
+                    (self.dir / "grub2-editenv").write_text("#!/bin/sh\nexit 1\n")
+                self.helper("settle")
+                self.assertEqual((self.runs(), self.order[0]), ([], NEW))
+
+    def test_the_only_version_left(self):
+        self.power_on(line=1)
+        self.start_services()
+        self.order = [OLD]                                      # the other one was removed by hand
+        self.write()
+        self.power_on()
+        self.start_services()
+        self.assertEqual((self.running, self.runs()), (OLD, []))
+        self.assertEqual(self.record()["left"]["digest"], NEW)
+        self.assertIn("held the version you went back from", self.download(NEW))
+
+    def test_a_bootc_that_refuses_leaves_the_truth(self):
+        self.power_on(line=1)
+        self.status_unit()
+        self.greenboot()
+        self.assertEqual(self.helper("settle", FAKE_EXIT="1").returncode, 1)
+        self.power_on()
+        self.start_services()
+        self.assertEqual((self.running, self.record()), (NEW, {}))
+
+    def test_the_person_is_told_once_when_it_is_so(self):
+        def told():
+            self.helper("notice")
+            return [l for l in self.log.read_text().splitlines() if l.startswith("gdbus")]
+        for how, words in (("menu", "It was chosen in the start menu. The version built on 21 December 2026 is held back until a newer one comes. "
+                                    "Until then its fixes are missing here."),
+                           ("unclear", "It was chosen in the start menu, or the other one could not start: Nizho can't tell which. The version "
+                                       "built on 21 December 2026 is held back until a newer one comes. Until then its fixes are missing here.")):
+            with self.subTest(how=how):
+                self.setUp()
+                self.grub = {"fallback": "1"} if how == "unclear" else {}
+                self.power_on(line=1)
+                self.status_unit()
+                self.greenboot()
+                self.assertEqual(told(), [], "the other one still starts next")
+                self.helper("settle")
+                self.status_unit()
+                said = told()
+                self.assertEqual(len(said), 1)
+                self.assertIn("This version of Nizho starts from now on", said[0])
+                self.assertIn(words, said[0])
+                self.assertIn("the old one is valid again", said[0])
+                # Plasma shows 8 times 18 pixels of it without scrolling, 9 lines of about 38 letters (vm-31dec, 29 December).
+                body = said[0].split("This version of Nizho starts from now on ", 1)[1].split(" [] {}", 1)[0]
+                self.assertLessEqual(len(textwrap.wrap(body.replace("December", "September"), 38)), 9)
+                self.assertEqual(told(), [])
+
+    def test_missing_fixes_are_named_only_for_a_newer_version(self):
+        # An update can be older than what runs, when `latest` was put back. Leaving that one costs no fixes.
+        self.BUILT = {**self.BUILT, NEWER: "2026-12-07T03:00:00Z"}
+        self.update()
+        self.power_on(line=1)
+        self.start_services()
+        self.status_unit()
+        self.assertEqual(self.record()["left"]["digest"], NEWER)
+        self.helper("notice")
+        self.assertIn("held back until a newer one comes. To take it back, open Updates.", self.log.read_text())
+        # And for one that failed, which is held as well.
+        for running, words in ((OLD, "in Updates. Its fixes are missing here. If you changed"), (NEW, "in Updates. If you changed")):
+            (self.dir / "state/record.json").write_text(json.dumps({"failed": {
+                "digest": "sha256:" + "d" * 64, "version": "1", "built": "2026-12-20T03:00:00Z", "noticed": running}}))
+            self.order, self.running = [running, NEWER], running
+            self.status_unit()
+            self.helper("notice")
+            self.assertIn(words, self.log.read_text())
+
+    def test_two_notes_about_the_start_do_not_lose_one(self):
+        # greenboot's green script is writing (slowly) while the status service looks for the first time.
+        self.power_on()
+        slow_disk = """
+import os, runpy, sys, time
+sync = os.fsync
+os.fsync = lambda fd: (time.sleep(0.8), sync(fd))
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        good = subprocess.Popen([sys.executable, "-I", "-c", slow_disk, str(SCRIPT), "record-good"], env=self.environment(),
+                                stderr=subprocess.PIPE, text=True)
+        note = self.dir / "run/started.json"
+        while not (self.dir / "run/started.json.new").exists() and good.poll() is None:
+            time.sleep(0.01)
+        self.assertEqual(self.run_helper("record").stderr, "")
+        self.assertEqual(good.communicate()[1], "")
+        self.assertTrue(json.loads(note.read_text())["good"])
+        self.assertTrue(json.loads(note.read_text())["looked"])
+
+    def test_the_units_do_it_in_this_order(self):
+        units = ROOT / "system/systemd"
+        before = (units / "greenboot-healthcheck.service.d/10-nizho-stale-trigger.conf").read_text()
+        self.assertIn("ExecStartPre=-/usr/bin/timeout -k 5 30 /usr/libexec/nizho-upgrade record\n", before)
+        after = (units / "nizho-start-choice.service").read_text().splitlines()
+        self.assertIn("After=greenboot-healthcheck.service nizho-bootc-status.service", after)
+        self.assertIn("ExecStart=/usr/libexec/nizho-upgrade settle", after)
+        self.assertIn("Type=exec", after)
+        image_file = (ROOT / "Containerfile").read_text()
+        self.assertRegex(image_file, r"COPY [^\n]*system/systemd/nizho-start-choice\.service[^\n]* /usr/lib/systemd/system/\n")
+        self.assertRegex(image_file, r"systemctl enable [^\n]*nizho-start-choice\.service")
+        self.assertIn("nizho-start-choice.service", (ROOT / "system/installer/live/Containerfile").read_text())
 
 
 if __name__ == "__main__":

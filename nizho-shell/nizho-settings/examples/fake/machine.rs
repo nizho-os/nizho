@@ -35,7 +35,7 @@ impl crate::overview::Machine for Machine {
             available: None,
             next_digest: None,
             previous_digest: None,
-            newest_built: None, running_digest: None, running_built: None, previous_built: None, older: None,
+            newest_built: None, running_digest: None, running_built: None, previous_built: None, waiting_built: None, older: None,
         };
         let day = now_secs() - 86_400;
         crate::overview::Computer {

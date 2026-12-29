@@ -121,9 +121,9 @@ Then restart. Run a second time, the command changes nothing and says so. Do not
 for this: run twice it undoes itself, and the version you left is downloaded again.
 
 The version you went back from is then held back until a newer one comes: Nizho does not download it again
-by itself. Updates shows it with the day you went back, and "Use it again" takes it back (in a terminal:
-`sudo /usr/libexec/nizho-upgrade again`). A newer version downloads as usual, also before you restart.
-Updates then says that the held one is skipped.
+by itself. Until then its fixes are missing here, security fixes too. Updates shows it with the day you went
+back, and "Use it again" takes it back (in a terminal: `sudo /usr/libexec/nizho-upgrade again`). A newer version
+downloads as usual, also before you restart. Updates then says that the held one is skipped.
 
 Updates does the other two steps without a terminal as well. In a terminal they are
 `sudo /usr/libexec/nizho-upgrade check` and `sudo /usr/libexec/nizho-upgrade upgrade`. In
@@ -137,12 +137,18 @@ alone is no fault.
 2. When the start menu appears, pick "Previous version" with the arrow keys and press Enter. It is the second
    line, which can also say "Another version" or, in a plain text menu, have a longer name.
    If no menu appears, turn the computer on again and press Esc several times as soon as it starts.
-3. If the previous version starts, sign in if it asks you to, open Updates and choose "Keep this version".
-   Updates says there that the version in use is not the one that starts next. Without this step the next
-   start uses the broken version again. In a terminal: `sudo /usr/libexec/nizho-upgrade rollback`.
+3. If the previous version starts, leave the computer on for a minute or two. When its start checks have passed, Nizho
+   makes it the version that starts from now on and holds the other one back until a newer one comes. Updates says so,
+   and "Use it again" takes the other one back.
+4. If Updates says instead that the version in use is not the one that starts next, choose "Keep this version". In a
+   terminal: `sudo /usr/libexec/nizho-upgrade rollback`. This happens when Nizho cannot tell which version is the
+   earlier one. When the computer goes off before the checks are done, the next start uses the newer version again:
+   choose the line once more.
 
-Step 2 depends on the start menu showing both versions. This path has not been written up as tested
-on a Nizho install.
+Step 2 depends on the start menu showing both versions. It was tried in a virtual machine on 29 December 2026: the
+choice worked, but the version left behind was downloaded again. Steps 3 and 4 are the repair. It is tested with stand-ins
+for GRUB, greenboot and bootc, not yet on an installed Nizho. The version you choose does this work itself, so one from
+before the repair still needs "Keep this version".
 
 What the lines of the start menu mean:
 
@@ -211,15 +217,20 @@ If the computer then comes up on the old version with that one set aside, Nizho 
 date of the version that did not finish starting. What happens next depends on the reason:
 
 - One of the required checks above failed: Nizho does not download the same version again.
-- No failed check was noted. The version may stop too early for the checks, but the battery may also have been empty, the computer
-  switched off at the disk PIN, or the older line chosen in the start menu. Nizho downloads the version once more, like
+- No failed check was noted, and the start menu gave up after 3 starts. The version may stop too early for the checks, but the
+  battery may also have been empty, or the computer switched off at the disk PIN. Nizho downloads the version once more, like
   any update. If it does not finish starting the second time either, it is not downloaded again, and Updates says that
   no failed check was noted. A version that really never starts therefore costs you two rounds of up to 3 starts.
+
+- The older version started before the 3 starts were used up. Then its line was chosen in the start menu, or the start menu
+  could not load the newer one. Once the newer one has been loaded and greenboot has begun its checks, only the first is possible, and Updates says
+  that it was chosen. Otherwise Updates says that Nizho can't tell which. In both cases the older version stays, and the
+  newer one is held back until a later one comes.
 
 A newer version downloads as usual. If Nizho cannot find out which version is offered, it downloads nothing and the
 next daily run tries again. To try the failed one anyway, open Updates and choose "Try that version again". That asks
 for an administrator's password. If it does not finish starting again, Nizho tells you again and does not try it by
-itself. Starting it once from the start menu does not count as a new try. The record is in `/var/lib/nizho-update`,
+itself. Starting the failed one once from the start menu does not count as a new try. The record is in `/var/lib/nizho-update`,
 which all versions share.
 
 This is tested with stand-in `bootc` output only. It has not been seen after a real rollback. It does not
