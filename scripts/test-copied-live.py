@@ -5,6 +5,7 @@
 """
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 
@@ -33,6 +34,11 @@ def handed(s, binary, then):
 
 
 def main():
+    if len(sys.argv) < 2:
+        return live.skip("a built nizho-copied (desktop/clipboard/build.sh)")
+    missing = [t for t in ("kwin_wayland", "dbus-daemon", "wl-copy") if not shutil.which(t)]
+    if missing:
+        return live.skip(", ".join(missing))
     binary = os.path.abspath(sys.argv[1])
     s = live.Session(1)
     try:

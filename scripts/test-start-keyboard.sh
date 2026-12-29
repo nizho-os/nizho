@@ -5,6 +5,7 @@
 #   - plymouth reads the keys from that console only while /etc/vconsole.conf names no XKB layout there. With one it would
 #     use that layout and ignore the command line (plymouth 24.004.60, ply-device-manager.c, parse_vconsole_conf).
 set -eu
+[ $# -eq 1 ] || { echo "usage: test-start-keyboard.sh LIST (what lsinitrd prints)" >&2; exit 2; }
 for file in usr/bin/loadkeys usr/bin/gzip usr/lib/systemd/systemd-vconsole-setup \
     usr/lib/kbd/keymaps/xkb/fr.map.gz usr/lib/kbd/keymaps/xkb/de.map.gz usr/lib/kbd/keymaps/xkb/us.map.gz; do
   grep -Eq "(^| )$file( |\$)" "$1" || { echo "the start can't load a keyboard: $file is missing" >&2; exit 1; }

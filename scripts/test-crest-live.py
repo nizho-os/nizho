@@ -4,7 +4,8 @@
 The QML tests check the maths. This script starts a KWin of its own (virtual outputs, nothing on
 any real screen) and drives a Crest built with -DCREST_TEST_HOOKS=ON through its test bus name:
 
-  cmake -S desktop/nizho-crest -B BUILD -DCREST_TEST_HOOKS=ON && cmake --build BUILD
+  cmake -S desktop/nizho-crest -B BUILD -DCREST_TEST_HOOKS=ON \
+        -DCREST_MENU_DIR=$PWD/desktop/plasma-quicksettings/contents/ui && cmake --build BUILD
   scripts/test-crest-live.py BUILD/nizho-crest [--brand arka] [-- arguments for Crest]
 
 A stand-in player (crest-fake-player.py, needs PyGObject) checks the media tab: it comes and goes
@@ -229,8 +230,9 @@ class Session:
             shutil.rmtree(d, ignore_errors=True)
 
 
-# services that this session does not have: Plasma's own readers say so, and Home leaves those controls out
-NOT_HERE = ("org.kde.ScreenBrightness", "org.freedesktop.UPower")
+# services that this session does not have, and the radio switch that a computer without radios (or a closed box)
+# does not have: Plasma's own readers say so, and Home leaves those controls out
+NOT_HERE = ("org.kde.ScreenBrightness", "org.freedesktop.UPower", "/dev/rfkill")
 FAKE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "crest-fake-player.py")
 # a stand-in top bar: a layer surface that reserves its height, as the Plasma panel does
 BAR = """import QtQuick
@@ -722,6 +724,12 @@ def growth_check(s):
           % (", ".join("%.1f MiB after %d (PSS %.1f)" % (anon, n, pss) for n, pss, anon in seen), after - before))
 
 
+def skip(what):
+    """Not run here. In CI that is a failure: a test nobody runs proves nothing."""
+    print("SKIP: needs " + what)
+    return 1 if os.environ.get("CI") else 0
+
+
 def main():
     global BRAND
     argv, extra = sys.argv[1:], []
@@ -731,14 +739,15 @@ def main():
     if "--brand" in argv:
         BRAND = argv[argv.index("--brand") + 1]
         args = [a for a in args if a != BRAND]
+    if not args:
+        return skip("a Crest built with -DCREST_TEST_HOOKS=ON")
     if len(args) != 1 or not os.access(args[0], os.X_OK):
         print(__doc__)
         return 2
     binary = os.path.abspath(args[0])
     missing = [t for t in ("kwin_wayland", "dbus-daemon", "gdbus") if not shutil.which(t)]
     if missing:
-        print("SKIP: needs " + ", ".join(missing))
-        return 0
+        return skip(", ".join(missing))
     real_bus = "/run/user/%d/bus" % os.getuid()
     had_bus = os.stat(real_bus).st_ino if os.path.exists(real_bus) else None
 

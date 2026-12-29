@@ -48,6 +48,9 @@ def out(name):
     except FileNotFoundError:
         sys.exit(1)
 if me == "nmcli":
+    # The test itself has gone (killed, or its time was up): the hotspot is off, so a watcher it left ends by itself.
+    if not os.path.exists("/proc/" + open(os.path.join(d, "test-pid")).read()):
+        sys.exit(0)
     fields = a[a.index("-f") + 1].split(",")
     if a[-1] == "--active":
         out("active")
@@ -159,6 +162,7 @@ class Base(unittest.TestCase):
             f = self.dir / name
             f.write_text(FAKE)
             f.chmod(0o755)
+        (self.dir / "test-pid").write_text(str(os.getpid()))
         self.list = self.root / "etc/nizho/hotspot-blocked"
         self.stations = self.dir / "stations-wlan0"
         self.sockets = []
@@ -175,10 +179,15 @@ class Base(unittest.TestCase):
         """End the watchers this test's fake systemd-run started (nothing else)."""
         f = self.dir / "watch-pids"
         for pid in (f.read_text().split() if f.exists() else []):
-            try:
-                os.kill(int(pid), signal.SIGKILL)
-            except OSError:
-                pass
+            # Each watcher leads its own process group: what it had just started goes with it, and is waited for, or it
+            # could still write into the folder while that is removed.
+            end = time.monotonic() + 5
+            while time.monotonic() < end:
+                try:
+                    os.killpg(int(pid), signal.SIGKILL)
+                except OSError:
+                    break
+                time.sleep(0.02)
         f.unlink(missing_ok=True)
 
     def stop_fake_nft(self):

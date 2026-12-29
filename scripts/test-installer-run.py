@@ -246,6 +246,8 @@ def noise(n):
 
 def setUpModule():
     """One stop with bubblewrap's own words where no box can start here, instead of a failure in every test."""
+    if not os.access(BIN, os.X_OK) and not os.environ.get("CI"):
+        raise unittest.SkipTest("needs the built backend: cargo build --manifest-path nizho-install/Cargo.toml")
     b = Box()
     try:
         r = b.call("true", run=["--bind", b.file("run"), "/run"])

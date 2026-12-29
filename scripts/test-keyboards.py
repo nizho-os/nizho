@@ -10,6 +10,7 @@ Ubuntu) the real French and German keyboards are compared too.
 import importlib.machinery
 import importlib.util
 import os
+import shlex
 import shutil
 import string
 import subprocess
@@ -119,7 +120,7 @@ class Start(unittest.TestCase):
         return subprocess.run(["bash", "-c", script], env={**base, **env}, capture_output=True, text=True, timeout=20)
 
     def show(self, call):
-        r = self.sh(f'. {HELPER}; {call}; echo "$?|${{XKB_DEFAULT_LAYOUT-none}}|${{XKB_DEFAULT_VARIANT-none}}|${{NIZHO_KEYBOARD-none}}"')
+        r = self.sh(f'. {shlex.quote(str(HELPER))}; {call}; echo "$?|${{XKB_DEFAULT_LAYOUT-none}}|${{XKB_DEFAULT_VARIANT-none}}|${{NIZHO_KEYBOARD-none}}"')
         self.assertEqual(r.stderr, "")
         return r.stdout.strip()
 
@@ -145,7 +146,7 @@ class Start(unittest.TestCase):
             (self.dir / "bin" / name).chmod(0o755)
         (self.dir / "bin/sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> $DIR/log\n")
         (self.dir / "bin/sudo").chmod(0o755)
-        self.sh(profile.read_text().replace("/usr/share/nizho/keyboard-env.sh", str(HELPER)).replace("/var/lib/", f"{self.dir}/"),
+        self.sh(profile.read_text().replace("/usr/share/nizho/keyboard-env.sh", shlex.quote(str(HELPER))).replace("/var/lib/", f"{self.dir}/"),
                 HOME=str(self.dir), XDG_RUNTIME_DIR=str(self.dir))
         return (self.dir / "log").read_text().splitlines()
 
@@ -196,7 +197,7 @@ exit 1
         text = (ROOT / "system/nizho-firstboot").read_text()
         start = text.index("# The keyboard of this console")
         (self.dir / "cmdline").write_text("quiet vconsole.keymap=fr")
-        call = text[start:text.index("if ! spin", start)].replace("/usr/share/nizho/keyboard-env.sh", str(HELPER))
+        call = text[start:text.index("if ! spin", start)].replace("/usr/share/nizho/keyboard-env.sh", shlex.quote(str(HELPER)))
         call = call.replace("nizho_keyboard_of_start", f"nizho_keyboard_of_start {self.dir}/cmdline").replace("/usr/libexec/nizho-oobe-apply", "helper")
         (self.dir / "cmdline2").write_text("quiet vconsole.keymap=de-nodeadkeys")
         r = self.sh(f'helper() {{ cat; echo "$#|${{11}}"; }}; username=ann autologin=0 password=pw; {call.replace("/cmdline", "/cmdline2")}\nconfigure_account')

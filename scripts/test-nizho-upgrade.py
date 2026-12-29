@@ -9,6 +9,7 @@ rpm-ostree, systemctl and notifications are never called, and nothing outside a 
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -312,7 +313,9 @@ class UpgradeTest(unittest.TestCase):
         source writes it (crates/lib/src/progress_jsonl.rs), or wait until the helper has said a line."""
         self.status(deployment(booted=True))
         (self.dir / "script.json").write_text(json.dumps([[type(s).__name__, s] for s in script]))
-        (self.dir / "bootc").write_text(f"""#!{sys.executable} -I
+        (self.dir / "bootc").write_text(f"""#!/bin/sh
+'''exec' {shlex.quote(sys.executable)} -I "$0" "$@"
+' '''
 import json, os, sys, time
 if sys.argv[1] == "status":
     sys.exit(1)

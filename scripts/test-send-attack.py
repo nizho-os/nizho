@@ -342,7 +342,8 @@ def judge(who, mode, r):
 
 def main():
     if not shutil.which("bwrap"):
-        raise SystemExit("bwrap is needed")
+        print("SKIP: needs bwrap (bubblewrap)")
+        sys.exit(1 if os.environ.get("CI") else 0)
     new.setUpModule()
     start = time.monotonic()
     old_body = protocol("none", None)["body"]  # an earlier transfer, recorded

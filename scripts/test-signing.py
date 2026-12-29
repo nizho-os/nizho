@@ -169,7 +169,11 @@ class RoundTripTests(unittest.TestCase):
         cls.make_key(cls.dir / "b")
         cls.blob = cls.dir / "payload.txt"
         cls.blob.write_text("a Nizho image digest would go here\n")
-        sign = subprocess.run(["cosign", "sign-blob", "--yes", "--key", str(cls.dir / "a" / "cosign.key"),
+        # Nothing is sent to the public log, which keeps every entry for ever. Newer versions of cosign (3) also ask
+        # sigstore's server which log to use, unless told not to.
+        words = subprocess.run(["cosign", "sign-blob", "--help"], capture_output=True, text=True).stdout
+        offline = ["--tlog-upload=false", *(["--use-signing-config=false"] if "--use-signing-config" in words else [])]
+        sign = subprocess.run(["cosign", "sign-blob", "--yes", *offline, "--key", str(cls.dir / "a" / "cosign.key"),
                                "--bundle", str(cls.dir / "payload.bundle"), str(cls.blob)],
                               env=cls.env, capture_output=True, text=True)
         assert sign.returncode == 0, sign.stderr
@@ -186,7 +190,7 @@ class RoundTripTests(unittest.TestCase):
         assert done.returncode == 0, done.stderr
 
     def verify(self, pub, blob=None):
-        return subprocess.run(["cosign", "verify-blob", "--key", str(pub), "--bundle",
+        return subprocess.run(["cosign", "verify-blob", "--insecure-ignore-tlog=true", "--key", str(pub), "--bundle",
                                str(self.dir / "payload.bundle"), str(blob or self.blob)],
                               env=self.env, capture_output=True, text=True)
 

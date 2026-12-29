@@ -7,7 +7,9 @@ set -eu
 B="${1:-${CARGO_TARGET_DIR:-nizho-shell/target}}"
 T="$B/debug"
 [ -x "$T/nizho-meeting" ] && [ -x "$T/examples/fake_server" ] || {
-  echo "build first: cargo build -p nizho-meeting --examples (bin and example)" >&2; exit 2; }
+  # In CI this is a failure: a test nobody runs proves nothing.
+  [ -z "${CI:-}" ] || { echo "FAIL: nizho-meeting is not built in $T" >&2; exit 2; }
+  echo "SKIP: needs a build first: cargo build -p nizho-meeting --bins --examples"; exit 0; }
 if [ -z "${NIZHO_MEETING_INNER:-}" ]; then
   # Re-run inside a private bus. The daemon gets its own runtime folder: with the real one, a
   # portal it starts would take over the folder of the desktop's own portal and stop it.

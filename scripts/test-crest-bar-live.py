@@ -3,7 +3,7 @@
 
   cmake -S desktop/kwin-crest-edge -B EDGE -DNIZHO_TEST_HAND=ON && cmake --build EDGE
   cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON -DCREST_SYSTEMD_RUN=/usr/bin/true \
-        -DCREST_SYSTEMCTL=/usr/bin/true && cmake --build CREST
+        -DCREST_SYSTEMCTL=/usr/bin/true -DCREST_MENU_DIR=$PWD/desktop/plasma-quicksettings/contents/ui && cmake --build CREST
   scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR]
 
 With only EDGE it checks the plugin, with stand-ins for Crest and the dots. With the two programs it
@@ -363,16 +363,10 @@ def edge_checks(edge):
 
 
 # ---- the real Crest and the real dots ----
+# Like the real one: the graph once, or with --monitor all of it and then every object that changes, until its caller ends.
 PW_DUMP = """#!/bin/sh
-g="$HOME/graph.json"
-[ "$1" = --monitor ] || exec cat "$g"
-last=
-while kill -0 $PPID 2>/dev/null; do
-    now=$(stat -c %i "$g")
-    [ "$now" = "$last" ] || printf '  {\\n    "type": "PipeWire:Interface:Link"\\n  }\\n'
-    last=$now
-    sleep 0.1
-done
+[ "$1" = --monitor ] || exec cat "$HOME/graph.json"
+exec tail --pid=$PPID -n +1 -f "$HOME/changes"
 """
 
 
@@ -387,9 +381,13 @@ def capture(s, *kinds):
         graph += [{"id": n, "type": "PipeWire:Interface:Node", "info": {"props": source}},
                   {"id": n + 1, "type": "PipeWire:Interface:Node", "info": {"props": stream}},
                   {"id": n + 2, "type": "PipeWire:Interface:Link", "info": {"state": "active", "output-node-id": n, "input-node-id": n + 1}}]
-    new = os.path.join(s.home, "graph.new")
-    Path(new).write_text(json.dumps(graph))
-    os.rename(new, os.path.join(s.home, "graph.json"))
+    new, now = Path(s.home, "graph.new"), Path(s.home, "graph.json")
+    ids = {o["id"] for o in graph}
+    gone = [{"id": o["id"], "info": None} for o in (json.loads(now.read_text()) if now.exists() else []) if o["id"] not in ids]
+    new.write_text(json.dumps(graph))
+    os.rename(new, now)
+    with open(os.path.join(s.home, "changes"), "a") as f:
+        f.write(json.dumps(gone + graph, indent=2) + "\n")
 
 
 def start_dots(s, binary):
@@ -913,13 +911,14 @@ def main():
     if to:
         i = args.index("--pictures")
         del args[i:i + 2]
+    if not args:
+        return live.skip("the plugin of desktop/kwin-crest-edge built with -DNIZHO_TEST_HAND=ON")
     if len(args) not in (1, 3) or not os.path.exists(os.path.join(args[0], "nizho-test-hand.so")):
         print(__doc__)
         return 2
     missing = [t for t in ("kwin_wayland", "dbus-daemon", "gdbus", "plasmashell", "qml6") if not shutil.which(t)]
     if missing:
-        print("SKIP: needs " + ", ".join(missing))
-        return 0
+        return live.skip(", ".join(missing))
     real_bus = "/run/user/%d/bus" % os.getuid()
     had_bus = os.stat(real_bus).st_ino if os.path.exists(real_bus) else None
     programs = [os.path.abspath(a) for a in args]

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import struct
@@ -664,7 +665,7 @@ class Queue(unittest.TestCase):
         real = f"REAL = {os.path.join(HERE, 'nizho-install')!r}\n"
         for name, body in (("bin/flatpak", FAKE_FLATPAK), ("bin/systemd-run", FAKE_SYSTEMD_RUN), ("bin/nizho", real + FAKE_NIZHO)):
             with open(self.path(name), "w") as f:
-                f.write(f"#!{sys.executable}\n{body}")
+                f.write(f"#!/bin/sh\n'''exec' {shlex.quote(sys.executable)} \"$0\" \"$@\"\n' '''\n{body}")
             os.chmod(self.path(name), 0o755)
         for name, body in (("gi/__init__.py", ""), ("gi/repository.py", FAKE_GI)):
             with open(self.path(name), "w") as f:

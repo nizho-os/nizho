@@ -9,6 +9,7 @@ import time
 import statistics
 from gi.repository import Gio,GLib
 
+if len(sys.argv)!=4:sys.exit('Run by test-flatpak-native.py (scripts/test-archon-integration.sh), which makes the three things named above')
 binary,installation,state=sys.argv[1:]
 bus=Gio.bus_get_sync(Gio.BusType.SESSION,None)
 def launch():

@@ -300,12 +300,16 @@ def main():
             sys.exit("refusing: not a test bus")
         return never_locked() if sys.argv[2] == "locker" else load("bar", "test-crest-bar-live.py").upower()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--view", required=True)
-    parser.add_argument("--saver", required=True)
+    parser.add_argument("--view")
+    parser.add_argument("--saver")
     parser.add_argument("--desktop", nargs=3, metavar=("EDGE", "CREST", "DOTS"))
     parser.add_argument("--only", choices=("lock", "desktop"))
     parser.add_argument("--keep", help="folder for the pictures taken")
     args = parser.parse_args()
+    if not (args.view and args.saver):
+        return overlay.skip("--view and --saver: built programs, see docs/TESTING.md")
+    if overlay.missing():
+        return overlay.skip(overlay.missing())
     check = overlay.Checks()
     view, saver = (str(Path(p).resolve()) for p in (args.view, args.saver))
     if args.only != "desktop":

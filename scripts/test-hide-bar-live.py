@@ -363,13 +363,14 @@ def main():
             i = args.index(name)
             opt[name] = args[i + 1]
             del args[i:i + 2]
+    if not args:
+        return live.skip("built EDGE, CREST and DOTS (see the top of this file)")
     if len(args) != 3 or not os.path.exists(os.path.join(args[0], "nizho-test-hand.so")):
         print(__doc__)
         return 2
     missing = [t for t in ("kwin_wayland", "dbus-daemon", "gdbus", "plasmashell", "qml6") if not shutil.which(t)]
     if missing:
-        print("SKIP: needs " + ", ".join(missing))
-        return 0
+        return live.skip(", ".join(missing))
     real_bus = "/run/user/%d/bus" % os.getuid()
     had_bus = os.stat(real_bus).st_ino if os.path.exists(real_bus) else None
     edge, crest, dots = [os.path.abspath(a) for a in args]

@@ -11,12 +11,20 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+
+# The first lines of a stand-in: sh starts Python, so a Python in a folder with a space in its name works too. With the
+# usual #! line such a stand-in does not start, and the real useradd is run instead.
+PYTHON = """#!/bin/sh
+'''exec' %s "$0" "$@"
+' '''
+""" % shlex.quote(sys.executable)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-from-arkaos"
@@ -183,7 +191,7 @@ def build_root(tmp, arkad=ARKAD_TOML, user_zone=USER_ZONE, with_stamp=True, host
     stubs = Path(tmp) / "bin"
     stubs.mkdir()
     for name, body in STUBS.items():
-        put(stubs, name, "#!%s\n%s" % (sys.executable, body), 0o755)
+        put(stubs, name, PYTHON + body, 0o755)
     return root, stubs
 
 
@@ -534,7 +542,7 @@ class FromArkaosTest(unittest.TestCase):
         self.assertFalse((root / "etc/nizho/from-arkaos/done").exists())
         self.assertIn("<3>", proc.stdout)
         # the failed step is repeated at the next boot, nothing else
-        put(stubs, "useradd", "#!%s\n%s" % (sys.executable, STUBS["useradd"]), 0o755)
+        put(stubs, "useradd", PYTHON + STUBS["useradd"], 0o755)
         again = run_script(root, stubs)
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue((root / "var/lib/nizho/from-arkaos/done").exists())

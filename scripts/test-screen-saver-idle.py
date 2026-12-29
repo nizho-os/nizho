@@ -264,11 +264,15 @@ def run(d, check, program, old):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--view", required=True, help="the built view")
-    parser.add_argument("--bin-dir", required=True, help="cargo's folder with nizho-priority, nizho-screen-saver "
+    parser.add_argument("--view", help="the built view")
+    parser.add_argument("--bin-dir", help="cargo's folder with nizho-priority, nizho-screen-saver "
                                                          "and examples/fake_desktop")
     parser.add_argument("--old", help="an earlier nizho-priority, to compare memory with")
     args = parser.parse_args()
+    if not (args.view and args.bin_dir):
+        return overlay.skip("--view and --bin-dir: built programs, see docs/TESTING.md")
+    if overlay.missing():
+        return overlay.skip(overlay.missing())
     check = overlay.Checks()
     with tempfile.TemporaryDirectory(prefix="saver-") as temp:
         work = Path(temp)

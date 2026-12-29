@@ -1074,12 +1074,14 @@ class Confined(Case):
         self.assertIn("not inside bubblewrap", self.refused([str(DEBUG)]))
 
     def test_the_release_program_will_not_run_with_the_network_or_etc_in_reach(self):
-        shared = bwrap(RELEASE)
-        shared.insert(shared.index("--unshare-all") + 1, "--share-net")
-        self.assertIn("network is visible", self.refused(shared))
         etc = bwrap(RELEASE)
         etc[etc.index("--"):etc.index("--")] = ["--ro-bind", "/etc", "/etc"]
         self.assertIn("/etc is visible", self.refused(etc))
+        if {name for _, name in socket.if_nameindex()} <= {"lo"} and not os.environ.get("CI"):
+            self.skipTest("needs a network interface: with only lo here, there is no network to see")
+        shared = bwrap(RELEASE)
+        shared.insert(shared.index("--unshare-all") + 1, "--share-net")
+        self.assertIn("network is visible", self.refused(shared))
 
     def test_five_gib_from_the_release_program_inside_bubblewrap(self):
         size = 5 << 30
@@ -1197,6 +1199,8 @@ def main(patterns):
     start, failed = time.monotonic(), 0
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         for case, result in pool.map(run, cases):
+            for test, why in result.skipped:
+                print(f"SKIP: {test.id()}: {why}")
             for kind, problems in (("FAIL", result.failures), ("ERROR", result.errors)):
                 for test, text in problems:
                     failed += 1
@@ -1208,7 +1212,8 @@ def main(patterns):
 
 if __name__ == "__main__":
     if not shutil.which("bwrap"):
-        raise SystemExit("bwrap is needed")
+        print("SKIP: needs bwrap (bubblewrap)")
+        sys.exit(1 if os.environ.get("CI") else 0)
     wanted = sys.argv[1:]
     if wanted[::2] != ["-k"] * (len(wanted) // 2) or len(wanted) % 2:
         raise SystemExit("usage: test-send-page.py [-k NAME]...")

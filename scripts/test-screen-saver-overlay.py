@@ -16,6 +16,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -169,6 +170,17 @@ class Hidden:
         time.sleep(.5)
         return re.sub(r"\x1b\[[0-9;]*m", "", r.stdout + r.stderr)
 
+    def sizes(self, small):
+        """Both screens at 640x400 and scale 1, or back at their own sizes. For checks of the program's own times:
+        with large screens they would say how fast this computer's processor draws."""
+        if small:
+            self.doctor(*(f"output.{name}.addCustomMode.640.400.60000.full" for name in SCREENS))
+        for name, (width, height, scale) in SCREENS.items():
+            size, scale = ("640x400", 1) if small else (f"{width}x{height}", scale)
+            mode = re.search(rf"Output: \d+ {name} .*?(\d+):{size}@", self.doctor("-o"), re.S).group(1)
+            self.doctor(f"output.{name}.mode.{mode}", f"output.{name}.scale.{scale}")
+        self.doctor("output.Virtual-0.position.0,0", f"output.Virtual-1.position.{640 if small else 1707},0")
+
     def start(self, command, log, **env):
         with open(self.work / log, "w") as out:
             process = subprocess.Popen(command, env=dict(self.env, **env), stdout=out, stderr=out)
@@ -179,6 +191,14 @@ class Hidden:
         env.setdefault("NIZHO_SAVER_ALLOW_SOFTWARE", "1")
         process = self.start([self.program, *args], log, **env)
         time.sleep(wait)
+        return process
+
+    def preview(self):
+        """The saver in preview, as soon as it is on the screen and has the keyboard: how long that takes differs."""
+        process = self.saver("--preview", log="preview.log", wait=0, WAYLAND_DEBUG="1")
+        end = time.monotonic() + 15
+        while time.monotonic() < end and not re.search(r"wl_keyboard[#@]\d+\.enter\(", (self.work / "preview.log").read_text()):
+            time.sleep(.02)
         return process
 
     def connect(self):
@@ -224,7 +244,7 @@ class Hidden:
             while chunk := os.read(read, 1 << 20):
                 data.extend(chunk)
 
-        reader = threading.Thread(target=drain)
+        reader = threading.Thread(target=drain, daemon=True)     # a refused picture must not keep the test alive
         reader.start()
         descriptors = Gio.UnixFDList.new()
         handle = descriptors.append(write)
@@ -396,7 +416,7 @@ def run(h, check, keep):
 
     # Preview: movement in the first second is ignored.
     h.input.warp(400, 400)
-    saver = h.saver("--preview", wait=.6)
+    saver = h.preview()
     h.input.move(40, 0)
     code, _ = ended(saver, .2)
     early = code is None
@@ -404,7 +424,7 @@ def run(h, check, keep):
     h.input.move(40, 0)
     code, _ = ended(saver)
     check("preview ignores early movement, ends on later movement", early and code == 0)
-    saver = h.saver("--preview", wait=.6)
+    saver = h.preview()
     key(KEY_A)()
     code, _ = ended(saver)
     check("preview ends on a key at once", code == 0)
@@ -450,11 +470,27 @@ def run(h, check, keep):
           f"exit {code}")
 
 
+def missing(*more):
+    """What this computer lacks for a hidden KWin whose screens can be read back; empty when it lacks nothing."""
+    lacks = [tool for tool in ("kwin_wayland", "dbus-daemon", "kscreen-doctor", "qml6", *filter(None, more)) if not shutil.which(tool)]
+    if not list(Path("/dev/dri").glob("renderD*")):
+        lacks.append("a graphics card, /dev/dri/renderD* (KWin takes no pictures of its screens without one)")
+    return ", ".join(lacks)
+
+
+def skip(what):
+    """Not run here. In CI that is a failure: a test nobody runs proves nothing."""
+    print("SKIP: needs " + what)
+    return 1 if os.environ.get("CI") else 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bin", help="the built program; built into a temporary folder when not given")
     parser.add_argument("--keep", help="folder to save the captured screens in")
     args = parser.parse_args()
+    if missing("cmake" if not args.bin else ""):
+        return skip(missing("cmake" if not args.bin else ""))
     check = Checks()
     with tempfile.TemporaryDirectory(prefix="saver-") as temp:
         work = Path(temp)

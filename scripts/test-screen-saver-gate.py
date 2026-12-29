@@ -373,6 +373,7 @@ def run(g, check):
     check("a second one does not start while one shows", code == 4 and first.poll() is None, f"exit {code}")
     g.stop(first)
 
+    h.sizes(small=True)
     for name, files in (("the lock screen's signal", ["locked"]), ("AboutToLock", ["about-to-lock"]),
                         ("locked, with no signal", ["locked-quietly", "locked"]),
                         ("something keeping the screen on", ["inhibited"]), ("a recording", ["pw.json"]),
@@ -383,6 +384,7 @@ def run(g, check):
         code, took = overlay.ended(process)
         check(f"ends on {name}", code == 0 and took <= 1.0, f"exit {code} after {took:.2f} s")
         g.clear()
+    h.sizes(small=False)
 
     # The keyboard. The pointer rests on the other screen, which has a window too: without the
     # give-back, KWin hands that window the keyboard.
@@ -504,6 +506,9 @@ def main():
     parser.add_argument("--saver", help="another nizho-screen-saver to check")
     parser.add_argument("--only", choices=("typing",), help="this part only")
     args = parser.parse_args()
+    needs = [] if args.view else ["cmake"]
+    if overlay.missing("cargo", *needs):
+        return overlay.skip(overlay.missing("cargo", *needs))
     check = overlay.Checks()
     with tempfile.TemporaryDirectory(prefix="saver-") as temp:
         work = Path(temp)

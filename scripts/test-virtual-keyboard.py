@@ -6,6 +6,7 @@
 Needs kreadconfig6 and kwriteconfig6 (Fedora: kf6-kconfig). The script is sourced the way Plasma sources it.
 """
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -34,7 +35,7 @@ class VirtualKeyboardStepTest(unittest.TestCase):
 
     def source(self, path=None):
         env = {"PATH": path or os.environ["PATH"], "HOME": str(self.home), "NIZHO_UDEV_DATA": str(self.udev)}
-        return subprocess.run(["sh", "-c", f". {SCRIPT}; echo \"left:${{__nvk_rc-}}\""], env=env,
+        return subprocess.run(["sh", "-c", f". {shlex.quote(str(SCRIPT))}; echo \"left:${{__nvk_rc-}}\""], env=env,
                               capture_output=True, text=True)
 
     def touchscreen(self):

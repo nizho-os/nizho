@@ -18,8 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "system" / "nizho-braille-key"
 UNIT = ROOT / "system/systemd/nizho-braille-key.service"
 SHARED = b"0123456789abcdef0123456789abcdef\n"
-# A second group of this account when it has one, so that the group really changes. The image uses brlapi.
-GID = next((g for g in os.getgroups() if g != os.getgid()), os.getgid())
+# A second group of this account when it has one, so that the group really changes. The image uses brlapi. In a closed
+# box (bubblewrap, some containers) the other groups all read as the overflow group, which nobody may give a file to.
+NOT_MAPPED = int(Path("/proc/sys/kernel/overflowgid").read_text())
+GID = next((g for g in os.getgroups() if g not in (os.getgid(), NOT_MAPPED)), os.getgid())
 
 
 class Case(unittest.TestCase):

@@ -6,6 +6,7 @@
 The fakes only write their argument lists to a log file and exit with FAKE_EXIT.
 """
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -39,7 +40,7 @@ class HookTest(unittest.TestCase):
         full = {"PATH": f"{path or self.bin}:/usr/bin:/bin", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
                 "NIZHO_DNF_MARKS": str(self.dir / "no-such-file")}
         full.update(env)
-        argv = ["bash", "--norc", "--noprofile"] + (["-i"] if interactive else []) + ["-c", f"source {HOOK}; {script}"]
+        argv = ["bash", "--norc", "--noprofile"] + (["-i"] if interactive else []) + ["-c", f"source {shlex.quote(str(HOOK))}; {script}"]
         result = subprocess.run(argv, env=full, capture_output=True, text=True, stdin=subprocess.DEVNULL)
         return result
 
@@ -104,7 +105,7 @@ class HookTest(unittest.TestCase):
         for script in ("set -u; source HOOK; dnf install x; sudo ls; sudo", "set -eu; source HOOK; sudo dnf remove y"):
             self.log.write_text("")
             result = subprocess.run(
-                ["bash", "--norc", "--noprofile", "-i", "-c", script.replace("HOOK", str(HOOK))],
+                ["bash", "--norc", "--noprofile", "-i", "-c", script.replace("HOOK", shlex.quote(str(HOOK)))],
                 env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.dir), "FAKE_LOG": str(self.log),
                      "NIZHO_DNF_MARKS": str(self.dir / "none")},
                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -117,7 +118,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "0")
 
     def test_sh_sourcing_it_returns_quietly(self):
-        result = subprocess.run(["sh", "-c", f". {HOOK}"], env={"PATH": f"{self.bin}:/usr/bin:/bin"},
+        result = subprocess.run(["sh", "-c", f". {shlex.quote(str(HOOK))}"], env={"PATH": f"{self.bin}:/usr/bin:/bin"},
                                 capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 

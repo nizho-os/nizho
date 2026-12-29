@@ -113,6 +113,7 @@ def run(h, check, label):
 
     # The real length of the way out, by the program's own messages to KWin: from sending the key until
     # the picture has been taken off the last screen. The keyboard is held for half a second longer.
+    h.sizes(small=True)
     saver = h.saver(wait=2.5, WAYLAND_DEBUG="1", log="out.log")
     pressed, started = time.time() % 60, time.monotonic()
     h.input.key(overlay.KEY_A, 1)
@@ -126,9 +127,7 @@ def run(h, check, label):
 
     # One frame for each change of the picture: the clock ticks 30 times a second. Asked on one small
     # screen, where even software drawing could keep up with 60.
-    h.doctor("output.Virtual-1.disable", "output.Virtual-0.addCustomMode.640.400.60000.full")
-    mode = re.search(r"(\d+):640x400", h.doctor("-o")).group(1)
-    h.doctor(f"output.Virtual-0.mode.{mode}", "output.Virtual-0.scale.1")
+    h.doctor("output.Virtual-1.disable")
     saver = h.saver(wait=0, WAYLAND_DEBUG="1", log="frames.log")
     time.sleep(8)
     saver.send_signal(signal.SIGTERM)
@@ -143,8 +142,12 @@ def run(h, check, label):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--bin", required=True, help="the built view")
+    parser.add_argument("--bin", help="the built view")
     args = parser.parse_args()
+    if not args.bin:
+        return overlay.skip("--bin: built programs, see docs/TESTING.md")
+    if overlay.missing():
+        return overlay.skip(overlay.missing())
     check = overlay.Checks()
     for label, config in (("default effects", ""), ("more effects on", EFFECTS)):
         with tempfile.TemporaryDirectory(prefix="saver-") as temp:
