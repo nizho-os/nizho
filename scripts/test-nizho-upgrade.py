@@ -228,6 +228,7 @@ class UpgradeTest(unittest.TestCase):
         self.assertIn('if "PKEXEC_UID" in os.environ:', text)
 
     def test_what_pkexec_starts_runs_in_a_service_and_passes_on_output_and_status(self):
+        (self.dir / "bootc.json").write_text(json.dumps({"status": {"booted": image(NEW), "rollback": image(OLD)}}))
         self.status(deployment(booted=True))
         (self.dir / "check.txt").write_text("No changes in: docker://x \u00e4\n")
         for word in ("check", "upgrade", "retry", "rollback"):
@@ -1081,6 +1082,27 @@ class WentBackTest(unittest.TestCase):
         self.bootc(NEW, rollback=OLD)
         self.run_helper("record")
         self.assertEqual(self.record(), {})
+
+    def test_a_download_that_ends_while_going_back_does_not_end_the_hold(self):
+        """bootc waits for the other download first; that one then notes its own state, from before the change."""
+        self.start("one")
+        self.bootc(NEW, rollback=OLD)
+        (self.dir / "bootc").write_text(BOOTC.replace("exit \"${FAKE_EXIT", f"""if [ "$1" = rollback ]; then
+  '{sys.executable}' -I '{SCRIPT}' record
+fi
+exit \"${{FAKE_EXIT"""))
+        self.assertEqual(self.run_helper("rollback").returncode, 0)
+        self.assertEqual(self.record().get("left", {}).get("digest"), NEW)
+
+    def test_nothing_is_swapped_while_it_is_not_known_what_is_here(self):
+        """`bootc rollback` only swaps, so blindly it would undo a choice made before."""
+        for damage in (None, "<html>Sign in to this network</html>"):
+            (self.dir / "bootc.json").write_text(damage) if damage else (self.dir / "bootc.json").unlink(missing_ok=True)
+            for word in ("rollback", "again"):
+                result = self.run_helper(word)
+                self.assertEqual(result.returncode, 1, word)
+                self.assertIn("Nothing was changed", result.stdout)
+        self.assertEqual(self.runs(), [])
 
     def test_a_look_at_it_from_the_start_menu_does_not_end_the_hold(self):
         self.go_back()

@@ -101,6 +101,16 @@ class Rules(Env):
         self.assertEqual(self.run_cli("setup", "--to", self.drive)[0], 0)
         self.assertEqual(sorted(os.listdir(self.drive)), ["config", "data", "index", "keys", "locks", "snapshots"])
 
+    def test_settings_and_key_are_on_the_disk_before_they_count(self):
+        """Without it a power cut can leave an empty backup.json or key, and the backup cannot be used any more."""
+        seen, sync, replace = [], os.fsync, os.replace
+        with mock.patch.object(os, "fsync", lambda fd: (seen.append(("fsync", os.fstat(fd).st_size)), sync(fd))), \
+                mock.patch.object(os, "replace", lambda a, b: (seen.append(("replace", os.path.getsize(a))), replace(a, b))):
+            nb.save_config({"repo": self.drive, "paths": [self.home]})
+            nb.make_key_file("k" * 32)
+        size = os.path.getsize(nb.config_path())
+        self.assertEqual(seen, [("fsync", size), ("replace", size), ("fsync", 33)])
+
     def test_existing_key_without_settings_is_kept(self):
         os.makedirs(os.path.dirname(nb.key_path()), exist_ok=True)
         with open(nb.key_path(), "w") as f:

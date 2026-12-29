@@ -220,6 +220,8 @@ def make_key_file(key):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(key + "\n")
+            f.flush()
+            os.fsync(f.fileno())
     except BaseException:
         drop_key_file(key)  # home disk full
         raise
@@ -241,6 +243,8 @@ def write_private(path, text):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
+            f.flush()
+            os.fsync(f.fileno())  # or a power cut can leave PATH empty
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):

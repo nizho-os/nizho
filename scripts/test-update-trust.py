@@ -465,8 +465,10 @@ class BootTest(unittest.TestCase):
 class RepairTest(unittest.TestCase):
     def test_repair_replaces_a_weakened_entry_a_wrong_key_and_a_missing_registry_entry(self):
         root = Root(self, policy=with_rule(rule=[{"type": "insecureAcceptAnything"}]), key=b"wrong", lookaside=None)
+        root.write(trust.WARNING_FILE, b"old")
         done = root.run("repair")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(root.file(trust.WARNING_FILE).exists(), "it would go on saying that no signature is asked for")
         self.assertEqual(root.policy()["transports"]["docker"][NIZHO], trust.RULE)
         self.assertEqual(root.file(trust.KEY).read_bytes(), KEY_TEXT)
         self.assertEqual(root.file(trust.LOOKASIDE).read_bytes(), YAML_TEXT)

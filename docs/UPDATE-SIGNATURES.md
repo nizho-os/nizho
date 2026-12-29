@@ -108,7 +108,8 @@ without a tag is looked up as `:latest`, as skopeo does.
   when two registries.d files name the same address. In the last three cases nothing is written
   and it looks again at the next start.
 - When a signature is not known to be required it writes `/run/nizho/update-trust-warning` and a
-  journal line. That includes "could not tell". The Updates app does not show that file yet.
+  journal line. That includes "could not tell". The Updates app shows the file when the
+  rule or a piece it needs is missing, not when it could not be told.
 - An error inside the tool is written to the journal; the unit still ends with exit code 0. No
   greenboot check names this unit.
 

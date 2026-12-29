@@ -1496,8 +1496,12 @@ RUN d=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen && \
     grep -q '<entry name="showMediaControls" type="Bool">' $d/config.xml && grep -q 'active: config.showMediaControls$' $d/LockScreenUi.qml
 # Nizho's greenboot checks sit next to the ones the greenboot package installed
 # above. Fail the build if the package's own checks are missing.
+# Its DNS check is switched off: it is required, and fails when a server named in /etc/ostree/remotes.d has no
+# address. A start without internet would then count as a broken version. Nizho updates from no such server.
 RUN chmod 755 /usr/libexec/nizho-greenboot-unit-check /usr/lib/greenboot/check/required.d/2?_nizho_*.sh /usr/lib/greenboot/check/wanted.d/2?_nizho_*.sh /usr/lib/greenboot/green.d/2?_nizho_*.sh /usr/lib/greenboot/red.d/2?_nizho_*.sh && \
-    test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh
+    test -f /usr/lib/greenboot/check/required.d/01_repository_dns_check.sh && \
+    sed -i 's/^DISABLED_HEALTHCHECKS=.*/DISABLED_HEALTHCHECKS=("01_repository_dns_check.sh")/' /etc/greenboot/greenboot.conf && \
+    grep -qx 'DISABLED_HEALTHCHECKS=("01_repository_dns_check.sh")' /etc/greenboot/greenboot.conf
 RUN chmod 755 /usr/bin/nizho-backup /usr/bin/nizho-import /usr/bin/nizho-hwreport /usr/libexec/nizho-update-gate /usr/libexec/nizho-app-update /usr/libexec/nizho-app-update-perms && \
     systemctl --global enable nizho-speakers-hp-8dcd.service nizho-backup.timer nizho-priority.service nizho-app-update.timer nizho-crest.service
 # avahi finds printers and other devices on home networks but does not announce this computer: no name, no

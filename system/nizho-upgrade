@@ -115,6 +115,7 @@ AGAIN = "nizho-upgrade: the version you went back from starts after the next res
 EARLIER = "nizho-upgrade: the previous version starts after the next restart"
 ALREADY = "nizho-upgrade: nothing was changed. The previous version already starts after the next restart."
 ALREADY_IN_USE = "nizho-upgrade: nothing was changed. The version in use is the earlier one, and it already starts by itself."
+NOT_READ = "nizho-upgrade: could not read which versions are on this computer. Nothing was changed. Try again later."
 AGAIN_UNFINISHED = "nizho-upgrade: the version that did not finish starting starts after the next restart"
 NOTHING_LEFT = "nizho-upgrade: nothing was changed. No version you went back from is held back."
 NOW_HELD = ("nizho-upgrade: held back the version you went back from, until a newer one comes. "
@@ -550,6 +551,9 @@ def swap(record, old, said, *more):
         if record != old and written:
             save_record(old)
         return code
+    # While bootc waited for a download to end, that download noted its own state over this one.
+    if written and load_record() != record:
+        save_record(record)
     say(said)
     if written and record.get("left") and record.get("left") != old.get("left"):
         say(NOW_HELD)
@@ -560,6 +564,9 @@ def rollback():
     """From now on start the earlier version. Never the way to the newer one: that is `again`."""
     # When the days do not tell and nothing is noted, the other version counts as the earlier one, as bootc has it.
     status = bootc_status()
+    if status is None:
+        say(NOT_READ)       # `bootc rollback` only swaps: it would undo a choice made before
+        return 1
     booted, other = image_of(status, "booted"), image_of(status, "rollback")
     # The user's own choice to go back must not be read as a failed update.
     old = load_record()
@@ -590,6 +597,9 @@ def rollback():
 def again(quiet):
     """Take the version the person went back from: select it if it is on this computer, else download it."""
     status = bootc_status()
+    if status is None:
+        say(NOT_READ)
+        return 1
     old = load_record()
     booted, other = image_of(status, "booted"), image_of(status, "rollback")
     queued = other_one_starts(status)

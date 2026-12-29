@@ -641,6 +641,8 @@ def main(argv):
                   "What applies to the image it follows:")
         state, lines = check()
         print("\n".join(lines))
+        if state == REQUIRED and os.path.exists(p(WARNING_FILE)):
+            os.remove(p(WARNING_FILE))  # it told of the time before the repair
         if not done:
             return 1
         return state

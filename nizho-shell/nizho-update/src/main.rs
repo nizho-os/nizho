@@ -102,7 +102,7 @@ fn build_ui(app: &adw::Application) {
     stopped_text.set_visible(false);
     col.append(&stopped_text);
 
-    // Shown only while nizho-image-ref-check.service has left a warning in /run.
+    // Shown only while nizho-image-ref-check.service or nizho-update-trust.service has left a warning in /run.
     let ref_warning = label("", "up-warn");
     ref_warning.set_margin_top(16);
     ref_warning.set_selectable(true);
@@ -287,7 +287,7 @@ fn build_ui(app: &adw::Application) {
             let unconfirmed = unconfirmed.clone();
             let (check_btn, update_btn, found) = (check_btn.clone(), update_btn.clone(), found.clone());
             let (strong_restart, stopped_text) = (restart_btn.clone(), stopped_text.clone());
-            let warning = nizho_update::status::read_image_ref_warning();
+            let warning = nizho_update::status::read_warnings();
             ref_warning.set_visible(warning.is_some());
             ref_warning.set_label(warning.as_deref().unwrap_or(""));
             gtk4::glib::spawn_future_local(async move {

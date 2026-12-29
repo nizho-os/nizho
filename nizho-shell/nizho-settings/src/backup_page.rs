@@ -510,6 +510,12 @@ fn recovery_key_dialog(window: &adw::ApplicationWindow, key: &str, folder: &str)
     k.set_wrap(true);
     k.set_wrap_mode(gtk4::pango::WrapMode::Char);
     k.set_xalign(0.0);
+    // Ctrl+C on the key, or Copy in its menu, would leave the mark out, and the clipboard history would keep it.
+    let text = key.to_string();
+    k.connect_copy_clipboard(move |k| {
+        k.stop_signal_emission_by_name("copy-clipboard");
+        let _ = k.clipboard().set_content(Some(&secret(&text)));
+    });
     let f = parts::paragraph(&format!("Backup folder: {folder}"), "pg-sub");
     let col = gtk4::Box::new(Orientation::Vertical, 10);
     col.append(&k);
@@ -633,7 +639,13 @@ mod tests {
     fn the_key_window_says_where_a_copy_stays() {
         adw::init().expect("GTK display");
         let window = adw::ApplicationWindow::builder().build();
-        let body = recovery_key_dialog(&window, "abcd-efgh", "/drive/nizho-backup").body();
+        let dialog = recovery_key_dialog(&window, "abcd-efgh", "/drive/nizho-backup");
+        let shown = dialog.extra_child().and_then(|c| c.first_child()).and_downcast::<gtk4::Label>().expect("the key");
+        shown.select_region(0, -1);
+        shown.emit_copy_clipboard();
+        let copied = shown.clipboard().formats();
+        assert!(copied.contain_mime_type("x-kde-passwordManagerHint"), "the clipboard history would keep it: {copied}");
+        let body = dialog.body();
         assert!(!body.contains("only now"), "{body}");
         assert!(body.contains("A copy stays on this computer, in .config/nizho/backup.key"), "{body}");
         window.destroy();

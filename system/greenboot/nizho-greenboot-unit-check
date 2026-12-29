@@ -26,7 +26,7 @@
 # because a service that starts and dies at once reads "active" for a moment.
 # greenboot 0.16.4 gives a check no timeout of its own (src/lib/greenboot.rs,
 # run_scripts) and its unit is Type=oneshot without TimeoutStartSec, so the
-# wait here is the only bound. NIZHO_GREENBOOT_WAIT, NIZHO_GREENBOOT_STEP and
+# wait here and the limit on each systemctl are the only bounds. NIZHO_GREENBOOT_WAIT, NIZHO_GREENBOOT_STEP and
 # NIZHO_GREENBOOT_SETTLE (seconds) override the wait, the pause between checks
 # and the second look, for the tests.
 set -u
@@ -41,6 +41,13 @@ pass() { echo "$1"; exit 0; }
 doubt() { echo "$1" >&2; exit 0; }
 
 command -v systemctl >/dev/null 2>&1 || doubt "$unit: systemctl not found, not checked"
+# Without a limit a systemctl that does not answer would hold up greenboot, and with it every later check.
+systemctl() { timeout -k 2 "${NIZHO_GREENBOOT_ANSWER:-10}" systemctl "$@"; }
+# Sets $state. No answer in time is a doubt, not a failure of the unit.
+look() {
+    state=$(systemctl is-active "$unit" 2>/dev/null)
+    [ $? -lt 124 ] || doubt "$unit: systemctl did not answer, not checked"
+}
 enabled=$(systemctl is-enabled "$unit" 2>/dev/null)
 case "$enabled" in
     enabled|enabled-runtime|alias|static|indirect) ;;
@@ -48,7 +55,7 @@ case "$enabled" in
 esac
 
 if ! grub2-editenv list 2>/dev/null | grep -q '^greenboot_next_deployment_id=.'; then
-    state=$(systemctl is-active "$unit" 2>/dev/null)
+    look
     [ "$state" = active ] && pass "$unit is active (no update on trial)"
     doubt "$unit is '${state:-unknown}'; no update is on trial, so this cannot be undone by going back and is not treated as a failure"
 fi
@@ -57,12 +64,12 @@ waited=0
 failed_in_a_row=0
 state=unknown
 while :; do
-    state=$(systemctl is-active "$unit" 2>/dev/null)
+    look
     if [ "$state" = active ]; then
         if [ "$settle" -gt 0 ]; then
             sleep "$settle"
             waited=$((waited + settle))
-            state=$(systemctl is-active "$unit" 2>/dev/null)
+            look
         fi
         [ "$state" = active ] && pass "$unit is active (after ${waited}s)"
     fi

@@ -25,6 +25,7 @@ FIREWALL = CHECKS / "wanted.d" / "22_nizho_firewall.sh"
 # is-active answers come from a file, one per call; the last line repeats.
 SYSTEMCTL = r'''
 echo "systemctl $*" >> "$TEST_LOG"
+[ "$1" != "${TEST_HANGS:-}" ] || exec /usr/bin/sleep 60
 case "$1" in
     get-default) echo "${TEST_TARGET:-graphical.target}" ;;
     is-enabled) echo "${TEST_ENABLED:-enabled}"; [ "${TEST_ENABLED:-enabled}" = enabled ] ;;
@@ -59,7 +60,7 @@ class GreenbootChecksTest(unittest.TestCase):
                 p.write_text("#!/bin/sh\n" + body)
                 p.chmod(0o755)
             # Only these host tools are reachable, so no check can ask the host's systemctl.
-            for tool in ("sh", "bash", "sed", "wc", "grep"):
+            for tool in ("sh", "bash", "sed", "wc", "grep", "timeout"):
                 (bin_dir / tool).symlink_to(shutil.which(tool))
             drm = root / "sys" / "class" / "drm"
             drm.mkdir(parents=True)
@@ -198,6 +199,24 @@ class GreenbootChecksTest(unittest.TestCase):
             self.assertEqual(self.run_check(script)[0].returncode, 0)
             self.assertEqual(self.run_check(script, states="failed")[0].returncode, 1)
             self.assertEqual(self.run_check(script, no_systemctl=True)[0].returncode, 1)
+
+    def test_a_systemctl_that_never_answers_holds_nothing_up_and_blames_nothing(self):
+        for word in ("get-default", "is-enabled", "is-active", "show"):
+            for script in (LOGIN, DAEMON):
+                r, _ = self.run_check(script, "activating", RESTARTS=1 if word != "show" else 0, HANGS=word, NIZHO_GREENBOOT_ANSWER="0.3")
+                self.assertEqual(r.returncode, 1 if (script, word) == (DAEMON, "get-default") else 0, (word, r.stderr))
+        for script in (NETWORK, FIREWALL):
+            self.assertEqual(self.run_check(script, HANGS="is-active", NIZHO_GREENBOOT_ANSWER="0.3")[0].returncode, 1)
+
+    def test_a_bootc_that_never_answers_does_not_stop_the_boot_check_from_starting(self):
+        """greenboot-healthcheck.service runs it first, and has no time limit of its own."""
+        text = (ROOT / "system" / "nizho-stale-trigger-check").read_text()
+        self.assertRegex(text, r"timeout -k \d+ \d+ bootc status")
+        self.assertNotRegex(text.replace("timeout -k 5 60 bootc", ""), r"\$\(bootc")
+
+    def test_a_start_without_internet_is_not_a_broken_version(self):
+        text = (ROOT / "Containerfile").read_text()
+        self.assertIn("""grep -qx 'DISABLED_HEALTHCHECKS=("01_repository_dns_check.sh")' /etc/greenboot/greenboot.conf""", text)
 
     # layout: what greenboot 0.16.4 needs to pick the files up
 

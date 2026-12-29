@@ -364,6 +364,22 @@ pub fn read_image_ref_warning() -> Option<String> {
     warning_text(std::fs::read_to_string(IMAGE_REF_WARNING).ok().as_deref())
 }
 
+/// Where nizho-update-trust.service writes that updates are not known to need a signature.
+pub const UPDATE_TRUST_WARNING: &str = "/run/nizho/update-trust-warning";
+
+/// Both warnings of the start checks, one under the other.
+pub fn read_warnings() -> Option<String> {
+    let trust = std::fs::read_to_string(UPDATE_TRUST_WARNING).ok();
+    let all: Vec<String> = [read_image_ref_warning(), trust_warning(trust.as_deref())].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("\n\n"))
+}
+
+/// Only what was found and can be put right: no signature is asked for, or a piece the check needs is missing.
+/// "Could not tell" stays in the journal, and another image has its own warning.
+pub fn trust_warning(contents: Option<&str>) -> Option<String> {
+    warning_text(contents.filter(|text| text.contains("To put Nizho's rule back: ")))
+}
+
 /// Trimmed and capped; an absent, empty or blank file is no warning.
 pub fn warning_text(contents: Option<&str>) -> Option<String> {
     const MAX_CHARS: usize = 600;
@@ -537,6 +553,16 @@ mod tests {
         let text = "This computer is not set to receive Nizho updates.\nsudo bootc switch ghcr.io/nizho-os/nizho:latest\n";
         assert_eq!(warning_text(Some(text)).as_deref(), Some(text.trim()));
         assert_eq!(warning_text(Some(&"x".repeat(5000))).unwrap().chars().count(), 600);
+    }
+    #[test]
+    fn a_missing_signature_rule_is_shown_and_a_doubt_is_not() {
+        let open = "No signature is asked for.\nTo look again: sudo x check\nTo put Nizho's rule back: sudo x repair\n";
+        assert_eq!(trust_warning(Some(open)).as_deref(), Some(open.trim()));
+        assert_eq!(trust_warning(Some("It could not be told.\nTo look again: sudo x check\n")), None);
+        assert_eq!(trust_warning(None), None);
+        let tool = include_str!("../../../system/nizho-update-trust");
+        assert!(tool.contains(UPDATE_TRUST_WARNING) && tool.contains("To put Nizho's rule back: "));
+        assert!(include_str!("main.rs").contains("status::read_warnings()"), "the window does not show it");
     }
     #[test]
     fn published_snapshot_expires_and_rejects_future_timestamps() {

@@ -49,7 +49,8 @@ After every start, greenboot 0.16.4 runs the check scripts in `/usr/lib/greenboo
   3 bad boots of a new version (`GREENBOOT_MAX_BOOT_ATTEMPTS` in `/etc/greenboot/greenboot.conf`)
   it goes back to the previous version.
 - A script in `wanted.d` that fails is written to the journal. Nothing else happens.
-- greenboot gives a script no time limit. Each Nizho script limits its own wait.
+- greenboot gives a script no time limit. Each Nizho script limits its own wait, and passes when `systemctl`
+  does not answer.
 
 Sources: [greenboot.rs](https://github.com/fedora-iot/greenboot-rs/blob/v0.16.4/src/lib/greenboot.rs)
 (folders, `bash -C`, required and wanted),
@@ -64,6 +65,9 @@ Required checks added by Nizho:
 |---|---|---|
 | `20_nizho_login_screen.sh` | `sddm.service` is in the failed state, or is still starting after being restarted | up to 120 s |
 | `21_nizho_privacy_daemon.sh` | `nizhod.service` is in the failed state, or is still starting after being restarted | up to 60 s |
+
+Fedora's own required DNS check (`01_repository_dns_check.sh`) is switched off in `/etc/greenboot/greenboot.conf`:
+a start without internet must not count as a broken version.
 
 Wanted checks added by Nizho: a connected display, `NetworkManager.service`, `firewalld.service`.
 

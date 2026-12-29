@@ -15,6 +15,8 @@
 # and greenboot-healthcheck.service already waits for network-online.target.
 # greenboot runs *.sh files with "bash -C" and reads only the exit status.
 set -u
+# Without a limit a systemctl that does not answer would hold up greenboot, and with it every later check.
+systemctl() { timeout -k 2 "${NIZHO_GREENBOOT_ANSWER:-10}" systemctl "$@"; }
 helper=${NIZHO_GREENBOOT_HELPER:-/usr/libexec/nizho-greenboot-unit-check}
 sys=${NIZHO_GREENBOOT_SYSFS:-/sys}
 if [ ! -r "$helper" ]; then echo "login screen: $helper is missing, not checked" >&2; exit 0; fi

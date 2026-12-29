@@ -8,12 +8,12 @@
 #   booted == recorded update            -> the update booted: leave it
 #   booted != update, booted is default  -> update never applied: clear it
 #   booted != update, not the default    -> real GRUB fallback: leave it
-# Any doubt (missing tools, unreadable status): do nothing.
+# Any doubt (missing tools, unreadable status, no answer in a minute): do nothing.
 set -u
 log() { echo "$1" | systemd-cat -t nizho-stale-trigger -p "${2:-info}" 2>/dev/null || echo "$1" >&2; }
 id=$(grub2-editenv list 2>/dev/null | sed -n 's/^greenboot_next_deployment_id=//p')
 [ -n "$id" ] || exit 0
-state=$(bootc status --json 2>/dev/null | python3 -c '
+state=$(timeout -k 5 60 bootc status --json 2>/dev/null | python3 -c '
 import json, sys
 s = json.load(sys.stdin)["status"]
 print(((s.get("booted") or {}).get("image") or {}).get("imageDigest", ""),
