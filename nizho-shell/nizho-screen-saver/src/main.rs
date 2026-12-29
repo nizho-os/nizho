@@ -12,6 +12,7 @@
 //! Exit codes: 0 shown, 3 no graphics card to draw with, 4 not shown (something is in the way).
 
 mod gpu;
+mod graph;
 mod state;
 
 use std::path::{Path, PathBuf};
@@ -377,10 +378,16 @@ async fn run(preview: bool) -> u8 {
     // The slower questions run beside the signals, so a lock is heard at once.
     let (send, mut answers) = mpsc::channel(1);
     let asking = conn.clone();
+    let mut graph = graph::Graph::watch(Path::new("pw-dump"));
     let poll = tokio::spawn(async move {
         loop {
-            sleep(EVERY).await;
-            let (l, i, c, m) = tokio::join!(locked(&asking), inhibited(&asking), captured(), meeting(&asking));
+            // A change in PipeWire's graph is asked about at once, but not more than ten times a second.
+            sleep(EVERY / 5).await;
+            tokio::select! {
+                _ = sleep(EVERY - EVERY / 5) => {}
+                _ = graph.news() => {}
+            }
+            let (l, i, c, m) = tokio::join!(locked(&asking), inhibited(&asking), graph.captured(captured), meeting(&asking));
             if send.send(Showing { locked: l, inhibited: i, captured: c, meeting: m }).await.is_err() {
                 break;
             }

@@ -47,6 +47,19 @@ MICROPHONE = [
 ]
 
 PW_DUMP = """#!/bin/sh
+if [ "$1" = --monitor ]; then
+    # As pw-dump --monitor: it says something each time the graph changes.
+    was=
+    while [ -d "$FAKE_DIR" ]; do
+        [ -e "$FAKE_DIR/hang-monitor" ] && exec sleep 30
+        is=$(cat "$FAKE_DIR/pw.json" 2>/dev/null)
+        [ "$is" = "$was" ] || printf '[\\n  {\\n    "id": 77,\\n    "type": "PipeWire:Interface:Link",\\n    "info": {}\\n  }\\n]\\n'
+        was=$is
+        sleep .05
+    done
+    exit
+fi
+echo >> "$FAKE_DIR/../pw-reads"
 [ -e "$FAKE_DIR/hang-pw" ] && exec sleep 30
 [ -e "$FAKE_DIR/broken-pw" ] && exit 1
 cat "$FAKE_DIR/pw.json" 2>/dev/null || echo '[]'
@@ -334,6 +347,25 @@ def run(g, check):
     window_script("w.desktops = [workspace.desktops[1]];")
     shows("the full-screen window is on another desktop")
     window_script("w.desktops = [workspace.currentDesktop]; w.fullScreen = false; w.setMaximize(true, true);")
+
+    process = g.shown()
+    reads = h.work / "pw-reads"
+    before = len(reads.read_text().splitlines())
+    time.sleep(3)
+    more = len(reads.read_text().splitlines()) - before
+    g.stop(process)
+    check("while nothing changes, the graph is read at most once in 3 s", more <= 1, f"{more} reads")
+
+    # PipeWire that hangs while the saver shows: the saver ends all the same, with no change told.
+    for name, files in (("its monitor hangs and a recording starts", ["hang-monitor", "pw.json"]),
+                        ("pw-dump stops answering under a live monitor", ["hang-pw"])):
+        process = g.shown()
+        for file in files:
+            g.set(file, json.dumps(MICROPHONE) if file == "pw.json" else "")
+            time.sleep(.2)
+        code, took = overlay.ended(process, 9)
+        check(f"ends when {name}", code == 0 and took <= 7.0, f"exit {code} after {took:.2f} s")
+        g.clear()
 
     first = g.shown()
     second = g.run()
