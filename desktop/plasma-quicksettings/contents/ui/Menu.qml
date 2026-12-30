@@ -16,6 +16,7 @@ Item {
     property var screen: null
     property var battery: null
     property var quiet: null
+    property var look: null
     property var notes: null
     property var clips: null
     property var drives: null
@@ -130,6 +131,7 @@ Item {
         screen: menu.screen
         battery: menu.battery
         quiet: menu.quiet
+        look: menu.look
         notes: menu.notes && menu.notes.unread > 0 ? i18n("%1 new", menu.notes.unread) : ""
         phone: menu.phone
         drives: menu.drives

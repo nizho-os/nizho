@@ -1,0 +1,9 @@
+#!/bin/bash
+# nizho-look-button light|dark: the light and dark button of the quick settings.
+#
+# Switches as Settings > Appearance does (nizho-apply-look). The switch starts the bar again, and the button with it, so
+# a switch that did not go through is told here, in a notification.
+set -u
+timeout 60 /usr/libexec/nizho-apply-look "$@" && exit 0
+notify-send --app-name=Settings --icon=nizho-settings "Couldn't switch the look" "Try again in Settings, under Appearance."
+exit 1

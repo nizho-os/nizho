@@ -78,6 +78,11 @@ Item {
         if (path.charAt(0) === "/") Qt.openUrlExternally("file://" + path.split("/").map(encodeURIComponent).join("/"))
     }
     function showScreenKeyboard() { run("read 3 busctl --user call org.kde.KWin /VirtualKeyboard org.kde.kwin.VirtualKeyboard forceActivate") }
+    // Outside Plasma's own unit: the switch starts Plasma again.
+    function switchLook(name) {
+        if (name === "light") run("cmd /usr/libexec/nizho-look-button light")
+        else if (name === "dark") run("cmd /usr/libexec/nizho-look-button dark")
+    }
     function openNightLight() { run("cmd kcmshell6 kcm_nightlight") }
     function lock() { run("read 5 loginctl lock-session") }
     function leave() { run("read 5 busctl --user call org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt promptAll") }

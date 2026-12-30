@@ -2799,6 +2799,20 @@ mod sidebar_tests {
         assert_eq!(look_from("", ""), "dark");
     }
 
+    /// The button in the quick settings (backend/Look.qml) is tested with the same colours.
+    #[test]
+    fn light_or_dark_is_told_apart_as_in_the_quick_settings() {
+        let cases = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/qml/look-cases.js")).unwrap();
+        let mut seen = 0;
+        for line in cases.lines().filter(|l| l.contains("\"colour\"")) {
+            let colour = line.split('"').nth(3).unwrap();
+            let want = if line.contains("true") { "light" } else { "dark" };
+            assert_eq!(look_from(&format!("[Colors:Window]\nBackgroundNormal={colour}\n"), ""), want, "{colour}");
+            seen += 1;
+        }
+        assert!(seen > 8);
+    }
+
     #[test]
     fn keyboard_words_find_the_page_with_the_keyboard_row() {
         for q in ["keyboard", "typing", "layout"] {

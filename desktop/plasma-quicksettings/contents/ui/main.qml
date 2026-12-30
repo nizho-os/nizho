@@ -35,6 +35,13 @@ PlasmoidItem {
     Loader { id: screenLoader; source: "backend/Brightness.qml" }
     Loader { id: batteryLoader; source: "backend/Battery.qml" }
     Loader { id: quietLoader; source: "backend/Quiet.qml" }
+    Loader { id: lookLoader; source: "backend/Look.qml" }
+    Connections {
+        target: lookLoader.item
+        // Closed like the menu's other last buttons: the switch starts the bar again, and a notification that it did
+        // not work would come up behind the menu.
+        function onWanted(name) { root.expanded = false; commands.switchLook(name) }
+    }
     Loader { id: capsLoader; source: "backend/CapsLock.qml" }
     Loader { id: layoutsLoader; source: "backend/Layouts.qml" }
     Loader { id: notesLoader; source: "backend/Notes.qml" }
@@ -191,6 +198,7 @@ PlasmoidItem {
             screen: screenLoader.item
             battery: batteryLoader.item
             quiet: quietLoader.item
+            look: lookLoader.item
             notes: notesLoader.item
             clips: clipsLoader.item
             drives: drivesLoader.item

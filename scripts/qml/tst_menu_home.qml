@@ -102,7 +102,7 @@ TestCase {
         var home = make()
         var t = texts(home)
         var want = ["Wi-Fi", "Home-5G", "Bluetooth", "2 devices", "Do Not Disturb", "Phone link", "Speakers", "64%",
-                    "Laptop screen", "55%", "Notifications", "2 new", "Clipboard", "72%", "About 3 h 10 min left"]
+                    "Laptop screen", "55%", "Notifications", "2 new", "Clipboard", "72%", "About 3 h 10 min"]
         for (var i = 0; i < want.length; i++) verify(t.indexOf(want[i]) >= 0, "missing " + want[i] + " in " + t)
         for (var j = 0; j < t.length; j++) verify(t[j].toLowerCase().indexOf("hotspot") < 0, t[j])
     }

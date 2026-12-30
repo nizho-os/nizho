@@ -426,6 +426,7 @@ COPY system/greenboot/nizho-greenboot-unit-check /usr/libexec/nizho-greenboot-un
 COPY system/greenboot/green.d/ /usr/lib/greenboot/green.d/
 COPY system/greenboot/red.d/ /usr/lib/greenboot/red.d/
 COPY system/nizho-apply-look /usr/libexec/nizho-apply-look
+COPY system/nizho-look-button /usr/libexec/nizho-look-button
 COPY system/nizho-wallpaper /usr/libexec/nizho-wallpaper
 COPY system/nizho-wallpaper-still /usr/libexec/nizho-wallpaper-still
 COPY system/plasma-env/nizho-wallpaper.sh /etc/xdg/plasma-workspace/env/nizho-wallpaper.sh
@@ -1539,7 +1540,7 @@ RUN if [ -f /etc/avahi/avahi-daemon.conf ]; then \
 RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf && \
     rpm -q bubblewrap iproute firewalld >/dev/null && \
     grep -q '^DefaultZone=nizho' /etc/firewalld/firewalld.conf && \
-    chmod 755 /usr/libexec/nizho-logo-end /usr/libexec/nizho-apply-look /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-send-port /usr/libexec/nizho-remote-login /usr/libexec/nizho-sign-in /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch /usr/libexec/nizho-crest-timer && \
+    chmod 755 /usr/libexec/nizho-logo-end /usr/libexec/nizho-apply-look /usr/libexec/nizho-look-button /usr/libexec/nizho-wallpaper /usr/libexec/nizho-arm-boot-counter /usr/libexec/nizho-phone-link /usr/libexec/nizho-home-network /usr/libexec/nizho-send-port /usr/libexec/nizho-remote-login /usr/libexec/nizho-sign-in /usr/libexec/nizho-stale-trigger-check /usr/libexec/nizho-kalendarac-if-used /usr/libexec/nizho-shell-run /usr/libexec/nizho-rtc-mode /usr/libexec/nizho-hide-system-image /usr/libexec/nizho-dns-after-clock /usr/libexec/nizho-meeting-wait /usr/libexec/nizho-image-ref-check /usr/libexec/nizho-display-scale /usr/libexec/nizho-flatpak-defaults /usr/bin/firefox-sandbox /usr/bin/nizho-convert /usr/bin/nizho /usr/bin/nizho-dev /usr/libexec/nizho-system-add /usr/libexec/nizho-open-rpm /usr/libexec/nizho-upgrade /usr/libexec/nizho-crest-switch /usr/libexec/nizho-crest-timer && \
     mkdir -p /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d && \
     printf '[Service]\nExecStart=\nExecStart=/usr/libexec/nizho-upgrade upgrade --quiet\n' \
       > /usr/lib/systemd/system/bootc-fetch-apply-updates.service.d/10-nizho-no-auto-reboot.conf && \

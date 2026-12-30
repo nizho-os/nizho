@@ -59,6 +59,8 @@ on:
       - "scripts/test-dock-live.py"
       - "desktop/nizho-ribbon-dock/**"
       - "system/nizho-dock-switch"
+      - "system/nizho-look-button"
+      - "scripts/test-look-button.py"
       - "system/nizho-dock-spaces"
       - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
@@ -378,6 +380,8 @@ on:
       - "scripts/test-dock-live.py"
       - "desktop/nizho-ribbon-dock/**"
       - "system/nizho-dock-switch"
+      - "system/nizho-look-button"
+      - "scripts/test-look-button.py"
       - "system/nizho-dock-spaces"
       - "scripts/test-dock-spaces.py"
       - "desktop/clipboard/**"
@@ -822,6 +826,8 @@ jobs:
         run: python3 -I scripts/test-hotspot-words.py
       - name: Test that the bar widgets start programs only through nizho-shell-run
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
+      - name: Test that the light and dark button tells when a switch did not work
+        run: shellcheck system/nizho-look-button && python3 -I scripts/test-look-button.py
       - name: Test the crash-dump limits and that the image installs them
         run: python3 -I scripts/test-coredump-limits.py
       - name: Test that old crashes are read again only while one waits to be shown
@@ -1040,6 +1046,7 @@ jobs:
           done
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_backend.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_home.qml -import scripts/qml/fakes
+          QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_look.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_wifi.qml -import scripts/qml/fakes
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_speed.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_menu_bluetooth.qml -import scripts/qml/fakes

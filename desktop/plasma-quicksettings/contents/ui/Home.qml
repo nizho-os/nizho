@@ -1,5 +1,5 @@
 // The menu's first view (design 2026-12-23, B2): four tiles, volume and brightness, what is in use now,
-// Notifications and Clipboard, and a last row with the battery, Settings, Lock and power.
+// Notifications and Clipboard, and a last row with the battery, Settings, light or dark, Lock and power.
 // 440 px wide and 383 px high with nothing in use, three lines. The rows for what is in use (camera and
 // microphone, drives, printing, music, keyboard) sit between the sliders and the shared row, and scroll when
 // the screen is too short for all of them.
@@ -24,6 +24,7 @@ Item {
     property var screen: null
     property var battery: null
     property var quiet: null
+    property var look: null                 // light or dark (backend/Look.qml)
     property var drives: null
     property var printing: null
     property var media: null
@@ -80,14 +81,23 @@ Item {
     // A name the app chose itself is not something we checked.
     function unchecked(kind) { return captures.some(function (c) { return c.kind === kind && C.selfNamed(c) }) }
 
+    function batteryTime() {
+        var d = hasBattery && !battery.full && (battery.charging || !battery.pluggedIn) ? M.duration(battery.remaining) : null
+        return !d ? "" : d[0] > 0 ? i18n("%1 h %2 min", d[0], d[1]) : i18n("%1 min", d[1])
+    }
+    // In full, for a screen reader; the battery page says the same.
     function batteryNote() {
         if (!hasBattery) return ""
         if (battery.full) return i18n("Full")
-        var d = M.duration(battery.remaining)
-        var time = !d ? "" : d[0] > 0 ? i18n("%1 h %2 min", d[0], d[1]) : i18n("%1 min", d[1])
+        var time = batteryTime()
         if (battery.charging) return time ? i18n("Charging, about %1 to full", time) : i18n("Charging")
         if (battery.pluggedIn) return i18n("Not charging")
         return time ? i18n("About %1 left", time) : ""
+    }
+    // Beside the percentage there is room for less: the battery's icon says whether it is charging.
+    function batteryShort() {
+        var time = batteryTime()
+        return !time ? batteryNote() : battery.charging ? i18n("%1 to full", time) : i18n("About %1", time)
     }
 
     Grid {
@@ -403,7 +413,7 @@ Item {
             visible: home.hasBattery
             x: 16
             y: 65
-            width: 270
+            width: home.look ? 226 : 270
             height: 40
             label: home.hasBattery ? i18n("Battery %1%", home.battery.percent) + ". " + home.batteryNote() : ""
             onClicked: home.requested("battery")
@@ -421,10 +431,17 @@ Item {
                 spacing: 8
                 Label { id: percentText; text: home.hasBattery ? home.battery.percent + "%" : ""; font.weight: Font.Medium; font.features: ({ "tnum": 1 }); color: home.t.hi }
                 Label {
+                    id: noteText
+                    objectName: "batteryNote"
+                    readonly property real room: batteryButton.width - 50 - percentText.width - 36
+                    readonly property string time: home.batteryTime()
                     visible: text !== ""
                     anchors.verticalCenter: percentText.verticalCenter
-                    width: Math.min(implicitWidth, batteryButton.width - 50 - percentText.width - 36)
-                    text: home.batteryNote()
+                    width: Math.min(implicitWidth, room)
+                    // Too long in this language: the time alone, and no time rather than a cut one.
+                    text: time === "" || shortSize.advanceWidth <= room ? home.batteryShort() : timeSize.advanceWidth <= room ? time : ""
+                    TextMetrics { id: shortSize; font: noteText.font; text: home.batteryShort() }
+                    TextMetrics { id: timeSize; font: noteText.font; text: noteText.time }
                     px: 12
                     color: home.t.lo
                 }
@@ -448,6 +465,7 @@ Item {
             FocusRing { t: home.t; visible: allSettings.visualFocus }
         }
         Row {
+            id: lastButtons
             anchors.right: parent.right
             anchors.rightMargin: 18
             y: 65
@@ -459,6 +477,18 @@ Item {
                 iconName: "gear-six"
                 label: i18n("All settings")
                 onClicked: home.requested("settings")
+            }
+            IconButton {
+                id: lookButton
+                objectName: "look"
+                visible: !!home.look
+                t: home.t
+                iconName: "circle-half"
+                label: home.look && home.look.dark ? i18n("Switch to light") : i18n("Switch to dark")
+                above: true
+                roomLeft: lastButtons.x + x - 8
+                roomRight: home.width - 8 - lastButtons.x - x - width
+                onClicked: home.look.turn()
             }
             IconButton {
                 objectName: "lock"
