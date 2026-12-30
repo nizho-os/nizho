@@ -208,6 +208,15 @@ class GateTest(unittest.TestCase):
                          ["ExecCondition=+/usr/libexec/nizho-meeting-wait --hours 6", "ExecCondition=+/usr/libexec/nizho-update-gate check"])
         self.assertNotIn("update-gate", (root / "nizho-upgrade").read_text())
 
+    def test_the_download_starts_after_tuned_has_started(self):
+        """tuned 2.29 runs `bootc loader-entries set-options-for-source --source tuned` before it takes its bus name. bootc
+        waits there for the lock of a download, and systemd ends tuned after 90 s: no power profiles until the next start."""
+        unit = (SCRIPT.parent / "systemd/bootc-fetch-apply-updates.service.d/20-nizho-update-gate.conf").read_text()
+        lines = [l for l in unit.splitlines() if l and not l.startswith("#")]
+        self.assertEqual(lines[:2], ["[Unit]", "After=tuned.service"])
+        self.assertEqual(lines[2], "[Service]")
+        self.assertNotRegex(unit, r"(?m)^(Requires|Wants|BindsTo|PartOf)=", "ordering only: a computer without tuned still updates")
+
     def test_the_words_name_the_numbers_of_the_gate(self):
         script = SCRIPT.read_text()
         self.assertIn(f"BATTERY_AGE={3 * DAY} ", script)
