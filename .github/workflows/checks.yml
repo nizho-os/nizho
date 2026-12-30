@@ -29,6 +29,10 @@ on:
       - ".github/workflows/downloads.yml"
       - "VERSION"
       - "scripts/test-version.py"
+      - "scripts/test-doc-words.py"
+      - "docs/VPN.md"
+      - "docs/RECOVERY.md"
+      - "docs/NOT-WORKING-YET.md"
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/release/**"
@@ -351,6 +355,10 @@ on:
       - ".github/workflows/downloads.yml"
       - "VERSION"
       - "scripts/test-version.py"
+      - "scripts/test-doc-words.py"
+      - "docs/VPN.md"
+      - "docs/RECOVERY.md"
+      - "docs/NOT-WORKING-YET.md"
       - "system/containers/**"
       - "scripts/test-signing.py"
       - "scripts/release/**"
@@ -665,6 +673,8 @@ jobs:
         run: python3 -I scripts/test-downloads.py
       - name: Test that the version is written in one place
         run: python3 -I scripts/test-version.py
+      - name: Test that the VPN table and the firmware sentence still match the code
+        run: python3 -I scripts/test-doc-words.py
       - name: Test when an update is published, put back or paused, against a made-up registry
         run: python3 -I scripts/test-release.py
       - name: Test that the public build record names the image that was built, signed and started
