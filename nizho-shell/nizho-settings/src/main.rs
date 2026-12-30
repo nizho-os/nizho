@@ -548,46 +548,70 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     row
 }
 
-/// The whole text of a report, then "Open in browser". Nothing is sent from here.
+thread_local! {
+    /// What was written in the report window, so that closing it by mistake loses nothing. Gone when Settings closes.
+    static REPORT_DRAFT: std::cell::RefCell<[String; 2]> = const { std::cell::RefCell::new([String::new(), String::new()]) };
+}
+
+/// The person writes, sees the details, then "Open in browser". Nothing is sent from here.
 fn report_window(parent: Option<&gtk4::Window>) {
     let win = adw::Window::builder().title(help::REPORT_TITLE).modal(true)
-        .default_width(560).default_height(560).build();
+        .default_width(560).default_height(660).build();
     win.set_transient_for(parent);
-    let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
-    let details = std::rc::Rc::new(help::details(std::path::Path::new("/"), build));
 
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     for set in [gtk4::Box::set_margin_top, gtk4::Box::set_margin_bottom] { set(&body, 12); }
     body.set_margin_start(16);
     body.set_margin_end(16);
-    let intro = gtk4::Label::new(Some(help::REPORT_INTRO));
-    intro.set_wrap(true);
-    intro.set_xalign(0.0);
-    body.append(&intro);
+    let line = |text: &str| {
+        let label = gtk4::Label::new(Some(text));
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label
+    };
+    body.append(&line(help::REPORT_INTRO));
+    let text_box = |name: &str, height: i32| {
+        let text = gtk4::TextView::new();
+        text.set_wrap_mode(gtk4::WrapMode::WordChar);
+        text.set_left_margin(12);
+        text.set_right_margin(12);
+        text.set_top_margin(10);
+        text.set_bottom_margin(10);
+        // Tab moves on to the next box instead of staying in the text.
+        text.set_accepts_tab(false);
+        text.update_property(&[gtk4::accessible::Property::Label(name)]);
+        let scroll = gtk4::ScrolledWindow::builder().child(&text).min_content_height(height)
+            .hscrollbar_policy(gtk4::PolicyType::Never).build();
+        scroll.add_css_class("card");
+        scroll.set_overflow(gtk4::Overflow::Hidden);
+        (text, scroll)
+    };
+    let written = [(help::WHAT_LABEL, 72), (help::STEPS_LABEL, 48)].map(|(name, height)| {
+        let (text, scroll) = text_box(name, height);
+        let group = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        group.append(&line(name));
+        group.append(&scroll);
+        body.append(&group);
+        scroll.set_vexpand(name == help::WHAT_LABEL);
+        text
+    });
+    let first = written[0].clone();
+    let written = written.map(|text| text.buffer());
+    REPORT_DRAFT.with_borrow(|draft| for (buffer, text) in written.iter().zip(draft) { buffer.set_text(text) });
     let include = gtk4::CheckButton::with_label(help::REPORT_INCLUDE);
     include.set_active(true);
     body.append(&include);
-    let text = gtk4::TextView::new();
-    text.set_editable(false);
-    text.set_cursor_visible(false);
-    text.set_monospace(true);
-    text.set_wrap_mode(gtk4::WrapMode::WordChar);
-    text.set_left_margin(12);
-    text.set_right_margin(12);
-    text.set_top_margin(10);
-    text.set_bottom_margin(10);
-    // Tab moves on to the buttons instead of staying in the text.
-    text.set_accepts_tab(false);
-    text.update_property(&[gtk4::accessible::Property::Label("Text of the report")]);
-    text.buffer().set_text(&help::body(Some(&details)));
-    let scroll = gtk4::ScrolledWindow::builder().child(&text).vexpand(true)
-        .hscrollbar_policy(gtk4::PolicyType::Never).build();
-    scroll.add_css_class("card");
-    scroll.set_overflow(gtk4::Overflow::Hidden);
+    let (shown, scroll) = text_box("Details about this computer", 96);
+    shown.set_editable(false);
+    shown.set_cursor_visible(false);
+    shown.set_monospace(true);
+    shown.buffer().set_text(help::READING);
+    // As high as its text, so that all of it is in sight; only a long list of failed services scrolls.
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(250);
     body.append(&scroll);
-    let note = gtk4::Label::new(None);
-    note.set_wrap(true);
-    note.set_xalign(0.0);
+    include.bind_property("active", &scroll, "visible").build();
+    let note = line("");
     note.set_selectable(true);
     note.set_visible(false);
     body.append(&note);
@@ -595,29 +619,73 @@ fn report_window(parent: Option<&gtk4::Window>) {
     buttons.set_halign(gtk4::Align::End);
     let cancel = gtk4::Button::with_label("Cancel");
     let copy = gtk4::Button::with_label("Copy text");
-    let open = gtk4::Button::with_label("Open in browser");
+    let open = gtk4::Button::with_label(help::OPEN);
     open.add_css_class("suggested-action");
     for b in [&cancel, &copy, &open] { buttons.append(b); }
     body.append(&buttons);
 
+    let details = std::rc::Rc::new(std::cell::RefCell::new(None::<[String; 3]>));
     let current = {
-        let (include, details) = (include.clone(), details.clone());
-        move || help::body(include.is_active().then_some(&*details))
+        let (include, details, written) = (include.clone(), details.clone(), written.clone());
+        move || {
+            let [what, steps] = written.each_ref().map(|b| b.text(&b.start_iter(), &b.end_iter(), false).to_string());
+            help::Report { what, steps, details: details.borrow().clone().filter(|_| include.is_active()) }
+        }
     };
+    // After every change: is it still short enough for an address, and is everything shown that would be sent?
+    let changed = std::rc::Rc::new({
+        let (current, include, details) = (current.clone(), include.clone(), details.clone());
+        let (note, open, copy) = (note.clone(), open.clone(), copy.clone());
+        move || {
+            let report = current();
+            let fits = report.url().is_some();
+            note.set_text(if fits { "" } else { help::TOO_LONG });
+            note.set_visible(!fits);
+            open.set_label(if fits { help::OPEN } else { help::OPEN_EMPTY });
+            copy.set_label("Copy text");
+            let ready = !include.is_active() || details.borrow().is_some();
+            open.set_sensitive(ready);
+            copy.set_sensitive(ready);
+            REPORT_DRAFT.set([report.what, report.steps]);
+        }
+    });
+    for buffer in &written {
+        let changed = changed.clone();
+        buffer.connect_changed(move |_| changed());
+    }
     {
-        let (buffer, current) = (text.buffer(), current.clone());
-        include.connect_toggled(move |_| buffer.set_text(&current()));
+        let changed = changed.clone();
+        include.connect_toggled(move |_| changed());
+    }
+    changed();
+    {
+        let changed = changed.clone();
+        glib::spawn_future_local(async move {
+            let looking = gtk4::gio::spawn_blocking(|| {
+                let build = nizho_update::status::read_published().ok().and_then(|s| s.installed.version);
+                (help::details(std::path::Path::new("/"), build), help::look())
+            });
+            // look() gives up by itself; this is for a disk or a systemctl that cannot even be stopped.
+            let fields = match glib::future_with_timeout(std::time::Duration::from_secs(6), looking).await {
+                Ok(Ok((computer, found))) => help::details_fields(&computer, Some(&found)),
+                _ => help::details_fields(&help::Details::default(), None),
+            };
+            shown.buffer().set_text(&help::details_text(&fields));
+            details.replace(Some(fields));
+            changed();
+        });
     }
     {
         let current = current.clone();
         copy.connect_clicked(move |b| {
-            b.clipboard().set_text(&current());
+            b.clipboard().set_text(&current().text());
             b.set_label("Copied");
         });
     }
     open.connect_clicked(move |_| {
-        if Command::new("xdg-open").arg(help::issue_url(&current())).spawn().is_err() {
-            note.set_text(&format!("{}{}", help::OPEN_FAILED, help::ISSUES_URL));
+        let url = current().url().unwrap_or_else(|| help::FORM_URL.to_string());
+        if Command::new("xdg-open").arg(url).spawn().is_err() {
+            note.set_text(&format!("{}{}", help::OPEN_FAILED, help::FORM_URL));
             note.set_visible(true);
         }
     });
@@ -638,9 +706,12 @@ fn report_window(parent: Option<&gtk4::Window>) {
     view.set_content(Some(&body));
     win.set_content(Some(&view));
     win.present();
-    open.grab_focus();
-    // Preview only: draw this window instead of the main one.
-    if std::env::var("NIZHO_REPORT_PREVIEW").is_ok() { nizho_shell_common::theme::preview_shot(&win); }
+    first.grab_focus();
+    // Preview only: draw this window instead of the main one, with this text in it.
+    if let Ok(text) = std::env::var("NIZHO_REPORT_PREVIEW") {
+        first.buffer().set_text(&text);
+        nizho_shell_common::theme::preview_shot(&win);
+    }
 }
 
 /// The look on the screen: the desktop's own colours, which System Settings can change too. nizho-look, the last choice
@@ -3627,5 +3698,109 @@ mod launch_tests {
         assert_eq!(open_failure(Ok(()), true, Duration::from_millis(100)), None);
         // An app that was used for a while and then failed is not Settings' to report.
         assert_eq!(open_failure(Ok(()), false, Duration::from_secs(30)), None);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn all<T: IsA<gtk4::Widget>>(within: &gtk4::Widget) -> Vec<T> {
+        let mut found: Vec<T> = within.downcast_ref::<T>().cloned().into_iter().collect();
+        let mut child = within.first_child();
+        while let Some(c) = child {
+            found.extend(all(&c));
+            child = c.next_sibling();
+        }
+        found
+    }
+
+    /// Runs the main loop until `done`; the longest time one step of it took is how long the window stood still.
+    fn until(limit: u64, done: impl Fn() -> bool) -> Duration {
+        let (start, mut longest) = (Instant::now(), Duration::ZERO);
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(limit), "still not done after {limit} s");
+            let step = Instant::now();
+            glib::MainContext::default().iteration(false);
+            longest = longest.max(step.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        longest
+    }
+
+    /// The report window with a stand-in for systemctl, and one for xdg-open that only notes the address.
+    fn opened() -> gtk4::Window {
+        report_window(None);
+        gtk4::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk4::Window>().ok())
+            .find(|w| w.is_visible() && w.title().as_deref() == Some(help::REPORT_TITLE)).expect("the window")
+    }
+
+    fn button(window: &gtk4::Window, label: &str) -> gtk4::Button {
+        all::<gtk4::Button>(window.upcast_ref()).into_iter().find(|b| b.label().as_deref() == Some(label)).unwrap_or_else(|| panic!("no button {label}"))
+    }
+
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_report_is_written_shown_and_handed_over_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        adw::init().expect("GTK display");
+        let dir = std::env::temp_dir().join(format!("nizho-report-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.display()));
+        let noted = dir.join("address");
+        program("xdg-open", &format!("printf %s \"$1\" > '{0}.new' && mv '{0}.new' '{0}'", noted.display()));
+        // systemctl never answers: the window goes on working, and the buttons wait until everything that is sent is shown.
+        program("systemctl", "sleep 60");
+        let window = opened();
+        let texts = all::<gtk4::TextView>(window.upcast_ref());
+        let text = |n: usize| { let b = texts[n].buffer(); b.text(&b.start_iter(), &b.end_iter(), false).to_string() };
+        assert_eq!((texts.len(), text(2).as_str()), (3, help::READING));
+        assert!(!texts[2].is_editable() && texts[0].is_editable() && texts[1].is_editable());
+        let open = button(&window, help::OPEN);
+        assert!(!open.is_sensitive());
+        texts[0].buffer().set_text("No sound & no picture");
+        texts[1].buffer().set_text("Open a film");
+        let stood_still = until(9, || open.is_sensitive());
+        assert!(stood_still < Duration::from_millis(1500), "the window stood still for {stood_still:?}");
+        assert!(text(2).contains("Failed services, system: could not be read"), "{}", text(2));
+
+        open.emit_clicked();
+        until(5, || noted.exists());
+        let url = std::fs::read_to_string(&noted).unwrap();
+        for part in ["issues/new?template=bug.yml&", "&what=No+sound+%26+no+picture&", "&steps=Open+a+film&", "&logs=Linux+kernel"] {
+            assert!(url.contains(part), "{part}: {url}");
+        }
+
+        // Without the details nothing of them goes along.
+        let include = all::<gtk4::CheckButton>(window.upcast_ref()).remove(0);
+        include.set_active(false);
+        std::fs::remove_file(&noted).unwrap();
+        open.emit_clicked();
+        until(5, || noted.exists());
+        assert!(std::fs::read_to_string(&noted).unwrap().ends_with("&steps=Open+a+film"));
+
+        // Too long: it says so at once, and only the empty form is opened.
+        let said = |text: &str| all::<gtk4::Label>(window.upcast_ref()).iter().any(|l| l.is_visible() && l.text() == text);
+        assert!(!said(help::TOO_LONG));
+        let long = "a line of a log\n".repeat(600);
+        texts[0].buffer().set_text(&long);
+        assert!(said(help::TOO_LONG));
+        std::fs::remove_file(&noted).unwrap();
+        button(&window, help::OPEN_EMPTY).emit_clicked();
+        until(5, || noted.exists());
+        assert_eq!(std::fs::read_to_string(&noted).unwrap(), help::FORM_URL);
+
+        // Closed by mistake: the text is still there.
+        window.close();
+        until(5, || !window.is_visible());
+        let window = opened();
+        let again = all::<gtk4::TextView>(window.upcast_ref())[0].buffer();
+        assert_eq!(again.text(&again.start_iter(), &again.end_iter(), false), long);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
