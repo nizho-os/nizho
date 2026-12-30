@@ -185,8 +185,10 @@ TestCase {
         compare(c[1].source, "app")
         var r = PrivacyMath.step({}, c, 1000)
         compare(r.rows[0].state, "use")
-        verify(!r.rows[0].reported && r.rows[1].reported)
+        // "named by the app" only when a name was given: the microphone's entry has none.
+        verify(!r.rows[0].reported && !r.rows[1].reported)
         compare(r.rows[1].names[0], "org.example")
+        verify(PrivacyMath.step({}, PrivacyMath.parse('[{"kind":"microphone","name":"Rec","source":"odd"}]'), 1000).rows[1].reported)
         compare(r.rows[2].state, "idle")
         compare(r.wait, 0)
         r = PrivacyMath.step(r.history, [], 2000)
