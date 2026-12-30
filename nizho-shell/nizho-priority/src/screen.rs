@@ -1,5 +1,7 @@
-//! "60 Hz screen on battery": on battery the built-in screen goes to its 60 Hz mode at the same
-//! resolution; plugged in it returns to the rate the person had. Off until switched on in Settings.
+//! "60 Hz screen on battery": Off, During video calls, or Always. The built-in screen goes to its 60 Hz
+//! mode at the same resolution and returns to the rate the person had: with Always when the laptop is
+//! plugged in, with During video calls when the call ends (`call.rs`; only a call that started on
+//! battery). Off until chosen in Settings.
 //! External screens are never touched. Only the mode is set, through `kscreen-doctor`, so scale,
 //! position and variable refresh stay as they are.
 //!
@@ -11,7 +13,8 @@
 //! * `kept BOOT`: on battery the person has their own rate (they picked one, or were already at 60);
 //!   leave it until the charger is plugged in, or the next boot.
 //!
-//! The switch is `~/.config/nizho/screen-60hz` holding `on`.
+//! The choice is `~/.config/nizho/screen-60hz`: `off`, `calls`, or `on` for Always (the word the earlier
+//! switch wrote, so an older version of Nizho still reads it).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -184,6 +187,66 @@ pub fn decide(enabled: bool, on_battery: bool, panel: &Panel, record: Option<Rec
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Off,
+    Calls,
+    Always,
+}
+
+impl Choice {
+    /// The word on the bus.
+    pub fn word(self) -> &'static str {
+        match self {
+            Choice::Off => "off",
+            Choice::Calls => "calls",
+            Choice::Always => "always",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<Choice> {
+        [Choice::Off, Choice::Calls, Choice::Always].into_iter().find(|c| c.word() == word)
+    }
+}
+
+/// The built-in screen is there but switched off (lid closed), and it could be lowered when on.
+pub fn off_but_lowerable(json: &str, builtin: Option<&str>) -> bool {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else { return false };
+    let Some(outputs) = v.get_mut("outputs").and_then(|o| o.as_array_mut()) else { return false };
+    if parse_panel(json, builtin).is_some() {
+        return false;
+    }
+    // Read it as if it were on, once with each of its modes as the current one.
+    outputs.iter().any(|o| {
+        if o.get("enabled").and_then(|x| x.as_bool()) != Some(false) {
+            return false;
+        }
+        let ids: Vec<serde_json::Value> = o["modes"].as_array().into_iter().flatten().map(|m| m["id"].clone()).collect();
+        ids.into_iter().any(|id| {
+            let mut on = o.clone();
+            on["enabled"] = true.into();
+            on["currentModeId"] = id;
+            parse_panel(&serde_json::json!({ "outputs": [on] }).to_string(), builtin).is_some_and(|p| p.can_lower())
+        })
+    })
+}
+
+/// Which line Settings says about the screen right now; "" for none.
+pub fn now_word(choice: Choice, lowered: bool, on_battery: Option<bool>, call: Option<bool>, screen_off: bool) -> &'static str {
+    let plugged = on_battery == Some(false);
+    match choice {
+        Choice::Off => "",
+        _ if screen_off => "screen-off",
+        Choice::Calls if lowered && plugged => "plugged-in-call",
+        Choice::Calls if lowered => "call",
+        Choice::Always if lowered && !plugged => "until-plug",
+        _ if lowered => "",
+        _ if plugged => "plugged",
+        Choice::Calls if call == Some(false) => "started-plugged",
+        _ => "",
+    }
+}
+
 /// The screen, so tests can use a fake one.
 pub trait Screen {
     fn query(&self) -> Result<String, String>;
@@ -257,12 +320,20 @@ impl Store {
         }
     }
 
-    pub fn enabled(&self) -> bool {
-        std::fs::read_to_string(&self.switch).map(|s| s.trim() == "on").unwrap_or(false)
+    pub fn choice(&self) -> Choice {
+        match std::fs::read_to_string(&self.switch).unwrap_or_default().trim() {
+            "on" => Choice::Always,
+            "calls" => Choice::Calls,
+            _ => Choice::Off,
+        }
     }
 
-    pub fn set_enabled(&self, on: bool) -> std::io::Result<()> {
-        write(&self.switch, Some(if on { "on\n" } else { "off\n" }))
+    pub fn set_choice(&self, choice: Choice) -> std::io::Result<()> {
+        write(&self.switch, Some(match choice {
+            Choice::Off => "off\n",
+            Choice::Calls => "calls\n",
+            Choice::Always => "on\n",
+        }))
     }
 
     pub fn record(&self) -> Option<Record> {
@@ -277,10 +348,16 @@ impl Store {
         Ok(parse_panel(&screen.query()?, self.builtin.as_deref()))
     }
 
-    /// Looks at the switch, the power source and the screen once, and does what the rules say.
+    /// Looks at the choice, the power source and the screen once, and does what the rules say.
     /// `on_battery` is None when UPower cannot say; then only switching off is acted on.
-    pub fn apply(&self, screen: &impl Screen, on_battery: Option<bool>) -> Result<(), String> {
-        let enabled = self.enabled();
+    /// `in_call` is true during a call that started on battery.
+    pub fn apply(&self, screen: &impl Screen, on_battery: Option<bool>, in_call: bool) -> Result<(), String> {
+        let (enabled, on_battery) = match self.choice() {
+            Choice::Off => (false, on_battery),
+            Choice::Always => (true, on_battery),
+            // The power source was looked at when the call started; a plug in the middle changes nothing.
+            Choice::Calls => (in_call, Some(in_call)),
+        };
         let record = self.record();
         // Nothing to do and nothing to give back: do not even ask about the screen.
         if !enabled && !matches!(record, Some(Record::Lowered { .. })) {

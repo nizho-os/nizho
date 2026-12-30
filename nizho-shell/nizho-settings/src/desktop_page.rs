@@ -177,7 +177,7 @@ fn group(title: &str, items: &[Switch], failed: &Failed, height: i32, after: &Af
 
 /// One of two choices: a round button, its name and, under it, a line that may be empty. A click
 /// anywhere on the words chooses it too.
-fn radio(title: &'static str, sub: &str, indent: i32, height: i32) -> (parts::Fact, gtk4::CheckButton, gtk4::Label) {
+pub(crate) fn radio(title: &'static str, sub: &str, indent: i32, height: i32) -> (parts::Fact, gtk4::CheckButton, gtk4::Label) {
     let (line, words) = parts::words_and_end(title, sub, None);
     line.set_spacing(12);
     line.set_margin_start(indent);

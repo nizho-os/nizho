@@ -195,8 +195,8 @@ fn build_ui(app: &adw::Application) {
     .section-title { font-size: 13px; font-weight: 700; color: @text_lo; }
     .status-ok     { color: @ok; font-size: 12px; font-weight: 600; }
     .status-warn   { color: @warn; font-size: 12px; font-weight: 600; }
-    /* Full accent ring on these two: libadwaita's half strength one was 2.0:1 on the grey button in Light. */
-    #nizho-typing > button:focus-visible, #nizho-screen-rate:focus-visible { outline-color: @accent_color; }
+    /* Full accent ring on this one: libadwaita's half strength one was 2.0:1 on the grey button in Light. */
+    #nizho-typing > button:focus-visible { outline-color: @accent_color; }
     .kbd           { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: @text_lo; }
     /* Row captions at 4.5:1 or better: Adwaita's dimmed subtitles measured 4.17:1 on white. */
     row .subtitle { opacity: 0.8; }

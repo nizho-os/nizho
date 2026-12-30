@@ -29,6 +29,7 @@
 
 use std::ffi::CString;
 mod battery;
+mod call;
 mod idle;
 mod screen;
 mod sleepfail;
@@ -364,17 +365,19 @@ impl Priority {
         Ok(())
     }
 
-    /// "60 Hz screen on battery": whether there is something to lower, and whether the switch is on.
-    async fn screen_rate(&self) -> zbus::fdo::Result<(bool, bool)> {
+    /// "60 Hz screen on battery": whether there is something to lower, the choice ("off", "calls",
+    /// "always") and which line to say about now (`screen::now_word`).
+    async fn screen_rate(&self) -> zbus::fdo::Result<(bool, String, String)> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = self.screen_tx.send(watch::Request::Get(tx));
         rx.await.map_err(|_| zbus::fdo::Error::Failed("not running".into()))
     }
 
-    /// Turns the switch on or off and acts on it at once.
-    async fn set_screen_rate(&self, on: bool) -> zbus::fdo::Result<()> {
+    /// Takes the choice and acts on it at once.
+    async fn set_screen_rate(&self, choice: &str) -> zbus::fdo::Result<()> {
+        let choice = screen::Choice::from_word(choice).ok_or_else(|| zbus::fdo::Error::InvalidArgs("off, calls or always".into()))?;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let _ = self.screen_tx.send(watch::Request::Set(on, tx));
+        let _ = self.screen_tx.send(watch::Request::Set(choice, tx));
         rx.await.map_err(|_| zbus::fdo::Error::Failed("not running".into()))?.map_err(zbus::fdo::Error::Failed)
     }
 
@@ -413,6 +416,10 @@ impl Priority {
         let _ = self.idle_tx.send(IdleSetting::Minutes(minutes));
         Ok(())
     }
+
+    /// What `screen_rate` answers may have changed.
+    #[zbus(signal)]
+    async fn screen_rate_changed(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
 fn bus_pid_lookup(conn: Connection) -> PidLookup {
@@ -623,6 +630,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let idle_minutes = Arc::new(AtomicU32::new(idle::load_minutes(&idle::minutes_path())));
 
     let (screen_tx, screen_rx) = mpsc::unbounded_channel();
+    let screen_end = screen_tx.clone();
     let conn: Connection = Connection::session().await?;
     conn.object_server()
         .at(
@@ -812,6 +820,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     tracing::info!("stopping");
+    // A screen lowered for a call goes back before the session ends (at the next sign-in it would too).
+    let (done, given) = tokio::sync::oneshot::channel();
+    if screen_end.send(watch::Request::Stop(done)).is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(5), given).await;
+    }
     let actions = d.saver.shutdown();
     d.applier.apply(&d.backend, &mut d.saver, actions).await;
     d.record_capped();

@@ -652,12 +652,16 @@ exactly that: we haven't tried it.
 
 ### Battery
 
-- **60 Hz screen on battery.** A switch in Settings > Battery, off until you turn it on. On
-  battery the built-in screen goes to its 60 Hz mode at the same resolution; plugged in, it goes
-  back to the rate you had, a few seconds after the change. External screens are not touched. A
-  rate you pick yourself while on battery is left alone. The switch is shown only when the screen
-  has a 60 Hz mode and a faster one. Tested with a fake screen and in a hidden KWin with a
-  made-up 165 Hz mode and a stand-in UPower. Not tested in a booted image or on hardware.
+- **60 Hz screen on battery.** Settings > Battery has Off, During video calls and Always; Off
+  until you choose. The built-in screen goes to its 60 Hz mode at the same resolution and returns to
+  the rate you had. Always: while on battery, until you plug in. During video calls: after about
+  20 seconds of camera or screen sharing in a call that starts on battery, until camera, screen and
+  microphone have all been free for two minutes. A screen recording counts too, and an app that
+  opens the camera by itself is not seen. A rate you pick yourself meanwhile is left alone. External
+  screens are not touched. The group is shown only when the built-in screen has a 60 Hz mode and a
+  faster one. An earlier switch that was on reads as Always. Tested with stand-ins for the screen,
+  the camera and sharing list and UPower (`scripts/test-call-rate.py`). Not tested in a booted image,
+  in a real call or on hardware.
 
 ### Your files and your hardware
 
