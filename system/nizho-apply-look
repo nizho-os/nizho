@@ -6,6 +6,7 @@
 # System Settings.
 #
 #   nizho-apply-look [--style nizho|dot] light|dark [<preset-name>|#rrggbb]
+#   nizho-apply-look --finish        finish a switch that was cut off (nizho-panels, at sign-in); else nothing
 #
 # The style is the one given, else the one saved in ~/.config/nizho-style, else nizho.
 # The Dot style is grey with one signal-orange mark: the NizhoDot and NizhoDotLight schemes, the
@@ -33,6 +34,10 @@
 # dialog) and the Dot style its dotted Ribbon. The login screen is system-wide and needs an
 # administrator, so it is not changed here.
 #
+# One switch runs at a time. What is asked for meanwhile is put together in ~/.config/nizho/look-wanted (the last
+# look, style and accent count) and done in one go afterwards, so quick clicks end on the last one with nothing left
+# from the others. The file goes when the switch has ended: one that is still there was cut off (switched off, killed).
+#
 # Ends with 0 when it is all done, with 2 for a wrong call, and with 1 when the colours, the Plasma style, the
 # icons, the accent or a step in the running desktop did not go through; the other steps are still tried.
 # Settings then says so.
@@ -40,17 +45,34 @@ set -u
 failed=0
 
 USAGE="usage: nizho-apply-look [--style nizho|dot] light|dark [<preset-name>|#rrggbb]"
-STYLE=
+KEPT="$HOME/.config/nizho"
+WANTED="$KEPT/look-wanted"
+# A small file, whole or not at all: on a full disk the old one stays. A link stays a link.
+keep() {
+    local to
+    to=$(readlink -f -- "$1") && [ -n "$to" ] || return 1
+    if printf '%s\n' "$2" 2>/dev/null > "$to.new" && mv -f -- "$to.new" "$to"; then return 0; fi
+    rm -f -- "$to.new"
+    return 1
+}
+wanted() { sed -n "s/^$1=//p" <<< "$ASKED" | head -1; }
+read_wanted() { ASKED=$(cat -- "$WANTED" 2>/dev/null); }
+nothing_changed() { echo "nizho-apply-look: $1, nothing was changed" >&2; exit 1; }
+
+STYLE='' FINISH=''
+if [ "${1:-}" = --finish ] && [ "$#" = 1 ]; then
+    [ -s "$WANTED" ] || exit 0
+    FINISH=yes
+    read_wanted
+    set -- "$(wanted look)"
+    [ -n "$1" ] || { rm -f "$WANTED"; exit 0; }
+fi
 if [ "${1:-}" = --style ]; then
     [ "$#" -ge 3 ] || { echo "$USAGE" >&2; exit 2; }
     STYLE=$2
     shift 2
 fi
 case "$STYLE" in ""|nizho|dot) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
-if [ -z "$STYLE" ]; then
-    STYLE=$(cat "$HOME/.config/nizho-style" 2>/dev/null || true)
-    [ "$STYLE" = dot ] || STYLE=nizho
-fi
 LOOK=${1:-}
 case "$LOOK" in light|dark) ;; *) echo "$USAGE" >&2; exit 2 ;; esac
 [ "$#" -le 2 ] || { echo "$USAGE" >&2; exit 2; }
@@ -68,16 +90,40 @@ if [ -n "$ACCENT_ARG" ]; then
         done < <(grep -v '^[[:space:]]*#' /usr/share/nizho/accents.list 2>/dev/null)
     fi
     [ -n "$ACCENT_HEX" ] || { echo "nizho-apply-look: unknown accent '$ACCENT_ARG'" >&2; echo "$USAGE" >&2; exit 2; }
-    ACCENT_RGB=$(printf '%d,%d,%d' "0x${ACCENT_HEX:1:2}" "0x${ACCENT_HEX:3:2}" "0x${ACCENT_HEX:5:2}")
 fi
+
+# Ask: put this call together with what still waits. Then wait for the switch that is running.
+mkdir -p "$KEPT" 2>/dev/null
+{ exec 8>>"$KEPT/look-asking.lock" 9>>"$KEPT/look.lock"; } 2>/dev/null || nothing_changed "$KEPT cannot be written"
+if [ -z "$FINISH" ]; then
+    flock -w 10 8
+    read_wanted
+    ask=$(printf 'look=%s\nstyle=%s\naccent=%s\ncall=%s' "$LOOK" "${STYLE:-$(wanted style)}" "${ACCENT_HEX:-$(wanted accent)}" "$$-$EPOCHREALTIME")
+    keep "$WANTED" "$ask" || nothing_changed "the choice could not be saved"
+    flock -u 8
+fi
+flock -w 45 9 || { echo "nizho-apply-look: another switch is still running" >&2; exit 1; }
+if [ ! -e "$WANTED" ]; then
+    # The switch that ran just now did this one too: end as it did.
+    read -r ended < "$KEPT/look.lock"
+    [ "${ended:-1}" = 0 ]
+    exit
+fi
+read_wanted
+CALL=$(wanted call) LOOK=$(wanted look) STYLE=$(wanted style) ACCENT_HEX=$(wanted accent)
+[ "$LOOK" = light ] || LOOK=dark
+case "$STYLE" in nizho|dot) ;; *) STYLE=$(cat "$HOME/.config/nizho-style" 2>/dev/null); [ "$STYLE" = dot ] || STYLE=nizho ;; esac
+[[ "$ACCENT_HEX" =~ ^#[0-9a-fA-F]{6}$ ]] || ACCENT_HEX=
+[ -z "$ACCENT_HEX" ] || ACCENT_RGB=$(printf '%d,%d,%d' "0x${ACCENT_HEX:1:2}" "0x${ACCENT_HEX:3:2}" "0x${ACCENT_HEX:5:2}")
 
 # Remember the current Plasma style and icons: the panel only needs restarting
 # when one of these actually changes (a pre-seeded first login changes neither).
+# look.lock says "running", then how the switch ended. "running" found here: the last one was cut off, maybe just before that restart;
+# at sign-in Plasma has only just started.
+CUT_OFF=
+[ "$(cat "$KEPT/look.lock" 2>/dev/null)" != running ] || [ -n "$FINISH" ] || CUT_OFF=yes
+echo running 2>/dev/null > "$KEPT/look.lock"
 before="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(kreadconfig6 --file kdeglobals --group Icons --key Theme 2>/dev/null)"
-
-mkdir -p "$HOME/.config"
-printf '%s\n' "$LOOK" > "$HOME/.config/nizho-look"
-printf '%s\n' "$STYLE" > "$HOME/.config/nizho-style"
 
 # Fedora ships the icon switcher in libexec; other distros in lib.
 # shellcheck disable=SC2012
@@ -113,18 +159,21 @@ else
 fi
 is_dot_mark() { [ "$1" = 240,90,36 ] || [ "$1" = 77,180,145 ]; }
 accent_key() { kreadconfig6 --file kdeglobals --group General --key "$1" --default __absent__ 2>/dev/null; }
+not_saved() { rm -f "$WANTED"; : > "$KEPT/look.lock"; nothing_changed "the choice could not be saved"; }
 drop_accent() {
     kwriteconfig6 --file kdeglobals --group General --key AccentColor --delete
     kwriteconfig6 --file kdeglobals --group General --key accentColorFromWallpaper --delete
 }
 if [ "$STYLE" = dot ]; then
-    mkdir -p "$HOME/.config/nizho"
     # Save the accent in use: on the way into Dot, and again on any Dot re-run that finds one, which can
     # only be an accent the user picked in KDE while in Dot (each run here replaces it with the mark colour).
     if [ ! -e "$SAVED_ACCENT" ] || { [ "$(accent_key AccentColor)" != __absent__ ] && ! is_dot_mark "$(accent_key AccentColor)"; }; then
-        printf 'AccentColor=%s\naccentColorFromWallpaper=%s\n' "$(accent_key AccentColor)" "$(accent_key accentColorFromWallpaper)" > "$SAVED_ACCENT"
+        keep "$SAVED_ACCENT" "$(printf 'AccentColor=%s\naccentColorFromWallpaper=%s' "$(accent_key AccentColor)" "$(accent_key accentColorFromWallpaper)")" || not_saved
     fi
-    [ -z "$ACCENT_RGB" ] || printf 'AccentColor=%s\naccentColorFromWallpaper=false\n' "$ACCENT_RGB" > "$SAVED_ACCENT"
+    [ -z "$ACCENT_RGB" ] || keep "$SAVED_ACCENT" "$(printf 'AccentColor=%s\naccentColorFromWallpaper=false' "$ACCENT_RGB")" || not_saved
+fi
+if ! keep "$HOME/.config/nizho-look" "$LOOK" || ! keep "$HOME/.config/nizho-style" "$STYLE"; then not_saved; fi
+if [ "$STYLE" = dot ]; then
     drop_accent
 elif [ -f "$SAVED_ACCENT" ]; then
     # An accent set now that is not the Dot mark colour was picked in KDE while in the Dot style: keep it, and drop the saved one.
@@ -181,7 +230,8 @@ for DOCKCONF in "$HOME"/.config/crystal-dock/KDE/appearance.conf "$HOME"/.config
     kwriteconfig6 --file "$DOCKCONF" --group General --key borderColor2D --delete
 done
 # Only if Classic is on: the Ribbon Dock takes the accent by itself. Quick changes end in one restart.
-/usr/libexec/nizho-dock-switch restart classic >/dev/null 2>&1 || true
+# Without the two lock files: a dock it starts would hold them open for as long as it runs.
+/usr/libexec/nizho-dock-switch restart classic >/dev/null 2>&1 8>&- 9>&- || true
 
 # The accent. None given: whatever the user has stays (restored if applying the scheme moved it).
 # Given: live through plasma-apply-colorscheme when it can, else written to kdeglobals. It stays
@@ -226,7 +276,7 @@ fi
 # wallpaper: stopping Plasma while it is still scaling a new wallpaper crashed
 # it (SIGSEGV in the wallpaper loader thread, VM 2026-10-18).
 after="$(kreadconfig6 --file plasmarc --group Theme --key name 2>/dev/null)|$(kreadconfig6 --file kdeglobals --group Icons --key Theme 2>/dev/null)"
-if [ "$before" != "$after" ]; then
+if [ "$before" != "$after" ] || [ -n "$CUT_OFF" ]; then
     # Plasma's unit allows 3 starts a minute; a 4th look switch within a
     # minute left the desktop without Plasma (VM 2026-10-18). Clear the count.
     systemctl --user reset-failed plasma-plasmashell.service >/dev/null 2>&1 || true
@@ -456,4 +506,9 @@ elif [ "$STYLE" = dot ]; then
 else
     /usr/libexec/nizho-wallpaper apply "$LOOK" >/dev/null 2>&1
 fi
+# Done, unless something was asked for meanwhile: the call that waits for its turn does that.
+flock -w 10 8
+read_wanted
+[ "$(wanted call)" != "$CALL" ] || rm -f "$WANTED"
+echo "$failed" 2>/dev/null > "$KEPT/look.lock"
 exit "$failed"

@@ -9,9 +9,12 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -1525,6 +1528,110 @@ class ApplyLookTests(unittest.TestCase):
                 if style == 'dot':
                     # The small dock dots use the mark colour of the look: #C2410C on light, the fill on dark.
                     self.assertEqual(dots, ['#C2410C' if look == 'light' else '#F05A24'] * 2)
+
+class LookSwitchTests(unittest.TestCase):
+    """nizho-apply-look pressed quickly, cut off halfway, and with no room left."""
+
+    setUp, seed, run_look, general, calls = (ApplyLookTests.setUp, ApplyLookTests.seed, ApplyLookTests.run_look,
+                                             ApplyLookTests.general, ApplyLookTests.calls)
+
+    def start_look(self, *args):
+        return subprocess.Popen(['bash', str(self.script), *args], text=True, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, env=self.env, start_new_session=True)
+
+    def config(self, name):
+        path = self.root / 'home/alice/.config' / name
+        return path.read_text().strip() if path.exists() else None
+
+    def slow(self, name, seconds):
+        """A command that takes its time, as on a real desktop."""
+        (self.root / 'bin' / name).write_text(APPLY_LOOK_MOCK + f'import time; time.sleep({seconds})\n')
+
+    def test_quick_presses_end_on_the_last_one_everywhere(self):
+        self.slow('plasma-apply-desktoptheme', 0.4)
+        running = []
+        for look in ('light', 'dark', 'light', 'dark', 'light'):
+            running.append(self.start_look(look))
+            time.sleep(0.15)
+        self.assertEqual([p.wait(timeout=60) for p in running], [0] * 5)
+        self.assertEqual(self.config('nizho-look'), 'light')
+        # One at a time: each switch puts the wallpaper on before the next one touches the colours.
+        calls = [json.loads(line) for line in (self.root / 'calls').read_text().splitlines()]
+        order = [c[:3] for c in calls if (c[0] == 'plasma-apply-colorscheme' and c[1][:2] != '--') or c[:2] == ['nizho-wallpaper', 'apply']]
+        for scheme, wall in zip(order[::2], order[1::2]):
+            self.assertIn((scheme[1], wall[1:]), [('NizhoLight', ['apply', 'light']), ('Nizho', ['apply', 'dark'])])
+        self.assertEqual(order[-1], ['nizho-wallpaper', 'apply', 'light'])
+        self.assertIsNone(self.config('nizho/look-wanted'))
+
+    def test_presses_that_wait_become_one_switch_with_the_last_look_style_and_accent(self):
+        kept = self.root / 'home/alice/.config/nizho'
+        kept.mkdir()
+        running = []
+        with (kept / 'look.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for args in (['--style', 'dot', 'dark'], ['dark', '#d2736c'], ['light']):
+                running.append(self.start_look(*args))
+                time.sleep(1)
+        for process in running:
+            process.wait(timeout=60)
+        self.assertEqual([c[1] for c in self.calls('plasma-apply-colorscheme') if c[1][:2] != '--'], ['NizhoDotLight'])
+        self.assertIn('210,115,108', self.config('nizho/accent-before-dot'))
+
+    def cut_off(self):
+        self.assertEqual(self.run_look('dark').returncode, 0)
+        self.slow('plasma-apply-colorscheme', 30)
+        process = self.start_look('light')
+        deadline = time.monotonic() + 10
+        while len(self.calls('plasma-apply-colorscheme')) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+        (self.root / 'bin/plasma-apply-colorscheme').write_text(APPLY_LOOK_MOCK)
+        (self.root / 'calls').unlink()
+
+    def test_a_switch_that_was_cut_off_is_finished_at_the_next_sign_in(self):
+        self.cut_off()
+        (self.root / 'usr/libexec/nizho-apply-look').write_text('#!/bin/bash\n' + self.script.read_text())
+        (self.root / 'usr/libexec/nizho-apply-look').chmod(0o755)
+        (self.root / 'usr/share/nizho/nizho-layout.js').write_text('')
+        panels = (Path(__file__).resolve().parents[1] / 'desktop/panels/nizho-panels').read_text()
+        for prefix in ('/usr/share/nizho/', '/usr/libexec/'):
+            panels = panels.replace(prefix, str(self.root) + prefix)
+        for _ in range(2):   # the second sign-in has nothing left to finish
+            subprocess.run(['bash', '-c', panels], env=self.env, timeout=60, capture_output=True)
+            self.assertEqual([c[1] for c in self.calls('plasma-apply-colorscheme')], ['NizhoLight'])
+        self.assertEqual(self.config('nizho-look'), 'light')
+
+    def test_the_same_press_again_after_a_cut_also_restarts_the_panel(self):
+        self.cut_off()
+        # The icons are already the new ones: only the restart of the panel was missed.
+        store = json.loads((self.root / 'store.json').read_text())
+        store['kdeglobals']['Icons']['Theme'] = 'Nizho-Light'
+        (self.root / 'store.json').write_text(json.dumps(store))
+        for restarts in (1, 1):   # and not once more on the next press
+            self.assertEqual(self.run_look('light').returncode, 0)
+            self.assertEqual(len([c for c in self.calls('systemctl') if 'restart' in c]), restarts)
+
+    def test_finish_does_nothing_when_nothing_was_cut_off(self):
+        self.assertEqual(self.run_look('--finish').returncode, 0)
+        self.assertFalse((self.root / 'calls').exists())
+
+    def test_no_room_left_changes_nothing_and_loses_nothing(self):
+        config = self.root / 'home/alice/.config'
+        (config / 'nizho-look').write_text('light\n')
+        (config / 'nizho-style').write_text('nizho\n')
+
+        def no_room():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        for args in (['dark'], ['--style', 'dot', 'dark']):
+            with self.subTest(args=args):
+                result = subprocess.run(['bash', str(self.script), *args], text=True, capture_output=True,
+                                        env=dict(self.env, NIZHO_LOOK_TRIES='1'), timeout=60, preexec_fn=no_room)
+                self.assertEqual((self.config('nizho-look'), self.config('nizho-style')), ('light', 'nizho'))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('nothing was changed', result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

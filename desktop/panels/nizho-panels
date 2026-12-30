@@ -20,6 +20,9 @@ dbus-send --session --type=method_call --dest=org.kde.plasmashell \
     /PlasmaShell org.kde.PlasmaShell.evaluateScript \
     string:"var nizhoKeepPanels = true; $(cat "$LAYOUT")" 2>/dev/null || true
 
+# A switch between light and dark that was cut off (the computer went off meanwhile) is finished now.
+[ ! -e "$HOME/.config/nizho/look-wanted" ] || timeout 60 /usr/libexec/nizho-apply-look --finish
+
 # The top bar shows the spaces (virtual desktops). An account made before the bar
 # had them has one, which leaves nothing to switch between, so give it three, once.
 # An account that already has more than one is left alone, and so is one that
