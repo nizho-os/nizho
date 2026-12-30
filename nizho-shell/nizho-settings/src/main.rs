@@ -39,7 +39,7 @@ mod night;
 mod ondemand;
 mod overview;
 mod parts;
-use parts::open_app;
+use parts::{open_app, open_page};
 #[cfg(test)]
 use parts::open_failure;
 mod permissions;
@@ -328,7 +328,7 @@ fn build_ui(app: &adw::Application) {
     shell.add("General", page_general(&window).widget());
     let anchor = window.downgrade();
     shell.add("Desktop", desktop_page::page(desktop_page::system(move || {
-        if let Some(window) = anchor.upgrade() { open_app(&window, "System Settings", &["systemsettings", "kcm_keys"]); }
+        if let Some(window) = anchor.upgrade() { open_page(&window, "Shortcuts", "kcm_keys"); }
     })).widget());
     shell.add("Backup", &page_backup(&window));
     let to_bluetooth = app.downgrade();
@@ -494,11 +494,11 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
     let anchor = window.downgrade();
     let open = |rows: &'static [devices::Device]| -> Vec<general_page::Open> {
         devices::available(rows, |m| devices::module_installed(m, &dirs)).into_iter().map(|d| {
-            let (module, anchor) = (d.module, anchor.clone());
+            let (title, module, anchor) = (d.title, d.module, anchor.clone());
             general_page::Open {
                 title: d.title,
                 now: current::What::of(d.module).map(|what| std::rc::Rc::new(move || current::label(what, d.title)) as std::rc::Rc<dyn Fn() -> gtk4::Box>),
-                run: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_app(&window, "System Settings", &["systemsettings", module]) }),
+                run: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_page(&window, title, module) }),
             }
         }).collect()
     };
@@ -543,8 +543,8 @@ fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     }
     row.add_suffix(&parts::chevron());
     row.set_activatable(true);
-    let module = d.module;
-    row.connect_activated(move |row| open_app(row, "System Settings", &["systemsettings", module]));
+    let (title, module) = (d.title, d.module);
+    row.connect_activated(move |row| open_page(row, title, module));
     row
 }
 

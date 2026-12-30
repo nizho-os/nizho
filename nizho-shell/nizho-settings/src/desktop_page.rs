@@ -365,7 +365,7 @@ fn side(change_key: &Rc<dyn Fn()>, width: i32, wide: bool) -> Vec<gtk4::Widget> 
     more.append(&parts::group_title("More keys"));
     more.append(&keys(&crate::more::NIZHO_KEYS, width, wide));
     let out = parts::icon("arrow-square-out", 18, "ic");
-    let (name, sub) = ("Change a key", "In System Settings, under Shortcuts");
+    let (name, sub) = ("Change a key", "Opens Shortcuts");
     let (line, _) = parts::words_and_end(name, sub, Some(out.upcast_ref()));
     let run = change_key.clone();
     let change = parts::settings("", vec![parts::row_opens(line, if wide { 56 } else { 38 }, "change-key", &format!("{name}, {sub}"), move || run())]);

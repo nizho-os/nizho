@@ -37,7 +37,7 @@ FOREIGN_PROGRAMS = {
     "busctl": "base", "dbus-send": "base", "getent": "base", "git": "base", "hostname": "base", "kcmshell6": "kde", "konsole": "kde",
     "kreadconfig6": "kde", "kwriteconfig6": "kde", "nmcli": "base", "pgrep": "base", "pkexec": "base", "pkill": "base",
     "plasma-apply-wallpaperimage": "kde", "setsid": "base", "sh": "base", "systemctl": "base", "systemd-detect-virt": "base",
-    "systemsettings": "kde", "timeout": "base", "vara": "/usr/bin/vara", "xdg-open": "kde",
+    "timeout": "base", "vara": "/usr/bin/vara", "xdg-open": "kde",
 }
 # Plasma's settings pages. Each was found among the modules of an installed Plasma 6.
 MODULES = {
@@ -52,7 +52,7 @@ FOREIGN_BUS = {
     "org.freedesktop.NetworkManager.Device.Wireless", "org.freedesktop.UPower", "org.freedesktop.UPower.Device",
     "org.freedesktop.login1", "org.freedesktop.login1.Manager", "org.kde.KWin", "org.kde.KWin.InputDevice",
     "org.kde.KWin.InputDeviceManager", "org.kde.KWin.reconfigure", "org.kde.Solid.PowerManagement",
-    "org.kde.Solid.PowerManagement.refreshStatus", "org.kde.screensaver", "org.kde.screensaver.configure",
+    "org.kde.Solid.PowerManagement.refreshStatus", "org.kde.krunner1", "org.kde.screensaver", "org.kde.screensaver.configure",
     # Wallpaper plugins, containments and a file name, not bus names.
     "org.kde.color", "org.kde.desktopcontainment", "org.kde.image", "org.kde.kdeconnect.daemon.desktop",
     "org.kde.plasma.folder", "org.kde.slideshow",
@@ -353,6 +353,12 @@ class Places(unittest.TestCase):
 class Hangs(unittest.TestCase):
     def test_the_look_helper_is_never_waited_for_without_an_end(self):
         self.assertEqual(ALL.count('"/usr/libexec/nizho-apply-look"'), ALL.count('Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"])'))
+
+    def test_a_row_opens_one_page_and_not_the_whole_of_system_settings(self):
+        for name, code in CODE.items():
+            with self.subTest(file=name):
+                self.assertNotRegex(code, r'\[\s*"systemsettings",\s*(?:"kcm|module)', "open_page opens the single page")
+        self.assertEqual(ALL.count('"kcmshell6"'), 2, "open_page, and the network page with its network")
 
     def test_only_this_accounts_programs_are_counted_and_stopped(self):
         for m in re.finditer(r'(?:run_ok\(|Command::new\()"p(?:grep|kill)"[^;]*', ALL):

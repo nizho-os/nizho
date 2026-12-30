@@ -933,10 +933,10 @@ fn count(fingers: u8) -> &'static str {
 }
 
 /// A line that opens one page of Plasma's settings.
-fn plasma(from: &impl IsA<gtk4::Widget>, name: &str, module: &'static str) -> Fact {
+fn plasma(from: &impl IsA<gtk4::Widget>, name: &'static str, module: &'static str) -> Fact {
     let from = from.upcast_ref::<gtk4::Widget>().downgrade();
     parts::opens(name, PLASMA, move || {
-        if let Some(from) = from.upgrade() { parts::open_app(&from, "System Settings", &["systemsettings", module]); }
+        if let Some(from) = from.upgrade() { parts::open_page(&from, name, module); }
     })
 }
 

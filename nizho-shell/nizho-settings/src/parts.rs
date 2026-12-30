@@ -1166,6 +1166,60 @@ pub fn open_app(from: &impl gtk4::prelude::IsA<gtk4::Widget>, name: &'static str
     open_app_then(from, name, argv, || {});
 }
 
+thread_local! {
+    /// Pages of Plasma's settings that were started a moment ago: their window is not there yet.
+    static STARTING: std::cell::RefCell<std::collections::HashSet<&'static str>> = Default::default();
+}
+
+/// Opens one page of Plasma's settings, without the rest of them, in its own window. Every start of kcmshell6 makes
+/// another window, so a page that is open comes to the front instead. `name` is what the row calls the page.
+pub fn open_page(from: &impl gtk4::prelude::IsA<gtk4::Widget>, name: &'static str, module: &'static str) {
+    if !STARTING.with_borrow_mut(|s| s.insert(module)) {
+        return; // the second half of a double click
+    }
+    let anchor: gtk4::Widget = from.clone().upcast();
+    gtk4::glib::spawn_future_local(async move {
+        if !bring_forward(module).await {
+            open_app_then(&anchor, name, &["kcmshell6", module], move || STARTING.with_borrow_mut(|s| { s.remove(module); }));
+            gtk4::glib::timeout_future(QUICK_FAIL).await;
+        }
+        STARTING.with_borrow_mut(|s| s.remove(module));
+    });
+}
+
+/// Asks KWin for the window of a page and shows it. KDE's search uses the same two calls, and like that search KWin
+/// also finds windows that only have the words in their title, such as a browser tab about the page. So KWin is
+/// asked for the app of each one. False when none is the page, or when nobody answers.
+async fn bring_forward(module: &str) -> bool {
+    use gtk4::gio;
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else { return false };
+    let call = |path: &'static str, interface: &'static str, member: &'static str, args: gtk4::glib::Variant|
+        bus.call_future(Some("org.kde.KWin"), path, interface, member, Some(&args), None, gio::DBusCallFlags::NO_AUTO_START, 1000);
+    let search = |member, args| call("/WindowsRunner", "org.kde.krunner1", member, args);
+    let Ok(found) = search("Match", (module,).to_variant()).await else { return false };
+    for id in windows_found(&found) {
+        let Ok(info) = call("/KWin", "org.kde.KWin", "getWindowInfo", (&id[2..],).to_variant()).await else { continue };
+        if is_page(&info, module) { return search("Run", (id, "").to_variant()).await.is_ok(); }
+    }
+    false
+}
+
+/// The windows among what KWin found. An id is what to do, a line and the window: 0 is "show it".
+fn windows_found(found: &gtk4::glib::Variant) -> Vec<String> {
+    let list = (found.is_container() && found.n_children() > 0).then(|| found.child_value(0)).filter(|l| l.type_().is_array());
+    list.iter().flat_map(|l| l.iter()).filter(|m| m.is_container() && m.n_children() > 0)
+        .filter_map(|m| m.child_value(0).get::<String>()).filter(|id| id.starts_with("0_")).collect()
+}
+
+/// Whether what KWin says about a window is that page: kcmshell6 gives its window the page as its app. The title does
+/// not count.
+fn is_page(info: &gtk4::glib::Variant, module: &str) -> bool {
+    use gtk4::glib::{Variant, VariantDict, VariantTy};
+    let info = (info.is_container() && info.n_children() > 0).then(|| info.child_value(0)).filter(|i| i.is_type(VariantTy::VARDICT));
+    let info = VariantDict::new(info.as_ref());
+    ["desktopFile", "resourceClass"].iter().any(|key| info.lookup_value(key, None).and_then(|v: Variant| v.get::<String>()).is_some_and(|app| app == module))
+}
+
 /// The same, and `closed` runs once the program is gone or did not start.
 pub fn open_app_then(from: &impl gtk4::prelude::IsA<gtk4::Widget>, name: &'static str, argv: &[&str], closed: impl FnOnce() + 'static) {
     use libadwaita as adw;
@@ -1230,6 +1284,65 @@ mod tests {
             let faded = (mix(ink.0, ground.0), mix(ink.1, ground.1), mix(ink.2, ground.2));
             assert!(contrast(faded, ground) >= 4.5, "{:.2}", contrast(faded, ground));
         }
+    }
+
+    #[test]
+    fn only_a_window_is_brought_forward() {
+        use gtk4::glib::{variant::ToVariant, VariantDict};
+        let found = |ids: &[&str]| (ids.iter().map(|id| (id.to_string(), "Mouse", "", 100u32, 0.8f64, VariantDict::new(None).end())).collect::<Vec<_>>(),).to_variant();
+        let none: [&str; 0] = [];
+        assert_eq!(windows_found(&found(&["0_{1b2c}"])), ["0_{1b2c}"]);
+        assert_eq!(windows_found(&found(&["8_{desk}", "0_{1b2c}", "0_{2}"])), ["0_{1b2c}", "0_{2}"], "8 switches to a desktop");
+        assert_eq!(windows_found(&found(&["1_{1b2c}"])), none, "1 closes it");
+        for other in [found(&[]), ().to_variant(), "text".to_variant(), ("text",).to_variant(), (vec![7i32],).to_variant()] {
+            assert_eq!(windows_found(&other), none, "{other}");
+            assert!(!is_page(&other, "kcm_mouse"), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_window_with_the_page_in_its_title_is_not_the_page() {
+        use gtk4::glib::{variant::ToVariant, VariantDict};
+        let window = |app: &str, class: &str, title: &str| {
+            let d = VariantDict::new(None);
+            for (key, value) in [("desktopFile", app), ("resourceClass", class), ("resourceName", "kcmshell6"), ("caption", title)] { d.insert(key, value); }
+            gtk4::glib::Variant::tuple_from_iter([d.end()])
+        };
+        assert!(is_page(&window("kcm_mouse", "kcmshell6", "Mouse"), "kcm_mouse"));
+        assert!(is_page(&window("", "kcm_mouse", "Mouse"), "kcm_mouse"));
+        assert!(!is_page(&window("org.mozilla.firefox", "firefox", "kcm_mouse does not open"), "kcm_mouse"));
+        assert!(!is_page(&window("kcm_touchpad", "kcmshell6", "kcm_mouse"), "kcm_mouse"), "another page");
+        assert!(!is_page(&gtk4::glib::Variant::tuple_from_iter([VariantDict::new(None).end()]), "kcm_mouse"), "a window that is gone");
+        assert!(!is_page(&(7i32,).to_variant(), "kcm_mouse"));
+    }
+
+    /// Every row with a stand-in for kcmshell6 that writes down what it was given.
+    #[test]
+    #[ignore = "requires a display; run alone with xvfb-run and --ignored"]
+    fn a_row_starts_kcmshell6_with_its_one_page_and_once_for_a_double_click() {
+        use std::os::unix::fs::PermissionsExt;
+        gtk4::init().expect("a display");
+        let dir = std::env::temp_dir().join(format!("nizho-open-page-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tool, given) = (dir.join("kcmshell6"), dir.join("given"));
+        std::fs::write(&tool, format!("#!/bin/sh\necho \"$*\" >> '{}'\nsleep 5\n", given.display())).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:/usr/bin", dir.display()));
+        let window = gtk4::Window::new();
+        window.present();
+        for module in ["kcm_kscreen", "kcm_kscreen", "kcm_fonts"] {
+            open_page(&window, "Display", module);
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+        while std::time::Instant::now() < until {
+            gtk4::glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let text = std::fs::read_to_string(&given).unwrap_or_default();
+        let mut given: Vec<_> = text.lines().collect();
+        given.sort();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(given, ["kcm_fonts", "kcm_kscreen"]);
     }
 
     #[test]
