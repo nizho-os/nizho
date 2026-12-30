@@ -56,6 +56,12 @@ if all(p.is_file() for p in cap.values()):
 # 1c. the thin line of whole pixels, used by the menu and the bar pill
 lines = [ROOT / "desktop/plasma-quicksettings/contents/ui/parts/Hairline.qml", ROOT / "desktop/plasma-statuspill/contents/ui/Hairline.qml"]
 check(all(p.is_file() for p in lines) and len({p.read_bytes() for p in lines}) == 1, "Hairline.qml copies differ")
+plates = [ROOT / d / "contents/ui/Plate.js" for d in ("desktop/plasma-search", "desktop/plasma-statuspill")]
+check(all(p.is_file() for p in plates) and len({p.read_bytes() for p in plates}) == 1, "Plate.js copies differ")
+for p in plates:
+    main = (p.parent / "main.qml").read_text()
+    check("Plate.fill(" in main and "Plate.edge(" in main, f"{p.parent}/main.qml must take its plate from Plate.js")
+check("-input scripts/qml/tst_bar_plate.qml" in (ROOT / ".github/workflows/checks.yml").read_text(), "checks.yml does not run tst_bar_plate.qml")
 grids = [ROOT / d / "contents/ui/PixelGrid.qml" for d in ("desktop/plasma-spaces", "desktop/plasma-launcher")]
 check(all(p.is_file() for p in grids) and len({p.read_bytes() for p in grids}) == 1, "PixelGrid.qml copies differ")
 

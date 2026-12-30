@@ -10,6 +10,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import "Plate.js" as Plate
 
 PlasmoidItem {
     id: root
@@ -39,8 +40,8 @@ PlasmoidItem {
             id: circle
             // A 36px bar leaves a widget 22px: the circle keeps its 28 and stands past that, as far above as below.
             anchors.centerIn: parent; width: Math.max(28, Math.min(parent.width, parent.height) - 4); height: width; radius: width / 2
-            color: ma.containsMouse || btn.activeFocus ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0.05, 0.07, 0.12, 0.42)
-            border.color: btn.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
+            color: Plate.fill(Kirigami.Theme.textColor, ma.containsMouse || btn.activeFocus, 0.42, 0.16)
+            border.color: btn.activeFocus ? acc.accent : Plate.edge(Kirigami.Theme.textColor)
             Kirigami.Icon { anchors.centerIn: parent; width: parent.width * 0.55; height: width; source: "edit-find"; color: Kirigami.Theme.textColor; isMask: true }
         }
         MouseArea { id: ma; anchors.centerIn: parent; width: parent.width; height: Math.max(parent.height, circle.height); hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.open() }

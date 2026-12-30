@@ -22,6 +22,7 @@ import org.nizho.motion
 import "Rows.js" as R
 import "Captures.js" as C
 import "Anchor.js" as A
+import "Plate.js" as Plate
 
 PlasmoidItem {
     id: root
@@ -161,8 +162,8 @@ PlasmoidItem {
             width: pill.capsuleW; height: pill.h
             Rectangle {
                 anchors.centerIn: parent; width: parent.width; height: Math.min(Math.max(28, parent.height - 4), Kirigami.Units.gridUnit * 1.9); radius: height / 2
-                color: ma.containsMouse || pill.activeFocus || root.expanded ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0.05, 0.07, 0.12, 0.36)
-                border.color: pill.activeFocus ? acc.accent : Qt.rgba(1, 1, 1, 0.18)
+                color: Plate.fill(Kirigami.Theme.textColor, ma.containsMouse || pill.activeFocus || root.expanded, 0.36, 0.14)
+                border.color: pill.activeFocus ? acc.accent : Plate.edge(Kirigami.Theme.textColor)
                 Row {
                     anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
                     Rectangle { width: Math.round(Kirigami.Units.smallSpacing * 2.2); height: width; radius: width / 2; color: root.level === "changed" ? "transparent" : root.dot; anchors.verticalCenter: parent.verticalCenter
