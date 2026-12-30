@@ -10,6 +10,7 @@ mod firewalld_watch;
 mod ipc;
 pub mod log;
 mod score;
+mod sleep_watch;
 mod state;
 
 use std::sync::Arc;
@@ -79,6 +80,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Check DNS when a network comes up. Until now nobody could say so, so look once.
     recheck.notify_one();
     tokio::spawn(recheck::run(recheck, enforcers.clone(), shared.clone(), enforcement_lock.clone()));
+
+    // Where the clock runs on during sleep, systemd's watchdog would end nizhod at waking (sleep_watch.rs).
+    sleep_watch::spawn();
 
     // Notify systemd we're ready. unset_env must stay false — unsetting
     // NOTIFY_SOCKET here would silence every later watchdog keepalive and
