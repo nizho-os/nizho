@@ -511,8 +511,8 @@ Nizho does not set it again.
   address. Nizho uses the result to offer the sign-in page DNS pause.
   The pause ends when that check gets through, when a VPN with its own DNS server for all names starts, when the
   network disconnects, and after 30 minutes in any case: the network decides whether the check gets through, so without
-  a limit it could keep encrypted DNS off. The 30 minutes count from when nizhod first sees the pause and start
-  again if nizhod does. If turning encrypted DNS back on fails, it is tried again at every check. If NetworkManager
+  a limit it could keep encrypted DNS off. The 30 minutes count from when nizhod first sees the pause, also
+  while the computer sleeps and when nizhod is started again meanwhile. If turning encrypted DNS back on fails, it is tried again at every check. If NetworkManager
   reported a sign-in page during the pause and never full internet access, Nizho then offers the pause again; after a
   VPN, once it is off. If no offer comes, disconnect and connect, or allow that network to use its own DNS server.
   On a network that blocks Quad9 from the start, NetworkManager does not find the address of this check and does not

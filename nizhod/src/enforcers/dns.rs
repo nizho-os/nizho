@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nizho_shell_common::DnsStatus;
+use nizho_shell_common::{dns_pause::since_boot, DnsStatus};
 use crate::config::Config;
 use crate::error::NizhodError;
 use crate::record::{Back, Entry, Is};
@@ -120,9 +120,13 @@ impl ExceptionTracker {
 #[derive(Default)]
 struct PauseTracker {
     active: BTreeSet<String>,
-    full: BTreeMap<String, (u8, Instant)>,
-    /// Since when each connection has been paused, as far as this run has seen.
-    since: BTreeMap<String, Instant>,
+    // Times here are on the clock of `since_boot`: sleep counts, and nizhod may start again meanwhile.
+    full: BTreeMap<String, (u8, Duration)>,
+    /// Since when each connection has been paused.
+    since: BTreeMap<String, Duration>,
+    /// Where the above is kept, so that a nizhod that starts again goes on counting. None: only in memory.
+    file: Option<std::path::PathBuf>,
+    recalled: bool,
     /// Where turning encrypted DNS back on failed: tried again at every check, and said once.
     failed: BTreeSet<String>,
 }
@@ -131,6 +135,10 @@ struct PauseTracker {
 /// internet through would keep encrypted DNS off for as long as the computer is connected, also after the
 /// sign-in. The words on the screen say 30 minutes (`Row::Paused`, `portal_offer`).
 const PAUSE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// The longest time between two checks (config.rs). A pause that would pass its limit before the next one ends now.
+const NEXT_CHECK: Duration = Duration::from_secs(60);
+/// Gone after a restart of the computer, like the pauses in it.
+const PAUSES: &str = "/run/nizhod/pauses.toml";
 
 /// Two "full access" checks closer together than this count as one: a reconcile
 /// can ask for the status twice within a moment.
@@ -160,27 +168,45 @@ impl PauseTracker {
     }
 
     /// Forgets the counts of connections that are no longer paused, and notes the start of new pauses.
-    fn keep(&mut self, paused: &BTreeMap<String, String>, at: Instant) {
+    fn keep(&mut self, paused: &BTreeMap<String, String>, at: Duration) {
+        self.recall(at);
+        let before = self.since.clone();
         self.full.retain(|name, _| paused.contains_key(name));
         self.since.retain(|name, _| paused.contains_key(name));
         self.failed.retain(|name| paused.contains_key(name));
         for name in paused.keys() { self.since.entry(name.clone()).or_insert(at); }
+        if self.since != before { self.note(); }
     }
 
-    fn too_long(&self, conn: &str, at: Instant) -> bool {
-        self.since.get(conn).is_some_and(|t| at.saturating_duration_since(*t) >= PAUSE_LIMIT)
+    /// Reads, once, when the pauses began that an earlier run of nizhod saw.
+    fn recall(&mut self, at: Duration) {
+        if std::mem::replace(&mut self.recalled, true) { return; }
+        let Some(text) = self.file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()) else { return };
+        let Ok(began) = toml::from_str::<BTreeMap<String, u64>>(&text) else { return };
+        self.since.extend(began.into_iter().map(|(name, then)| (name, Some(Duration::from_secs(then)).filter(|t| *t <= at).unwrap_or(at))));
+    }
+
+    fn note(&self) {
+        let Some(file) = &self.file else { return };
+        let began: BTreeMap<&String, u64> = self.since.iter().map(|(name, t)| (name, t.as_secs())).collect();
+        let written = toml::to_string(&began).map_err(std::io::Error::other).and_then(|text| super::write_whole(file, &text));
+        if let Err(e) = written { tracing::warn!("the start of a pause could not be kept: {e}"); }
+    }
+
+    fn too_long(&self, conn: &str, at: Duration) -> bool {
+        self.since.get(conn).is_some_and(|t| at.saturating_sub(*t) + NEXT_CHECK >= PAUSE_LIMIT)
     }
 
     /// Feed one reading for a paused connection's device: `full` is whether it
     /// has full access. True when that has held on two checks in a row.
-    fn note_full(&mut self, conn: &str, full: bool, at: Instant) -> bool {
+    fn note_full(&mut self, conn: &str, full: bool, at: Duration) -> bool {
         if !full {
             self.full.remove(conn);
             return false;
         }
         let entry = self.full.entry(conn.to_string()).or_insert((0, at));
         // The first check counts at once; a later one counts only after the gap.
-        if entry.0 > 0 && at.duration_since(entry.1) < FULL_CHECK_GAP {
+        if entry.0 > 0 && at.saturating_sub(entry.1) < FULL_CHECK_GAP {
             return false;
         }
         *entry = (entry.0 + 1, at);
@@ -614,16 +640,21 @@ impl NmProbe for DbusProbe {
 }
 
 /// A connection name as written to the event log. The name is chosen outside
-/// nizhod, so control characters are replaced and the length is bounded.
+/// nizhod, so control characters are replaced, marks that turn the words after them
+/// around are left out, and the length is bounded.
 pub(super) fn shown(name: &str) -> String {
-    let mut out: String = name.chars().take(64).map(|c| if c.is_control() { '?' } else { c }).collect();
+    let name: String = name.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+    let name = nizho_shell_common::plain_text(&name);
+    let mut out: String = name.chars().take(64).collect();
     if name.chars().count() > 64 { out.push_str("..."); }
     out
 }
 
 impl DnsEnforcer {
     pub fn new(cfg: &Config) -> Self {
-        Self::with_log(cfg, Arc::new(crate::log::log_event))
+        let new = Self::with_log(cfg, Arc::new(crate::log::log_event));
+        new.pauses.lock().unwrap_or_else(|p| p.into_inner()).file = Some(PAUSES.into());
+        new
     }
 
     fn with_log(cfg: &Config, log: EventLog) -> Self {
@@ -749,10 +780,10 @@ impl DnsEnforcer {
     ///
     /// After `PAUSE_LIMIT` this happens without that report: the network decides whether it comes.
     async fn lift_pause_when_online(&self, nmcli: &str, paused: &BTreeMap<String, String>) {
-        self.lift_pause_at(nmcli, paused, Instant::now()).await;
+        self.lift_pause_at(nmcli, paused, since_boot()).await;
     }
 
-    async fn lift_pause_at(&self, nmcli: &str, paused: &BTreeMap<String, String>, at: Instant) {
+    async fn lift_pause_at(&self, nmcli: &str, paused: &BTreeMap<String, String>, at: Duration) {
         self.pauses.lock().unwrap_or_else(|p| p.into_inner()).keep(paused, at);
         for (conn, dev) in paused {
             let full = self.probe.device_connectivity(dev).await
@@ -1794,10 +1825,12 @@ impl AsyncEnforcer for DnsEnforcer {
         self.note_pauses(paused);
         // Asked of NetworkManager itself, not taken from the status: a pause has to end also
         // while the status is something else (a second link in the clear, a broken resolver).
-        paused_links.extend(running_pauses("nmcli", self.probe.as_ref()).await);
+        let running = running_pauses("nmcli", self.probe.as_ref()).await;
+        let known = running.is_some();
+        paused_links.extend(running.unwrap_or_default());
         // Not a pause: the running connection is set to the server typed in there.
         paused_links.retain(|_, dev| !self.typed_set.lock().unwrap_or_else(|p| p.into_inner()).contains_key(dev));
-        self.lift_pause_when_online("nmcli", &paused_links).await;
+        if known || !paused_links.is_empty() { self.lift_pause_when_online("nmcli", &paused_links).await; }
         // Whether Quad9 can be reached matters only while it is asked.
         let usual = status.is_encrypted() && only_own_servers(&entries).is_none();
         let _ = self.reach_check(state, usual, Instant::now()).await;
@@ -1860,19 +1893,20 @@ struct PlaintextLinks {
 
 /// Every network connection in use whose running setting is "no" while its saved profile is
 /// not: a pause, whoever made it and whenever nizhod started. A VPN's own link is left to
-/// `follow_vpn`, and a saved "no" is the user's exception and stays.
-async fn running_pauses(nmcli: &str, probe: &dyn NmProbe) -> BTreeMap<String, String> {
+/// `follow_vpn`, and a saved "no" is the user's exception and stays. None when NetworkManager gave no
+/// answer: a pause that goes on is then not taken for one that ended and starts to count again.
+async fn running_pauses(nmcli: &str, probe: &dyn NmProbe) -> Option<BTreeMap<String, String>> {
     let mut paused = BTreeMap::new();
-    let Ok(out) = crate::command::run(nmcli, &["-g", "UUID,TYPE,DEVICE", "connection", "show", "--active"]).await else { return paused };
+    let out = crate::command::run(nmcli, &["-g", "UUID,TYPE,DEVICE", "connection", "show", "--active"]).await.ok()?;
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let mut f = line.trim().splitn(3, ':');
         let (Some(uuid), Some(kind), Some(dev)) = (f.next(), f.next(), f.next()) else { continue };
         if !NETWORK_TYPES.contains(&kind) || dev.is_empty() || probe.applied_dns_over_tls(dev).await != Some(0) { continue; }
-        let Ok(out) = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", uuid]).await else { continue };
+        let out = crate::command::run(nmcli, &["-g", "connection.dns-over-tls", "connection", "show", "uuid", uuid]).await.ok()?;
         if is_user_exception(&String::from_utf8_lossy(&out.stdout)) { continue; }
         paused.insert(connection_name(nmcli, dev).await, dev.to_string());
     }
-    paused
+    Some(paused)
 }
 
 /// Connection types that are a network of their own, not a tunnel over one.
@@ -2209,6 +2243,8 @@ mod tests {
         assert_eq!(long.chars().count(), 67);
         assert!(long.ends_with("..."));
         assert_eq!(shown("Caf\u{e9} \"Free\""), "Caf\u{e9} \"Free\"");
+        // The notices and the pages quote these words: a mark in a name must not turn what comes after it around.
+        assert_eq!(shown("Cafe\u{202e}\u{2067} x\u{200f}"), "Cafe x");
     }
 
     #[test]
@@ -2416,7 +2452,7 @@ mod tests {
 
     #[test]
     fn two_full_access_checks_in_a_row_lift_the_pause() {
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         let step = Duration::from_secs(60);
         let mut t = PauseTracker::default();
         // Not full: never.
@@ -2433,7 +2469,7 @@ mod tests {
 
     #[test]
     fn two_readings_within_one_reconcile_count_once() {
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         let mut t = PauseTracker::default();
         assert!(!t.note_full("Cafe", true, t0));
         assert!(!t.note_full("Cafe", true, t0 + Duration::from_secs(1)));
@@ -2442,7 +2478,7 @@ mod tests {
 
     #[test]
     fn each_paused_connection_is_counted_on_its_own() {
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(5);
         let mut t = PauseTracker::default();
         assert!(!t.note_full("Cafe", true, t0));
         assert!(!t.note_full("Hotel", true, t0 + Duration::from_secs(60)), "Hotel's first check");
@@ -4097,9 +4133,8 @@ mod tests {
         *device.device.lock().unwrap() = vec![("wlp2s0", (2, 4))];
         e.lift_pause_when_online(script.to_str().unwrap(), &paused).await;
         assert!(!record.exists(), "one FULL check is not enough");
-        // The gap between counted checks is 20 s; backdate the first one.
-        e.pauses.lock().unwrap().full.get_mut("Cafe").unwrap().1 = Instant::now() - Duration::from_secs(60);
-        e.lift_pause_when_online(script.to_str().unwrap(), &paused).await;
+        // The gap between counted checks is 20 s.
+        e.lift_pause_at(script.to_str().unwrap(), &paused, since_boot() + Duration::from_secs(60)).await;
         assert_eq!(std::fs::read_to_string(&record).unwrap().trim(), "device reapply wlp2s0");
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
@@ -4708,17 +4743,71 @@ mod tests {
         let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, m| sink.lock().unwrap().push(format!("{ev}|{m}"))),
             probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1))]));
         let nmcli = nmcli.to_str().unwrap();
-        let start = Instant::now();
-        let paused = running_pauses(nmcli, e.probe.as_ref()).await;
-        for minute in 0..30 { e.lift_pause_at(nmcli, &paused, start + Duration::from_secs(60 * minute)).await; }
+        let start = Duration::from_secs(90);        // on a computer that has just been started
+        let paused = running_pauses(nmcli, e.probe.as_ref()).await.unwrap();
+        for minute in 0..29 { e.lift_pause_at(nmcli, &paused, start + Duration::from_secs(60 * minute)).await; }
         assert!(reapplied(&log).is_empty());
-        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT).await;
+        // The check after this one may come a minute later, and that is too late.
+        e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT - NEXT_CHECK).await;
         assert_eq!(reapplied(&log), ["device reapply wlp2s0"]);
         assert_eq!(*events.lock().unwrap(), ["paused-restored|The pause for the sign-in page has lasted 30 minutes, so encrypted DNS was turned back on for the connection \"Cafe\""]);
         // A new pause on the same network later has its own thirty minutes.
         e.lift_pause_at(nmcli, &BTreeMap::new(), start + PAUSE_LIMIT).await;
         e.lift_pause_at(nmcli, &paused, start + PAUSE_LIMIT + Duration::from_secs(60)).await;
         assert_eq!(reapplied(&log).len(), 1);
+    }
+
+    /// The words on the screen say 30 minutes, also when nizhod is started again meanwhile.
+    #[tokio::test]
+    async fn a_nizhod_that_starts_again_goes_on_counting_a_pause() {
+        let (nmcli, log) = pause_nmcli("again", "none");
+        let (nmcli, file) = (nmcli.to_str().unwrap(), log.with_file_name("pauses.toml"));
+        std::fs::write(&log, "").unwrap();
+        let run = |file: &Path| {
+            let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1))]));
+            e.pauses.lock().unwrap().file = Some(file.into());
+            e
+        };
+        // The clock is a number of the test: a computer that has just been started has no 20 minutes to go back.
+        let now = Duration::from_secs(50_000);
+        let began = |ago: u64| std::fs::write(&file, format!("\"it's \\\"open\\\" [x]\" = {}\n", now.as_secs() - ago)).unwrap();
+        let paused: BTreeMap<String, String> = [("it's \"open\" [x]".to_string(), "wlp2s0".to_string())].into();
+        // The first run writes the start down, the second reads it and leaves it as it is.
+        run(&file).lift_pause_at(nmcli, &paused, now).await;
+        let first = std::fs::read_to_string(&file).unwrap();
+        run(&file).lift_pause_at(nmcli, &paused, now + Duration::from_secs(5)).await;
+        assert_eq!((std::fs::read_to_string(&file).unwrap(), reapplied(&log).len()), (first, 0));
+        // It began 20 minutes ago: nine minutes later it is over. One of 40 seconds ago is not.
+        for (ago, times) in [(20 * 60, 1), (40, 1)] {
+            began(ago);
+            let e = run(&file);
+            e.lift_pause_at(nmcli, &paused, now).await;
+            assert_eq!(reapplied(&log).len(), if ago == 40 { 1 } else { 0 });
+            e.lift_pause_at(nmcli, &paused, now + Duration::from_secs(9 * 60)).await;
+            assert_eq!(reapplied(&log).len(), times);
+        }
+        // Over: the next pause there has its own thirty minutes, also after a restart.
+        run(&file).lift_pause_at(nmcli, &BTreeMap::new(), now).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        // Nothing to read, and nothing that can be written: it counts from now, as before.
+        for text in ["", "x", "Cafe = -5", "Cafe = 99999999999"] {
+            std::fs::write(&file, text).unwrap();
+            run(&file).lift_pause_at(nmcli, &paused, now).await;
+        }
+        // A time after now says nothing.
+        std::fs::write(&file, "\"it's \\\"open\\\" [x]\" = 40000\n").unwrap();
+        run(&file).lift_pause_at(nmcli, &paused, Duration::from_secs(90)).await;
+        run(Path::new("/proc/none/pauses")).lift_pause_at(nmcli, &paused, now).await;
+        assert_eq!(reapplied(&log).len(), 1);
+        let unit = include_str!("../../nizhod.service");
+        for line in ["RuntimeDirectory=nizhod", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=yes"] { assert!(unit.lines().any(|l| l == line), "{line}"); }
+        assert_eq!(Path::new(PAUSES).parent(), Some(Path::new("/run/nizhod")));
+    }
+
+    #[tokio::test]
+    async fn no_answer_from_networkmanager_is_not_the_end_of_a_pause() {
+        let e = paused_enforcer(probe(PAUSED_WIFI.to_vec(), vec![]));
+        assert_eq!(running_pauses("false", e.probe.as_ref()).await, None);
     }
 
     #[tokio::test]
@@ -4728,7 +4817,7 @@ mod tests {
         let e = DnsEnforcer::with_log_and_probe(&Config::default(), Arc::new(move |_, ev, m| sink.lock().unwrap().push(format!("{ev}|{m}"))),
             probe(PAUSED_WIFI.to_vec(), vec![("wlp2s0", (2, 1))]));
         let paused: BTreeMap<String, String> = [("Cafe".to_string(), "wlp2s0".to_string())].into();
-        let start = Instant::now();
+        let start = Duration::from_secs(90);
         for minute in [0, 30, 31, 32] { e.lift_pause_at("false", &paused, start + Duration::from_secs(60 * minute)).await; }
         let failed = "paused-restored|The pause for the sign-in page has lasted 30 minutes, but turning encrypted DNS back on for the connection \"Cafe\" failed";
         assert_eq!(*events.lock().unwrap(), [failed]);
@@ -4777,7 +4866,7 @@ mod tests {
 
     /// One check, `seconds` after the first: what is paused, then what was re-applied.
     async fn one_check(e: &DnsEnforcer, nmcli: &str) -> BTreeMap<String, String> {
-        let paused = running_pauses(nmcli, e.probe.as_ref()).await;
+        let paused = running_pauses(nmcli, e.probe.as_ref()).await.unwrap();
         e.lift_pause_when_online(nmcli, &paused).await;
         paused
     }
@@ -4860,6 +4949,8 @@ mod tests {
     #[test]
     fn every_check_ends_pauses_whatever_the_status() {
         let code = include_str!("dns.rs");
-        assert!(code.contains("\n        paused_links.extend(running_pauses(\"nmcli\", self.probe.as_ref()).await);\n        // Not a pause: the running connection is set to the server typed in there.\n        paused_links.retain(|_, dev| !self.typed_set.lock().unwrap_or_else(|p| p.into_inner()).contains_key(dev));\n        self.lift_pause_when_online(\"nmcli\", &paused_links).await;\n"));
+        // On the clock that goes on while the computer sleeps: the 30 minutes are the person's.
+        assert!(code.contains("\n        self.lift_pause_at(nmcli, paused, since_boot()).await;\n"));
+        assert!(code.contains("\n        let running = running_pauses(\"nmcli\", self.probe.as_ref()).await;\n        let known = running.is_some();\n        paused_links.extend(running.unwrap_or_default());\n        // Not a pause: the running connection is set to the server typed in there.\n        paused_links.retain(|_, dev| !self.typed_set.lock().unwrap_or_else(|p| p.into_inner()).contains_key(dev));\n        if known || !paused_links.is_empty() { self.lift_pause_when_online(\"nmcli\", &paused_links).await; }\n"));
     }
 }

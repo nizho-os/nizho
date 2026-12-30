@@ -26,6 +26,10 @@ LogsDirectory=nizho
 # What nizhod has to remember: record.toml (record.rs). Only root may read it.
 StateDirectory=nizhod
 StateDirectoryMode=0700
+# When a pause of encrypted DNS began (enforcers/dns.rs). Kept while nizhod starts again, gone after a restart of the computer.
+RuntimeDirectory=nizhod
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 ReadWritePaths=/etc/NetworkManager/conf.d /etc/systemd/resolved.conf.d /etc/sysctl.d
 # nizho-home-network check, run after firewalld was loaded again, keeps its files there. The folder has to be
 # there when the unit starts; users read it.

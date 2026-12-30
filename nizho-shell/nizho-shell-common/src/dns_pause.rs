@@ -2,10 +2,20 @@
 //! the privacy tray and by the first-apps window. nizhod turns it back on (`enforcers/dns.rs`).
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// The window owns this name on the session bus while it asks on its Wi-Fi page; the tray does
 /// not ask while the name has an owner.
 pub const ASKING_NAME: &str = "org.nizho.FirstApps.Wifi";
+
+/// The time since the computer started, sleep included: a pause goes on while the computer sleeps, and `Instant` stands
+/// still then. Where /proc cannot be read it counts from the first call, without sleep.
+pub fn since_boot() -> Duration {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    std::fs::read_to_string("/proc/uptime").ok()
+        .and_then(|text| Duration::try_from_secs_f64(text.split_whitespace().next()?.parse().ok()?).ok())
+        .unwrap_or_else(|| FIRST.get_or_init(Instant::now).elapsed())
+}
 
 /// Arguments for `nmcli` that switch encrypted DNS off on the running
 /// connection only. The saved profile is not touched, and the setting ends when
@@ -53,6 +63,13 @@ fn pause_with(nmcli: &str, iface: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_since_the_start_counts_sleep() {
+        // The first number of /proc/uptime includes sleep (proc_uptime(5)); Instant does not.
+        let kernel: f64 = std::fs::read_to_string("/proc/uptime").unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert!((since_boot().as_secs_f64() - kernel).abs() < 5.0);
+    }
 
     /// Only the interface that was named is changed, and a saved profile never is.
     #[test]
