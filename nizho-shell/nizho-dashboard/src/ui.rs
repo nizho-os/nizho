@@ -117,14 +117,20 @@ impl SettingRow {
         let state = gtk4::Label::new(Some("Checking…"));
         state.add_css_class("state");
         state.set_valign(gtk4::Align::Start);
-        state.set_width_chars(20);   // "Not recently checked" fits: the words beside it do not re-wrap when the state arrives
-        state.set_xalign(1.0);
+        // The pill behind the words (style.css) is as wide as the words and sits at the row's end.
+        state.set_halign(gtk4::Align::End);
+        // The room is kept by a label that is never shown: "Not recently checked" fits, so the words beside it do not
+        // re-wrap when the state arrives. The stack is as wide as its widest child.
+        let room = gtk4::Label::new(None);
+        room.add_css_class("state");
+        room.set_width_chars(20);
         // Until the first answer from nizhod the state is a quiet skeleton chip; both take the same room.
         let slot = gtk4::Stack::new();
         slot.set_hhomogeneous(true);
         slot.set_vhomogeneous(true);
         slot.set_valign(gtk4::Align::Start);
         slot.add_named(&state, Some("text"));
+        slot.add_named(&room, Some("room"));
         let chip = nizho_shell_common::motion::skeleton_block(84, 16);
         chip.set_halign(gtk4::Align::End);
         chip.set_valign(gtk4::Align::Center);
@@ -773,6 +779,41 @@ mod presentation_tests {
         let line = |open| firewall_words(&DashboardState { transfer_port: open, ..Default::default() });
         assert_eq!(line(false), nizho_shell_common::FIREWALL_WORDS);
         assert!(line(true).starts_with("Rejects connections from other computers, except one port that Phone Transfer has open now. At home"), "{}", line(true));
+    }
+
+    /// The pill behind a state is as wide as its words and sits at the row's end; the room for the longest words stays.
+    #[test]
+    #[ignore = "requires a display; run with xvfb-run and --ignored"]
+    fn the_pill_of_a_state_is_as_wide_as_its_words() {
+        adw::init().expect("GTK display for the row test");
+        load_css();
+        let list = gtk4::FlowBox::new();
+        let row = SettingRow::new(&list, "Encrypted DNS", "Looks up website names over an encrypted connection.");
+        let window = gtk4::Window::builder().default_width(900).default_height(300).child(&list).build();
+        window.present();
+        let settle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let mut rooms = Vec::new();
+        for st in [Row::Configured, Row::Paused, Row::Stale, Row::Missing] {
+            row.set(st);
+            settle();
+            let at = row.state.compute_bounds(&row.slot).expect("the state is in its slot");
+            // The words as drawn, and style.css's 10 px of padding on each side of them.
+            let words = row.state.layout().pixel_size().0;
+            assert!(words > 0 && (at.width().round() as i32 - words - 20).abs() <= 1, "{st:?}: the pill is {} wide, its words {words}", at.width());
+            assert_eq!((at.x() + at.width()).round() as i32, row.slot.width(), "{st:?}: at the end of the row");
+            rooms.push(row.slot.width());
+        }
+        row.set(Row::Configured);
+        settle();
+        assert!(rooms[0] > row.state.layout().pixel_size().0 + 20, "room for longer words than Configured is kept");
+        assert_eq!(rooms[..3], [rooms[0]; 3], "the words beside it do not wrap again when the state changes");
+        window.destroy();
     }
 
     #[test]
