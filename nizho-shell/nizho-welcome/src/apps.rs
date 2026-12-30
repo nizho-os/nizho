@@ -12,6 +12,8 @@ pub struct App {
     pub purpose: String,
     /// The first sentence about the app.
     pub about: String,
+    /// One more line under the first sentence, for the apps that need it.
+    pub note: Option<String>,
     /// The picture that ships with Nizho; None when the app has none.
     pub icon: Option<PathBuf>,
 }
@@ -43,6 +45,7 @@ fn load_from(dir: &Path) -> Option<Vec<App>> {
             name: listed["name"].as_str()?.into(),
             purpose: row["purpose"].as_str()?.into(),
             about: first_sentence(listed["about"].as_str()?),
+            note: row["note"].as_str().map(str::to_string),
             icon,
         })
     }).collect();
@@ -311,6 +314,8 @@ mod tests {
             assert!(a.about.ends_with('.') && !a.about.contains(". "), "{}: {}", a.id, a.about);
             assert!(a.icon.as_ref().is_some_and(|i| i.to_string_lossy().contains("/nizho/first-apps-icons/")), "{}", a.id);
         }
+        let noted: Vec<_> = apps.iter().filter_map(|a| a.note.as_deref().map(|n| (a.id.as_str(), n))).collect();
+        assert_eq!(noted, [("com.vscodium.codium", "For Node, Python or Rust: Settings, Developer tools.")]);
         assert_eq!(first_sentence("Vector drawing. Used in place of another."), "Vector drawing.");
         assert_eq!(load(&[PathBuf::from("/nowhere")]), None);
     }

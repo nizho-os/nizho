@@ -1016,7 +1016,7 @@ class FirstApps(unittest.TestCase):
         self.assertEqual([i for i in self.ORDER if i not in listed], [])
         banned = re.compile(r"full compatib|fully compatible|100%|drop-in|perfect|identical|exactly like|best |free of|secure|safe|private|protect", re.I)
         for a in first:
-            self.assertEqual(set(a), {"id", "purpose", "icon"})
+            self.assertEqual(set(a) - {"note"}, {"id", "purpose", "icon"})
             self.assertLessEqual(len(a["purpose"]), 15, a["id"])  # longer is cut off in the tile
             self.assertFalse(a["purpose"].endswith("."), a["id"])
             self.assertIsNone(banned.search(a["purpose"]), a["id"])
@@ -1030,6 +1030,13 @@ class FirstApps(unittest.TestCase):
             notice = f.read()
         self.assertNotIn("Shortwave", notice)
         self.assertIn("Xournal++", notice)
+
+    def test_under_vscodium_stands_where_the_languages_are(self):
+        noted = {a["id"]: a["note"] for a in self.read("first-apps.json") if "note" in a}
+        self.assertEqual(noted, {"com.vscodium.codium": "For Node, Python or Rust: Settings, Developer tools."})
+        # The page it names is one Settings has.
+        with open(os.path.join(HERE, "..", "nizho-shell", "nizho-settings", "src", "main.rs")) as f:
+            self.assertIn('Page { name: "Developer tools",', f.read())
 
     def test_every_icon_has_one_source_line_its_checksum_and_a_licence(self):
         icons = [a["icon"] for a in self.read("first-apps.json") if a["icon"]]

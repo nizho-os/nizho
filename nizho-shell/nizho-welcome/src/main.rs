@@ -185,6 +185,8 @@ struct Ui {
     picks: RefCell<apps::Picks>,
     lookup: lookup::Lookup,
     first: gtk4::Box,
+    /// The line under the first sentence; hidden for the apps that have none.
+    more: gtk4::Label,
     second: gtk4::Box,
     size_line: gtk4::Label,
     note_line: gtk4::Label,
@@ -253,6 +255,24 @@ impl Ui {
         });
         self.second.append(&link);
         self.second.append(&label(".", &["fa-body", "fa-quiet"]));
+    }
+
+    /// Shows or hides the third line. The room around the lines gives way to it, so the window
+    /// is as tall with it as without.
+    fn third_line(&self, text: Option<&str>) {
+        let (top, gap, bottom) = (self.l(15, 17), self.l(8, 9), self.l(16, 19));
+        let (top, gap, bottom) = match text {
+            None => (top, gap, bottom),
+            Some(_) => {
+                let left = (top + gap + bottom - self.l(20, 25) - 4).max(0);
+                (left / 2, 2, left - left / 2)
+            }
+        };
+        self.first.set_margin_top(top);
+        self.second.set_margin_top(gap);
+        self.second.set_margin_bottom(bottom);
+        self.more.set_label(text.unwrap_or_default());
+        self.more.set_visible(text.is_some());
     }
 
     /// What is left for the grid on a low screen, from the heights the rest really has.
@@ -337,6 +357,7 @@ impl Ui {
         empty(&self.first);
         empty(&self.second);
         self.second.set_spacing(self.l(18, 23));
+        let mut note = None;
         let all = self.all_have();
         let size = if picks.all().is_empty() { Size::Nothing } else { found.size };
         let trouble = match size {
@@ -364,12 +385,14 @@ impl Ui {
                 let about = wrapping(&app.about, &["fa-body", "fa-quiet"]);
                 about.set_margin_start(self.l(10, 10));
                 self.first.append(&about);
+                note = app.note.as_deref();
                 match found.reach.get(&app.id) {
                     None => self.second.append(&wrapping(apps::LOOKING_REACH, &["fa-body", "fa-quiet"])),
                     Some(text) => self.reach_line(apps::reach_of(text.as_deref())),
                 }
             }
         }
+        self.third_line(note);
         let (first, note) = apps::foot_words(size);
         self.size_line.set_label(&first);
         self.note_line.set_label(match () {
@@ -723,6 +746,13 @@ fn build_ui(app: &adw::Application) {
     let line = l(20, 25);
     let first = row(0, line);
     first.set_margin_top(l(15, 17));
+    let more = wrapping("", &["fa-body", "fa-quiet"]);
+    more.set_height_request(line);
+    more.set_margin_top(2);
+    more.set_margin_start(40);
+    more.set_margin_end(40);
+    more.set_visible(false);
+    more.set_widget_name("more");
     let second = row(l(18, 23), line);
     second.set_margin_top(l(8, 9));
     second.set_margin_bottom(l(16, 19));
@@ -776,6 +806,7 @@ fn build_ui(app: &adw::Application) {
         picks: Default::default(),
         lookup: Default::default(),
         first: first.clone(),
+        more: more.clone(),
         second: second.clone(),
         size_line: size_line.clone(),
         note_line: note_line.clone(),
@@ -801,6 +832,7 @@ fn build_ui(app: &adw::Application) {
         lower.append(&above);
     }
     lower.append(&first);
+    lower.append(&more);
     lower.append(&second);
 
     foot.set_margin_start(40);
