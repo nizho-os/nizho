@@ -1,5 +1,5 @@
 //! What is set now, at the end of a row that opens one of Plasma's own pages: the language, the time zone, the
-//! account, the browser, when the screen locks, the keyboard. Each is read away from the window's thread when its
+//! account, the browser, when the screen locks, the keyboard, the font. Each is read away from the window's thread when its
 //! row comes on screen and again when the window comes back to the front. What cannot be read, or has no plain
 //! name, leaves the row without a value.
 
@@ -23,6 +23,7 @@ pub enum What {
     Browser,
     ScreenLock,
     Keyboard,
+    Font,
 }
 
 impl What {
@@ -35,6 +36,7 @@ impl What {
             "kcm_componentchooser" => What::Browser,
             "kcm_screenlocker" => What::ScreenLock,
             "kcm_keyboard" => What::Keyboard,
+            "kcm_fonts" => What::Font,
             _ => return None,
         })
     }
@@ -58,6 +60,7 @@ impl What {
                 let own = std::fs::read_to_string(conf.join("kxkbrc")).ok()?;
                 keyboard(&own, &std::fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").ok()?)
             }
+            What::Font => font(&std::fs::read_to_string(conf.join("kdeglobals")).ok()?),
         }?;
         let said = nizho_shell_common::plain_text(&said).trim().to_string();
         (!said.is_empty()).then_some(said)
@@ -135,6 +138,13 @@ fn lock(minutes: Option<f64>) -> String {
         Some(m) if m < 1.0 => format!("After {} s", (m * 60.0).round()),
         Some(m) => format!("After {} min", (m * 10.0).round() / 10.0),
     }
+}
+
+/// "Inter, 10 pt", from the way Qt writes a font: name, size and more, with commas.
+fn font(globals: &str) -> Option<String> {
+    let mut parts = typing::ini(globals, "General", "font")?.split(',').map(str::trim);
+    let (name, size) = (parts.next().filter(|n| !n.is_empty())?, parts.next()?);
+    size.parse::<f64>().ok().filter(|s| *s > 0.0).map(|_| format!("{name}, {size} pt"))
 }
 
 /// The layouts set in Plasma, by the names in the system's own list. A keyboard that Plasma was not told about
@@ -217,6 +227,15 @@ pub fn label(what: What, row: &'static str) -> gtk4::Box {
 mod tests {
     use super::*;
     use crate::parts;
+
+    #[test]
+    fn the_font_is_told_with_its_size_only_when_both_are_there() {
+        assert_eq!(font("[General]\nfont=Inter,10,-1,5,50,0,0,0,0,0\n").as_deref(), Some("Inter, 10 pt"));
+        assert_eq!(font("[General]\nfont=Noto Sans,12.5,-1,5,400\n").as_deref(), Some("Noto Sans, 12.5 pt"));
+        for text in ["", "[General]\n", "[General]\nfont=Inter\n", "[General]\nfont=,10\n", "[General]\nfont=Inter,-1,14\n", "[Other]\nfont=Inter,10\n"] {
+            assert_eq!(font(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn the_language_is_named_and_a_code_nobody_named_shows_nothing() {

@@ -41,9 +41,9 @@ FOREIGN_PROGRAMS = {
 }
 # Plasma's settings pages. Each was found among the modules of an installed Plasma 6.
 MODULES = {
-    "kcm_clock", "kcm_componentchooser", "kcm_keyboard", "kcm_keys", "kcm_kscreen", "kcm_mouse", "kcm_networkmanagement",
-    "kcm_powerdevilprofilesconfig", "kcm_printer_manager", "kcm_regionandlang", "kcm_screenlocker", "kcm_sddm",
-    "kcm_touchpad", "kcm_users",
+    "kcm_access", "kcm_autostart", "kcm_clock", "kcm_componentchooser", "kcm_fonts", "kcm_keyboard", "kcm_keys", "kcm_kscreen",
+    "kcm_mouse", "kcm_networkmanagement", "kcm_notifications", "kcm_powerdevilprofilesconfig", "kcm_printer_manager",
+    "kcm_regionandlang", "kcm_screenlocker", "kcm_sddm", "kcm_touchpad", "kcm_users",
 }
 # D-Bus names of others, as the code writes them.
 FOREIGN_BUS = {

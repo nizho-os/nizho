@@ -1,4 +1,4 @@
-//! Devices: rows that open Plasma's own settings for screens, keyboards, mice and printers. The
+//! Devices: rows that open Plasma's own settings for screens, keyboards, mice, printers and accessibility. The
 //! touchpad has a page of its own (touchpad.rs).
 //!
 //! Each row names a Plasma settings module. A row is shown only when that module is installed,
@@ -35,6 +35,20 @@ pub const DEVICES: &[Device] = &[
         module: "kcm_printer_manager",
         title: "Printers",
         icon: "printer",
+    },
+    Device {
+        module: "kcm_access",
+        title: "Accessibility",
+        icon: "person-simple-circle",
+    },
+];
+
+/// On the Appearance page, under Light or dark and the accent.
+pub const LOOK: &[Device] = &[
+    Device {
+        module: "kcm_fonts",
+        title: "Fonts and text size",
+        icon: "",
     },
 ];
 
@@ -165,7 +179,7 @@ mod tests {
 
     #[test]
     fn every_row_opens_a_plasma_module() {
-        for d in DEVICES {
+        for d in DEVICES.iter().chain(LOOK) {
             assert!(d.module.starts_with("kcm_"), "{}", d.module);
             assert!(!d.title.is_empty());
         }

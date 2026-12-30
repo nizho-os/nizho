@@ -1350,7 +1350,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/hicolor/scalable/actions");
         for n in ["wifi-high", "wifi-medium", "wifi-low", "lock-simple", "broadcast", "plus", "qr-code", "check", "caret-right",
                   "dots-three", "wifi-slash", "wifi-x", "computer-tower", "device-mobile", "warning-circle", "bluetooth",
-                  "speaker-high", "music-note", "arrow-square-out", "book-open", "chat-circle", "heartbeat", "palette", "devices", "hand-swipe-right", "arrows-clockwise", "speaker-x", "caret-up", "microphone-slash", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
+                  "speaker-high", "music-note", "arrow-square-out", "person-simple-circle", "book-open", "chat-circle", "heartbeat", "palette", "devices", "hand-swipe-right", "arrows-clockwise", "speaker-x", "caret-up", "microphone-slash", "globe-hemisphere-west", "laptop", "clock-counter-clockwise",
                   "browser", "wall", "app-window", "caret-left", "keyboard", "copy", "eye", "eye-slash", "headphones", "headset", "microphone", "monitor", "shield-check", "caret-down", "hand-swipe-right"] {
             assert!(dir.join(format!("nizho-{n}-symbolic.svg")).is_file(), "{n}");
         }

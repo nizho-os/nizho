@@ -61,6 +61,8 @@ mod typing;
 mod wallpaper_now;
 mod wifi;
 #[cfg(test)]
+mod words;
+#[cfg(test)]
 #[path = "../examples/fake/mod.rs"]
 mod fake;
 #[cfg(test)]
@@ -87,20 +89,20 @@ struct Page {
 
 const PAGES: &[Page] = &[
     Page { name: "Overview", icon: "nizho-house-symbolic", keywords: "overview summary status dashboard storage disk space free", group_start: false },
-    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password", group_start: true },
-    Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller", group_start: false },
-    Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test", group_start: false },
-    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link", group_start: false },
-    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock screen saver screensaver", group_start: true },
-    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing", group_start: false },
-    Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak", group_start: false },
+    Page { name: "Wi-Fi", icon: "nizho-wifi-high-symbolic", keywords: "wifi wi-fi wireless network internet vpn ethernet connection cable lan share qr code home address hidden password connect join forget saved networks router ip", group_start: true },
+    Page { name: "Bluetooth", icon: "nizho-bluetooth-symbolic", keywords: "bluetooth pair pairing headphones headset earbuds speaker controller earphones connect", group_start: false },
+    Page { name: "Sound", icon: "nizho-speaker-high-symbolic", keywords: "sound audio volume speaker speakers headphones headset microphone mic mute output input music loud test earphones", group_start: false },
+    Page { name: "Devices", icon: "nizho-devices-symbolic", keywords: "display screen monitor keyboard typing layout language tamil hindi indian தமிழ் हिन्दी हिंदी input resolution scale refresh gestures swipe fingers printer printers mouse touchpad pointer scroll scrolling natural speed tap tapping click phone kde connect link second external multiple monitors projector hdmi mirror duplicate extend arrange size brightness rotate rotation orientation hdr hz rate scaling hidpi trackpad cursor acceleration lefthanded capslock numlock repeat accessibility zoom magnifier reader sticky slow keys colorblind colourblind invert", group_start: false },
+    Page { name: "Appearance", icon: "nizho-palette-symbolic", keywords: "look light dark accent colour color wallpaper theme motion night background picture photo ribbon animations evening warm dock screen saver screensaver mode lock font fonts text size bigger larger letters monospace taskbar", group_start: true },
+    Page { name: "Desktop", icon: "nizho-squares-four-symbolic", keywords: "camera microphone dots tray wheel format helpers show stuck browsers top bar convert edit programs notices crest playing clipboard shortcut shortcuts keyboard hotkey hotkeys keybindings keys tile tiling snap windows", group_start: false },
+    Page { name: "Privacy", icon: "nizho-shield-check-symbolic", keywords: "dashboard permissions apps security tracking dns lookups firewall mac hostname ipv6 sandbox activity log browser firefox hardware flatpak webcam camera microphone access open ports address", group_start: false },
     Page { name: "Backup", icon: "nizho-hard-drives-symbolic", keywords: "restore files recovery copy drive external usb key schedule", group_start: false },
     Page { name: "Meeting mode", icon: meeting::ICON, keywords: "meeting call focus do not disturb dnd notifications presentation screen sleep idle quiet", group_start: false },
-    Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback automatic restart previous", group_start: true },
-    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power saver charger", group_start: false },
-    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in time zone date clock language region format user users account password default apps browser sleep lid power suspend help report problem bug issue support docs health memory temperature processor cpu", group_start: false },
-    Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit developer vscode vs python node java rust go containers toolbox hub email", group_start: false },
-    Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc logs tpm troubleshooting", group_start: false },
+    Page { name: "Updates", icon: "nizho-arrows-clockwise-symbolic", keywords: "update upgrade version rollback automatic restart previous windowsupdate", group_start: true },
+    Page { name: "Battery", icon: "nizho-battery-high-symbolic", keywords: "charge charging limit laptop power saver charger health wear", group_start: false },
+    Page { name: "General", icon: "nizho-gear-six-symbolic", keywords: "login lock screen computer name about sign-in time zone date clock language region format user users account password default apps browser sleep lid power suspend help report problem bug issue support docs health memory temperature processor cpu notifications alerts popups startup autostart fingerprint profile picture avatar photo locale formats email timeout button performance mode ram kernel", group_start: false },
+    Page { name: "Developer tools", icon: "nizho-code-symbolic", keywords: "terminal git vara code commit developer vscode vs python node java rust go containers toolbox hub email npm", group_start: false },
+    Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc logs tpm troubleshooting journal kernel secure boot uefi", group_start: false },
 ];
 
 /// What the pages keep closed: the row that opens it, and words people type that stand only behind it.
@@ -128,21 +130,41 @@ const FOLDED: &[(&str, &str, &str)] = &[
     ("General", "When your password is still asked", "wallet"),
 ];
 
-/// A search of four letters or more also finds what a page keeps closed: a part of the row's name, or one of its words.
+/// A search of four letters or more also finds what a page keeps closed: words of the row's name, or one of its own.
 fn folded_matches(page: &str, query: &str) -> bool {
     let query = query.replace('\'', "’");
     query.chars().count() > 3 && FOLDED.iter().any(|(on, title, words)| *on == page
-        && (title.to_lowercase().contains(&query) || words.split(' ').any(|w| w.starts_with(&query))))
+        && (format!(" {}", title.to_lowercase()).contains(&format!(" {query}")) || words.split(' ').any(|w| w.starts_with(&query))))
+}
+
+/// Words around what is looked for: "change my wallpaper", "display settings".
+const ASIDE: [&str; 14] = ["a", "an", "the", "my", "how", "to", "do", "i", "and", "add", "change", "turn", "on", "off"];
+
+/// The words of a search that say what is looked for; all of them when nothing else is typed. "settings" counts
+/// from its third letter, so the list does not go empty while it is typed.
+fn asked(query: &str) -> Vec<&str> {
+    let words: Vec<&str> = query.split_whitespace().map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation())).filter(|w| !w.is_empty()).collect();
+    let left: Vec<&str> = words.iter().copied().filter(|w| !ASIDE.contains(w) && !(w.len() > 2 && "settings".starts_with(w))).collect();
+    if left.is_empty() { words } else { left }
 }
 
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
-/// or in one of its keywords, so "time zone" and "default apps" find their page. One or two letters
-/// count only at the start of a keyword, or "wi" would find "swipe". Empty matches all.
+/// or in one of its keywords, so "time zone" and "default apps" find their page. Up to four letters
+/// count only at the start of a keyword, or "wi" would find "swipe" and "ram" the programs. A word
+/// typed as two ("touch pad", "wi fi") counts, and one with an s more than the keyword. Empty matches all.
 fn page_matches(page: &Page, query: &str) -> bool {
     let name = page.name.to_lowercase();
+    // Battery has a choice about it only on a computer whose screen can go lower.
+    let rate = if page.name == "Battery" && screen_rate::there() { "refresh rate hz" } else { "" };
+    let keywords = || page.keywords.split_whitespace().chain(rate.split_whitespace());
+    let has = |w: &str| keywords().any(|k| k.starts_with(w) || (w.chars().count() > 4 && k.contains(w)));
+    let known = |w: &str| has(w) || (w.len() > 4 && w.strip_suffix('s').is_some_and(|one| keywords().any(|k| k == one)));
+    let joined: String = query.split([' ', '-']).collect();
+    let words = asked(query);
     name.contains(query)
         || folded_matches(page.name, query)
-        || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.starts_with(w) || (w.chars().count() > 2 && k.contains(w))))
+        || (joined.chars().count() > 3 && known(&joined))
+        || (!words.is_empty() && words.iter().all(|w| name.contains(w) || known(w) || known(&w.replace('-', ""))))
 }
 
 /// No page matches what is typed.
@@ -272,11 +294,15 @@ fn build_ui(app: &adw::Application) {
         sidebar_list.set_filter_func(move |row| page_matches(pages[row.index() as usize], &query.borrow()));
     }
     {
-        let (query, list, pages, bar) = (query.clone(), sidebar_list.clone(), pages.clone(), bar.clone());
-        search.connect_changed(move |e| {
-            *query.borrow_mut() = e.text().trim().to_lowercase();
+        let (asked_for, query, list, pages, bar) = (query.clone(), query.clone(), sidebar_list.clone(), pages.clone(), bar.clone());
+        let again = std::rc::Rc::new(move || {
             list.invalidate_filter();
             bar.say_nothing_found(nothing_matches(&pages, &query.borrow()));
+        });
+        if battery { let again = again.clone(); screen_rate::learn(move || again()); }
+        search.connect_changed(move |e| {
+            *asked_for.borrow_mut() = e.text().trim().to_lowercase();
+            again();
         });
     }
     {
@@ -1022,6 +1048,10 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     select_current();
     accent_row.add_suffix(&swatch_box);
     theme_group.add(&accent_row);
+    let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
+    for page in devices::available(devices::LOOK, |m| devices::module_installed(m, &dirs)) {
+        theme_group.add(&plasma_row(page));
+    }
     for (name, btn) in &swatches {
         let name: &'static str = name;
         let wp = wp_row.clone();
@@ -2868,7 +2898,7 @@ mod sidebar_tests {
 
     #[test]
     fn search_matches_names_and_keywords() {
-        assert_eq!(hits("wi"), ["Wi-Fi"]);
+        assert_eq!(hits("wi"), ["Wi-Fi", "Desktop", "Updates"], "windows too, but no swipe");
         assert_eq!(hits("vpn"), ["Wi-Fi"]);
         assert_eq!(hits("dns"), ["Privacy"]);
         assert_eq!(hits("pair"), ["Bluetooth"]);
@@ -2928,6 +2958,54 @@ mod sidebar_tests {
     }
 
     #[test]
+    fn the_screen_rate_is_found_on_battery_only_where_it_can_be_chosen() {
+        assert_eq!((hits("refresh rate"), hits("hz")), (vec!["Devices"], vec!["Devices"]));
+        screen_rate::set_there(true);
+        assert_eq!((hits("refresh rate"), hits("hz")), (vec!["Devices", "Battery"], vec!["Devices", "Battery"]));
+        screen_rate::set_there(false);
+        assert_eq!(hits("refresh rate"), ["Devices"]);
+        let code = include_str!("screen_rate.rs");
+        assert_eq!(code.matches("set_there(").count(), 3, "the service's answer, at the start and on the page");
+        assert!(code.contains("group.set_visible(available);\n                set_there(available);"));
+        assert!(include_str!("main.rs").contains("if battery { let again = again.clone(); screen_rate::learn(move || again()); }"));
+    }
+
+    /// The whole list: each word finds the pages where the thing can be done, and no other.
+    #[test]
+    fn what_three_people_type_finds_the_right_pages() {
+        let lists = [words::STUDENT, words::FROM_WINDOWS, words::DEVELOPER];
+        let wrong: Vec<_> = lists.into_iter().flatten().filter(|(word, want)| hits(word).join(", ") != *want).map(|(word, want)| (word, want, hits(word))).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The list never goes empty on the way to a word it finds, once four letters stand there.
+    #[test]
+    fn a_half_typed_word_finds_what_the_whole_word_finds() {
+        for (word, want) in [words::STUDENT, words::FROM_WINDOWS, words::DEVELOPER].into_iter().flatten().filter(|(_, want)| !want.is_empty()) {
+            let letters: Vec<char> = word.chars().collect();
+            for n in 4..letters.len() {
+                let half: String = letters[..n].iter().collect();
+                let found = hits(half.trim());
+                // "Settings", "change" and the like say nothing alone.
+                if asked(half.trim()).iter().all(|w| ASIDE.contains(w) || "change".starts_with(w)) { continue; }
+                assert!(want.split(", ").any(|p| found.contains(&p)), "{half} of {word}: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_words_hyphens_and_split_words_do_not_hide_a_page() {
+        for (typed, page) in [("how do i change my wallpaper", "Appearance"), ("wallpaper settings", "Appearance"), ("wallpaper sett", "Appearance"), ("dark  mode", "Appearance"),
+                              ("add printer", "Devices"), ("touch pad", "Devices"), ("left-handed", "Devices"), ("turn off bluetooth", "Bluetooth"), ("blue tooth", "Bluetooth"),
+                              ("wi fi", "Wi-Fi"), ("wi-fi?", "Wi-Fi"), ("start-up", "General"), ("accounts", "General")] {
+            assert_eq!(hits(typed), [page], "{typed}");
+        }
+        for typed in ["?", "- -", "settings", "\u{0baa}\u{0baf}\u{0ba9}\u{0bcd}"] { assert!(hits(typed).is_empty(), "{typed}"); }
+        assert_eq!(hits("lock"), ["Appearance", "General"], "not what a network blocks");
+        assert_eq!(hits("port"), ["Privacy"], "not the support");
+    }
+
+    #[test]
     fn the_words_people_type_find_their_page() {
         for (word, page) in [("internet", "Wi-Fi"), ("qr code", "Wi-Fi"), ("cable", "Wi-Fi"), ("earbuds", "Bluetooth"), ("kde connect", "Devices"), ("music", "Sound"), ("resolution", "Devices"),
                              ("background", "Appearance"), ("dock", "Appearance"), ("screen saver", "Appearance"), ("screensaver", "Appearance"), ("convert", "Desktop"), ("firefox", "Privacy"), ("usb", "Backup"),
@@ -2963,9 +3041,10 @@ mod sidebar_tests {
 
     #[test]
     fn keyboard_words_find_the_page_with_the_keyboard_row() {
-        for q in ["keyboard", "typing", "layout"] {
+        for q in ["typing", "layout"] {
             assert_eq!(hits(q), ["Devices"], "{q}");
         }
+        assert_eq!(hits("keyboard"), ["Devices", "Desktop"], "the keyboard, and its shortcuts");
         // General's "Language and region" row is about the desktop's language.
         assert_eq!(hits("language"), ["Devices", "General"]);
     }

@@ -27,6 +27,16 @@ pub const ACCOUNTS_AND_APPS: &[Device] = &[
         title: "Default apps",
         icon: "",
     },
+    Device {
+        module: "kcm_notifications",
+        title: "Notifications",
+        icon: "",
+    },
+    Device {
+        module: "kcm_autostart",
+        title: "Startup apps",
+        icon: "",
+    },
 ];
 
 pub const SCREEN_AND_POWER: &[Device] = &[

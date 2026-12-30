@@ -47,6 +47,26 @@ async fn call(method: &str, args: Option<glib::Variant>) -> Result<glib::Variant
     ).await
 }
 
+thread_local! { static THERE: Cell<bool> = const { Cell::new(false) }; }
+
+/// Whether the group is on the page, as far as the service has answered: the search finds it only then.
+pub fn there() -> bool {
+    THERE.get()
+}
+
+pub fn set_there(there: bool) {
+    THERE.set(there);
+}
+
+/// Asks the service once, so that the search knows before the page was opened. `then` runs when the group is there.
+pub fn learn(then: impl FnOnce() + 'static) {
+    glib::spawn_future_local(async move {
+        let there = call("ScreenRate", None).await.ok().and_then(|v| v.get::<(bool, String, String)>()).is_some_and(|s| s.0);
+        set_there(there);
+        if there { then(); }
+    });
+}
+
 /// Adds the group to the page and keeps it current while the page is shown.
 pub fn add(page: &crate::columns::Columns) {
     let mut rows = Vec::new();
@@ -94,6 +114,7 @@ pub fn add(page: &crate::columns::Columns) {
                     failed.append(&parts::problem(ERROR_TITLE, Some(error_line(&choice))));
                 }
                 group.set_visible(available);
+                set_there(available);
             });
         })
     };

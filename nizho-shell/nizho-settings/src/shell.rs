@@ -264,7 +264,7 @@ mod tests {
         // Sound.
         opens(&shell, "Sound", "Sound");
         assert_eq!(found("volume"), ["Sound"]);
-        assert_eq!(found("microphone"), ["Sound", "Desktop"]);
+        assert_eq!(found("microphone"), ["Sound", "Desktop", "Privacy"]);
         // Privacy, and the parts of it that other programs link to.
         opens(&shell, "Privacy", "Privacy");
         assert_eq!(found("privacy"), ["Privacy"]);
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(found("permissions"), ["Privacy"]);
         // Health, inside General.
         opens(&shell, "General/health", "Health");
-        assert_eq!(found("health"), ["General"]);
+        assert_eq!(found("health"), ["Battery", "General"]);
         assert_eq!(found("temperature"), ["General"]);
         // Touchpad, inside Devices.
         opens(&shell, "Devices/touchpad", "Touchpad");
