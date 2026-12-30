@@ -128,6 +128,41 @@ function singleOut(states) {
     return out >= 0 && states[out] === NOT_SET ? ROWS[out].title : ""
 }
 
+// Without internet (Internet.qml's `kind`) nizhod cannot check encrypted DNS: that is no fault. Neither is a DNS server
+// that cannot be reached before the person has signed in to the network. `dns` is nizhod's DnsStatus.
+function dnsWaits(kind, dns) { return kind !== "" && dns === "Offline" || kind === "sign-in" && dns === "ServerUnreachable" }
+// The states without what only the missing internet takes away. What is still out is out by itself.
+function judged(states, kind, dns) {
+    if (kind === "") return states
+    return states.map(function (s, i) {
+        return s === VPN_DNS || s === NO_TEMPORARY || ROWS[i].id === "dns" && dnsWaits(kind, dns) ? CONFIGURED : s
+    })
+}
+// What the pill says about the network instead of the settings; "" when a setting is out, which comes first.
+function netWords(states, kind, dns) {
+    if (kind === "" || judged(states, kind, dns).some(function (s) { return s !== CONFIGURED && !hasRing(s) })) return ""
+    return kind === "sign-in" ? "Sign-in needed" : "No internet"
+}
+// Why, in the open pill. "Offline" is all three: no internet, a sign-in page nobody has seen yet, or a
+// network that blocks our DNS server.
+function netNote(kind, dns) {
+    var waits = dnsWaits(kind, dns)
+    return kind === "no-network" ? "This computer is not connected to a network."
+         : kind === "no-internet" ? "This network has no internet, needs a sign-in page, or blocks the DNS server Nizho uses. Encrypted DNS can't be checked."
+         : kind === "sign-in" ? "This network wants you to sign in on a web page." + (waits ? " Until then encrypted DNS can't be checked." : "")
+         : ""
+}
+// The settings beside that: "The other 5 settings are in place.", "Of the 6 settings, 5 are in place, 1 changed."
+function restWords(states, kind, dns) {
+    var waits = dnsWaits(kind, dns)
+    var rest = states.filter(function (s, i) { return !(waits && ROWS[i].id === "dns") })
+    var n = count(rest, function (s) { return s === CONFIGURED })
+    if (n === rest.length) return (waits ? "The other " : "All ") + n + " settings are in place."
+    var changed = count(rest, isChanged), decide = count(rest, function (s) { return s === MISSING })
+    return "Of the " + (waits ? "other " : "") + rest.length + " settings, " + n + (n === 1 ? " is" : " are") + " in place"
+         + (changed ? ", " + changed + " changed" : "") + (decide ? ", " + decide + " to decide" : "") + "."
+}
+
 // busctl --json=short prints one {"type":..,"data":..} document per property, in the order asked.
 function parse(output, props) {
     var lines = String(output).split("\n").filter(function (l) { return l.trim().length > 0 })

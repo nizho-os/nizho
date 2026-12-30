@@ -43,7 +43,7 @@ class Recheck(unittest.TestCase):
         return log.read_text().splitlines() if log.exists() else []
 
     def test_a_connection_that_comes_up_or_goes_asks(self):
-        for action in ("pre-up", "pre-down", "vpn-pre-up", "dhcp4-change", "dhcp6-change", "connectivity-change",
+        for action in ("pre-up", "pre-down", "vpn-pre-up", "dhcp4-change", "dhcp6-change",
                        "reapply", "hostname", ""):
             self.assertEqual(self.run_script("wlan0", action).returncode, 0, action)
         self.assertEqual(self.run_script().returncode, 0)
@@ -58,6 +58,10 @@ class Recheck(unittest.TestCase):
     def test_a_dns_change_asks_and_names_no_card(self):
         """NetworkManager then gives the resolver what a network announced again, and the VPN's link its old setting."""
         self.assertEqual(self.run_script("", "dns-change").returncode, 0)
+        self.assertEqual(self.calls(), [CALL])
+
+    def test_the_internet_that_comes_or_goes_asks_and_names_no_card(self):
+        self.assertEqual(self.run_script("", "connectivity-change", CONNECTIVITY_STATE="LIMITED").returncode, 0)
         self.assertEqual(self.calls(), [CALL])
 
     def test_nothing_the_network_says_is_passed_on(self):

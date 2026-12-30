@@ -37,6 +37,52 @@ TestCase {
         off[0] = Rows.stateOf("dns", "Offline")
         compare(Rows.singleOut(off), "")
     }
+    // The states of the six rows with this DNS value; `out` are rows that need attention.
+    function rows(dns, out) {
+        return Rows.ROWS.map(function (r, i) { return i === 0 ? Rows.stateOf("dns", dns) : (out || []).indexOf(r.id) >= 0 ? Rows.NOT_SET : Rows.CONFIGURED })
+    }
+    function test_no_internet_is_said_and_a_fault_comes_first_data() {
+        var no = "No internet", sign = "Sign-in needed"
+        return [
+            // [NetworkManager, nizhod's DNS, rows out, the pill's words about the network, the row it names]
+            ["", "Encrypted", [], "", ""], ["", "Offline", [], "", ""], ["", "Encrypted", ["firewall"], "", "Firewall"],
+            ["no-internet", "Offline", [], no, ""], ["no-network", "Encrypted", [], no, ""], ["no-network", "Offline", [], no, ""],
+            ["no-network", "VpnDns", [], no, ""], ["no-network", "ForcedPlaintext", [], no, ""],
+            ["sign-in", "Encrypted", [], sign, ""], ["sign-in", "Offline", [], sign, ""], ["sign-in", "ServerUnreachable", [], sign, ""],
+            ["sign-in", "VpnDns", [], sign, ""],
+            ["no-internet", "Offline", ["firewall"], "", "Firewall"], ["no-network", "Encrypted", ["mac"], "", "MAC randomization"],
+            ["sign-in", "ServerUnreachable", ["sandbox"], "", "Browser sandbox"], ["no-network", "VpnDns", ["firewall"], "", "Firewall"],
+            ["no-internet", "Offline", ["firewall", "mac"], "", ""],
+            // A DNS fault of its own is never hidden.
+            ["", "ServerUnreachable", [], "", "Encrypted DNS (DoT)"], ["no-network", "ServerUnreachable", [], "", "Encrypted DNS (DoT)"],
+            ["no-network", "Plaintext", [], "", "Encrypted DNS (DoT)"], ["sign-in", "PausedForSignIn", [], "", "Encrypted DNS (DoT)"],
+            ["sign-in", "Degraded", [], "", "Encrypted DNS (DoT)"], ["no-network", "Error", [], "", ""], ["sign-in", "new word", [], "", ""]
+        ].map(function (c) { return { tag: c[0] + ", " + c[1] + ", " + c[2], kind: c[0], dns: c[1], out: c[2], words: c[3], named: c[4] } })
+    }
+    function test_no_internet_is_said_and_a_fault_comes_first(c) {
+        var st = rows(c.dns, c.out)
+        compare(Rows.netWords(st, c.kind, c.dns), c.words)
+        compare(Rows.singleOut(Rows.judged(st, c.kind, c.dns)), c.named)
+    }
+    function test_no_temporary_address_and_a_choice_are_no_fault_without_a_network() {
+        var st = rows("Offline")
+        st[3] = Rows.NO_TEMPORARY; st[2] = Rows.CHANGED; st[1] = Rows.MISSING
+        compare(Rows.netWords(st, "no-internet", "Offline"), "No internet")
+        compare(Rows.restWords(st, "no-internet", "Offline"), "Of the other 5 settings, 2 are in place, 1 changed, 1 to decide.")
+        st[5] = Rows.NOT_SET
+        compare(Rows.netWords(st, "no-internet", "Offline"), "")
+        compare(Rows.netWords(Rows.ROWS.map(function () { return "Not recently checked" }), "no-network", ""), "")
+    }
+    function test_the_open_pill_says_what_is_in_place_without_internet() {
+        compare(Rows.netNote("", "Offline"), "")
+        compare(Rows.netNote("no-network", "Encrypted"), "This computer is not connected to a network.")
+        compare(Rows.netNote("no-internet", "Offline"), "This network has no internet, needs a sign-in page, or blocks the DNS server Nizho uses. Encrypted DNS can't be checked.")
+        compare(Rows.netNote("sign-in", "Encrypted"), "This network wants you to sign in on a web page.")
+        compare(Rows.netNote("sign-in", "ServerUnreachable"), "This network wants you to sign in on a web page. Until then encrypted DNS can't be checked.")
+        compare(Rows.restWords(rows("Offline"), "no-internet", "Offline"), "The other 5 settings are in place.")
+        compare(Rows.restWords(rows("Encrypted"), "no-network", "Encrypted"), "All 6 settings are in place.")
+        compare(Rows.restWords(rows("ForcedPlaintext"), "no-network", "ForcedPlaintext"), "Of the 6 settings, 5 are in place, 1 changed.")
+    }
     function test_unclear_or_stale_is_not_named() {
         var st = all(Rows.CONFIGURED)
         st[5] = Rows.UNAVAILABLE

@@ -1,7 +1,8 @@
 /*
     The status pill: how many of nizhod's six privacy settings it last confirmed. Green only when all six are
     confirmed and the check is fresh (under 90 seconds old). Amber when some are not. Grey when nizhod cannot be
-    read or its check is stale. It never says a system is secure or verified, only what was checked.
+    read or its check is stale, and when there is no internet or a sign-in page waits: then it says that, as long as
+    no setting needs attention. It never says a system is secure or verified, only what was checked.
 
     Clicking the pill opens a small panel with the same count, one segment and one row per setting, and a
     button to the Privacy Dashboard (design 2026-11-11).
@@ -55,21 +56,35 @@ PlasmoidItem {
         if (stale) return "Not recently checked"
         return R.stateWith(r, values[r.prop], choices)
     })
-    readonly property string singleOut: R.singleOut(states)
+    // What NetworkManager says about the internet. Said only beside a fresh check of the settings.
+    Internet {
+        id: internet
+        dns: root.values ? String(root.values.DnsStatus) : ""
+        onLook: root.readNizhod()
+    }
+    readonly property string net: stale ? "" : internet.kind
+    readonly property string netWords: R.netWords(states, net, internet.dns)
+    readonly property string singleOut: R.singleOut(R.judged(states, net, internet.dns))
     // "ok", "changed", "partial" or "none"
     readonly property string level: stale ? "none" : R.level(states)
     readonly property string exceptions: stale ? "" : R.exceptionsNote(values)
     readonly property string withExceptions: exceptions ? " · " + i18n(exceptions) : ""
     readonly property string label: !values ? i18n("Privacy status unavailable")
                                  : stale ? i18n("Privacy check is out of date")
+                                 : netWords !== "" ? i18n(netWords)
                                  : level !== "partial" ? i18n("Privacy: %1", R.words(states)) + withExceptions
                                  : singleOut ? i18n("Privacy: %1 needs attention", singleOut) + withExceptions
                                  : i18n("Privacy: %1 of %2 settings in place, open to see which", R.count(states, s => s === R.CONFIGURED), states.length) + withExceptions
     readonly property string heading: !values ? i18n("Can't check right now")
                                    : stale ? i18n("Not recently checked")
+                                   : netWords !== "" ? i18n(netWords)
                                    : i18n(R.words(states)) + withExceptions
+    // For a screen reader the pill's name keeps saying what it is about.
+    readonly property string spoken: netWords !== "" ? i18n("%1. Privacy: %2", i18n(netWords), i18n(R.words(states))) + withExceptions : label
     readonly property string note: !values ? i18n("The privacy service isn't answering. Nothing is shown as in place until it does.")
-                                : i18n("Checked %1. Covers only what is listed here.", R.ago(nowSecs - checkedAt))
+                                : (net !== "" ? i18n(R.netNote(net, internet.dns)) + " " : "")
+                                + (netWords !== "" ? i18n(R.restWords(states, net, internet.dns)) + withExceptions + " " : "")
+                                + i18n("Checked %1. Covers only what is listed here.", R.ago(nowSecs - checkedAt))
     function colorFor(state) {
         return state === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
              : state === R.ATTENTION || state === R.NOT_SET ? Kirigami.Theme.neutralTextColor
@@ -79,7 +94,8 @@ PlasmoidItem {
     readonly property color ring: Qt.alpha(Kirigami.Theme.textColor, 0.65)
     readonly property real ringWidth: Math.round(1.5 * dpr) / dpr
     readonly property real dpr: root.Window.window ? root.Window.window.devicePixelRatio : 1   // not the screen's, see Hairline.qml
-    readonly property color dot: level === "ok" ? Kirigami.Theme.positiveTextColor : level === "partial" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
+    readonly property bool ringed: level === "changed" && netWords === ""
+    readonly property color dot: netWords !== "" ? Kirigami.Theme.disabledTextColor : level === "ok" ? Kirigami.Theme.positiveTextColor : level === "partial" ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.disabledTextColor
 
     // nizhod's settings, read over D-Bus (no process is started). nizhod sends no change signals, so a timer asks again.
     readonly property int busType: Plasmoid.configuration.busFlag === "--user" ? DBus.BusType.Session : DBus.BusType.System
@@ -150,7 +166,7 @@ PlasmoidItem {
         Layout.preferredWidth: Layout.minimumWidth
         activeFocusOnTab: true
         onActiveFocusChanged: if (activeFocus) acc.refresh()
-        Accessible.role: Accessible.Button; Accessible.name: root.label
+        Accessible.role: Accessible.Button; Accessible.name: root.spoken
         Accessible.description: root.captureTip
         Keys.onReturnPressed: root.expanded = !root.expanded
         Keys.onSpacePressed: root.expanded = !root.expanded
@@ -166,8 +182,8 @@ PlasmoidItem {
                 border.color: pill.activeFocus ? acc.accent : Plate.edge(Kirigami.Theme.textColor)
                 Row {
                     anchors.centerIn: parent; spacing: Kirigami.Units.smallSpacing * 2
-                    Rectangle { width: Math.round(Kirigami.Units.smallSpacing * 2.2); height: width; radius: width / 2; color: root.level === "changed" ? "transparent" : root.dot; anchors.verticalCenter: parent.verticalCenter
-                        border { width: root.level === "changed" ? root.ringWidth : 0; color: root.ring; pixelAligned: false } }
+                    Rectangle { width: Math.round(Kirigami.Units.smallSpacing * 2.2); height: width; radius: width / 2; color: root.ringed ? "transparent" : root.dot; anchors.verticalCenter: parent.verticalCenter
+                        border { width: root.ringed ? root.ringWidth : 0; color: root.ring; pixelAligned: false } }
                     Text { id: txt; text: root.label; color: Kirigami.Theme.textColor; font: Kirigami.Theme.defaultFont; anchors.verticalCenter: parent.verticalCenter }
                 }
             }

@@ -134,6 +134,43 @@ TestCase {
         compare(home.net.handler.calls.length, 0)      // it never cuts the connection
     }
 
+    // What the pill in the bar says about the internet, here instead of the network's name.
+    function test_the_first_tile_says_that_there_is_no_internet() {
+        var home = make(), net = home.net, tile = named(home, "wifi")
+        net.online.calm = net.online.sure = 20
+        net.privacy.registered = net.online.watcher.registered = true
+        function now(dns, connectivity, words) {
+            net.nizhod.properties = { DnsStatus: dns }
+            net.online.state.properties = { Connectivity: connectivity }
+            wait(60)
+            compare(tile.detail, words, dns + " " + connectivity)
+            compare(tile.mainButton.Accessible.name, "Wi-Fi: " + words)
+        }
+        now("Encrypted", 4, "Home-5G")
+        now("Offline", 3, "No internet")
+        now("Encrypted", 2, "Sign-in needed")
+        now("PausedForSignIn", 2, "Sign-in needed")
+        now("ServerUnreachable", 3, "Home-5G")
+        now("Offline", 0, "Home-5G")
+        // Not connected, off and a computer with only a cable keep their words.
+        net.list.model.setProperty(0, "ConnectionState", 0)
+        now("Encrypted", 1, "Not connected")
+        now("Offline", 3, "Not connected")
+        net.enabled.wirelessEnabled = false
+        now("Encrypted", 1, "Off")
+        net.enabled.wirelessEnabled = true
+        net.devices.wirelessDeviceAvailable = false
+        net.list.model.setProperty(0, "Type", 13)
+        net.list.model.setProperty(0, "ConnectionState", 2)
+        compare(tile.title, "Cable")
+        net.nizhod.properties = { DnsStatus: "Offline" }
+        net.online.state.properties = { Connectivity: 3 }
+        tryCompare(tile, "detail", "No internet", 1000)
+        // nizhod stops: what it said before no longer counts.
+        net.privacy.registered = false
+        compare(tile.detail, "Connected")
+    }
+
     function test_missing_hardware_says_so() {
         var home = make()
         home.net.devices.wirelessDeviceAvailable = false

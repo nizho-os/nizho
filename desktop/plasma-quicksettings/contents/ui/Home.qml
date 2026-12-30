@@ -43,6 +43,9 @@ Item {
 
     readonly property var kinds: C.kindsActive(captures)
     readonly property bool cable: !!net && !net.hasWifi && net.hasWired
+    // While connected: what the pill in the bar says, instead of the network's name.
+    readonly property string trouble: !net ? "" : net.internet === "sign-in" ? i18n("Sign-in needed")
+                                    : net.internet === "no-internet" ? i18n("No internet") : ""
     readonly property bool hasBattery: !!battery && battery.present
 
     // The control that opens a page, for the keyboard to come back to.
@@ -116,12 +119,12 @@ Item {
             icon: home.cable ? "network" : absent ? "wifi-x" : home.net.wifiOn ? "wifi-high" : "wifi-slash"
             title: home.cable ? i18n("Cable") : i18n("Wi-Fi")
             detail: !home.net ? i18n("Unavailable")
-                  : home.cable ? (home.net.wired ? i18n("Connected") : i18n("Not connected"))
+                  : home.cable ? (home.net.wired ? home.trouble || i18n("Connected") : i18n("Not connected"))
                   : absent ? i18n("No adapter found")
                   : !home.net.canSwitch ? i18n("Off by a switch")
                   : !home.net.wifiOn ? i18n("Off")
                   : home.net.sharing ? i18n("Hotspot")
-                  : home.net.wifiName !== "" ? M.plain(home.net.wifiName) || i18n("Unnamed network") : i18n("Not connected")
+                  : home.net.wifiName !== "" ? home.trouble || M.plain(home.net.wifiName) || i18n("Unnamed network") : i18n("Not connected")
             on: home.cable ? home.net.wired : !absent && home.net.wifiOn
             // Without a Wi-Fi card the tile only opens the page: it never cuts the cable connection. The same while
             // the card makes the hotspot, which turning Wi-Fi off would end.

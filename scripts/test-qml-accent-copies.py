@@ -65,6 +65,9 @@ check("-input scripts/qml/tst_bar_plate.qml" in (ROOT / ".github/workflows/check
 grids = [ROOT / d / "contents/ui/PixelGrid.qml" for d in ("desktop/plasma-spaces", "desktop/plasma-launcher")]
 check(all(p.is_file() for p in grids) and len({p.read_bytes() for p in grids}) == 1, "PixelGrid.qml copies differ")
 
+nets = [ROOT / p / "Internet.qml" for p in ("desktop/plasma-statuspill/contents/ui", "desktop/plasma-quicksettings/contents/ui/backend")]
+check(all(p.is_file() for p in nets) and len({p.read_bytes() for p in nets}) == 1, "Internet.qml copies differ")
+
 # 2. no leftover readers of the retired file
 for p in (ROOT / "desktop").rglob("*.qml"):
     check("nizho-accent" not in p.read_text(), f"{p} still reads nizho-accent")

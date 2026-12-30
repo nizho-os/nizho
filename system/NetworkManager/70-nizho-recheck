@@ -3,11 +3,13 @@
 # this a network that is allowed to use its own DNS server is asked beside the usual one until nizhod's next check,
 # up to 60 seconds. And when it goes, the next network's own server can be asked as well for as long. The same for
 # a VPN with its own DNS server, which is to be the only one asked. Nothing from here is passed on: nizhod looks at everything itself, and only root may ask it.
+# And when NetworkManager finds that the internet is there or gone (connectivity-change, without a card's name): the bar
+# says "No internet" only once nizhod has found the same.
 # When NetworkManager gives the resolver other DNS settings (dns-change, without a card's name), it gives back the
 # domains a network announced, which nizhod takes off, and turns DNS over TLS on again on a VPN's card, whose server
 # mostly has none: then no name is found until nizhod looks. Installed
 # in dispatcher.d/no-wait.d with a link from dispatcher.d, like 50-nizho-hotspot. nizhod looks by itself when it
 # starts, so there is nothing to do before that. What it says goes to the journal.
-case ${2:-} in up|down|vpn-up|vpn-down|dns-change) [ "${1:-}" != lo ] || exit 0 ;; *) exit 0 ;; esac
+case ${2:-} in up|down|vpn-up|vpn-down|dns-change|connectivity-change) [ "${1:-}" != lo ] || exit 0 ;; *) exit 0 ;; esac
 systemctl is-active --quiet nizhod.service || exit 0
 exec timeout 10 busctl --system --auto-start=no --timeout=5 call org.nizho.nizhod /org/nizho/nizhod org.nizho.nizhod Recheck >/dev/null

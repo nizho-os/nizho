@@ -81,7 +81,7 @@ PlasmoidItem {
     function refreshPhone() {
         commands.readPhoneLink(function (code, out) { root.phone = out.trim() === "on" ? "on" : "off" })
     }
-    onExpandedChanged: if (root.expanded) refreshPhone()
+    onExpandedChanged: if (root.expanded) { refreshPhone(); if (netLoader.item) netLoader.item.look() }
     Component.onCompleted: refreshPhone()
 
     function act(what) {
