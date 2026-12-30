@@ -11,6 +11,9 @@
 //     is hidden, so a bar is never kept away without it;
 //   - the screen has exactly one Plasma panel at its top edge.
 // Without this plugin nothing here happens and every hidden bar comes back at a push, as Plasma has it.
+//
+// While the bar is shown, Crest's line lies on its lower edge (Rest=always). There this plugin tells Crest when the
+// pointer rests on the line and when it has left. It only watches: the clicks stay with the bar and its buttons.
 
 #include "push.h"
 
@@ -55,6 +58,7 @@ Q_LOGGING_CATEGORY(NIZHO_CREST_EDGE, "nizho.crestedge", QtInfoMsg)
 namespace
 {
 using NizhoCrestEdge::Hold;
+using NizhoCrestEdge::Rest;
 using NizhoCrestEdge::Screen;
 
 // One property of another program: its value while the program is on the bus, invalid otherwise.
@@ -129,11 +133,16 @@ class CrestEdgePlugin : public KWin::Plugin, public KWin::InputEventSpy
 public:
     CrestEdgePlugin()
         : m_crest(QStringLiteral("org.nizho.Crest"), QStringLiteral("/Crest"), QStringLiteral("TakesPush"), [this] { syncSoon(); })
+        , m_onBar(QStringLiteral("org.nizho.Crest"), QStringLiteral("/Crest"), QStringLiteral("OnBar"), [] { })
+        , m_lineWidth(QStringLiteral("org.nizho.Crest"), QStringLiteral("/Crest"), QStringLiteral("LineWidth"), [] { })
         , m_dots(QStringLiteral("org.nizho.PrivacyIndicator"), QStringLiteral("/org/nizho/PrivacyIndicator"), QStringLiteral("Bars"), [this] { syncSoon(); })
     {
         m_hold.setSingleShot(true);
         m_hold.setInterval(NizhoCrestEdge::HoldMs);
         connect(&m_hold, &QTimer::timeout, this, &CrestEdgePlugin::held);
+        m_rest.setSingleShot(true);
+        m_rest.setInterval(NizhoCrestEdge::RestMs);
+        connect(&m_rest, &QTimer::timeout, this, &CrestEdgePlugin::rested);
         m_soon.setSingleShot(true);
         m_soon.setInterval(0);
         connect(&m_soon, &QTimer::timeout, this, &CrestEdgePlugin::sync);
@@ -172,9 +181,22 @@ public:
         // Asked now and again when the time is up: KWin's own edge is quicker, so by then a bar may be out
         // that this very push has brought.
         timer(what == Hold::Timer::Start && blocked(output, pos) ? m_push.used() : what);
+        const bool line = output && onLine(output, pos);
+        if (line) {
+            m_lineOutput = output->name();
+        }
+        rest(m_line.moved(line, pos.x(), pos.y()));
     }
-    void pointerButton(KWin::PointerButtonEvent *) override { timer(m_push.used()); }
-    void pointerAxis(KWin::PointerAxisEvent *) override { timer(m_push.used()); }
+    void pointerButton(KWin::PointerButtonEvent *event) override
+    {
+        timer(m_push.used());
+        rest(m_line.button(event->button == Qt::LeftButton, event->state == KWin::PointerButtonState::Pressed));
+    }
+    void pointerAxis(KWin::PointerAxisEvent *) override
+    {
+        timer(m_push.used());
+        rest(m_line.used());
+    }
 
     // A finger has no pointer to push with: a swipe from the edge brings the bar back, as Plasma has it.
     // The edge is there again before KWin looks for the finger, and goes with the next pointer motion.
@@ -201,6 +223,53 @@ private:
         } else if (what == Hold::Timer::Stop) {
             m_hold.stop();
         }
+    }
+
+    // Is the pointer on Crest's line on a bar that is shown? Asked at every motion, so the cheap questions come first.
+    bool onLine(KWin::LogicalOutput *output, const QPointF &pos) const
+    {
+        const int width = m_lineWidth.value.toInt();
+        const Screen s = screen(output);
+        if (width <= 0 || qAbs(pos.x() - s.x - s.width / 2) > width || !m_onBar.value.toStringList().contains(output->name())) {
+            return false;
+        }
+        const auto windows = KWin::workspace()->windows();
+        return std::any_of(windows.begin(), windows.end(), [&](KWin::Window *w) {
+            return atTop(w) && w->output() == output && !w->isHidden() && NizhoCrestEdge::onLine(s, w->frameGeometry().height(), width, pos.x(), pos.y());
+        });
+    }
+    // Something that a click on the bar has opened: a widget's panel or a menu. Not its tooltip.
+    static bool barMenuOpen()
+    {
+        const auto windows = KWin::workspace()->windows();
+        return std::any_of(windows.begin(), windows.end(), [](KWin::Window *w) {
+            return !w->isDeleted() && w->isShown() && (w->isAppletPopup() || w->isPopupMenu() || w->isDropdownMenu());
+        });
+    }
+    void rest(Rest::Do what)
+    {
+        if (what == Rest::Do::Start) {
+            m_rest.start();
+        } else if (what != Rest::Do::Nothing) {
+            m_rest.stop();
+        }
+        if (what == Rest::Do::Over) {
+            tell(QStringLiteral("Rest"), {m_lineOutput, false});
+        }
+    }
+    void rested()
+    {
+        const Rest::Do what = m_line.elapsed(busy() || barMenuOpen());
+        if (what != Rest::Do::Nothing) {
+            tell(QStringLiteral("Rest"), {m_lineOutput, what == Rest::Do::Start});
+        }
+    }
+    static void tell(const QString &method, const QVariantList &what)
+    {
+        QDBusMessage message = QDBusMessage::createMethodCall(QStringLiteral("org.nizho.Crest"), QStringLiteral("/Crest"), QStringLiteral("org.nizho.Crest"), method);
+        message.setArguments(what);
+        message.setAutoStartService(false);
+        QDBusConnection::sessionBus().asyncCall(message);
     }
 
     void watch(KWin::Window *window)
@@ -270,13 +339,18 @@ private:
         }
     }
 
+    static bool busy()
+    {
+        auto *pointer = KWin::input()->pointer();
+        return pointer->areButtonsPressed() || pointer->isConstrained() || KWin::waylandServer()->seat()->isDrag()
+            || KWin::waylandServer()->isScreenLocked() || KWin::workspace()->moveResizeWindow()
+            || (KWin::effects && KWin::effects->hasActiveFullScreenEffect());
+    }
+
     // Is something in the way that also keeps KWin's own edges quiet, or is this no edge at all?
     bool blocked(KWin::LogicalOutput *output, const QPointF &pos) const
     {
-        auto *pointer = KWin::input()->pointer();
-        if (pointer->areButtonsPressed() || pointer->isConstrained() || KWin::waylandServer()->seat()->isDrag()
-            || KWin::waylandServer()->isScreenLocked() || KWin::workspace()->moveResizeWindow()
-            || (KWin::effects && KWin::effects->hasActiveFullScreenEffect())) {
+        if (busy()) {
             return true;
         }
         const auto outputs = KWin::workspace()->outputs();
@@ -304,17 +378,15 @@ private:
         if (!m_push.elapsed() || !output || !takesPush() || blocked(output, pos)) {
             return;
         }
-        QDBusMessage message = QDBusMessage::createMethodCall(QStringLiteral("org.nizho.Crest"), QStringLiteral("/Crest"),
-                                                              QStringLiteral("org.nizho.Crest"), QStringLiteral("Push"));
-        message << output->name();
-        message.setAutoStartService(false);
-        QDBusConnection::sessionBus().asyncCall(message);
+        tell(QStringLiteral("Push"), {output->name()});
     }
 
-    QTimer m_hold, m_soon;
+    QTimer m_hold, m_soon, m_rest;
     Hold m_push;
+    Rest m_line;
+    QString m_lineOutput;   // the screen of the line that m_line is about
     QList<QPointer<KWin::Window>> m_taken;
-    Followed m_crest, m_dots;
+    Followed m_crest, m_onBar, m_lineWidth, m_dots;
 };
 
 class CrestEdgeFactory : public KWin::PluginFactory

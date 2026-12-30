@@ -186,7 +186,7 @@ gestures or in the part of Crest that watches the top edge can do this, because 
 4. Type `systemctl reboot` and press Enter.
 
 Your choices under Settings › Devices › Touchpad then have no effect, and three fingers up and down do nothing (with more than
-one row of desktops they change the row). KWin's own gestures stay. Pushing the pointer against the top edge no longer opens Crest. The same
+one row of desktops they change the row). KWin's own gestures stay. Pushing the pointer against the top edge, or resting it on Crest's line, no longer opens Crest. The same
 lines with `true` turn both on again. If it does not help, start the previous version in the start menu, as above.
 
 Not tried in a VM or on a laptop yet. Only the setting for the gestures was tested, in a KWin 6.7.4 without a screen (Nizho has 6.8.4).

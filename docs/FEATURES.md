@@ -599,7 +599,13 @@ exactly that: we haven't tried it.
   stays hidden for about five to seven seconds. The dots see screen captures that
   go through PipeWire, not every way a screen can be recorded. Meeting mode hides
   Crest completely. Settings › Desktop has a switch that turns Crest off for your
-  account. Tested in a hidden desktop session on the build computer with a
+  account. With the
+  thin line always there (Settings › Desktop), a click on the line at the top
+  bar's edge opens it too, and so does resting the pointer there. If you have put a
+  button of your own in the middle of the bar, a click on its lowest edge can open
+  Crest as well. The
+  line was tried in a hidden session on the build computer (2026-12-29), not yet
+  in a VM or on a laptop. Tested in a hidden desktop session on the build computer with a
   stand-in player (2026-12-23) and with Firefox 153 (2026-12-24), in a VM
   without Firefox (2026-12-25), and on one laptop with a test copy of the Firefox
   part (2026-12-25). The wait after sharing was added after that VM run.

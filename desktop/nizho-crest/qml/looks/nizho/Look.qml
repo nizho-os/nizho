@@ -69,8 +69,10 @@ QtObject {
         return Object.assign({}, geo, { openHalfW: Math.max(geo.tabHalfW, Math.floor(room / 2) - 12 - geo.openShoulder) })
     }
     // The line at rest (Rest=always): width w, or musicW while something plays, h high, with a rim of the
-    // face around it when it lies over windows. Window winW x winH: whole device pixels at 100 to 200 %.
-    readonly property var line: ({ w: 96, musicW: 200, h: 3, winW: 204, winH: 4 })
+    // face around it, both in boxH. On the bar the line ends where the bar ends and the rim lies below that edge,
+    // so the line has the bar above it and the rim under it, whatever window is there. Window winW x winH: whole
+    // device pixels at 100 to 200 %.
+    readonly property var line: ({ w: 96, musicW: 200, h: 3, boxH: 4, winW: 204, winH: 8 })
     // outline rendering: "curve" (Qt curve renderer) or "geometry"; samples > 1 draws the shape through an MSAA layer
     readonly property string renderer: "geometry"
     readonly property int samples: 4

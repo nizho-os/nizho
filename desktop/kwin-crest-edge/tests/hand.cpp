@@ -10,6 +10,7 @@
 #include <core/output.h>
 #include <input.h>
 #include <input_event.h>
+#include <keyboard_input.h>
 #include <plugin.h>
 #include <pointer_input.h>
 #include <screenedge.h>
@@ -34,6 +35,7 @@ public:
         // Without a real device KWin tells programs that there is neither a pointer nor a keyboard.
         QTimer::singleShot(200, this, [this] {
             KWin::waylandServer()->seat()->setHasPointer(true);
+            KWin::waylandServer()->seat()->setHasKeyboard(true);
             KWin::waylandServer()->seat()->setHasTouch(true);
             auto bus = QDBusConnection::sessionBus();
             bus.registerObject(QStringLiteral("/Hand"), this, QDBusConnection::ExportScriptableSlots);
@@ -66,6 +68,17 @@ public Q_SLOTS:
     {
         KWin::input()->pointer()->processButton(0x111, down ? KWin::PointerButtonState::Pressed : KWin::PointerButtonState::Released, now());
         KWin::input()->pointer()->processFrame();
+    }
+    // Keys down in this order and up again, by their Linux codes (125 is Meta, 46 C, 1 Escape)
+    Q_SCRIPTABLE void Keys(const QString &codes)
+    {
+        const auto list = codes.split(QLatin1Char('+'));
+        for (const QString &c : list) {
+            KWin::input()->keyboard()->processKey(c.toUInt(), KWin::KeyboardKeyState::Pressed, now());
+        }
+        for (auto c = list.crbegin(); c != list.crend(); ++c) {
+            KWin::input()->keyboard()->processKey(c->toUInt(), KWin::KeyboardKeyState::Released, now());
+        }
     }
     Q_SCRIPTABLE void Wheel()
     {

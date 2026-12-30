@@ -318,6 +318,23 @@ Window {
             Host.setMask(win, [], "idle")
         }
     }
+    // ---- the line on the bar's lower edge (Rest.qml) ----
+    // The pointer rests on it, or has left it. The panel opens as it does for a pointer on the tab.
+    function restOnLine(on) {
+        if (!on) { if (!pointer.hovered) closeSoon() }
+        else if (wantOpen) hoverCloseTimer.stop()
+        else openPanel(false)
+    }
+    function clickOnLine() {
+        if (!wantOpen) openPanel(true)
+        else pin()
+    }
+    function pin() {
+        if (pinned) return
+        pinned = true
+        hoverCloseTimer.stop()
+        if (!growing) Host.setKeyboard(win, true)   // startOpen() does it when the window has its size
+    }
     function growOnly() { big = true; Host.setMask(win, tidePoly(), "grow-only") }
 
     // ---- reduced motion: cross-fade between the old and the new shape, both drawn, no morph ----
@@ -423,7 +440,14 @@ Window {
 
     // ---- input ----
     Timer { id: hoverOpenTimer; interval: win.tm.hoverOpenMs; onTriggered: if (win.live && !win.wantOpen) win.openPanel(false) }
-    Timer { id: hoverCloseTimer; interval: win.tm.hoverCloseMs; onTriggered: if (win.wantOpen && !win.pinned) win.closePanel() }
+    Timer { id: hoverCloseTimer; onTriggered: if (win.wantOpen && !win.pinned) win.closePanel() }
+
+    // The pointer has left a panel that it had opened.
+    function closeSoon(more) {
+        if (!wantOpen || pinned) return
+        hoverCloseTimer.interval = tm.hoverCloseMs + (more || 0)
+        hoverCloseTimer.restart()
+    }
 
     // Without a pointer on it the pushed tab goes back after a while; with one, when it leaves.
     Timer { id: pushTimer; onTriggered: win.endPush() }
@@ -459,7 +483,8 @@ Window {
             if (win.live && !win.wantOpen && !win.covered && win.overControls === 0) hoverOpenTimer.restart()
         } else {
             hoverOpenTimer.stop()
-            if (win.wantOpen && !win.pinned) hoverCloseTimer.restart()
+            // up onto the line on the bar: time enough for a rest there, which keeps the panel open
+            closeSoon(barShown && pointer.point.position.y < 48 ? tm.hoverOpenMs : 0)
         }
     }
     onOverControlsChanged: {
@@ -491,7 +516,7 @@ Window {
                 Host.log("click", { x: mouseX, y: mouseY, open: win.wantOpen })
                 win.keyboardUsed = false
                 if (!win.wantOpen) { if (win.live) win.openPanel(true) }
-                else if (!win.pinned) { win.pinned = true; hoverCloseTimer.stop(); Host.setKeyboard(win, true) }
+                else win.pin()
             }
         }
 
@@ -516,7 +541,7 @@ Window {
                 return n.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff9-\ufffc]/g, " ").trim().slice(0, 200) || "1 file"
             }
             onEntered: (d) => { d.accepted = can; if (can) { win.dragged = called(d.urls); hoverCloseTimer.stop(); if (!win.wantOpen) hoverOpenTimer.restart() } }
-            onExited: { win.dragged = ""; hoverOpenTimer.stop(); if (win.wantOpen && !win.pinned) hoverCloseTimer.restart() }
+            onExited: { win.dragged = ""; hoverOpenTimer.stop(); win.closeSoon() }
             onDropped: (d) => {
                 if (!can) { d.accepted = false; return }
                 hoverOpenTimer.stop()
@@ -527,7 +552,7 @@ Window {
                 // moved would let the other program delete its file: Crest keeps only the place
                 d.accept(Qt.CopyAction)
                 if (files >= 0) win.showPage(files)
-                if (!win.pinned && !pointer.hovered) hoverCloseTimer.restart()
+                if (!pointer.hovered) win.closeSoon()
             }
         }
     }

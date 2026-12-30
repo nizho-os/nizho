@@ -14,7 +14,9 @@
 // At rest: ~/.config/<CREST_CONFIG> holds Rest=playing (the default, also for anything unknown) or
 // Rest=always. It is read at start and when it changes. "playing": the tab is there while something
 // plays, and nothing else stays on the screen. "always": also a line of 3 px at the top middle of each
-// screen (Rest.qml, one small window each, made only then). With either, while the top bar is hidden
+// screen (Rest.qml, one small window each, made only then). While the top bar is shown the line lies on
+// its lower edge: a click on it opens the panel, and so does a pointer that rests there, which the KWin
+// side reports with Rest(). With either choice, while the top bar is hidden
 // the tab comes down after a push against the top edge, which the KWin side reports with Push().
 //   --renderer software|rhi  software (default): Qt's own renderer, on the processor. A graphics driver alone takes
 //                        more memory than Crest may (measured 23 Dec 2026, an empty Qt Quick window: 136 MiB on
@@ -143,7 +145,8 @@ public:
     bool m_always = false;             // Rest=always
     QMap<QString, int> m_bar;          // how far down the top bar reaches on an output, 0 hidden or none
     bool m_toldTakes = false;
-    QStringList m_toldOut;
+    QStringList m_toldOut, m_toldOnBar;
+    int m_toldWidth = 0;
     Power *power = nullptr;
     bool low() const { return power && power->low(); }
     static QString menuDir() { return QUrl::fromLocalFile(QStringLiteral(CREST_MENU_DIR)).toString(); }
@@ -245,8 +248,10 @@ public:
         ls->setExclusiveZone(-1);
         ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
         ls->setActivateOnShow(false);
-        setMask(w, {}, QStringLiteral("line"));   // every click, scroll and drag goes to the window below
+        setMask(w, {}, QStringLiteral("line"));   // over windows every click, scroll and drag goes to the window below
         lines[s] = w;
+        connect(w, SIGNAL(clicked()), this, SLOT(lineClicked()));
+        connect(w, SIGNAL(lineWidthChanged()), this, SLOT(outMoved()));
         const QString name = s->name();
         connect(w, &QWindow::visibleChanged, this, [name](bool v) { tlog("line", {{"v", v}, {"screen", name}}); });
         connect(w, &QQuickWindow::frameSwapped, this, [name] { tlog("lineFrame", {{"screen", name}}); });
@@ -257,6 +262,7 @@ public:
         const QString name = s->name();
         const int bar = m_bar.value(name);
         const bool plate = bar == 0 && media && media->dotsInMiddle(name);
+        const bool hidden = m_meeting || m_kwinCover.value(name, false);
         if (QQuickWindow *w = wins.value(s)) {
             w->setProperty("dots", plate ? media->captureKinds() : 0);
             w->setProperty("always", m_always);
@@ -268,23 +274,27 @@ public:
         if (!w) return;
         // On the bar the line is above it whatever is raised last; over windows it is in the layer of the tab.
         LayerShellQt::Window::get(w)->setLayer(bar > 0 ? LayerShellQt::Window::LayerOverlay : LayerShellQt::Window::LayerTop);
-        setTop(w, bar > 0 ? bar - w->height() : 0);
-        w->setProperty("onBar", bar > 0);
+        setTop(w, bar > 0 ? bar - w->property("above").toInt() : 0);
+        w->setProperty("onBar", bar > 0 && !hidden);
         const QQuickWindow *tab = wins.value(s);
         // The tab draws the line itself, in the same place, from its first frame until it has gone back.
-        w->setProperty("shown", !m_meeting && !m_kwinCover.value(name, false) && !(tab && tab->property("out").toBool()) && !plate);
+        w->setProperty("shown", !hidden && !(tab && tab->property("out").toBool()) && !plate);
     }
     // Everything that follows from the choice, the bar, the dots, the cover and the tab. Setting what is
     // already set does nothing, so this may be called for every one of them.
     void restChanged()
     {
-        QStringList out;
+        QStringList out, onBar;
         for (auto it = wins.begin(); it != wins.end(); ++it) {
             lineState(it.key());
+            if (QQuickWindow *w = lines.value(it.key()); w && w->property("onBar").toBool()) onBar.append(it.key()->name());
             if (it.value()->property("out").toBool() && m_bar.contains(it.key()->name()) && m_bar.value(it.key()->name()) == 0) out.append(it.key()->name());
         }
         if (takesPush() != m_toldTakes) { m_toldTakes = !m_toldTakes; tlog("takesPush", {{"on", m_toldTakes}}); emit takesPushChanged(); }
         if (out != m_toldOut) { m_toldOut = out; emit outChanged(); }
+        const int width = lines.isEmpty() ? 0 : lines.first()->property("lineWidth").toInt();
+        if (width != m_toldWidth) { m_toldWidth = width; emit lineWidthChanged(); }
+        if (onBar != m_toldOnBar) { m_toldOnBar = onBar; tlog("onBar", {{"screens", onBar.join(',')}}); emit onBarChanged(); }
     }
     // Does a push against the top edge open something here? While this is false the KWin side leaves the
     // push to a hidden top bar.
@@ -323,6 +333,13 @@ public:
         QQuickWindow *w = windowFor(output);
         tlog("push", {{"output", output}, {"taken", w && takesPush()}});
         if (w && takesPush()) QMetaObject::invokeMethod(w, "push");
+    }
+    // The pointer rests on the line on the bar, or has left it.
+    void rest(const QString &output, bool on)
+    {
+        QQuickWindow *w = windowFor(output);
+        tlog("restOn", {{"output", output}, {"on", on}});
+        if (w && (!on || m_toldOnBar.contains(output))) QMetaObject::invokeMethod(w, "restOnLine", Q_ARG(QVariant, on));
     }
     void barChanged(const QString &output, int bottom)
     {
@@ -476,6 +493,12 @@ public slots:
         tlog("keepBar", {{"on", on}, {"output", s->name()}, {"ok", ok}});
     }
     void outMoved() { restChanged(); }
+    void lineClicked()
+    {
+        QQuickWindow *w = wins.value(lines.key(qobject_cast<QQuickWindow *>(sender())));
+        tlog("lineClick");
+        if (w) QMetaObject::invokeMethod(w, "clickOnLine");
+    }
     void log(const QString &ev, const QVariantMap &m) { tlog(ev, QJsonObject::fromVariantMap(m)); }
     void setMask(QObject *win, const QVariantList &pts, const QString &why)
     {
@@ -535,6 +558,8 @@ signals:
     void homeClipboardChanged();
     void meetingChanged();
     void outChanged();
+    void onBarChanged();
+    void lineWidthChanged();
 };
 
 // Is this the compositor? exe is the target of /proc/PID/exe ("" when it cannot be read), comm is
@@ -553,26 +578,34 @@ static bool g_anyCaller = false;   // --test-hooks: the test harness calls SetCo
 
 // CREST_BUS: what the KWin side tells Crest (kwin-script/, desktop/kwin-crest-edge). Accepted only from KWin.
 // Anybody may read TakesPush (a push would open something) and Out (the screens whose tab or panel is
-// out at the very top, for the dots that lie on it).
+// out at the very top, for the dots that lie on it), OnBar (the screens with the line on the bar's lower
+// edge) and LineWidth.
 class CoverIface : public QObject, protected QDBusContext
 {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", CREST_BUS)
     Q_PROPERTY(bool TakesPush READ takesPush)
     Q_PROPERTY(QStringList Out READ out)
+    Q_PROPERTY(QStringList OnBar READ onBar)
+    Q_PROPERTY(int LineWidth READ lineWidth)
 public:
     Host *h;
     explicit CoverIface(Host *host) : h(host)
     {
         connect(h, &Host::takesPushChanged, this, [this] { tell(QStringLiteral("TakesPush"), takesPush()); });
         connect(h, &Host::outChanged, this, [this] { tell(QStringLiteral("Out"), out()); });
+        connect(h, &Host::onBarChanged, this, [this] { tell(QStringLiteral("OnBar"), onBar()); });
+        connect(h, &Host::lineWidthChanged, this, [this] { tell(QStringLiteral("LineWidth"), lineWidth()); });
     }
     bool takesPush() const { return h->m_toldTakes; }
     QStringList out() const { return h->m_toldOut; }
+    QStringList onBar() const { return h->m_toldOnBar; }
+    int lineWidth() const { return h->m_toldWidth; }
 public slots:
     Q_SCRIPTABLE void SetCovered(const QString &output, bool covered) { if (fromKwin()) h->setCovered(output, covered); }
     Q_SCRIPTABLE void BarChanged(const QString &output, int bottom) { if (fromKwin()) h->barChanged(output, bottom); }
     Q_SCRIPTABLE void Push(const QString &output) { if (fromKwin()) h->push(output); }
+    Q_SCRIPTABLE void Rest(const QString &output, bool on) { if (fromKwin()) h->rest(output, on); }
 private:
     static void tell(const QString &name, const QVariant &value)
     {

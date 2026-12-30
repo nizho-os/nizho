@@ -8,7 +8,7 @@ moving-wallpaper	The Ribbon that changes through the day	A still picture of the 
 wallpaper-opening	The opening of the Ribbon after a start	The wallpaper is there at once.
 first-picture	The wallpaper before the desktop has loaded	After you sign in, the wallpaper appears when the desktop has loaded.
 swipes	Nizho's touchpad swipes	KDE's own swipes are used. Your choices for swipes wait until this part is back.
-crest-edge	Opening Crest by a push at the top edge	Crest opens with a click. When the top bar is hidden, a push brings the bar back.
+crest-edge	Opening Crest at the top edge without a click	Crest opens with a click. When the top bar is hidden, a push brings the bar back.
 dock	Nizho's changes to the Classic dock	The dock is Crystal Dock as Fedora has it. When two people are signed in at once, only the first one has a dock.
 ribbon-dock	The Ribbon Dock	The Classic dock is used. If you had chosen the Ribbon Dock, it comes back with this part.
 wheel	The format wheel and the edit wheel	Right-click a file for the same formats under Convert to.

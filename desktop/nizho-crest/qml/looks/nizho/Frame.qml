@@ -140,9 +140,10 @@ Item {
             if (low.length < 2) low = [Qt.point(x1, 0), Qt.point(x0, 0)]
             return low.map(function (c) { return Qt.point(c.x, lift + Math.max(0, c.y - thick) + thick / 2) })
         }
-        Box {   // the rim it has over windows, until the tab's own face is there
-            visible: line.fromRest && !frame.shell.barShown && line.q < 0.1
+        Box {   // the rim it has at rest, until the tab's own face is there
+            visible: line.fromRest && line.q < 0.1
             dpr: frame.shell.dpr
+            y: line.lift
             x: line.a - frame.px; width: line.b - line.a + 2 * frame.px; height: line.thick + frame.px
             bottomLeftRadius: 3; bottomRightRadius: 3
             color: frame.look.face

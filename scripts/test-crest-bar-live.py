@@ -4,10 +4,11 @@
   cmake -S desktop/kwin-crest-edge -B EDGE -DNIZHO_TEST_HAND=ON && cmake --build EDGE
   cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON -DCREST_SYSTEMD_RUN=/usr/bin/true \
         -DCREST_SYSTEMCTL=/usr/bin/true -DCREST_MENU_DIR=$PWD/desktop/plasma-quicksettings/contents/ui && cmake --build CREST
-  scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR]
+  scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR | --only edge|bar|crest]
 
 With only EDGE it checks the plugin, with stand-ins for Crest and the dots. With the two programs it
-also checks the line at rest, the push and the dots at the top middle. What is captured comes from a
+also checks the line at rest (on the bar: who gets a click, a rest or a drag there), the push and the dots
+at the top middle. What is captured comes from a
 stand-in for pw-dump: no microphone, camera or screen is opened.
 
 Needs kwin_wayland, plasmashell, kactivitymanagerd, qml6, dbus-daemon, gdbus and PyGObject; without
@@ -124,8 +125,10 @@ def upower():
 class Desk(live.Session):
     """KWin with our plugin, our script and the test hand, and a real plasmashell with one Nizho bar."""
 
-    def __init__(self, edge, outputs=1, plugin=True):
+    def __init__(self, edge, outputs=1, plugin=True, shortcuts=""):
+        """shortcuts: what KDE has saved for this account's keys, from before this start"""
         def prepare(s):
+            Path(s.env["XDG_CONFIG_HOME"], "kglobalshortcutsrc").write_text(shortcuts)
             plugins = os.path.join(s.home, "plugins/kwin/plugins")
             os.makedirs(plugins)
             for so in ["nizho-test-hand.so"] + (["nizho-crest-edge.so"] if plugin else []):
@@ -220,6 +223,14 @@ class Desk(live.Session):
     def stop(self, p):
         p.terminate()
         p.wait(timeout=5)
+
+    def click(self, x, y):
+        self.hand("Move", x, y)
+        self.hand("Button", "true")
+        self.hand("Button", "false")
+
+    def count(self, ev, **what):
+        return len([e for e in self.events() if e["ev"] == ev and all(e.get(k) == v for k, v in what.items())])
 
     def push(self, x=960, y=0, hold=0.45):
         self.hand("Move", x, y + 300)
@@ -441,7 +452,7 @@ def refused(s, who, method, *args):
 
 
 # the three layer surfaces: their program (KWin gives no title for them) and height
-LINE, TAB, PLATE = ("nizho-crest", range(1, 5)), ("nizho-crest", range(5, 500)), ("nizho-privacy-d", range(16, 17))
+LINE, TAB, PLATE = ("nizho-crest", range(1, 9)), ("nizho-crest", range(9, 500)), ("nizho-privacy-d", range(16, 17))
 
 
 def last(s, ev):
@@ -478,7 +489,7 @@ def crest_checks(edge, crest, dots):
         # ---- always, the bar shown ----
         s.hand("Move", 200, 800)
         rest(s, "always")
-        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 32.0, 204.0, 4.0)}, 3)), "always: the line lies on the bar's lower edge (%s)" % windows(s, LINE))
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 32.0, 204.0, 8.0)}, 3)), "always: the line lies on the bar's lower edge (%s)" % windows(s, LINE))
         # both show the same line for a tenth of a second, then the tab's window goes
         check(bool(s.until(lambda: not live.tab_shown(s), 1)) and prop(s, CREST, "TakesPush") is True, "the tab went up, and a push would open it")
         s.push()
@@ -486,7 +497,7 @@ def crest_checks(edge, crest, dots):
         s.hand("Move", 200, 800)
         s.until(lambda: windows(s, LINE), 7)
         w = s.window("max")
-        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 6)),
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 8.0)} and s.hidden() == (True, False), 6)),
               "a window covers the bar: the line is at the very top and the reveal edge is gone (%s, %s)" % (windows(s, LINE), s.bars()))
 
         # ---- the push ----
@@ -688,7 +699,7 @@ def crest_checks(edge, crest, dots):
         s.until(lambda: s.hidden() == (False, False), 5)
         for h in (52, 36, 44, 36):
             s.script("panels().forEach(function(p){p.height=%d})" % h)
-            check(bool(s.until(lambda: windows(s, LINE) == {(858.0, h - 4.0, 204.0, 4.0)} and s.bars()["Virtual-0"][1] == h, 3)), "the bar is %d high now: the line is on its edge (%s, %s)" % (h, windows(s, LINE), s.bars()))
+            check(bool(s.until(lambda: windows(s, LINE) == {(858.0, h - 4.0, 204.0, 8.0)} and s.bars()["Virtual-0"][1] == h, 3)), "the bar is %d high now: the line is on its edge (%s, %s)" % (h, windows(s, LINE), s.bars()))
         w = s.window("max")
         s.until(lambda: s.hidden()[0], 6)
 
@@ -710,7 +721,7 @@ def crest_checks(edge, crest, dots):
         s.crest.kill()
         check(bool(s.until(lambda: s.hidden() == (True, True), 2)), "Crest is killed: the push is Plasma's")
         s.start_crest(crest)
-        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 8)), "started again: it knows the bar is hidden (%s)" % windows(s, LINE))
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 8.0)} and s.hidden() == (True, False), 8)), "started again: it knows the bar is hidden (%s)" % windows(s, LINE))
         time.sleep(1)
         check(ends and timer().get("end") == ends, "and it still has the timer (%s)" % timer())
         warn = [e for e in s.events() if e["ev"] in ("qt-warning", "qt-error", "qml-error")]
@@ -720,12 +731,12 @@ def crest_checks(edge, crest, dots):
         s.stop_crest()
         s.until(lambda: not windows(s, LINE), 3)
         s.crest = s.spawn("crest-plain", crest, "--idle", "hidden")
-        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and s.hidden() == (True, False), 8)), "KWin's own word is taken: the line is at the top")
+        check(bool(s.until(lambda: windows(s, LINE) == {(858.0, 0.0, 204.0, 8.0)} and s.hidden() == (True, False), 8)), "KWin's own word is taken: the line is at the top")
         check(all([refused(s, who, m, *a) for who, m, a in (
-            (CREST, "Push", ["Virtual-0"]), (CREST, "BarChanged", ["Virtual-0", "36"]), (CREST, "SetCovered", ["Virtual-0", "true"]),
+            (CREST, "Push", ["Virtual-0"]), (CREST, "BarChanged", ["Virtual-0", "36"]), (CREST, "SetCovered", ["Virtual-0", "true"]), (CREST, "Rest", ["Virtual-0", "true"]),
             (DOTS, "BarChanged", ["Virtual-0", "36"]), (DOTS, "SetCovered", ["Virtual-0", "true"]))]), "another program may not push, move the bar or cover")
         time.sleep(0.5)
-        check(windows(s, LINE) == {(858.0, 0.0, 204.0, 4.0)} and not windows(s, TAB) and s.out("crest-plain").count("caller-refused") == 3, "and nothing moved")
+        check(windows(s, LINE) == {(858.0, 0.0, 204.0, 8.0)} and not windows(s, TAB) and s.out("crest-plain").count("caller-refused") == 4, "and nothing moved")
     finally:
         keep(s)
         s.close()
@@ -763,12 +774,202 @@ def crest_checks(edge, crest, dots):
         one = [n for n, b in bars.items() if b[2]]
         check(len(one) == 1 and len(bars) == 2, "a window covers one bar of two (%s)" % bars)
         x0 = 1920 * int(one[0][-1])
-        check(bool(s.until(lambda: windows(s, LINE) == {(x0 + 858.0, 0.0, 204.0, 4.0), (1920 - x0 + 858.0, 32.0, 204.0, 4.0)}, 0.5)), "one line at the very top, one on the other bar (%s)" % windows(s, LINE))
+        check(bool(s.until(lambda: windows(s, LINE) == {(x0 + 858.0, 0.0, 204.0, 8.0), (1920 - x0 + 858.0, 32.0, 204.0, 8.0)}, 0.5)), "one line at the very top, one on the other bar (%s)" % windows(s, LINE))
         s.push(x0 + 960)
         s.until(lambda: windows(s, TAB), 2)
         check(last(s, "push") and last(s, "push")["output"] == one[0], "the push names the screen it was on")
         capture(s, "camera")
         check(bool(s.until(lambda: prop(s, DOTS, "Middle") == one and len(windows(s, PLATE)) == 1, 4)), "the dot is at the top middle of that screen only")
+    finally:
+        keep(s)
+        s.close()
+
+
+def popup(s):
+    """Is a panel of the bar open, as the pill's is?"""
+    return any(f[0].startswith("org.kde.plasmashell") and float(f[5]) > 200 and float(f[4]) < 1000 and f[7] != "0" for f in (x.split("|") for x in s.lines("Windows")))
+
+
+def on_bar_checks(edge, crest, dots):
+    """The line on the edge of a bar that is shown, with the privacy pill above it and a window that ends at the bar."""
+    s = Desk(edge)
+    try:
+        rest(s, "always")
+        start_dots(s, dots)
+        s.plasma("none")
+        s.script("var b=panels()[0];b.widgets().forEach(function(w){w.remove()});"
+                 "b.addWidget('org.kde.plasma.panelspacer');b.addWidget('org.nizho.statuspill');b.addWidget('org.kde.plasma.panelspacer')")
+        s.start_crest(crest)
+        w = s.window("max")
+        shut = lambda: s.until(lambda: not s.panel_open() and not windows(s, TAB), 4)
+        for scale in (1, 1.25, 1.5):
+            subprocess.run(["kscreen-doctor", "output.Virtual-0.scale.%s" % scale], env=s.env, capture_output=True, timeout=15)
+            time.sleep(2)
+            mid, away = 960 / scale, (150, 500)
+            check(prop(s, CREST, "OnBar") == ["Virtual-0"] and {g[1] for g in windows(s, LINE)} == {32.0}, "%s: the line is on the bar's edge (%s)" % (scale, windows(s, LINE)))
+            # every device pixel of the bar's height: who gets the click?
+            pill, line = [], []
+            for n in range(int(24 * scale), int(36 * scale)):
+                y = (n + 0.5) / scale
+                before = s.count("lineClick")
+                s.click(mid, y)
+                time.sleep(0.45)
+                if s.count("lineClick") > before:
+                    line.append(n)
+                if popup(s):
+                    pill.append(n)
+                    check(not s.panel_open(), "   row %d: the pill's panel is open, Crest is not" % n) if s.panel_open() else None
+                if s.panel_open() or popup(s):
+                    s.hand("Keys", 1)
+                    s.hand("Move", *away)
+                    s.until(lambda: not s.panel_open() and not popup(s), 3)
+                    time.sleep(0.2)
+            top = int(36 * scale) - len(line)
+            check(line and line == list(range(top, int(36 * scale))) and pill == list(range(int(24 * scale), top)),
+                  "%s: the pill takes the click down to device row %s, the line rows %s, none is lost and none taken twice" % (scale, pill[-1:], line))
+            # the window under the bar keeps everything
+            s.hand("Move", *away)
+            shut()
+            clicks, wheels, n = s.out("w-max").count("CLICK"), s.out("w-max").count("WHEEL"), s.count("begin", label="open")
+            for i in range(12):
+                s.click(mid, 36 + (i + 0.5) / scale)
+                s.hand("Wheel")
+            time.sleep(0.8)
+            check((s.out("w-max").count("CLICK") - clicks, s.out("w-max").count("WHEEL") - wheels) == (12, 12) and s.count("begin", label="open") == n,
+                  "%s: the window's first twelve rows keep every click and turn of the wheel (%d, %d), and Crest stays shut" % (scale, s.out("w-max").count("CLICK") - clicks, s.out("w-max").count("WHEEL") - wheels))
+            # a rest, on the line and on the lowest of the eight rows
+            for y in (34.5, 28.5):
+                s.hand("Move", *away)
+                shut()
+                t = time.monotonic()
+                s.hand("Move", mid + 20, y)
+                opened = s.until(s.panel_open, 2)
+                took = (time.monotonic() - t) * 1000
+                check(bool(opened) and 290 <= took <= 700, "%s: resting at %s opens Crest after %.0f ms" % (scale, y, took))
+            s.hand("Move", mid, 80)
+            time.sleep(1)
+            check(s.panel_open(), "%s: down into the panel: it stays open" % scale)
+            s.hand("Move", *away)
+            check(bool(shut()), "%s: the pointer leaves: it closes" % scale)
+            s.click(mid, 35)
+            check(bool(s.until(s.panel_open, 1)), "%s: a click on the line opens Crest" % scale)
+            s.hand("Move", *away)
+            time.sleep(1)
+            check(s.panel_open(), "   it stays when the pointer goes")
+            s.hand("Keys", 1)
+            check(bool(shut()), "   Escape closes it")
+            s.click(mid, 35)
+            s.until(s.panel_open, 1)
+            time.sleep(0.6)
+            s.click(*away)
+            check(bool(shut()), "   a click outside closes it")
+        subprocess.run(["kscreen-doctor", "output.Virtual-0.scale.1"], env=s.env, capture_output=True, timeout=15)
+        time.sleep(2)
+
+        # ---- what is no rest ----
+        n = s.count("begin", label="open")
+        same = lambda: time.sleep(0.6) or s.count("begin", label="open") == n
+        for ms in (0, 60, 250):
+            for a, b in ((300, 18), (18, 60)):   # up to the pill, down to a tab
+                s.hand("Move", 960, a)
+                s.hand("Move", 960, 32)
+                time.sleep(ms / 1000)
+                s.hand("Move", 960, b)
+                check(same(), "over the line in %d ms on the way %s: Crest stays shut" % (ms, "to the pill" if b < 32 else "to a tab"))
+        for x in range(900, 1020, 4):   # slowly along the edge
+            s.hand("Move", x, 33)
+            time.sleep(0.08)
+        s.hand("Move", 960, 300)
+        check(same(), "along the edge at 50 px a second: Crest stays shut")
+        s.hand("Button", "true")
+        s.hand("Move", 960, 200)
+        s.hand("Move", 960, 34)
+        time.sleep(0.6)
+        s.hand("Button", "false")
+        check(same(), "something dragged from the window and let go on the line: Crest stays shut")
+        s.hand("Move", 960, 300)
+        s.hand("Move", 960, 30)
+        s.hand("Wheel")
+        check(same(), "the wheel there: Crest stays shut")
+        s.hand("Move", 960, 300)
+        s.hand("Move", 960, 30)
+        s.hand("RightButton", "true")
+        s.hand("RightButton", "false")
+        check(same(), "the bar's menu there: Crest stays shut")
+        s.hand("Keys", 1)
+        s.hand("Move", 960, 300)
+        time.sleep(0.5)
+
+        # ---- the pill's own panel, and Crest open while the pill is clicked ----
+        s.hand("Move", 960, 30)
+        s.until(s.panel_open, 1)
+        time.sleep(0.5)
+        s.hand("Button", "true")
+        s.hand("Button", "false")
+        check(bool(s.until(lambda: popup(s) and not s.panel_open(), 3)), "Crest came by a rest over the pill's foot, then a click: the pill opens and Crest goes")
+        s.hand("Move", 960, 34)
+        n = s.count("begin", label="open")
+        check(same(), "a rest on the line while the pill's panel is open: Crest stays shut")
+        s.hand("Keys", 1)
+        s.hand("Move", 200, 800)
+        s.until(lambda: not popup(s), 2)
+
+        # ---- the push with the pill there ----
+        n = s.count("push")
+        s.push()
+        check(s.count("push") == n + 1 and bool(s.until(lambda: {g[1] for g in windows(s, TAB)} == {36.0}, 2)), "a push against the top edge over the pill comes to Crest, and the tab comes below the bar")
+        s.hand("Move", 200, 800)
+        s.until(lambda: not live.tab_shown(s) and windows(s, LINE), 7)
+
+        # ---- when there is no line there is no place for it ----
+        f = s.window("full")
+        s.until(lambda: not windows(s, LINE), 3)
+        clicks, n = s.out("w-full").count("CLICK"), s.count("begin", label="open")
+        s.click(960, 34)
+        check(same() and s.out("w-full").count("CLICK") == clicks + 1 and prop(s, CREST, "OnBar") == [], "a window fills the screen: it has the click, and a rest does nothing")
+        s.stop(f)
+        s.hand("Move", 200, 800)
+        s.until(lambda: windows(s, LINE), 4)
+        p = live.player(s, "one", length=200000000, status="Playing")
+        check(bool(s.until(lambda: prop(s, CREST, "LineWidth") == 200, 3)), "music: the line is longer, and so is its place")
+        s.hand("Move", 960 + 95, 34)
+        check(bool(s.until(s.panel_open, 1)), "a rest at its end opens Crest")
+        s.hand("Move", 200, 800)
+        shut()
+        live.send(p, own="org.nizho.Meeting1")
+        s.until(lambda: not windows(s, LINE), 3)
+        n = s.count("begin", label="open")
+        s.click(960, 34)
+        check(same() and prop(s, CREST, "OnBar") == [], "meeting mode: neither click nor rest")
+        s.hand("Keys", 1)
+        s.hand("Move", 200, 800)
+        live.send(p, release="org.nizho.Meeting1")
+        s.until(lambda: windows(s, LINE), 3)
+        p.kill()
+        rest(s, None)
+        s.until(lambda: not windows(s, LINE, shown=False), 3)
+        time.sleep(1)
+        n = s.count("begin", label="open")
+        s.hand("Move", 960, 34)
+        check(same() and prop(s, CREST, "OnBar") == [] and prop(s, CREST, "LineWidth") == 0, "not chosen: there is no line, and a rest does nothing")
+        # "device pixel ratio": Qt's own word for a scale that changes while a window is there
+        warn = [e for e in s.events() if e["ev"] in ("qt-error", "qml-error") or (e["ev"] == "qt-warning" and not any(x in e["msg"] for x in live.NOT_HERE + ("device pixel ratio",)))]
+        check(not warn, "no Qt or QML warnings (%s)" % (warn[0] if warn else "none"))
+    finally:
+        keep(s)
+        s.close()
+
+    # ---- without the plugin (a new KWin) ----
+    s = Desk(edge, plugin=False)
+    try:
+        rest(s, "always")
+        start_dots(s, dots)
+        s.plasma("none")
+        s.start_crest(crest)
+        s.until(lambda: prop(s, CREST, "OnBar") == ["Virtual-0"], 5)
+        time.sleep(1)
+        s.click(960, 35)
+        check(bool(s.until(s.panel_open, 1)), "no plugin: a click on the line still opens Crest")
     finally:
         keep(s)
         s.close()
@@ -911,6 +1112,10 @@ def main():
     if to:
         i = args.index("--pictures")
         del args[i:i + 2]
+    only = args[args.index("--only") + 1] if "--only" in args else None   # bar, edge or crest
+    if only:
+        i = args.index("--only")
+        del args[i:i + 2]
     if not args:
         return live.skip("the plugin of desktop/kwin-crest-edge built with -DNIZHO_TEST_HAND=ON")
     if len(args) not in (1, 3) or not os.path.exists(os.path.join(args[0], "nizho-test-hand.so")):
@@ -924,9 +1129,12 @@ def main():
     programs = [os.path.abspath(a) for a in args]
     if to:
         pictures(*programs, to)
+    elif only:
+        {"bar": lambda: on_bar_checks(*programs), "edge": lambda: edge_checks(programs[0]), "crest": lambda: crest_checks(*programs)}[only]()
     else:
         edge_checks(programs[0])
         if len(programs) == 3:
+            on_bar_checks(*programs)
             crest_checks(*programs)
     check((os.stat(real_bus).st_ino if os.path.exists(real_bus) else None) == had_bus, "the real session's bus is untouched")
     print("%d failure(s)" % len(live.fails))

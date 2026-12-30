@@ -76,4 +76,78 @@ private:
     bool m_spent = false;
 };
 
+// ---- Crest's line on the lower edge of a bar that is shown (Rest=always) ----
+
+// The place that counts as on the line: the bar's lowest rows, and so much more than the line at each side.
+// Nothing here takes a click, so a button of the bar that reaches into these rows keeps its own.
+inline constexpr double LineHigh = 8;
+inline constexpr double LineAside = 8;
+// How long the pointer must rest there, as on Crest's tab (hoverOpenMs in the look).
+inline constexpr int RestMs = 300;
+// A pointer that has gone further than this is on its way: the time starts again.
+inline constexpr double StillPx = 8;
+
+// `bottom`: how far down the bar reaches; `width`: how wide the line is.
+inline bool onLine(const Screen &s, double bottom, double width, double x, double y)
+{
+    const double middle = s.x + s.width / 2, half = width / 2 + LineAside;
+    return width > 0 && y >= s.y + bottom - LineHigh && y < s.y + bottom && x >= middle - half && x < middle + half;
+}
+
+// Follows the pointer on that place. Start and Stop are for its one timer; Over: Crest was told that the pointer
+// rests there, and it has left.
+class Rest
+{
+public:
+    enum class Do { Nothing, Start, Stop, Over };
+
+    Do moved(bool on, double x, double y)
+    {
+        const bool was = m_on, told = m_told;
+        m_on = on;
+        if (!on) {
+            m_told = m_spent = m_click = false;
+            return !was ? Do::Nothing : told ? Do::Over : Do::Stop;
+        }
+        const double dx = x - m_x, dy = y - m_y;
+        if (was && (m_told || m_spent || m_click || dx * dx + dy * dy < StillPx * StillPx)) {
+            return Do::Nothing;
+        }
+        m_x = x;
+        m_y = y;
+        return Do::Start;
+    }
+    // A click that began and ended here: when the bar has opened nothing for it, it was meant for the line.
+    Do button(bool left, bool down)
+    {
+        if (!m_on || m_spent) {
+            return Do::Nothing;
+        }
+        if (left && !down && m_click) {
+            m_click = false;
+            return Do::Start;
+        }
+        m_click = left && down;
+        m_spent = !m_click;
+        return Do::Stop;
+    }
+    // The wheel here is for something else.
+    Do used() { return button(false, true); }
+    // The time is over. `other`: a menu or panel of the bar has come, or the pointer is busy.
+    Do elapsed(bool other)
+    {
+        if (!m_on || m_spent || m_click) {
+            return Do::Nothing;
+        }
+        const bool told = m_told;
+        m_spent = other;
+        m_told = !other;
+        return !other ? Do::Start : told ? Do::Over : Do::Nothing;
+    }
+
+private:
+    bool m_on = false, m_told = false, m_spent = false, m_click = false;
+    double m_x = 0, m_y = 0;
+};
+
 } // namespace NizhoCrestEdge

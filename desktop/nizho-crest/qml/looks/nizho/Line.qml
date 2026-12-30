@@ -1,7 +1,8 @@
 import QtQuick
 
-// The line itself. Over windows it carries a rim of the face, so that it reads on any colour; on the top
-// bar the bar is the face. While something plays it is longer and the part played takes the accent.
+// The line itself. Below it and at its ends it carries a rim of the face, so that it reads on any colour: over
+// windows, and on the top bar's lower edge, where the window below can be as light as the line. While
+// something plays it is longer and the part played takes the accent.
 // Titles are hidden (the screen is shared, or Crest cannot tell): no position either, as in the tab.
 Item {
     id: line
@@ -16,8 +17,8 @@ Item {
     readonly property bool known: music && !low && !media.hidden && media.length > 0 && media.hasPosition
     readonly property real w: s(music ? size.musicW : size.w)
     readonly property real h: s(size.h)
-    readonly property real rim: height - h             // what the window has below the line
-    readonly property real y0: shell.onBar ? rim : 0   // on the bar it ends where the bar ends
+    readonly property real rim: s(size.boxH) - h
+    readonly property real y0: shell.onBar ? s(size.boxH) - h : 0   // on the bar it ends where the bar ends
     readonly property real x0: s((width - w) / 2)
     readonly property real gap: s(2)
     // whole device pixels: a step that moves nothing draws nothing
@@ -31,15 +32,14 @@ Item {
         // one step for each device pixel of travel, at most one a second
         interval: line.known ? Math.max(1000, line.media.length / 1000 / (line.w * line.shell.dpr)) : 1000
         repeat: true
-        running: line.known && line.shell.visible && line.media.playing
+        running: line.known && line.shell.shown && line.media.playing
         triggeredOnStart: true
         onTriggered: line.read()
     }
 
     Box {
         dpr: line.shell.dpr
-        visible: !line.shell.onBar
-        x: line.x0 - line.rim; width: line.w + 2 * line.rim; height: line.height
+        x: line.x0 - line.rim; y: line.y0; width: line.w + 2 * line.rim; height: line.h + line.rim
         bottomLeftRadius: 3; bottomRightRadius: 3
         color: line.look.face
     }
@@ -47,14 +47,14 @@ Item {
         dpr: line.shell.dpr
         x: line.x0; y: line.y0; width: line.w; height: line.h
         topLeftRadius: line.shell.onBar ? 2 : 0; topRightRadius: topLeftRadius
-        bottomLeftRadius: line.shell.onBar ? 0 : 2; bottomRightRadius: bottomLeftRadius
+        bottomLeftRadius: 2; bottomRightRadius: 2
         color: line.low ? line.look.warn : line.look.ink2
     }
     Box {
         dpr: line.shell.dpr
         visible: line.played > 0
         x: line.x0; y: line.y0; width: line.played; height: line.h
-        topLeftRadius: line.shell.onBar ? 2 : 0; bottomLeftRadius: line.shell.onBar ? 0 : 2
+        topLeftRadius: line.shell.onBar ? 2 : 0; bottomLeftRadius: 2
         color: line.look.accent
     }
     Box {

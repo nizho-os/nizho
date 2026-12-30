@@ -10,7 +10,7 @@ TestCase {
     visible: true
     when: windowShown
     width: 204
-    height: 4
+    height: 8
 
     Look { id: lk }
 
@@ -32,7 +32,7 @@ TestCase {
         readonly property var media: fake
         property real dpr: 1
         property bool onBar: false
-        property bool visible: true
+        property bool shown: true
         property bool low: false
     }
     Component { id: lineC; Line { shell: host; width: lk.line.winW; height: lk.line.winH } }
@@ -40,7 +40,7 @@ TestCase {
     function init() {
         fake.live = false; fake.hidden = false; fake.playing = true; fake.length = 200000000; fake.hasPosition = true
         fake.where = 50000000; fake.reads = 0
-        host.dpr = 1; host.onBar = false; host.visible = true; host.low = false
+        host.dpr = 1; host.onBar = false; host.shown = true; host.low = false
     }
     // the drawn rectangles: rim, line, played part, gap
     function parts(l) {
@@ -76,10 +76,28 @@ TestCase {
     function test_drawn_pixels() {
         var l = createTemporaryObject(lineC, tc), im = grabImage(l)
         for (var y = 0; y < 4; y++) verify(same(im.pixel(102, y), y < 3 ? lk.ink2 : lk.face), "row " + y + " is " + im.pixel(102, y))
+        verify(!same(im.pixel(102, 4), lk.face), "nothing below the rim")
+        // On the bar: the bar ends after row 3. The line ends there, and the rim parts it from the window below.
         host.onBar = true
         im = grabImage(l)
-        verify(!same(im.pixel(102, 0), lk.ink2), "on the bar the line is at the lower edge")
-        for (y = 1; y < 4; y++) verify(same(im.pixel(102, y), lk.ink2))
+        verify(!same(im.pixel(102, 0), lk.ink2) && !same(im.pixel(102, 0), lk.face), "the bar's own row")
+        for (y = 1; y < 4; y++) verify(same(im.pixel(102, y), lk.ink2), "row " + y + " is " + im.pixel(102, y))
+        verify(same(im.pixel(102, 4), lk.face), "the rim is " + im.pixel(102, 4))
+        verify(!same(im.pixel(102, 5), lk.face))
+    }
+    function light(c) {
+        var f = function (v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b)
+    }
+    // Whatever lies below the bar, the line is told from what touches it.
+    function test_contrast_of_line_and_rim() {
+        var looks = [["#faf9f6", "#1a1d1c"], ["#171a19", "#f1f0ec"]]
+        for (var i = 0; i < 2; i++) {
+            var face = Qt.color(looks[i][0]), ink = Qt.color(looks[i][1])
+            var line = Qt.rgba(face.r + (ink.r - face.r) * 0.66, face.g + (ink.g - face.g) * 0.66, face.b + (ink.b - face.b) * 0.66, 1)
+            var a = light(face) + 0.05, b = light(line) + 0.05, ratio = Math.max(a, b) / Math.min(a, b)
+            verify(ratio >= 4.5, "look " + i + ": " + ratio.toFixed(1))
+        }
     }
 
     function test_nothing_plays() {
@@ -90,9 +108,10 @@ TestCase {
         verify(!running(l).running, "no timer")
         compare(fake.reads, 0)
         host.onBar = true
-        verify(!r[0].visible, "on the bar there is no rim")
-        compare(r[1].y + r[1].height, l.height, "it ends where the bar ends")
-        compare(r[1].topLeftRadius, 2); compare(r[1].bottomLeftRadius, 0)
+        verify(r[0].visible, "on the bar too it has its rim")
+        compare(r[1].y + r[1].height, lk.line.boxH, "it ends where the bar ends")
+        compare(r[0].y + r[0].height, lk.line.boxH + 1, "and the rim lies below that edge")
+        compare(r[1].topLeftRadius, 2); compare(r[1].bottomLeftRadius, 2)
     }
 
     function test_the_part_played() {
@@ -112,7 +131,7 @@ TestCase {
         verify(!running(l).running, "paused: it stays where it is, without a timer")
         compare(r[2].width, 50)
         fake.playing = true
-        host.visible = false
+        host.shown = false
         verify(!running(l).running, "not seen (covered): no timer")
     }
 
