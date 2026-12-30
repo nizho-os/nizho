@@ -94,7 +94,8 @@ Called by the update timer (bootc-fetch-apply-updates.service drop-in), by the U
 (system/polkit/org.nizho.update.policy), by nizho-bootc-status.service and by greenboot. Test hook: with
 NIZHO_UPGRADE_TEST=1 and a user id other than root, NIZHO_UPGRADE_RPMOSTREE, NIZHO_UPGRADE_BOOTC,
 NIZHO_UPGRADE_SYSTEMCTL, NIZHO_UPGRADE_SYSTEMD_RUN, NIZHO_UPGRADE_LOGGER, NIZHO_UPGRADE_GRUB_EDITENV and NIZHO_UPGRADE_GDBUS name the programs to run,
-NIZHO_UPGRADE_STATE the record's folder, NIZHO_UPGRADE_STARTED the note about this start, NIZHO_UPGRADE_BOOT_ID the file holding the boot id and NIZHO_UPGRADE_PUBLISHED the published status.
+NIZHO_UPGRADE_STATE the record's folder, NIZHO_UPGRADE_STARTED the note about this start, NIZHO_UPGRADE_BOOT_ID the file holding the boot id and NIZHO_UPGRADE_PUBLISHED the published status,
+NIZHO_UPGRADE_NOT_STARTED the sentence that a good download takes back.
 As root they are ignored.
 Exit codes: the exit status of the program that ran; 2 for wrong arguments.
 """
@@ -121,6 +122,8 @@ GRUB_EDITENV = "/usr/bin/grub2-editenv"
 STATE_DIR = "/var/lib/nizho-update"
 # `bootc status`, as nizho-bootc-status.service has just published it.
 PUBLISHED = "/run/nizho/bootc-status.json"
+# Where the gate of the update timer says that the daily download could not be started; the Updates app shows it.
+NOT_STARTED = "/run/nizho/update-not-started"
 BOOT_ID = "/proc/sys/kernel/random/boot_id"
 # That this start was looked at, and whether it passed greenboot's checks. Gone with the start.
 STARTED = "/run/nizho/started.json"
@@ -139,6 +142,7 @@ if TESTING:
     STARTED = os.environ.get("NIZHO_UPGRADE_STARTED", "/nonexistent")
     BOOT_ID = os.environ.get("NIZHO_UPGRADE_BOOT_ID", BOOT_ID)
     PUBLISHED = os.environ.get("NIZHO_UPGRADE_PUBLISHED", "/nonexistent")
+    NOT_STARTED = os.environ.get("NIZHO_UPGRADE_NOT_STARTED", "/nonexistent")
     LEFT_OUT = os.environ.get("NIZHO_UPGRADE_LEFT_OUT", "/nonexistent")
 
 # The Updates app reads this line: the only newer version is the one that failed.
@@ -1044,6 +1048,9 @@ def main(argv):
                 code = again() if action == "again" else rollback()
         if action in ("upgrade", "retry") or action == "again" and code is None:
             code = upgrade(quiet, action != "upgrade")
+            if code == 0:
+                with contextlib.suppress(OSError):
+                    os.unlink(NOT_STARTED)      # it asks for this download; the timer's next run writes it again if need be
         elif action == "check":
             code = check()
         if action != "check":

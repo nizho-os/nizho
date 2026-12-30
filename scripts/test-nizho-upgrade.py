@@ -95,6 +95,7 @@ class UpgradeTest(unittest.TestCase):
     def environment(self, **extra):
         env = {"PATH": "/usr/bin:/bin", "NIZHO_UPGRADE_TEST": "1", "FAKE_LOG": str(self.log), "FAKE_DIR": str(self.dir),
                "NIZHO_UPGRADE_RPMOSTREE": str(self.dir / "rpm-ostree"), "NIZHO_UPGRADE_BOOTC": str(self.dir / "bootc"),
+               "NIZHO_UPGRADE_NOT_STARTED": str(self.dir / "not-started"),
                "NIZHO_UPGRADE_SYSTEMD_RUN": str(self.dir / "systemd-run"),
                "NIZHO_UPGRADE_GRUB_EDITENV": str(self.dir / "grub2-editenv"), "NIZHO_UPGRADE_STARTED": str(self.dir / "run/started.json"),
                "NIZHO_UPGRADE_LOGGER": str(self.dir / "logger"),
@@ -127,6 +128,18 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual((done.returncode, done.stderr), (code, ""))
             self.assertIn(words, done.stdout)
         self.assertFalse(self.log.exists() and self.log.read_text())
+
+    def test_a_download_that_worked_takes_back_that_the_daily_one_could_not_start(self):
+        file = self.dir / "not-started"
+        self.status(deployment(booted=True))
+        for args, code, stays in ((["check"], 0, True), (["upgrade"], 1, True), (["upgrade"], 0, False), (["upgrade"], 0, False)):
+            if stays:
+                file.write_text("The daily download could not be started.\n")
+            self.assertEqual(self.run_helper(*args, FAKE_EXIT=str(code)).returncode, code)
+            self.assertEqual(file.exists(), stays, (args, code))
+        path = "/run/nizho/update-not-started"
+        self.assertIn(f'NOT_STARTED = "{path}"', SCRIPT.read_text())
+        self.assertIn(f"NIZHO_GATE_NOT_STARTED:-{path}}}", (ROOT / "system" / "nizho-update-gate").read_text())
 
     def test_plain_system_uses_bootc(self):
         self.status(deployment(booted=True, **{"requested-packages": [], "requested-local-packages": []}))
