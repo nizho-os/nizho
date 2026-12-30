@@ -475,6 +475,16 @@ def published_status():
         return None
 
 
+def status_by_the_unit():
+    """The status for greenboot's scripts, read by nizho-bootc-status.service and not from here. bootc tests SELinux at
+    each run, and in the domain of a script of greenboot that was refused twice each time (see the unit, which has the
+    domain bootc needs). bootc is asked from here, as before, when the unit fails or cannot be started (at shutdown) or
+    does not end in ten seconds; a file it wrote earlier is not believed then."""
+    done = capture([SYSTEMCTL, "start", "nizho-bootc-status.service"], 10)
+    status = published_status() if done is not None and done.returncode == 0 else None
+    return bootc_status() if status is None else status
+
+
 def boot_id():
     try:
         with open(BOOT_ID, encoding="ascii") as f:
@@ -1028,15 +1038,15 @@ def main(argv):
             return left_out()
         if action == "record":
             # The status unit has no time for a second `bootc status`: it passes on what it published.
-            note_staged(published_status if published else None)
+            note_staged(published_status if published else status_by_the_unit)
             return 0
         if action == "record-good":
-            update_record(passed)
+            update_record(passed, status_by_the_unit)
             with alone("record-lock"):
                 note_started(good=True)
             return 0
         if action == "record-bad":
-            update_record(check_failed)
+            update_record(check_failed, status_by_the_unit)
             return 0
         if action == "settle":
             return settle()

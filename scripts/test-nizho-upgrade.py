@@ -55,6 +55,7 @@ exec cat "$FAKE_DIR/grubenv"
 # Also says when greenboot began, in microseconds since the start; 0: not yet.
 SYSTEMCTL = """#!/bin/sh
 if [ "$1" = show ]; then cat "$FAKE_DIR/greenboot" 2>/dev/null || echo 0; exit 0; fi
+if [ "$1 $2" = "start nizho-bootc-status.service" ] && [ -e "$FAKE_DIR/unit-works" ]; then cp "$FAKE_DIR/bootc.json" "$FAKE_DIR/published.json"; fi
 """ + OTHER.split("\n", 1)[1]
 # Starts the command after its options the way systemd does: in a session of its own, away from the caller.
 SYSTEMD_RUN = """#!/bin/sh
@@ -113,7 +114,7 @@ class UpgradeTest(unittest.TestCase):
     def runs(self):
         """What was run, without the status questions and the status refresh."""
         quiet = ("rpm-ostree status --json", "bootc status --json --format-version=1",
-                 "systemctl start --no-block nizho-bootc-status.service")
+                 "systemctl start --no-block nizho-bootc-status.service", "systemctl start nizho-bootc-status.service")
         # The number of the pipe for bootc's progress is a new one each time.
         return [re.sub(r" --progress-fd=\d+$", "", l) for l in self.log.read_text().splitlines() if l not in quiet]
 
@@ -503,6 +504,31 @@ class FailedUpdateTest(unittest.TestCase):
         self.assertIn("ExecStartPost=-/usr/libexec/nizho-upgrade record --published\n", unit)
         self.assertEqual(self.run_helper("check", "--published").returncode, 2)
 
+    def test_greenboot_scripts_read_the_status_through_the_unit_and_do_not_run_bootc(self):
+        """bootc run by a script of greenboot was refused by SELinux twice each time, at every start of the computer."""
+        (self.dir / "unit-works").write_text("")
+        self.start("one")
+        self.bootc(OLD, staged=NEW)
+        self.assertEqual(self.run_helper("record").returncode, 0)
+        self.assertEqual(self.record()["pending"]["digest"], NEW)
+        self.start("two")
+        self.bootc(NEW, rollback=OLD)
+        self.assertEqual(self.run_helper("record-bad").returncode, 0)
+        self.assertEqual(self.record()["pending"]["check_failed"], True)
+        self.assertEqual(self.run_helper("record-good").returncode, 0)
+        self.assertEqual(self.record(), {})
+        log = self.log.read_text()
+        self.assertEqual(log.count("systemctl start nizho-bootc-status.service\n"), 3)
+        self.assertNotIn("bootc status", log)
+
+    def test_a_status_unit_that_fails_leaves_bootc_to_be_asked_and_its_old_file_unread(self):
+        self.start("one")
+        (self.dir / "published.json").write_text(json.dumps({"status": {"booted": image(OLD), "staged": image(NEWER)}}))
+        self.bootc(OLD, staged=NEW)
+        self.assertEqual(self.run_helper("record", FAKE_EXIT="1").returncode, 0)
+        self.assertEqual(self.record()["pending"]["digest"], NEW)
+        self.assertIn("bootc status", self.log.read_text())
+
     def test_the_units_give_bootc_the_domain_it_needs(self):
         """bootc started by a script of a unit stays in initrc_t or unconfined_service_t, where it may not write a label
         that the version in use does not know (seen in a VM: chcon refused mac_admin at every status)."""
@@ -523,7 +549,7 @@ class FailedUpdateTest(unittest.TestCase):
         unit = (ROOT / "system/systemd/greenboot-set-rollback-trigger.service.d/10-nizho-stop-at-shutdown.conf").read_text()
         self.assertEqual([l for l in unit.splitlines() if l.startswith("ExecStop=")],
                          ["ExecStop=/usr/libexec/nizho-arm-boot-counter",
-                          "ExecStop=-/usr/bin/timeout -k 5 15 /usr/libexec/nizho-upgrade record"])
+                          "ExecStop=-/usr/bin/timeout -k 5 25 /usr/libexec/nizho-upgrade record"])
         self.assertIn("After=var.mount\n", unit)       # the record is in /var
         self.assertNotIn("Requires", unit)
         self.start("one")
@@ -615,7 +641,7 @@ class FailedUpdateTest(unittest.TestCase):
     def test_greenboot_notes_a_failed_check_and_is_never_held_up_by_it(self):
         script = ROOT / "system/greenboot/red.d/20_nizho_update_bad.sh"
         lines = [l for l in script.read_text().splitlines() if l and not l.startswith("#")]
-        self.assertEqual(lines, ["/usr/bin/timeout -k 5 15 /usr/libexec/nizho-upgrade record-bad || true"])
+        self.assertEqual(lines, ["/usr/bin/timeout -k 5 25 /usr/libexec/nizho-upgrade record-bad || true"])
         self.assertTrue(os.access(script, os.X_OK))
         text = (ROOT / "Containerfile").read_text()
         self.assertIn("COPY system/greenboot/red.d/ /usr/lib/greenboot/red.d/\n", text)
