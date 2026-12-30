@@ -14,7 +14,8 @@ use nizho_shell_common::left_out::{self, Part};
 #[derive(Clone)]
 pub struct Open {
     pub title: &'static str,
-    pub subtitle: &'static str,
+    /// What is set now, shown at the end.
+    pub now: Option<Rc<dyn Fn() -> gtk4::Box>>,
     pub run: Rc<dyn Fn()>,
 }
 
@@ -35,12 +36,16 @@ pub fn details(facts: &[(&str, String)]) -> String {
     facts.iter().filter(|(k, _)| *k != "Name").map(|(k, v)| format!("{k}: {v}\n")).collect()
 }
 
-fn group(title: &str, rows: &[Open], height: i32) -> Option<gtk4::Widget> {
+fn group(title: &str, rows: &[Open], wide: bool) -> Option<gtk4::Widget> {
     let rows: Vec<_> = rows.iter().map(|open| {
-        let out = parts::icon("arrow-square-out", 18, "ic");
-        let (line, _) = parts::words_and_end(open.title, open.subtitle, Some(out.upcast_ref()));
+        let end = gtk4::Box::new(Orientation::Horizontal, 12);
+        if let Some(now) = &open.now {
+            end.append(&now());
+        }
+        end.append(&parts::icon("arrow-square-out", 18, "ic"));
+        let (line, _) = parts::words_and_end(open.title, "", Some(end.upcast_ref()));
         let run = open.run.clone();
-        parts::row_opens(line, height, open.title, &format!("{}, {}", open.title, open.subtitle), move || run())
+        parts::row_opens(line, if wide { 30 } else { 26 }, open.title, open.title, move || run())
     }).collect();
     (!rows.is_empty()).then(|| parts::settings(title, rows).upcast())
 }
@@ -119,10 +124,10 @@ pub fn page(state: General) -> Paged {
     Paged::new("General", move |mode| {
         let wide = mode == Mode::Full;
         let height = if wide { 56 } else { 38 };
-        let mut main: Vec<gtk4::Widget> = group("Language and time", &state.language, height).into_iter().collect();
-        main.extend(group("Accounts and apps", &state.accounts, height));
+        let mut main: Vec<gtk4::Widget> = group("Language and time", &state.language, wide).into_iter().collect();
+        main.extend(group("Accounts and apps", &state.accounts, wide));
         main.push((state.starts)());
-        main.extend(group("Screen and power", &state.screen, height));
+        main.extend(group("Screen and power", &state.screen, wide));
         main.extend(not_in_this_version(&left_out::list(), height));
         let computer = computer(&state.facts, wide);
         let help = help(&state.guides, &state.report, wide);
@@ -165,7 +170,7 @@ mod tests {
     fn the_two_first_headings_stand_on_one_line() {
         libadwaita::init().expect("GTK display");
         parts::install_css();
-        let open = Open { title: "Language and region", subtitle: "The language of the desktop.", run: Rc::new(|| {}) };
+        let open = Open { title: "Language and region", now: None, run: Rc::new(|| {}) };
         let state = General {
             language: vec![open], accounts: vec![], screen: vec![],
             starts: Rc::new(|| gtk4::Box::new(Orientation::Vertical, 0).upcast()),

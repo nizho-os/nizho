@@ -17,6 +17,7 @@ mod bar;
 mod bluetooth;
 mod chart;
 mod columns;
+mod current;
 mod battery;
 mod desktop;
 mod desktop_page;
@@ -463,7 +464,7 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
             let (module, anchor) = (d.module, anchor.clone());
             general_page::Open {
                 title: d.title,
-                subtitle: d.subtitle,
+                now: current::What::of(d.module).map(|what| std::rc::Rc::new(move || current::label(what, d.title)) as std::rc::Rc<dyn Fn() -> gtk4::Box>),
                 run: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_app(&window, "System Settings", &["systemsettings", module]) }),
             }
         }).collect()
@@ -498,9 +499,13 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
 fn plasma_row(d: &'static devices::Device) -> adw::ActionRow {
     let row = adw::ActionRow::new();
     row.set_title(d.title);
-    row.set_subtitle(d.subtitle);
     if !d.icon.is_empty() {
         row.add_prefix(&parts::icon(d.icon, 20, "ic"));
+    }
+    match current::What::of(d.module) {
+        Some(what) => row.add_suffix(&current::label(what, d.title)),
+        None if d.module == "kcm_kscreen" => row.add_suffix(&more::screen_now(d.title)),
+        None => {}
     }
     row.add_suffix(&parts::chevron());
     row.set_activatable(true);
@@ -1227,7 +1232,7 @@ fn page_battery() -> gtk4::Widget {
     b.add(now.power.widget(), Place::Second);
     let sub = |text: &str| parts::paragraph(text, "t-small");
     b.add(&parts::section("Related", vec![
-        parts::link(Some("moon"), general::SCREEN_AND_POWER[0].title, Some(&sub(general::SCREEN_AND_POWER[0].subtitle)), "General", "General"),
+        parts::link(Some("moon"), general::SCREEN_AND_POWER[0].title, None, "General", "General"),
         parts::link(Some("headset"), "Meeting mode", None, "", "Meeting mode"),
         parts::link(Some("gear-six"), "Health", Some(&sub("Processor, memory and temperature.")), "", "General/health"),
     ]), Place::Second);
@@ -2160,9 +2165,7 @@ fn run_in_terminal(from: &adw::ActionRow, cmd: &str) {
 }
 
 fn system_zone() -> Option<String> {
-    let link = std::fs::read_link("/etc/localtime").ok()?;
-    let s = link.to_string_lossy();
-    s.split_once("zoneinfo/").map(|(_, z)| z.to_string()).filter(|z| !z.is_empty())
+    current::time_zone(std::path::Path::new("/etc/localtime"))
 }
 
 fn nizho_wallpaper(args: &[&str]) -> Option<String> {

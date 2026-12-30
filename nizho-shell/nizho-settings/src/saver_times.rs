@@ -283,6 +283,18 @@ impl Kde {
         }
     }
 
+    /// Minutes without use until the screen locks; `Some(None)` when it does not lock by itself. None when KDE's
+    /// program cannot say.
+    pub fn locks_after(&self) -> Option<Option<f64>> {
+        self.command("kreadconfig6").args(["--file", "kscreenlockerrc", "--group", "Daemon", "--key", "Timeout"]).output().ok().filter(|o| o.status.success())?;
+        let set = |key: &str| self.get("kscreenlockerrc", &["Daemon"], key, false);
+        if set("Autolock").is_some_and(|v| matches!(v.to_lowercase().as_str(), "false" | "off" | "no" | "0")) {
+            return Some(None);
+        }
+        let minutes: f64 = set("Timeout").map_or(Some(5.0), |v| v.parse().ok())?;
+        minutes.is_finite().then_some((minutes > 0.0).then_some(minutes))
+    }
+
     fn entries(&self) -> Vec<Entry> {
         std::fs::read_to_string(&self.record).map(|t| read_record(&t)).unwrap_or_default()
     }
@@ -519,6 +531,18 @@ mod tests {
         assert_eq!(before, (desk.read("kscreenlockerrc"), desk.read("powerdevilrc")));
         desk.write("kscreenlockerrc", "[Daemon]\nAutolock=false\n");
         assert_eq!(desk.kde().times(true).lock, None);
+    }
+
+    #[test]
+    fn the_time_shown_beside_screen_locking_is_never_a_guess() {
+        let Some(desk) = Desk::new("shown") else { return };
+        let kde = desk.kde();
+        assert_eq!(kde.locks_after(), Some(Some(5.0)), "KDE's own time when nothing is set");
+        for (own, want) in [("[Daemon]\nTimeout=15\n", Some(Some(15.0))), ("[Daemon]\nTimeout=0.5\n", Some(Some(0.5))), ("[Daemon]\nAutolock=false\nTimeout=15\n", Some(None)),
+                            ("[Daemon]\nTimeout=0\n", Some(None)), ("[Daemon]\nTimeout=soon\n", None)] {
+            desk.write("kscreenlockerrc", own);
+            assert_eq!(kde.locks_after(), want, "{own}");
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub fn caption(now: usize, want: usize) -> String {
 }
 
 /// The value of `key` in `[group]` of an ini file.
-fn ini<'a>(text: &'a str, group: &str, key: &str) -> Option<&'a str> {
+pub fn ini<'a>(text: &'a str, group: &str, key: &str) -> Option<&'a str> {
     let mut here = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {

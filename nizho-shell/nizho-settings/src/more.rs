@@ -126,37 +126,65 @@ pub const NIZHO_KEYS: [(&str, &str); 6] = [
     ("Lock the screen", "Meta + L"),
 ];
 
-/// The screens as the desktop reports them, read again each time the page is shown.
+fn connected(at: &impl IsA<gtk4::Widget>) -> Vec<gdk::Monitor> {
+    let monitors = WidgetExt::display(at).monitors();
+    (0..monitors.n_items()).filter_map(|i| monitors.item(i).and_downcast()).collect()
+}
+
+/// (width, height, thousandths of Hz, scale), in the screen's own pixels.
+fn mode(m: &gdk::Monitor) -> (i32, i32, i32, f64) {
+    let size = m.geometry();
+    // The exact scale is in GTK 4.14 and newer; the older whole number is rounded up.
+    let exact = m.find_property("scale").map(|_| m.property::<f64>("scale"));
+    let scale = exact.filter(|s| *s > 0.0).unwrap_or(f64::from(m.scale_factor()));
+    let pixels = |v: i32| (f64::from(v) * scale).round() as i32;
+    (pixels(size.width()), pixels(size.height()), m.refresh_rate(), scale)
+}
+
+/// What stands at the end of the row "Display": the one screen, or how many there are.
+pub fn screen_now(row: &'static str) -> gtk4::Box {
+    let (place, label) = parts::value_place();
+    place.connect_map(move |place| {
+        let said = match &connected(place)[..] {
+            [] => None,
+            [one] => Some(mode(one)).filter(|m| m.0 > 0 && m.1 > 0).map(|(w, h, hz, _)| size_words(w, h, hz)),
+            many => Some(format!("{} screens", many.len())),
+        };
+        parts::show_value(&label, row, said);
+    });
+    place
+}
+
+/// The screens as the desktop reports them when there are several, read again each time the page is shown. A single
+/// one stands in the row "Display".
 pub fn screens() -> gtk4::Box {
     let holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     holder.connect_map(|holder| {
         while let Some(child) = holder.first_child() {
             holder.remove(&child);
         }
-        let monitors = WidgetExt::display(holder).monitors();
-        let facts: Vec<Fact> = (0..monitors.n_items()).filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>()).map(|m| {
+        let facts: Vec<Fact> = connected(holder).iter().map(|m| {
             let name = [m.model(), m.connector()].into_iter().flatten().map(|n| n.to_string()).find(|n| !n.trim().is_empty());
-            let size = m.geometry();
-            // The exact scale is in GTK 4.14 and newer; the older whole number is rounded up.
-            let exact = m.find_property("scale").map(|_| m.property::<f64>("scale"));
-            let scale = exact.filter(|s| *s > 0.0).unwrap_or(f64::from(m.scale_factor()));
-            let pixels = |v: i32| (f64::from(v) * scale).round() as i32;
-            parts::long_fact(&name.unwrap_or_else(|| "Screen".into()), &screen_words(pixels(size.width()), pixels(size.height()), m.refresh_rate(), scale))
+            let (width, height, rate, scale) = mode(m);
+            parts::long_fact(&name.unwrap_or_else(|| "Screen".into()), &screen_words(width, height, rate, scale))
         }).collect();
-        if !facts.is_empty() {
+        if facts.len() > 1 {
             holder.append(&parts::section("Screens connected now", facts));
         }
     });
     holder
 }
 
-fn screen_words(width: i32, height: i32, millihertz: i32, scale: f64) -> String {
+fn size_words(width: i32, height: i32, millihertz: i32) -> String {
     let mut said = format!("{width} \u{d7} {height}");
     if millihertz > 0 {
         said.push_str(&format!(", {} Hz", (f64::from(millihertz) / 1000.0).round()));
     }
-    said.push_str(&format!(", scale {}%", (scale * 100.0).round()));
     said
+}
+
+fn screen_words(width: i32, height: i32, millihertz: i32, scale: f64) -> String {
+    format!("{}, scale {}%", size_words(width, height, millihertz), (scale * 100.0).round())
 }
 
 /// The names the kernel gives to touchpads and mice.

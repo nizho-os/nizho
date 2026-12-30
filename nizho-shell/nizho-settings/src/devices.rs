@@ -8,11 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// One row: the Plasma module it opens, its title and its caption.
+/// One row: the Plasma module it opens and its title.
 pub struct Device {
     pub module: &'static str,
     pub title: &'static str,
-    pub subtitle: &'static str,
     pub icon: &'static str,
 }
 
@@ -20,25 +19,21 @@ pub const DEVICES: &[Device] = &[
     Device {
         module: "kcm_kscreen",
         title: "Display",
-        subtitle: "Resolution, scale, refresh rate and how screens are arranged.",
         icon: "monitor",
     },
     Device {
         module: "kcm_keyboard",
         title: "Keyboard",
-        subtitle: "Layouts, languages and key repeat.",
         icon: "keyboard",
     },
     Device {
         module: "kcm_mouse",
         title: "Mouse",
-        subtitle: "Pointer speed, buttons and scrolling.",
         icon: "mouse-simple",
     },
     Device {
         module: "kcm_printer_manager",
         title: "Printers",
-        subtitle: "Add a printer and see what is waiting to print.",
         icon: "printer",
     },
 ];
@@ -183,7 +178,7 @@ mod tests {
     fn every_row_opens_a_plasma_module() {
         for d in DEVICES {
             assert!(d.module.starts_with("kcm_"), "{}", d.module);
-            assert!(!d.title.is_empty() && d.subtitle.ends_with('.'));
+            assert!(!d.title.is_empty());
         }
     }
 }
