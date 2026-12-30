@@ -75,36 +75,80 @@ trait Pulse {
     fn predictions(&self) -> zbus::Result<Vec<(String, f64, f64, String)>>;
 }
 
+/// Where the workers run, and their one connection to the system bus: both live as long as the program, so a
+/// worker that ends does not take the connection from the others.
+static WORKERS: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio rt")
+});
+/// With the number of the connection: after a bus is gone, the first worker to notice makes the next one.
+static BUS: tokio::sync::Mutex<(u64, Option<zbus::Connection>)> = tokio::sync::Mutex::const_new((0, None));
+
 pub fn start_worker(tx: Sender<StateUpdate>) {
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().expect("tokio rt");
-        rt.block_on(async move {
-            if let Err(e) = worker_loop(tx).await {
-                tracing::error!("dbus worker: {e}");
-            }
-        });
+    WORKERS.spawn(async move {
+        if let Err(e) = worker_loop(tx).await {
+            tracing::error!("dbus worker: {e}");
+        }
     });
 }
 
+/// Whether a person can see the window. A program that never says so counts as seen.
+static SEEN: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(true).0);
+
+/// Said by the window. While it is not seen the workers ask nothing; when it comes back they ask at once.
+pub fn set_seen(seen: bool) {
+    SEEN.send_if_modified(|was| std::mem::replace(was, seen) != seen);
+}
+
+/// What the window said last.
+pub fn is_seen() -> bool {
+    *SEEN.borrow()
+}
+
 async fn worker_loop(tx: Sender<StateUpdate>) -> zbus::Result<()> {
+    let mut seen = SEEN.subscribe();
+    // On the workers' one connection. A new one only when the bus itself is gone.
+    let mut bus: Option<(u64, NizhodProxy<'static>, PulseProxy<'static>)> = None;
     loop {
+        if seen.wait_for(|seen| *seen).await.is_err() { return Ok(()); }
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            let conn = zbus::Connection::system().await?;
-            let proxy = NizhodProxy::builder(&conn)
-                .cache_properties(zbus::proxy::CacheProperties::No).build().await?;
-            let pulse = PulseProxy::builder(&conn)
-                .cache_properties(zbus::proxy::CacheProperties::No).build().await?;
-            fetch_full(&proxy, &pulse, &tx).await
+            if bus.is_none() {
+                let (number, conn) = {
+                    let mut shared = BUS.lock().await;
+                    if shared.1.is_none() {
+                        *shared = (shared.0 + 1, Some(zbus::Connection::system().await?));
+                    }
+                    (shared.0, shared.1.clone().expect("made above"))
+                };
+                let proxy = NizhodProxy::builder(&conn)
+                    .cache_properties(zbus::proxy::CacheProperties::No).build().await?;
+                let pulse = PulseProxy::builder(&conn)
+                    .cache_properties(zbus::proxy::CacheProperties::No).build().await?;
+                bus = Some((number, proxy, pulse));
+            }
+            let (_, proxy, pulse) = bus.as_ref().expect("made above");
+            fetch_full(proxy, pulse, &tx).await
         }).await;
         if !matches!(result, Ok(Ok(()))) {
-            // Replace previous success immediately; reconnect on the next poll.
+            // A service that is away, slow or in the middle of a check is asked again on the same connection.
+            if !matches!(result, Err(_) | Ok(Err(zbus::Error::MethodError(..) | zbus::Error::FDO(_) | zbus::Error::Failure(_)))) {
+                // Forgotten for all workers, unless another one has made the new connection already.
+                if let Some((number, ..)) = bus.take() {
+                    let mut shared = BUS.lock().await;
+                    if shared.0 == number {
+                        shared.1.take();
+                    }
+                }
+            }
+            // Replace previous success immediately.
             if tx.send(StateUpdate::Full(Box::default())).is_err() { return Ok(()); }
         }
         // Refresh even while the page stays open, including publication expiry.
         if tx.send(StateUpdate::Updates(nizho_update::status::read_published_timed())).is_err() {
             return Ok(());
         }
-        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        // Four seconds, or until the window is hidden or comes back.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(4), seen.changed()).await;
     }
 }
 

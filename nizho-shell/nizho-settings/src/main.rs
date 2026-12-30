@@ -404,11 +404,16 @@ fn build_ui(app: &adw::Application) {
     app.add_action(&show_page);
 
     // The numbers in the side bar are read apart from the pages, so they are right before one is opened.
-    overview::watch_side(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), move |now| {
+    let seen = overview::watch_side(std::sync::Arc::new(privacy::System), std::sync::Arc::new(overview::System), move |now| {
         bar.set_end("Overview", End::Attention(now.attention));
         bar.set_end("Battery", now.battery.clone().map_or(End::Nothing, End::Value));
         bar.set_foot(now.version.as_deref().unwrap_or(""));
     });
+    // Only while a person can see the window: not when it is minimised or the desktop says it is not shown.
+    let seen = std::rc::Rc::new(move |w: &adw::ApplicationWindow| seen(w.is_visible() && !w.is_suspended()));
+    seen(&window);
+    window.connect_visible_notify({ let seen = seen.clone(); move |w| seen(w) });
+    window.connect_suspended_notify(move |w| seen(w));
 
     // Start on the list, not in the search box (a focused entry would show its ring on every open).
     sidebar_list.grab_focus();

@@ -805,6 +805,11 @@ impl Overview {
             if inner.shown.get() != shown || !inner.root.is_mapped() {
                 return glib::ControlFlow::Break;
             }
+            // A window nobody sees: nothing is read or drawn. The first tick after it reads everything again.
+            if !nizho_dashboard::dbus::is_seen() {
+                ticks.set(119);
+                return glib::ControlFlow::Continue;
+            }
             let page = Overview { inner };
             let mut changed = false;
             while let Ok(update) = privacy.try_recv() {
@@ -1352,8 +1357,10 @@ fn bar(share: f64, mark: Option<f64>) -> gtk4::DrawingArea {
 }
 
 /// Reads for the side bar: right before the page is first shown, and while it is not shown.
-/// `tell` is called only when something changed.
-pub fn watch_side(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>, tell: impl Fn(&AtTheSide) + 'static) {
+/// `tell` is called only when something changed. The window says through the function that comes back
+/// whether a person can see it: nothing is read before it says yes or while it says no, and when it
+/// says yes again everything is read at once.
+pub fn watch_side(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>, tell: impl Fn(&AtTheSide) + 'static) -> impl Fn(bool) {
     let (to, from) = mpsc::channel();
     privacy.watch(to);
     let known = Rc::new(RefCell::new(Known::default()));
@@ -1380,9 +1387,7 @@ pub fn watch_side(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>,
             });
         }
     };
-    read();
-    let ticks = Cell::new(0u32);
-    glib::timeout_add_seconds_local(1, move || {
+    let take = Rc::new(move || {
         while let Ok(update) = from.try_recv() {
             if let StateUpdate::Full(state) = update {
                 let mut known = known.borrow_mut();
@@ -1390,13 +1395,30 @@ pub fn watch_side(privacy: Arc<dyn privacy::Backend>, machine: Arc<dyn Machine>,
                 known.state = Some(*state);
             }
         }
-        ticks.set(ticks.get() + 1);
-        if ticks.get() % 30 == 0 {
-            read();
-        }
         show();
-        glib::ControlFlow::Continue
     });
+    let clock: RefCell<Option<glib::SourceId>> = RefCell::new(None);
+    move |seen| {
+        nizho_dashboard::dbus::set_seen(seen);
+        match (seen, clock.take()) {
+            (true, None) => {
+                read();
+                // The privacy service's answer comes in a moment: not a second later.
+                glib::timeout_add_local_once(std::time::Duration::from_millis(250), { let take = take.clone(); move || take() });
+                let (read, take, ticks) = (read.clone(), take.clone(), Cell::new(0u32));
+                clock.replace(Some(glib::timeout_add_seconds_local(1, move || {
+                    ticks.set(ticks.get() + 1);
+                    if ticks.get() % 30 == 0 {
+                        read();
+                    }
+                    take();
+                    glib::ControlFlow::Continue
+                })));
+            }
+            (false, Some(running)) => running.remove(),
+            (_, as_it_was) => { clock.replace(as_it_was); }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1406,6 +1428,94 @@ mod tests {
     use nizho_update::status::Deployment;
 
     const NOW: u64 = 1_800_000_000;
+
+    /// Counts how often the computer is read, and gives the charge a test has set.
+    #[derive(Default)]
+    struct Counted {
+        reads: std::sync::atomic::AtomicU32,
+        percent: std::sync::atomic::AtomicU32,
+    }
+
+    impl Machine for Counted {
+        fn has_battery(&self) -> bool {
+            true
+        }
+        fn read(&self) -> Computer {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.reads.fetch_add(1, SeqCst);
+            Computer { battery: Some(Battery { percent: Some(self.percent.load(SeqCst).into()), ..Default::default() }), ..Default::default() }
+        }
+    }
+
+    /// A privacy service that says nothing.
+    struct Silent;
+
+    impl privacy::Backend for Silent {
+        fn watch(&self, _: mpsc::Sender<StateUpdate>) {}
+        fn reapply(&self, _: mpsc::Sender<StateUpdate>) {}
+        fn networks(&self) -> nizho_dashboard::dns::Nets { unimplemented!() }
+        fn choose_dns(&self, _: nizho_dashboard::dns::DnsMode, _: &nizho_dashboard::dns::Net) -> Result<(), String> { unimplemented!() }
+        fn use_default_name(&self) -> Result<(), String> { unimplemented!() }
+        fn choose_again(&self, _: &str, _: Option<&nizho_dashboard::dns::Net>) -> Result<(), String> { unimplemented!() }
+        fn forget_choice(&self, _: &str, _: &str) -> Result<(), String> { unimplemented!() }
+        fn use_temporary_addresses(&self, _: &nizho_dashboard::dns::Net) -> Result<(), String> { unimplemented!() }
+        fn close_ports(&self) -> Result<(), String> { unimplemented!() }
+        fn open_ports(&self) -> Result<(), String> { unimplemented!() }
+        fn keep_open(&self, _: &[String]) -> Result<(), String> { unimplemented!() }
+        fn events(&self) -> Result<Vec<LogEvent>, String> { unimplemented!() }
+        fn values(&self, _: &str) -> Vec<(String, String)> { unimplemented!() }
+        fn apps(&self) -> Arc<dyn crate::permissions::Backend> { unimplemented!() }
+    }
+
+    #[test]
+    fn the_side_bar_is_read_only_while_the_window_is_seen_and_at_once_when_it_comes_back() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::time::{Duration, Instant};
+        let context = glib::MainContext::default();
+        let _mine = context.acquire().expect("no other test uses the main loop");
+        // Runs the main loop for this long and counts what it had to do.
+        let spin = |for_ms: u64| {
+            let (end, mut done) = (Instant::now() + Duration::from_millis(for_ms), 0);
+            while Instant::now() < end {
+                if context.iteration(false) { done += 1 } else { std::thread::sleep(Duration::from_millis(5)) }
+            }
+            done
+        };
+        let machine = Arc::new(Counted::default());
+        machine.percent.store(80, SeqCst);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let seen = watch_side(Arc::new(Silent), machine.clone(), { let told = told.clone(); move |now| told.borrow_mut().push(now.battery.clone()) });
+
+        // A window that nobody sees yet: nothing is read, and no clock runs.
+        seen(false);
+        assert_eq!(spin(2300), 0, "the main loop had work although the window is not seen");
+        assert_eq!(machine.reads.load(SeqCst), 0);
+        assert!(told.borrow().is_empty());
+
+        // Seen: read at once, and again every thirty seconds (not waited for here).
+        seen(true);
+        spin(400);
+        assert_eq!(machine.reads.load(SeqCst), 1);
+        assert_eq!(told.borrow().last(), Some(&Some("80%".to_string())));
+        seen(true);
+        spin(100);
+        assert_eq!(machine.reads.load(SeqCst), 1, "saying it twice read twice");
+        assert!(spin(1200) > 0, "the clock runs while the window is seen");
+
+        // Hidden while the value changes: nothing is done; back: the new value at once.
+        seen(false);
+        spin(300);
+        machine.percent.store(41, SeqCst);
+        assert_eq!(spin(2300), 0, "the main loop had work while the window was hidden");
+        assert_eq!(machine.reads.load(SeqCst), 1);
+        assert_eq!(told.borrow().len(), 1);
+        seen(true);
+        spin(400);
+        assert_eq!(machine.reads.load(SeqCst), 2);
+        assert_eq!(told.borrow().last(), Some(&Some("41%".to_string())));
+        seen(false);
+        nizho_dashboard::dbus::set_seen(true);      // as other tests of this program expect it
+    }
 
     fn state() -> DashboardState {
         DashboardState {
