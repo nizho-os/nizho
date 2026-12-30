@@ -24,7 +24,7 @@ Window {
            + " — " + edit.fileName
     color: bg
 
-    readonly property bool dark: edit.dark()
+    readonly property bool dark: edit.dark
     readonly property color bg: dark ? "#1B1E23" : "#F1F3F5"
     readonly property color panel: dark ? "#23272E" : "#FFFFFF"
     readonly property color ink: dark ? "#ECEFF3" : "#14181F"

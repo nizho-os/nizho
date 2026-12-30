@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -96,6 +97,30 @@ class EditWindowTest(unittest.TestCase):
         subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=6", str(path)],
                        check=True)
         return path
+
+    def test_an_open_window_follows_the_switch_between_light_and_dark(self):
+        from PIL import Image
+        config = self.dir / ".config"
+        config.mkdir()
+        self.env["HOME"] = str(self.dir)
+        # The last choice in Nizho Settings: old by now, the colours were changed in System Settings.
+        (config / "nizho-look").write_text("dark\n")
+        colours = {"light": "246,247,249", "dark": "23,25,29"}
+
+        def switch(look):
+            (config / "new").write_text(f"[Colors:Window]\nBackgroundNormal={colours[look]}\n")
+            os.replace(config / "new", config / "kdeglobals")   # as KDE writes it
+        src = self.picture()
+        for first, then in (("light", "light"), ("dark", "light"), ("light", "dark")):
+            with self.subTest(first=first, then=then):
+                switch(first)
+                later = threading.Timer(1.5, switch, [then])
+                later.start()
+                self.run_window("crop", src, ";".join(["m 5 5"] * 90))
+                later.join()
+                with Image.open(self.dir / "config" / "last.png") as im:
+                    panel = im.convert("RGB").getpixel((3, im.height - 3))
+                self.assertEqual(panel, {"light": (0xFF, 0xFF, 0xFF), "dark": (0x23, 0x27, 0x2E)}[then])
 
     def test_annotate_draws_and_saves_with_enter(self):
         from PIL import Image

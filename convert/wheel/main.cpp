@@ -191,8 +191,14 @@ public:
     // Whether the icon theme has this icon: a slot whose icon is missing shows only its words.
     Q_INVOKABLE bool hasIcon(const QString &name) const { return QIcon::hasThemeIcon(name); }
 
+    // The colours on the screen (System Settings can change them too); nizho-look, the last choice in Nizho
+    // Settings, only where kdeglobals does not name them.
     Q_INVOKABLE bool dark() const
     {
+        const QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        const QStringList rgb = kde.value(QStringLiteral("Colors:Window/BackgroundNormal")).toStringList();
+        if (rgb.size() >= 3)
+            return qGray(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt()) < 128;
         QFile f(QDir::homePath() + QStringLiteral("/.config/nizho-look"));
         if (f.open(QIODevice::ReadOnly))
             return f.readAll().trimmed() != "light";

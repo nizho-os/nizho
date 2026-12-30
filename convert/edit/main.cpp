@@ -17,6 +17,7 @@
 #include <QMouseEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QFont>
 #include <QFontDatabase>
 #include <QJsonDocument>
@@ -98,6 +99,7 @@ private:
 class Edit : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)   // follows a switch while the window is open
     Q_PROPERTY(QString tool MEMBER m_tool CONSTANT)
     Q_PROPERTY(QString fileName READ fileName CONSTANT)
     Q_PROPERTY(QString filePath MEMBER m_file CONSTANT)
@@ -314,6 +316,7 @@ Q_SIGNALS:
     void inspectorOpenChanged();
     void hiddenChanged();
     void privateFound(const QVariantList &found, const QString &error);
+    void darkChanged();
 
 public:
     // Settings > Reduce motion writes AnimationDurationFactor = 0: the details panel then only fades.
@@ -323,8 +326,14 @@ public:
         return kde.value(QStringLiteral("KDE/AnimationDurationFactor"), 1).toDouble() <= 0.0;
     }
 
-    Q_INVOKABLE bool dark() const
+    // The colours on the screen (System Settings can change them too); nizho-look, the last choice in Nizho
+    // Settings, only where kdeglobals does not name them.
+    bool dark() const
     {
+        const QSettings kde(QDir::homePath() + QStringLiteral("/.config/kdeglobals"), QSettings::IniFormat);
+        const QStringList rgb = kde.value(QStringLiteral("Colors:Window/BackgroundNormal")).toStringList();
+        if (rgb.size() >= 3)
+            return qGray(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt()) < 128;
         QFile f(QDir::homePath() + QStringLiteral("/.config/nizho-look"));
         if (f.open(QIODevice::ReadOnly))
             return f.readAll().trimmed() != "light";
@@ -423,6 +432,9 @@ int main(int argc, char **argv)
     engine.addImageProvider(QStringLiteral("icon"), new IconProvider);
     engine.addImageProvider(QStringLiteral("boxed"), new BoxedProvider(edit.m_picture.image, edit.m_wave));
     engine.rootContext()->setContextProperty(QStringLiteral("edit"), &edit);
+    // A switch between light and dark while the window is open. KDE replaces kdeglobals, so its folder is watched.
+    QFileSystemWatcher colours({QDir::homePath() + QStringLiteral("/.config")});
+    QObject::connect(&colours, &QFileSystemWatcher::directoryChanged, &edit, &Edit::darkChanged);
     engine.load(QUrl(QStringLiteral("qrc:/Edit.qml")));
     auto *window = engine.rootObjects().isEmpty() ? nullptr
                                                   : qobject_cast<QQuickWindow *>(engine.rootObjects().first());
