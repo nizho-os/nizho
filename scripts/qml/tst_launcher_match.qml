@@ -50,7 +50,10 @@ TestCase {
             { tag: "everyday word, vscode", typed: "vscode", name: "Visual Studio Code", desc: "Text Editor", want: true },
             { tag: "everyday word, vpn", typed: "vpn", name: "Wi-Fi & Networking", desc: "", want: true },
             { tag: "everyday word, email", typed: "email", name: "KMail", desc: "Mail Client", want: true },
-            { tag: "two everyday words", typed: "dark mode", name: "Colors", desc: "Choose color scheme", want: true },
+            { tag: "dark mode is in Nizho Settings", typed: "dark mode", name: "Settings", desc: "Nizho system settings", want: true },
+            { tag: "light mode is in Nizho Settings", typed: "light mode", name: "Settings", desc: "Nizho system settings", want: true },
+            // KDE's page changes the windows only: the bar, the wallpaper and the icons stay.
+            { tag: "dark mode is not KDE's colours", typed: "dark mode", name: "Colors", desc: "Choose color scheme", want: false },
             { tag: "other console", typed: "konsole", name: "Akonadi Console", desc: "Akonadi Management and Debugging Console", want: false },
             { tag: "hidden keyword", typed: "youtube", name: "Online Accounts", desc: "Configure your internet accounts such as Google, Live, Owncloud", want: false },
             { tag: "letter inside a word", typed: "y", name: "Kitty", desc: "Terminal emulator", want: false },

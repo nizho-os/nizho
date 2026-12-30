@@ -4,6 +4,6 @@ Name=Settings
 Comment=Nizho system settings
 Exec=nizho-settings-gtk
 Icon=nizho-settings
-Keywords=settings;preferences;appearance;wallpaper;display;theme;
+Keywords=settings;preferences;appearance;wallpaper;display;theme;dark;light;mode;
 Categories=System;Settings;
 NoDisplay=true

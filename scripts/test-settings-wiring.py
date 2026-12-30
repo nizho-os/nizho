@@ -371,6 +371,14 @@ class Runs(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/checks.yml").read_text()
         self.assertEqual(workflow.count('      - "desktop/**"\n'), 2, "for a push and for a pull request")
 
+    def test_the_words_light_and_dark_mode_lead_to_settings(self):
+        """The launcher asks Plasma, which finds an app only when each typed word is in its name or keywords."""
+        for name in ("org.nizho.settings", "nizho-settings"):
+            entry = (ROOT / f"desktop/desktop-files/{name}.desktop").read_text()
+            words = entry.split("Keywords=")[1].splitlines()[0].split(";")
+            for word in ("light", "dark", "mode", "theme"):
+                self.assertIn(word, words)
+
 
 class Reading(unittest.TestCase):
     def test_a_name_without_another_side_is_found(self):
