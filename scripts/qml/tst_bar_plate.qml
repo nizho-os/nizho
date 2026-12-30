@@ -8,7 +8,7 @@ TestCase {
     name: "BarPlate"
 
     // The bar's background and text, the disabled text and the dot that says "all in place", from the schemes.
-    readonly property var light: ({ bar: "#f6f7f9", ink: "#111111", dot: "#2d6f5b" })
+    readonly property var light: ({ bar: "#f6f7f9", ink: "#111111", dot: "#2c6c58" })
     readonly property var dark: ({ bar: "#17191d", ink: "#f1f1f1", dot: "#4db491" })
 
     function lum(c) {

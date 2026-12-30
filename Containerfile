@@ -489,6 +489,7 @@ COPY convert/nizho-wheel-autostart.desktop /etc/xdg/autostart/nizho-wheel.deskto
 COPY system/systemd/vara-hub.service /usr/lib/systemd/user/vara-hub.service
 COPY desktop/plasma-style/panel /usr/share/plasma/desktoptheme/nizho-dark
 COPY desktop/plasma-style/panel /usr/share/plasma/desktoptheme/nizho-light
+COPY desktop/plasma-style/text-colours.py /tmp/text-colours.py
 COPY nizhod/org.nizho.nizhod.policy /usr/share/polkit-1/actions/org.nizho.nizhod.policy
 COPY system/nizho-firefox /usr/bin/firefox-sandbox
 # Fedora's own Firefox launcher (rpms/firefox f44, org.mozilla.firefox.desktop)
@@ -1564,12 +1565,13 @@ RUN sed -i 's/^DefaultZone=.*/DefaultZone=nizho/' /etc/firewalld/firewalld.conf 
     for v in dark light; do \
       d=/usr/share/plasma/desktoptheme/nizho-$v && \
       if [ $v = dark ]; then n=Dark; else n=Light; fi && \
-      cp /usr/share/plasma/desktoptheme/breeze-$v/colors /usr/share/plasma/desktoptheme/breeze-$v/plasmarc $d/ && \
+      cp /usr/share/plasma/desktoptheme/breeze-$v/plasmarc $d/ && \
       printf '{"KPlugin": {"Id": "nizho-%s", "Name": "Nizho %s", "Description": "Breeze %s with Nizho panels and popups", "License": "LGPL-2.1-or-later"}, "X-Plasma-API": "5.0"}\n' \
         $v $n $n > $d/metadata.json && \
-      # No selection colour in our copy, should Breeze's ever have one: the widgets take their accent from the user's scheme only while it is missing. \
-      awk '/^\[/{s=($0=="[Colors:Selection]")} !(s&&/^BackgroundNormal=/)' $d/colors > /tmp/colors && cat /tmp/colors > $d/colors && rm /tmp/colors || exit 1; \
-    done && \
+      # The text colours that can be read on Breeze's panels stay, the others come from our scheme (desktop/plasma-style/text-colours.py). \
+      if [ $v = dark ]; then scheme=Nizho; else scheme=NizhoLight; fi && \
+      python3 -I /tmp/text-colours.py /usr/share/plasma/desktoptheme/breeze-$v/colors /usr/share/color-schemes/$scheme.colors > $d/colors || exit 1; \
+    done && rm /tmp/text-colours.py && \
     printf '\n# Nizho: also ask these time servers by address. With a dead clock battery the date\n# starts wrong, DNS then rejects every answer, and a time service that needs DNS\n# can never fix the date. Cloudflare and Google answer on fixed addresses.\nserver 162.159.200.1 iburst\nserver 162.159.200.123 iburst\nserver 216.239.35.0 iburst\nserver 216.239.35.4 iburst\n' >> /etc/chrony.conf && \
     mkdir -p /usr/share/nizho/nizhosetup && \
     cp -a /var/home/nizhosetup/.bash_profile /var/home/nizhosetup/.hushlogin /usr/share/nizho/nizhosetup/ && \

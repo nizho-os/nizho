@@ -36,9 +36,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Window]
@@ -50,9 +50,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Header]
@@ -64,9 +64,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Header][Inactive]
@@ -78,9 +78,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Button]
@@ -92,9 +92,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Selection]
@@ -120,9 +120,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [Colors:Complementary]
@@ -134,9 +134,9 @@ ForegroundActive=17,17,17
 ForegroundInactive=92,92,90
 ForegroundLink=17,17,17
 ForegroundNegative=180,35,24
-ForegroundNeutral=165,75,8
+ForegroundNeutral=160,73,8
 ForegroundNormal=17,17,17
-ForegroundPositive=45,111,91
+ForegroundPositive=44,108,88
 ForegroundVisited=92,92,90
 
 [WM]
