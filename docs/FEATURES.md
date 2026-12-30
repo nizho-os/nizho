@@ -382,7 +382,8 @@ exactly that: we haven't tried it.
   an image.
 - **The Ribbon opens after a start.** On the first desktop after the computer
   starts, the Ribbon (or Emerald Waves) rises strand by strand into the full wallpaper. It does not
-  play after a lock or sleep, with your own wallpaper, or with Reduce motion on.
+  play after a lock or sleep, with your own wallpaper, or with Reduce motion on,
+  and it is left out when the picture comes too late or the desktop is still busy.
   Settings › Appearance has a switch for it. Not yet tested in an image.
 - **Screen saver.** After 3 minutes without use, while plugged in, the Nizho mark
   and slow blue and amber light cover every screen. A key, a

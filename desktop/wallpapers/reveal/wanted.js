@@ -15,14 +15,36 @@ function wanted(config, view, animationDuration, software) {
         && !software
 }
 
+// What keeps the Ribbon from opening here, in a word for the journal. Never the picture's name.
+function missing(config, view, animationDuration, software) {
+    return !config ? "no settings"
+        : config.NizhoReveal !== true ? "switched off"
+        : String(config.Image).indexOf("/wallpapers/Nizho-Ribbon/") < 0 ? "another wallpaper"
+        : config.FillMode !== 2 ? "another way to fill the screen"
+        : !(animationDuration > 1) ? "animations off"
+        : software ? "drawn without the graphics card"
+        : !view || !view.visible ? "the wallpaper is not ready"
+        : !loaded(view) ? "the picture is not decoded"
+        : ""
+}
+
+// The wallpaper has decoded its picture and holds it: before that it is on screen with nothing in it.
+// 1 is Image.Ready; a view that says nothing about it counts as there.
+function loaded(view) {
+    return !!view && view.visible && (view.status === undefined || view.status === 1)
+}
+
 // True on every screen of the first desktop after the computer started. The note is taken when it is
 // first read, so Plasma restarting later does not play again; a screen connected after the opening
 // gets the plain wallpaper.
 var first = null
+var note = ""       // what the note said when it was read: "play", "not first", "no note"
 
 function firstDesktop(settings) {
     if (first === null) {
-        first = String(settings.value("play", "false")) === "true";
+        var said = settings.value("play");
+        note = said === undefined || said === null ? "no note" : String(said) === "true" ? "play" : "not first";
+        first = note === "play";
         if (first) {
             settings.setValue("play", "false");
             settings.sync();
@@ -33,4 +55,23 @@ function firstDesktop(settings) {
 
 function opened() {
     first = false;
+}
+
+// The journal's line. how: an outcome of NizhoRevealState, or what the note said. Times in ms since this
+// desktop began; picture < 0: no frame with the picture was shown.
+function line(how, lacks, picture, now) {
+    var why = {
+        "opened": "opened",
+        "busy": "not opened: the desktop stayed busy after the picture was there",
+        "late": "not opened: no picture on screen in time" + (lacks ? " (" + lacks + ")" : ""),
+        "stopped": "not opened: stopped" + (lacks ? " (" + lacks + ")" : ""),
+        "stalled": "ended by the cut-off: the opening did not report its end",
+        "broken": "not opened: the shader does not run here",
+        "not first": "not opened: not the first desktop since the computer started",
+        "no note": "not opened: the start left no note (nizho-start.ini)"
+    }[how] || "not opened: " + how;
+    if (!(now > 0))
+        return "nizho-reveal: " + why;
+    return "nizho-reveal: " + why + "; picture " + (picture < 0 ? "never" : "after " + Math.round(picture) + " ms")
+        + ", ended after " + Math.round(now) + " ms";
 }
