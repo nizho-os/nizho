@@ -1005,8 +1005,10 @@ jobs:
         run: python3 -I scripts/test-menu-corners.py
       - name: Test the wheel's QML and the launcher's calculator
         run: |
-          # The wheel imports the shared spring module org.nizho.motion, installed with the image; point Qt at the repo copy.
+          # The wheel imports the shared spring module org.nizho.motion, and the bar's capture dot imports org.nizho.dot.
+          # Both are installed with the image; point Qt at the repo copies.
           mkdir -p /tmp/qml/org/nizho && ln -sfn "$PWD/desktop/nizho-motion" /tmp/qml/org/nizho/motion
+          ln -sfn "$PWD/desktop/plasma-dot-common" /tmp/qml/org/nizho/dot
           export QML_IMPORT_PATH=/tmp/qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_format_wheel.qml
           QT_QPA_PLATFORM=offscreen /usr/lib64/qt6/bin/qmltestrunner -input scripts/qml/tst_launcher_calc.qml
