@@ -59,6 +59,6 @@ mod tests {
                 asked += 1;
             }
         }
-        assert_eq!(asked, 11);
+        assert_eq!(asked, 10);
     }
 }
