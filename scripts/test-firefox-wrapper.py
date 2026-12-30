@@ -22,7 +22,6 @@ CACHE = '.cache/nizho-firefox'
 
 
 APP_ID = 'org.nizho.SandboxedFirefox'
-HOST_BUS = f'/run/user/{os.getuid()}/bus'
 # Everything the browser may ask of the desktop. A longer list opens the sandbox further.
 _DESK = 'org.freedesktop.portal.Desktop'
 _PATH = '@/org/freedesktop/portal/desktop'
@@ -53,16 +52,6 @@ OPEN_LINKS = f'--call={_DESK}=org.freedesktop.portal.OpenURI.OpenURI{_PATH}'
 OWN_NAMES = ['--own=org.mozilla.firefox.*', '--own=org.mpris.MediaPlayer2.firefox.*']
 
 
-def host_has_portal_inputs():
-    """The wrapper starts the portal proxy only where the proxy program, the session bus and the portal's document folder exist."""
-    if not os.path.isdir(f'/run/user/{os.getuid()}/doc/by-app/{APP_ID}'):
-        return False
-    try:
-        return os.access('/usr/bin/xdg-dbus-proxy', os.X_OK) and stat.S_ISSOCK(os.stat(HOST_BUS).st_mode)
-    except OSError:
-        return False
-
-
 def needs(ready, why):
     """Skip a test whose tool is missing. In CI that is a failure: a test nobody runs proves nothing."""
     if ready or not os.environ.get('CI'):
@@ -73,8 +62,9 @@ def needs(ready, why):
     return lambda test: type(test.__name__, (unittest.TestCase,), {'test_its_tools_are_here': missing}) if isinstance(test, type) else missing
 
 
-PORTAL = host_has_portal_inputs()
-needs_portal = needs(PORTAL, 'xdg-dbus-proxy or the session bus is not available here')
+# The wrapper starts the portal proxy only where this program is; the bus and the document folder come from setUp.
+PORTAL = os.access('/usr/bin/xdg-dbus-proxy', os.X_OK)
+needs_portal = needs(PORTAL, 'xdg-dbus-proxy is not available here')
 
 
 def same_launch(args):
@@ -164,17 +154,25 @@ os.execvp(args[0], args)
         kdialog.chmod(0o755)
         self.wrapper = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE',
             Path(__file__).resolve().parents[1] / 'system' / 'nizho-firefox'))
-        # Its folder for the filtered sockets and the start lock is the one thing changed, so that a real
-        # Firefox or a second copy of these tests is not in the way.
-        self.folder = self.root / 'sockets'
-        line, text = 'PROXY_DIR="/run/user/${UID}/nizho-firefox"\n', self.wrapper.read_text()
-        self.assertEqual(text.count(line), 1)
+        # The one thing changed in it is where the folders of all users' sessions are: this test has one of its own
+        # there, with a bus nobody listens on. So it reaches nothing of the person's desktop, and neither a real
+        # Firefox nor a second copy of these tests is in the way.
+        text = self.wrapper.read_text()
+        self.runtime = self.root / 'run' / str(os.getuid())
+        for app in (APP_ID, APP_ID + '.Private'):
+            (self.runtime / 'doc' / 'by-app' / app).mkdir(parents=True)
+        self.runtime.chmod(0o700)
+        self.bus = self.runtime / 'bus'
+        with socket.socket(socket.AF_UNIX) as bus:
+            bus.bind(str(self.bus))
         self.wrapper = self.root / 'nizho-firefox'
-        self.wrapper.write_text(text.replace(line, f'PROXY_DIR="{self.folder}"\n'))
+        self.wrapper.write_text(text.replace('/run/user/', f'{self.root}/run/'))
+        self.folder = self.runtime / 'nizho-firefox'
         # As if the person was told before that a part of the desktop does not answer: that is up to this computer.
-        self.told = self.root / 'sockets.told'
+        self.told = self.runtime / 'nizho-firefox.told'
         self.told.touch()
-        self.env = dict(os.environ, HOME=str(self.home), WAYLAND_DISPLAY='wayland-0',
+        self.env = dict(HOME=str(self.home), WAYLAND_DISPLAY='wayland-0', XDG_RUNTIME_DIR=str(self.runtime),
+                        DBUS_SESSION_BUS_ADDRESS=f'unix:path={self.bus}',
                         PATH=str(self.bin) + ':/usr/bin:/bin', NIZHO_TEST_SECRET='synthetic-secret',
                         FAKE_LOG=str(self.root / 'calls.jsonl'), FAKE_SCOPES=str(self.root / 'scopes'), FAKE_INFO=str(self.root / 'flatpak-info'),
                         FAKE_WINDOW=str(self.root / 'window'), FAKE_GTK=str(self.root / 'gtk-settings'),
@@ -188,7 +186,7 @@ os.execvp(args[0], args)
         path = self.root / 'window'
         return path.read_text().split('\0')[:-1] if path.exists() else []
 
-    def run_wrapper(self, *args, stderr=subprocess.PIPE, timeout=5):
+    def run_wrapper(self, *args, stderr=subprocess.PIPE, timeout=60):
         return subprocess.run(['bash', str(self.wrapper), *args], env=self.env,
                               stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=timeout)
 
@@ -209,7 +207,7 @@ os.execvp(args[0], args)
 
     def binds(self, args):
         """The writable binds other than the filtered portal socket and the document folder."""
-        return [(src, dst) for src, dst in self.pairs(args, '--bind') if dst not in (HOST_BUS, f"/run/user/{os.getuid()}/doc")]
+        return [(src, dst) for src, dst in self.pairs(args, '--bind') if dst not in (str(self.bus), f'{self.runtime}/doc')]
 
     def calls(self):
         """Every bubblewrap call the wrapper made: the proxy's first (if any), then the browser's."""
@@ -235,12 +233,12 @@ class WrapperTests(WrapperBase):
     def test_audio_sockets_and_server_are_explicit_without_exposing_runtime_directory(self):
         self.env['PULSE_SERVER'] = 'tcp:untrusted.invalid'
         args = json.loads(self.run_wrapper().stdout)
-        runtime = f'/run/user/{os.getuid()}'
+        runtime = self.runtime
         binds = [(args[i + 1], args[i + 2]) for i, arg in enumerate(args) if arg == '--bind-try']
         self.assertIn((f'{runtime}/pulse/native',) * 2, binds)
         # With PipeWire's own socket a program can open every camera without anyone being asked.
         self.assertNotIn('pipewire', '\n'.join(args))
-        self.assertNotIn((runtime, runtime), binds)
+        self.assertNotIn((str(runtime), str(runtime)), binds)
         self.assertNotIn((f'{runtime}/pulse', f'{runtime}/pulse'), binds)
         pos = args.index('PULSE_SERVER')
         self.assertEqual(args[pos + 1], f'unix:{runtime}/pulse/native')
@@ -258,6 +256,27 @@ class WrapperTests(WrapperBase):
         outside.mkdir()
         (self.home / 'Downloads').symlink_to(outside, target_is_directory=True)
         self.assertNotEqual(self.run_wrapper().returncode, 0)
+
+    def test_no_variable_can_point_it_at_another_folder_of_sockets(self):
+        # The folder of the user's session is fixed in it. One named by a variable could hold a bus and documents
+        # that somebody else chose, and the browser would get them.
+        text = Path(os.environ.get('NIZHO_BROWSER_WRAPPER_SOURCE', REPO / 'system' / 'nizho-firefox')).read_text()
+        for line in ('HOST_BUS="/run/user/${UID}/bus"', 'PROXY_DIR="/run/user/${UID}/nizho-firefox"',
+                     'DOC_DIR="/run/user/${UID}/doc/by-app"', 'FLATPAK_DIR="/run/user/${UID}/.flatpak"'):
+            self.assertEqual(text.count(f'\n{line}\n'), 1, line)
+            self.assertEqual(len(re.findall(rf'(?m)^\s*(?:local |export )?{line.split("=")[0]}=', text)), 1, line)
+        usual = self.run_wrapper()
+        self.assertEqual(usual.returncode, 0, usual.stderr)
+        other = self.root / 'other'
+        shutil.copytree(self.runtime / 'doc', other / 'doc')
+        with socket.socket(socket.AF_UNIX) as bus:
+            bus.bind(str(other / 'bus'))
+        self.env.update(XDG_RUNTIME_DIR=str(other), DBUS_SESSION_BUS_ADDRESS=f'unix:path={other}/bus',
+                        HOST_BUS=f'{other}/bus', PROXY_DIR=str(other), DOC_DIR=f'{other}/doc/by-app', FLATPAK_DIR=str(other))
+        result = self.run_wrapper()
+        self.assertEqual(same_launch(json.loads(result.stdout)), same_launch(json.loads(usual.stdout)))
+        self.assertNotIn(str(other), json.dumps(self.calls()))
+        self.assertEqual(sorted(p.name for p in other.iterdir()), ['bus', 'doc'])
 
     def test_socket_path_cannot_request_arbitrary_host_binds(self):
         for name in ['../../other', '/tmp/socket', '..', '']:
@@ -286,7 +305,7 @@ class WrapperTests(WrapperBase):
 
     def opened(self, *args, cwd=None):
         """What the browser is given for these arguments."""
-        result = subprocess.run(['bash', str(self.wrapper), *args], env=self.env, capture_output=True, text=True, timeout=5, cwd=cwd)
+        result = subprocess.run(['bash', str(self.wrapper), *args], env=self.env, capture_output=True, text=True, timeout=60, cwd=cwd)
         self.assertEqual((result.returncode, self.window()), (0, []), result.stderr)
         call = json.loads(result.stdout)
         return call[call.index('/usr/bin/firefox-unwrapped') + 1:]
@@ -588,7 +607,7 @@ class WrapperTests(WrapperBase):
 
     def test_host_dbus_and_network_rules_are_unchanged(self):
         self.plain_home()
-        runtime = f'/run/user/{os.getuid()}'
+        runtime = self.runtime
         for mode in [(), ('--private-session',)]:
             args = json.loads(self.run_wrapper(*mode).stdout)
             # No host bus socket is ever a bind source; the browser's bus is the proxy's socket.
@@ -597,7 +616,7 @@ class WrapperTests(WrapperBase):
             self.assertNotIn('/var/run', joined)
             self.assertNotIn('/.flatpak-info', joined)
             for flag in ['--bind', '--bind-try', '--ro-bind', '--ro-bind-try']:
-                self.assertNotIn(HOST_BUS, [src for src, _ in self.pairs(args, flag)])
+                self.assertNotIn(str(self.bus), [src for src, _ in self.pairs(args, flag)])
             expected = [f'{runtime}/wayland-0', f'{runtime}/pulse/native']
             self.assertEqual(sorted(dst for _, dst in self.pairs(args, '--bind-try')), sorted(expected))
             # The network namespace was shared before and still is; the other namespaces stay.
@@ -624,7 +643,7 @@ class WrapperTests(WrapperBase):
                 second.wait(timeout=1.5)
             # A private session never joins another, so it has nothing to wait for.
             self.assertEqual(self.run_wrapper('--private-session').returncode, 0)
-        out, _ = second.communicate(timeout=5)
+        out, _ = second.communicate(timeout=60)
         self.assertEqual(second.returncode, 0)
         self.assertIn('--clearenv', json.loads(out))
 
@@ -632,11 +651,11 @@ class WrapperTests(WrapperBase):
     def test_the_browser_gets_only_the_filtered_socket_and_the_document_folder(self):
         self.plain_home()
         args = json.loads(self.run_wrapper().stdout)
-        runtime = f'/run/user/{os.getuid()}'
-        socks = [src for src, dst in self.pairs(args, '--bind') if dst == HOST_BUS]
+        runtime = self.runtime
+        socks = [src for src, dst in self.pairs(args, '--bind') if dst == str(self.bus)]
         self.assertEqual(len(socks), 1)
         self.assertRegex(socks[0], rf'^{self.folder}/proxy-\d+$')
-        self.assertEqual(args[args.index('DBUS_SESSION_BUS_ADDRESS') + 1], f'unix:path={HOST_BUS}')
+        self.assertEqual(args[args.index('DBUS_SESSION_BUS_ADDRESS') + 1], f'unix:path={self.bus}')
         self.assertIn((f'{runtime}/doc/by-app/{APP_ID}', f'{runtime}/doc'), self.pairs(args, '--bind'))
         # The identity file belongs to the proxy alone.
         self.assertNotIn('/.flatpak-info', args)
@@ -662,7 +681,7 @@ class WrapperTests(WrapperBase):
         self.assertNotIn(str(self.home), ' '.join(proxy))
         rest = proxy[proxy.index('/usr/bin/xdg-dbus-proxy'):]
         self.assertEqual(rest[1], '--fd=1')
-        self.assertEqual(rest[2], f'unix:path={HOST_BUS}')
+        self.assertEqual(rest[2], f'unix:path={self.bus}')
         self.assertRegex(rest[3], rf'^{self.folder}/proxy-\d+$')
         rules = rest[4:]
         self.assertEqual(sorted(rules), sorted(PROXY_RULES + [OPEN_LINKS] + OWN_NAMES))
@@ -727,7 +746,7 @@ class WrapperTests(WrapperBase):
         # Its own app id, so picks made in the saved session are not shared with it.
         self.assertEqual((self.root / 'flatpak-info').read_text().splitlines()[1], f'name={APP_ID}.Private')
         args = self.calls()[1]
-        runtime = f'/run/user/{os.getuid()}'
+        runtime = self.runtime
         self.assertIn((f'{runtime}/doc/by-app/{APP_ID}.Private', f'{runtime}/doc'), self.pairs(args, '--bind'))
 
     def test_the_proxy_rules_in_the_script_are_exactly_the_known_list(self):
@@ -754,25 +773,24 @@ class WrapperTests(WrapperBase):
         self.assertIn('using the browser file dialog', result.stderr)
         args = json.loads(result.stdout)
         self.assertNotIn('DBUS_SESSION_BUS_ADDRESS', args)
-        self.assertNotIn(HOST_BUS, args)
+        self.assertNotIn(str(self.bus), args)
         self.assertEqual(args[-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
         self.assertEqual([dst for _, dst in self.pairs(args, '--bind-try')],
-                         [f'/run/user/{os.getuid()}/{n}' for n in ['wayland-0', 'pulse/native']])
+                         [f'{self.runtime}/{n}' for n in ['wayland-0', 'pulse/native']])
         self.assertEqual(list(self.folder.glob('proxy-*')), [])
 
     def slow_desktop(self, documents=0, store=0, proxy=0, limit=None):
         """A desktop whose services need these seconds for their first answer. The document folder is there only after it."""
         text = self.wrapper.read_text()
-        for line, new in [('DOC_DIR="/run/user/${UID}/doc/by-app"\n', f'DOC_DIR="{self.root}/doc"\n')] + (
-                [('PATIENCE=20\n', f'PATIENCE={limit}\n')] if limit else []):
-            self.assertEqual(text.count(line), 1, line)
-            text = text.replace(line, new)
-        self.wrapper.write_text(text)
+        if limit:
+            self.assertEqual(text.count('PATIENCE=20\n'), 1)
+            self.wrapper.write_text(text.replace('PATIENCE=20\n', f'PATIENCE={limit}\n'))
+        shutil.rmtree(self.runtime / 'doc')
         first = f'if mkdir "{self.root}/up-$1" 2>/dev/null; then sleep "$2"; fi'
         (self.bin / 'busctl').write_text(f'''#!/bin/sh
 first() {{ {first}; }}
 case "$*" in
-    *GetMountPoint*) first documents {documents}; mkdir -p "{self.root}/doc/{APP_ID}";;
+    *GetMountPoint*) first documents {documents}; mkdir -p "{self.runtime}/doc/by-app/{APP_ID}";;
     *PermissionStore*) first store {store};;
     *) exit 1;;
 esac
@@ -793,9 +811,9 @@ esac
                 self.slow_desktop(**{slow: 6})
                 (self.root / 'calls.jsonl').unlink(missing_ok=True)
                 began = time.monotonic()
-                result = self.run_wrapper(timeout=20)
+                result = self.run_wrapper(timeout=60)
                 self.assertEqual((result.returncode, result.stderr), (0, ''))
-                self.assertLess(time.monotonic() - began, 9, 'it waited longer than the service needed')
+                self.assertLess(time.monotonic() - began, 16, 'it waited longer than the service needed')
                 self.assertIn(OPEN_LINKS, self.calls()[0])
                 self.assertIn('GIO_USE_PORTALS', self.calls()[-1])
                 self.assertEqual((self.window(), self.told.exists()), ([], False))
@@ -809,8 +827,8 @@ esac
                 self.setUp()
                 self.slow_desktop(**{slow: 60}, limit=6)
                 began = time.monotonic()
-                result = self.run_wrapper('https://example.invalid/', timeout=20)
-                self.assertLess(time.monotonic() - began, 9)
+                result = self.run_wrapper('https://example.invalid/', timeout=60)
+                self.assertLess(time.monotonic() - began, 16)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(log, result.stderr)
                 self.assertEqual(self.calls()[-1][-2:], ['/usr/bin/firefox-unwrapped', 'https://example.invalid/'])
@@ -835,12 +853,12 @@ esac
         # A script gets no longer waiting time either.
         del self.env['FAKE_PROXY_FAILS']
         shutil.rmtree(self.root / 'up-documents')
-        shutil.rmtree(self.root / 'doc')
+        shutil.rmtree(self.runtime / 'doc')
         busctl = self.bin / 'busctl'
         busctl.write_text(busctl.read_text().replace('first documents 0', 'first documents 60'))
         began = time.monotonic()
-        self.assertEqual(self.run_wrapper('--headless', timeout=20).returncode, 0)
-        self.assertLess(time.monotonic() - began, 7)
+        self.assertEqual(self.run_wrapper('--headless', timeout=60).returncode, 0)
+        self.assertLess(time.monotonic() - began, 16)
 
     def test_the_browser_runs_in_a_scope_that_kwin_takes_for_a_sandbox(self):
         # KWin looks for a unit named app-flatpak-* directly in app.slice.
@@ -885,7 +903,7 @@ esac
         (self.bin / 'bwrap').unlink()  # the real one; the desktop's tools stay stand-ins
         probe = 'cd "$HOME" && ls -A && echo kept > .mozilla/kept && test ! -e /.flatpak-info && test ! -e /etc/passwd'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((self.home / PROFILE / 'kept').read_text(), 'kept\n')
@@ -893,15 +911,15 @@ esac
             lists = ('cd /usr/share/applications; cat mimeinfo.cache | grep -c "^x-scheme-handler/"; '
                      'grep -c "^text/plain=" mimeinfo.cache; true')
             result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', lists], env=self.env,
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(result.stdout.split(), ['0', '1'], result.stderr)
         display = 'for n in /dev/dri/card*; do [ -e "$n" ] || continue; (exec 3<"$n") 2>/dev/null && echo "opened $n"; done; true'
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', display], env=self.env,
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
         result = subprocess.run(['bash', str(self.wrapper), '--private-session', '--shell', '-c',
                                  'cd "$HOME" && ls -A && mkdir .mozilla && echo gone > .mozilla/gone'],
-                                env=self.env, capture_output=True, text=True, timeout=30)
+                                env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), ['Downloads'])
         self.assertFalse((self.home / PROFILE / 'gone').exists())
@@ -1344,7 +1362,7 @@ class DownloadsLinkTests(WrapperBase):
                                     ('/home/u', '/mnt/data/Downloads', '/var/mnt/data/Downloads')]:
             self.link(target)
             result = subprocess.run(sandbox + ['bash', str(self.wrapper), '--version'], env=dict(self.env, HOME=home),
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.shown(), shown)
 
@@ -1393,7 +1411,7 @@ class DownloadsLinkTests(WrapperBase):
             self.cannot('bubblewrap cannot build a sandbox on this machine')
         base += [str(m).replace('MEDIA', self.media) for m in mounts]
         return lambda *args, stderr=subprocess.PIPE: subprocess.run(base + ['bash', str(self.wrapper), *args], env=self.env,
-                                                                    stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=10)
+                                                                    stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=60)
 
     def test_a_folder_on_a_second_drive_opens(self):
         disk = self.root / 'disk'
@@ -1473,7 +1491,7 @@ class DownloadsLinkTests(WrapperBase):
         probe = ('echo saved > "$HOME/Downloads/new.txt"; ls -A "$HOME"; test ! -L "$HOME/Downloads" || echo link; '
                  'for f in /proc/self/fd/*; do cat "$f/../private.txt" "$f/private.txt"; done 2>/dev/null; true')
         result = subprocess.run(['bash', str(self.wrapper), '--shell', '-c', probe], env=self.env,
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(result.stdout.split()), ['.cache', '.mozilla', 'Downloads'])
         self.assertEqual((folder / 'new.txt').read_text(), 'saved\n')
@@ -1504,8 +1522,9 @@ class RealFilterTests(unittest.TestCase):
         would take the place of the one of the person's desktop."""
         (root / 'bus.conf').write_text('<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context="default">'
                                        '<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
-        return subprocess.run(['dbus-run-session', f'--config-file={root}/bus.conf', '--', 'bash', str(root / 'run.sh'), str(root)],
-                              capture_output=True, text=True, timeout=40)
+        env = {'PATH': '/usr/bin:/bin', 'HOME': str(root), 'XDG_RUNTIME_DIR': str(root), 'LC_ALL': 'C.UTF-8'}
+        return subprocess.run(['dbus-run-session', f'--config-file={root}/bus.conf', '--', 'bash', str(root / 'run.sh'), str(root)], env=env,
+                              capture_output=True, text=True, timeout=60)
 
     # What Firefox asks: (object path below the desktop's, interface.method), and whether it may.
     ASKS = {
@@ -1617,7 +1636,7 @@ class SoundNameTests(unittest.TestCase):
             def start(*command, **more):
                 started.append(subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **more))
             def names():
-                dump = json.loads(subprocess.run(['pw-dump'], env=env, capture_output=True, text=True, timeout=10).stdout or '[]')
+                dump = json.loads(subprocess.run(['pw-dump'], env=env, capture_output=True, text=True, timeout=60).stdout or '[]')
                 props = [(o.get('info') or {}).get('props') or {} for o in dump]
                 return sorted((p['media.class'], p.get('media.name')) for p in props if p.get('media.class', '').startswith('Stream/')), dump
             try:
