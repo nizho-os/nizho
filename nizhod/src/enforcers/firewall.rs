@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::error::NizhodError;
+use crate::firewalld_ask::{Asked, Firewalld};
 use crate::record::{Entry, Is, Store};
 use crate::state::SharedState;
 use super::AsyncEnforcer;
@@ -177,6 +178,9 @@ fn in_order(text: &str) -> String {
 
 pub struct FirewallEnforcer {
     firewall_cmd: String,
+    /// firewalld on the system bus. What can be asked there is asked there; `firewall-cmd` is started for
+    /// every change, and for a question firewalld did not answer in a way that can be read.
+    bus: Option<Firewalld>,
     nft: String,
     firewalld_conf: PathBuf,
     systemctl: String,
@@ -266,8 +270,10 @@ fn read_flag(path: &Path) -> Flag {
 
 impl FirewallEnforcer {
     pub fn new(cfg: &Config) -> Self {
-        Self::with_parts("firewall-cmd", &cfg.phone_link.state_path, &cfg.remote_login.state_path,
-                         Arc::new(crate::log::log_put_back))
+        let mut new = Self::with_parts("firewall-cmd", &cfg.phone_link.state_path, &cfg.remote_login.state_path,
+                                       Arc::new(crate::log::log_put_back));
+        new.bus = Some(Firewalld::new(crate::firewalld_watch::system_connector()));
+        new
     }
 
     fn with_parts(firewall_cmd: &str, phone_flag: &str, ssh_flag: &str, log: EventLog) -> Self {
@@ -292,7 +298,7 @@ impl FirewallEnforcer {
             },
         ];
         let send_port = SendPort::default();
-        Self { firewall_cmd: firewall_cmd.into(), nft: "nft".into(), firewalld_conf: "/etc/firewalld/firewalld.conf".into(), systemctl: "systemctl".into(), home_network: "/usr/libexec/nizho-home-network".into(), exceptions, send_port,
+        Self { firewall_cmd: firewall_cmd.into(), bus: None, nft: "nft".into(), firewalld_conf: "/etc/firewalld/firewalld.conf".into(), systemctl: "systemctl".into(), home_network: "/usr/libexec/nizho-home-network".into(), exceptions, send_port,
                saved_zones: SAVED_ZONES.into(), set_up: SET_UP.into(), networks: NETWORKS.into(), log,
                changed: Arc::new(AtomicBool::new(false)), last: Mutex::new(None), full_every: FULL_CHECK_EVERY,
                watching: Arc::new(AtomicBool::new(false)), unwatched_every: UNWATCHED_CHECK_EVERY,
@@ -359,7 +365,17 @@ impl FirewallEnforcer {
         });
     }
 
+    /// firewalld's answer in the words of `firewall-cmd`. A question is put to firewalld itself where that
+    /// is possible (firewalld_ask.rs): `firewall-cmd` is a Python program, and a full check needs twelve answers.
     async fn fw(&self, args: &[&str]) -> Result<String, NizhodError> {
+        if let Some(bus) = &self.bus {
+            match bus.answer(args).await {
+                Asked::Answer(text) => return Ok(text),
+                // firewall-cmd would wait for the same firewalld, and the check has no time left for both.
+                Asked::Late => return Err(NizhodError::Enforce("firewalld took too long to answer".into())),
+                Asked::Not => {}
+            }
+        }
         let out = crate::command::run_patient(&self.firewall_cmd, args).await?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
@@ -1313,6 +1329,9 @@ gateway-world-to-HOST (disabled)\n  target: CONTINUE\n  ingress-zones: external 
                 let script = format!(r#"#!/bin/sh
 [ "$1" = --ready ] && exit 0
 d='{dir}'
+# Every start is counted, and how many run at the same time while "count-peak" is there.
+echo "${{0##*/}}" >> "$d/started"
+if [ -e "$d/count-peak" ]; then echo + >> "$d/peak"; trap 'echo - >> "$d/peak"' EXIT; sleep 0.05; fi
 case "${{0##*/}} $*" in
   "nft "*) [ ! -e "$d/no-rules" ] || {{ echo "Error: No such file or directory" >&2; exit 1; }}
     printf 'table inet firewalld {{\n\tchain filter_INPUT {{\n\t\ttype filter hook input priority filter + 10; policy accept;\n\t\treject with icmpx admin-prohibited\n\t}}\n}}\n'; exit 0 ;;
@@ -2115,6 +2134,416 @@ esac
                 self.changed.store(true, Ordering::SeqCst);
                 crate::reconcile::reconcile_only(&self.enforcers, &self.state, false, Some("firewall")).await;
             }
+        }
+
+        /// The helper programs started so far, by name, and the most that ran at the same time.
+        fn started(dir: &Path, name: &str) -> usize {
+            std::fs::read_to_string(dir.join("started")).map(|t| t.lines().filter(|l| *l == name).count()).unwrap_or(0)
+        }
+        fn most_at_once(dir: &Path) -> usize {
+            let (mut now, mut most) = (0usize, 0usize);
+            for c in std::fs::read_to_string(dir.join("peak")).unwrap_or_default().lines() {
+                if c == "+" { now += 1; most = most.max(now); } else { now = now.saturating_sub(1); }
+            }
+            most
+        }
+
+        // ---- firewalld asked over D-Bus, without firewall-cmd ----
+
+        use std::sync::atomic::AtomicUsize;
+        use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+        type Settings = HashMap<String, OwnedValue>;
+        type Active = HashMap<String, HashMap<String, Vec<String>>>;
+
+        /// firewalld on a bus of the test's own. It answers from the files the stand-in for firewall-cmd
+        /// keeps, so both say the same about the same firewall. With the file "odd" its lists have another
+        /// shape, with "renamed" the ports of a zone have a name of a later version, with "hang" it takes its
+        /// time, with "down" it is not running.
+        #[derive(Clone)]
+        struct Fake { dir: PathBuf, asked: Arc<AtomicUsize> }
+
+        fn value<'a, T: Into<Value<'a>>>(v: T) -> OwnedValue { v.into().try_to_owned().unwrap() }
+
+        impl Fake {
+            fn words(&self, file: &str) -> Vec<String> {
+                std::fs::read_to_string(self.dir.join(file)).unwrap_or_default().split_whitespace().map(str::to_owned).collect()
+            }
+            fn lines(&self, file: &str) -> Vec<String> {
+                std::fs::read_to_string(self.dir.join(file)).unwrap_or_default().lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()
+            }
+            fn ports(&self, file: &str) -> Vec<(String, String)> {
+                self.words(file).iter().filter_map(|p| p.split_once('/')).map(|(p, k)| (p.to_owned(), k.to_owned())).collect()
+            }
+            async fn asked(&self) -> zbus::fdo::Result<()> {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                if self.dir.join("hang").exists() { tokio::time::sleep(Duration::from_secs(5)).await; }
+                if self.dir.join("down").exists() { return Err(zbus::fdo::Error::Failed("NOT_RUNNING".into())); }
+                Ok(())
+            }
+            /// A list, left out when it is empty, as firewalld does.
+            fn put<'a, T: Into<Value<'a>>>(&self, s: &mut Settings, name: &str, list: Vec<T>) where Vec<T>: Into<Value<'a>> {
+                if list.is_empty() { return; }
+                s.insert(name.into(), if self.dir.join("odd").exists() { value("odd") } else { value(list) });
+            }
+            fn zone(&self, zone: &str, kind: &str) -> Settings {
+                let mut s = Settings::new();
+                let (mut services, mut rules) = (self.lines(&format!("{zone}-{kind}")), self.lines(&format!("{zone}-{kind}-rich")));
+                if zone == SHARED {
+                    s.insert("target".into(), value("ACCEPT"));
+                    services = vec!["dhcp".into(), "dns".into()];
+                    rules.push(r#"rule priority="32767" reject"#.into());
+                } else {
+                    s.insert("target".into(), value("%%REJECT%%"));
+                    services.insert(0, "dhcpv6-client".into());
+                }
+                self.put(&mut s, "services", services);
+                self.put(&mut s, if self.dir.join("renamed").exists() { "port_list" } else { "ports" }, self.ports(&if kind == "runtime" { format!("{zone}-ports") } else { format!("{zone}-saved-ports") }));
+                self.put(&mut s, "rules_str", rules);
+                for (name, yes) in [("masquerade", false), ("forward", true), ("icmp_block_inversion", false)] { s.insert(name.into(), value(yes)); }
+                for name in ["ingress_priority", "egress_priority"] { s.insert(name.into(), value(0i32)); }
+                s
+            }
+            fn active(&self) -> Active {
+                let mut zones = Active::new();
+                let mut last = String::new();
+                for line in self.lines("active-zones") {
+                    match line.split_once(':') {
+                        Some((kind, list)) if !last.is_empty() => { zones.get_mut(&last).unwrap().insert(kind.to_owned(), list.split_whitespace().map(str::to_owned).collect()); }
+                        _ => { last = line.split_whitespace().next().unwrap().to_owned(); zones.insert(last.clone(), HashMap::new()); }
+                    }
+                }
+                zones
+            }
+        }
+
+        struct Main(Fake);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1")]
+        impl Main {
+            #[zbus(name = "getDefaultZone")]
+            async fn default_zone(&self) -> zbus::fdo::Result<String> {
+                self.0.asked().await?;
+                Ok(self.0.words("default").first().cloned().unwrap_or_else(|| "nizho".into()))
+            }
+            #[zbus(name = "getServiceSettings2")]
+            async fn service(&self, service: String) -> zbus::fdo::Result<Settings> {
+                self.0.asked().await?;
+                let info = if service == "dhcpv6-client" { "x\n  ports: 546/udp\n  destination: ipv6:fe80::/64\n".to_string() }
+                    else { std::fs::read_to_string(self.0.dir.join(format!("{service}-info"))).map_err(|_| zbus::fdo::Error::Failed("INVALID_SERVICE".into()))? };
+                let field = |name: &str| -> Vec<String> { info.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':'))
+                    .unwrap_or("").split_whitespace().map(str::to_owned).collect() };
+                let ports = |name: &str| -> Vec<(String, String)> { field(name).iter().filter_map(|p| p.split_once('/')).map(|(p, k)| (p.to_owned(), k.to_owned())).collect() };
+                let mut s = Settings::new();
+                self.0.put(&mut s, "ports", ports("ports"));
+                self.0.put(&mut s, "source_ports", ports("source-ports"));
+                for (name, key) in [("protocols", "protocols"), ("modules", "modules"), ("includes", "includes"), ("helpers", "helpers")] { self.0.put(&mut s, key, field(name)); }
+                let to: HashMap<String, String> = field("destination").iter().filter_map(|d| d.split_once(':')).map(|(k, a)| (k.to_owned(), a.to_owned())).collect();
+                if !to.is_empty() { s.insert("destination".into(), value(to)); }
+                Ok(s)
+            }
+        }
+
+        struct Zones(Fake);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1.zone")]
+        impl Zones {
+            #[zbus(name = "getActiveZones")]
+            async fn active(&self) -> zbus::fdo::Result<Active> { self.0.asked().await?; Ok(self.0.active()) }
+            #[zbus(name = "getZoneSettings2")]
+            async fn settings(&self, zone: String) -> zbus::fdo::Result<Settings> { self.0.asked().await?; Ok(self.0.zone(&zone, "runtime")) }
+            #[zbus(name = "getServices")]
+            async fn services(&self, zone: String) -> zbus::fdo::Result<Vec<String>> { self.0.asked().await?; Ok(self.0.lines(&format!("{zone}-runtime"))) }
+            #[zbus(name = "getPorts")]
+            async fn ports(&self, zone: String) -> zbus::fdo::Result<Vec<Vec<String>>> {
+                self.0.asked().await?;
+                Ok(self.0.ports(&format!("{zone}-ports")).into_iter().map(|(p, k)| vec![p, k]).collect())
+            }
+            #[zbus(name = "getRichRules")]
+            async fn rich(&self, zone: String) -> zbus::fdo::Result<Vec<String>> { self.0.asked().await?; Ok(self.0.lines(&format!("{zone}-runtime-rich"))) }
+        }
+
+        struct Direct(Fake);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1.direct")]
+        impl Direct {
+            #[zbus(name = "getAllRules")]
+            async fn rules(&self) -> zbus::fdo::Result<Vec<(String, String, String, i32, Vec<String>)>> { self.0.asked().await?; Ok(Vec::new()) }
+            #[zbus(name = "getAllPassthroughs")]
+            async fn passthroughs(&self) -> zbus::fdo::Result<Vec<(String, Vec<String>)>> { self.0.asked().await?; Ok(Vec::new()) }
+        }
+
+        /// The policies of Fedora 44: one that is in use and lets in what IPv6 needs, the others turned off.
+        struct Policies(Fake);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1.policy")]
+        impl Policies {
+            #[zbus(name = "getPolicies")]
+            async fn names(&self) -> zbus::fdo::Result<Vec<String>> { self.0.asked().await?; Ok(vec!["allow-host-ipv6".into(), "gateway-lan-to-HOST".into()]) }
+            #[zbus(name = "getActivePolicies")]
+            async fn active(&self) -> zbus::fdo::Result<Active> {
+                self.0.asked().await?;
+                Ok([("allow-host-ipv6".to_string(), [("ingress_zones".to_string(), vec!["ANY".to_string()]), ("egress_zones".to_string(), vec!["HOST".to_string()])].into())].into())
+            }
+            #[zbus(name = "getPolicySettings")]
+            async fn settings(&self, policy: String) -> zbus::fdo::Result<Settings> {
+                self.0.asked().await?;
+                let mut s = Settings::new();
+                let host = policy == "allow-host-ipv6";
+                s.insert("disable".into(), value(!host));
+                s.insert("priority".into(), value(if host { -15000i32 } else { 1000 }));
+                s.insert("target".into(), value("CONTINUE"));
+                s.insert("masquerade".into(), value(false));
+                self.0.put(&mut s, "ingress_zones", if host { vec!["ANY".to_string()] } else { vec!["internal".into(), "home".into()] });
+                self.0.put(&mut s, "egress_zones", vec!["HOST".to_string()]);
+                if host { self.0.put(&mut s, "rich_rules", vec![r#"rule family="ipv6" icmp-type name="neighbour-advertisement" accept"#.to_string(), r#"rule family="ipv6" icmp-type name="mld-listener-report" accept"#.into()]); }
+                else { self.0.put(&mut s, "services", vec!["dhcp".to_string(), "dns".into(), "ssh".into()]); }
+                // Something that is in the firewall's own policies only while "policy-opens" is there.
+                if host && self.0.dir.join("policy-opens").exists() { self.0.put(&mut s, "services", vec!["ssh".to_string()]); }
+                Ok(s)
+            }
+        }
+
+        struct Saving(Fake);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1.config")]
+        impl Saving {
+            #[zbus(name = "getZoneByName")]
+            async fn zone(&self, zone: String) -> zbus::fdo::Result<OwnedObjectPath> {
+                self.0.asked().await?;
+                let at = [ZONE, HOME, SHARED].iter().position(|z| *z == zone).ok_or_else(|| zbus::fdo::Error::Failed("INVALID_ZONE".into()))?;
+                Ok(zbus::zvariant::ObjectPath::try_from(format!("/org/fedoraproject/FirewallD1/config/zone/{at}")).unwrap().into())
+            }
+        }
+
+        struct Saved(Fake, &'static str);
+        #[zbus::interface(name = "org.fedoraproject.FirewallD1.config.zone")]
+        impl Saved {
+            #[zbus(name = "getSettings2")]
+            async fn settings(&self) -> zbus::fdo::Result<Settings> { self.0.asked().await?; Ok(self.0.zone(self.1, "permanent")) }
+        }
+
+        /// The bus and the firewalld on it. Both go when this is dropped.
+        struct OnBus { daemon: std::process::Child, firewalld: Option<zbus::Connection>, asked: Arc<AtomicUsize> }
+        impl OnBus {
+            fn asked(&self) -> usize { self.asked.load(Ordering::SeqCst) }
+            /// The whole bus goes away, as when the connection is lost.
+            fn stop(&mut self) { self.firewalld = None; let _ = self.daemon.kill(); let _ = self.daemon.wait(); }
+        }
+        impl Drop for OnBus { fn drop(&mut self) { self.stop(); } }
+
+        impl Fixture {
+            /// Puts firewalld on a bus of the test's own and lets the control ask it there, as nizhod does
+            /// on the system bus. `limit` is how long an answer may take.
+            async fn on_the_bus(&mut self, limit: Duration) -> OnBus {
+                let sock = self.dir.join("bus");
+                let addr = format!("unix:path={}", sock.display());
+                let daemon = std::process::Command::new("dbus-daemon")
+                    .args(["--session", "--nofork", &format!("--address={addr}")])
+                    .env("XDG_RUNTIME_DIR", &self.dir).env_remove("DBUS_SESSION_BUS_ADDRESS")
+                    .stdout(std::process::Stdio::null()).spawn().expect("dbus-daemon");
+                for _ in 0..500 { if sock.exists() { break; } std::thread::sleep(Duration::from_millis(10)); }
+                let fake = Fake { dir: self.dir.clone(), asked: Arc::default() };
+                let mut firewalld = zbus::connection::Builder::address(addr.as_str()).unwrap()
+                    .name("org.fedoraproject.FirewallD1").unwrap()
+                    .serve_at("/org/fedoraproject/FirewallD1", Main(fake.clone())).unwrap()
+                    .serve_at("/org/fedoraproject/FirewallD1", Zones(fake.clone())).unwrap()
+                    .serve_at("/org/fedoraproject/FirewallD1", Direct(fake.clone())).unwrap()
+                    .serve_at("/org/fedoraproject/FirewallD1", Policies(fake.clone())).unwrap()
+                    .serve_at("/org/fedoraproject/FirewallD1/config", Saving(fake.clone())).unwrap();
+                for (at, zone) in [ZONE, HOME, SHARED].into_iter().enumerate() {
+                    firewalld = firewalld.serve_at(format!("/org/fedoraproject/FirewallD1/config/zone/{at}"), Saved(fake.clone(), zone)).unwrap();
+                }
+                let firewalld = firewalld.build().await.unwrap();
+                self.enforcer.bus = Some(Firewalld::within(Arc::new(move || { let a = addr.clone(); Box::pin(async move {
+                    zbus::connection::Builder::address(a.as_str())?.build().await
+                }) }), limit));
+                OnBus { daemon, firewalld: Some(firewalld), asked: fake.asked }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_full_check_asks_firewalld_itself_and_starts_no_firewall_cmd() {
+            // As the image comes: printers can be found on home networks.
+            let mut f = Fixture::new("bus-full", "mdns\n", "mdns\n");
+            let bus = f.on_the_bus(Duration::from_secs(12)).await;
+            std::fs::write(f.dir.join("count-peak"), "").unwrap();
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall, "confirmed from firewalld's own answers");
+            assert!(bus.asked() >= 12, "twelve questions, some of them in more than one call: {}", bus.asked());
+            assert_eq!(started(&f.dir, "firewall-cmd"), 0, "each firewall-cmd is a Python program; before, a full check started twelve");
+            assert_eq!((started(&f.dir, "nft"), most_at_once(&f.dir)), (1, 1), "one small helper, the kernel's own list; before, nine ran at the same time");
+
+            // What the check noticed before, it notices now: a port opened by hand, in use or only saved.
+            for (file, text) in [("nizho-ports", "8080/tcp"), ("nizho-saved-ports", "8081/tcp"), ("nizho-runtime", "http\n"), ("nizho-home-permanent", "mdns\nssh\n"), ("policy-opens", "")] {
+                std::fs::write(f.dir.join(file), text).unwrap();
+                f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+                f.enforcer.update_state(&state).await;
+                assert!(!state.read().await.firewall, "{file}");
+                if file == "policy-opens" { std::fs::remove_file(f.dir.join(file)).unwrap(); } else { std::fs::write(f.dir.join(file), if file == "nizho-home-permanent" { "mdns\n" } else { "" }).unwrap(); }
+                f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+                f.enforcer.update_state(&state).await;
+                assert!(state.read().await.firewall, "closed again: {file}");
+            }
+            assert_eq!(started(&f.dir, "firewall-cmd"), 0);
+        }
+
+        #[tokio::test]
+        async fn a_quiet_hour_starts_one_small_helper_a_minute_and_no_firewall_cmd() {
+            let mut f = Fixture::new("bus-hour", "mdns\n", "mdns\n");
+            let bus = f.on_the_bus(Duration::from_secs(12)).await;
+            let dir = f.dir.clone();
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await);
+            let (helpers, asked) = (std::fs::read_to_string(dir.join("started")).unwrap().lines().count(), bus.asked());
+            for _ in 0..60 { d.minute().await; }
+            assert!(d.healthy().await);
+            let all = std::fs::read_to_string(dir.join("started")).unwrap().lines().count() - helpers;
+            // Before: 72 firewall-cmd (six full checks of twelve) beside the 60 looks at the kernel's list.
+            assert_eq!((started(&dir, "firewall-cmd"), all), (0, 60), "child processes in an hour in which nothing happens");
+            let full = (bus.asked() - asked) / asked;
+            assert_eq!(full, 6, "the full check still runs every ten minutes");
+            // A change firewalld reports is looked at at once, as before, and that starts nothing either.
+            std::fs::write(dir.join("nizho-ports"), "8080/tcp").unwrap();
+            d.signal().await;
+            assert!(!d.healthy().await);
+            assert_eq!(d.state.read().await.settings.iter().filter(|e| e.id == "firewall").map(|e| e.scope.clone()).collect::<Vec<_>>(), ["8080/tcp away"]);
+            assert_eq!(started(&dir, "firewall-cmd"), 0);
+        }
+
+        /// What one check found, without the text it keeps to tell one finding from the next.
+        async fn found(f: &Fixture) -> (bool, bool, bool, bool, Vec<Left>, Vec<ByHand>) {
+            let (found, _) = f.enforcer.check().await;
+            (found.confirmed, found.answered, found.rest, found.printers, f.enforcer.left.lock().unwrap().clone(), f.enforcer.by_hand.lock().unwrap().clone())
+        }
+
+        #[tokio::test]
+        async fn what_firewalld_says_on_the_bus_is_judged_as_what_firewall_cmd_prints() {
+            type Change = (&'static str, &'static str);
+            const SHARING: &str = "nizho (default)\n  interfaces: enp1s0\nnm-shared\n  interfaces: wlan0\n";
+            const DHCP_INFO: &str = "dhcp\n  ports: 67/udp\n  protocols: \n  source-ports: \n  modules: \n  destination: \n  includes: \n  helpers: \n";
+            const DNS_INFO: &str = "dns\n  ports: 53/tcp 53/udp\n  protocols: \n  source-ports: \n  modules: \n  destination: \n  includes: \n  helpers: \n";
+            let cases: &[(&[Change], bool)] = &[
+                (&[], true),
+                (&[("nizho-home-runtime", ""), ("nizho-home-permanent", "")], true),
+                (&[("nizho-runtime", "http\n")], false),
+                (&[("nizho-permanent", "ssh\n")], false),
+                (&[("nizho-ports", "8080/tcp")], false),
+                (&[("nizho-home-ports", "9000-9010/udp 22/tcp")], false),
+                (&[("nizho-saved-ports", "8080/tcp")], false),
+                // Of a switch that is off: it opens with the next restart and is closed then.
+                (&[("nizho-home-saved-ports", "1714-1764/tcp 1714-1764/udp")], true),
+                (&[("phone-link", "on\n"), ("nizho-home-runtime", "kdeconnect\nmdns\n"), ("nizho-home-permanent", "kdeconnect\nmdns\n")], true),
+                (&[("phone-link", "on\n"), ("remote-login", "on\n"), ("nizho-home-runtime", "kdeconnect\nmdns\nssh\n"), ("nizho-home-permanent", "kdeconnect\nmdns\nssh\n")], true),
+                (&[("phone-link", "on\n")], true),
+                (&[("phone-link", "on\n"), ("nizho-home-runtime", "kdeconnect\nmdns\n"), ("nizho-home-permanent", "kdeconnect\nmdns\n"), ("nizho-runtime", "kdeconnect\n")], false),
+                (&[("nizho-home-runtime", "kdeconnect\nmdns\n")], false),
+                (&[("remote-login", "on\n"), ("nizho-home-runtime", "mdns\nssh\n"), ("nizho-home-permanent", "mdns\nssh\n"), ("ssh-info", "ssh\n  ports: 22/tcp 2222/tcp\n  protocols: \n  source-ports: \n  helpers: \n  destination: \n  includes: \n")], false),
+                (&[("mdns-info", "mdns\n  ports: 5353/udp\n  protocols: \n  source-ports: \n  modules: \n  destination: ipv4:224.0.0.251\n  includes: \n  helpers: \n")], false),
+                (&[("nizho-runtime-rich", "rule family=\"ipv4\" source address=\"192.168.1.20\" port port=\"8080\" protocol=\"tcp\" accept\n")], false),
+                (&[("nizho-home-runtime-rich", "rule family=\"ipv4\" accept\n")], false),
+                (&[("active-zones", "nizho (default)\n  interfaces: wlp2s0\ndocker\n  interfaces: docker0\n")], false),
+                (&[("active-zones", "public (default)\n  interfaces: wlp2s0\n"), ("default", "public\n")], false),
+                (&[("active-zones", "nizho (default)\n  interfaces: wlp2s0\nnizho-home\n  interfaces: enp3s0\n")], true),
+                (&[("active-zones", SHARING), ("dhcp-info", DHCP_INFO), ("dns-info", DNS_INFO)], true),
+                (&[("active-zones", SHARING), ("dhcp-info", DHCP_INFO), ("dns-info", DNS_INFO), ("nm-shared-runtime-rich", "rule family=\"ipv4\" accept\n")], false),
+                (&[("active-zones", SHARING), ("dhcp-info", DHCP_INFO), ("dns-info", "dns\n  ports: 53/tcp 53/udp 22/tcp\n  protocols: \n  source-ports: \n  modules: \n  destination: \n  includes: \n  helpers: \n")], false),
+                (&[("down", "")], false),
+            ];
+            for (n, (changes, good)) in cases.iter().enumerate() {
+                let mut f = Fixture::new(&format!("same-{n}"), "mdns\n", "mdns\n");
+                for (file, text) in *changes { std::fs::write(f.dir.join(file), text).unwrap(); }
+                let by_firewall_cmd = found(&f).await;
+                assert_eq!(by_firewall_cmd.0, *good, "{changes:?}");
+                let before = started(&f.dir, "firewall-cmd");
+                let bus = f.on_the_bus(Duration::from_secs(12)).await;
+                assert_eq!(found(&f).await, by_firewall_cmd, "{changes:?}");
+                assert!(bus.asked() > 0);
+                // firewall-cmd is still needed where firewalld is not running, and for the saved rules of a
+                // shared network, to which it adds what NetworkManager knows.
+                let shared = changes.iter().any(|c| c.1 == SHARING);
+                if !shared && changes != &[("down", "")] { assert_eq!(started(&f.dir, "firewall-cmd"), before, "{changes:?}"); }
+            }
+        }
+
+        #[tokio::test]
+        async fn when_firewalld_cannot_be_asked_on_the_bus_firewall_cmd_is_started_as_before() {
+            let mut f = Fixture::new("bus-gone", "mdns\n", "mdns\n");
+            let mut bus = f.on_the_bus(Duration::from_secs(12)).await;
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall && started(&f.dir, "firewall-cmd") == 0);
+
+            // Answers of a shape nobody expects are not read as "nothing is open".
+            std::fs::write(f.dir.join("odd"), "").unwrap();
+            std::fs::write(f.dir.join("nizho-ports"), "8080/tcp").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall, "the open port is seen, by firewall-cmd");
+            assert!(started(&f.dir, "firewall-cmd") > 0);
+            std::fs::write(f.dir.join("nizho-ports"), "").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            std::fs::remove_file(f.dir.join("odd")).unwrap();
+
+            // Neither is a list that has got a new name.
+            std::fs::write(f.dir.join("renamed"), "").unwrap();
+            for file in ["nizho-ports", "nizho-saved-ports"] {
+                std::fs::write(f.dir.join(file), "8080/tcp").unwrap();
+                f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+                f.enforcer.update_state(&state).await;
+                assert!(!state.read().await.firewall, "{file}: the open port is seen, by firewall-cmd");
+                std::fs::write(f.dir.join(file), "").unwrap();
+            }
+            std::fs::remove_file(f.dir.join("renamed")).unwrap();
+
+            // The bus is gone: every question goes to firewall-cmd, and the verdicts are the old ones.
+            bus.stop();
+            let before = started(&f.dir, "firewall-cmd");
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            assert_eq!(started(&f.dir, "firewall-cmd") - before, 12);
+            std::fs::write(f.dir.join("nizho-runtime"), "http\n").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall);
+            // And neither way answers: nothing is known, which is never "in place".
+            std::fs::write(f.dir.join("nizho-runtime"), "").unwrap();
+            std::fs::write(f.dir.join("down"), "").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall);
+            assert!(!f.enforcer.last.lock().unwrap().as_ref().unwrap().found.answered);
+        }
+
+        #[tokio::test]
+        async fn a_firewalld_that_takes_too_long_on_the_bus_confirms_nothing() {
+            let mut f = Fixture::new("bus-late", "mdns\n", "mdns\n");
+            let _bus = f.on_the_bus(Duration::from_millis(300)).await;
+            let state: SharedState = Default::default();
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+            std::fs::write(f.dir.join("hang"), "").unwrap();
+            f.enforcer.changed_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(!state.read().await.firewall, "no answer is not a confirmation");
+            assert!(!f.enforcer.last.lock().unwrap().as_ref().unwrap().found.answered);
+            assert_eq!(started(&f.dir, "firewall-cmd"), 0, "firewall-cmd would wait for the same firewalld");
+            // Without an answer the next look asks again, with no signal and before the ten minutes are over.
+            std::fs::remove_file(f.dir.join("hang")).unwrap();
+            f.enforcer.watching_flag().store(true, Ordering::SeqCst);
+            f.enforcer.update_state(&state).await;
+            assert!(state.read().await.firewall);
+        }
+
+        #[tokio::test]
+        async fn a_repair_reads_on_the_bus_and_changes_with_firewall_cmd() {
+            let mut f = Fixture::zones("bus-repair", "ssh\n", "ssh\n", "mdns\n", "mdns\n");
+            let _bus = f.on_the_bus(Duration::from_secs(12)).await;
+            let dir = f.dir.clone();
+            let d = Daemon::start(&mut f).await;
+            assert!(d.healthy().await, "closed and confirmed");
+            assert!(f.list("nizho-runtime").is_empty() && f.list("nizho-permanent").is_empty());
+            let calls: Vec<String> = std::fs::read_to_string(dir.join("calls")).unwrap().lines().map(str::to_owned).collect();
+            assert_eq!(calls, ["--zone=nizho --remove-service=ssh", "--permanent --zone=nizho --remove-service=ssh"], "firewall-cmd was started for the two changes only");
+            assert_eq!(f.events(), ["firewall/put-back: The port for remote login was open while Remote login is off, so Nizho closed it"]);
         }
 
         /// Every repair asks for the default zone once; a check never does.

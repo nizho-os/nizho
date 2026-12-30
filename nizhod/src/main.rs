@@ -5,6 +5,7 @@ mod reconcile;
 mod record;
 mod enforcers;
 mod error;
+mod firewalld_ask;
 mod firewalld_watch;
 mod ipc;
 pub mod log;
