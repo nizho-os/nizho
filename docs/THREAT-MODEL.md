@@ -516,8 +516,8 @@ Nizho does not set it again.
   reported a sign-in page during the pause and never full internet access, Nizho then offers the pause again; after a
   VPN, once it is off. If no offer comes, disconnect and connect, or allow that network to use its own DNS server.
   On a network that blocks Quad9 from the start, NetworkManager does not find the address of this check and does not
-  report a sign-in page, so no offer comes at all (seen in a closed test network on 29 December 2026). The dashboard
-  then says that names don't load and lets you allow the network's own DNS server.
+  report a sign-in page, so no offer comes, or only for some seconds (seen in a closed test network on 29 December
+  2026). The dashboard then says that names don't load and lets you allow the network's own DNS server.
   One name goes past Quad9 here: NetworkManager checks each network card by itself and
   first asks the DNS server that card's network announced for `fedoraproject.org`, on
   port 853 with DNS over TLS, once per check: every 5 minutes, and more often until the
