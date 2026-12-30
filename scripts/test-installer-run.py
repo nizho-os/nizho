@@ -24,6 +24,11 @@ KEY = "-".join(["cbdefghi"] * 8)
 SIZE = 48 * GIB
 ESP_ID = "b9989227-f59f-4333-8fb0-d72f36d9b194"
 
+
+def real(tool):
+    """Where this computer has the real tool: sfdisk is in /usr/sbin on Ubuntu, in /usr/bin on Fedora."""
+    return shutil.which(tool, path="/usr/bin:/usr/sbin")
+
 # One program for every stand-in: it notes what it was asked in /box/ran and answers from /box. `/box/hang-NAME` makes
 # it wait until that file is gone, `/box/fail-NAME` makes it fail with that file's words.
 TOOL = r'''#!/usr/bin/python3 -I
@@ -66,7 +71,7 @@ elif name == "systemd-repart":
         at += sizes[f]
     if "--dry-run=no" in args:
         table = "label: gpt\n" + "".join(f"start={r['offset'] // 512}, size={r['raw_size'] // 512}, uuid={r['uuid']}, name=\"{r['label']}\"\n" for r in rows)
-        subprocess.run(["/usr/bin/sfdisk", "--no-reread", "--no-tell-kernel", "-q", disk], input=table, text=True, check=True)
+        subprocess.run([SFDISK, "--no-reread", "--no-tell-kernel", "-q", disk], input=table, text=True, check=True)
     print(json.dumps(rows))
 elif name == "systemd-cryptenroll":
     slots = "/box/slots"
@@ -91,7 +96,7 @@ elif name in ("bootc", "bootupctl"):
             open(f"{args[-1]}/boot/{f}", "w").write("x")
 elif name == "efibootmgr":
     print(f"BootOrder: 0001\nBoot0001* Nizho\tHD(1,GPT,{box['esp']},0x800,0x12c000)/\\EFI\\fedora\\shimx64.efi")
-'''
+'''.replace("SFDISK", repr(real("sfdisk")))
 TOOLS = "lsblk findmnt systemd-inhibit systemd-repart systemd-cryptenroll cryptsetup mount umount efibootmgr udevadm partx blockdev blkid bootc bootupctl chcon df dmsetup".split()
 
 
@@ -752,7 +757,7 @@ class ADiskThatDoesNotAnswer(Test):
     def stuck(self, tool, words):
         """Two empty disks. This tool never comes back when it is asked about the first one."""
         b = self.box(("a", []), ("b", []))
-        body = TOOL if tool in TOOLS else f'#!/bin/sh\nexec /usr/bin/{tool} "$@"\n'
+        body = TOOL if tool in TOOLS else f'#!/bin/sh\nexec {real(tool)} "$@"\n'
         b.tool(f"{tool}-then", body.replace("os.path.basename(sys.argv[0])", repr(tool)))
         b.tool(tool, f'#!/bin/sh\ncase "$*" in {words}) echo "$$" >> /box/stuck; exec sleep 1000;; esac\nexec /bin-box/{tool}-then "$@"\n')
         return b
