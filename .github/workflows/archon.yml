@@ -35,6 +35,8 @@ jobs:
         run: |
           (cd integrations/archon && sha256sum -c flathub.sha256)
           sudo flatpak remote-add --system --if-not-exists flathub "$GITHUB_WORKSPACE/integrations/archon/flathub.flatpakrepo"
+      - name: Test that the service starts on a network that does not answer
+        run: python3 -I scripts/test-archon-start.py
       - name: Exact source and native GTK/service tests
         env:
           XVFB: Xvfb

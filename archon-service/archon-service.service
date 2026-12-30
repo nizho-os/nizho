@@ -7,7 +7,11 @@ ConditionPathExists=/usr/lib/nizho-release
 [Service]
 Type=dbus
 BusName=org.nizho.Archon1
-ExecStartPre=/usr/bin/flatpak remote-add --system --if-not-exists flathub /usr/share/nizho/flathub.flatpakrepo
+# Flathub is entered from a file of the image. flatpak writes the entry first and then asks the server for its
+# title; on a network that accepts and does not answer, that question never ended and the start failed. Ten
+# seconds, and "-": the service starts in every case. When the entry itself could not be written, each later
+# start tries again; when it is there, nothing is asked.
+ExecStartPre=-/usr/bin/timeout -k 5 10 /usr/bin/flatpak remote-add --system --if-not-exists flathub /usr/share/nizho/flathub.flatpakrepo
 ExecStart=/usr/libexec/nizho-archon-service
 User=root
 StateDirectory=nizho-archon
