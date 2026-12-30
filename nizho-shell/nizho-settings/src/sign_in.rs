@@ -15,8 +15,8 @@ use crate::phone::{outcome_of, Outcome};
 
 const HELPER: &str = "/usr/libexec/nizho-sign-in";
 
-/// Setup says this without the condition: nothing can have been changed there yet.
-const STILL_ASKS: &str = "Nizho still asks for your password when the screen is locked and after sleep, unless you changed that in Screen locking, and for important changes such as remote login.";
+/// Opens under Help, on a computer where something is typed to open the disk. Setup says this without the condition: nothing can have been changed there yet.
+pub const STILL_ASKS: &str = "When the screen is locked and after sleep, unless you changed that in Screen locking, and for important changes such as remote login.";
 
 /// Who is signed in when the computer starts.
 #[derive(Clone, Debug, PartialEq)]
@@ -39,17 +39,11 @@ fn start_from(printed: Option<&str>, me: &str) -> Start {
     }
 }
 
-const ASKS: &str = "Changing this asks for an administrator\u{2019}s password.";
-const WALLET: &str = "Apps that keep passwords in KDE Wallet may ask for the wallet\u{2019}s password once after each start.";
+const WALLET: &str = "KDE Wallet may ask for its password after each start.";
 const REFUSED: &str = "Couldn\u{2019}t change this";
 const UNREAD: &str = "Nizho could not read how this computer starts";
 
-/// The sentences under the heading.
-fn note(disk: DiskUnlock) -> String {
-    if disk.typed() { format!("{STILL_ASKS} {ASKS}") } else { ASKS.into() }
-}
-
-/// What stands over the note: nothing, a plain line, or a problem with its sign and next step.
+/// What stands under the heading: nothing, a plain line, or a problem with its sign and next step.
 #[derive(Debug, PartialEq)]
 enum Over {
     Nothing,
@@ -57,12 +51,12 @@ enum Over {
     Problem(&'static str, String),
 }
 
-fn over(start: &Start, last: &Outcome, disk: DiskUnlock) -> Over {
+fn over(start: &Start, last: &Outcome) -> Over {
     match (last, start) {
         (Outcome::Cancelled, _) => Over::Line(crate::phone::UNCHANGED.into()),
-        (Outcome::Failed(why), _) => Over::Problem(REFUSED, format!("{}. {}", why.trim_end_matches('.'), note(disk))),
-        (Outcome::Done, Start::Unknown) => Over::Problem(UNREAD, format!("Choose one below to set it. {}", note(disk))),
-        (Outcome::Done, Start::Other(user)) => Over::Line(format!("Now the account {user} is signed in when this computer starts.")),
+        (Outcome::Failed(why), _) => Over::Problem(REFUSED, format!("{}.", why.trim_end_matches('.'))),
+        (Outcome::Done, Start::Unknown) => Over::Problem(UNREAD, "Choose one below.".into()),
+        (Outcome::Done, Start::Other(user)) => Over::Line(format!("{user} is signed in when this computer starts.")),
         (Outcome::Done, _) => Over::Nothing,
     }
 }
@@ -109,6 +103,11 @@ impl SignIn {
         SignIn { last: Rc::new(RefCell::new(Outcome::Done)), disk: DiskUnlock::read() }
     }
 
+    /// What the other password is still asked for: only where the disk already asked for one.
+    pub fn still_asks(&self) -> Option<&'static str> {
+        self.disk.typed().then_some(STILL_ASKS)
+    }
+
     /// The group, with the choice read now.
     pub fn view(&self) -> gtk4::Box {
         let holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -145,20 +144,18 @@ impl SignIn {
 
         let group = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         group.append(&parts::group_title("When this computer starts"));
-        match over(&start, &self.last.borrow(), disk) {
+        match over(&start, &self.last.borrow()) {
             Over::Problem(title, text) => {
                 let said = parts::problem(title, Some(&text));
                 said.set_margin_bottom(10);
                 group.append(&said);
             }
-            other => {
-                if let Over::Line(line) = other {
-                    group.append(&parts::paragraph(&line, "pg-name"));
-                }
-                let note = parts::paragraph(&note(disk), "pg-sub");
-                note.set_margin_bottom(4);
-                group.append(&note);
+            Over::Line(line) => {
+                let said = parts::paragraph(&line, "pg-name");
+                said.set_margin_bottom(4);
+                group.append(&said);
             }
+            Over::Nothing => {}
         }
         group.append(&parts::settings("", rows));
         holder.append(&group);
@@ -200,14 +197,15 @@ mod tests {
     #[test]
     fn the_text_says_what_is_true_for_each_state() {
         let done = Outcome::Done;
-        assert_eq!(over(&Start::Me, &done, DiskUnlock::Pin), Over::Nothing);
-        assert_eq!(over(&Start::Password, &Outcome::Cancelled, DiskUnlock::Pin), Over::Line(crate::phone::UNCHANGED.into()));
-        assert!(note(DiskUnlock::Pin).starts_with(STILL_ASKS) && note(DiskUnlock::Pin).ends_with("password."));
-        assert_eq!(note(DiskUnlock::Other), ASKS);
-        let Over::Problem(title, text) = over(&Start::Password, &Outcome::Failed("The helper is not available on this system.".into()), DiskUnlock::Other) else { panic!("a sign") };
-        assert_eq!((title, text.as_str()), (REFUSED, "The helper is not available on this system. Changing this asks for an administrator\u{2019}s password."));
-        assert!(matches!(over(&Start::Unknown, &done, DiskUnlock::Pin), Over::Problem(UNREAD, next) if next.starts_with("Choose one below")));
-        assert!(matches!(over(&Start::Other("mala".into()), &done, DiskUnlock::Pin), Over::Line(l) if l.starts_with("Now the account mala")));
+        assert_eq!(over(&Start::Me, &done), Over::Nothing);
+        assert_eq!(over(&Start::Password, &Outcome::Cancelled), Over::Line(crate::phone::UNCHANGED.into()));
+        for (disk, said) in [(DiskUnlock::Pin, true), (DiskUnlock::Other, false)] {
+            assert_eq!(SignIn { last: Rc::new(RefCell::new(Outcome::Done)), disk }.still_asks().is_some(), said);
+        }
+        let Over::Problem(title, text) = over(&Start::Password, &Outcome::Failed("The helper is not available on this system.".into())) else { panic!("a sign") };
+        assert_eq!((title, text.as_str()), (REFUSED, "The helper is not available on this system."));
+        assert!(matches!(over(&Start::Unknown, &done), Over::Problem(UNREAD, next) if next == "Choose one below."));
+        assert!(matches!(over(&Start::Other("mala".into()), &done), Over::Line(l) if l == "mala is signed in when this computer starts."));
     }
 
     #[test]

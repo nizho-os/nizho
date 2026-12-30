@@ -153,7 +153,7 @@ impl Fit {
         };
         match *self {
             Fit::Next(what, at) => format!("{}.", when(what, at)),
-            Fit::Blocked(what, at) => format!("{}, so the screen saver will not show.", when(what, at)),
+            Fit::Blocked(what, at) => format!("{}, before the screen saver can show.", when(what, at)),
             Fit::Dimmed(at) => format!("The screen dims after {}, so the screen saver starts dimmed.", with_unit(at)),
             Fit::Alone => String::new(),
         }
@@ -441,17 +441,17 @@ mod tests {
     fn the_line_under_the_choice() {
         let text = |t: Times, choice: u32| t.fit(m(choice)).text();
         assert_eq!(text(DEFAULTS, 3), "This computer locks after 5 minutes.");
-        assert_eq!(text(DEFAULTS, 5), "This computer locks after 5 minutes, so the screen saver will not show.");
+        assert_eq!(text(DEFAULTS, 5), "This computer locks after 5 minutes, before the screen saver can show.");
         let no_lock = Times { lock: None, ..DEFAULTS };
         assert_eq!(text(no_lock, 3), "The screen turns off after 10 minutes.");
         assert_eq!(text(no_lock, 5), "The screen dims after 5 minutes, so the screen saver starts dimmed.");
-        assert_eq!(text(no_lock, 10), "The screen turns off after 10 minutes, so the screen saver will not show.");
+        assert_eq!(text(no_lock, 10), "The screen turns off after 10 minutes, before the screen saver can show.");
         let only_sleep = Times { lock: None, dim: None, off: None, ..DEFAULTS };
         assert_eq!(text(only_sleep, 10), "This computer sleeps after 15 minutes.");
-        assert_eq!(text(only_sleep, 15), "This computer sleeps after 15 minutes, so the screen saver will not show.");
+        assert_eq!(text(only_sleep, 15), "This computer sleeps after 15 minutes, before the screen saver can show.");
         assert_eq!(text(Times::default(), 30), "");
-        assert_eq!(text(Times { lock: Some(150), ..DEFAULTS }, 3), "This computer locks after 2.5 minutes, so the screen saver will not show.");
-        assert_eq!(text(Times { lock: Some(60), ..DEFAULTS }, 3), "This computer locks after 1 minute, so the screen saver will not show.");
+        assert_eq!(text(Times { lock: Some(150), ..DEFAULTS }, 3), "This computer locks after 2.5 minutes, before the screen saver can show.");
+        assert_eq!(text(Times { lock: Some(60), ..DEFAULTS }, 3), "This computer locks after 1 minute, before the screen saver can show.");
     }
 
     #[test]

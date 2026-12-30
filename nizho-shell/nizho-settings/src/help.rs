@@ -8,12 +8,10 @@ pub const HELP_URL: &str = "https://github.com/nizho-os/nizho/tree/main/docs";
 pub const ISSUES_URL: &str = "https://github.com/nizho-os/nizho/issues/new";
 
 pub const HELP_TITLE: &str = "Nizho\u{2019}s guides";
-pub const HELP_SUBTITLE: &str = "On GitHub, in your browser.";
+pub const HELP_SUBTITLE: &str = "On GitHub";
 pub const REPORT_TITLE: &str = "Report a problem";
-pub const REPORT_SUBTITLE: &str = "Shows what would be sent before anything leaves this computer.";
-pub const REPORT_INTRO: &str = "Open in browser fills in a new issue on Nizho's GitHub page with the text below. \
-    Your browser sends that text to GitHub as it opens the page. It is published, for anyone to read, only when \
-    you submit it there. You need a GitHub account.";
+pub const REPORT_SUBTITLE: &str = "You see it before it is sent.";
+pub const REPORT_INTRO: &str = "Opens a new GitHub issue with this text. GitHub gets the text when the page opens; it is public once you submit it. Needs a GitHub account.";
 pub const REPORT_INCLUDE: &str = "Include the details about this computer";
 pub const OPEN_FAILED: &str = "The browser could not be opened. Copy the text and paste it into a new issue at ";
 

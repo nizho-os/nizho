@@ -209,17 +209,20 @@ pub fn history(path: &str, kind: &str, span: i64) -> Option<Vec<Point>> {
     Some(points.into_iter().map(|(time, value, state)| Point { time: time.into(), value, state }).collect())
 }
 
-/// The lines under "About these readings". Without history there are no charts, and that is said.
-pub fn about(readings: bool, history: bool) -> Vec<&'static str> {
+/// What is missing, which stands in view, and the lines that "About these readings" opens to.
+pub fn about(readings: bool, history: bool) -> (Option<&'static str>, Vec<&'static str>) {
     if !readings {
-        return vec!["No battery readings were found."];
+        return (Some("No battery readings were found."), Vec::new());
     }
-    vec![
+    let mut lines = vec![
         "The time left changes with what the computer is doing.",
-        "A battery holds less than when it was new as it gets older and is used.",
-        if history { "The charts are the power service's own history, kept on this computer." }
-        else { "No battery history could be read yet, so there are no charts." },
-    ]
+        "A battery holds less as it gets older and is used.",
+    ];
+    if !history {
+        return (Some("No battery history could be read yet, so there are no charts."), lines);
+    }
+    lines.push("The charts are the power service's own history, kept on this computer.");
+    (None, lines)
 }
 
 fn duration(seconds: i64) -> Option<String> {
@@ -256,10 +259,10 @@ pub fn headline(all: &[Reading], limited: bool) -> Option<(String, String)> {
         let left = |seconds: Option<i64>| seconds.and_then(duration);
         match state {
             DISCHARGING => if let Some(t) = left(first.to_empty) {
-                said.push_str(&format!(" About {t} left, estimated from the power in use now."));
+                said.push_str(&format!(" About {t} left at the power in use now."));
             },
             CHARGING if !limited => if let Some(t) = left(first.to_full) {
-                said.push_str(&format!(" About {t} until full, estimated from the charging power now."));
+                said.push_str(&format!(" About {t} until full at the charging power now."));
             },
             _ => {}
         }
@@ -339,7 +342,7 @@ mod tests {
     #[test]
     fn a_reading_becomes_the_sentence_and_the_lines() {
         let r = laptop();
-        assert_eq!(headline(std::slice::from_ref(&r), true).unwrap(), ("46%".into(), "On battery. About 2 h 52 min left, estimated from the power in use now.".into()));
+        assert_eq!(headline(std::slice::from_ref(&r), true).unwrap(), ("46%".into(), "On battery. About 2 h 52 min left at the power in use now.".into()));
         assert_eq!(facts(&r), [("Power in use now", "8.6 W".to_string()), ("Charge now", "24.7 of 53.8 Wh".into()), ("Full charge when new", "58.0 Wh".into()),
                                ("Holds now, against new", "93%".into()), ("Charge cycles", "142".into())]);
     }
@@ -359,7 +362,7 @@ mod tests {
     fn time_to_full_is_not_told_when_charging_stops_earlier() {
         let r = Reading { state: CHARGING, to_full: Some(3600), to_empty: None, ..laptop() };
         assert_eq!(headline(std::slice::from_ref(&r), true).unwrap().1, "Charging.");
-        assert_eq!(headline(&[r], false).unwrap().1, "Charging. About 1 h until full, estimated from the charging power now.");
+        assert_eq!(headline(&[r], false).unwrap().1, "Charging. About 1 h until full at the charging power now.");
         let held = |percent| headline(&[Reading { state: 4, percent: Some(percent), ..laptop() }], true).unwrap().1;
         assert_eq!((held(80.0).as_str(), held(100.0).as_str()), ("Plugged in, not charging.", "Fully charged."));
     }
@@ -425,11 +428,12 @@ mod tests {
 
     #[test]
     fn missing_history_is_said_and_no_charts_are_promised() {
-        assert!(about(true, true).iter().any(|t| t.starts_with("The charts are")));
-        let without = about(true, false);
-        assert!(without.iter().any(|t| t.contains("No battery history could be read yet")), "{without:?}");
-        assert!(!without.iter().any(|t| t.starts_with("The charts are")), "{without:?}");
-        assert_eq!(about(false, false), ["No battery readings were found."]);
+        let (missing, with) = about(true, true);
+        assert!(missing.is_none() && with.last().unwrap().starts_with("The charts are"));
+        // What is missing is in view, not folded away.
+        let (missing, without) = about(true, false);
+        assert!(missing.unwrap().contains("No battery history could be read yet") && !without.iter().any(|t| t.contains("charts")), "{without:?}");
+        assert_eq!(about(false, false), (Some("No battery readings were found."), vec![]));
     }
 
     #[test]

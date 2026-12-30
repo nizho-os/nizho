@@ -10,9 +10,8 @@ use std::cell::{Cell, RefCell};
 use std::process::Command;
 use std::rc::Rc;
 
-const ABOUT: &str = "Ribbon is Nizho's own dock. Classic is the earlier one, with icons that grow under the pointer.";
-const STOPPED: &str = "Ribbon dock stopped, so Classic is in use until you sign in again. Choose Classic to keep it, or Ribbon to try it now.";
-const MISSING: &str = "This version of Nizho comes without the Ribbon dock. If you had chosen it, it is on again in the version that brings it back.";
+const STOPPED: &str = "The Ribbon dock stopped, so Classic is in use until you sign in again. Choose Ribbon to try it now.";
+const MISSING: &str = "This version has no Ribbon dock. If you had chosen it, it is on again in a version that brings it back.";
 const NONE: &str = "No dock is running. Choose one to start it.";
 /// The size of a card's picture; the files are twice as large, for sharp screens.
 pub const PICTURE: (i32, i32) = (220, 96);
@@ -259,7 +258,6 @@ impl Ui {
         let ribbon = st.shown() == "ribbon";
         self.ribbon.0.set_visible(ribbon);
         self.classic.0.set_visible(!ribbon);
-        self.position.set_subtitle(if ribbon { "Where the Ribbon dock sits on the bottom edge." } else { "Where the dock sits on the screen." });
         for (b, value) in if ribbon { &self.ribbon.1 } else { &self.classic.1 } {
             b.set_active(st.position() == Some(value));
         }
@@ -321,7 +319,6 @@ pub fn group() -> adw::PreferencesGroup {
     }
     let group = adw::PreferencesGroup::new();
     group.set_title("Dock");
-    group.set_description((!nizho_shell_common::left_out::is_out("ribbon-dock")).then_some(ABOUT));
 
     let line = adw::ActionRow::new();
     line.add_prefix(&gtk4::Image::from_icon_name("nizho-info-symbolic"));

@@ -989,11 +989,13 @@ print(seen)
 
     def test_every_place_that_tells_of_going_back_names_the_password(self):
         # Each version keeps its own /etc, and with it the password it had.
-        said = "If you changed your sign-in password after the update, the old one is valid again."
+        said = ("What you changed since the update is undone: the old sign-in password is valid again, "
+                "and Remote login or Phone linking can be on again.")
         for path in ("nizho-shell/nizho-update/src/main.rs", "nizho-shell/nizho-dashboard/src/ui.rs",
                      "nizho-shell/nizho-settings/src/health.rs"):
             words = re.sub(r"\\\n\s*", "", (ROOT / path).read_text())   # a Rust string goes on after a backslash
             self.assertEqual(words.count(said), 1, path)
+            self.assertNotIn("changes the system only", words, path)        # /etc goes back too
         self.assertIn("the old one is valid again after going back.", (ROOT / "docs/RECOVERY.md").read_text())
         self.fail_update()
         self.run_helper("notice")
@@ -1001,7 +1003,8 @@ print(seen)
         (self.dir / "state/record.json").write_text(json.dumps({"again": {"digest": NEW, "version": "44.2", "built": None}}))
         self.run_helper("notice")
         sent = [l for l in self.runs() if l.startswith("gdbus ")]
-        self.assertEqual([l.count(said) for l in sent], [1, 1], sent)
+        told = "If you changed your sign-in password after the update, the old one is valid again."
+        self.assertEqual([l.count(told) for l in sent], [1, 1], sent)
 
     def test_nothing_is_said_without_a_failure(self):
         self.run_helper("notice")

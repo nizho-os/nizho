@@ -5,9 +5,9 @@
 use std::path::PathBuf;
 
 pub const ROW_TITLE: &str = "Update apps automatically";
-pub const ROW_SUBTITLE: &str = "Once a day, on mains power, unless the network is marked as metered. \
-Updates that change an app's permissions in any way, and apps whose source lists them as end of life, are not installed automatically; App Library's Update apps installs them. \
-Apps you have open pick up the new version next time they start.";
+pub const ROW_SUBTITLE: &str = "Once a day on mains power, not on a metered network. Some updates wait for you in App Library.";
+pub const WAITS_TITLE: &str = "Which app updates wait";
+pub const WAITS: &str = "Updates that change an app's permissions in any way, and apps whose source lists them as end of life, are not installed automatically. Update apps in App Library installs them. An open app gets its new version the next time it starts.";
 pub const ERROR_TEXT: &str = "Couldn't change this.";
 pub const NEVER_RAN: &str = "No check yet.";
 
@@ -192,10 +192,10 @@ mod tests {
         assert_eq!(ROW_TITLE, "Update apps automatically");
         assert_eq!(
             ROW_SUBTITLE,
-            "Once a day, on mains power, unless the network is marked as metered. Updates that change an app's permissions in any way, and apps whose source lists them as end of life, are not installed automatically; App Library's Update apps installs them. Apps you have open pick up the new version next time they start."
+            "Once a day on mains power, not on a metered network. Some updates wait for you in App Library."
         );
         for banned in ["secure", "safe", "protect", "verified", "100", "anonymous", "Capsule"] {
-            assert!(!ROW_SUBTITLE.to_lowercase().contains(&banned.to_lowercase()), "{banned}");
+            assert!(!ROW_SUBTITLE.to_lowercase().contains(&banned.to_lowercase()) && !WAITS.to_lowercase().contains(&banned.to_lowercase()), "{banned}");
         }
     }
 }

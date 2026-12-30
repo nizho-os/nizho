@@ -194,10 +194,10 @@ fn build_ui(app: &adw::Application) {
     back_h.set_margin_top(32);
     col.append(&back_h);
     let back_note = label(
-        "Use this if something stopped working after an update. It changes the system only: files \
-         and settings in your home folder stay as they are now, and older copies of personal files \
-         are not restored. If you changed your sign-in password after the update, the old one is valid \
-         again. Any downloaded update is discarded.",
+        "Use this if something stopped working after an update. It changes the system and its \
+         settings, not the files in your home folder. Older copies of personal files are not restored. \
+         What you changed since the update is undone: the old sign-in password is valid again, and \
+         Remote login or Phone linking can be on again. Any downloaded update is discarded.",
         "up-note",
     );
     back_note.set_margin_top(8);

@@ -25,7 +25,7 @@ const SURFACES: &str = "/usr/bin/nizho-crest";
 /// Sidebar icon: Phosphor "headset", regular weight (MIT).
 pub const ICON: &str = "nizho-headset-symbolic";
 
-const SUBTITLE: &str = "Turns on Do Not Disturb, keeps the screen on, and makes backups and upkeep wait until you turn it off, and update downloads for up to 6 hours.";
+const SUBTITLE: &str = "Turns on Do Not Disturb and keeps the screen on. Backups and upkeep wait until you turn it off; update downloads wait up to 6 hours.";
 const NOT_CHANGED: &str = "The firewall, Nizho's privacy settings, the camera and microphone dots, and urgent alerts work as usual.";
 const NOT_AVAILABLE: &str = "Not available in this session.";
 
@@ -36,16 +36,13 @@ const SCREEN_TEXT: &str = "No dimming, automatic locking or sleep while idle. Me
 /// When the screen hold works but the power hold does not, "or sleep" would not be true.
 const SCREEN_NO_SLEEP_TEXT: &str = "No dimming or automatic locking while idle. Meta+L still locks.";
 const UPKEEP_TITLE: &str = "Updates and upkeep wait";
-const UPKEEP_TEXT: &str = "Update downloads and maintenance jobs that have not started wait, an update download for 6 hours at most. One already running finishes.";
+const UPKEEP_TEXT: &str = "Update downloads wait 6 hours at most. Maintenance jobs that have not started wait until you turn meeting mode off. One already running finishes.";
 const BACKUP_TITLE: &str = "Backup waits";
 const BACKUP_TEXT: &str = "If the daily backup comes due, it runs when you turn meeting mode off.";
 const DOTS_TITLE: &str = "Camera, microphone and screen dots";
-const DOTS_TEXT: &str = "Appear without the slide.";
-// Drafts, not in the plan's string list: audit before commit.
+const DOTS_TEXT: &str = "They appear without the slide.";
 const CREST_TITLE: &str = "Crest is hidden";
-const CREST_TEXT: &str = "It comes back when you turn meeting mode off.";
 const INDEX_TITLE: &str = "Indexing pauses";
-const INDEX_TEXT: &str = "File indexing pauses and starts again when you turn it off.";
 
 const RESULT_ON: &str = "Meeting mode is on.";
 const RESULT_OFF: &str = "Meeting mode is off. Anything that waited starts within a minute.";
@@ -221,20 +218,17 @@ pub fn page() -> gtk4::Widget {
     let screen = row(SCREEN_TITLE, SCREEN_TEXT);
     list.add(&dnd);
     list.add(&screen);
-    list.add(&row(UPKEEP_TITLE, UPKEEP_TEXT));
-    list.add(&row(BACKUP_TITLE, BACKUP_TEXT));
+    list.add(&row(UPKEEP_TITLE, ""));
+    list.add(&row(BACKUP_TITLE, ""));
     list.add(&row(DOTS_TITLE, DOTS_TEXT));
     if Path::new(SURFACES).exists() {
-        list.add(&row(CREST_TITLE, CREST_TEXT));
+        list.add(&row(CREST_TITLE, ""));
     }
     if baloo_indexing_on() {
-        list.add(&row(INDEX_TITLE, INDEX_TEXT));
+        list.add(&row(INDEX_TITLE, ""));
     }
-    let as_usual = row(NOT_CHANGED, "");
-    as_usual.set_title_lines(0);
-    list.add(&as_usual);
     b.add(&list, Place::Second);
-    for section in crate::more::meeting() {
+    for section in crate::more::meeting(&[UPKEEP_TEXT, BACKUP_TEXT], NOT_CHANGED) {
         b.add(&section, Place::First);
     }
 

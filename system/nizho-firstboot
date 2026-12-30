@@ -211,16 +211,16 @@ start_choices() { # the word in /run/nizho/disk-unlock
     if [ -n "$secret" ]; then
         first_auto=1
         first_title="Only my disk ${secret#disk }"
-        first_text="Type the $secret when the computer starts, and your desktop opens. Anyone who knows the $secret can open it."
+        first_text="Anyone who knows the $secret can open your desktop."
         second_title="My disk ${secret#disk }, then my $own"
-        second_text="For a computer you share. Your desktop opens only with your $own."
+        second_text="For a computer you share."
         start_note="Nizho still asks for your password when the screen is locked, after sleep, and for important changes such as remote login."
     else
         first_auto=0
         first_title="Ask for my password"
-        first_text="Anyone who turns on this computer needs your password to reach your desktop."
+        first_text="Your desktop opens only with your password."
         second_title="Sign in automatically"
-        second_text="Faster start-up. Anyone who turns on this computer goes straight to your desktop."
+        second_text="Anyone who turns on this computer can open your desktop."
         start_note=
     fi
 }

@@ -49,7 +49,7 @@ fn look(status: Option<&Status>, key: &str) -> Look {
     match key {
         "container" if s.present => ("Set up", Some(("Update", "update".into()))),
         "container" => ("Not set up", Some(("Set up", "setup".into()))),
-        "vscode" if s.vscode => ("Installed. Open it from the app menu.", None),
+        "vscode" if s.vscode => ("Installed", None),
         "vscode" => (
             "Not installed. Microsoft's build sends usage data unless you turn it off in its settings.",
             Some(("Install", "vscode".into())),
@@ -92,7 +92,7 @@ pub fn group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     group.set_title("Developer container");
     group.set_description(Some(
-        "Compilers, languages and VS Code go into one Fedora container in your account. It shares your home folder and network and is not a sandbox. The buttons open a terminal that shows what happens.",
+        "One Fedora container in your account. It shares your home folder and network and is not a sandbox.",
     ));
     let entries = [("container", "Container")].into_iter().chain(LANGUAGES).chain([("vscode", "VS Code")]);
     let rows: std::rc::Rc<Vec<Row>> = std::rc::Rc::new(

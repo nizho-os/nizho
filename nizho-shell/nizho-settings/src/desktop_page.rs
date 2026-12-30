@@ -203,19 +203,19 @@ pub(crate) fn radio(title: &'static str, sub: &str, indent: i32, height: i32) ->
 const SHOWN: &str = "Always shown";
 const HIDDEN: &str = "Hidden while a window fills the screen";
 const EDGE: &str = "Push the pointer against the top edge to see it.";
-const EDGE_CREST: &str = "Push the pointer against the middle of the top edge to open Crest, which has Show top bar. While Crest is not running, the push brings the bar itself.";
-const DOTS_MOVE: &str = " Camera and microphone dots move to the top middle of the screen.";
+const EDGE_CREST: &str = "Push the pointer against the middle of the top edge to open Crest, which has Show top bar.";
+const DOTS_MOVE: &str = " Camera and microphone dots move to the top middle.";
 const PLAYING: &str = "Only while something plays";
 const ALWAYS: &str = "Always";
-const ALWAYS_SUB: &str = "A thin line when nothing plays. With the top bar hidden, the push opens Crest, with time, battery, Wi-Fi, sound and privacy.";
+const ALWAYS_SUB: &str = "A thin line when nothing plays.";
 
 /// What the bars do when it is neither of the two choices.
 fn other(bar: Bar) -> &'static str {
     match bar {
         Bar::Shown | Bar::Hidden => "",
-        Bar::AutoHide => "Plasma\u{2019}s panel settings have it hide by itself.",
-        Bar::GoBelow => "Plasma\u{2019}s panel settings let windows go under it.",
-        Bar::Differs => "Your screens do not all have the same setting.",
+        Bar::AutoHide => "Set to hide in Plasma\u{2019}s panel settings.",
+        Bar::GoBelow => "Set to go under windows in Plasma\u{2019}s panel settings.",
+        Bar::Differs => "Differs between your screens.",
     }
 }
 
@@ -357,7 +357,7 @@ fn keys(list: &[(&str, &str)], width: i32, wide: bool) -> gtk4::Box {
 fn side(change_key: &Rc<dyn Fn()>, width: i32, wide: bool) -> Vec<gtk4::Widget> {
     let windows = gtk4::Box::new(Orientation::Vertical, 8);
     windows.append(&parts::group_title("Keys for windows and desktops"));
-    windows.append(&parts::paragraph("Meta is the key with the Windows logo on most keyboards. These are the keys Nizho starts with. If you changed one, this list still shows the old one.", "pg-sub"));
+    windows.append(&parts::paragraph("Meta is the Windows key. If you changed a key, this list still shows the old one.", "pg-sub"));
     let list = keys(&crate::more::WINDOW_KEYS, width, wide);
     list.set_margin_top(4);
     windows.append(&list);
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(under_hidden(false, true), format!("{EDGE}{DOTS_MOVE}"));
         assert_eq!(under_hidden(false, false), EDGE);
         assert_eq!(under_hidden(true, true), format!("{EDGE_CREST}{DOTS_MOVE}"));
-        assert!(EDGE_CREST.ends_with("While Crest is not running, the push brings the bar itself."), "{EDGE_CREST}");
+        assert!(EDGE_CREST.contains("the middle of the top edge"), "{EDGE_CREST}");
     }
 
     #[test]
@@ -570,7 +570,7 @@ mod tests {
         shown(window.upcast_ref(), &mut words);
         // the last two words of a line are kept together, with a space that does not break
         let words: Vec<String> = words.iter().map(|w| w.replace('\u{a0}', " ")).collect();
-        assert!(words.iter().any(|w| w == "Plasma\u{2019}s panel settings have it hide by itself."), "{words:?}");
+        assert!(words.iter().any(|w| w == "Set to hide in Plasma\u{2019}s panel settings."), "{words:?}");
         assert!(words.iter().any(|w| w == EDGE), "{words:?}");
         window.destroy();
     }

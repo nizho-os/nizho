@@ -4,7 +4,7 @@
 
 pub const CITIES: &str = "/usr/share/nizho/cities.tsv";
 pub const TITLE: &str = "Sun times for";
-pub const CREDIT: &str = "Places from GeoNames (CC BY 4.0), kept on this computer. Choosing one sends nothing over the network. Sunrise and sunset are estimated from it.";
+pub const CREDIT: &str = "Places from GeoNames (CC BY 4.0), kept on this computer. Sunrise and sunset are estimated.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct City {
@@ -130,8 +130,8 @@ pub fn subtitle(chosen: Option<&str>, zone: Option<&str>) -> String {
     let zone = zone.filter(|z| !z.starts_with("Etc/") && !["UTC", "UCT", "GMT", "Zulu", "Universal", "Greenwich"].contains(z));
     match (chosen, zone) {
         (Some(name), _) => name.to_string(),
-        (None, Some(z)) => format!("From your time zone ({}). Choose your city so sunrise and sunset match yours.", zone_city(z)),
-        (None, None) => "No place yet. Choose your city for sunrise and sunset.".to_string(),
+        (None, Some(z)) => format!("From your time zone ({}). Choose your city for closer times.", zone_city(z)),
+        (None, None) => "No place yet.".to_string(),
     }
 }
 
@@ -229,9 +229,9 @@ mod tests {
     fn subtitles_say_where_the_sun_times_come_from() {
         assert_eq!(subtitle(Some("Chennai, Tamil Nadu, India"), Some("Asia/Kolkata")), "Chennai, Tamil Nadu, India");
         for no_place in ["UTC", "Etc/UTC", "Etc/GMT+5"] {
-            assert_eq!(subtitle(None, Some(no_place)), "No place yet. Choose your city for sunrise and sunset.");
+            assert_eq!(subtitle(None, Some(no_place)), "No place yet.");
         }
-        assert_eq!(subtitle(None, Some("Asia/Kolkata")), "From your time zone (Kolkata). Choose your city so sunrise and sunset match yours.");
+        assert_eq!(subtitle(None, Some("Asia/Kolkata")), "From your time zone (Kolkata). Choose your city for closer times.");
         assert_eq!(zone_city("America/Argentina/Buenos_Aires"), "Buenos Aires");
         assert_eq!(chosen_from_output("Chennai, Tamil Nadu, India\n13.09 80.28\n").as_deref(), Some("Chennai, Tamil Nadu, India"));
         assert_eq!(chosen_from_output(""), None);

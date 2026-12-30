@@ -490,7 +490,7 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
                     ("A port is set to open after the next restart, and no switch in Settings set that.", "Open", Act::Open("Privacy/firewall")),
                 Row::Attention if i == 5 && known.state.as_ref().is_some_and(|s| !checks::open_ports(s).is_empty()) =>
                     ("A port is open that no switch in Settings opened.", "Open", Act::Open("Privacy/firewall")),
-                Row::Attention => ("Nizho could not confirm it. Asks for an administrator password.", "Re-apply settings", Act::Reapply),
+                Row::Attention => ("Nizho could not confirm it.", "Re-apply settings", Act::Reapply),
                 Row::Paused => ("Paused on this network so its sign-in page can load.", "Open", Act::Open("Privacy/dns")),
                 _ if known.state.as_ref().is_some_and(nizho_dashboard::dns::dns_own_beside_vpn) =>
                     ("A VPN is on, but this network's own DNS server is asked too.", "Open", Act::Open("Privacy/dns")),
@@ -544,7 +544,7 @@ fn alerts(known: &Known, rows: [Row; 6]) -> Vec<Alert> {
             } else {
                 let what = status.staged.as_ref().map(version).unwrap_or_else(|| "The update".into());
                 let title = if status.older.is_some() { "An older version waits for a restart" } else { "An update waits for a restart" };
-                (title, format!("{what} takes over after a restart. You are asked first."))
+                (title, format!("{what} starts after a restart. You are asked first."))
             };
             out.push(Alert { icon: "arrows-clockwise", title: title.into(), short: title.into(), sub, button: "Restart now", act: Act::Restart, decide: false });
         }
@@ -1705,7 +1705,7 @@ mod tests {
         let acts: Vec<Act> = m.alerts.iter().map(|a| a.act).collect();
         assert_eq!(acts, [Act::Reapply, Act::Open("Overview/health"), Act::Files, Act::Restart]);
         assert_eq!(m.alerts[0].title, "Private network address needs attention");
-        assert!(m.alerts[3].sub.starts_with("44.2 takes over"));
+        assert!(m.alerts[3].sub.starts_with("44.2 starts after a restart."));
         assert_eq!(m.parts[0].headline, "Restart to finish an update");
         // The side bar's number is the number of lines in that list.
         assert_eq!(at_the_side(&k, NOW).attention, 4);

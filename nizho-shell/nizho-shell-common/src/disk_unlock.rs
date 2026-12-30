@@ -42,11 +42,11 @@ impl DiskUnlock {
     pub fn automatic(self) -> Choice {
         match self {
             Self::Pin => ("Only my disk PIN",
-                "Type the PIN when the computer starts, and your desktop opens. Anyone who knows the PIN can open it."),
+                "Anyone who knows the PIN can open your desktop."),
             Self::Passphrase => ("Only my disk password",
-                "Type the disk password when the computer starts, and your desktop opens. Anyone who knows the disk password can open it."),
+                "Anyone who knows the disk password can open your desktop."),
             Self::Other => ("Sign in automatically",
-                "Faster start-up. Anyone who turns on this computer goes straight to your desktop."),
+                "Anyone who turns on this computer can open your desktop."),
         }
     }
 
@@ -54,11 +54,11 @@ impl DiskUnlock {
     pub fn password(self) -> Choice {
         match self {
             Self::Pin => ("My disk PIN, then my password",
-                "For a computer you share. Your desktop opens only with your password."),
+                "For a computer you share."),
             Self::Passphrase => ("My disk password, then my sign-in password",
-                "For a computer you share. Your desktop opens only with your sign-in password."),
+                "For a computer you share."),
             Self::Other => ("Ask for my password",
-                "Anyone who turns on this computer needs your password to reach your desktop."),
+                "Your desktop opens only with your password."),
         }
     }
 }
@@ -81,14 +81,14 @@ mod tests {
     #[test]
     fn the_words_are_the_approved_ones() {
         assert_eq!(Pin.automatic(), ("Only my disk PIN",
-            "Type the PIN when the computer starts, and your desktop opens. Anyone who knows the PIN can open it."));
+            "Anyone who knows the PIN can open your desktop."));
         assert_eq!(Pin.password(), ("My disk PIN, then my password",
-            "For a computer you share. Your desktop opens only with your password."));
+            "For a computer you share."));
         assert_eq!(Passphrase.automatic(), ("Only my disk password",
-            "Type the disk password when the computer starts, and your desktop opens. Anyone who knows the disk password can open it."));
+            "Anyone who knows the disk password can open your desktop."));
         // Two passwords in one line: each has its name.
         assert_eq!(Passphrase.password(), ("My disk password, then my sign-in password",
-            "For a computer you share. Your desktop opens only with your sign-in password."));
+            "For a computer you share."));
         assert_eq!(Other.password().0, "Ask for my password");
         assert_eq!(Other.automatic().0, "Sign in automatically");
         assert!(!format!("{:?}{:?}", Other.automatic(), Other.password()).contains("PIN"));

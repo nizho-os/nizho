@@ -41,15 +41,6 @@ pub const DEVICES: &[Device] = &[
 /// Plasma's touchpad page, for what ours does not have.
 pub const TOUCHPAD_MODULE: &str = "kcm_touchpad";
 
-/// The line at the top of the page: which rows stay in Settings.
-pub fn intro(touchpad: bool) -> &'static str {
-    if touchpad {
-        "Screens, keyboards, mice and printers. Touchpad and typing are set here; the other rows open Plasma's own settings."
-    } else {
-        "Screens, keyboards, mice and printers. Typing is set here; the other rows open Plasma's own settings."
-    }
-}
-
 /// Where Qt looks for plugins: QT_PLUGIN_PATH first, then Fedora's and other common folders.
 pub fn plugin_dirs(qt_plugin_path: Option<&str>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = qt_plugin_path
@@ -170,8 +161,6 @@ mod tests {
     #[test]
     fn the_touchpad_is_not_among_the_rows_that_open_plasma() {
         assert!(DEVICES.iter().all(|d| d.module != TOUCHPAD_MODULE));
-        assert!(intro(true).contains("Touchpad and typing are set here"));
-        assert!(!intro(false).contains("Touchpad"));
     }
 
     #[test]

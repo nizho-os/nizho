@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 /// What people read about the list, above it.
-pub const WORDS: &str = "These parts did not fit this version of Fedora or KDE. Nizho was built without them, so that updates still come. They return with a later update, once they fit again.";
+pub const WORDS: &str = "Left out because they did not fit this version of Fedora or KDE. They return once they fit again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {

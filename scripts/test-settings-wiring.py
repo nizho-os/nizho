@@ -34,7 +34,7 @@ SCRIPTS = {str(p.relative_to(ROOT)): re.sub(r"(?m)^\s*//.*$", "", p.read_text())
 
 # Programs of others: name -> what brings it. "kde" is the desktop group of the image, "base" the Fedora base.
 FOREIGN_PROGRAMS = {
-    "busctl": "base", "dbus-send": "base", "git": "base", "hostname": "base", "kcmshell6": "kde", "konsole": "kde",
+    "busctl": "base", "dbus-send": "base", "getent": "base", "git": "base", "hostname": "base", "kcmshell6": "kde", "konsole": "kde",
     "kreadconfig6": "kde", "kwriteconfig6": "kde", "nmcli": "base", "pgrep": "base", "pkexec": "base", "pkill": "base",
     "plasma-apply-wallpaperimage": "kde", "setsid": "base", "sh": "base", "systemctl": "base", "systemd-detect-virt": "base",
     "systemsettings": "kde", "timeout": "base", "vara": "/usr/bin/vara", "xdg-open": "kde",

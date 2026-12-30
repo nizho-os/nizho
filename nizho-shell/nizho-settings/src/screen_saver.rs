@@ -11,15 +11,15 @@ use std::rc::Rc;
 
 use crate::saver_times::{self, Failed, Kde, Times};
 
-const NOTE: &str = "Stays away while an app keeps the screen on, uses the camera, microphone or screen, or fills the screen, in meeting mode, and while Phone Transfer shows a code or sends a file. It can't notice an app that opens the camera directly.";
-const SUBTITLE: &str = "Starts after a time without use, while plugged in. It does not lock the screen.";
+const NOTE: &str = "While an app keeps the screen on, uses the camera, microphone or screen, or fills the screen; in meeting mode; and during Phone Transfer. It can't notice an app that opens the camera directly.";
+const SUBTITLE: &str = "While plugged in. It does not lock the screen.";
 const REDUCED: &str = "Off while Reduce motion is on.";
 const FAILED: &str = "Couldn't change this.";
 const MINUTES: [u32; 7] = [3, 5, 10, 15, 20, 25, 30];
 const PREVIEW: &str = "Press a key or move the pointer to end it.";
 const BUSY: &str = "Not now: something is using the screen, camera or microphone.";
 const MEETING: &str = "Not now: meeting mode is on.";
-const TRANSFER: &str = "Not now: Phone Transfer is showing a code or sending a file.";
+const TRANSFER: &str = "Not now: Phone Transfer is in use.";
 const UNKNOWN: &str = "Couldn't check whether something is in the way.";
 const NO_GRAPHICS: &str = "This computer's graphics cannot show it.";
 const NOT_SHOWN: &str = "Couldn't show it.";
@@ -111,7 +111,7 @@ fn whole_label() -> gtk4::SignalListItemFactory {
 
 /// The group. `motion` is the page's Reduce motion switch: the saver stays away while that is on.
 pub fn group(motion: &adw::SwitchRow) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Screen saver").description(NOTE).visible(false).build();
+    let group = adw::PreferencesGroup::builder().title("Screen saver").visible(false).build();
     let switch = adw::SwitchRow::builder().title("Show the screen saver").subtitle(SUBTITLE).build();
     let names = MINUTES.map(|m| format!("{m} minutes"));
     let start = adw::ComboRow::builder().title("Start after").model(&gtk4::StringList::new(&names.each_ref().map(String::as_str))).build();
@@ -126,6 +126,7 @@ pub fn group(motion: &adw::SwitchRow) -> adw::PreferencesGroup {
     for row in [start.upcast_ref::<gtk4::Widget>(), offer.upcast_ref(), changed.upcast_ref(), preview.upcast_ref()] {
         group.add(row);
     }
+    group.add(&crate::parts::section("", vec![crate::parts::folded("screen saver", "When the screen saver stays away", &[NOTE])]));
     let ui = Rc::new(Ui {
         group: group.clone(), switch, start, offer, changed, put_back, preview, preview_button,
         setting: Cell::new(false), last: Cell::new(Outcome::Nothing), times: RefCell::default(),
@@ -265,7 +266,7 @@ impl Ui {
             ui.offer.set_visible(offer.is_some());
             let (title, text) = match ui.last.get() {
                 Outcome::Failed(why) => (why.text(), ""),
-                _ if changed => ("Times changed for the screen saver", "Choosing another time or turning the screen saver off puts the earlier times back."),
+                _ if changed => ("Times changed for the screen saver", "Choosing another time, or turning it off, puts the earlier times back."),
                 Outcome::PutBack => ("The earlier times are back.", ""),
                 Outcome::Nothing => ("", ""),
             };

@@ -41,19 +41,18 @@ pub struct Model {
     /// (name, value); empty while there is no sample.
     pub measured: Vec<(&'static str, String)>,
     pub estimate: Option<String>,
-    pub note: String,
+    /// Under a warning the title says something else, so this says when it was sampled.
+    pub note: Option<String>,
 }
-
-const WHERE: &str = "Measured on this computer. Nizho doesn't send it anywhere.";
 
 /// `state` is None before the first answer.
 pub fn model(state: Option<&ReliabilityState>, now: u64) -> Model {
     let empty = |title, sub: &str| Model {
-        icon: "warning-circle", warn: false, title, sub: sub.into(), measured: Vec::new(), estimate: None, note: WHERE.into(),
+        icon: "warning-circle", warn: false, title, sub: sub.into(), measured: Vec::new(), estimate: None, note: None,
     };
     let Some(r) = state else { return empty("Checking system health…", "Asking the health service.") };
     if !r.available {
-        return empty("System health unavailable", "The health service could not be read, or its last sample is out of date.");
+        return empty("System health unavailable", "The health service did not answer, or its last sample is old.");
     }
     let predicted = r.prediction.is_some();
     let (title, icon, warn) = match r.health.as_str() {
@@ -74,10 +73,7 @@ pub fn model(state: Option<&ReliabilityState>, now: u64) -> Model {
         measured: vec![("Processor", fmt_pct(r.cpu_util)), ("Memory", fmt_pct(r.mem_pct)), ("Temperature", temperature),
                        ("Predicted instability", if predicted { "Possible" } else { "None estimated" }.into())],
         estimate: r.prediction.as_ref().map(|(summary, _)| prediction_text(summary)),
-        note: match sampled.filter(|_| warn) {
-            Some(sampled) => format!("{WHERE} {sampled}"),
-            None => WHERE.into(),
-        },
+        note: sampled.filter(|_| warn),
     }
 }
 
@@ -108,12 +104,12 @@ pub fn version_section(read: &Result<(UpdateStatus, SystemTime), String>) -> gtk
         Ok((_, at)) => {
             let time = at.duration_since(std::time::UNIX_EPOCH).ok()
                 .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok());
-            let stamp = time.map(|t| format!("Status as of {}, refreshed every hour. ", clock_text(&t))).unwrap_or_default();
-            column.append(&parts::paragraph(&format!("{stamp}It shows what is installed on this computer; it does not check the internet."), "t-small"));
+            let stamp = time.map(|t| format!("As of {}. ", clock_text(&t))).unwrap_or_default();
+            column.append(&parts::paragraph(&format!("{stamp}Shows what is installed; it does not check online."), "t-small"));
         }
         Err(e) => column.append(&parts::paragraph(&format!("Couldn't read the update status ({e}). Open Updates to check."), "t-warn")),
     }
-    column.append(&parts::paragraph("Switching back to the previous version changes the system only. Files and settings in your home folder stay as they are now; older copies of personal files are not restored. If you changed your sign-in password after the update, the old one is valid again.", "t-small"));
+    column.append(&parts::paragraph("Going back changes the system and its settings, not the files in your home folder. What you changed since the update is undone: the old sign-in password is valid again, and Remote login or Phone linking can be on again.", "t-small"));
     column
 }
 
@@ -233,7 +229,9 @@ impl Health {
         if let Some(estimate) = &model.estimate {
             inner.body.append(&parts::paragraph(estimate, "t-text"));
         }
-        inner.body.append(&parts::paragraph(&model.note, "t-small"));
+        if let Some(note) = &model.note {
+            inner.body.append(&parts::paragraph(note, "t-small"));
+        }
         inner.shown_as.replace(Some(model));
     }
 }
@@ -266,10 +264,10 @@ mod tests {
         assert_eq!(m.measured[2], ("Temperature", "No sensor reading".to_string()));
         // "Normal" is said once, and the service's own "System healthy" not at all.
         let ok = model(Some(&sample()), 130);
-        assert!(!format!("{ok:?}").contains("healthy") && !ok.sub.contains("ormal") && !ok.note.contains("Sampled"), "{ok:?}");
+        assert!(!format!("{ok:?}").contains("healthy") && !ok.sub.contains("ormal") && ok.note.is_none(), "{ok:?}");
         let warn = model(Some(&ReliabilityState { health: "WARN".into(), summary: "Disk is nearly full".into(), ..sample() }), 130);
         assert_eq!(warn.sub, "Disk is nearly full");
-        assert!(warn.note.ends_with("Sampled 30 s ago."));
+        assert!(warn.note.as_deref() == Some("Sampled 30 s ago."));
         assert!(!format!("{m:?}").contains('%') || m.measured[0].1 == "7%");
     }
 

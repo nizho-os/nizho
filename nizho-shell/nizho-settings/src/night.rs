@@ -7,7 +7,7 @@
 
 use super::{kread, run_ok};
 
-const FIXED: &str = "From 8 pm to 6 am the screen turns warmer. Uses no location.";
+const FIXED: &str = "From 8 pm to 6 am. Uses no location.";
 
 #[derive(Default)]
 struct Now {
@@ -56,13 +56,13 @@ impl Now {
 
     fn subtitle(&self) -> &'static str {
         if self.mode == "Constant" {
-            "The screen is warmer all day, as set in System Settings."
+            "All day, as set in System Settings."
         } else if self.untouched() || self.source == "Times" && self.sunset.starts_with("20:00") && self.sunrise.starts_with("06:00") {
             FIXED
         } else if self.source == "Times" {
-            "The screen turns warmer at the hours set in System Settings. Uses no location."
+            "At the hours set in System Settings. Uses no location."
         } else {
-            "The screen turns warmer at sunset, as set in System Settings."
+            "At sunset, as set in System Settings."
         }
     }
 }
@@ -111,7 +111,7 @@ mod tests {
         // Warmer colours are all that is known; nothing shows that they ease the eyes.
         for line in [Now::default(), now("", "", NONE, "Constant", ""), now("Times", "", ("22:30:00", "07:15:00"), "", "true"),
                      now("Location", "", NONE, "", "true")].map(|n| n.subtitle()) {
-            assert!(line.contains("warmer") && !line.contains("eyes"), "{line}");
+            assert!(!line.contains("eyes"), "{line}");
         }
     }
 
@@ -132,10 +132,10 @@ mod tests {
     fn the_line_names_the_hours_only_when_they_are_in_use() {
         assert_eq!(now("Times", "", ("20:00:00", "06:00:00"), "DarkLight", "true").subtitle(), FIXED);
         let own = now("Times", "", ("22:30:00", "07:15:00"), "DarkLight", "true").subtitle();
-        assert!(own.contains("hours set in System Settings") && own.contains("no location"), "{own}");
+        assert!(own.contains("hours set in System Settings") && own.contains("Uses no location."), "{own}");
         for place in [now("Location", "", NONE, "", "true"), now("", "false", NONE, "", ""), now("", "", NONE, "", "true")] {
-            assert!(place.subtitle().contains("at sunset") && !place.subtitle().contains("location"));
+            assert!(place.subtitle().starts_with("At sunset") && !place.subtitle().contains("location"));
         }
-        assert!(now("Times", "", ("20:00:00", "06:00:00"), "Constant", "true").subtitle().contains("all day"));
+        assert!(now("Times", "", ("20:00:00", "06:00:00"), "Constant", "true").subtitle().starts_with("All day"));
     }
 }

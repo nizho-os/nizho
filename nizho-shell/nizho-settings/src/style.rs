@@ -10,10 +10,9 @@ use libadwaita::prelude::*;
 use std::process::Command;
 use std::rc::Rc;
 
-const ABOUT: &str = "Changes the colours, icons and clock of the desktop and apps, and the default wallpaper. The first time you choose Dot it also puts its own widgets on the desktop; Nizho takes them away again. Your files, apps and other widgets stay.";
+const ABOUT: &str = "Changes the colours, icons, clock and default wallpaper. The first time you choose Dot it also adds its own widgets; Nizho takes them away again. Your files, apps and other widgets stay.";
 const FAILED: &str = "Couldn't switch the style completely. Try again, or sign out and back in.";
-const CLOCK: &str = "Shows the time in the Nizho Dot typeface.";
-const MARK: &str = "For small marks and the timer. Errors stay red, and the camera and microphone keep their own colours.";
+const MARK: &str = "For small marks and the timer. Errors, camera and microphone keep their own colours.";
 
 const CSS: &str = "
 .style-mark { min-width: 6px; min-height: 6px; border-radius: 3px; }
@@ -106,7 +105,6 @@ pub fn group(busy: impl Fn(bool) + 'static, done: impl Fn(&'static str, bool) + 
 
     let clock = adw::SwitchRow::new();
     clock.set_title("Dot clock in the top bar");
-    clock.set_subtitle(CLOCK);
     clock.set_active(clock_on());
     group.add(&clock);
     clock.connect_active_notify(|row| {
@@ -119,7 +117,7 @@ pub fn group(busy: impl Fn(bool) + 'static, done: impl Fn(&'static str, bool) + 
             let ok = gtk4::gio::spawn_blocking(move || keep("dot-clock", if want { "on" } else { "off" }, look)).await.unwrap_or(false);
             row.set_active(clock_on());
             row.set_sensitive(true);
-            row.set_subtitle(if ok { CLOCK } else { "Couldn't change the clock. Try again, or sign out and back in." });
+            row.set_subtitle(if ok { "" } else { "Couldn't change the clock. Try again, or sign out and back in." });
         });
     });
 

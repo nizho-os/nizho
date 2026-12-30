@@ -7,8 +7,9 @@ use crate::parts::{self, Fact};
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
-fn lines(title: &str, list: &[&str]) -> gtk4::Box {
-    parts::section(title, list.iter().map(|t| parts::sentence(t)).collect())
+/// Explanations: each a row that opens in place. `page` tells rows of the same name apart.
+fn folds(page: &str, list: &[(&str, &[&str])]) -> gtk4::Box {
+    parts::section("", list.iter().map(|(title, texts)| parts::folded(page, title, texts)).collect())
 }
 
 fn values(title: &str, list: &[(&str, String)]) -> gtk4::Box {
@@ -243,7 +244,7 @@ pub fn devices() -> Vec<gtk4::Box> {
     if !rest.is_empty() {
         out.push(values("Keyboards and cameras found", &rest));
     }
-    out.push(related(&[("bluetooth", "Headphones, mice and keyboards without a cable", "Bluetooth"), ("speaker-high", "Speakers and microphones", "Sound"),
+    out.push(related(&[("bluetooth", "Bluetooth devices", "Bluetooth"), ("speaker-high", "Speakers and microphones", "Sound"),
                        ("battery-high", "Screen rate on battery", "Battery"), ("squares-four", "Keys for windows and desktops", "Desktop")]));
     out
 }
@@ -252,25 +253,29 @@ pub fn appearance() -> Vec<gtk4::Box> {
     vec![related(&[("squares-four", "Desktop programs and keys", "Desktop"), ("monitor", "Screen size and scale", "Devices")])]
 }
 
-pub fn meeting() -> Vec<gtk4::Box> {
+pub fn meeting(waits: &[&str], stays: &str) -> Vec<gtk4::Box> {
     vec![
-        lines("When it ends", &[
-            "When you turn it off here, sign out or restart.",
-            "It is never on by itself, also not after you sign in.",
-            "What waited starts within a minute.",
+        folds("meeting", &[
+            ("What waits, and how long", waits),
+            ("What stays on", &[stays]),
+            ("When it ends", &[
+                "When you turn it off here, sign out or restart.",
+                "It is never on by itself, also not after you sign in.",
+                "What waited starts within a minute.",
+            ]),
         ]),
         related(&[("microphone", "Microphone and speakers", "Sound"), ("shield-check", "Camera and microphone access", "Privacy/permissions"), ("battery-high", "Battery saver and screen rate", "Battery")]),
     ]
 }
 
-pub fn updates() -> Vec<gtk4::Box> {
+pub fn updates(waits: (&str, &str)) -> Vec<gtk4::Box> {
     vec![
-        lines("How an update goes", &[
-            "It downloads in the background. Nothing changes until you restart, and you choose when.",
+        folds("updates", &[("How an update goes", &[
+            "It downloads in the background, next to the version you use.",
             "Nizho's update rule asks for the project's signature on each new version.",
             "After the restart, start-up checks run. If the new version fails them three times, the previous one comes back.",
-            "The automatic download waits while meeting mode is on, below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
-        ]),
+            "The automatic download waits in meeting mode, below 40% battery, up to 3 days on battery and up to 14 days on a metered network. Download update gets it now.",
+        ]), (waits.0, &[waits.1])]),
         related(&[("hard-drives", "Copies of your own files", "Backup"), ("gear-six", "Processor, memory and temperature", "General/health"), ("code", "Image status and logs", "Advanced")]),
     ]
 }
@@ -308,17 +313,20 @@ pub fn developer() -> Vec<gtk4::Box> {
     ]
 }
 
+const WHERE: &str = "Measured on this computer. Nizho does not send them anywhere.";
+
 /// Beside and under Health's own readings.
 /// What stands after the readings: a word about them under them, the computer beside them.
 pub fn health() -> Vec<(gtk4::Widget, Place)> {
     let mut facts = hardware();
     facts.extend(started());
     vec![
-        (lines("About these readings", &[
-            "The health service only reads. It changes nothing on this computer.",
+        (folds("health", &[("About these readings", &[
+            WHERE,
+            "The health service only reads; it changes nothing on this computer.",
             "Predicted instability is an estimate, not a certainty.",
             "Temperature is the highest of the sensors that answered.",
-        ]).upcast(), Place::First),
+        ])]).upcast(), Place::First),
         (values("This computer", &facts).upcast(), Place::Second),
         (related(&[("battery-high", "Charge, power used and battery age", "Battery"), ("arrows-clockwise", "Versions of the system", "Updates"), ("sliders-horizontal", "Logs", "Advanced")]).upcast(), Place::Second),
     ]

@@ -488,6 +488,7 @@ fn page_general(window: &adw::ApplicationWindow) -> paged::Paged {
         language: open(general::LANGUAGE_AND_TIME),
         accounts: open(general::ACCOUNTS_AND_APPS),
         screen: open(general::SCREEN_AND_POWER),
+        still_asks: starts.still_asks(),
         starts: std::rc::Rc::new(move || starts.view().upcast()),
         facts,
         guides: std::rc::Rc::new(move || if let Some(window) = anchor.upgrade() { open_app(&window, "the browser", &["xdg-open", help::HELP_URL]) }),
@@ -675,7 +676,7 @@ fn default_wallpaper(style: &str, look: &str) -> String {
 
 const ACCENT_NOTE: &str = "The boot screen stays green.";
 const CUSTOM_ACCENT_NOTE: &str = "A custom accent is set. The boot screen stays green.";
-const DOT_ACCENT_NOTE: &str = "The Dot style uses its mark colour instead. Your accent comes back with Nizho.";
+const DOT_ACCENT_NOTE: &str = "Dot uses its own mark colour. Your accent comes back with Nizho.";
 
 fn accent_note(style: &str) -> &'static str {
     if style == "dot" { DOT_ACCENT_NOTE } else if current_accent() == "custom" { CUSTOM_ACCENT_NOTE } else { ACCENT_NOTE }
@@ -756,8 +757,8 @@ fn wallpaper_now_label() -> String {
         Now::Ribbon => RIBBON_LABEL.to_string(),
         Now::Emerald => EMERALD_LABEL.to_string(),
         Now::Picture(p) => wallpaper_label(&p),
-        Now::Other => "Another kind of wallpaper, set in Plasma's own settings".to_string(),
-        Now::Unknown => "Couldn't be read from the desktop".to_string(),
+        Now::Other => "Set in Plasma's own settings".to_string(),
+        Now::Unknown => "Couldn't be read".to_string(),
     }
 }
 
@@ -773,11 +774,11 @@ fn set_default_wallpaper(row: &adw::ActionRow, look: &str) {
 }
 
 fn reset_note(style: &str) -> &'static str {
-    if style == "dot" { "The Ribbon drawn in dots, one for Light and one for Dark." } else { "The Ribbon that changes through the day in Light, Emerald Waves in Dark." }
+    if style == "dot" { "The Ribbon drawn in dots" } else { "The Ribbon in Light, Emerald Waves in Dark" }
 }
 
 fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("A style, light or dark, an accent colour, and your wallpaper. Everything here stays yours to change.");
+    let b = page_box("");
 
     let group = adw::PreferencesGroup::new();
     group.set_title("Wallpaper");
@@ -804,7 +805,6 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let custom_row = adw::ActionRow::new();
     custom_row.set_title("Use your own picture");
-    custom_row.set_subtitle("Pick any image from your files.");
     let choose_btn = gtk4::Button::with_label("Browse…");
     choose_btn.add_css_class("suggested-action");
     choose_btn.add_css_class("pill");
@@ -855,11 +855,6 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let theme_group = adw::PreferencesGroup::new();
     theme_group.set_title("Look");
-    theme_group.set_description(Some(
-        "Applies to the desktop and Nizho apps. The Ribbon dock has its own Light setting in its \
-         menu. The login screen is shared by everyone on this \
-         computer and keeps its look until an administrator changes it.",
-    ));
     let look_row = adw::ActionRow::new();
     look_row.set_title("Light or dark");
     let look_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -1053,7 +1048,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     motion_group.set_title("Motion");
     let motion_row = adw::SwitchRow::new();
     motion_row.set_title("Reduce motion");
-    motion_row.set_subtitle("Turns off most window, menu and desktop animations.");
+    motion_row.set_subtitle("Turns off most animations.");
     motion_row.set_active(motion_reduced());
     motion_row.connect_active_notify(|row| {
         let want = row.is_active();
@@ -1068,7 +1063,7 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             row.set_active(motion_reduced());
             row.set_sensitive(true);
             row.set_subtitle(if ok {
-                "Turns off most window, menu and desktop animations."
+                "Turns off most animations."
             } else {
                 "Couldn't change this. Try System Settings > Animations."
             });
@@ -1102,6 +1097,11 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let dock_group = dock::group();
 
     b.append(&style_group);
+    // Two things that would look like a fault.
+    theme_group.add(&parts::section("", vec![parts::folded("appearance", "Where Light and Dark do not reach", &[
+        "The Ribbon dock has its own Light setting in its menu.",
+        "The login screen is shared by everyone on this computer and keeps its look until an administrator changes it.",
+    ])]));
     b.append(&theme_group);
     b.append(&gallery);
     b.append(&group);
@@ -1147,7 +1147,7 @@ fn set_motion_reduced(on: bool) -> bool {
 
 fn page_battery() -> gtk4::Widget {
     use columns::Place;
-    let b = page_with("Charging limit, battery saver and this battery's own readings.", columns::PAGE.shared(680, 832, 56));
+    let b = page_with("", columns::PAGE.shared(680, 832, 56));
     // Its lines stand among the ones of parts.rs, so they look the same.
     b.add_css_class("b-page");
     let now = battery_now(&b);
@@ -1300,8 +1300,13 @@ fn battery_now(page: &columns::Columns) -> std::rc::Rc<BatteryNow> {
                 let known = (!all.is_empty(), charge.is_some() || rate.is_some());
                 if told.replace(Some(known)) != Some(known) {
                     while let Some(child) = now.about.first_child() { now.about.remove(&child); }
-                    let lines = battery::about(known.0, known.1).into_iter().map(parts::sentence).collect();
-                    now.about.append(&parts::section("About these readings", lines));
+                    let lines = battery::about(known.0, known.1);
+                    let (missing, lines) = lines;
+                    let mut facts: Vec<_> = missing.map(parts::sentence).into_iter().collect();
+                    if !lines.is_empty() {
+                        facts.push(parts::folded("battery", "About these readings", &lines));
+                    }
+                    now.about.append(&parts::section("", facts));
                     now.about.set_visible(true);
                 }
                 let at = glib::DateTime::now_utc().map_or(0, |t| t.to_unix());
@@ -1430,7 +1435,7 @@ fn add_saver(group: &adw::PreferencesGroup) {
 
 fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
     let pads = !gestures::touchpads(&gestures::input_devices()).is_empty();
-    let b = page_box(devices::intro(pads));
+    let b = page_box("");
 
     let group = adw::PreferencesGroup::new();
     let dirs = devices::plugin_dirs(std::env::var("QT_PLUGIN_PATH").ok().as_deref());
@@ -1438,7 +1443,7 @@ fn page_devices(window: &adw::ApplicationWindow) -> gtk4::Widget {
     if rows.is_empty() {
         let row = adw::ActionRow::new();
         row.set_title("No device settings found");
-        row.set_subtitle("Plasma's settings for screens, keyboards, mice and printers are not installed.");
+        row.set_subtitle("Plasma's settings are not installed.");
         group.add(&row);
     }
     // The touchpad stands before the printers, whichever of the others are there.
@@ -1497,7 +1502,7 @@ fn phone_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
                 let nets = gtk4::gio::spawn_blocking(home::networks).await.ok().flatten().unwrap_or_default();
                 let current = (!home::any_home(&nets)).then(|| home::current_not_home(&nets).cloned()).flatten();
                 let body = match &current {
-                    Some(n) => format!("{} Phones can only connect to this computer on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, parts::clean(&n.name)),
+                    Some(n) => format!("{} Phones can connect only on a network marked as home. Mark \u{201c}{}\u{201d} as home?", phone::WARNING, parts::clean(&n.name)),
                     None => phone::WARNING.to_string(),
                 };
                 let d = adw::MessageDialog::new(Some(&win), Some("Link with your phone?"), Some(&body));
@@ -1648,8 +1653,7 @@ fn wait_for_kdeconnect(running: bool) -> bool {
 
 fn page_updates() -> gtk4::Widget {
     let b = page_box(
-        "New versions download next to the one you're using and take over only when you restart. \
-         The previous version is kept so you can go back.",
+        "A new version of Nizho starts only when you restart, and the previous one is kept.",
     );
     let group = adw::PreferencesGroup::new();
     // Named, so that its rows stand level with those of Apps beside it.
@@ -1661,7 +1665,6 @@ fn page_updates() -> gtk4::Widget {
     group.add(&cur_row);
     let open_row = adw::ActionRow::new();
     open_row.set_title("Check, download, or go back");
-    open_row.set_subtitle("Opens the Updates app.");
     open_row.set_activatable(true);
     // The next useful step, as the Updates app shows it. Only a restart happens from here.
     let next = gtk4::Button::new();
@@ -1726,18 +1729,17 @@ fn page_updates() -> gtk4::Widget {
         next.set_label(step.words());
         let words = match step {
             // After "Previous version" in the start menu the other one is the newer one.
-            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts() && r.0.other_is_newer()) => "The newer version starts after a restart. You are asked first.",
+            NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts() && r.0.other_is_newer()) => "A newer version starts after a restart. You are asked first.",
             NextStep::Restart if read.as_ref().is_ok_and(|r| r.0.other_starts()) => "The previous version starts after a restart. You are asked first.",
-            NextStep::Restart => "A downloaded version takes over after a restart. You are asked first.",
-            NextStep::Download => "Opens the Updates app, where you can download it.",
-            NextStep::Check => "Opens the Updates app.",
+            NextStep::Restart => "A downloaded version starts after a restart. You are asked first.",
+            NextStep::Download | NextStep::Check => "",
         };
         // An older version comes when an update was taken back: said here too, before what the row does.
         let older = read.as_ref().ok().filter(|_| step != NextStep::Check).and_then(|r| r.0.older.as_deref());
-        update_row.set_subtitle(&older.map_or(words.to_string(), |older| format!("{older} {words}")));
+        update_row.set_subtitle(&older.map_or(words.to_string(), |older| format!("{older} {words}").trim_end().to_string()));
         versions.set_child(Some(&health::version_section(&read)));
     });
-    add_all(&b, more::updates());
+    add_all(&b, more::updates((app_update::WAITS_TITLE, app_update::WAITS)));
     b.upcast()
 }
 
@@ -1785,12 +1787,12 @@ fn run_ok(program: &str, args: &[&str]) -> bool {
 }
 
 fn page_developer() -> gtk4::Widget {
-    let b = page_box("Languages, VS Code and version control for writing code. The Hub runs on this computer only. Your name and email are part of every commit you share.");
+    let b = page_box("");
 
     // Name and email for commits, written to VARA's and Git's own settings.
     let id_group = adw::PreferencesGroup::new();
     id_group.set_title("Name and email for commits");
-    id_group.set_description(Some("VARA and Git put these on every commit you make."));
+    id_group.set_description(Some("Part of every commit you share."));
     let (name, email) = current_identity();
     let name_row = adw::EntryRow::new();
     name_row.set_title("Name");
@@ -1808,7 +1810,7 @@ fn page_developer() -> gtk4::Widget {
         save.connect_clicked(move |btn| {
             let (name, email) = (n.text().trim().to_string(), e.text().trim().to_string());
             if !nizho_shell_common::commit_identity::valid_name(&name) {
-                row.set_subtitle("Enter the name to put on your commits.");
+                row.set_subtitle("Enter a name.");
                 return;
             }
             if !nizho_shell_common::commit_identity::valid_email(&email) {
@@ -1842,19 +1844,19 @@ fn page_developer() -> gtk4::Widget {
     let hub_group = adw::PreferencesGroup::new();
     hub_group.set_title("VARA Hub on this computer");
     hub_group.set_description(Some(
-        "A web view of the repositories in your VARA folder. It listens only on this computer; other computers can't reach it.",
+        "The repositories in your VARA folder, on a page only this computer can reach.",
     ));
     let hub_row = adw::SwitchRow::new();
     hub_row.set_title("Run the VARA Hub");
     hub_row.set_subtitle(HUB_URL);
     hub_row.set_active(run_ok("systemctl", &["--user", "is-enabled", "--quiet", "vara-hub.service"]));
     let pass_row = adw::PasswordEntryRow::new();
-    pass_row.set_title("Choose a Hub password (8 characters or more), then press Enter");
+    pass_row.set_title("Hub password, 8 characters or more. Press Enter to save");
     pass_row.set_show_apply_button(true);
     pass_row.set_visible(false);
     let open_row = adw::ActionRow::new();
     open_row.set_title("Open the Hub");
-    open_row.set_subtitle("Sign in with your username and Hub password.");
+    open_row.set_subtitle("Your username and Hub password");
     open_row.set_activatable(true);
     open_row.add_suffix(&parts::chevron());
     open_row.set_sensitive(hub_row.is_active());
@@ -1956,7 +1958,7 @@ fn page_developer() -> gtk4::Widget {
 }
 
 fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
-    let b = page_box("Remote login, and details for troubleshooting.");
+    let b = page_box("");
     b.append(&remote_login_group(window));
 
     let group = adw::PreferencesGroup::new();
@@ -1972,7 +1974,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
 
     let composefs_row = adw::ActionRow::new();
     composefs_row.set_title("Read-only system image");
-    composefs_row.set_subtitle("The bootc system image is read-only; user data and system configuration remain writable");
+    composefs_row.set_subtitle("User data and system configuration stay writable.");
     composefs_row.add_suffix(&parts::icon("lock-simple", 16, "ic"));
     group.add(&composefs_row);
 
@@ -2014,7 +2016,7 @@ fn page_advanced(window: &adw::ApplicationWindow) -> gtk4::Widget {
 fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     group.set_title("Remote login");
-    group.set_description(Some("Lets another computer on your home network sign in to this one with SSH."));
+    group.set_description(Some("Lets a computer on your home network sign in to this one with SSH."));
 
     let main = adw::SwitchRow::new();
     main.set_title("Allow remote login");
@@ -2023,7 +2025,7 @@ fn remote_login_group(window: &adw::ApplicationWindow) -> adw::PreferencesGroup 
     passwords.set_subtitle(home::PASSWORDS_WARNING);
     let hour = adw::SwitchRow::new();
     hour.set_title("Turn off after an hour");
-    hour.set_subtitle("For a one-off: remote login switches itself off within an hour and signs out whoever is connected. What they are running then stops.");
+    hour.set_subtitle("Turns remote login off within an hour and signs out whoever is connected; what they are running stops.");
 
     let keys = adw::ActionRow::new();
     keys.set_title("Keys");
@@ -2146,11 +2148,13 @@ fn page_with(sub: &str, rule: columns::Rule) -> columns::Columns {
     b.set_margin_top(14);
     b.set_margin_bottom(24);
     // The title stands in the window's header, as on every other page.
-    let about = gtk4::Label::new(Some(sub));
-    about.add_css_class("nizho-sub");
-    about.set_xalign(0.0);
-    about.set_wrap(true);
-    b.add(&about, columns::Place::Across);
+    if !sub.is_empty() {
+        let about = gtk4::Label::new(Some(sub));
+        about.add_css_class("nizho-sub");
+        about.set_xalign(0.0);
+        about.set_wrap(true);
+        b.add(&about, columns::Place::Across);
+    }
     b
 }
 
@@ -2282,7 +2286,7 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
                     }
                     Some(false) => {
                         refresh_sun_row(row);
-                        note.set_text("Saved, but the wallpaper couldn't be changed just now. If it's still the same after you next sign in, choose this again.");
+                        note.set_text("Saved, but the wallpaper didn't change yet. If it is still the same after you next sign in, choose this again.");
                         note.set_visible(true);     // typing meanwhile may have hidden it
                     }
                     None => {
@@ -2325,9 +2329,9 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
             } else if empty && !found.is_empty() {
                 format!("The biggest places in {}. Type to find yours.", found[0].country)
             } else if empty {
-                "Type the name of your city or town.".to_string()
+                String::new()
             } else if found.is_empty() {
-                "No place by that name. Try a bigger town nearby: the list has places with 15,000 or more people, and some smaller capitals.".to_string()
+                "Not in the list, which has places with 15,000 or more people. Try a bigger town nearby.".to_string()
             } else {
                 String::new()
             });
@@ -2362,7 +2366,7 @@ fn sun_place_dialog(parent: &adw::ApplicationWindow, row: adw::ActionRow) {
 
 /// On or off: the Ribbon's strands opening on the first desktop after a start.
 fn reveal_row() -> adw::SwitchRow {
-    const SUBTITLE: &str = "The Ribbon's strands open one after another the first time you sign in after a start. With Reduce motion on, it stays still.";
+    const SUBTITLE: &str = "The Ribbon's strands open the first time you sign in after a start, unless Reduce motion is on.";
     let row = adw::SwitchRow::new();
     row.set_title("Animate the wallpaper after a start");
     row.set_subtitle(SUBTITLE);
@@ -3024,7 +3028,7 @@ mod sidebar_tests {
             assert!(has(&text, line), "{line}: {text}");
         }
         assert!(text.find("Get a file back") < text.find("Exact message"), "{text}");
-        assert!(has(&text, "For someone who helps you. It can contain names of your files."), "{text}");
+        assert!(has(&text, "It can contain names of your files."), "{text}");
         assert!(!has(&text, "Which drive") && !text.contains("check"), "{text}");
 
         let text = again(r#"{"configured": false, "text": "Backups are not set up."}"#);
@@ -3085,7 +3089,7 @@ mod sidebar_tests {
         let (dir, window, page) = backup_page(
             "case $1 in status) echo '{\"configured\": false, \"text\": \"Backups are not set up.\"}';;\n\
              setup) printf 'write x: no space left on device\\nnizho-backup: That drive is full.\\n' >&2; exit 1;; esac");
-        assert!(seen(&page).contains("It keeps older copies"), "{}", seen(&page));
+        assert!(seen(&page).contains("Nizho can save your files, encrypted, to an external drive."), "{}", seen(&page));
         press(&page, "Choose a drive\u{2026}");
         let text = seen(&page);
         assert!(text.contains("That drive is full.") && text.contains("Exact message") && text.contains("Backups are not set up") && text.contains("Backups could not be set up"), "{text}");
@@ -3338,7 +3342,7 @@ mod sidebar_tests {
                 .find(|r| r.title() == "Check, download, or go back").expect("row").clone();
             let subtitle = row.subtitle().unwrap().to_string();
             if want != "Restart now" {
-                assert!(subtitle.starts_with("Opens the Updates app"), "{want}: {subtitle}");
+                assert_eq!(subtitle, "", "{want}: the button says it");
                 continue;
             }
             assert!(!subtitle.contains("Opens"), "{subtitle}");

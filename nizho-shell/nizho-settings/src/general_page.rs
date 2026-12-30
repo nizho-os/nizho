@@ -25,6 +25,8 @@ pub struct General {
     pub screen: Vec<Open>,
     /// The group "When this computer starts", built when the page is.
     pub starts: Rc<dyn Fn() -> gtk4::Widget>,
+    /// When the sign-in password is still asked, where that can surprise; opens under Help.
+    pub still_asks: Option<&'static str>,
     /// What is known of this computer; a value that cannot be read has no line. The name is first.
     pub facts: Vec<(&'static str, String)>,
     pub guides: Rc<dyn Fn()>,
@@ -83,21 +85,21 @@ fn computer(facts: &[(&'static str, String)], wide: bool) -> gtk4::Widget {
     });
     head.append(&copy);
     group.append(&head);
-    group.append(&parts::paragraph("Copies all lines here except the name.", "pg-sub"));
+    group.append(&parts::paragraph("Without the computer name.", "pg-sub"));
     let list = parts::facts("", facts, &[], 98, wide);
     list.set_margin_top(2);
     group.append(&list);
-    let health = parts::go("heartbeat", "Health", "Processor, memory and temperature, as the health service last sampled them.", "General/health", wide);
+    let health = parts::go("heartbeat", "Health", "Processor, memory and temperature", "General/health", wide);
     let health = parts::links("", vec![health]);
     health.set_margin_top(4);
     group.append(&health);
     group.upcast()
 }
 
-/// Help: both open something outside Settings.
-fn help(guides: &Rc<dyn Fn()>, report: &Rc<dyn Fn()>, wide: bool) -> gtk4::Widget {
+/// Help: two that open something outside Settings, and one that opens in place.
+fn help(guides: &Rc<dyn Fn()>, report: &Rc<dyn Fn()>, still_asks: Option<&str>, wide: bool) -> gtk4::Widget {
     let rows = [("book-open", crate::help::HELP_TITLE, crate::help::HELP_SUBTITLE, guides), ("chat-circle", crate::help::REPORT_TITLE, crate::help::REPORT_SUBTITLE, report)];
-    let facts = rows.into_iter().map(|(icon, name, sub, run)| {
+    let mut facts: Vec<_> = rows.into_iter().map(|(icon, name, sub, run)| {
         let line = gtk4::Box::new(Orientation::Horizontal, 12);
         let space = if wide { 14 } else { 8 };
         line.set_margin_top(space);
@@ -117,6 +119,7 @@ fn help(guides: &Rc<dyn Fn()>, report: &Rc<dyn Fn()>, wide: bool) -> gtk4::Widge
         let run = run.clone();
         parts::row_opens(line, 0, name, &format!("{name}, {sub}"), move || run())
     }).collect();
+    facts.extend(still_asks.map(|text| parts::folded_plain("general", "lock-simple", "When your password is still asked", &[text], wide)));
     parts::settings_plain("Help", facts).upcast()
 }
 
@@ -130,7 +133,7 @@ pub fn page(state: General) -> Paged {
         main.extend(group("Screen and power", &state.screen, wide));
         main.extend(not_in_this_version(&left_out::list(), height));
         let computer = computer(&state.facts, wide);
-        let help = help(&state.guides, &state.report, wide);
+        let help = help(&state.guides, &state.report, state.still_asks, wide);
         let panel = if wide { vec![vec![computer], vec![help]] } else { vec![vec![computer, help]] };
         Content { main: vec![main], panel, full_width: 768 }
     })
@@ -172,6 +175,7 @@ mod tests {
         parts::install_css();
         let open = Open { title: "Language and region", now: None, run: Rc::new(|| {}) };
         let state = General {
+            still_asks: None,
             language: vec![open], accounts: vec![], screen: vec![],
             starts: Rc::new(|| gtk4::Box::new(Orientation::Vertical, 0).upcast()),
             facts: vec![("Name", "kurinji".to_string())],

@@ -612,9 +612,10 @@ pub fn build(
         upd_vals.push(v);
     }
     let upd_note = label(
-        "Switching back to the previous version changes the system only. Files and settings \
-         in your home folder stay as they are now; older copies of personal files are not restored. \
-         If you changed your sign-in password after the update, the old one is valid again.",
+        "Switching back to the previous version changes the system and its settings, \
+         not the files in your home folder. Older copies of personal files are not restored. \
+         What you changed since the update is undone: the old sign-in password is valid again, and \
+         Remote login or Phone linking can be on again.",
         "dash-note",
     );
     upd_note.set_margin_top(16);

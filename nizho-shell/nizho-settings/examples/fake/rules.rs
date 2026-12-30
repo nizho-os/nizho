@@ -56,6 +56,7 @@ pub fn general() -> General {
     let facts = [("Name", "nizho"), ("Model", "Example Book 14"), ("Nizho version", "0.1.0-dp1"), ("Build", "44.20261225.0"), ("Kernel", "7.1.8-200.fc44.x86_64"),
         ("Processor", "13th Gen Intel Core i5-13420H"), ("Memory", "16.4 GB usable"), ("Storage", "20 GB free of 34 GB")];
     General {
+        still_asks: Some("When the screen is locked and after sleep."),
         language: open(general::LANGUAGE_AND_TIME),
         accounts: open(general::ACCOUNTS_AND_APPS),
         screen: open(general::SCREEN_AND_POWER),

@@ -5,7 +5,7 @@
 pub const ROW_TITLE: &str = "Battery saver";
 pub const ERROR_TEXT: &str = "Couldn't change this.";
 
-const ON_BATTERY: &str = "Slows apps in the background and switches to the power saver profile until you plug in. Turns on by itself at 20%.";
+const ON_BATTERY: &str = "Slows apps in the background and uses the power saver profile until you plug in. Turns on by itself at 20%.";
 const ON_AC: &str = "Turns off when you plug in.";
 const AUTOMATIC: &str = "On because the battery is at 20% or less.";
 

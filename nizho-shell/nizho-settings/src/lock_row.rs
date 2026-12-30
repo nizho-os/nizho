@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const TILE: (i32, i32) = (176, 99);
-const NOTE: &str = "The picture is darkened, so the white clock can be read. The login screen keeps its own picture.";
+const NOTE: &str = "The login screen keeps its own picture.";
 const FAILED: &str = "Couldn't change this.";
 /// As in nizho-lockscreen-patch.py.
 const CSS: &str = "

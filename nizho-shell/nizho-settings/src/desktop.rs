@@ -27,7 +27,7 @@ pub const AUTOSTARTS: &[Auto] = &[
         file: "nizho-privacy-dots.desktop",
         title: "Camera and microphone dots",
         // Crest hides titles whenever it cannot ask these dots if the screen is shared (desktop/nizho-crest/media.cpp).
-        subtitle: "Tells the top bar which program is using the camera, microphone or screen. Crest shows titles only while this is on.",
+        subtitle: "Shows which program uses the camera, microphone or screen. Crest shows titles only while this is on.",
         start: &["env", "GSK_RENDERER=cairo", "/usr/bin/nizho-privacy-dots"],
         pattern: "^/usr/bin/nizho-privacy-dots( |$)",
         own_file: None,
@@ -35,7 +35,7 @@ pub const AUTOSTARTS: &[Auto] = &[
     Auto {
         file: "nizho-privacy-tray.desktop",
         title: "Privacy notices",
-        subtitle: "Tells you when a privacy setting needs attention, and offers help with a network\u{2019}s sign-in page.",
+        subtitle: "When a privacy setting needs attention or a network wants you to sign in.",
         start: &["/usr/bin/nizho-privacy-tray"],
         pattern: "^/usr/bin/nizho-privacy-tray( |$)",
         own_file: Some("[Desktop Entry]\nType=Application\nName=Nizho Privacy Activity\nExec=/usr/bin/nizho-privacy-tray\nX-KDE-autostart-phase=2\nOnlyShowIn=KDE\nNoDisplay=true\n"),
@@ -43,7 +43,7 @@ pub const AUTOSTARTS: &[Auto] = &[
     Auto {
         file: WHEEL_FILE,
         title: "Format wheel",
-        subtitle: "For converting and editing files. Off, it does not run or start at sign-in.",
+        subtitle: "For converting and editing files.",
         start: &["nizho-wheel"],
         pattern: "^(/usr/bin/)?nizho-wheel( |$)",
         own_file: None,
@@ -132,7 +132,7 @@ pub fn set(a: &Auto, on: bool) -> bool {
 // ── Crest ───────────────────────────────────────────────────────────────────
 
 pub const CREST_TITLE: &str = "Show Crest";
-pub const CREST_SUBTITLE: &str = "The tab at the top of the screen. It shows what is playing, and opens to time, clipboard, timer, files, projects, system and privacy.";
+pub const CREST_SUBTITLE: &str = "What is playing, time, clipboard, timer, files, projects, system and privacy.";
 /// Crest is a user service the image turns on for every account. Only this script turns it off
 /// for one account in a way that lasts (it masks the unit), so the switch goes through it.
 pub const CREST_SWITCH: &str = "/usr/libexec/nizho-crest-switch";
@@ -185,9 +185,9 @@ pub const SCRIPTS: &[Script] = &[
     Script { id: "nizho-showdesktop", title: "Show desktop that keeps the dock",
              subtitle: "Meta+D puts every window away, not the dock. A second press brings them back." },
     Script { id: "nizho-unstick", title: "Free stuck browsers",
-             subtitle: "If a browser hangs because its graphics process is stuck, restarts that process and keeps the tabs." },
+             subtitle: "Restarts a browser's graphics process when it hangs. Tabs are kept." },
     Script { id: "nizho-panels", title: "Top bar on new screens",
-             subtitle: "Adds the Nizho top bar to a screen when you connect it." },
+             subtitle: "" },
 ];
 
 /// `<id>Enabled` in kwinrc's [Plugins] group, or `default` when it is not set there.
@@ -370,7 +370,7 @@ mod tests {
         assert!(c.contains(&format!("COPY system/nizho-crest-switch {CREST_SWITCH}")));
         let script = std::fs::read_to_string(root.join("system/nizho-crest-switch")).unwrap();
         for word in ["echo on", "echo off", "echo unavailable", " off) ", " on) ", " status)"] { assert!(script.contains(word), "{word}"); }
-        assert_eq!(CREST_SUBTITLE, "The tab at the top of the screen. It shows what is playing, and opens to time, clipboard, timer, files, projects, system and privacy.");
+        assert_eq!(CREST_SUBTITLE, "What is playing, time, clipboard, timer, files, projects, system and privacy.");
         let features = std::fs::read_to_string(root.join("docs/FEATURES.md")).unwrap();
         assert!(features.contains("- **Crest.**") && features.contains("Settings › Desktop"), "FEATURES says where Crest is turned off");
         assert!(features.contains("the title can stay visible for a\n  moment"), "FEATURES says a title can stay for a moment when a share begins");

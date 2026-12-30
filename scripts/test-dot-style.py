@@ -633,7 +633,7 @@ class DotTimeWidgets(unittest.TestCase):
         self.assertIn("var LATE_MS = 120000", timer)
         # Settings note for the mark colour.
         rs = (self.ROOT / "nizho-shell/nizho-settings/src/main.rs").read_text()
-        self.assertIn("For small marks and the timer. Errors stay red, and the camera and microphone keep their own colours.",
+        self.assertIn("For small marks and the timer. Errors, camera and microphone keep their own colours.",
                       (self.ROOT / "nizho-shell/nizho-settings/src/style.rs").read_text())
 
     def test_every_timer_colour_pair_meets_4_5_to_1(self):
