@@ -771,7 +771,7 @@ mod presentation_tests {
     fn the_firewall_line_names_the_open_port_of_a_transfer() {
         let line = |open| firewall_words(&DashboardState { transfer_port: open, ..Default::default() });
         assert_eq!(line(false), nizho_shell_common::FIREWALL_WORDS);
-        assert!(line(true).contains(" while they are on, and one port that Phone Transfer has open now. "), "{}", line(true));
+        assert!(line(true).starts_with("Rejects connections from other computers, except one port that Phone Transfer has open now. At home"), "{}", line(true));
     }
 
     #[test]

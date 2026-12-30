@@ -206,7 +206,7 @@ mod tests {
             "Rejected, except what is on below, and one port that Phone Transfer has open now");
         assert_eq!(rejects(crate::FIREWALL_WORDS, false), crate::FIREWALL_WORDS);
         let words = rejects(crate::FIREWALL_WORDS, true);
-        assert!(words.contains(" while they are on, and one port that Phone Transfer has open now. A port opened with another program"), "{words}");
+        assert!(words.starts_with("Rejects connections from other computers, except one port that Phone Transfer has open now. At home"), "{words}");
     }
 
     #[test]

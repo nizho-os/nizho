@@ -78,17 +78,17 @@ impl Row {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Row::Vpn => Some(VPN_DNS_NOTE),
-            Row::OffHere => Some("Unencrypted DNS is allowed on a network you're connected to. While that network carries the traffic, its server also gets the names used over a second network."),
-            Row::Missing => Some("It was there before Nizho went to another version. Settings, Privacy asks if you want it again."),
-            Row::Paused => Some("Encrypted DNS is paused on this network so its sign-in page can load. It goes back on when NetworkManager reports full internet access on this network, after 30 minutes, when you disconnect, or when you turn it back on here."),
-            Row::Attention => Some("Try Re-apply settings below. If it stays this way, the Activity page shows what Nizho saw."),
+            Row::OffHere => Some("Unencrypted DNS is allowed on a network in use. While that network carries the traffic, its server also gets names used over a second network."),
+            Row::Missing => Some("Your choice from before the version change is not set now. Settings, Privacy asks if you want it again."),
+            Row::Paused => Some("Encrypted DNS is paused so this network's sign-in page can load. It goes back on when NetworkManager reports internet access, after 30 minutes, when you disconnect, or when you turn it on here."),
+            Row::Attention => Some("Try Re-apply settings. If that does not help, Activity shows what Nizho saw."),
             _ => None,
         }
     }
 }
 
 /// Shown under the DNS row while a VPN's own DNS server answers the lookups.
-pub const VPN_DNS_NOTE: &str = "A VPN is on and brings its own DNS server. Website names are looked up there, not at the encrypted DNS server Nizho sets up. Nizho does not check the VPN's server. This ends within a minute after the VPN is turned off.";
+pub const VPN_DNS_NOTE: &str = "A VPN with its own DNS server is on: website names are looked up there, and Nizho does not check that server. This ends within a minute after the VPN is turned off.";
 
 /// The exceptions the user turned on, named next to the count so it never reads as all closed:
 /// "phone link on at home". None when there are none.
@@ -257,11 +257,11 @@ pub fn checked_rows(s: &DashboardState, now: u64) -> [Row; 6] {
 /// When the settings were last checked, or why that cannot be said.
 pub fn checked_text(s: &DashboardState, now: u64) -> String {
     if !s.available {
-        "The Nizho privacy service isn't answering. Statuses can't be shown until it does.".to_string()
+        "The Nizho privacy service isn't answering, so no status can be shown.".to_string()
     } else if s.last_check == 0 {
         "Waiting for the privacy service's first check…".to_string()
     } else if s.last_check > now {
-        "The check time is in the future. These settings are not confirmed.".to_string()
+        "The check time is in the future, so these settings are not confirmed.".to_string()
     } else if !s.check_is_fresh_at(now) {
         format!("Last checked {}. These may be out of date.", ago(now - s.last_check))
     } else {
@@ -371,7 +371,7 @@ mod tests {
         // A VPN's own DNS is not counted as in place and is not a fault either.
         assert_eq!(summary_title(&with(dns_row(&DnsStatus::VpnDns))), "5 of 6 settings in place");
         assert_eq!(crate::dns::dns_choice(&DashboardState { available: true, dns_status: DnsStatus::VpnDns, ..Default::default() }), None, "nothing to allow or restore");
-        assert!(VPN_DNS_NOTE.contains("Nizho does not check the VPN's server"));
+        assert!(VPN_DNS_NOTE.contains("Nizho does not check that server"));
     }
 
     #[test]

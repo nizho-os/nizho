@@ -29,8 +29,8 @@ pub(crate) const SETTINGS: [(&str, &str, &str, &str, &str); 6] = [
     ("dns", "Encrypted DNS", "", "dns", "globe-hemisphere-west"),
     ("mac", "Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS, "mac", "wifi-high"),
     ("hostname", "Computer name", nizho_shell_common::COMPUTER_NAME_WORDS, "hostname", "laptop"),
-    ("ipv6", "Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time.", "ipv6", "clock-counter-clockwise"),
-    ("sandbox", "Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog.", "sandbox", "browser"),
+    ("ipv6", "Temporary IPv6 addresses", "They change over time.", "ipv6", "clock-counter-clockwise"),
+    ("sandbox", "Sandboxed browser", "Of your files, Firefox sees only Downloads, its own folder and files you picked in the file dialog.", "sandbox", "browser"),
     ("firewall", "Firewall", nizho_shell_common::FIREWALL_WORDS, "firewall", "wall"),
 ];
 
@@ -226,53 +226,52 @@ fn pair(name: &str, value: String) -> (String, String) {
 
 /// What each setting's check does not reach. In the order of `SETTINGS`.
 const NOT_COVERED: [&[&str]; 6] = [
-    &[FIREFOX_DNS, "An app that looks names up by itself is not covered by this setting.",
-      "A VPN that brings its own DNS server answers the lookups itself.",
-      "The server that answers still sees the names it is asked for.",
-      "A DNS server set for one network is used only while that network carries the traffic and its automatic DNS is off. It then also gets the names used over a second network."],
-    &["A network you set to use the real address, on the Wi-Fi page, sees the card's own.",
-      "A network can tell devices apart in other ways than the address.",
-      "A connection that is already open keeps its address until it connects again."],
-    &["Phone linking, while it is on, announces this computer's name on the network.",
-      "A network can be set to get this name in address requests. This check does not watch that.",
-      "The check reads the saved name. It does not watch what each app sends."],
-    &["This is about IPv6 only. The network chooses this computer's IPv4 address.",
-      "The first part of an IPv6 address comes from the network and shows which network this is."],
-    &["The check reads the installed files. It does not start a browser to test the sandbox.",
-      "Other browsers and other apps are not covered.",
-      "Sound, including recording, passes through to the browser."],
-    &["Connections this computer starts are allowed.",
-      "A network this computer shares, such as a hotspot, has its own rules."],
+    &[FIREFOX_DNS, "Apps that look names up by themselves.",
+      "Lookups while a VPN with its own DNS server is on.",
+      "The DNS server itself: it sees the names you look up."],
+    &["Networks you set to use the real address.",
+      "Other ways a network can tell devices apart.",
+      "Open connections: they keep their address until they connect again."],
+    &["Phone linking, which announces the name while it is on.",
+      "A network can be set to get this name in address requests. Not checked.",
+      "What each app sends. Only the saved name is checked."],
+    &["IPv4 addresses, which the network chooses.",
+      "The first part of an IPv6 address, which shows the network."],
+    &["Whether the sandbox works. The installed files are checked; no browser is started.",
+      "Other browsers and other apps.",
+      "Sound and recording, which pass through to the browser."],
+    &["Connections this computer starts.",
+      "Networks you share, such as a hotspot, which have their own rules."],
 ];
 
-const FIREFOX_DNS: &str = "Firefox can ask a DNS provider of its own first, if you turn that on in Firefox. This page does not show that.";
+const FIREFOX_DNS: &str = "A DNS provider you turn on in Firefox. Firefox then asks it first, and this page does not show it.";
 
 /// The same for DNS while a server of the person's own, or a VPN's, is the one that is asked.
-const NOT_COVERED_OWN: [&str; 3] = [
+const NOT_COVERED_OWN: [&str; 4] = [
     FIREFOX_DNS,
-    "While you use your own DNS server, a network's sign-in page may not open.",
-    "An app that looks names up by itself is not covered by this setting.",
+    "With your own DNS server, a network's sign-in page may not open.",
+    "Apps that look names up by themselves.",
+    "Nizho's own test: it looks up example.org at that server about once a minute, and the network can see that.",
 ];
 const NOT_COVERED_VPN: [&str; 3] = [
     FIREFOX_DNS,
-    "An app that looks names up by itself is not covered by this setting.",
-    "The server that answers still sees the names it is asked for.",
+    "Apps that look names up by themselves.",
+    "The DNS server itself: it sees the names you look up.",
 ];
 
 const NOT_FLATPAK: [&str; 2] = [
-    "Only Flatpak apps are listed. Programs that came with the system are not limited this way.",
-    "An app can get more than this when you allow it in a system window, such as the file dialog.",
+    "Programs that are not Flatpak apps, such as those that came with the system. They are not limited this way.",
+    "What you allow in a system window, such as the file dialog.",
 ];
 
 /// What all six settings together do not do.
-const NOT_ALL: [&str; 2] = [
-    "Each setting's page says what that setting leaves out.",
+const NOT_ALL: [&str; 1] = [
     "These settings do not hide what you do from the sites and services you use.",
 ];
 
 /// What each setting's check looks at (nizhod's enforcers). In the order of `SETTINGS`.
 const HOW_CHECKED: [&str; 6] = [
-    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check. The network can see that.",
+    "The privacy service reads what the system's name service is set to. It does not watch what each app sends. Where a network's own server is the only one asked, it also looks up example.org there at each check, and the network can see that.",
     "The privacy service reads Nizho's network settings file and compares the address each connected card uses with the card's own.",
     "The privacy service compares the saved computer name with Nizho's default, or with the one chosen in setup.",
     "The privacy service reads the system's setting for every network card that uses IPv6. Where a card has no temporary address, it also reads that network's own setting.",
@@ -282,12 +281,12 @@ const HOW_CHECKED: [&str; 6] = [
 
 /// What happens when the setting is not as it should be. In the order of `SETTINGS`.
 const IF_NOT: [(&str, &str); 6] = [
-    ("If a network blocks it", "This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up and can change the answers."),
+    ("If a network blocks it", "Website names do not load there. This page then offers to allow unencrypted DNS on that network only. That network can then see which sites you look up and can change the answers."),
     ("If it changes", "The privacy service puts Nizho's setting back. A network that is already connected gets a made-up address when it connects again."),
     ("If it changes", "Nizho keeps the new name and records it here. It sets a name only when none is saved, or the saved one cannot be used."),
     ("If it changes", "The privacy service sets the system's value again, tells you once and records it here. Where a network's own settings, or a file of an administrator, turn temporary addresses off, they stay off."),
     ("If it changes", "The sandbox comes with the system's files. The privacy service says here that something is wrong, but cannot repair it."),
-    ("If it changes", "The privacy service starts the firewall again if it was stopped, sets its default zone back, and tells you. It closes the ports for Phone linking and Remote login while their switches are off, if they are opened as a service or by number. If one is closed on home networks while its switch is on, it stays closed, and this page can open it. Another port you open stays open, and this page asks if you want to keep it."),
+    ("If it changes", "The privacy service starts the firewall again if it was stopped, sets its default zone back, and tells you. While their switches are off, it closes the ports for Phone linking and Remote login, if they are opened as a service or by number. If one is closed on home networks while its switch is on, it stays closed, and this page can open it. Another port you open stays open, and this page asks if you want to keep it."),
 ];
 
 /// Pages that belong to a setting: (icon, what is there, the page's name, its address).
@@ -305,11 +304,11 @@ const RELATED: [Related; 6] = [
 
 /// What is recorded in the log.
 const RECORDED: [&str; 5] = [
-    "The privacy service starting",
-    "A setting that could not be confirmed",
-    "A setting confirmed again",
-    "Unencrypted DNS allowed on a connection",
-    "Encrypted DNS paused for a sign-in page",
+    "The privacy service starting.",
+    "A setting that could not be confirmed.",
+    "A setting confirmed again.",
+    "Unencrypted DNS allowed on a connection.",
+    "Encrypted DNS paused for a sign-in page.",
 ];
 
 /// The lines of `RECORDED` that can be about one setting.
@@ -505,18 +504,14 @@ fn checked(known: &Known, now: u64) -> (String, Option<String>) {
 
 /// The latest events: of one setting, or (`None`) of any, with the setting's name.
 fn recent(known: &Known, now: u64, category: Option<&str>, most: usize) -> Vec<Line> {
-    recent_where(known, now, category.is_none(), |c| category.is_none_or(|want| c == want), most)
-}
-
-fn recent_where(known: &Known, now: u64, named: bool, wanted: impl Fn(&str) -> bool, most: usize) -> Vec<Line> {
     let Some(Ok(events)) = &known.events else { return Vec::new() };
     let today = glib::DateTime::from_unix_local(now as i64).ok();
     events.iter().rev()
-        .filter(|e| wanted(&e.cat))
+        .filter(|e| category.is_none_or(|want| e.cat == want))
         .filter_map(|e| {
             let at = glib::DateTime::from_unix_local(e.ts as i64).ok()?;
             let when = format!("{}, {}", activity::day_name(&at, today.as_ref()?), activity::time_of(e.ts));
-            Some(if named {
+            Some(if category.is_none() {
                 Line::new(&nizho_dashboard::activity::category_label(&e.cat), &when).with_sub(&e.msg)
             } else {
                 // One setting's history: what happened, and when.
@@ -541,7 +536,7 @@ fn reapply(main: bool) -> (Action, String, bool) {
 }
 
 /// Shown for the firewall instead of the words the other settings share: Re-apply cannot be relied on here.
-const FIREWALL_NOTE: &str = "Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it.";
+const FIREWALL_NOTE: &str = "Nizho could not confirm the firewall's rules. Another program may have opened a port; Re-apply settings may not close it.";
 
 /// "Port 22 (TCP)", "Ports 1714 to 1764 (TCP and UDP)", from "22/tcp" or "1714-1764/tcp 1714-1764/udp".
 fn port_words(ports: &str) -> String {
@@ -626,9 +621,9 @@ fn port_parts(state: &DashboardState) -> Vec<(String, String, Vec<Line>)> {
         let (verb, them, on) = (if ports.starts_with("Ports") { "are" } else { "is" }, if ports.starts_with("Ports") { "them" } else { "it" }, its.iter().any(|e| get(e, "in_use") == "open"));
         let saved = its.iter().any(|e| get(e, "saved") == "yes");
         let sentence = if on {
-            format!("{ports} {verb} open on networks you have not marked as home, so other computers there can try to connect. The switch for {switch} opens {them} on home networks only.")
+            format!("{ports} {verb} open on networks not marked as home: other computers there can try to connect. {switch} opens {them} on home networks only.")
         } else {
-            format!("{ports} {verb} set to open after a restart on networks you have not marked as home. The switch for {switch} opens {them} on home networks only.")
+            format!("{ports} {verb} set to open after a restart on networks not marked as home. {switch} opens {them} on home networks only.")
         };
         let time = if !on { "From the next restart" } else if saved { "Until it is closed, also after a restart" } else { "Until the next restart" };
         (sentence, ports, vec![Line::new("Open on", "Networks not marked as home"), Line::new("Open for", time), Line::new(&format!("{switch} opens {them} on"), "Home networks only")])
@@ -642,16 +637,14 @@ fn shut_parts(state: &DashboardState) -> Vec<(String, String, Vec<Line>, bool)> 
         let (switch, ports, shut) = (of(e, "for"), port_words(of(e, "ports")), waits(e));
         let (is, it) = if ports.starts_with("Ports") { ("are", "them") } else { ("is", "it") };
         let sentence = if shut {
-            format!("{ports} {is} closed on networks you marked as home, although {switch} is on. Other devices there can't connect to {it}. Nizho leaves {it} closed. To use {switch} there, open {it} here.")
+            format!("{ports} {is} closed on home networks although {switch} is on, so other devices there can't connect. Open {it} here to use {switch}.")
         } else {
-            format!("{ports} {is} set to close on networks you marked as home after the next restart, although {switch} is on. Nizho does not change that. To use {switch} there after the restart, keep {it} open here.")
+            format!("{ports} {is} set to close on home networks after the next restart, although {switch} is on. Keep {it} open here to use {switch}.")
         };
         let time = if !shut { "From the next restart" } else if of(e, "saved") == "yes" { "Until the next restart" } else { "Until opened again, also after a restart" };
         (sentence, ports, vec![Line::new("Closed on", "Networks marked as home"), Line::new("Closed for", time), Line::new(switch, "On")], shut)
     }).collect()
 }
-
-const PASSWORD: &str = "Asks for an administrator password.";
 
 pub fn model(known: &Known, open: &str, now: u64) -> Model {
     let rows = rows(known, now);
@@ -670,7 +663,6 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         if let Some((words, ..)) = question(known, category, now) {
             body.push(Block::Text(words.question));
             body.push(Block::Buttons(vec![(Action::Again, words.yes, true), (Action::Forget, words.no, false)]));
-            if category == "hostname" { body.push(Block::Small(PASSWORD.into())); }
         }
         // Which server is asked: only from a reading that can be relied on.
         let fresh = known.state.as_ref().filter(|s| category == "dns" && s.check_is_fresh_at(now));
@@ -699,7 +691,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         let missing = known.state.as_ref().filter(|_| category == "ipv6" && row == Row::NoTemporary).map(ipv6_missing).unwrap_or_default();
         if !missing.is_empty() {
             let on: Vec<String> = missing.iter().map(|e| nets.quoted(e)).collect();
-            body.push(Block::Text(format!("Temporary IPv6 addresses are turned on, but this computer has none on {}. Some networks hand out the addresses themselves, and then no temporary one is made. Sites and networks can recognise this computer by its IPv6 address for longer.", on.join(" and "))));
+            body.push(Block::Text(format!("No temporary address on {}. Some networks hand out addresses themselves. Sites and networks can recognise this computer by its IPv6 address for longer.", on.join(" and "))));
         }
         // A port that somebody opened: said, and left to the person.
         let ports = known.state.as_ref().filter(|s| category == "firewall" && row == Row::Attention && s.check_is_fresh_at(now)).map(port_parts).unwrap_or_default();
@@ -707,7 +699,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         if !ports.is_empty() {
             // Who opened it is not known; an older version of Nizho can have.
             let it = if ports.len() > 1 || ports[0].1.starts_with("Ports") { "them" } else { "it" };
-            body.push(Block::Text(format!("The switch in Settings does not open {it} there. Nizho leaves {it} open. If you do not need {it} on other networks, close {it} here.")));
+            body.push(Block::Text(format!("Nizho leaves {it} open. Close {it} here if you do not need {it} there.")));
         }
         // Any other one: asked about, or kept.
         let others = known.state.as_ref().filter(|s| category == "firewall" && matches!(row, Row::Attention | Row::Changed) && s.check_is_fresh_at(now));
@@ -717,12 +709,12 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             let asked: Vec<_> = others.iter().filter(|e| named.iter().any(|n| n == of(e, "port"))).copied().collect();
             let (names, is, it, who) = ports_said(&asked);
             let later = asked.iter().all(|e| waits(e));
-            body.push(Block::Text(if later { format!("{names} {is} set to open after the next restart, and Nizho Settings did not set that. {who}") } else { format!("{names} {is} open, and Nizho Settings did not open {it}. {who}") }));
+            body.push(Block::Text(if later { format!("{names} {is} set to open after the next restart. {who}") } else { format!("{names} {is} open. {who}") }));
             body.extend(ports_reach(&asked).into_iter().map(Block::Text));
-            let keep = if later { format!("Nizho changes nothing. If you or an app you use set that, keep {it}, and Nizho stops asking about {it}") }
-                else { format!("Nizho leaves {it} open. If you or an app you use opened {it}, keep {it}, and Nizho stops asking about {it}") };
-            body.push(Block::Text(if *saved { format!("{keep}. This page can't close {it} yet. To close {it}, use the app or command that {}.", if later { "set that".into() } else { format!("opened {it}") }) }
-                else { format!("{keep} until the restart. If not, restart the computer, and the {}, unless an app opens {it} again.", if it == "it" { "port closes" } else { "ports close" }) }));
+            let keep = if later { format!("Keep {it} if you or an app you use set that") }
+                else { format!("Keep {it} if you or an app you use opened {it}") };
+            body.push(Block::Text(if *saved { format!("{keep}. To close {it}, use the app or command that {}.", if later { "set that".into() } else { format!("opened {it}") }) }
+                else { format!("{keep}. If not, restart the computer: the {}, unless an app opens {it} again.", if it == "it" { "port closes" } else { "ports close" }) }));
         }
         if row == Row::Changed && !others.is_empty() {
             let (_, _, it, _) = ports_said(&others);
@@ -732,12 +724,12 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
                 let these: Vec<_> = others.iter().filter(|e| waits(e) == later).copied().collect();
                 if these.is_empty() { continue; }
                 let (names, is, it, who) = ports_said(&these);
-                body.push(Block::Text(if later { format!("{names} {is} set to open after the next restart, and you kept that. {who}") } else { format!("{names} {is} open, and you kept {it} open. {who}") }));
+                body.push(Block::Text(if later { format!("{names} {is} set to open after the next restart; you kept that. {who}") } else { format!("You kept {} open. {who}", names.replacen('P', "p", 1)) }));
             }
             body.extend(ports_reach(&others).into_iter().map(Block::Text));
-            body.push(Block::Text(if others.iter().all(|e| of(e, "saved") != "yes") { format!("To go back to the default, restart the computer. The {} with the restart, unless an app opens {it} again.", if one { "port closes" } else { "ports close" }) }
-                else if others.iter().all(|e| waits(e)) { "To go back to the default, use the app or command that set that.".into() }
-                else { format!("To go back to the default, close {it} with the app or command that opened {it}.") }));
+            body.push(Block::Text(if others.iter().all(|e| of(e, "saved") != "yes") { format!("A restart closes {it}, unless an app opens {it} again.") }
+                else if others.iter().all(|e| waits(e)) { "Undo it with the app or command that set it.".into() }
+                else { format!("Close {it} with the app or command that opened {it}.") }));
         }
         // Closed at home while its switch is on: said, and offered to open.
         let shut = known.state.as_ref().filter(|s| category == "firewall" && matches!(row, Row::Attention | Row::Changed) && s.check_is_fresh_at(now)).map(shut_parts).unwrap_or_default();
@@ -772,10 +764,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             buttons.extend(open_again.map(|label| (Action::OpenPorts, label, false)));
             buttons.push((Action::ShowActivity, "Show activity".into(), false));
             body.push(Block::Buttons(buttons));
-            body.push(Block::Small(PASSWORD.into()));
         } else if let Some(label) = open_again {
             body.push(Block::Buttons(vec![(Action::OpenPorts, label, true)]));
-            body.push(Block::Small(PASSWORD.into()));
         }
         body.extend(ports.into_iter().map(|(_, title, lines)| Block::Section(title, lines)));
         body.extend(shut.into_iter().map(|(_, title, lines, _)| Block::Section(title, lines)));
@@ -791,7 +781,7 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             if live != name { now_lines.push(Line::new("Saved name, in use after a restart", name)); }
             now_lines.push(Line::new(if setup { "Chosen in setup" } else { "Nizho's default" }, default));
             now_lines.push(Line::new("Where it was set", "Outside Nizho Settings"));
-            way_back = vec![Block::Buttons(vec![(Action::Name, format!("Use \u{201c}{default}\u{201d} again"), false)]), Block::Small(PASSWORD.into())];
+            way_back = vec![Block::Buttons(vec![(Action::Name, format!("Use \u{201c}{default}\u{201d} again"), false)])];
         }
         if !off.is_empty() {
             let mut lines: Vec<Line> = off.iter().map(|(_, at, off, _)| Line::new(at, if *off { "Off" } else { "Made, not preferred" })).collect();
@@ -849,11 +839,6 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             _ if !lately.is_empty() => body.push(Block::Section("Lately".into(), lately)),
             _ => {}
         }
-        // What happened to the others. How they are now is in the list beside this.
-        let elsewhere = recent_where(known, now, true, |c| c != category && SETTINGS.iter().any(|s| s.3 == c), 3);
-        if !elsewhere.is_empty() && !elsewhere_asked {
-            body.push(Block::Section("Lately in the other settings".into(), elsewhere));
-        }
         if row != Row::Attention {
             body.push(Block::Buttons(vec![(Action::ShowActivity, "Show activity".to_string(), false)]));
         }
@@ -892,14 +877,14 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         if matches!(&known.events, Some(Ok(_))) {
             side.push((Block::Folds(String::new(), "activity", vec![("What gets recorded".into(), what_is_recorded(&RECORDED))]), Place::Second));
         }
-        side.push((Block::Sentences("Where it is kept".into(), vec!["The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()]), Place::Second));
-        Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: "What Nizho recorded on this computer.".into(), warn: false }
+        side.push((Block::Sentences("Where it is kept".into(), vec!["/var/log/nizho/privacy.jsonl".into()]), Place::Second));
+        Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: String::new(), warn: false }
     } else if open == "permissions" {
         body.push(Block::Apps);
         side.push((Block::Sentences("Not covered".into(), NOT_FLATPAK.iter().map(|t| t.to_string()).collect()), Place::Second));
         side.push((Block::Folds(String::new(), "permissions", vec![("When a change takes effect".into(), vec!["The next time the app starts. Changes are saved for your account only.".into()])]), Place::Second));
         side.push((Block::Links("Related".into(), vec![("browser", "Firefox and its sandbox".into(), "Sandboxed browser".into(), "Privacy/sandbox".into())]), Place::Second));
-        Head { icon: "app-window", title: "App permissions".into(), sub: "Apps from App Library, and other Flatpak apps.".into(), warn: false }
+        Head { icon: "app-window", title: "App permissions".into(), sub: "App Library and other Flatpak apps.".into(), warn: false }
     } else {
         body.extend(unsure.map(Block::Warning));
         if let Some((_, values)) = known.values.as_ref().filter(|v| v.0 == "overview" && !v.1.is_empty()) {
@@ -918,10 +903,9 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
                 ("code", "Remote login".into(), on("Remote login", state.remote_login_at_home).into(), "Advanced".into()),
             ]), Place::Second));
             side.push((Block::Buttons(vec![reapply(false)]), Place::First));
-            side.push((Block::Small(PASSWORD.into()), Place::First));
         }
         side.push((Block::Sentences("Not covered".into(), NOT_ALL.iter().map(|t| t.to_string()).collect()), Place::First));
-        side.push((Block::Folds(String::new(), "overview", vec![("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again, except for the sandboxed browser, which it can only report.".into(),
+        side.push((Block::Folds(String::new(), "overview", vec![("If one is not in place".into(), vec!["The privacy service tries to set it again, except for the sandboxed browser, which it can only report.".into(),
             "A computer name you gave stays. So does a DNS server you set for a network, if automatic DNS is off there.".into()])]), Place::First));
         let bad = rows.iter().any(|r| needs_attention(*r));
         // The tick is only for six settings that were just confirmed, in place or as the person set them.
@@ -1404,11 +1388,11 @@ mod tests {
         k.networks = Some(nets);
         let text = texts(&model(&k, "dns", NOW));
         let button = text.find("Allow on this network only").expect("the button");
-        for words in ["only at that network's own server", "can change the answers", "Nizho looks up example.org there", "has no password"] {
+        for words in ["its server answers the lookups", "can change the answers", "Nizho looks up example.org there about once a minute", "has no password"] {
             assert!(text.find(words).is_some_and(|at| at < button), "{words}: {text}");
         }
         // And where the check is explained.
-        assert!(text.contains("The network can see that."), "{text}");
+        assert!(text.contains("looks up example.org there at each check, and the network can see that."), "{text}");
     }
 
     /// What nizhod says about DNS on one network (nizhod/src/record.rs).
@@ -1480,7 +1464,7 @@ mod tests {
         settings[0].insert("test".into(), "failed".into());
         let k = Known { networks: Some(in_use("Home")), ..known(Some(DashboardState { dns_status: DnsStatus::ForcedPlaintext, settings, ..all_good() })) };
         let m = model(&k, "dns", NOW);
-        assert_eq!(m.body[0], Block::Warning("Nizho's last test lookup at 192.168.1.5 failed, so website names may not load. Nizho keeps your choice until you change it.".into()));
+        assert_eq!(m.body[0], Block::Warning("Nizho's last test lookup at 192.168.1.5 failed, so website names may not load.".into()));
         assert!(m.body.contains(&Block::Buttons(vec![(Action::Dns, "Use dns.quad9.net on \u{201c}Home\u{201d}".into(), false)])));
         assert!(attention(&k, NOW) && m.head.title == "Encrypted DNS needs attention" && marks(&m)[0] == Some("needs attention"));
     }
@@ -1509,17 +1493,14 @@ mod tests {
     }
 
     #[test]
-    fn a_setting_page_shows_the_other_settings_events_but_not_their_state() {
-        let event = |ago: u64, cat: &str| nizho_dashboard::activity::parse_log_line(&format!(r#"{{"ts":{},"cat":"{cat}","ev":"recovered","msg":"Setting confirmed again"}}"#, NOW - ago)).unwrap();
+    fn a_setting_page_shows_only_its_own_events() {
+        let event = |ago: u64, cat: &str| nizho_dashboard::activity::parse_log_line(&format!(r#"{{"ts":{},"cat":"{cat}","ev":"recovered","msg":"Setting confirmed again: {cat}"}}"#, NOW - ago)).unwrap();
         let mut k = known(Some(all_good()));
-        // The service starting is not about a setting.
-        k.events = Some(Ok(vec![event(900, "system"), event(600, "dns")]));
-        let m = model(&k, "dns", NOW);
-        assert!(!texts(&m).contains("Lately in the other settings"));
-        assert_eq!(texts(&m).matches("Configured").count(), 1, "only its own state");
-        k.events = Some(Ok([900, 800, 700].map(|ago| event(ago, "firewall")).into_iter().chain([event(600, "dns")]).collect()));
-        let m = model(&k, "dns", NOW);
-        assert!(m.body.iter().any(|b| matches!(b, Block::Section(t, x) if t == "Lately in the other settings" && x[0].title == "Firewall")));
+        k.events = Some(Ok(vec![event(900, "system"), event(700, "firewall"), event(600, "dns")]));
+        let all = texts(&model(&k, "dns", NOW));
+        assert!(all.contains("confirmed again: dns") && !all.contains("confirmed again: firewall") && !all.contains("confirmed again: system"), "{all}");
+        // The overview has them all.
+        assert!(texts(&model(&k, "overview", NOW)).contains("confirmed again: firewall"));
     }
 
     #[test]
@@ -1593,11 +1574,11 @@ mod tests {
     #[test]
     fn the_words_about_each_setting_are_true_of_what_is_set() {
         let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
-        assert!(words("mac").contains("kept for each saved cable connection"), "{}", words("mac"));
+        assert!(words("mac").contains("one for each saved connection, usually shared by every cable network"), "{}", words("mac"));
         assert!(!words("mac").contains("new made-up address each time you connect"));
         assert!(words("hostname").contains("A network can be set to get this name in address requests"), "{}", words("hostname"));
-        assert!(!words("ipv6").contains("IPv4 addresses do not change") && words("ipv6").contains("IPv6 only"));
-        assert!(words("firewall").contains("except phone linking and remote login at home"));
+        assert!(!words("ipv6").contains("IPv4 addresses do not change") && words("ipv6").contains("IPv4 addresses, which the network chooses."));
+        assert!(words("firewall").contains("At home it lets in phone linking and remote login while they are on"));
     }
 
     /// Sentences a test in a virtual machine proved untrue (26 Dec), and what is said now.
@@ -1613,7 +1594,7 @@ mod tests {
         said("firewall", "The privacy service starts the firewall again if it was stopped, sets its default zone back, and tells you.", "puts its own rules back");
         said("firewall", "If one is closed on home networks while its switch is on, it stays closed, and this page can open it.", "");
         said("firewall", "Another port you open stays open, and this page asks if you want to keep it.", "");
-        said("firewall", "while they are on. A port opened with another program can stay open.", "may not be rejected");
+        said("firewall", "are found. A port opened with another program can stay open.", "may not be rejected");
     }
 
     /// The words of the approved picture a2.
@@ -1627,11 +1608,10 @@ mod tests {
         assert!(!attention(&k, NOW));
         let m = model(&k, "hostname", NOW);
         assert_eq!((m.head.title.as_str(), m.head.sub.as_str(), m.head.icon, m.head.warn), ("Computer name", "Changed from default. Checked 12 s ago.", "laptop", false));
-        assert_eq!(m.body[..4], [
+        assert_eq!(m.body[..3], [
             Block::Text("Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.".into()),
             Block::Section("Now".into(), vec![Line::new("In use", "asha-laptop"), Line::new("Nizho's default", "nizho"), Line::new("Where it was set", "Outside Nizho Settings")]),
-            Block::Buttons(vec![(Action::Name, "Use \u{201c}nizho\u{201d} again".into(), false)]),
-            Block::Small("Asks for an administrator password.".into())]);
+            Block::Buttons(vec![(Action::Name, "Use \u{201c}nizho\u{201d} again".into(), false)])]);
         let row = &m.list[1][2];
         assert_eq!((row.sub.as_deref(), row.mark), (Some("Changed from default"), Some(("ring", ""))));
         assert_eq!(model(&k, "overview", NOW).head.title, "5 of 6 in place, 1 changed");
@@ -1681,8 +1661,8 @@ mod tests {
         let m = model(&k, "ipv6", NOW);
         assert_eq!((m.head.sub.as_str(), m.head.warn, m.list[1][3].sub.as_deref(), m.list[1][3].mark), ("No temporary address. Checked 12 s ago.", false, Some("No temporary address"), None));
         let all = texts(&m);
-        assert!(all.contains("this computer has none on \u{201c}Home\u{201d}. Some networks hand out the addresses themselves") && all.contains(long), "{all}");
-        assert!(!all.contains("Turn on again") && !all.contains("Uses temporary IPv6 addresses that change over time."), "{all}");
+        assert!(all.contains("No temporary address on \u{201c}Home\u{201d}. Some networks hand out addresses themselves.") && all.contains(long), "{all}");
+        assert!(!all.contains("Turn on again") && !all.contains("They change over time."), "{all}");
         assert_eq!(model(&k, "overview", NOW).head.title, "5 of 6 settings in place");
         // On, or not confirmed: nothing of it.
         for s in [all_good(), DashboardState { ipv6_privacy: false, ..all_good() }] {
@@ -1711,9 +1691,6 @@ mod tests {
         assert_eq!((m.head.title.as_str(), m.head.icon, m.head.warn), ("4 of 6 in place, 2 to decide", "ring", false));
         // The page itself says how the setting is now.
         assert_eq!((model(&k, "hostname", NOW).head.sub.as_str(), model(&k, "hostname", NOW).head.warn), ("Configured. Checked 12 s ago.", false));
-        // An administrator gives this computer its name, and only the name asks for the password.
-        assert_eq!(model(&k, "hostname", NOW).body[2], Block::Small(PASSWORD.into()));
-        assert!(!texts(&model(&k, "dns", NOW)).contains(PASSWORD));
         // One that needs attention is counted there alone.
         let bad = Known { networks: Some(in_use("Home")), state: Some(DashboardState { hostname_privacy: false, ..k.state.clone().unwrap() }), ..known(None) };
         assert_eq!(model(&bad, "overview", NOW).head.title, "4 of 6 in place, 1 to decide, 1 needs attention");
@@ -1726,10 +1703,9 @@ mod tests {
         let k = known(true, vec![port("ssh home", "Remote login", "22/tcp", "closed", "no")]);
         let m = model(&k, "firewall", NOW);
         assert_eq!((m.head.title.as_str(), m.head.warn, m.head.sub.as_str()), ("Firewall", false, "Changed from default. Checked 12 s ago."));
-        assert_eq!(m.body[..5], [
-            Block::Text("Port 22 (TCP) is closed on networks you marked as home, although Remote login is on. Other devices there can't connect to it. Nizho leaves it closed. To use Remote login there, open it here.".into()),
+        assert_eq!(m.body[..4], [
+            Block::Text("Port 22 (TCP) is closed on home networks although Remote login is on, so other devices there can't connect. Open it here to use Remote login.".into()),
             Block::Buttons(vec![(Action::OpenPorts, "Open port 22 (TCP)".into(), true)]),
-            Block::Small(PASSWORD.into()),
             Block::Section("Port 22 (TCP)".into(), vec![Line::new("Closed on", "Networks marked as home"), Line::new("Closed for", "Until opened again, also after a restart"), Line::new("Remote login", "On")]),
             Block::Section("Now".into(), vec![Line::new("Incoming connections", "Rejected, except what is on below"), Line::new("Phone linking on home networks", "On"), Line::new("Remote login on home networks", "On, port closed")]),
         ]);
@@ -1740,7 +1716,7 @@ mod tests {
         let one = |now: &str, saved: &str| texts(&model(&known(true, vec![port("kdeconnect home", "Phone linking", "1714-1764/tcp 1714-1764/udp", now, saved)]), "firewall", NOW));
         assert!(one("closed", "yes").contains("Until the next restart") && one("closed", "yes").contains("Open ports 1714 to 1764 (TCP and UDP)"));
         let later = one("open", "no");
-        assert!(later.contains("Ports 1714 to 1764 (TCP and UDP) are set to close on networks you marked as home after the next restart, although Phone linking is on. Nizho does not change that. To use Phone linking there after the restart, keep them open here."), "{later}");
+        assert!(later.contains("Ports 1714 to 1764 (TCP and UDP) are set to close on home networks after the next restart, although Phone linking is on. Keep them open here to use Phone linking."), "{later}");
         assert!(later.contains("Keep ports 1714 to 1764 (TCP and UDP) open") && later.contains("From the next restart") && !later.contains("port closed"));
         // Beside a port away from home, which needs attention: one row of buttons, and each says which port.
         let mut away = port("22/tcp", "Remote login", "22/tcp", "open", "no");
@@ -1750,7 +1726,7 @@ mod tests {
         // An old check says nothing about ports.
         let mut old = k;
         old.state.as_mut().unwrap().last_check = NOW - 600;
-        assert!(!texts(&model(&old, "firewall", NOW)).contains("is closed on networks"));
+        assert!(!texts(&model(&old, "firewall", NOW)).contains("Port 22 (TCP) is closed"));
     }
 
     #[test]
@@ -1759,16 +1735,15 @@ mod tests {
         let firewall = |settings: Vec<HashMap<String, String>>| model(&known(Some(DashboardState { firewall: false, settings, ..all_good() })), "firewall", NOW);
         let m = firewall(vec![port("22/tcp", "Remote login", "22/tcp", "open", "no")]);
         assert_eq!((m.head.title.as_str(), m.head.warn), ("Firewall needs attention", true));
-        assert_eq!(m.body[..5], [
-            Block::Text("Port 22 (TCP) is open on networks you have not marked as home, so other computers there can try to connect. The switch for Remote login opens it on home networks only.".into()),
-            Block::Text("The switch in Settings does not open it there. Nizho leaves it open. If you do not need it on other networks, close it here.".into()),
+        assert_eq!(m.body[..4], [
+            Block::Text("Port 22 (TCP) is open on networks not marked as home: other computers there can try to connect. Remote login opens it on home networks only.".into()),
+            Block::Text("Nizho leaves it open. Close it here if you do not need it there.".into()),
             Block::Buttons(vec![(Action::ClosePorts, "Close".into(), true), (Action::ShowActivity, "Show activity".into(), false)]),
-            Block::Small(PASSWORD.into()),
             Block::Section("Port 22 (TCP)".into(), vec![Line::new("Open on", "Networks not marked as home"), Line::new("Open for", "Until the next restart"), Line::new("Remote login opens it on", "Home networks only")])]);
         let all = texts(&firewall(vec![port("kdeconnect", "Phone linking", "1714-1764/tcp 1714-1764/udp", "open", "yes"), port("ssh", "Remote login", "22/tcp", "closed", "yes")]));
         assert!(all.contains("Ports 1714 to 1764 (TCP and UDP) are open on networks") && all.contains("Until it is closed, also after a restart"), "{all}");
         assert!(all.contains("Port 22 (TCP) is set to open after a restart") && all.contains("From the next restart"), "{all}");
-        assert!(all.contains("The switch in Settings does not open them there. Nizho leaves them open. If you do not need them on other networks, close them here."), "{all}");
+        assert!(all.contains("Nizho leaves them open. Close them here if you do not need them there."), "{all}");
         assert_eq!(port_words("1714/tcp 1716/udp"), "Ports 1714 (TCP), 1716 (UDP)");
         // Beside another port the buttons say which is which.
         let mut other: HashMap<String, String> = port("8080/tcp away", "", "8080/tcp", "open", "no");
@@ -1793,31 +1768,30 @@ mod tests {
         let m = page(false, vec![open_port("8080/tcp", "away", "no", "no")]);
         let now = |first: Vec<Line>| Block::Section("Now".into(), first.into_iter().chain([Line::new("Other incoming connections", "Rejected, except what is on below"), Line::new("Phone linking on home networks", "On"), Line::new("Remote login on home networks", "Off")]).collect());
         assert_eq!((m.head.title.as_str(), m.head.sub.as_str()), ("Firewall needs attention", "Checked 12 s ago."));
-        assert_eq!(m.body[..6], [
-            Block::Text("Port 8080 (TCP) is open, and Nizho Settings did not open it. On networks you have not marked as home, other computers can try to connect to it. Nizho can't tell which app uses it.".into()),
-            Block::Text("Nizho leaves it open. If you or an app you use opened it, keep it, and Nizho stops asking about it until the restart. If not, restart the computer, and the port closes, unless an app opens it again.".into()),
+        assert_eq!(m.body[..5], [
+            Block::Text("Port 8080 (TCP) is open. On networks you have not marked as home, other computers can try to connect to it. Nizho can't tell which app uses it.".into()),
+            Block::Text("Keep it if you or an app you use opened it. If not, restart the computer: the port closes, unless an app opens it again.".into()),
             Block::Buttons(vec![(Action::KeepOpen, "Keep open until restart".into(), true), (Action::ShowActivity, "Show activity".into(), false)]),
-            Block::Small(PASSWORD.into()),
             Block::Section("Port 8080 (TCP)".into(), vec![Line::new("Open on", "Networks not marked as home"), Line::new("Open for", "Until the next restart"), Line::new("Where it was set", "Outside Nizho Settings")]),
             now(vec![])]);
         // c3: it stays after a restart.
         let m = page(false, vec![open_port("8080/tcp", "away", "yes", "no")]);
         assert_eq!(m.body[1..3], [
-            Block::Text("Nizho leaves it open. If you or an app you use opened it, keep it, and Nizho stops asking about it. This page can't close it yet. To close it, use the app or command that opened it.".into()),
+            Block::Text("Keep it if you or an app you use opened it. To close it, use the app or command that opened it.".into()),
             Block::Buttons(vec![(Action::KeepOpen, "Keep open".into(), true), (Action::ShowActivity, "Show activity".into(), false)])]);
         assert!(texts(&m).contains("Until it is closed, also after a restart"));
         // c2: kept.
         let m = page(true, vec![open_port("8080/tcp", "away", "no", "yes")]);
         assert_eq!((m.head.title.as_str(), m.head.sub.as_str(), m.head.warn, m.list[1][5].mark, m.list[1][5].sub.as_deref()), ("Firewall", "Changed from default. Checked 12 s ago.", false, Some(("ring", "")), Some("Changed from default")));
         assert_eq!(m.body[..3], [
-            Block::Text("Port 8080 (TCP) is open, and you kept it open. On networks you have not marked as home, other computers can try to connect to it. Nizho can't tell which app uses it.".into()),
-            Block::Text("To go back to the default, restart the computer. The port closes with the restart, unless an app opens it again.".into()),
+            Block::Text("You kept port 8080 (TCP) open. On networks you have not marked as home, other computers can try to connect to it. Nizho can't tell which app uses it.".into()),
+            Block::Text("A restart closes it, unless an app opens it again.".into()),
             now(vec![Line::new("In use", "Port 8080 (TCP) is open"), Line::new("Nizho's default", "Port 8080 (TCP) is closed"), Line::new("Where it was set", "Outside Nizho Settings, then kept here"), Line::new("Open on", "Networks not marked as home"), Line::new("Open for", "Until the next restart")])]);
         // Several: one question at a time, and each has its lines. Only what is named is kept.
         let state = DashboardState { firewall: false, settings: vec![open_port("8080/tcp", "away", "yes", "no"), open_port("9000/udp", "away home", "no", "no"), open_port("5000/tcp", "home", "no", "no"), open_port("7000/tcp", "home", "no", "yes")], ..all_good() };
         assert_eq!(asked_about(&state), (vec!["9000/udp away home".into(), "5000/tcp home".into()], false));
         let all = texts(&model(&known(Some(state)), "firewall", NOW));
-        for said in ["Ports 9000 (UDP), 5000 (TCP) are open, and Nizho Settings did not open them. On the networks you use, other computers can try to connect to them.", "and the ports close, unless an app opens them again.", "Every network", "Networks marked as home", "Port 7000 (TCP)", "then kept here"] {
+        for said in ["Ports 9000 (UDP), 5000 (TCP) are open. On the networks you use, other computers can try to connect to them.", "restart the computer: the ports close, unless an app opens them again.", "Every network", "Networks marked as home", "Port 7000 (TCP)", "then kept here"] {
             assert!(all.contains(said), "{said}: {all}");
         }
         // A range that reaches the port of a switch that is off: said before the button, and for a kept one.
@@ -1837,21 +1811,20 @@ mod tests {
         // Saved and not open before the restart: said as it is, asked about after the ones that are open.
         let waits = |port: &str, kept: &str| { let mut p = open_port(port, "home", "yes", kept); p.insert("in_use".into(), "closed".into()); p };
         let m = page(false, vec![waits("9000/udp", "no")]);
-        assert_eq!(m.body[..5], [
-            Block::Text("Port 9000 (UDP) is set to open after the next restart, and Nizho Settings did not set that. On networks you marked as home, other computers can then try to connect to it. Nizho can't tell which app uses it.".into()),
-            Block::Text("Nizho changes nothing. If you or an app you use set that, keep it, and Nizho stops asking about it. This page can't close it yet. To close it, use the app or command that set that.".into()),
+        assert_eq!(m.body[..4], [
+            Block::Text("Port 9000 (UDP) is set to open after the next restart. On networks you marked as home, other computers can then try to connect to it. Nizho can't tell which app uses it.".into()),
+            Block::Text("Keep it if you or an app you use set that. To close it, use the app or command that set that.".into()),
             Block::Buttons(vec![(Action::KeepOpen, "Keep open".into(), true), (Action::ShowActivity, "Show activity".into(), false)]),
-            Block::Small(PASSWORD.into()),
             Block::Section("Port 9000 (UDP)".into(), vec![Line::new("Open on", "Networks marked as home"), Line::new("Open for", "From the next restart"), Line::new("Where it was set", "Outside Nizho Settings")])]);
         let state = DashboardState { firewall: false, settings: vec![waits("9000/udp", "no"), open_port("8080/tcp", "away", "yes", "no")], ..all_good() };
         assert_eq!(asked_about(&state), (vec!["8080/tcp away".into()], true));
         let m = page(true, vec![waits("9000/udp", "yes")]);
         assert_eq!(m.body[..3], [
-            Block::Text("Port 9000 (UDP) is set to open after the next restart, and you kept that. On networks you marked as home, other computers can then try to connect to it. Nizho can't tell which app uses it.".into()),
-            Block::Text("To go back to the default, use the app or command that set that.".into()),
+            Block::Text("Port 9000 (UDP) is set to open after the next restart; you kept that. On networks you marked as home, other computers can then try to connect to it. Nizho can't tell which app uses it.".into()),
+            Block::Text("Undo it with the app or command that set it.".into()),
             now(vec![Line::new("After the next restart", "Port 9000 (UDP) is open"), Line::new("Nizho's default", "Port 9000 (UDP) is closed"), Line::new("Where it was set", "Outside Nizho Settings, then kept here"), Line::new("Open on", "Networks marked as home"), Line::new("Open for", "From the next restart")])]);
         let all = texts(&page(true, vec![waits("9000/udp", "yes"), open_port("8080/tcp", "away", "yes", "yes")]));
-        assert!(all.contains("Port 8080 (TCP) is open, and you kept it open.") && all.contains("Port 9000 (UDP) is set to open after the next restart, and you kept that."), "{all}");
+        assert!(all.contains("You kept port 8080 (TCP) open.") && all.contains("Port 9000 (UDP) is set to open after the next restart; you kept that."), "{all}");
         // Something else is wrong too: nothing is said about the other connections.
         let mut port = open_port("8080/tcp", "away", "no", "no");
         port.insert("rest".into(), "unknown".into());
@@ -1863,7 +1836,6 @@ mod tests {
     fn what_nizho_keeps_is_said_as_it_is() {
         let words = |key: &str| texts(&model(&known(Some(all_good())), key, NOW));
         assert!(words("hostname").contains("Nizho keeps the name you give this computer"));
-        assert!(words("dns").contains("A DNS server set for one network is used only while that network carries the traffic and its automatic DNS is off. It then also gets the names used over a second network."));
     }
 
     #[test]
@@ -1911,10 +1883,10 @@ mod tests {
     fn a_firewall_that_needs_attention_does_not_promise_that_reapply_helps() {
         let unconfirmed = known(Some(DashboardState { firewall: false, hostname_privacy: false, ..all_good() }));
         let all = texts(&model(&unconfirmed, "firewall", NOW));
-        assert!(all.contains("Nizho could not confirm the firewall's rules. One reason can be a port opened with another program. Nizho can leave such a port open, and Re-apply settings may not close it."), "{all}");
-        assert!(!all.contains("Try Re-apply settings below"), "{all}");
+        assert!(all.contains("Nizho could not confirm the firewall's rules. Another program may have opened a port; Re-apply settings may not close it."), "{all}");
+        assert!(!all.contains("Try Re-apply settings."), "{all}");
         // The other settings keep theirs.
-        assert!(texts(&model(&unconfirmed, "hostname", NOW)).contains("Try Re-apply settings below"));
+        assert!(texts(&model(&unconfirmed, "hostname", NOW)).contains("Try Re-apply settings."));
     }
 
     #[test]
@@ -1932,7 +1904,7 @@ mod tests {
         }
         let all = texts(&model(&known(Some(DashboardState { transfer_port: true, ..all_good() })), "firewall", NOW));
         assert!(all.contains("Rejected, except one port that Phone Transfer has open now"), "{all}");
-        assert!(all.contains("while they are on, and one port that Phone Transfer has open now."), "{all}");
+        assert!(all.contains("Rejects connections from other computers, except one port that Phone Transfer has open now."), "{all}");
         assert!(!texts(&model(&known(Some(all_good())), "firewall", NOW)).contains("Phone Transfer has open"));
     }
 

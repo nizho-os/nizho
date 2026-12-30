@@ -39,10 +39,13 @@ over your home network. If you say yes, phones can connect only on networks you 
 On other networks the ports stay closed, but other devices there can still see that this computer runs KDE Connect. \
 You mark your home network, or change this, in Settings, Wi-Fi.";
 
+/// The words of Settings, and where to change it: here is no switch for it.
+const PRIVATE_ADDRESS: &str = "On Wi-Fi, a made-up hardware address for each network name, the same each time you return. On a cable, one for each saved connection, usually shared by every cable network. You can choose the real one in Settings.";
+
 /// The six lines of the privacy page: name and what the setting does, in the order of its rows.
 const PRIVACY_LINES: [(&str, &str); 6] = [
     ("Encrypted DNS", "Nizho starts with encrypted system DNS lookups. A server you set for a network in place of its automatic one is used even when it isn't encrypted."),
-    ("Private network address", nizho_shell_common::PRIVATE_ADDRESS_WORDS),
+    ("Private network address", PRIVATE_ADDRESS),
     ("Computer name", nizho_shell_common::COMPUTER_NAME_WORDS),
     ("Temporary IPv6 addresses", "Uses temporary IPv6 addresses that change over time."),
     ("Sandboxed browser", "Opens Firefox in a sandbox. Of your files it sees only Downloads, its own folder, and files you have picked in the file dialog."),
@@ -1987,7 +1990,7 @@ mod firewall_tests {
     fn the_firewall_line_names_the_open_port_of_a_transfer() {
         assert_eq!(super::firewall_words(false), nizho_shell_common::FIREWALL_WORDS);
         let open = super::firewall_words(true);
-        assert!(open.contains(" while they are on, and one port that Phone Transfer has open now. "), "{open}");
+        assert!(open.starts_with("Rejects connections from other computers, except one port that Phone Transfer has open now. At home"), "{open}");
     }
 }
 
@@ -2046,11 +2049,16 @@ mod scroll_tests {
 #[cfg(test)]
 mod privacy_words_tests {
     #[test]
+    fn the_address_is_told_as_settings_tells_it_and_where_the_real_one_is_chosen() {
+        assert_eq!(super::PRIVATE_ADDRESS, format!("{} You can choose the real one in Settings.", nizho_shell_common::PRIVATE_ADDRESS_WORDS));
+    }
+
+    #[test]
     fn the_name_and_the_firewall_are_told_as_settings_tells_them() {
         let words = |name: &str| super::PRIVACY_LINES.iter().find(|l| l.0 == name).unwrap().1;
         assert_eq!(words("Computer name"), "Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.");
         let firewall = words("Firewall");
-        assert!(firewall.contains("except phone linking and remote login at home while they are on."), "{firewall}");
+        assert!(firewall.contains("At home it lets in phone linking and remote login while they are on"), "{firewall}");
         assert!(firewall.contains("A port opened with another program can stay open."), "{firewall}");
     }
 }

@@ -50,13 +50,13 @@ pub fn plain_name(text: &str) -> Option<String> {
 }
 
 /// What "Private network address" does, in the words setup, the dashboard and Settings share.
-pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address for each network name, the same one each time you return to it. On a cable, a made-up address kept for each saved cable connection, usually one for every cable network. You can choose the real one in Settings.";
+pub const PRIVATE_ADDRESS_WORDS: &str = "On Wi-Fi, a made-up hardware address for each network name, the same each time you return. On a cable, one for each saved connection, usually shared by every cable network.";
 
 /// The same for "Computer name".
 pub const COMPUTER_NAME_WORDS: &str = "Nizho keeps the name you give this computer, and leaves it out when it asks a network for an address.";
 
 /// The same for "Firewall". Said through `send_port::rejects`.
-pub const FIREWALL_WORDS: &str = "Rejects connections other computers try to open to this one, except phone linking and remote login at home while they are on. A port opened with another program can stay open. At home it also lets in the messages by which printers and other devices are found.";
+pub const FIREWALL_WORDS: &str = "Rejects connections from other computers. At home it lets in phone linking and remote login while they are on, and the messages by which printers and other devices are found. A port opened with another program can stay open.";
 
 #[cfg(test)]
 mod plain_text_tests {

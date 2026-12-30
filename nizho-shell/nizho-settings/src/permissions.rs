@@ -152,7 +152,7 @@ impl Permissions {
                     Ok((applied, app)) => {
                         known.said = Some(match (applied, &app.permissions) {
                             (_, None) => "Could not check what changed. Open this page again to retry.".into(),
-                            (Ok(()), _) => "Saved. Restart the app to apply changes.".into(),
+                            (Ok(()), _) => "Saved. Restart the app to apply it.".into(),
                             (Err(_), _) => "Change failed. The switches show what Flatpak reports now.".into(),
                         });
                         if let Some(Ok(apps)) = &mut known.apps {
@@ -179,7 +179,7 @@ impl Permissions {
             None => root.append(&parts::paragraph("Reading the installed apps.", "t-text")),
             Some(Err(_)) => root.append(&parts::paragraph("Could not read installed apps. Check that Flatpak is available.", "t-warn")),
             Some(Ok(apps)) if apps.is_empty() => {
-                root.append(&parts::paragraph("No apps from App Library yet. Apps you install appear here, with what each one is allowed to use.", "t-text"));
+                root.append(&parts::paragraph("No apps from App Library yet.", "t-text"));
             }
             Some(Ok(apps)) => match known.open.as_ref().and_then(|id| apps.iter().find(|a| &a.id == id)) {
                 Some(app) => self.one(app, known.busy, known.said.as_deref()),
@@ -229,7 +229,7 @@ impl Permissions {
             parts::custom(holder, 56)
         }).collect();
         self.inner.root.append(&parts::section("Apps", facts));
-        self.inner.root.append(&parts::paragraph("Shows what each app is allowed to use, not what it has done.", "t-small"));
+        self.inner.root.append(&parts::paragraph("What each app is allowed to use, not what it has done.", "t-small"));
     }
 
     fn one(&self, app: &App, busy: bool, said: Option<&str>) {
@@ -279,7 +279,7 @@ impl Permissions {
             }
         });
         root.append(&reset);
-        root.append(&parts::paragraph("Changes apply when the app is restarted. Portals and broader grants can provide additional access.", "t-small"));
+        root.append(&parts::paragraph("Changes apply when the app restarts. Portals and broader grants can give an app more.", "t-small"));
     }
 }
 
