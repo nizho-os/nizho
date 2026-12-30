@@ -13,9 +13,8 @@ use crate::paged::{Content, Mode, Paged};
 use crate::parts::{self, Kind};
 use crate::{backup, restore_browser};
 
-const NOT_SET_UP: &str = "Nizho can save your files, encrypted, to a folder on an external drive.";
-const OLDER: &str = " It keeps older copies, so you can get back something you deleted.";
-const EXACT: &str = "For someone who helps you. It can contain names of your files.";
+const NOT_SET_UP: &str = "Nizho can save your files, encrypted, to an external drive.";
+const EXACT: &str = "It can contain names of your files.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Busy {
@@ -161,7 +160,7 @@ impl Page {
         let drive = status.as_ref().and_then(|s| backup::drive_line(s, crate::restore_browser::today()));
         let how = how_it_works(configured, drive, wide).upcast::<gtk4::Widget>();
         let waits = parts::facts("When a backup waits or is skipped", &[
-            ("Drive not connected", "That day’s backup is skipped".to_string()),
+            ("Drive not connected", "Skipped that day".to_string()),
             ("Battery at 20% or less", "Waits for the charger".to_string()),
             ("Meeting mode on", "Waits until you turn it off".to_string()),
         ], &[], 176, wide).upcast::<gtk4::Widget>();
@@ -190,11 +189,11 @@ impl Page {
         }
 
         let (mut title, mut sub) = match status {
-            None => ("Checking…".to_string(), "Encrypted, on the drive you choose.".to_string()),
+            None => ("Checking…".to_string(), String::new()),
             Some(s) => backup::headline(s),
         };
         if status.is_some_and(|s| s.readable && !s.configured) {
-            sub = if notices.is_empty() { format!("{NOT_SET_UP}{OLDER}") } else { NOT_SET_UP.into() };
+            sub = NOT_SET_UP.into();
         }
         match busy {
             Some(Busy::SettingUp) => sub = "Setting up…".into(),
@@ -221,7 +220,9 @@ impl Page {
             first.append(&button);
         }
         words.append(&first);
-        words.append(&parts::paragraph(&sub, "pg-help"));
+        if !sub.is_empty() {
+            words.append(&parts::paragraph(&sub, "pg-help"));
+        }
         head.append(&words);
 
         let top = gtk4::Box::new(Orientation::Vertical, 0);
@@ -263,7 +264,7 @@ impl Page {
         button.set_valign(Align::Center);
         button.set_sensitive(busy.is_none());
         if key == "k:choose" {
-            button.set_tooltip_text(Some("Pick a folder on an external drive. It cannot be inside your home folder."));
+            button.set_tooltip_text(Some("Pick a folder on an external drive, not in your home folder."));
         }
         let weak = weak.clone();
         button.connect_clicked(move |_| {
@@ -413,7 +414,7 @@ impl Page {
         let d = adw::MessageDialog::new(
             Some(&self.window),
             Some("Get a file back"),
-            Some("Type the file or folder as it appears in your home folder. You will choose where the older copy goes."),
+            Some("Type a file or folder, for example Documents/report.odt. Next you choose where the older copy goes."),
         );
         d.set_extra_child(Some(&entry));
         d.add_response("cancel", "Cancel");
@@ -426,7 +427,7 @@ impl Page {
         }
         let path = entry.text().to_string();
         if !backup::valid_restore_path(&path) {
-            let text = "Write the file or folder as it appears in your home folder, for example Documents/report.odt.".into();
+            let text = "The path starts in your home folder, for example Documents/report.odt.".into();
             self.note.replace(Some(Note { title: "That path cannot be used", text }));
             self.redraw();
             return None;
@@ -468,7 +469,7 @@ fn secret(text: &str) -> gtk4::gdk::ContentProvider {
     ContentProvider::new_union(&[ContentProvider::for_value(&text.to_value()), mark])
 }
 
-const KEY_FACT: &str = "Keep a copy somewhere other than this computer. If this computer is lost and you do not have the key, the backup cannot be opened.";
+const KEY_FACT: &str = "Keep a copy away from this computer. Without the key, nobody can open the backup if this computer is lost.";
 
 fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Box {
     let mut list: Vec<_> = drive.map(|d| ("Backup drive", d)).into_iter().collect();
@@ -478,7 +479,7 @@ fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Bo
         ("Recovery key", KEY_FACT.to_string()),
     ]);
     if !configured {
-        list.push(("Which drive", "An external one. Nizho makes a folder named nizho\u{2011}backup in the place you choose. It cannot be inside your home folder.".to_string()));
+        list.push(("Which drive", "An external one, not inside your home folder. Nizho makes a folder named nizho\u{2011}backup on it.".to_string()));
     }
     list.push(("Fire and theft", "A drive kept next to this computer does not protect against either.".to_string()));
     parts::facts("How it works", &list, &[], 129, wide)
@@ -487,12 +488,12 @@ fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Bo
 fn what_is_saved(wide: bool) -> gtk4::Box {
     let list = [
         ("Files", "Your home folder, with the settings of your apps"),
-        ("Each backup", "Shows all files as they were then. Only what changed takes new space."),
+        ("Each backup", "All files as they were then. Only changes take new space."),
         ("Left out", "Caches, thumbnails and the trash"),
-        ("", "Folders named node_modules, which developer tools can download again"),
-        ("", "Other drives that are opened inside your home folder"),
+        ("", "Folders named node_modules (developer packages, can be downloaded again)"),
+        ("", "Other drives opened inside your home folder"),
         ("", "The recovery key itself"),
-        ("", "The system. Updates keep the previous version for that."),
+        ("", "The system"),
     ].map(|(name, value)| (name, value.to_string()));
     parts::facts("What is saved", &list, &[], 98, wide)
 }
@@ -501,9 +502,7 @@ fn recovery_key_dialog(window: &adw::ApplicationWindow, key: &str, folder: &str)
     let d = adw::MessageDialog::new(
         Some(window),
         Some("Save your recovery key"),
-        Some("Write this key down or keep a copy somewhere other than this computer. If this computer is lost \
-              and you do not have the key, the backup cannot be opened.\n\nSettings does not show it again later. A copy stays on \
-              this computer, in .config/nizho/backup.key in your home folder."),
+        Some("Keep a copy away from this computer. Without the key, nobody can open the backup if this computer is lost.\n\nSettings does not show it again. A copy stays here in .config/nizho/backup.key in your home folder."),
     );
     let k = gtk4::Label::new(Some(key));
     k.add_css_class("pg-mono");
@@ -581,8 +580,7 @@ async fn ask_backup_key(window: &adw::ApplicationWindow, wrong: bool) -> Option<
         Some(if wrong {
             "That key does not open this backup. Check it and try again."
         } else {
-            "Type its recovery key to open it. Opening changes nothing on the drive. After that, new backups are added to it.\n\n\
-             No key? Cancel, make a new folder on the drive and choose that one."
+            "Type its recovery key to open it. New backups are then added to it.\n\nNo key? Cancel, make a new folder on the drive and choose that one."
         }),
     );
     d.set_extra_child(Some(&entry));
@@ -603,8 +601,7 @@ fn ask_unlock(window: &adw::ApplicationWindow) -> adw::MessageDialog {
     let d = adw::MessageDialog::new(
         Some(window),
         Some("Is another computer using this drive now?"),
-        Some("If one is making a backup on it, press Cancel and wait until it is finished. Without its lock that backup could be damaged.\n\n\
-              If none is, the lock can be removed. No saved files are removed."),
+        Some("If one is making a backup, cancel and wait until it is finished: without its lock that backup could be damaged.\n\nIf none is, remove the lock. No saved files are removed."),
     );
     d.add_response("cancel", "Cancel");
     d.add_response("remove", "Remove the lock");
@@ -648,13 +645,13 @@ mod tests {
         assert!(copied.contain_mime_type("x-kde-passwordManagerHint"), "the clipboard history would keep it: {copied}");
         let body = dialog.body();
         assert!(!body.contains("only now"), "{body}");
-        assert!(body.contains("A copy stays on this computer, in .config/nizho/backup.key"), "{body}");
+        assert!(body.contains("A copy stays here in .config/nizho/backup.key in your home folder."), "{body}");
         window.destroy();
     }
 
     #[test]
     fn the_key_is_not_said_to_be_shown_only_once() {
         assert!(!KEY_FACT.contains("Shown once"));
-        assert!(KEY_FACT.starts_with("Keep a copy somewhere other than this computer."));
+        assert!(KEY_FACT.starts_with("Keep a copy away from this computer."));
     }
 }

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 /// How many older copies nizho-backup keeps, in words. Must match KEEP in backup/nizho-backup
 /// (--keep-daily 7 --keep-weekly 4 --keep-monthly 6); a test reads that file to check.
-pub const KEEP_TEXT: &str = "One a day for the last 7 days, one a week for 4 weeks, one a month for 6 months";
+pub const KEEP_TEXT: &str = "7 daily, 4 weekly and 6 monthly";
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -232,7 +232,7 @@ fn explain(stderr: &str) -> Trouble {
     let (detail, last) = said.rsplit_once('\n').unwrap_or(("", said));
     match last.strip_prefix("nizho-backup: ") {
         Some(text) => Trouble { text: text.trim().into(), detail: detail.trim().into(), code: 0 },
-        None => Trouble { text: "The backup did not finish. The reason is not known to Nizho.".into(), detail: said.into(), code: 0 },
+        None => Trouble { text: "The backup did not finish, and Nizho does not know why.".into(), detail: said.into(), code: 0 },
     }
 }
 
@@ -269,12 +269,11 @@ pub fn detail(s: &Status) -> &str {
         rest
     } else if s.text == MISSING {
         "The nizho-backup program could not be run."
-    } else if !s.readable {
-        "Nothing can be set up until the status can be read."
-    } else if s.configured {
+    } else if s.readable && s.configured {
         "Encrypted, on the drive you chose."
     } else {
-        "Encrypted, on a drive you choose."
+        // What the page says of a computer without backups stands in backup_page.rs.
+        ""
     }
 }
 
@@ -293,8 +292,6 @@ pub fn headline(s: &Status) -> (String, String) {
         detail(s).to_string()
     } else if first.starts_with("No backup from this computer") {
         "The drive holds earlier copies.".to_string()
-    } else if first == "No backup has finished yet" && s.connected {
-        format!("{} Press Back up now to make the first one.", detail(s))
     } else {
         detail(s).to_string()
     };
@@ -367,8 +364,7 @@ pub fn open(folder: &Path, key: &str) -> Result<(), Trouble> {
 }
 
 /// The tool writes the key into this file before it says anything, so the key is not lost.
-const KEY_NOT_SHOWN: &str = "Backups are set up, but the recovery key could not be shown. Copy the file \
-    .config/nizho/backup.key in your home folder to a place other than this computer.";
+const KEY_NOT_SHOWN: &str = "Backups are set up, but the recovery key could not be shown. Copy .config/nizho/backup.key from your home folder to a place away from this computer.";
 
 /// The recovery key is the indented line after the "Recovery key" line.
 pub fn parse_recovery_key(stdout: &str) -> Option<String> {
@@ -404,7 +400,7 @@ pub fn valid_restore_path(p: &str) -> bool {
 /// refuses a folder that is not empty, so the items cannot be restored one call at a time).
 pub fn restore(paths: &[&str], target: &Path, snapshot: Option<&str>) -> Result<String, String> {
     if paths.is_empty() || !paths.iter().all(|p| valid_restore_path(p)) {
-        return Err("Write the file or folder as it appears in your home folder, for example Documents/report.odt.".into());
+        return Err("The path starts in your home folder, for example Documents/report.odt.".into());
     }
     let t = target.to_string_lossy().into_owned();
     let mut args = vec!["restore", "--to", &t];
@@ -712,7 +708,7 @@ mod tests {
                    Trouble { text: "The backup drive is full.".into(), detail: "Fatal: a\nb".into(), code: 0 });
         for odd in ["", "Traceback (most recent call last):\nValueError: x", "nizho-backup now: error: unknown option"] {
             let t = explain(odd);
-            assert_eq!(t.text, "The backup did not finish. The reason is not known to Nizho.");
+            assert_eq!(t.text, "The backup did not finish, and Nizho does not know why.");
             assert_eq!(t.detail, odd);
         }
     }
@@ -946,6 +942,6 @@ mod tests {
             .expect("backup/nizho-backup");
         let line = tool.lines().find(|l| l.starts_with("KEEP = ")).expect("KEEP line");
         assert_eq!(line, r#"KEEP = ["--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6"]"#);
-        assert!(KEEP_TEXT.contains("7 days") && KEEP_TEXT.contains("4 weeks") && KEEP_TEXT.contains("6 months"));
+        assert!(KEEP_TEXT.contains("7 daily") && KEEP_TEXT.contains("4 weekly") && KEEP_TEXT.contains("6 monthly"));
     }
 }

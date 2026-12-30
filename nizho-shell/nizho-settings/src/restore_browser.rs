@@ -155,7 +155,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
     body.set_margin_top(24);
     body.set_margin_bottom(20);
     let title = crate::parts::heading("Get a file back", "t-name");
-    let about = crate::parts::paragraph("Tick what you want. Next you choose an empty folder for the older copies. Your current files are not changed.", "pg-lo");
+    let about = crate::parts::paragraph("Next you choose an empty folder for the older copies. Your current files are not changed.", "pg-lo");
     body.append(&title);
     body.append(&about);
     body.append(&top);
@@ -327,7 +327,7 @@ pub fn open(parent: &adw::ApplicationWindow, done: impl Fn(Pick) + 'static) {
                 .unwrap_or_else(|_| Err("The list of backups did not load.".into()));
             match res {
                 Err(e) => show_message(&e),
-                Ok(s) if s.is_empty() => show_message("There are no backups yet. Back up now first."),
+                Ok(s) if s.is_empty() => show_message("There are no backups yet."),
                 Ok(s) => {
                     let now = today();
                     let labels: Vec<String> = s.iter().map(|x| backup::snap_label(x, now)).collect();
