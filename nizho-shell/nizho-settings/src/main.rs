@@ -103,12 +103,45 @@ const PAGES: &[Page] = &[
     Page { name: "Advanced", icon: "nizho-sliders-horizontal-symbolic", keywords: "ssh remote login keys system image bootc logs tpm troubleshooting", group_start: false },
 ];
 
+/// What the pages keep closed: the row that opens it, and words people type that stand only behind it.
+const FOLDED: &[(&str, &str, &str)] = &[
+    ("Bluetooth", "To add a device", ""),
+    ("Bluetooth", "If a device does not connect", "charged nearby"),
+    ("Sound", "If you hear nothing", "silent"),
+    ("Sound", "If others can’t hear you", "quiet"),
+    ("Devices", "Which swipes follow your hand", ""),
+    ("Appearance", "Where Light and Dark do not reach", "login administrator"),
+    ("Appearance", "When the screen saver stays away", "video"),
+    ("Privacy", "How it is checked", "minute"),
+    ("Privacy", "If a network blocks it", "unencrypted hotel"),
+    ("Privacy", "If it changes", ""),
+    ("Privacy", "What gets recorded", "history"),
+    ("Privacy", "When a change takes effect", ""),
+    ("Privacy", "If one is not in place", ""),
+    ("Meeting mode", "What waits, and how long", "upkeep"),
+    ("Meeting mode", "What stays on", ""),
+    ("Meeting mode", "When it ends", ""),
+    ("Updates", "How an update goes", "signature metered background"),
+    ("Updates", "Which app updates wait", "metered"),
+    ("Battery", "About these readings", "sensor"),
+    ("General", "About these readings", "sensors instability estimate"),
+    ("General", "When your password is still asked", "wallet"),
+];
+
+/// A search of four letters or more also finds what a page keeps closed: a part of the row's name, or one of its words.
+fn folded_matches(page: &str, query: &str) -> bool {
+    let query = query.replace('\'', "’");
+    query.chars().count() > 3 && FOLDED.iter().any(|(on, title, words)| *on == page
+        && (title.to_lowercase().contains(&query) || words.split(' ').any(|w| w.starts_with(&query))))
+}
+
 /// Does a (lower-case, trimmed) search match this page? Every word of it has to be in the page's name
 /// or in one of its keywords, so "time zone" and "default apps" find their page. One or two letters
 /// count only at the start of a keyword, or "wi" would find "swipe". Empty matches all.
 fn page_matches(page: &Page, query: &str) -> bool {
     let name = page.name.to_lowercase();
     name.contains(query)
+        || folded_matches(page.name, query)
         || query.split_whitespace().all(|w| name.contains(w) || page.keywords.split_whitespace().any(|k| k.starts_with(w) || (w.chars().count() > 2 && k.contains(w))))
 }
 
@@ -2784,6 +2817,43 @@ mod sidebar_tests {
         assert_eq!(hits("report problem"), ["General"]);
         assert_eq!(hits("help"), ["Desktop", "General"]); // Desktop has "helpers"
         assert!(hits("zzzz").is_empty());
+    }
+
+    #[test]
+    fn what_a_page_keeps_closed_is_found_too() {
+        for (typed, page) in [("if you hear nothing", "Sound"), ("others can't hear", "Sound"), ("password is still asked", "General"), ("does not connect", "Bluetooth"),
+                              ("blocks it", "Privacy"), ("recorded", "Privacy"), ("follow your hand", "Devices"), ("screen saver stays", "Appearance"),
+                              ("waits", "Meeting mode"), ("signature", "Updates"), ("app updates wait", "Updates"), ("instability", "General")] {
+            assert_eq!(hits(typed), [page], "{typed}");
+        }
+        assert_eq!(hits("readings"), ["Battery", "General"]);
+        assert_eq!(hits("whe"), ["Desktop"], "three letters of a small word find no closed row: only the wheel");
+    }
+
+    /// The list follows the pages: each name in it stands in the code of its page, and each row that opens is in the list.
+    #[test]
+    fn the_list_of_what_is_closed_is_the_pages_own() {
+        let code = |text: &'static str| text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+        // Of this file only the two pages, not the list itself.
+        let own = |name: &str| include_str!("main.rs").split(&format!("\nfn {name}(")).nth(1).unwrap().split("\n}\n").next().unwrap();
+        let sources = [("Bluetooth", code(include_str!("bluetooth.rs"))), ("Sound", code(include_str!("sound.rs"))), ("Devices", code(include_str!("touchpad.rs"))),
+            ("Appearance", code(include_str!("screen_saver.rs"))), ("Appearance", own("page_appearance")),
+            ("Privacy", code(include_str!("privacy.rs"))), ("Meeting mode", code(include_str!("more.rs"))), ("Updates", code(include_str!("more.rs"))),
+            ("Updates", code(include_str!("app_update.rs"))), ("Battery", own("battery_now")),
+            ("General", code(include_str!("more.rs"))), ("General", code(include_str!("general_page.rs")))];
+        for (page, title, words) in FOLDED {
+            assert!(sources.iter().any(|(on, text)| on == page && text.contains(&format!("\"{title}\""))), "{page}: {title}");
+            assert_eq!(*words, words.to_lowercase());
+        }
+        for (page, text) in sources {
+            for call in ["folded(\"", "folded_plain(\""] {
+                for piece in text.split(call).skip(1) {
+                    let line = piece.lines().next().unwrap();
+                    let names: Vec<_> = line.split('"').filter(|w| w.starts_with(|c: char| c.is_uppercase())).collect();
+                    assert!(names.is_empty() || names.iter().any(|n| FOLDED.iter().any(|(on, title, _)| *on == page && title == n)), "{page}: {line}");
+                }
+            }
+        }
     }
 
     #[test]
