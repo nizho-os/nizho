@@ -184,6 +184,7 @@ on:
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-discover-notifier.py"
       - "scripts/test-quiet-units.py"
+      - "scripts/test-crash-pickup.py"
       - "scripts/test-no-airplay.py"
       - "system/pipewire-no-airplay.conf"
       - "scripts/test-shell-run.py"
@@ -499,6 +500,7 @@ on:
       - "scripts/test-kalendarac-if-used.py"
       - "scripts/test-discover-notifier.py"
       - "scripts/test-quiet-units.py"
+      - "scripts/test-crash-pickup.py"
       - "scripts/test-no-airplay.py"
       - "system/pipewire-no-airplay.conf"
       - "scripts/test-shell-run.py"
@@ -816,6 +818,8 @@ jobs:
         run: shellcheck system/nizho-shell-run && bash -n system/nizho-shell-run && python3 -I scripts/test-shell-run.py
       - name: Test the crash-dump limits and that the image installs them
         run: python3 -I scripts/test-coredump-limits.py
+      - name: Test that old crashes are read again only while one waits to be shown
+        run: python3 -I scripts/test-crash-pickup.py
       - name: Test that the computer's name is not sent in address requests
         run: python3 -I scripts/test-dhcp-hostname.py
       - name: Test that the DHCPv6 identifier follows the card's address

@@ -282,6 +282,8 @@ COPY system/nizho-shell-run /usr/libexec/nizho-shell-run
 # Second line only: a ceiling on plasmashell, so a fault there ends in a restart of the bar and not in a
 # full machine (system/systemd/plasmashell/50-nizho-memory.conf).
 COPY system/systemd/plasmashell/50-nizho-memory.conf /usr/lib/systemd/user/plasma-plasmashell.service.d/50-nizho-memory.conf
+# Old crashes are not read again at every sign-in; one that still waits to be shown is (the file says more).
+COPY system/systemd/drkonqi-pickup/50-nizho-waiting-only.conf /usr/lib/systemd/user/drkonqi-coredump-pickup.service.d/50-nizho-waiting-only.conf
 # Plasma sources this before KWin starts: no on-screen keyboard process without a touchscreen,
 # unless the user turned it on (Virtual Keyboard in System Settings). Stays installed.
 COPY system/plasma-env/nizho-virtual-keyboard.sh /etc/xdg/plasma-workspace/env/nizho-virtual-keyboard.sh
