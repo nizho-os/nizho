@@ -183,14 +183,6 @@ fn each_outcome_has_its_own_words() {
 }
 
 #[test]
-fn only_web_addresses_are_opened() {
-    assert_eq!(sign_in_uri("http://fedoraproject.org/static/hotspot.txt").as_deref(), Some("http://fedoraproject.org/static/hotspot.txt"));
-    for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "--help", "http://a b", "https://a\n"] {
-        assert!(sign_in_uri(bad).is_none(), "{bad:?}");
-    }
-}
-
-#[test]
 fn signal_words_follow_the_bar_bands() {
     assert_eq!(signal_words(100), "Signal strength: excellent");
     assert_eq!(signal_words(75), "Signal strength: excellent");
@@ -857,7 +849,7 @@ fn listing_joining_saving_and_forgetting_against_a_fake() {
     assert_eq!(nm.join(b"Test Portal", Security::Open, &Secret::None, false, None), Outcome::Connected);
     assert_eq!(nm.check_connectivity(), Some(true));
     assert!(nm.list().unwrap().unwrap().portal);
-    assert_eq!(nm.sign_in_page().as_deref(), Some("http://check.example/hotspot.txt"));
+    assert_eq!(nm.sign_in_page(), "http://check.example/hotspot.txt");
     assert_eq!(nm.join(b"Test Weak", Security::Psk, &pw("right-pass"), false, None), Outcome::Failed);
     let mut college = peap("example.edu", None);
     assert_eq!(nm.join(b"Test College", Security::Enterprise, &Secret::Enterprise(college.clone()), false, None), Outcome::Failed);

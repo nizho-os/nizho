@@ -59,6 +59,11 @@ Four smaller things belong here:
 - **When:** when a network connects, and then every 5 minutes. Until the internet is found it asks more often: the wait starts
   at one second and doubles up to 5 minutes. IPv4 and IPv6 are checked separately. Nizho's own Wi-Fi windows ask for a check too.
 - **Sent:** a request for that small file. Anyone on the same network can read it.
+- **The button "Open sign-in page"** opens `http://example.org` in your browser, also **not encrypted**, and only when you
+  press it. The network answers with its sign-in page; without one the page comes from the servers of IANA, who run that
+  address. It is not Fedora's address: while Firefox's built-in list of sites that are only opened encrypted is current, that
+  address is on it, so a sign-in page may not appear there (read in Firefox's source, not tried in Nizho). If you set another check address in NetworkManager that starts with `http://`,
+  the button opens that one.
 - **Turn off:** make the file `/etc/NetworkManager/conf.d/90-no-check.conf` with the two lines `[connectivity]` and
   `enabled=false`, then run `sudo systemctl reload NetworkManager`. Nizho can then no longer tell you about the
   sign-in page of a hotel or a café.

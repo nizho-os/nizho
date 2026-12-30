@@ -169,11 +169,9 @@ impl Backend for System {
         home::set_real_address(uuid, if wired { "ethernet" } else { "wifi" }, real).map_err(Into::into)
     }
     fn open_sign_in(&self) -> bool {
-        Nm::system().sign_in_page().is_some_and(|page| {
-            std::process::Command::new("xdg-open").arg(page).spawn()
-                .map(|mut child| { std::thread::spawn(move || child.wait()); })
-                .is_ok()
-        })
+        std::process::Command::new("xdg-open").arg(Nm::system().sign_in_page()).spawn()
+            .map(|mut child| { std::thread::spawn(move || child.wait()); })
+            .is_ok()
     }
     fn open_network_window(&self, uuid: &str) -> bool {
         // Plasma's network window, with this network chosen in it.
@@ -1429,7 +1427,7 @@ impl Wifi {
         let button = self.button("Open sign-in page", Kind::Ink, "signin", true, |page| {
             let backend = page.inner.backend.clone();
             page.act("Opening the sign-in page", move || {
-                backend.open_sign_in().then_some(()).ok_or_else(|| "Couldn't open the sign-in page. Visit any web page in your browser.".into())
+                backend.open_sign_in().then_some(()).ok_or_else(|| nizho_shell_common::dns_pause::NO_BROWSER.into())
             });
         });
         button.upcast()

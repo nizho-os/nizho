@@ -16,8 +16,8 @@ use nizho_shell_common::DnsStatus;
 use privacy::{
     browser_active, check_is_fresh, choice_notice, told_until, dns_active, dns_offline, dns_paused, dns_unreachable, dns_user_off, dns_vpn,
     drifts_since, level, parse_log, DNS_OFFLINE_TEXT, DNS_UNREACHABLE_TEXT,
-    device_is_full, offer_now, portal_action, portal_offer, reapply_args, sign_in_uri, Enforcement, Event, Level, Notification, Notifier,
-    ACTION_PAUSE,
+    device_is_full, offer_now, portal_action, portal_failure, portal_offer, reapply_args, Enforcement, Event, Level, Notification,
+    Notifier, PortalFailure, ACTION_PAUSE,
 };
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -221,8 +221,8 @@ async fn send_notification(p: &NotificationsProxy<'_>, n: &Notification, open: &
 // ── sign-in pages (captive portals) ──────────────────────────────────────────
 //
 // NetworkManager reports Connectivity PORTAL (2) when a network answers its
-// check with a sign-in page. The tray then offers, once per activation, to use
-// the network's own DNS until the sign-in is done. It changes only the running
+// check with a sign-in page. The tray then offers, once per activation, to open
+// that page, with the network's own DNS until the sign-in is done. It changes only the running
 // connection (`nmcli device modify`) and puts it back with `nmcli device
 // reapply` when Connectivity is FULL (4). The decisions are in `privacy`.
 
@@ -339,7 +339,23 @@ async fn send_offer(p: &NotificationsProxy<'_>, connection: &str) -> Option<u32>
     p.notify("Nizho Privacy", 0, "network-wireless", &offer.summary, &privacy::as_text(&offer.body), &actions, hints, 0).await.ok()
 }
 
-use nizho_shell_common::dns_pause::ASKING_NAME;
+/// Opens the page in the person's browser. False when no program did. An opener that is still running after `limit`
+/// is the browser itself, or waits for it.
+async fn open_page(opener: &str, uri: &str, limit: std::time::Duration) -> bool {
+    let Ok(mut child) = tokio::process::Command::new(opener).arg(uri).stdin(std::process::Stdio::null()).spawn() else { return false };
+    match tokio::time::timeout(limit, child.wait()).await {
+        Ok(done) => done.is_ok_and(|status| status.success()),
+        Err(_) => true,
+    }
+}
+
+async fn send_failure(p: &NotificationsProxy<'_>, connection: &str, what: PortalFailure) {
+    let (title, body) = portal_failure(connection, what);
+    let hints = std::collections::HashMap::from([("urgency", zbus::zvariant::Value::U8(1))]);
+    let _ = p.notify("Nizho Privacy", 0, "network-wireless", title, &privacy::as_text(&body), &[], hints, 10_000).await;
+}
+
+use nizho_shell_common::dns_pause::{sign_in_page, since_boot, ASKING_NAME};
 
 async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
     use futures_util::StreamExt;
@@ -350,8 +366,8 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
     let Ok(bus) = zbus::fdo::DBusProxy::new(&ses).await else { return };
     let Ok(mut window) = bus.receive_name_owner_changed_with_args(&[(0, ASKING_NAME)]).await else { return };
     let Ok(asking) = zbus::names::BusName::try_from(ASKING_NAME) else { return };
-    // The offer on screen: (notification id, interface to pause).
-    let mut offer: Option<(u32, String)> = None;
+    // The offer on screen: (notification id, interface to pause, the network's name).
+    let mut offer: Option<(u32, String, String)> = None;
     // The activation the last offer was made for: one offer per activation.
     let mut offered_for: Option<String> = None;
     // An interface this tray paused. Restoring it waits for that device's own
@@ -374,23 +390,28 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                 Some(change) = changes.next() => match change.get().await { Ok(v) => new = Some(v), Err(_) => continue },
                 Some(signal) = actions.next() => {
                     let Ok(args) = signal.args() else { continue };
-                    let Some((id, iface)) = offer.clone() else { continue };
+                    let Some((id, iface, name)) = offer.clone() else { continue };
                     if args.id != id { continue }
                     offer = None;
-                    if args.action_key == ACTION_PAUSE && pause_encrypted_dns(&iface).await {
-                        (paused_iface, watch) = (Some(iface), privacy::PauseWatch::default());
-                        let uri = mgr.connectivity_check_uri().await.unwrap_or_default();
-                        if let Some(uri) = sign_in_uri(&uri) {
-                            let _ = tokio::process::Command::new("xdg-open").arg(uri).spawn();
-                        }
+                    if args.action_key != ACTION_PAUSE { continue }
+                    if !pause_encrypted_dns(&iface).await {
+                        send_failure(&np, &name, PortalFailure::Pause).await;
+                        continue
                     }
+                    (paused_iface, watch) = (Some(iface), privacy::PauseWatch::default());
+                    let page = sign_in_page(&mgr.connectivity_check_uri().await.unwrap_or_default());
+                    let np = np.clone();
+                    // The opener can take its time; what the network does meanwhile is not to wait for it.
+                    tokio::spawn(async move {
+                        if !open_page("xdg-open", &page, std::time::Duration::from_secs(10)).await { send_failure(&np, &name, PortalFailure::Page).await; }
+                    });
                     continue
                 },
                 Some(owner) = window.next() => {
                     let Ok(args) = owner.args() else { continue };
                     if args.new_owner.is_some() {
                         // The window asks now: no offer stays on screen beside it.
-                        if let Some((id, _)) = offer.take() {
+                        if let Some((id, ..)) = offer.take() {
                             let _ = np.close_notification(id).await;
                             offered_for = None;
                         }
@@ -413,7 +434,7 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                 let window_asks = bus.name_has_owner(asking.clone()).await.unwrap_or(false);
                 if offer_now(action, window_asks) {
                     if let Some(id) = send_offer(&np, &p.name).await {
-                        if let Some((old, _)) = offer.replace((id, p.iface.clone())) { let _ = np.close_notification(old).await; }
+                        if let Some((old, ..)) = offer.replace((id, p.iface.clone(), p.name.clone())) { let _ = np.close_notification(old).await; }
                         offered_for = Some(p.activation.clone());
                     }
                 }
@@ -422,7 +443,7 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
             // Drop the offer together with its notification (it has no timeout), so no dead button stays on screen.
             again &= offer.is_some();
             if !privacy::offer_stands(new, again) {
-                if let Some((id, _)) = offer.take() { let _ = np.close_notification(id).await; }
+                if let Some((id, ..)) = offer.take() { let _ = np.close_notification(id).await; }
             }
             // Every link is down: the pause ended with it.
             if new <= 1 { (paused_iface, watch) = (None, privacy::PauseWatch::default()); }
@@ -442,7 +463,7 @@ async fn portal_watch(sys: zbus::Connection, ses: zbus::Connection) {
                 }
             }
             let now = mgr.connectivity().await.unwrap_or(0);
-            if let Some(offer_again) = watch.over(&read_dns_status(&sys).await, now, std::time::Instant::now()) {
+            if let Some(offer_again) = watch.over(&read_dns_status(&sys).await, now, since_boot()) {
                 paused_iface = None;
                 if offer_again {
                     // As on the first report of the sign-in page, also when NetworkManager no longer finds it.
@@ -568,6 +589,16 @@ mod tests {
             let ms = expire_ms_for(&n);
             assert!((1_000..=15_000).contains(&ms), "has a real expiry, got {ms}");
         }
+    }
+
+    /// A browser that does not come up is noticed; an opener that stays is taken for the browser.
+    #[tokio::test]
+    async fn a_page_counts_as_opened_only_when_a_program_took_it() {
+        let limit = std::time::Duration::from_secs(10);
+        assert!(open_page("true", "http://example.org", limit).await);
+        assert!(!open_page("false", "http://example.org", limit).await);
+        assert!(!open_page("/nonexistent/opener", "http://example.org", limit).await);
+        assert!(open_page("sleep", "2", limit / 100).await);
     }
 
     #[test]

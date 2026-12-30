@@ -293,12 +293,15 @@ reason. More in [RECOVERY.md](RECOVERY.md).
 
 **You see:** Wi-Fi is connected, but no website opens.
 
-Until you have signed in, the network can see the names of the websites you look up. Afterwards Nizho goes back to
-encrypted DNS by itself. You can see that under Settings › Privacy › "Encrypted DNS".
+If you open the page from the notice, the names of the websites you look up go to the network unencrypted until the
+internet works, at most 30 minutes. Then Nizho goes back to encrypted DNS by itself. You can see that under
+Settings › Privacy › "Encrypted DNS".
+
+The top bar says "Sign-in needed" when Nizho knows of the page, and "No internet" when it only sees that nothing answers.
 
 **Try this first:**
 
-1. Look for the notice "This network needs a sign-in page" and press "Use network DNS".
+1. Look for the notice "This network needs a sign-in page" and press "Open sign-in page".
 2. If there is no notice, open Settings › Wi-Fi, choose the network and press "Open sign-in page".
 3. If still nothing comes, turn your VPN off, open Firefox and type `http://example.org`, with `http` and without an s.
    Turn the VPN on again afterwards.

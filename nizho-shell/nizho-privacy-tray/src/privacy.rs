@@ -14,7 +14,7 @@
 //!     may notify. Routine/info events never do. Notifications are rate-limited
 //!     and coalesced so warning-fatigue can't set in.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use nizho_shell_common::{BrowserSandbox, DnsStatus, SandboxStatus};
@@ -389,7 +389,7 @@ pub const CONNECTIVITY_FULL: u32 = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortalAction {
     Nothing,
-    /// Ask whether to use the network's own DNS until the sign-in is done.
+    /// Ask whether to open the sign-in page, with the network's own DNS until the sign-in is done.
     Offer,
 }
 
@@ -419,14 +419,16 @@ pub fn portal_action(new: u32, dns: &DnsStatus, primary_is_vpn: bool, activation
     }
 }
 
-/// nizhod ends a pause after 30 minutes. It starts to count a little before this program does.
-const PAUSE_RAN_OUT: Duration = Duration::from_secs(29 * 60);
+/// nizhod ends a pause after 30 minutes at most: at its last check before that. It starts to count a little before
+/// this program does.
+const PAUSE_RAN_OUT: Duration = Duration::from_secs(28 * 60);
 
 /// Follows one pause in nizhod's status, to offer it again when the sign-in page is still there after nizhod ended
 /// it: after 30 minutes, or for a VPN, and then not before that VPN is off.
 #[derive(Default)]
 pub struct PauseWatch {
-    since: Option<Instant>,
+    /// On the clock of `dns_pause::since_boot`, as nizhod counts: sleep is part of the 30 minutes.
+    since: Option<Duration>,
     vpn: bool,
     /// NetworkManager reported a sign-in page during the pause.
     page: bool,
@@ -435,7 +437,7 @@ pub struct PauseWatch {
 impl PauseWatch {
     /// One reading. None while the pause goes on, and when the status says nothing about it (a failed check).
     /// When it is over, whether to offer it again: not when the person ended it.
-    pub fn over(&mut self, dns: &DnsStatus, connectivity: u32, now: Instant) -> Option<bool> {
+    pub fn over(&mut self, dns: &DnsStatus, connectivity: u32, now: Duration) -> Option<bool> {
         match dns {
             DnsStatus::PausedForSignIn => {
                 self.since.get_or_insert(now);
@@ -446,7 +448,7 @@ impl PauseWatch {
             DnsStatus::Encrypted | DnsStatus::ServerUnreachable | DnsStatus::Offline => {
                 let since = self.since?;
                 let was = std::mem::take(self);
-                Some(was.page && connectivity != CONNECTIVITY_FULL && (was.vpn || now.duration_since(since) >= PAUSE_RAN_OUT))
+                Some(was.page && connectivity != CONNECTIVITY_FULL && (was.vpn || now.saturating_sub(since) >= PAUSE_RAN_OUT))
             }
             _ => None,
         }
@@ -489,11 +491,28 @@ pub fn portal_offer(connection: &str) -> PortalOffer {
     PortalOffer {
         summary: "This network needs a sign-in page".to_string(),
         body: format!(
-            "Use the network\u{2019}s own DNS on \u{201c}{}\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.",
+            "If you open it, the names of the sites you look up go to \u{201c}{}\u{201d} unencrypted until the internet works, at most 30 minutes.",
             shown_name(connection)
         ),
-        actions: vec![(ACTION_PAUSE, "Use network DNS"), (ACTION_DECLINE, "Not now")],
+        actions: vec![(ACTION_PAUSE, "Open sign-in page"), (ACTION_DECLINE, "Not now")],
     }
+}
+
+/// What went wrong after "Open sign-in page".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PortalFailure {
+    /// The network's own DNS could not be turned on, so the page was not tried. Connecting again brings a new offer.
+    Pause,
+    /// The network's own DNS is on, and no program opened the page.
+    Page,
+}
+
+/// The title and the words that say it.
+pub fn portal_failure(connection: &str, what: PortalFailure) -> (&'static str, String) {
+    ("The sign-in page could not be opened", match what {
+        PortalFailure::Pause => format!("Disconnect from \u{201c}{}\u{201d}, connect again and press \u{201c}Open sign-in page\u{201d} once more.", shown_name(connection)),
+        PortalFailure::Page => nizho_shell_common::dns_pause::NO_BROWSER.to_string(),
+    })
 }
 
 /// The body of a notification for the desktop, which reads `<b>`, `<img>` and `&amp;` in it as markup.
@@ -502,10 +521,11 @@ pub fn as_text(body: &str) -> String {
     body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A connection name as shown in a notification. The name is chosen by the
-/// network, so control characters are replaced and the length is bounded.
+/// A connection name as shown in a notification. The network chooses it: signs that turn the words after it around, or
+/// add a line, are left out, and the length is bounded.
 fn shown_name(name: &str) -> String {
-    let mut out: String = name.chars().take(64).map(|c| if c.is_control() { '?' } else { c }).collect();
+    let name = nizho_shell_common::plain_name(name).unwrap_or_else(|| "Unnamed network".into());
+    let mut out: String = name.chars().take(64).collect();
     if name.chars().count() > 64 { out.push_str("..."); }
     out
 }
@@ -516,12 +536,6 @@ use nizho_shell_common::dns_pause::pause_args;
 /// Arguments for `nmcli` that re-apply the saved profile to the running connection.
 pub fn reapply_args(iface: &str) -> Vec<String> {
     ["device", "reapply", iface].map(String::from).to_vec()
-}
-
-/// The sign-in check address to open, or None when there is nothing safe to open.
-pub fn sign_in_uri(connectivity_check_uri: &str) -> Option<&str> {
-    let uri = connectivity_check_uri.trim();
-    (uri.starts_with("http://") || uri.starts_with("https://")).then_some(uri)
 }
 
 #[cfg(test)]
@@ -932,8 +946,7 @@ mod tests {
 
     #[test]
     fn a_pause_that_ran_out_is_offered_again_and_one_the_person_ended_is_not() {
-        let start = Instant::now();
-        let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        let at = |minutes: u64| Duration::from_secs(90 + 60 * minutes);
         use DnsStatus::*;
         // (minute, nizhod, NetworkManager) for each reading, and what the last one gives.
         let run = |readings: &[(u64, DnsStatus, u32)]| {
@@ -947,6 +960,7 @@ mod tests {
         };
         // Just pressed: nizhod has not looked yet. Then a failed check, and the end by nizhod.
         assert_eq!(run(&[(0, Encrypted, 2), (1, PausedForSignIn, 2), (9, Error, 2), (10, Degraded, 2), (31, Encrypted, 2)]), Some(true));
+        assert_eq!(run(&[(0, PausedForSignIn, 2), (29, Encrypted, 2)]), Some(true), "nizhod's last check before the 30 minutes");
         // The network blocks the encrypted server: the page is only seen during the pause.
         assert_eq!(run(&[(0, PausedForSignIn, 3), (1, PausedForSignIn, 2), (30, PausedForSignIn, 3), (31, Offline, 3)]), Some(true));
         assert_eq!(run(&[(0, PausedForSignIn, 2), (2, VpnDns, 2), (9, VpnDns, 3), (10, ServerUnreachable, 3)]), Some(true), "ended by a VPN");
@@ -962,16 +976,46 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_offer_says_what_the_network_can_see_and_never_promises_protection() {
+    fn the_portal_offer_says_what_the_network_gets_and_never_promises_protection() {
         let o = portal_offer("Cafe Free WiFi");
         assert_eq!(o.summary, "This network needs a sign-in page");
-        assert_eq!(o.body, "Use the network\u{2019}s own DNS on \u{201c}Cafe Free WiFi\u{201d} until you sign in, for 30 minutes at most? Until then, the network can see the names you look up.");
-        assert_eq!(o.actions, vec![("pause", "Use network DNS"), ("no", "Not now")]);
+        assert_eq!(o.body, "If you open it, the names of the sites you look up go to \u{201c}Cafe Free WiFi\u{201d} unencrypted until the internet works, at most 30 minutes.");
+        assert_eq!(o.actions, vec![("pause", "Open sign-in page"), ("no", "Not now")]);
         let text = format!("{} {}", o.summary, o.body).to_lowercase();
         for banned in ["secure", "safe", "private", "protect", "anonymous", "100%"] {
             assert!(!text.contains(banned), "{banned}");
         }
-        assert!(portal_offer("a\nb").body.contains("a?b"), "a name cannot add lines");
+        assert!(portal_offer("a\nb").body.contains("\u{201c}ab\u{201d}"), "a name cannot add lines");
+        // The first-apps window and Settings call the button the same.
+        for other in [include_str!("../../nizho-welcome/src/network.rs"), include_str!("../../nizho-settings/src/wifi.rs")] { assert!(other.contains("\"Open sign-in page\"")); }
+    }
+
+    /// U+202E shows what follows it backwards: a network with it in its name could turn the warning around.
+    #[test]
+    fn a_name_cannot_turn_the_warning_around() {
+        for mark in ['\u{202a}', '\u{202b}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{200e}', '\u{200f}', '\u{61c}'] {
+            let name = format!("Cafe{mark} x{mark}");
+            for words in [portal_offer(&name).body, portal_failure(&name, PortalFailure::Pause).1] {
+                assert!(words.contains("\u{201c}Cafe x\u{201d}") && !words.contains(mark), "{words:?}");
+            }
+        }
+        assert!(portal_offer("\u{202e}\n").body.contains("\u{201c}Unnamed network\u{201d}"));
+        assert!(portal_offer(&"x".repeat(500)).body.contains(&format!("\u{201c}{}...\u{201d}", "x".repeat(64))));
+    }
+
+    #[test]
+    fn a_page_that_does_not_open_is_said_with_the_way_on() {
+        for what in [PortalFailure::Pause, PortalFailure::Page] {
+            let (title, body) = portal_failure("Cafe\n<b>", what);
+            assert_eq!(title, "The sign-in page could not be opened");
+            assert!(body.ends_with('.') && !body.contains('\n'), "{body}");
+        }
+        assert_eq!(portal_failure("Cafe", PortalFailure::Pause).1, "Disconnect from \u{201c}Cafe\u{201d}, connect again and press \u{201c}Open sign-in page\u{201d} once more.");
+        assert_eq!(portal_failure("Cafe", PortalFailure::Page).1, "Your browser could not be started. Open it yourself and type http://example.org there.");
+        // The first-apps window and Settings open the same page and say the same.
+        for other in [include_str!("../../nizho-welcome/src/network.rs"), include_str!("../../nizho-settings/src/wifi.rs")] {
+            assert!(other.contains("dns_pause::NO_BROWSER") && other.contains("Nm::system().sign_in_page()"));
+        }
     }
 
     #[test]
@@ -980,7 +1024,7 @@ mod tests {
         let plain = "&lt;b&gt;Free&lt;/b&gt; &lt;img src=\"file:///a.png\"/&gt; R&amp;D";
         let event = Event { ts: 100, cat: "dns".into(), ev: "choice".into(), msg: "DNS server set".into(), say: Some(format!("The server set for \u{201c}{name}\u{201d}.")), page: None };
         let (notice, _) = choice_notice(&[event], 0, 200).unwrap();
-        for body in [notice.body, portal_offer(name).body] {
+        for body in [notice.body, portal_offer(name).body, portal_failure(name, PortalFailure::Pause).1] {
             let shown = as_text(&body);
             assert!(shown.contains(plain) && !shown.contains('<'), "{shown}");
         }
@@ -997,15 +1041,6 @@ mod tests {
         }
         assert_eq!(reapply_args("wlp2s0"), ["device", "reapply", "wlp2s0"]);
         assert!(!both.iter().any(|a| a == "connection" || a == "resolvectl"), "no saved-profile edit");
-    }
-
-    #[test]
-    fn nothing_is_opened_without_a_web_address() {
-        assert_eq!(sign_in_uri("http://fedoraproject.org/static/hotspot.txt"), Some("http://fedoraproject.org/static/hotspot.txt"));
-        assert_eq!(sign_in_uri(" https://example.org/x \n"), Some("https://example.org/x"));
-        for bad in ["", "   ", "file:///etc/passwd", "ftp://x", "--help", "javascript:alert(1)"] {
-            assert_eq!(sign_in_uri(bad), None, "{bad:?}");
-        }
     }
 
     #[test]

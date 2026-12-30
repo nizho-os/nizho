@@ -508,7 +508,10 @@ Nizho does not set it again.
   installed. NetworkManager fetches `http://fedoraproject.org/static/hotspot.txt`
   over plain HTTP every few minutes to detect sign-in pages and missing internet.
   Fedora's servers and anyone on the network can see these requests and your IP
-  address. Nizho uses the result to offer the sign-in page DNS pause.
+  address. Nizho uses the result to offer the sign-in page DNS pause. The button in that offer opens
+  `http://example.org` in the browser, over plain HTTP as well. Fedora's address is on Firefox's built-in list of
+  sites that are only opened with HTTPS while that list is current, so a sign-in page may not appear there. That was read
+  in Firefox's source and not tried in Nizho.
   The pause ends when that check gets through, when a VPN with its own DNS server for all names starts, when the
   network disconnects, and after 30 minutes in any case: the network decides whether the check gets through, so without
   a limit it could keep encrypted DNS off. The 30 minutes count from when nizhod first sees the pause, also

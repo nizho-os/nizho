@@ -8,6 +8,26 @@ use std::time::{Duration, Instant};
 /// not ask while the name has an owner.
 pub const ASKING_NAME: &str = "org.nizho.FirstApps.Wifi";
 
+/// The page "Open sign-in page" opens. A network that wants a sign-in can only answer a request over plain http with
+/// its own page. Browsers turn http into https by themselves for the names on their HSTS preload list, and the address
+/// of NetworkManager's check in Fedora (fedoraproject.org) is on it. example.org is not (read in Firefox's source on
+/// 29 December 2026; the list counts only until its end date, and nobody has seen the old address fail).
+pub const SIGN_IN_PAGE: &str = "http://example.org";
+
+/// What is said when no program took the page.
+pub const NO_BROWSER: &str = "Your browser could not be started. Open it yourself and type http://example.org there.";
+
+/// The page to open, given the address of NetworkManager's check. Somebody who set another address for that check knows
+/// that it answers on their network, and Nizho's tests in a VM do so too, where there is no example.org: it is used
+/// when it is plain http and not Fedora's.
+pub fn sign_in_page(check: &str) -> String {
+    let check = check.trim();
+    let host = check.strip_prefix("http://").and_then(|rest| rest.split(['/', ':', '?', '#']).next()).unwrap_or("").to_ascii_lowercase();
+    let theirs = !host.is_empty() && host != "fedoraproject.org" && !host.ends_with(".fedoraproject.org")
+        && !check.chars().any(|c| c.is_whitespace() || c.is_control());
+    if theirs { check.into() } else { SIGN_IN_PAGE.into() }
+}
+
 /// The time since the computer started, sleep included: a pause goes on while the computer sleeps, and `Instant` stands
 /// still then. Where /proc cannot be read it counts from the first call, without sleep.
 pub fn since_boot() -> Duration {
@@ -63,6 +83,23 @@ fn pause_with(nmcli: &str, iface: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_page_is_one_a_browser_leaves_on_plain_http() {
+        for fedora in ["http://fedoraproject.org/static/hotspot.txt", "http://FedoraProject.org", "http://fedoraproject.org:80/x", "http://www.fedoraproject.org/"] {
+            assert_eq!(sign_in_page(fedora), "http://example.org", "{fedora}");
+        }
+        // Another address of somebody's own, as in the tests in a VM.
+        for own in ["http://10.0.2.2:8080/check", "http://check.example/hotspot.txt", "http://notfedoraproject.org/"] { assert_eq!(sign_in_page(&format!(" {own}\n")), own); }
+        // Never anything else than a page over plain http.
+        for bad in ["", "   ", "https://check.example/", "file:///etc/passwd", "ftp://x", "--help", "javascript:alert(1)", "http://", "http://a b", "http:///x"] {
+            assert_eq!(sign_in_page(bad), SIGN_IN_PAGE, "{bad:?}");
+        }
+        assert!(NO_BROWSER.contains(SIGN_IN_PAGE));
+        for page in [include_str!("../../../docs/FIX-IT.md"), include_str!("../../../docs/CONTACTS.md"), include_str!("../../../docs/THREAT-MODEL.md")] {
+            assert!(page.contains(&format!("`{SIGN_IN_PAGE}`")));
+        }
+    }
 
     #[test]
     fn the_time_since_the_start_counts_sleep() {

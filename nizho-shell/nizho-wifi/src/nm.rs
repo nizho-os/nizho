@@ -433,12 +433,6 @@ impl Watch {
     }
 }
 
-/// Only a web address is ever handed to the browser.
-pub fn sign_in_uri(uri: &str) -> Option<String> {
-    let ok = (uri.starts_with("http://") || uri.starts_with("https://")) && !uri.chars().any(|c| c.is_whitespace() || c.is_control());
-    ok.then(|| uri.to_string())
-}
-
 fn words(e: &zbus::Error) -> Outcome {
     match e {
         zbus::Error::MethodError(name, _, _) if name.as_str().ends_with("PermissionDenied") || name.as_str().ends_with("AccessDenied") => Outcome::NotAllowed,
@@ -930,11 +924,10 @@ impl Nm {
         nizhod.get_property("DnsStatus").ok()
     }
 
-    /// The page NetworkManager uses to spot a sign-in network; opening it shows that sign-in.
-    pub fn sign_in_page(&self) -> Option<String> {
-        let conn = self.connection().ok()?;
-        let uri: String = Self::proxy(&conn, NM_PATH, NM).ok()?.get_property("ConnectivityCheckUri").ok()?;
-        sign_in_uri(&uri)
+    /// The page that shows the network's sign-in when it is opened.
+    pub fn sign_in_page(&self) -> String {
+        let check = || Self::proxy(&self.connection().ok()?, NM_PATH, NM).ok()?.get_property::<String>("ConnectivityCheckUri").ok();
+        nizho_shell_common::dns_pause::sign_in_page(&check().unwrap_or_default())
     }
 }
 

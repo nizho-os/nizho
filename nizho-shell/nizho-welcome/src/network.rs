@@ -30,7 +30,7 @@ const IF_LET: &str = "If you let it, this network can see the names of the sites
 const SIGN_IN: &str = "You are connected, but this network wants you to sign in on its web page.";
 const IN_BROWSER: &str = "The page opens in your browser.";
 /// As Settings says it.
-const NO_PAGE: &str = "Couldn't open the sign-in page. Open your web browser and visit any web page.";
+const NO_PAGE: &str = dns_pause::NO_BROWSER;
 /// How often a passed sign-in page is looked for while one is waited for.
 const CHECK_EVERY: u32 = 5;
 /// How long a radio that was just switched on is given to find something.
@@ -165,7 +165,7 @@ pub fn turn_on() -> bool {
     Nm::system().set_wireless(true).is_ok()
 }
 
-fn sign_in_page() -> Option<String> {
+fn sign_in_page() -> String {
     Nm::system().sign_in_page()
 }
 
@@ -715,7 +715,7 @@ fn row(f: f64, width: i32, network: Network, name: String, first: bool) -> Row {
     portal.connect_clicked(move |_| {
         let browser = couldnt.clone();
         glib::spawn_future_local(async move {
-            let page = gio::spawn_blocking(sign_in_page).await.ok().flatten();
+            let page = gio::spawn_blocking(sign_in_page).await.ok();
             let opened = page.is_some_and(|page| gio::AppInfo::launch_default_for_uri(&page, None::<&gio::AppLaunchContext>).is_ok());
             browser.set_wrap(!opened);
             browser.set_max_width_chars(if opened { -1 } else { 48 });
