@@ -604,9 +604,24 @@ fn report_window(parent: Option<&gtk4::Window>) {
     if std::env::var("NIZHO_REPORT_PREVIEW").is_ok() { nizho_shell_common::theme::preview_shot(&win); }
 }
 
+/// The look on the screen: the desktop's own colours, which System Settings can change too. nizho-look, the last choice
+/// made here or in setup, only where they do not say.
+fn look_from(kdeglobals: &str, chosen: &str) -> &'static str {
+    let light = nizho_shell_common::theme::is_light_scheme(kdeglobals).unwrap_or(chosen.trim() == "light");
+    if light { "light" } else { "dark" }
+}
+
 fn current_look() -> &'static str {
-    let p = gtk4::glib::user_config_dir().join("nizho-look");
-    if std::fs::read_to_string(p).map(|s| s.trim() == "light").unwrap_or(false) { "light" } else { "dark" }
+    let read = |name: &str| std::fs::read_to_string(gtk4::glib::user_config_dir().join(name)).unwrap_or_default();
+    look_from(&read("kdeglobals"), &read("nizho-look"))
+}
+
+/// Everything has this look already. Not after System Settings changed only the colours (the bar and wallpaper then
+/// have the other one) and not after a switch that was cut off, which leaves look-wanted: the button then does it all.
+fn look_settled(look: &str) -> bool {
+    let dir = gtk4::glib::user_config_dir();
+    let chosen = std::fs::read_to_string(dir.join("nizho-look")).unwrap_or_default();
+    current_look() == look && (chosen.is_empty() || chosen.trim() == look) && !dir.join("nizho").join("look-wanted").exists()
 }
 
 /// The accent name for the text of a kdeglobals file: the listed preset whose colour matches
@@ -931,27 +946,44 @@ fn page_appearance(window: &adw::ApplicationWindow) -> gtk4::Widget {
             });
         });
     }
+    // The two buttons and the accent show what is in use, also when it was changed somewhere else. Not while a switch
+    // from here runs: its first half would push the button back that was just pressed.
+    let running = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let show_look = {
+        let (lb, db, running) = (light_btn.downgrade(), dark_btn.downgrade(), running.clone());
+        move || {
+            let (Some(lb), Some(db)) = (lb.upgrade(), db.upgrade()) else { return };
+            if running.get() == 0 { if current_look() == "light" { lb.set_active(true) } else { db.set_active(true) } }
+        }
+    };
+    nizho_shell_common::theme::watch_kdeglobals({
+        let (show, reselect) = (show_look.clone(), select_current.clone());
+        move || { show(); reselect(); }
+    });
     for (btn, look) in [(&light_btn, "light"), (&dark_btn, "dark")] {
         let wp = wp_row.clone();
-        let (lb, db) = (light_btn.clone(), dark_btn.clone());
-        btn.connect_toggled(move |b| {
-            if !b.is_active() || current_look() == look { return; }
+        let (running, show) = (running.clone(), show_look.clone());
+        // clicked, not toggled: a second press of the same button finishes a switch that was cut off.
+        btn.connect_clicked(move |_| {
+            if running.get() == 0 && look_settled(look) { return; }
             let wp = wp.clone();
-            let (lb, db) = (lb.clone(), db.clone());
+            let (running, show) = (running.clone(), show.clone());
+            running.set(running.get() + 1);
             glib::spawn_future_local(async move {
                 let follows = wallpaper_follows_look();
                 let ok = gtk4::gio::spawn_blocking(move || {
                     Command::new("timeout").args(["60", "/usr/libexec/nizho-apply-look"]).arg(look).status().map(|s| s.success()).unwrap_or(false)
                 }).await.unwrap_or(false);
+                running.set(running.get() - 1);
+                // The look that is in use, not the one that was asked for.
+                show();
                 if !ok {
                     wp.set_subtitle("Couldn't switch the look. Try System Settings > Colors & Themes.");
-                    // Show the look that is still in use, not the one that was asked for.
-                    if current_look() == "light" { lb.set_active(true) } else { db.set_active(true) }
                     return;
                 }
                 // Show the wallpaper that is now in use (unless the user picked their own).
-                if follows {
-                    set_default_wallpaper(&wp, look);
+                if follows && running.get() == 0 {
+                    set_default_wallpaper(&wp, current_look());
                 }
             });
         });
@@ -2754,6 +2786,17 @@ mod sidebar_tests {
                              ("automatic", "Updates"), ("saver", "Battery"), ("cpu", "General"), ("python", "Developer tools"), ("tpm", "Advanced")] {
             assert!(hits(word).contains(&page), "{word}: {:?}", hits(word));
         }
+    }
+
+    #[test]
+    fn light_or_dark_is_what_the_desktop_shows_not_the_last_choice_made_here() {
+        let light = "[Colors:View]\nBackgroundNormal=23,25,29\n\n[Colors:Window]\nBackgroundNormal=246,247,249\n";
+        let dark = "[Colors:View]\nBackgroundNormal=255,255,255\n\n[Colors:Window]\nBackgroundNormal=23,25,29\n";
+        assert_eq!(look_from(light, "dark\n"), "light");
+        assert_eq!(look_from(dark, "light\n"), "dark");
+        // A new account: setup named the scheme, the colours are not written yet.
+        assert_eq!(look_from("[General]\nColorScheme=NizhoLight\n", "light\n"), "light");
+        assert_eq!(look_from("", ""), "dark");
     }
 
     #[test]

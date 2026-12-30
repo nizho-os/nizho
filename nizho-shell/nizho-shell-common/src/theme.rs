@@ -266,6 +266,20 @@ fn kde_colors(text: &str) -> (Option<Rgb>, Option<Rgb>) {
     (accent, selection)
 }
 
+/// Whether the desktop's colours are light ones, from the window colour in kdeglobals: what is on the screen, also
+/// after a change in System Settings or a switch that was cut off. None when the file does not say.
+pub fn is_light_scheme(kdeglobals: &str) -> Option<bool> {
+    let mut in_window = false;
+    for line in kdeglobals.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_window = line == "[Colors:Window]";
+        } else if let Some(v) = line.strip_prefix("BackgroundNormal=").filter(|_| in_window) {
+            return parse_color(v).map(|c| luminance(c) > 0.18);
+        }
+    }
+    None
+}
+
 fn lin(c: u8) -> f64 {
     let c = c as f64 / 255.0;
     if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
