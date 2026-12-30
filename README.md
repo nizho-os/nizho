@@ -124,7 +124,7 @@ What a daily-use desktop needs that Nizho does not do yet, or that nobody has te
 - **Language and keyboard:** setup now asks for both. It has unit tests and a preview render, but has not yet been run in a booted image. We have not checked how much of the desktop is translated into each language.
 - **Never tried:** printing, scanning, webcam, several monitors, Bluetooth pairing, hibernate (the kernel lockdown setting turns it off), suspend on any machine except those two laptops (on the second, the built-in screen can stay black after sleep), and any other hardware. See [docs/HARDWARE.md](docs/HARDWARE.md) and the plain list in [docs/NOT-WORKING-YET.md](docs/NOT-WORKING-YET.md).
 
-VPN: not tested. The Containerfile names no VPN package, and we have not checked which VPN types the KDE package group brings.
+VPN: not tried with a real server. [docs/VPN.md](docs/VPN.md) lists which kinds can be set up and which need a package.
 
 ---
 

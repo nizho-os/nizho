@@ -21,6 +21,7 @@ exactly one job. Nothing slowly becomes "the roadmap."
 | [`CONTACTS.md`](CONTACTS.md) | **What this computer contacts**: who is asked, when, what is sent, how to turn it off |
 | [`PORTS.md`](PORTS.md) | **Which ports are open**, and how to open one for a web server or a phone test |
 | [`DESKFLOW.md`](DESKFLOW.md) | **One keyboard and mouse for two computers** with Deskflow (not tried by us yet) |
+| [`VPN.md`](VPN.md) | **Company VPNs** — which kinds can be set up |
 | [`NOT-WORKING-YET.md`](NOT-WORKING-YET.md) | **What is missing or not tested** — a plain list |
 | [`PASSWORD-RESET.md`](PASSWORD-RESET.md) | **A forgotten password** — steps not tested yet |
 | [`KEY-ROTATION.md`](KEY-ROTATION.md) | **The signing key** — how it is kept today, and the plan for changing it (not done yet) |

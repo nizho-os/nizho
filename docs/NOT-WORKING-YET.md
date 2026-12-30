@@ -12,6 +12,9 @@ not. This list is not complete.
   PC or a Mac.
 - **Hiding your user name on college or office Wi-Fi.** With PEAP or TTLS your user name is normally sent
   before the encrypted part, so people nearby can read it. Your password is not sent that way.
+- **L2TP VPNs.** The settings offer this kind, but a part of the kernel it needs is not in the image, so it cannot be
+  expected to connect. Read from the package list, not tried. SSTP and strongSwan are not in the image either. The kinds
+  that can be set up are in [VPN.md](VPN.md); none has been tried with a real server.
 - **`.deb` and AppImage files.** Nizho does not install them.
 - **Web pages saved outside Downloads** do not open in Firefox with a double click: Firefox sees no other folder of yours. A
   window says so. Copy the file to Downloads, or pick it in Firefox with Ctrl+O. Checked by tests on a development computer,
