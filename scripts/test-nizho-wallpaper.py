@@ -12,6 +12,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "system", "nizho-wallpaper")
 ZONEINFO = "/usr/share/zoneinfo"
 FAILS = []
+# "prepare" leaves a note for the desktop in the session's folder. Not in the real one: the next desktop there would read it.
+os.environ.update(XDG_RUNTIME_DIR=tempfile.mkdtemp(), DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent")
 
 
 # A stand-in for KDE's kreadconfig6, so the test does not depend on KDE being installed (CI runners lack it).

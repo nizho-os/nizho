@@ -41,14 +41,16 @@ class EditWindowTest(unittest.TestCase):
         self.bin.mkdir()
         (self.bin / "nizho-convert").symlink_to(CONVERT)
         (self.dir / "config").mkdir()
+        # No window here talks to the person's own desktop.
+        self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen",
+                        QT_FORCE_STDERR_LOGGING="1", NIZHO_CONVERT_QUIET="1", XDG_CONFIG_HOME=str(self.dir / "config"),
+                        XDG_RUNTIME_DIR=str(self.dir), DBUS_SESSION_BUS_ADDRESS=f"unix:path={self.dir}/no-bus")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def run_window(self, tool, path, events, extra=(), says=()):
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen",
-                   NIZHO_CONVERT_QUIET="1", XDG_CONFIG_HOME=str(self.dir / "config"),
-                   NIZHO_EDIT_EVENTS=events, XDG_RUNTIME_DIR=str(self.dir), QT_FORCE_STDERR_LOGGING="1",
+        env = dict(self.env, NIZHO_EDIT_EVENTS=events,
                    # The screenshot hook also closes a window that is left with nothing to save.
                    NIZHO_EDIT_SCREENSHOT=str(self.dir / "config" / "last.png"))
         done = subprocess.run([EDIT, tool, str(path), *extra], env=env, capture_output=True, text=True, timeout=120)
@@ -163,9 +165,7 @@ class EditWindowTest(unittest.TestCase):
         """Open the window for a moment: (exit code, its picture or None, what it printed)."""
         shot = self.dir / "config" / "shot.png"
         shot.unlink(missing_ok=True)
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", QT_QPA_PLATFORM="offscreen", NIZHO_CONVERT_QUIET="1",
-                   XDG_CONFIG_HOME=str(self.dir / "config"), XDG_RUNTIME_DIR=str(self.dir), QT_FORCE_STDERR_LOGGING="1",
-                   NIZHO_EDIT_SCREENSHOT=str(shot))
+        env = dict(self.env, NIZHO_EDIT_SCREENSHOT=str(shot))
         done = subprocess.run([EDIT, tool, str(path)], env=env, capture_output=True, text=True, timeout=120)
         return done.returncode, shot if shot.exists() else None, done.stderr
 
@@ -354,8 +354,7 @@ print('[{{"kind": "email", "box": [40, 30, 200, 60]}}]')""")
         self.assertLess(middle()[0], 60)
 
     def test_a_missing_file_is_refused_plainly(self):
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
-        done = subprocess.run([EDIT, "crop", str(self.dir / "nothing.png")], env=env, capture_output=True,
+        done = subprocess.run([EDIT, "crop", str(self.dir / "nothing.png")], env=self.env, capture_output=True,
                               text=True, timeout=30)
         self.assertEqual(done.returncode, 2)
         self.assertIn("usage", done.stderr)
@@ -397,6 +396,7 @@ class PlayerTest(unittest.TestCase):
             make("silent.mp4", *colours, "-t", "2", "-c:v", "mpeg4")
             (clips / "broken.mp4").write_bytes((clips / "clip.mp4").read_bytes()[:2000])
             env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1", XDG_RUNTIME_DIR=str(tmp),
+                       DBUS_SESSION_BUS_ADDRESS=f"unix:path={tmp}/no-bus",
                        PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", TMPDIR=str(tmp / "tmp"), CLIPS=str(clips),
                        PULSE_SERVER="unix:/nonexistent", PIPEWIRE_REMOTE="/nonexistent")
             done = subprocess.run([PLAYER_TEST], env=env, capture_output=True, text=True, timeout=240)

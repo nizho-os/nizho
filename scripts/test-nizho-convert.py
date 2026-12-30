@@ -17,6 +17,11 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "convert" / "nizho-convert"
+# A session of its own: without this each conversion here asks the person's own service manager for a scope, and
+# LibreOffice opens the person's own settings, or hands the file to a LibreOffice that is already open.
+SESSION = tempfile.TemporaryDirectory(prefix="nizho-convert-session-")
+os.environ.update(XDG_RUNTIME_DIR=SESSION.name, DBUS_SESSION_BUS_ADDRESS=f"unix:path={SESSION.name}/no-bus")
+OFFICE = ["soffice", f"-env:UserInstallation=file://{SESSION.name}/office", "--headless"]
 ENV = dict(os.environ, NIZHO_CONVERT_QUIET="1")
 
 
@@ -794,7 +799,7 @@ class NizhoConvertTest(unittest.TestCase):
         import zipfile
         txt = self.dir / "doc.txt"
         txt.write_text("Nizho test document\n\nA paragraph of real text that should survive the trip.\n")
-        subprocess.run(["soffice", "--headless", "--convert-to", "docx", "--outdir", str(self.dir), str(txt)],
+        subprocess.run([*OFFICE, "--convert-to", "docx", "--outdir", str(self.dir), str(txt)],
                        capture_output=True, check=True)
         docx = self.dir / "doc.docx"
         self.assertTrue(docx.exists())
@@ -848,7 +853,7 @@ class NizhoConvertTest(unittest.TestCase):
     def test_a_spreadsheet_becomes_a_pdf(self):
         csv = self.dir / "data.csv"
         csv.write_text("name,score\nana,9\nravi,7\n")
-        subprocess.run(["soffice", "--headless", "--convert-to", "xlsx", "--outdir", str(self.dir), str(csv)],
+        subprocess.run([*OFFICE, "--convert-to", "xlsx", "--outdir", str(self.dir), str(csv)],
                        capture_output=True, check=True)
         r = convert("pdf", str(self.dir / "data.xlsx"))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -883,7 +888,7 @@ class NizhoConvertTest(unittest.TestCase):
         for src, exts in sources.items():
             for ext in exts:
                 # one after another: LibreOffice runs once at a time for each profile
-                subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", str(made), str(made / src)],
+                subprocess.run([*OFFICE, "--convert-to", ext, "--outdir", str(made), str(made / src)],
                                capture_output=True, check=True)
         docs = [made / f"{Path(src).stem}.{ext}" for src, exts in sources.items() for ext in exts]
         self.assertEqual(len(docs), 10)
@@ -2492,10 +2497,11 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         top = Path(tempfile.mkdtemp(prefix="nizho-test-", dir=base))
         try:
             (top / "secret.txt").write_text("SECRET")
-            (base / "nizho-gp-probe.txt").write_text("GP")
+            probe = base / f"{top.name}.txt"
+            probe.write_text("GP")
             scratch = Path(tempfile.mkdtemp(prefix=".nizho-convert-", dir=top))
             (scratch / "a.txt").symlink_to("../secret.txt")
-            (scratch / "b.txt").symlink_to("../../nizho-gp-probe.txt")
+            (scratch / "b.txt").symlink_to(f"../../{probe.name}")
             (scratch / "plain.txt").write_text("OWN")
             for name in ("a.txt", "b.txt"):
                 self.assertEqual(mod.files_in(scratch, ["cat", name]), [], name)
@@ -2510,7 +2516,7 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
                 done = subprocess.run(mod.sandbox_prefix(scratch) + ["cat", "plain.txt"], capture_output=True, text=True)
                 self.assertEqual(done.stdout, "OWN")
         finally:
-            (base / "nizho-gp-probe.txt").unlink(missing_ok=True)
+            (base / f"{top.name}.txt").unlink(missing_ok=True)
             shutil.rmtree(top, ignore_errors=True)
 
     def test_a_result_gets_its_own_mode_without_execute_bits(self):
@@ -2552,11 +2558,12 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
         top = Path(tempfile.mkdtemp(prefix="nizho-test-", dir=base))
         try:
             (top / "sibling-secret").write_text("S")
-            (Path.home() / ".cache" / "nizho-convert-test-sentinel").write_text("S")
+            sentinel = base / f"{top.name}.txt"
+            sentinel.write_text("S")
             scratch = Path(tempfile.mkdtemp(prefix=".w-", dir=top))
             code = ("import os,sys\n"
                     "open('made.txt','w').write('ok')\n"
-                    f"print(os.path.exists({str(top / 'sibling-secret')!r}), os.path.exists({str(Path.home() / '.cache' / 'nizho-convert-test-sentinel')!r}),"
+                    f"print(os.path.exists({str(top / 'sibling-secret')!r}), os.path.exists({str(sentinel)!r}),"
                     " os.listdir(os.environ['HOME'])==['made.txt'])\n")
             done = subprocess.run(mod.sandbox_prefix(scratch) + [sys.executable, "-I", "-c", code],
                                   capture_output=True, text=True)
@@ -2564,7 +2571,7 @@ if drive and os.path.realpath(os.getcwd()).startswith(os.path.realpath(drive)):
             self.assertEqual(done.stdout.split(), ["False", "False", "True"])
             self.assertTrue((scratch / "made.txt").exists())
         finally:
-            (Path.home() / ".cache" / "nizho-convert-test-sentinel").unlink(missing_ok=True)
+            (base / f"{top.name}.txt").unlink(missing_ok=True)
             shutil.rmtree(top, ignore_errors=True)
 
 
@@ -2722,9 +2729,10 @@ class BoxTest(unittest.TestCase):
         self.assertEqual(str(killed.exception), "this file needs more memory than one conversion may use on this computer")
 
     def test_a_stopped_program_leaves_nothing_running(self):
+        long = f"sleep {10 ** 8 + os.getpid()}"   # a length of its own, so that another copy of these tests is not counted
         with self.assertRaises(RuntimeError):
-            self.mod.run(self.dir, ["sh", "-c", "sleep 4321 & sleep 4321"], timeout=1)
-        left = subprocess.run(["pgrep", "-fx", "sleep 4321"], capture_output=True, text=True).stdout
+            self.mod.run(self.dir, ["sh", "-c", f"{long} & {long}"], timeout=1)
+        left = subprocess.run(["pgrep", "-fx", long], capture_output=True, text=True).stdout
         self.assertEqual(left, "")
 
     def test_a_flood_of_messages_is_not_kept_in_memory(self):
