@@ -16,6 +16,9 @@ TestCase {
         compare(Rows.stateOf("dns", "Encrypted"), Rows.CONFIGURED)
         compare(Rows.stateOf("dns", "ForcedPlaintext"), Rows.CHANGED_PLAIN)
         compare(Rows.stateOf("dns", "ServerUnreachable"), Rows.ATTENTION)
+        compare(Rows.stateOf("dns", "Error"), Rows.ATTENTION)
+        compare(Rows.stateOf("dns", "PausedForSignIn"), "Paused for sign-in")
+        verify(Rows.isOut(Rows.PAUSED) && Rows.isOut(Rows.ATTENTION) && !Rows.isOut(Rows.UNAVAILABLE) && !Rows.isOut(Rows.CHANGED_PLAIN))
         compare(Rows.stateOf("dns", "Offline"), Rows.UNAVAILABLE)
         compare(Rows.stateOf("dns", "something new"), Rows.UNAVAILABLE)
     }

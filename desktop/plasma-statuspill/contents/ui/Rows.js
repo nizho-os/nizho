@@ -22,6 +22,10 @@ function exceptionsNote(values) {
 var STALE_SECS = 90   // nizhod checks about every 60 s; the tray expires a check after three 30 s polls
 
 var CONFIGURED = "Configured", ATTENTION = "Needs attention", NOT_SET = "Needs attention", UNAVAILABLE = "Unavailable"
+// Encrypted DNS is off on the running connection for a sign-in page. The Dashboard's words (checks.rs, Row::Paused),
+// and out like "Needs attention": counted and named the same way. scripts/test-privacy-words.py compares the two lists.
+var PAUSED = "Paused for sign-in"
+function isOut(state) { return state === ATTENTION || state === PAUSED }
 // A VPN is on and its own DNS server answers the lookups: not counted as in place, and not a fault.
 var VPN_DNS = "Using the VPN's DNS"
 // Set up, but the network has given this computer no temporary IPv6 address. The same.
@@ -40,7 +44,9 @@ function stateOf(kind, value) {
     if (kind === "bool") return value === true ? CONFIGURED : NOT_SET
     if (kind === "dns") {
         if (value === "Encrypted") return CONFIGURED
-        if (value === "Plaintext" || value === "Degraded" || value === "PausedForSignIn") return ATTENTION
+        // "Error": nizhod could not tell. The Dashboard says the same for it.
+        if (value === "Plaintext" || value === "Degraded" || value === "Error") return ATTENTION
+        if (value === "PausedForSignIn") return PAUSED
         // The person allowed it on a network in use.
         if (value === "ForcedPlaintext") return CHANGED_PLAIN
         if (value === "VpnDns") return VPN_DNS
@@ -107,7 +113,7 @@ function level(states) {
 // "5 of 6 in place, 1 to decide".
 function words(states) {
     var n = count(states, function (s) { return s === CONFIGURED })
-    var changed = count(states, isChanged), out = count(states, function (s) { return s === ATTENTION })
+    var changed = count(states, isChanged), out = count(states, isOut)
     var decide = count(states, function (s) { return s === MISSING })
     if (n === states.length) return n + " of " + n + " settings in place"
     var text = n + " of " + states.length + " in place"
@@ -125,7 +131,7 @@ function singleOut(states) {
         if (out >= 0) return ""
         out = i
     }
-    return out >= 0 && states[out] === NOT_SET ? ROWS[out].title : ""
+    return out >= 0 && isOut(states[out]) ? ROWS[out].title : ""
 }
 
 // Without internet (Internet.qml's `kind`) nizhod cannot check encrypted DNS: that is no fault. Neither is a DNS server

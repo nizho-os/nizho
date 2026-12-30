@@ -315,6 +315,7 @@ on:
       - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "scripts/test-hotspot-words.py"
+      - "scripts/test-privacy-words.py"
       - "system/systemd/meeting-gate/**"
       - "desktop/plasma-dot-common/**"
       - "desktop/plasma-dot-*/**"
@@ -636,6 +637,7 @@ on:
       - "scripts/test-dns-recheck.py"
       - "scripts/test-hotspot-devices.py"
       - "scripts/test-hotspot-words.py"
+      - "scripts/test-privacy-words.py"
       - "system/systemd/meeting-gate/**"
       - "desktop/plasma-dot-common/**"
       - "desktop/plasma-dot-*/**"
@@ -1011,6 +1013,8 @@ jobs:
         run: sh nizho-shell/nizho-send-page/web/build.sh check
       - name: Test the Phone Transfer page program, confined as the window will start it
         run: CI=1 python3 -I scripts/test-send-page.py
+      - name: Check that the bar's privacy panel says what the Dashboard says about encrypted DNS (Rows.js runs in node)
+        run: python3 -I scripts/test-privacy-words.py
       - name: Attack Phone Transfer (browser rows run on the build machine only; test-send-page.py runs the page script in node here)
         run: python3 -I scripts/test-send-attack.py
       - name: Test the Quick Share way of Phone Transfer (known answers, then the real program in its sandbox in a private network)

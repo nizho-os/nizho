@@ -87,7 +87,7 @@ PlasmoidItem {
                                 + i18n("Checked %1. Covers only what is listed here.", R.ago(nowSecs - checkedAt))
     function colorFor(state) {
         return state === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
-             : state === R.ATTENTION || state === R.NOT_SET ? Kirigami.Theme.neutralTextColor
+             : R.isOut(state) ? Kirigami.Theme.neutralTextColor
              : Kirigami.Theme.disabledTextColor
     }
     // The mark of a changed setting: a hollow ring in a softer text colour.
@@ -316,7 +316,7 @@ PlasmoidItem {
                     radius: height / 2
                     border { width: R.hasRing(modelData) ? root.ringWidth : 0; color: root.ring; pixelAligned: false }
                     color: R.hasRing(modelData) ? "transparent" : modelData === R.CONFIGURED ? Kirigami.Theme.positiveTextColor
-                         : modelData === R.ATTENTION || modelData === R.NOT_SET ? Kirigami.Theme.neutralTextColor
+                         : R.isOut(modelData) ? Kirigami.Theme.neutralTextColor
                          : Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.15)
                 }
             }

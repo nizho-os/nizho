@@ -26,11 +26,14 @@ TestCase {
         compare(Rows.singleOut(st), "")
     }
     function test_dns_needing_attention_alone_is_named_without_claiming_it_is_off() {
-        var vals = ["Plaintext", "Degraded", "PausedForSignIn", "ServerUnreachable"]
+        var vals = ["Plaintext", "Degraded", "Error", "PausedForSignIn", "ServerUnreachable"]
         for (var i = 0; i < vals.length; i++) {
             var st = all(Rows.CONFIGURED)
             st[0] = Rows.stateOf("dns", vals[i])
-            compare(st[0], "Needs attention", vals[i])
+            // A pause has the Dashboard's words, and is out like the others.
+            compare(st[0], vals[i] === "PausedForSignIn" ? "Paused for sign-in" : "Needs attention", vals[i])
+            verify(Rows.isOut(st[0]), vals[i])
+            compare(Rows.words(st.map(function (s, n) { return n === 1 ? Rows.CHANGED : s })), "4 of 6 in place, 1 changed, 1 needs attention", vals[i])
             compare(Rows.singleOut(st), "Encrypted DNS (DoT)", vals[i])
         }
         var off = all(Rows.CONFIGURED)
@@ -56,7 +59,7 @@ TestCase {
             // A DNS fault of its own is never hidden.
             ["", "ServerUnreachable", [], "", "Encrypted DNS (DoT)"], ["no-network", "ServerUnreachable", [], "", "Encrypted DNS (DoT)"],
             ["no-network", "Plaintext", [], "", "Encrypted DNS (DoT)"], ["sign-in", "PausedForSignIn", [], "", "Encrypted DNS (DoT)"],
-            ["sign-in", "Degraded", [], "", "Encrypted DNS (DoT)"], ["no-network", "Error", [], "", ""], ["sign-in", "new word", [], "", ""]
+            ["sign-in", "Degraded", [], "", "Encrypted DNS (DoT)"], ["no-network", "Error", [], "", "Encrypted DNS (DoT)"], ["sign-in", "new word", [], "", ""]
         ].map(function (c) { return { tag: c[0] + ", " + c[1] + ", " + c[2], kind: c[0], dns: c[1], out: c[2], words: c[3], named: c[4] } })
     }
     function test_no_internet_is_said_and_a_fault_comes_first(c) {
