@@ -85,11 +85,14 @@ DATABASES = {
     "postgres": {"label": "PostgreSQL", "image": "docker.io/library/postgres:18", "port": 5432,
                  "data": "/var/lib/postgresql", "env": "POSTGRES_PASSWORD", "user": "postgres",
                  "command": [], "probe": ["pg_isready", "-q", "-h", "127.0.0.1"],
-                 "url": "postgresql://postgres@127.0.0.1:{port}/postgres"},
+                 "url": "postgresql://postgres@127.0.0.1:{port}/postgres",
+                 "save": "podman exec {name} pg_dumpall -U postgres", "file": "postgres-databases.sql"},
     "mariadb": {"label": "MariaDB", "image": "docker.io/library/mariadb:12.3", "port": 3306,
                 "data": "/var/lib/mysql", "env": "MARIADB_ROOT_PASSWORD", "user": "root",
                 "command": [], "probe": ["healthcheck.sh", "--connect", "--innodb_initialized"],
-                "url": "mysql://root@127.0.0.1:{port}/"},
+                "url": "mysql://root@127.0.0.1:{port}/",
+                "save": "podman exec {name} sh -c 'MYSQL_PWD=\"$MARIADB_ROOT_PASSWORD\" exec mariadb-dump -u root "
+                        "--all-databases'", "file": "mariadb-databases.sql"},
     # Redis takes no password from the environment, so its settings go in on standard input: a password on
     # the command line would show in the process list.
     "redis": {"label": "Redis", "image": "docker.io/library/redis:8", "port": 6379,
@@ -98,7 +101,10 @@ DATABASES = {
                           "printf 'requirepass %s\\nappendonly yes\\ndir /data\\n' \"$REDIS_PASSWORD\" "
                           "| exec docker-entrypoint.sh redis-server -"],
               "probe": ["redis-cli", "ping"],
-              "url": "redis://default@127.0.0.1:{port}/"},
+              "url": "redis://default@127.0.0.1:{port}/",
+              # Through a file in the container: redis-cli takes the server's 40-byte end mark off a file, not off its output.
+              "save": "podman exec {name} sh -c 'rm -f /tmp/save.rdb; REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --rdb "
+                      "/tmp/save.rdb >&2 && cat /tmp/save.rdb && rm /tmp/save.rdb'", "file": "redis.rdb"},
 }
 DB_ACTIONS = ("start", "stop", "remove", "status", "password")
 
@@ -181,6 +187,8 @@ TEXT = {
     "db_no_answer": "{label} did not answer in {seconds} seconds. See: podman logs {name}",
     "db_running": "{label} is running. It listens on 127.0.0.1, port {port}. User: {user}. Password: "
                   "nizho-dev database password {engine}\n{url}",
+    "db_not_backed_up": "Do not rely on Nizho's backup for this database. To save it to a file (not tried on Nizho yet):\n"
+                        "{command}",
     "db_stopped": "{label} is stopped. Its data is kept.",
     "db_stop_failed": "{label} could not be stopped.",
     "db_none": "There is no {label} database here.",
@@ -922,6 +930,12 @@ def db_configured_port(ctx, name, inside):
     return int(out) if code == 0 and out.isdigit() else inside
 
 
+def db_save_command(db, name):
+    """For a person to paste. The new copy takes the old one's place only when it is whole: a command that fails must not
+    empty the last good one."""
+    return f"{db['save'].replace('{name}', name)} > {db['file']}.new && mv {db['file']}.new {db['file']}"
+
+
 def db_start(ctx, engine, db, name, port):
     label = db["label"]
     state = db_state(ctx, name)
@@ -964,6 +978,7 @@ def db_start(ctx, engine, db, name, port):
     port = db_port(ctx, name, db["port"]) or db_configured_port(ctx, name, db["port"])
     print(TEXT["db_running"].format(label=label, port=port, user=db["user"], engine=engine,
                                     url=db["url"].format(port=port)))
+    print(TEXT["db_not_backed_up"].format(command=db_save_command(db, name)))
     return OK
 
 

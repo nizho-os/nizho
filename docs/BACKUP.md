@@ -70,6 +70,27 @@ so its layout and keyboard behaviour are not visually verified.
   Tested with a stand-in for restic; the notification has not been seen on a running Nizho.
 - You restore one file or folder at a time, because the restore folder must be empty.
 
+## Databases
+
+Do not rely on a backup for the databases made with `nizho-dev database`. Their data is in Podman volumes under
+`~/.local/share/containers`. The backup does not leave that folder out, but it skips files your account may not read,
+and files copied while a database writes to them may not open again. To keep a copy, save the database to a
+file in your home folder while it is running. The next backup includes that file.
+
+```
+podman exec nizho-db-postgres pg_dumpall -U postgres > postgres-databases.sql.new && mv postgres-databases.sql.new postgres-databases.sql
+podman exec nizho-db-mariadb sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb-dump -u root --all-databases' > mariadb-databases.sql.new && mv mariadb-databases.sql.new mariadb-databases.sql
+podman exec nizho-db-redis sh -c 'rm -f /tmp/save.rdb; REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --rdb /tmp/save.rdb >&2 && cat /tmp/save.rdb && rm /tmp/save.rdb' > redis.rdb.new && mv redis.rdb.new redis.rdb
+```
+
+A command that fails leaves the last file as it was. The files hold your data unencrypted. The PostgreSQL and MariaDB
+files also hold the password hashes of the database's users.
+
+On 29 December 2026 these commands, and reading each file into an empty server, were tried with PostgreSQL 18.6,
+MariaDB 12.3.2 and Redis 8.12.2, with a small script in place of `podman exec`. They have not been run with the
+containers or on Nizho. Redis read its file as `dump.rdb` only when started with `appendonly no`. With
+`appendonly yes`, which `nizho-dev` uses, it started empty.
+
 ## When a backup fails
 
 Settings and `nizho-backup status` say why, with one next step, until a backup works again: also after

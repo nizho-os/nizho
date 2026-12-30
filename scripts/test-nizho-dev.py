@@ -1181,6 +1181,36 @@ class DatabaseTest(unittest.TestCase):
             secret = (self.env.dir / f"db/secret/nizho-db-{engine}").read_text()
             self.assertFalse([c for c in self.env.calls() if secret in c], engine)
 
+    SAVES = {"postgres": "podman exec nizho-db-postgres pg_dumpall -U postgres > postgres-databases.sql.new "
+                         "&& mv postgres-databases.sql.new postgres-databases.sql",
+             "mariadb": "podman exec nizho-db-mariadb sh -c 'MYSQL_PWD=\"$MARIADB_ROOT_PASSWORD\" exec mariadb-dump -u root "
+                        "--all-databases' > mariadb-databases.sql.new && mv mariadb-databases.sql.new mariadb-databases.sql",
+             "redis": "podman exec nizho-db-redis sh -c 'rm -f /tmp/save.rdb; REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --rdb "
+                      "/tmp/save.rdb >&2 && cat /tmp/save.rdb && rm /tmp/save.rdb' > redis.rdb.new && mv redis.rdb.new redis.rdb"}
+
+    def test_start_says_not_to_rely_on_the_backup_and_how_to_save_the_database(self):
+        doc = (SCRIPT.parent.parent / "docs" / "BACKUP.md").read_text()
+        section = doc.split("\n## Databases\n")[1].split("\n## ")[0]
+        for engine, command in self.SAVES.items():
+            with self.subTest(engine):
+                # The second start, of a database that is already there, says it too.
+                for _ in range(2):
+                    said = self.run_db("start", engine).stdout
+                    self.assertIn("Do not rely on Nizho's backup for this database. To save it to a file (not tried on Nizho yet):\n"
+                                  + command + "\n", said)
+                self.assertIn(command + "\n", section)
+
+    def test_a_save_that_fails_keeps_the_last_good_file(self):
+        for engine, command in self.SAVES.items():
+            with self.subTest(engine), tempfile.TemporaryDirectory() as folder:
+                podman = Path(folder) / "podman"
+                name = command.rsplit(" ", 1)[1]
+                for code, kept in ((0, "whole"), (1, "whole")):
+                    podman.write_text(f"#!/bin/sh\nprintf '%s' {'whole' if code == 0 else 'cut'}\nexit {code}\n")
+                    podman.chmod(0o755)
+                    done = subprocess.run(["/bin/sh", "-c", command], cwd=folder, env={"PATH": f"{folder}:/usr/bin:/bin"})
+                    self.assertEqual((done.returncode, (Path(folder) / name).read_text()), (code, kept))
+
     def test_password_is_printed_on_request(self):
         self.run_db("start", "postgres")
         self.assertEqual(self.run_db("password", "postgres").stdout.strip(), self.password())
