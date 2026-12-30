@@ -149,6 +149,12 @@
     "place": {"first": 9, "short": "Sort PDF pages"}
   },
   {
+    "id": "com.github.xournalpp.xournalpp",
+    "name": "Xournal++",
+    "about": "Takes handwritten notes and marks up PDF files.",
+    "category": "Office"
+  },
+  {
     "id": "com.github.johnfactotum.Foliate",
     "name": "Foliate",
     "about": "Reads e-books.",

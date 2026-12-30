@@ -10,5 +10,5 @@
   {"id": "org.keepassxc.KeePassXC", "purpose": "Passwords", "icon": "org.keepassxc.KeePassXC.svg"},
   {"id": "org.audacityteam.Audacity", "purpose": "Edit sound", "icon": "org.audacityteam.Audacity.png"},
   {"id": "com.github.johnfactotum.Foliate", "purpose": "Read e-books", "icon": "com.github.johnfactotum.Foliate.svg"},
-  {"id": "de.haeckerfelix.Shortwave", "purpose": "Internet radio", "icon": "de.haeckerfelix.Shortwave.svg"}
+  {"id": "com.github.xournalpp.xournalpp", "purpose": "Write on PDFs", "icon": "com.github.xournalpp.xournalpp.svg"}
 ]

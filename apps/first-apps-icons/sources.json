@@ -100,12 +100,12 @@
     "stated": "README.md line 125, for the whole project."
   },
   {
-    "file": "de.haeckerfelix.Shortwave.svg",
-    "repository": "https://gitlab.gnome.org/World/Shortwave",
-    "path": "data/icons/hicolor/scalable/apps/de.haeckerfelix.Shortwave.svg",
-    "commit": "0b5d00ac61a18df31983c1eaafaf976924c542d9",
-    "sha256": "7bd9f7b5342eaf1c864fd0de6eb459f34432f2a00fad269f74d74899f7da0736",
-    "licence": "CC-BY-SA-4.0 and GPL-3.0-or-later",
-    "stated": "Inside the SVG: CC-BY-SA-4.0, with the data of the template \"Adwaita Icon Template\" by the GNOME Design Team. The metainfo file states GPL-3.0-or-later for the project. Both are named."
+    "file": "com.github.xournalpp.xournalpp.svg",
+    "repository": "https://github.com/xournalpp/xournalpp",
+    "path": "ui/pixmaps/com.github.xournalpp.xournalpp.svg",
+    "commit": "863a74c4980261b9744ebd6c4e2253ba9d4ac43e",
+    "sha256": "ab5f410645458ecf82c57f10ff85892599d1cf670ce1a83ce0fe5ce63655d5ef",
+    "licence": "CC-BY-SA-4.0",
+    "stated": "copyright.txt names this file: Copyright 2020, Luya Tshimbalanga, CC-BY-SA-4.0."
   }
 ]

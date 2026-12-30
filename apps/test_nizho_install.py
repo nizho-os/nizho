@@ -999,7 +999,7 @@ class FirstApps(unittest.TestCase):
 
     ORDER = ["org.videolan.VLC", "org.gimp.GIMP", "org.kde.krita", "org.inkscape.Inkscape", "com.obsproject.Studio", "com.usebottles.bottles",
              "com.vscodium.codium", "com.github.jeromerobert.pdfarranger", "org.keepassxc.KeePassXC", "org.audacityteam.Audacity",
-             "com.github.johnfactotum.Foliate", "de.haeckerfelix.Shortwave"]
+             "com.github.johnfactotum.Foliate", "com.github.xournalpp.xournalpp"]
     ICONS = os.path.join(HERE, "first-apps-icons")
     LICENCES = os.path.join(HERE, "first-apps-licences")
     TEXTS = {"GPL-2.0-or-later": "GPL-2.0.txt", "GPL-3.0-only": "GPL-3.0.txt", "GPL-3.0-or-later": "GPL-3.0.txt",
@@ -1017,9 +1017,19 @@ class FirstApps(unittest.TestCase):
         banned = re.compile(r"full compatib|fully compatible|100%|drop-in|perfect|identical|exactly like|best |free of|secure|safe|private|protect", re.I)
         for a in first:
             self.assertEqual(set(a), {"id", "purpose", "icon"})
-            self.assertLessEqual(len(a["purpose"]), 20, a["id"])
+            self.assertLessEqual(len(a["purpose"]), 15, a["id"])  # longer is cut off in the tile
             self.assertFalse(a["purpose"].endswith("."), a["id"])
             self.assertIsNone(banned.search(a["purpose"]), a["id"])
+
+    def test_writing_on_pdfs_stands_where_internet_radio_stood(self):
+        last = self.read("first-apps.json")[-1]
+        self.assertEqual((last["id"], last["purpose"]), ("com.github.xournalpp.xournalpp", "Write on PDFs"))
+        # Shortwave stays in the catalogue, and nothing of its icon is shipped.
+        self.assertIn("de.haeckerfelix.Shortwave", {a["id"] for a in self.read("apps.json")})
+        with open(os.path.join(HERE, "..", "NOTICE.md")) as f:
+            notice = f.read()
+        self.assertNotIn("Shortwave", notice)
+        self.assertIn("Xournal++", notice)
 
     def test_every_icon_has_one_source_line_its_checksum_and_a_licence(self):
         icons = [a["icon"] for a in self.read("first-apps.json") if a["icon"]]
