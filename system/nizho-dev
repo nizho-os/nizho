@@ -143,7 +143,6 @@ TEXT = {
     "dnf_usage": "Say what dnf should do, for example: nizho-dev dnf install PACKAGE",
     "went_into": "{names} went into your developer container, because Nizho's system is read-only.",
     "commands": " Commands: {commands} in ~/.local/bin.",
-    "system_add": " To add it to the system itself: nizho-dev system-add {names}.",
     "group_added": "The group went into your developer container, because Nizho's system is read-only.",
     "system_warning": "Adds {names} to Nizho's system image. Updates then run through rpm-ostree and need a restart "
                       "to apply. A package that conflicts with a future Nizho update can stop updates until it is "
@@ -1194,7 +1193,6 @@ def cmd_dnf(ctx, args):
         line = TEXT["went_into"].format(names=", ".join(result))
         if commands:
             line += TEXT["commands"].format(commands=", ".join(commands))
-        line += TEXT["system_add"].format(names=" ".join(result))
         print(line)
         return OK
     if verb in REMOVE_VERBS:

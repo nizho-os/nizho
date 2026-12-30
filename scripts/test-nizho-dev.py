@@ -572,7 +572,7 @@ class DnfMappingTest(Prepared):
         self.assertIn(self.enter("sudo -n dnf install -y foo"), self.env.calls())
         last = result.stdout.strip().splitlines()[-1]
         self.assertEqual(last, "foo went into your developer container, because Nizho's system is read-only. "
-                               "Commands: foo in ~/.local/bin. To add it to the system itself: nizho-dev system-add foo.")
+                               "Commands: foo in ~/.local/bin.")
 
     def test_install_synonyms_all_add(self):
         for verb in ("in", "reinstall", "localinstall"):
