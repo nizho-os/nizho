@@ -6,6 +6,8 @@
 use crate::columns::{Columns, Place, Rule};
 use gtk4::prelude::*;
 use gtk4::{accessible::Property, pango, Align, Orientation};
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 pub const CSS: &str = "
 .t-list-title { font-family: 'Noto Serif', serif; font-size: 20px; font-weight: 500; color: @text_hi; }
@@ -442,17 +444,19 @@ pub struct Fact {
     to: Option<(String, String)>,
     /// A line that does something else when it is chosen, such as opening another program.
     run: Option<Box<dyn Fn()>>,
+    /// A line that opens in place.
+    fold: Option<Fold>,
 }
 
 /// A line the page lays out itself (a slider under its name).
 pub fn custom(line: gtk4::Box, height: i32) -> Fact {
-    Fact { line, height, to: None, run: None }
+    Fact { line, height, to: None, run: None, fold: None }
 }
 
 /// A line that does something when it is chosen, such as opening another program; `key` names it
 /// for the keyboard and `spoken` is read out for it.
 pub fn row_opens(line: gtk4::Box, height: i32, key: &str, spoken: &str, run: impl Fn() + 'static) -> Fact {
-    Fact { line, height, to: Some((key.to_string(), clean(spoken))), run: Some(Box::new(run)) }
+    Fact { line, height, to: Some((key.to_string(), clean(spoken))), run: Some(Box::new(run)), fold: None }
 }
 
 /// A setting of the page rules: its name, one line about it, and what stands at its right edge.
@@ -464,13 +468,42 @@ pub fn words_and_end(title: &str, sub: &str, end: Option<&gtk4::Widget>) -> (gtk
     words.set_hexpand(true);
     words.set_valign(Align::Center);
     words.append(&paragraph(title, "pg-name"));
-    words.append(&paragraph(sub, "pg-sub"));
+    if !sub.is_empty() {
+        words.append(&paragraph(sub, "pg-sub"));
+    }
     line.append(&words);
     if let Some(end) = end {
         end.set_valign(Align::Center);
         line.append(end);
     }
     (line, words)
+}
+
+/// Where a value stands at the end of a row: one line, cut at the end when there is no room; the whole of it is in
+/// the tooltip. The place comes on screen with the row, also while the label in it has nothing to say.
+pub fn value_place() -> (gtk4::Box, gtk4::Label) {
+    let label = label("", "pg-lo");
+    label.set_visible(false);
+    let place = gtk4::Box::new(Orientation::Horizontal, 0);
+    place.set_valign(Align::Center);
+    place.append(&label);
+    (place, label)
+}
+
+pub fn show_value(label: &gtk4::Label, row: &str, value: Option<String>) {
+    let value = value.unwrap_or_default();
+    label.set_visible(!value.is_empty());
+    label.set_text(&value);
+    label.set_tooltip_text(Some(value.as_str()).filter(|v| !v.is_empty()));
+    let line = label.ancestor(gtk4::ListBoxRow::static_type());
+    if let Some(line) = line {
+        if line.is::<libadwaita::ActionRow>() {
+            // Its name is its title, and what describes it a label.
+            line.update_relation(&[gtk4::accessible::Relation::DescribedBy(&[label.upcast_ref()])]);
+        } else {
+            line.update_property(&[Property::Label(&if value.is_empty() { row.to_string() } else { format!("{row}, {value}") })]);
+        }
+    }
 }
 
 /// A line with a value that can only be read.
@@ -515,7 +548,7 @@ pub fn sentence(text: &str) -> Fact {
     text.set_hexpand(true);
     margins(&text, 8, 0, 8, 0);
     line.append(&text);
-    Fact { line, height: SENTENCE, to: None, run: None }
+    Fact { line, height: SENTENCE, to: None, run: None, fold: None }
 }
 
 /// A line with something on the right: a switch, a level, a button.
@@ -556,7 +589,7 @@ pub fn control_saying(key: &str, sub: Option<&str>, now: Option<&str>, widget: &
     line.append(&text);
     widget.set_valign(Align::Center);
     line.append(widget);
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None, fold: None }
 }
 
 /// A line with an icon and two lines of text: "Cable, Wired connection 1".
@@ -576,7 +609,7 @@ pub fn entry(icon_name: &str, name: &str, sub: Option<&str>, end: Option<&gtk4::
     if let Some(end) = end {
         line.append(end);
     }
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: None, run: None, fold: None }
 }
 
 /// A line that opens another page of Settings (`to`, see address.rs), with what that page
@@ -605,7 +638,7 @@ pub fn link(icon_name: Option<&str>, name: &str, sub: Option<&gtk4::Label>, valu
     line.append(&text);
     line.append(&end);
     let spoken = if value.is_empty() { clean(name) } else { clean(&format!("{name}, {value}")) };
-    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: Some((to.into(), spoken)), run: None }
+    Fact { line, height: if sub.is_some() { 56 } else { 44 }, to: Some((to.into(), spoken)), run: None, fold: None }
 }
 
 /// The same line for something outside Settings: `run` opens it, `value` says what that is.
@@ -639,6 +672,127 @@ pub fn entry_words(key: &str, value: &str, end: &gtk4::Button) -> Fact {
     entry_line(key, &value, end)
 }
 
+// ── a line that opens in place ──────────────────────────────────────────────
+
+thread_local! {
+    /// The lines that are open, by page and title. A page that draws itself again, as the privacy pages do after
+    /// each check, keeps them open; all are closed when Settings starts.
+    static UNFOLDED: RefCell<HashSet<String>> = RefCell::default();
+}
+
+/// What is folded away in a line, and how it is told whether that is open.
+struct Fold {
+    key: String,
+    text: String,
+    under: gtk4::Revealer,
+    caret: gtk4::Image,
+}
+
+impl Fold {
+    /// `list` runs it when the line is chosen: a click, Enter or Space.
+    fn into_row(self, row: &gtk4::ListBoxRow) -> Box<dyn Fn()> {
+        self.show(row, UNFOLDED.with_borrow(|all| all.contains(&self.key)));
+        let weak = row.downgrade();
+        self.under.connect_child_revealed_notify(move |under| {
+            if let Some(row) = weak.upgrade().filter(|_| under.is_child_revealed()) {
+                bring_into_view(row.upcast_ref());
+            }
+        });
+        let weak = row.downgrade();
+        Box::new(move || {
+            let Some(row) = weak.upgrade() else { return };
+            let open = !self.under.reveals_child();
+            UNFOLDED.with_borrow_mut(|all| if open { all.insert(self.key.clone()) } else { all.remove(&self.key) });
+            self.show(&row, open);
+            if open {
+                // A screen reader says "expanded" by itself; the text has no stop of its own to be read at.
+                nizho_shell_common::announce(&row, &self.text);
+            }
+        })
+    }
+
+    fn show(&self, row: &gtk4::ListBoxRow, open: bool) {
+        self.caret.set_icon_name(Some(if open { "nizho-caret-up-symbolic" } else { "nizho-caret-down-symbolic" }));
+        row.update_state(&[gtk4::accessible::State::Expanded(Some(open))]);
+        if open {
+            row.update_property(&[Property::Description(&self.text)]);
+        } else {
+            row.reset_property(gtk4::AccessibleProperty::Description);
+        }
+        // GTK leaves the movement out when animations are off ("Reduce motion").
+        self.under.set_reveal_child(open);
+    }
+}
+
+/// Scrolls just as far as needed to show all of `widget`, or its top when it is taller than the page.
+fn bring_into_view(widget: &gtk4::Widget) {
+    let Some(scroller) = widget.ancestor(gtk4::ScrolledWindow::static_type()).and_downcast::<gtk4::ScrolledWindow>() else { return };
+    let place = scroller.vadjustment();
+    if let Some(at) = widget.compute_bounds(&scroller) {
+        let top = place.value() + f64::from(at.y());
+        place.clamp_page(top, top + f64::from(at.height()));
+    }
+}
+
+/// `head` with the arrow at its end, and `texts` under it, `start` px in.
+fn folds(page: &str, title: &str, head: gtk4::Box, height: i32, texts: Vec<gtk4::Label>, start: i32) -> Fact {
+    let caret = icon("caret-down", 16, "ic");
+    head.append(&caret);
+    let under = stack(6);
+    margins(&under, 0, 24, 14, start);
+    let said: Vec<String> = texts.iter().map(|t| t.text().to_string()).collect();
+    for text in texts {
+        // Several facts have a dot each, as in the page's help; what ends with ":" leads them in.
+        if said.len() > 1 && !text.text().ends_with(':') {
+            under.append(&dotted(&text));
+        } else {
+            under.append(&text);
+        }
+    }
+    let revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+        .transition_duration(nizho_shell_common::motion::BASE)
+        .child(&under)
+        .build();
+    let line = stack(0);
+    line.append(&head);
+    line.append(&revealer);
+    let key = format!("{page}/{title}");
+    let fold = Fold { key: key.clone(), text: said.join(" "), under: revealer, caret };
+    Fact { line, height, to: Some((format!("fold:{key}"), clean(title))), run: None, fold: Some(fold) }
+}
+
+/// A line of a group that opens in place and shows `texts`. `page` tells lines of the same name apart.
+pub fn folded(page: &str, title: &str, texts: &[&str]) -> Fact {
+    let head = gtk4::Box::new(Orientation::Horizontal, 16);
+    head.set_height_request(44);
+    let name = paragraph(title, "t-body");
+    name.set_hexpand(true);
+    head.append(&name);
+    folds(page, title, head, 44, texts.iter().map(|t| under_a_line(t, "t-text")).collect(), 0)
+}
+
+/// The same among links: an icon, no lines.
+pub fn folded_plain(page: &str, icon_name: &str, title: &str, texts: &[&str], wide: bool) -> Fact {
+    let head = gtk4::Box::new(Orientation::Horizontal, 12);
+    let space = if wide { 14 } else { 8 };
+    margins(&head, space, 0, space, 0);
+    let first = icon(icon_name, 18, "ic");
+    first.set_valign(Align::Start);
+    first.set_margin_top(1);
+    head.append(&first);
+    let name = paragraph(title, "pg-text");
+    name.set_hexpand(true);
+    head.append(&name);
+    folds(page, title, head, 0, texts.iter().map(|t| under_a_line(t, "pg-help")).collect(), 30)
+}
+
+fn under_a_line(text: &str, class: &str) -> gtk4::Label {
+    let label = paragraph(text, class);
+    label.set_hexpand(true);
+    label
+}
+
 /// A headed group of lines. The lines themselves are not stops for Tab, except those
 /// that open another page; the switches and buttons in them are.
 pub fn section(title: &str, facts: Vec<Fact>) -> gtk4::Box {
@@ -670,7 +824,9 @@ pub fn explained(title: &str, text: Option<&str>, facts: Vec<Fact>) -> gtk4::Box
             row.set_activatable(true);
             row.set_focusable(true);
             row.add_css_class("go");
-            if let Some(run) = fact.run {
+            if let Some(fold) = fact.fold {
+                runs.push((index as i32, fold.into_row(&row)));
+            } else if let Some(run) = fact.run {
                 runs.push((index as i32, run));
             } else {
                 row.set_action_name(Some("app.show-page"));
@@ -825,22 +981,26 @@ fn readable(label: &gtk4::Label) {
     label.set_hexpand(true);
 }
 
+fn dotted(words: &gtk4::Label) -> gtk4::Box {
+    let line = gtk4::Box::new(Orientation::Horizontal, 9);
+    let dot = gtk4::Box::new(Orientation::Vertical, 0);
+    dot.add_css_class("pg-dot");
+    dot.set_valign(Align::Start);
+    dot.set_margin_top(9);
+    dot.set_margin_start(1);
+    line.append(&dot);
+    line.append(words);
+    line
+}
+
 /// Grey text without lines: a heading, then sentences with a dot each.
 pub fn help(title: &str, lines: &[&str]) -> gtk4::Box {
     let group = headed(title, 8);
     let list = stack(6);
     for text in lines {
-        let line = gtk4::Box::new(Orientation::Horizontal, 9);
-        let dot = gtk4::Box::new(Orientation::Vertical, 0);
-        dot.add_css_class("pg-dot");
-        dot.set_valign(Align::Start);
-        dot.set_margin_top(9);
-        dot.set_margin_start(1);
-        line.append(&dot);
         let words = paragraph(text, "pg-help");
         readable(&words);
-        line.append(&words);
-        list.append(&line);
+        list.append(&dotted(&words));
     }
     group.append(&list);
     group

@@ -409,3 +409,53 @@ fn the_name_of_a_button_is_not_broken_over_two_lines() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a display; run alone with xvfb-run: GTK allows one test thread"]
+fn a_line_that_opens_in_place_shows_its_text_only_while_it_is_open() {
+    adw::init().expect("GTK display for the page test");
+    parts::install_css();
+    gtk4::Settings::default().expect("settings").set_gtk_enable_animations(false);
+    let long = "Ein sehr langer Text, \u{0b95}\u{0bc1}\u{0bb1}\u{0bbf}\u{0baa}\u{0bcd}\u{0baa}\u{0bc1}, that needs several lines in a narrow window and is all there when it is open.";
+    let draw = || {
+        let lines = vec![parts::folded("test", "How it is checked", &[long]), parts::folded("test", "What gets recorded", &["Among other things:", "One", "Two"]),
+                         parts::folded("other", "How it is checked", &["Another page."])];
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        page.append(&parts::section("How it works", lines));
+        page
+    };
+    let shown = |page: &gtk4::Box| {
+        let mut words = String::new();
+        shown_words(page.upcast_ref(), &mut words);
+        words.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let row = |page: &gtk4::Box, name: &str| -> gtk4::ListBoxRow {
+        parts::focus_named(page.upcast_ref(), name);
+        gtk4::prelude::GtkWindowExt::focus(&page.root().and_downcast::<gtk4::Window>().expect("window")).and_downcast().expect("the line has the focus")
+    };
+    let page = draw();
+    let window = gtk4::Window::builder().default_width(260).default_height(500).child(&page).build();
+    window.present();
+    settle();
+    let titles = ["How it works", "How it is checked", "What gets recorded", "How it is checked"];
+    assert_eq!(shown(&page), titles, "all closed at first");
+    // Tab stops at the list once; the arrows go through it. Enter and Space both choose the line.
+    let first = row(&page, "k:fold:test/How it is checked");
+    let closed = first.height();
+    assert!(first.is_activatable() && first.activate());
+    settle();
+    assert!(shown(&page).iter().any(|l| l == long), "{:?}", shown(&page));
+    assert!(!shown(&page).iter().any(|l| l == "Another page."), "a line of the same name on another page stays closed");
+    assert!(first.height() > closed + 60, "nothing is cut: {closed} {}", first.height());
+    // The page draws itself again: open lines stay open, and the focus finds its line.
+    let name = parts::focused_name(&page).expect("a line keeps its name");
+    let again = draw();
+    window.set_child(Some(&again));
+    settle();
+    assert!(shown(&again).iter().any(|l| l == long));
+    let first = row(&again, &name);
+    assert!(first.activate());
+    settle();
+    assert_eq!(shown(&again), titles, "closed again");
+    window.destroy();
+}

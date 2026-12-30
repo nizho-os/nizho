@@ -317,6 +317,11 @@ fn recorded(category: &str) -> &'static [&'static str] {
     if category == "dns" { &RECORDED[1..] } else { &RECORDED[1..3] }
 }
 
+/// The log holds more than the list, so the list says so first.
+fn what_is_recorded(lines: &[&str]) -> Vec<String> {
+    std::iter::once("Among other things:").chain(lines.iter().copied()).map(str::to_owned).collect()
+}
+
 // ── what is shown, worked out without any widget ────────────────────────────
 
 #[derive(Clone, Debug, PartialEq)]
@@ -364,6 +369,8 @@ pub enum Block {
     Section(String, Vec<Line>),
     /// A heading over lines that are sentences.
     Sentences(String, Vec<String>),
+    /// A heading over lines that open in place: (the page they belong to, each line's title and what it shows).
+    Folds(String, &'static str, Vec<(String, Vec<String>)>),
     /// Lines that open another page: (icon, what is there, what is at the end, its address).
     Links(String, Vec<(&'static str, String, String, String)>),
     /// The list of apps and what each may use (its own widget).
@@ -852,10 +859,11 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
         }
         let not_covered = if row == Row::Vpn { &NOT_COVERED_VPN } else if elsewhere_asked { &NOT_COVERED_OWN } else { NOT_COVERED[i] };
         side.push((Block::Sentences("Not covered".into(), not_covered.iter().map(|t| t.to_string()).collect()), Place::Second));
-        side.push((Block::Sentences("How it is checked".into(), vec![HOW_CHECKED[i].into()]), Place::Second));
-        if !elsewhere_asked { side.push((Block::Sentences(IF_NOT[i].0.into(), vec![IF_NOT[i].1.into()]), Place::Second)); }
-        side.push((Block::Sentences("Some of what gets recorded".into(), recorded(category).iter().map(|t| t.to_string()).collect()), Place::Any));
-        side.push((Block::Links("Related".into(), RELATED[i].iter().map(|r| (r.0, r.1.into(), r.2.into(), r.3.into())).collect()), Place::Any));
+        let mut how = vec![("How it is checked".to_string(), vec![HOW_CHECKED[i].to_string()])];
+        if !elsewhere_asked { how.push((IF_NOT[i].0.into(), vec![IF_NOT[i].1.into()])); }
+        how.push(("What gets recorded".into(), what_is_recorded(recorded(category))));
+        side.push((Block::Folds("How it works".into(), category, how), Place::Second));
+        side.push((Block::Links("Related".into(), RELATED[i].iter().map(|r| (r.0, r.1.into(), r.2.into(), r.3.into())).collect()), Place::Second));
         // Never "Configured" for a state that was not confirmed.
         Head {
             icon: if bad { "warning-circle" } else { icon },
@@ -882,14 +890,14 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             None => body.push(Block::Text("Reading the log.".into())),
         }
         if matches!(&known.events, Some(Ok(_))) {
-            side.push((Block::Sentences("Some of what gets recorded".into(), RECORDED.iter().map(|r| r.to_string()).collect()), Place::Second));
+            side.push((Block::Folds(String::new(), "activity", vec![("What gets recorded".into(), what_is_recorded(&RECORDED))]), Place::Second));
         }
         side.push((Block::Sentences("Where it is kept".into(), vec!["The log is the file /var/log/nizho/privacy.jsonl on this computer.".into()]), Place::Second));
         Head { icon: "clock-counter-clockwise", title: "Activity".into(), sub: "What Nizho recorded on this computer.".into(), warn: false }
     } else if open == "permissions" {
         body.push(Block::Apps);
         side.push((Block::Sentences("Not covered".into(), NOT_FLATPAK.iter().map(|t| t.to_string()).collect()), Place::Second));
-        side.push((Block::Sentences("When a change takes effect".into(), vec!["The next time the app starts. Changes are saved for your account only.".into()]), Place::Second));
+        side.push((Block::Folds(String::new(), "permissions", vec![("When a change takes effect".into(), vec!["The next time the app starts. Changes are saved for your account only.".into()])]), Place::Second));
         side.push((Block::Links("Related".into(), vec![("browser", "Firefox and its sandbox".into(), "Sandboxed browser".into(), "Privacy/sandbox".into())]), Place::Second));
         Head { icon: "app-window", title: "App permissions".into(), sub: "Apps from App Library, and other Flatpak apps.".into(), warn: false }
     } else {
@@ -913,8 +921,8 @@ pub fn model(known: &Known, open: &str, now: u64) -> Model {
             side.push((Block::Small(PASSWORD.into()), Place::First));
         }
         side.push((Block::Sentences("Not covered".into(), NOT_ALL.iter().map(|t| t.to_string()).collect()), Place::First));
-        side.push((Block::Sentences("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again, except for the sandboxed browser, which it can only report.".into(),
-            "A computer name you gave stays. So does a DNS server you set for a network, if automatic DNS is off there.".into()]), Place::First));
+        side.push((Block::Folds(String::new(), "overview", vec![("If one is not in place".into(), vec!["It is marked in the list. The privacy service tries to set it again, except for the sandboxed browser, which it can only report.".into(),
+            "A computer name you gave stays. So does a DNS server you set for a network, if automatic DNS is off there.".into()])]), Place::First));
         let bad = rows.iter().any(|r| needs_attention(*r));
         // The tick is only for six settings that were just confirmed, in place or as the person set them.
         let all = rows.iter().all(|r| matches!(r, Row::Configured | Row::Changed | Row::OffHere));
@@ -1249,6 +1257,9 @@ impl Privacy {
                 parts::buttons(&buttons.iter().collect::<Vec<_>>())
             }
             Block::Sentences(title, lines) => parts::section(title, lines.iter().map(|t| parts::sentence(t)).collect()).upcast(),
+            Block::Folds(title, page, lines) => parts::section(title, lines.iter().map(|(name, texts)| {
+                parts::folded(page, name, &texts.iter().map(String::as_str).collect::<Vec<_>>())
+            }).collect()).upcast(),
             Block::Links(title, lines) => parts::section(title, lines.iter()
                 .map(|(icon, name, end, to)| parts::link(Some(icon), name, None, end, to)).collect()).upcast(),
             Block::Apps => self.inner.apps.widget().clone().upcast(),
@@ -1525,12 +1536,12 @@ mod tests {
         let mut k = known(Some(all_good()));
         k.events = Some(Ok(Vec::new()));
         let all = texts(&model(&k, "activity", NOW));
-        for want in ["No events recorded yet.", "Some of what gets recorded", "/var/log/nizho/privacy.jsonl"] {
+        for want in ["No events recorded yet.", "What gets recorded", "/var/log/nizho/privacy.jsonl"] {
             assert!(all.contains(want), "{want}: {all}");
         }
         assert!(!all.contains("Settings now") && !all.contains("Configured"));
         k.events = Some(Err("denied".into()));
-        assert!(!texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
+        assert!(!texts(&model(&k, "activity", NOW)).contains("What gets recorded"));
     }
 
     #[test]
@@ -1929,6 +1940,6 @@ mod tests {
     fn the_list_of_what_is_recorded_says_it_is_not_all_of_it() {
         let mut k = known(Some(all_good()));
         k.events = Some(Ok(Vec::new()));
-        assert!(texts(&model(&k, "activity", NOW)).contains("Some of what gets recorded"));
+        assert!(texts(&model(&k, "activity", NOW)).contains("Among other things:"));
     }
 }
