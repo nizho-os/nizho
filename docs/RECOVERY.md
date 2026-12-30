@@ -107,6 +107,9 @@ those starts asks for it.
 
 ## What to do
 
+**You are about to update the computer's firmware (BIOS).** If your disk opens with a PIN, keep the disk recovery key
+at hand first: the security chip can stop accepting the PIN after a firmware update, and Nizho then asks for the key.
+
 **The computer restarts a few times after an update and then works.** It went back on its own.
 Open Updates to see which version is installed. Your files are as you left them.
 
