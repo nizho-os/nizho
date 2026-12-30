@@ -730,6 +730,12 @@ esac"""
         # The dots for the camera and the microphone, and the pill, are other parts.
         for name in ("org.nizho.statuspill", "org.nizho.launcher"):
             self.assertEqual(snapshot(applets / name), snapshot(self.whole / "usr/share/plasma/plasmoids" / name))
+        # And what they import of ours is still there: without it the pill and its dots do not load.
+        ours = {m for name in ("org.nizho.statuspill", "org.nizho.launcher") for f in (applets / name).rglob("*.qml")
+                for m in re.findall(r"^import (org\.nizho\.\w+)", f.read_text(), re.M)}
+        self.assertIn("org.nizho.dot", ours)
+        for m in sorted(ours):
+            self.assertTrue((self.root / "usr/lib64/qt6/qml" / Path(*m.split(".")) / "qmldir").is_file(), m)
 
     def test_without_crest_the_dots_still_hear_about_full_screen_windows(self):
         self.leave_out("crest")

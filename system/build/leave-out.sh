@@ -7,7 +7,6 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 r=${NIZHO_ROOT:-}
 applets=$r/usr/share/plasma/plasmoids
-qml=$r/usr/lib64/qt6/qml/org/nizho
 
 gone() { for path in "$@"; do rm -rf "$r$path"; done; }
 # A unit goes with the links that turn it on.
@@ -73,7 +72,8 @@ crest)
     ;;
 dot-widgets)
     for path in "$applets"/org.nizho.dotclock "$applets"/org.nizho.dot.*; do [ ! -d "$path" ] || stand_in "${path##*/}" stand-in.qml; done
-    rm -rf "$qml/dot"
+    # The module org.nizho.dot stays: the camera and microphone dots in the top bar import it too, and it needs nothing
+    # of Plasma's private modules.
     ;;
 desktop-widgets)
     for path in "$applets"/org.nizho.widget.*; do [ ! -d "$path" ] || stand_in "${path##*/}" stand-in.qml; done
