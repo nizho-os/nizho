@@ -61,6 +61,10 @@ The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEAT
   with a real drive.
 - `nizho-import`: copies files in from a Windows or macOS drive. Tested with
   temporary folders only.
+- "Report a problem" in Settings: you write in the window, and GitHub's form opens with the text in its fields. Before,
+  the address did not fit the form, so a text could be lost. It adds the failed services, by name only when the name
+  comes with the system, and what Nizho noted about the last update. Tried in a hidden session on a development
+  computer; the filled form was not yet seen on GitHub.
 - `nizho-hwreport` and `docs/HARDWARE.md`: a hardware report for bug reports, and
   the list of the one tested laptop and what is untested.
 - Phosphor tile icon set for the Nizho apps and common KDE apps. Firefox and Trash

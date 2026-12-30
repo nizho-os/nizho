@@ -553,13 +553,27 @@ disk, so copy your files first.
 ## None of this helped: report a problem
 
 1. Open Settings › General › "Report a problem".
-2. Write what you did, what you expected and what happened. The words of a message help the most.
-3. "Include the details about this computer" adds the version of Nizho and of Linux and the model of the computer. It
-   does not add your name or a serial number. The window shows the whole text before anything leaves the computer.
-4. Press "Open in browser". You need an account at GitHub, which costs nothing. If the computer has no internet, press
-   "Copy text" and keep it, or write the report on your phone at `github.com/nizho-os/nizho/issues`.
+2. Write in the window what happened, what you expected and what you did before. The words of a message help the most.
+   Until you close Settings, the window keeps your text.
+3. "Include the details about this computer" adds the version of Nizho and of Linux, the model of the computer, the
+   services that failed and what Nizho noted about its last update. It does not add your name, the name of the computer
+   or a serial number. A failed service is named only if its file is part of the system or of a package added to it.
+   Others can carry the name of a stick, an app or a network, so they are only counted. The window shows all of it
+   before anything leaves the computer.
+4. Press "Open in browser". On the page, choose where you ran Nizho, look at the text again and submit it. If the text
+   is too long for this, the window says so: press "Copy text", open the empty form and paste it there. If the
+   computer has no internet, press "Copy text" and keep it, or write the report on your phone at
+   `github.com/nizho-os/nizho/issues`.
+
+You need an account at GitHub, which costs nothing. Without one there is no way to send a report today.
+
+If somebody asks for a log, open a terminal and use `journalctl -b`: everything since the computer started. Do not use
+`--since` for the first minutes. Where the clock of the computer runs in local time, as Windows sets it, `--since` can
+leave out almost all of them. Read a log before you paste it: it can hold your name, the name of the computer and of
+your Wi-Fi.
 
 What is sent: nothing, until the browser opens. Then GitHub, which belongs to Microsoft, gets the text in the window.
+The text is part of the address of that page, so it can stay in the history of your browser.
 When you submit it there, everybody can read it. Nizho sends no reports by itself. After a crash, a window of KDE can
 offer to send a report too. That one goes to KDE, and only if you choose to.
 

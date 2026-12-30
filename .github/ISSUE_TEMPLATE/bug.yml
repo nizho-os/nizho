@@ -21,7 +21,7 @@ body:
     id: version
     attributes:
       label: Nizho version
-      description: Output of `cat /usr/lib/nizho-release`
+      description: Output of `cat /usr/lib/nizho-release`. "Report a problem" in Settings fills this in.
   - type: textarea
     id: what
     attributes:
@@ -35,5 +35,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: "For example `journalctl -b -p warning` or `journalctl -u nizhod -b`. Check them for personal information first."
+      description: "For example `journalctl -b -p warning` or `journalctl -u nizhod -b`. Use `-b` (since the computer started), not `--since`: where the hardware clock runs in local time, `--since` can leave out almost all of the start. Check them for personal information first. Leave what Settings filled in and add yours below it."
       render: text

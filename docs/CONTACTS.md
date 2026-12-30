@@ -147,7 +147,7 @@ The whole list, with every host name, is in the threat model under
 | Turn on Bluetooth | Devices near you, by radio. No internet address | This computer's name, to a device you connect and to any device that looks while this computer can be found. Settings, Bluetooth shows the name | Read in BlueZ's code, not measured |
 | Open a folder that another computer shares (Windows sharing, SMB) | That computer | The user name you type and this computer's name. That computer can write both down | Seen on 29 December 2026 on a development computer, with Samba's own program and a test server. Not seen on Nizho or with Dolphin |
 | Print on a network printer | The printer | The document, its title and the name of your account here | Read in the code of CUPS, not measured |
-| Press Help or "Report a problem" in Settings | `github.com`, in your browser | For a report, the text the window shows you first | Read in the code, not measured |
+| Press Help or "Report a problem" in Settings | `github.com`, in your browser | For a report, the text the window shows you first, as part of the address | Read in the code, not measured |
 | Use the developer container (`nizho-dev`, `toolbox`, `distrobox`) | `registry.fedoraproject.org` and Fedora's package servers. A database comes from `docker.io`, Visual Studio Code from `packages.microsoft.com` | Which files are wanted | Read in the code, not measured |
 
 Apps you install contact their own makers. Nizho does not change that. Settings, Privacy shows what an app may do; an app that

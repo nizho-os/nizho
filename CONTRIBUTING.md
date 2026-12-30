@@ -8,7 +8,10 @@ focused fixes.
 
 Use the issue form. Tell us whether you ran Nizho in a virtual machine or on a
 real computer (make and model), the version (`cat /usr/lib/nizho-release`), and
-what you expected to happen. Security problems go through [SECURITY.md](SECURITY.md),
+what you expected to happen. "Report a problem" in Settings, General fills in most of
+the form. For a log of the start, use `journalctl -b`, not `--since`: where the
+hardware clock runs in local time, `--since` can leave out almost all of it.
+Security problems go through [SECURITY.md](SECURITY.md),
 not public issues.
 
 ## Building
