@@ -118,7 +118,7 @@ impl Operation {
     }
 }
 
-const DOWNLOADED: &str = "Downloaded. It takes over when you restart.";
+pub const DOWNLOADED: &str = "Downloaded. It takes over when you restart.";
 const WENT_BACK: &str = "The previous version starts after the next restart. Files in your home folder stay as they are now.";
 const KEPT_THIS: &str = "This version starts from now on.";
 const KEPT_AND_HELD: &str = "This version starts from now on. The other one is held back until a newer one comes.";
@@ -181,7 +181,7 @@ pub const CONFIRMING: &str = "Finishing…";
 pub const UNCONFIRMED: &str = "The work ended without an error, but the new status has not arrived. Open Updates again in a few minutes.";
 
 const NEWER: &str = "An update is available. Choose Download update.";
-const NOT_FOUND: &str = "No newer version was found.";
+pub const NOT_FOUND: &str = "No newer version was found.";
 const NOT_DOWNLOADED: &str = "There is no newer version to download.";
 const ALREADY_HERE: &str = "There is nothing newer than the version already downloaded. It takes over when you restart.";
 
@@ -198,10 +198,6 @@ pub fn with_older(result: &str, output: &str) -> String {
         (Some(said), DOWNLOADED) => format!("{said} It is downloaded and takes over when you restart."),
         _ => result.into(),
     }
-}
-/// For bootc nothing is new when it has downloaded that version before, also when it was not applied at the restart.
-pub fn with_lost(result: String, lost: bool) -> String {
-    if lost && result == NOT_FOUND { nizho_update::status::LOST.into() } else { result }
 }
 /// Whether this ending said that there is something newer to download.
 pub fn offers_update(result: &str) -> bool {
@@ -349,8 +345,6 @@ mod tests {
         assert_eq!(said, "An older version is offered: 44.14. This can happen when an update was taken back. It is downloaded and takes over when you restart.");
         assert_eq!(end(Operation::Check, "Update available for: docker://x\n".into()).1, NEWER);
         assert_eq!(end(Operation::Check, format!("Update available for: docker://x\n{IN_USE}\n")), (false, NOT_FOUND.into()));
-        assert_eq!(with_lost(NOT_FOUND.into(), true), nizho_update::status::LOST);
-        assert_eq!((with_lost(NOT_FOUND.into(), false), with_lost(DOWNLOADED.into(), true)), (NOT_FOUND.into(), DOWNLOADED.into()));
         assert_eq!(end(Operation::Check, format!("{HELD_LEFT}\n")).1, "The newest version is the one held back here. A later one downloads as usual.");
     }
     #[test]

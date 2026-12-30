@@ -686,15 +686,28 @@ fn run(operation: Operation, ui: &Ui, busy: &std::rc::Rc<std::cell::Cell<bool>>,
             ui.found.set(operation::offers_update(result));
         }
         let lost = read_status().is_ok_and(|u| nizho_update::status::is_lost(&u, nizho_update::status::read_lost().as_deref()));
-        ui.say(&operation::with_lost(operation::with_older(result, &output), lost));
+        ui.say(&with_lost(operation::with_older(result, &output), lost));
         ui.details.set_visible(!output.is_empty());
         refresh();
     });
 }
 
+/// For bootc nothing is new when it has downloaded that version before, also when it was not applied at the restart.
+/// Here and not in operation.rs, which is also tested with rustc alone and so can't use the status module.
+fn with_lost(result: String, lost: bool) -> String {
+    if lost && result == operation::NOT_FOUND { nizho_update::status::LOST.into() } else { result }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_update_is_said_instead_of_nothing_newer() {
+        use operation::{DOWNLOADED, NOT_FOUND};
+        assert_eq!(with_lost(NOT_FOUND.into(), true), nizho_update::status::LOST);
+        assert_eq!((with_lost(NOT_FOUND.into(), false), with_lost(DOWNLOADED.into(), true)), (NOT_FOUND.into(), DOWNLOADED.into()));
+    }
 
     /// The words of the strong buttons on the screen.
     fn strong(widget: &gtk4::Widget, out: &mut Vec<String>) {
