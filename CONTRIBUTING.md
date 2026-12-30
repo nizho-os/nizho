@@ -1,6 +1,6 @@
 # Contributing to Nizho
 
-Thanks for helping. Nizho is a developer preview, so the most useful
+Thanks for helping. Nizho is a preview, so the most useful
 contributions right now are **testing on real hardware**, bug reports, and small,
 focused fixes.
 

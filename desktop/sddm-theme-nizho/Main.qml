@@ -369,7 +369,7 @@ Rectangle {
         NizhoMark { width: root.px(20); height: width; anchors.verticalCenter: parent.verticalCenter }
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            text: "Nizho · Developer preview"
+            text: "Nizho Preview"
             color: root.hiText
             opacity: 0.85
             font.family: c.font

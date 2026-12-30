@@ -9,7 +9,7 @@
 
 <p align="center"><strong><a href="https://nizho-os.github.io/nizhoweb/">Website</a></strong> · <a href="https://nizho-os.github.io/nizhoweb/#tour">Short tour recording</a> · <a href="https://nizho-os.github.io/nizhoweb/docs/">Docs</a></p>
 
-<p align="center">Version 0.1.0-dp1 · Developer Preview · GPL-3.0</p>
+<p align="center">Version 0.1.0-dp1 · Nizho Preview · GPL-3.0</p>
 
 <p align="center">Listed on <a href="https://origintech.live/products/nizho-os">Origin Tech</a></p>
 
@@ -41,7 +41,7 @@ again about once a minute. When it says a setting is *Configured*, that
 setting is in place. It does not mean your apps or your network traffic are
 private.
 
-> **Read this first.** Nizho is a developer preview. Don't rely on it to
+> **Read this first.** This is Nizho Preview, for spare computers and virtual machines. Don't rely on it to
 > protect anything important yet. ArkaOS builds have run on two laptops, installed
 > next to Windows; Nizho itself and its installer have only been tested in a VM,
 > and nothing here is a security guarantee. See the [threat model](docs/THREAT-MODEL.md) and
@@ -88,7 +88,7 @@ says exactly what was and was not tested. The full list is in [docs/FEATURES.md]
 - **For developers:** VARA and Git in setup.
 - **Toolbx and the developer container:** Toolbx gives you a Fedora container for command-line tools. The developer container (`nizho-dev`) holds compilers and languages, and `dnf install` in a terminal goes there. Both share your home folder and are not a sandbox. Not yet tested in a VM, see [Installing software](docs/INSTALLING-SOFTWARE.md).
 
-Still a developer preview: the Nizho installer is new and VM-tested only, only two
+Still a preview: the Nizho installer is new and VM-tested only, only two
 laptops have run ArkaOS builds, and the known rough edges are in the release validation notes and the field notes.
 
 ### Merged to main on 17 and 18 December (#16-#22)

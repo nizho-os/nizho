@@ -758,7 +758,7 @@ impl App {
             "",
         ));
         before.append(&dot_line(
-            "Installing next to Windows is new in this Developer Preview. It has been tested in virtual machines and on one laptop. Erasing a whole disk has only been tried in virtual machines.",
+            "This is Nizho Preview, for spare computers and virtual machines. Installing next to Windows is new. It has been tested in virtual machines and on one laptop. Erasing a whole disk has only been tried in virtual machines.",
             "",
         ));
         let row = dot_line(POWER_BEFORE, "erase");
