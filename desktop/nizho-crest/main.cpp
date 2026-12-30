@@ -4,7 +4,7 @@
 //   --look NAME          look directory under qml/looks (default: build-time CREST_LOOK)
 //   --open-when-idle 0|1 the shortcut opens the panel when nothing is live (default 1)
 //   --open-on active|primary  the screen the panel opens on: the compositor's active output (default), or the primary screen
-//   --key SEQ            test builds only (CREST_TEST_HOOKS): binds the shortcut (needs --test-hooks); default is unbound
+//   --key SEQ            test builds only (CREST_TEST_HOOKS): binds the shortcut to this key instead (needs --test-hooks)
 //   --idle masked|hidden idle is a mapped window with an empty input region, or an unmapped one
 //   --prewarm 0|1       hidden idle, OpenGL only: map once at start to warm the GPU context, then hide (default 1)
 //   --persist 0|1       keep the GPU context and scene graph while hidden (default 1)
@@ -661,6 +661,19 @@ public slots:
 };
 #endif
 
+// Crest once shipped without a key, and KDE saved that "none" for every account that ran it. Such an account gets the
+// key once. Whether that was done is noted first, and without the note nothing is given: a "none" that the person has
+// chosen since must stay, also after an older version ran in between. `keys` is empty when another action has the key.
+static void giveKeyOnce(QAction *act, const QList<QKeySequence> &keys)
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + QStringLiteral("/" CREST_APP);
+    QFile note(dir + QStringLiteral("/key-given"));
+    if (note.exists() || !QDir().mkpath(dir) || !note.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return;
+    if (keys.isEmpty() || !KGlobalAccel::self()->shortcut(act).isEmpty()) return;
+    KGlobalAccel::self()->setShortcut(act, keys, KGlobalAccel::NoAutoloading);
+    tlog("key-given", {{"now", !KGlobalAccel::self()->shortcut(act).isEmpty()}});
+}
+
 // trace: how many players are given out with a name
 static int namesGiven(const Media &media)
 {
@@ -812,16 +825,22 @@ int main(int argc, char **argv)
     QObject::connect(&meetingWatch, &QDBusServiceWatcher::serviceOwnerChanged, &host,
                      [&](const QString &, const QString &, const QString &newOwner) { host.setMeeting(!newOwner.isEmpty()); });
 
-    // The shortcut ships unbound; the user sets it in System Settings > Shortcuts.
+    // Meta+C shows and hides the panel; System Settings > Shortcuts changes it. What is saved for the account wins,
+    // and a key that something else has stays there: KDE would save it for both, so it is asked first.
+    const QList<QKeySequence> keys{QKeySequence(Qt::META | Qt::Key_C)};
+    const bool keyIsFree = KGlobalAccel::isGlobalShortcutAvailable(keys.first());   // not free too when it is ours already
     auto *act = new QAction(&app);
     act->setObjectName(QStringLiteral("show-crest"));
     act->setText(QStringLiteral("Show or hide Crest"));
-    KGlobalAccel::self()->setDefaultShortcut(act, {});
+    KGlobalAccel::self()->setDefaultShortcut(act, keys);
 #ifdef CREST_TEST_HOOKS
     if (testHooks && !key.isEmpty()) KGlobalAccel::self()->setShortcut(act, {QKeySequence(key)}, KGlobalAccel::NoAutoloading);
     else
 #endif
-    KGlobalAccel::self()->setShortcut(act, {}, KGlobalAccel::Autoloading);
+    {
+        KGlobalAccel::self()->setShortcut(act, keyIsFree ? keys : QList<QKeySequence>(), KGlobalAccel::Autoloading);
+        giveKeyOnce(act, keyIsFree ? keys : QList<QKeySequence>());
+    }
     QObject::connect(act, &QAction::triggered, &host, [&] { tlog("shortcut"); host.toggle(); });
 
     // The tab is there while something plays, or (Rest=always) the line shows it.

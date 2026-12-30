@@ -12,6 +12,7 @@ const APP_ID: &str = "org.nizho.hotkeys";
 /// System Settings > Keyboard > Shortcuts. " or " stands between two keys that do the same.
 const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
     ("Nizho", &[
+        ("Meta + C",       "Show or hide Crest, while it is on"),
         ("Meta + Alt + C", "Format wheel: drag a file onto a format to convert it"),
         ("Meta + Alt + E", "Edit wheel: drag a file onto crop, rotate and more"),
         ("Meta + Alt + T", "Phone Transfer: choose a file to send to a phone"),
@@ -53,6 +54,7 @@ const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
 fn here<'a>(key: &str, desc: &'a str, missing: &[String]) -> Option<&'a str> {
     let out = |id: &str| missing.iter().any(|m| m == id);
     match key {
+        "Meta + C" if out("crest") => None,
         "Meta + Alt + C" | "Meta + Alt + E" if out("wheel") => None,
         "Meta + V" if out("clipboard-paste") || out("paste-program") => Some("Clipboard history; pick an item to copy it again"),
         _ => Some(desc),
@@ -301,7 +303,8 @@ mod tests {
         };
         let all = shown(&[]);
         assert_eq!(all.len(), HOTKEYS.iter().map(|(_, binds)| binds.len()).sum::<usize>());
-        assert_eq!(shown(&["dock", "crest"]), all);
+        assert_eq!(shown(&["dock"]), all);
+        assert_eq!(shown(&["crest"]), all.iter().filter(|(k, _)| *k != "Meta + C").copied().collect::<Vec<_>>());
         assert_eq!(shown(&["wheel"]), all.iter().filter(|(_, d)| !d.contains("wheel")).copied().collect::<Vec<_>>());
         for part in ["clipboard-paste", "paste-program"] {
             assert!(shown(&[part]).contains(&("Meta + V", "Clipboard history; pick an item to copy it again")));

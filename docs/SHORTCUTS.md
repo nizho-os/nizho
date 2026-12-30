@@ -9,6 +9,7 @@ It has not been tried on real hardware.
 | Keys | What it does | Checked |
 |---|---|---|
 | Meta + / | Open this list | Pressed |
+| Meta + C | Show or hide Crest, while Crest is on (Settings › Desktop) | Not pressed in a VM yet; pressed in a hidden session with KWin 6.7.4 (2026-12-29) |
 | Meta + Alt + C | Format wheel: drag a file onto a format to convert it | Pressed (the wheel opens and waits for a file) |
 | Meta + Alt + E | Edit wheel: drag a file onto crop, rotate and more | Pressed (the wheel opens and waits for a file) |
 | Meta + Alt + T | Phone Transfer: choose a file to send to a phone | Not pressed yet |
@@ -34,6 +35,9 @@ It has not been tried on real hardware.
 | Meta + V | Clipboard history, at the pointer; pick an item to paste it | Pressed in ArkaOS, not yet in Nizho |
 | Meta + L | Lock the screen | Pressed |
 | Ctrl + Alt + Del | Log out, restart or shut down | Pressed (the dialog shows Sleep, Restart, Shut Down, Log Out, Cancel) |
+
+An account that ran Crest before it had a key gets Meta + C once, at the first start of this version. A key you chose
+yourself stays, and if another program already has Meta + C, Crest goes without a key.
 
 New accounts start with three desktops. The wheel keys open a ring that waits for a file: start dragging a file, then
 move it over the ring. To use a file without dragging, right-click it and choose Convert with the format wheel or

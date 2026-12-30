@@ -4,10 +4,10 @@
   cmake -S desktop/kwin-crest-edge -B EDGE -DNIZHO_TEST_HAND=ON && cmake --build EDGE
   cmake -S desktop/nizho-crest -B CREST -DCREST_TEST_HOOKS=ON -DCREST_SYSTEMD_RUN=/usr/bin/true \
         -DCREST_SYSTEMCTL=/usr/bin/true -DCREST_MENU_DIR=$PWD/desktop/plasma-quicksettings/contents/ui && cmake --build CREST
-  scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR | --only edge|bar|crest]
+  scripts/test-crest-bar-live.py EDGE [CREST/nizho-crest DOTS/nizho-privacy-dots] [--pictures DIR | --only edge|keys|bar|crest]
 
 With only EDGE it checks the plugin, with stand-ins for Crest and the dots. With the two programs it
-also checks the line at rest (on the bar: who gets a click, a rest or a drag there), the push and the dots
+also checks Meta+C, the line at rest (on the bar: who gets a click, a rest or a drag there), the push and the dots
 at the top middle. What is captured comes from a
 stand-in for pw-dump: no microphone, camera or screen is opened.
 
@@ -975,6 +975,87 @@ def on_bar_checks(edge, crest, dots):
         s.close()
 
 
+OLD_KEYS = "[nizho-crest]\n_k_friendly_name=nizho-crest\nshow-crest=%s,Show or hide Crest\n"
+TAKEN = "[test-app]\n_k_friendly_name=test-app\ngo=Meta+C,Meta+C,Go\n"
+
+
+def key_checks(edge, crest):
+    """Meta+C: new accounts have it, an account from before gets it once, and what the person chose stays."""
+    def saved(s):
+        # KDE's own word for it; the file is written some seconds later
+        text = s.gdbus("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel.shortcutKeys", "['nizho-crest','show-crest','nizho-crest','Show or hide Crest']")
+        return [int(k) for k in re.findall(r"\d{5,}|\b[1-9]\d*\b", text.replace("int32", ""))]
+
+    def choose(s, *keys):
+        """What System Settings does when the person changes the key."""
+        s.gdbus("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel.setForeignShortcutKeys",
+                "['nizho-crest','show-crest','nizho-crest','Show or hide Crest']", "[%s]" % ",".join("([%d,0,0,0],)" % k for k in keys) if keys else "@a(ai) []")
+        time.sleep(0.3)
+
+    def works(s, codes="125+46"):
+        """One press opens, the next closes."""
+        n = s.count("shortcut")
+        s.hand("Keys", codes)
+        opened = bool(s.until(s.panel_open, 1.5))
+        time.sleep(0.6)
+        s.hand("Keys", codes)
+        closed = bool(s.until(lambda: not s.panel_open(), 1.5))
+        time.sleep(0.6)
+        return opened and closed and s.count("shortcut") == n + 2
+    c, k = 0x10000000 + 0x43, 0x10000000 + 0x4b
+
+    s = Desk(edge)
+    try:
+        s.start_crest(crest)
+        check(saved(s) == [c] and works(s), "a new account: Meta+C opens Crest and closes it, and nothing plays (%s)" % saved(s))
+        s.hand("Keys", "125+46")
+        s.until(s.panel_open, 1)
+        time.sleep(0.6)
+        s.hand("Keys", 1)
+        check(bool(s.until(lambda: not s.panel_open(), 1.5)), "Escape closes it too")
+        s.plasma("dodgewindows")
+        time.sleep(1)
+        check(not s.hidden()[0] and works(s), "with the top bar shown")
+        s.window("max")
+        s.until(lambda: s.hidden()[0], 6)
+        check(s.hidden()[0] and works(s), "and hidden")
+        choose(s)
+        s.start_crest(crest)
+        check(saved(s) == [] and not works(s), "the person takes the key away: the next start leaves it so")
+        choose(s, k)
+        s.start_crest(crest)
+        check(saved(s) == [k] and works(s, "125+37"), "the person's own key stays, and works")
+    finally:
+        keep(s)
+        s.close()
+
+    s = Desk(edge, shortcuts=OLD_KEYS % "none,none")
+    try:
+        s.start_crest(crest)
+        check(saved(s) == [c] and works(s), "an account that ran Crest without a key: it gets Meta+C")
+        choose(s)
+        s.start_crest(crest)
+        s.start_crest(crest)
+        check(saved(s) == [], "and only once: taken away, it stays away")
+    finally:
+        keep(s)
+        s.close()
+
+    for before, keys, says in ((OLD_KEYS % "Meta+K,none", [k], "a key that the person had set is kept"),
+                               (TAKEN + OLD_KEYS % "none,none", [], "Meta+C is another program's: it keeps it"),
+                               (TAKEN, [], "a new account where Meta+C is another program's: it keeps it")):
+        s = Desk(edge, shortcuts=before)
+        try:
+            s.start_crest(crest)
+            first = saved(s)
+            s.start_crest(crest)
+            other = s.gdbus("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel.shortcutKeys", "['test-app','go','','']")
+            check(first == saved(s) == keys and (before.startswith(TAKEN)) == (str(c) in other), "%s (%s, %s)" % (says, saved(s), other))
+        finally:
+            keep(s)
+            s.close()
+
+
 def line_pixels(edge, crest, dots):
     """The line over a window at every scale, read back from the screen: 3 px of line, then the rim."""
     try:
@@ -1112,7 +1193,7 @@ def main():
     if to:
         i = args.index("--pictures")
         del args[i:i + 2]
-    only = args[args.index("--only") + 1] if "--only" in args else None   # bar, edge or crest
+    only = args[args.index("--only") + 1] if "--only" in args else None   # keys, bar, edge or crest
     if only:
         i = args.index("--only")
         del args[i:i + 2]
@@ -1130,10 +1211,11 @@ def main():
     if to:
         pictures(*programs, to)
     elif only:
-        {"bar": lambda: on_bar_checks(*programs), "edge": lambda: edge_checks(programs[0]), "crest": lambda: crest_checks(*programs)}[only]()
+        {"keys": lambda: key_checks(*programs[:2]), "bar": lambda: on_bar_checks(*programs), "edge": lambda: edge_checks(programs[0]), "crest": lambda: crest_checks(*programs)}[only]()
     else:
         edge_checks(programs[0])
         if len(programs) == 3:
+            key_checks(*programs[:2])
             on_bar_checks(*programs)
             crest_checks(*programs)
     check((os.stat(real_bus).st_ino if os.path.exists(real_bus) else None) == had_bus, "the real session's bus is untouched")

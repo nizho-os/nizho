@@ -5,7 +5,8 @@
 The full list, with how each part was tested, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ### Added
-- With Crest's thin line always there, a click on it at the top bar's edge opens Crest, and so does
+- Meta + C shows and hides Crest. An account that ran Crest before gets the key once, if nothing else has it; a key
+  you chose stays. With Crest's thin line always there, a click on it at the top bar's edge opens Crest, and so does
   resting the pointer on it. The line now has a thin rim there, so that it can be seen above a light window. Tried in a
   hidden session on a development computer, not yet in a Nizho image.
 - Printers on the network are found, on networks you marked as home only. For that the firewall now lets in the
