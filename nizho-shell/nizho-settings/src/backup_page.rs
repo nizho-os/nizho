@@ -158,7 +158,8 @@ impl Page {
         let status = self.status.borrow().clone();
         let top = self.top(weak, status.as_ref()).upcast::<gtk4::Widget>();
         let configured = status.as_ref().is_some_and(|s| s.configured);
-        let how = how_it_works(configured, wide).upcast::<gtk4::Widget>();
+        let drive = status.as_ref().and_then(|s| backup::drive_line(s, crate::restore_browser::today()));
+        let how = how_it_works(configured, drive, wide).upcast::<gtk4::Widget>();
         let waits = parts::facts("When a backup waits or is skipped", &[
             ("Drive not connected", "That day’s backup is skipped".to_string()),
             ("Battery at 20% or less", "Waits for the charger".to_string()),
@@ -185,7 +186,7 @@ impl Page {
             (Some(s), _) => backup::notices(s, trouble),
         };
         if let Some(note) = note.as_ref() {
-            notices.insert(0, backup::Notice { calm: true, title: note.title.into(), text: note.text.clone() });
+            notices.insert(0, backup::Notice { calm: true, icon: "hard-drives", title: note.title.into(), text: note.text.clone() });
         }
 
         let (mut title, mut sub) = match status {
@@ -227,8 +228,7 @@ impl Page {
         top.append(&head);
         let mut space = 28;
         for notice in notices {
-            let icon = if notice.calm { "hard-drives" } else { "warning-circle" };
-            let strip = parts::strip(icon, &notice.title, &notice.text, &[]);
+            let strip = parts::strip(notice.icon, &notice.title, &notice.text, &[]);
             if notice.calm {
                 if let Some(sign) = strip.first_child() {
                     sign.set_css_classes(&["ic"]);
@@ -470,12 +470,13 @@ fn secret(text: &str) -> gtk4::gdk::ContentProvider {
 
 const KEY_FACT: &str = "Keep a copy somewhere other than this computer. If this computer is lost and you do not have the key, the backup cannot be opened.";
 
-fn how_it_works(configured: bool, wide: bool) -> gtk4::Box {
-    let mut list = vec![
+fn how_it_works(configured: bool, drive: Option<String>, wide: bool) -> gtk4::Box {
+    let mut list: Vec<_> = drive.map(|d| ("Backup drive", d)).into_iter().collect();
+    list.extend([
         ("Schedule", "Once a day, while the drive is connected".to_string()),
         ("Older copies kept", backup::KEEP_TEXT.to_string()),
         ("Recovery key", KEY_FACT.to_string()),
-    ];
+    ]);
     if !configured {
         list.push(("Which drive", "An external one. Nizho makes a folder named nizho\u{2011}backup in the place you choose. It cannot be inside your home folder.".to_string()));
     }

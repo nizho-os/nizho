@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 /// (--keep-daily 7 --keep-weekly 4 --keep-monthly 6); a test reads that file to check.
 pub const KEEP_TEXT: &str = "One a day for the last 7 days, one a week for 4 weeks, one a month for 6 months";
 
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
     /// False when the tool gave no answer: nothing is known, so nothing is offered.
@@ -26,6 +28,61 @@ pub struct Status {
     pub problem: Option<Trouble>,
     /// What the last backup could not read and does not hold.
     pub unsaved: Option<Unsaved>,
+    pub drive: Option<Drive>,
+}
+
+/// The drive the backup is on, as the tool sees it now or saw it last. Whole gigabytes, so that the page is not
+/// drawn again for every file somebody saves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drive {
+    pub name: String,
+    /// None when it could not be read, which is not 0.
+    pub free_gb: Option<u64>,
+    /// The day of that number, only while the drive is away: 2026-12-27.
+    pub seen: String,
+    /// The backup's folder from the top of the drive; empty when the backup is the whole drive.
+    pub folder: String,
+    /// The drive is there, the folder is not.
+    pub folder_gone: bool,
+    pub nearly_full: bool,
+}
+
+fn parse_drive(v: &serde_json::Value) -> Option<Drive> {
+    let word = |k: &str| v.get(k).and_then(|x| x.as_str()).map(nizho_shell_common::plain_text).unwrap_or_default();
+    let is = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+    let name = word("name");
+    (!name.trim().is_empty()).then(|| Drive {
+        name, free_gb: v.get("free_gb").and_then(|x| x.as_u64()), seen: word("seen"), folder: word("folder"), folder_gone: is("folder_gone"), nearly_full: is("nearly_full"),
+    })
+}
+
+/// The value of the row "Backup drive"; no row when nothing is known of a drive that is there.
+pub fn drive_line(s: &Status, today: (i32, u32, u32)) -> Option<String> {
+    let free = |gb: u64| if gb == 0 { "less than 1 GB free".to_string() } else { format!("{gb} GB free") };
+    if !s.configured {
+        return None;
+    }
+    Some(match (&s.drive, s.connected) {
+        (None, true) => return None,
+        (None, false) => "Not connected".into(),
+        (Some(d), _) if d.folder_gone => format!("{}, backup folder not found", d.name),
+        (Some(d), true) => d.free_gb.map_or(d.name.clone(), |gb| format!("{}, {}", d.name, free(gb))),
+        (Some(d), false) => match d.free_gb.zip(friendly_day(&d.seen, today)) {
+            Some((gb, day)) => {
+                let free = free(gb);
+                format!("{}, not connected. {}{} on {day}.", d.name, free[..1].to_uppercase(), &free[1..])
+            }
+            None => format!("{}, not connected", d.name),
+        },
+    })
+}
+
+/// "27 Dec", with the year when it is another one.
+fn friendly_day(iso: &str, today: (i32, u32, u32)) -> Option<String> {
+    let mut parts = iso.split('-').map(|p| p.parse::<u32>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let month = MONTHS.get((m as usize).checked_sub(1)?).filter(|_| (1..=31).contains(&d))?;
+    Some(if y as i32 == today.0 { format!("{d} {month}") } else { format!("{d} {month} {y}") })
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -203,7 +260,7 @@ pub fn parse_status(json: &str) -> Status {
     let lock_left = v.get("lock_left").and_then(|x| x.as_bool()).unwrap_or(false);
     // An older tool does not say it: then only its first words tell.
     let has_copies = v.get("has_copies").and_then(|x| x.as_bool()).unwrap_or_else(|| !text.starts_with("No backup has finished"));
-    Status { readable: true, configured, connected, text, last_ok: word(&v, "last_ok"), has_copies, problem, lock_left, unsaved: v.get("unsaved").and_then(parse_unsaved) }
+    Status { readable: true, configured, connected, text, last_ok: word(&v, "last_ok"), has_copies, problem, lock_left, unsaved: v.get("unsaved").and_then(parse_unsaved), drive: v.get("drive").and_then(parse_drive) }
 }
 
 /// The status card's second line.
@@ -248,6 +305,8 @@ pub fn headline(s: &Status) -> (String, String) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
     pub calm: bool,
+    /// The sign of a calm one.
+    pub icon: &'static str,
     pub title: String,
     pub text: String,
 }
@@ -257,7 +316,7 @@ const TITLED: [&str; 6] = ["Another backup", "Another recovery key", "Part of th
 
 /// What the page explains: why it did not work or why it cannot, and what was left out.
 pub fn notices(s: &Status, trouble: Option<&Trouble>) -> Vec<Notice> {
-    let strip = |calm: bool, title: &str, text: &str| Notice { calm, title: title.into(), text: text.into() };
+    let strip = |calm: bool, title: &str, text: &str| Notice { calm, icon: if calm { "hard-drives" } else { "warning-circle" }, title: title.into(), text: text.into() };
     let mut out = Vec::new();
     let failed = ["The latest scheduled backup failed", "The latest backup failed"].into_iter().find(|f| s.text.contains(f));
     match trouble {
@@ -276,11 +335,18 @@ pub fn notices(s: &Status, trouble: Option<&Trouble>) -> Vec<Notice> {
                 out.push(strip(false, "The latest backup failed", &t.text));
             }
         }
+        None if s.configured && s.drive.as_ref().is_some_and(|d| d.folder_gone) => out.push(strip(true, "The backup folder was not found", "The drive is connected, but the folder may have been renamed, moved or deleted.")),
         None if s.configured && !s.connected => out.push(strip(true, "The backup drive is not connected", "Connect it to back up, or to get a file back.")),
         None => {}
     }
     if let Some(u) = s.unsaved.as_ref().filter(|_| s.configured) {
         out.push(strip(false, "Some files were not saved", &u.text));
+    }
+    if let Some(d) = s.drive.as_ref().filter(|d| s.configured && s.connected && d.nearly_full) {
+        // Which folder it is: another computer's can stand beside it, and a backup that was opened again keeps its own name.
+        let keep = if d.folder.is_empty() { "the backup itself".to_string() } else { format!("the folder {}", d.folder.replace('-', "\u{2011}")) };
+        let text = format!("Backups stop when no space is left. Delete files you no longer need from the drive, but keep {keep}.");
+        out.push(Notice { icon: "warning-circle", ..strip(true, "The backup drive is nearly full", &text) });
     }
     out
 }
@@ -462,7 +528,6 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// "Today 14:05", "Yesterday 09:30", "3 Nov, 14:05" or, from another year, "3 Nov 2025, 14:05".
 /// `today` is (year, month, day) of the current day. `iso` is the time as the tool prints it.
 pub fn friendly_time(iso: &str, today: (i32, u32, u32)) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let num = |a: usize, b: usize| iso.get(a..b).and_then(|x| x.parse::<i64>().ok());
     let (Some(y), Some(mo), Some(d), Some(h), Some(mi)) = (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16)) else {
         return "Unknown time".into();
@@ -532,6 +597,44 @@ mod tests {
             pub fn path(&self) -> &std::path::Path { &self.0 }
         }
         impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    }
+
+    fn on(drive: &str, connected: bool) -> Status {
+        parse_status(&format!(r#"{{"configured": true, "connected": {connected}, "last_ok": "2026-12-27T10:00:00", "text": "Last backup: just now.", "drive": {drive}}}"#))
+    }
+
+    #[test]
+    fn the_drive_row_says_what_is_known_and_no_more() {
+        let line = |drive: &str, connected: bool| drive_line(&on(drive, connected), (2026, 12, 29));
+        let t7 = r#"{"name": "Samsung PSSD T7", "free_gb": 412, "folder": "nizho-backup", "nearly_full": false}"#;
+        assert_eq!(line(t7, true).unwrap(), "Samsung PSSD T7, 412 GB free");
+        assert_eq!(line(r#"{"name": "T7", "free_gb": 0, "nearly_full": true}"#, true).unwrap(), "T7, less than 1 GB free");
+        assert_eq!(line(r#"{"name": "T7"}"#, true).unwrap(), "T7", "a number that could not be read is not 0");
+        assert_eq!(line(r#"{"name": "T7", "free_gb": 412, "seen": "2026-12-27"}"#, false).unwrap(), "T7, not connected. 412 GB free on 27 Dec.");
+        assert_eq!(line(r#"{"name": "T7", "free_gb": 0, "seen": "2025-01-03"}"#, false).unwrap(), "T7, not connected. Less than 1 GB free on 3 Jan 2025.");
+        for no_day in ["", "yesterday", "2026-13-01", "2026-00-01", "2026-12-40"] {
+            assert_eq!(line(&format!(r#"{{"name": "T7", "free_gb": 4, "seen": "{no_day}"}}"#), false).unwrap(), "T7, not connected");
+        }
+        assert_eq!(line(r#"{"name": "T7", "folder_gone": true}"#, false).unwrap(), "T7, backup folder not found");
+        assert_eq!(line("{}", false).unwrap(), "Not connected");
+        // An older tool, or one that knows nothing: no row.
+        assert_eq!(line("{}", true), None);
+        assert_eq!(drive_line(&Status { configured: false, ..on(t7, true) }, (2026, 12, 29)), None);
+        assert_eq!(line("{\"name\": \"a\u{202e}b\\nc\"}", true).unwrap(), "abc", "nothing in a name turns the line round or breaks it");
+    }
+
+    #[test]
+    fn a_nearly_full_drive_is_said_with_the_folder_to_keep() {
+        let said = |drive: &str, connected: bool| notices(&on(drive, connected), None);
+        let full = said(r#"{"name": "T7", "free_gb": 3, "folder": "old/nizho-backup", "nearly_full": true}"#, true);
+        assert_eq!(full.len(), 1);
+        assert_eq!((full[0].calm, full[0].title.as_str()), (true, "The backup drive is nearly full"));
+        assert_eq!(full[0].text, "Backups stop when no space is left. Delete files you no longer need from the drive, but keep the folder old/nizho\u{2011}backup.");
+        assert!(said(r#"{"name": "T7", "free_gb": 3, "folder": "", "nearly_full": true}"#, true)[0].text.ends_with("but keep the backup itself."));
+        assert!(said(r#"{"name": "T7", "free_gb": 300, "folder": "nizho-backup", "nearly_full": false}"#, true).is_empty());
+        let gone = said(r#"{"name": "T7", "folder_gone": true}"#, false);
+        assert_eq!((gone.len(), gone[0].title.as_str()), (1, "The backup folder was not found"));
+        assert_eq!(said(r#"{"name": "T7"}"#, false)[0].title, "The backup drive is not connected");
     }
 
     #[test]
@@ -628,7 +731,7 @@ mod tests {
         assert_eq!(trouble(&worked, None), None);
         let waits = Status { text: "Waiting for the charger. Battery is at 20 % or less. The latest scheduled backup failed.".into(), ..failed };
         assert_eq!(headline(&waits), ("Waiting for the charger".into(), "Battery is at 20 % or less.".into()));
-        assert_eq!(notices(&waits, trouble(&waits, None)), [Notice { calm: false, title: "The latest scheduled backup failed".into(), text: "The backup drive is full.".into() }]);
+        assert_eq!(notices(&waits, trouble(&waits, None)), [Notice { calm: false, icon: "warning-circle", title: "The latest scheduled backup failed".into(), text: "The backup drive is full.".into() }]);
         assert_eq!(headline(&worked), ("Last backup: 3 days ago".into(), "Encrypted, on the drive you chose.".into()));
         assert_eq!(notices(&worked, None), []);
     }

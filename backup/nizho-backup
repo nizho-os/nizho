@@ -6,7 +6,8 @@
                                      for its recovery key and changes nothing in FOLDER
     nizho-backup now                 back up your files now
     nizho-backup now --scheduled     the daily timer's run: it waits while on battery at 20 % or less
-    nizho-backup status [--json]     when the last backup ran, whether the drive is connected, and why one failed
+    nizho-backup status [--json]     when the last backup ran, whether the drive is connected, and why one failed;
+                                     as JSON also the drive's name and free space
     nizho-backup status --detail     the same, with the exact message of a failed backup and what was not saved
     nizho-backup list                list the saved backups
     nizho-backup snapshots --json    the saved backups as JSON: id and time, newest first
@@ -643,6 +644,119 @@ def drive_connected(cfg):
     return os.path.isdir(cfg["repo"]) and os.path.exists(os.path.join(cfg["repo"], "config"))
 
 
+NEARLY_FULL = 5 * 10**9
+NETWORK = ("nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "fuse.sshfs", "fuse.rclone", "davfs", "fuse.davfs2")
+# What cases and sticks call themselves when nobody gave them a name of their own.
+NO_VENDOR = ("ata", "generic", "general", "usb", "usb 2.0", "usb 3.0", "usb3.0", "vendor", "vendorco", "standard", "external")
+NO_MODEL = re.compile(r"^((usb|mass|external|generic|general|flash|storage|disk|drive|device|udisk|sata|bridge|nvme|ssd|hdd|\d+([.]\d+)?|-|to)\s*)+$", re.I)
+
+
+def drive_path():
+    """What was seen of the backup drive while it was there: its name and free space. Settings watches the other
+    files of this folder, so this one has a name of its own: "status" writes it."""
+    return os.path.join(config_dir(), "drive.seen")
+
+
+def asked(command):
+    """The JSON a system program prints, or {} without it."""
+    try:
+        p = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=5,
+                           env=dict(os.environ, LC_ALL="C.UTF-8"))
+        found = json.loads(p.stdout) if p.returncode == 0 else {}
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def one_line(text, most=60):
+    """A name from outside: no line breaks or direction marks, and not endless. The two joiners belong to Indian letters."""
+    kept = "".join(c if c.isprintable() or c in "\u200c\u200d" else " " for c in text if isinstance(text, str)) if text else ""
+    kept = " ".join(kept.split())
+    return kept if len(kept) <= most else kept[:most - 1].rstrip() + "\u2026"
+
+
+def drive_name(fs):
+    """Maker and model, else the name the drive was given, else what kind of drive it is. FS is findmnt's answer."""
+    if fs.get("fstype") in NETWORK:
+        return "Network folder"
+    source = fs.get("source") or ""
+    layers = asked(["lsblk", "-J", "-s", "-o", "NAME,TYPE,VENDOR,MODEL,LABEL,TRAN", source]) if source.startswith("/dev/") else {}
+    chain, level = [], layers.get("blockdevices")
+    while isinstance(level, list) and level:  # from the partition down to the disk
+        chain += [x for x in level if isinstance(x, dict)]
+        level = [y for x in level if isinstance(x, dict) for y in x.get("children") or []]
+    disks = {x.get("name"): x for x in chain if x.get("type") == "disk"}
+    disk = next(iter(disks.values())) if len(disks) == 1 else {}  # several make one drive: none of them names it
+    vendor, model = one_line(disk.get("vendor")), one_line(disk.get("model"))
+    if vendor.lower() in NO_VENDOR:
+        vendor = ""
+    if NO_MODEL.match(model):
+        model = ""
+    label = next((one_line(x.get("label")) for x in chain if one_line(x.get("label"))), "")
+    if model and model.lower().startswith(vendor.lower()) and vendor:
+        return model
+    if vendor and model:
+        return one_line(f"{vendor} {model}")
+    if label or model:
+        return label or model
+    if str(disk.get("name")).startswith("mmcblk"):
+        return "Memory card"
+    return "USB drive" if disk.get("tran") == "usb" else "Unnamed drive"
+
+
+def mounted(path):
+    """Where the file system that holds PATH is mounted, and which one it is; {} when that cannot be read."""
+    found = asked(["findmnt", "-J", "-v", "-T", path, "-o", "SOURCE,TARGET,FSTYPE,UUID"]).get("filesystems")
+    return found[-1] if isinstance(found, list) and found and isinstance(found[-1], dict) else {}
+
+
+def free_bytes(folder):
+    """Free space for you in FOLDER, or None when that cannot be read."""
+    try:
+        st = os.statvfs(folder)
+    except OSError:
+        return None
+    return st.f_bavail * st.f_frsize if st.f_blocks else None
+
+
+def seen_drive(cfg):
+    """What was kept of this backup's drive, {} for another one."""
+    try:
+        with open(drive_path()) as f:
+            seen = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    good = isinstance(seen, dict) and seen.get("repo") == cfg["repo"] and isinstance(seen.get("name"), str) and seen["name"]
+    return seen if good else {}
+
+
+def drive_now(cfg):
+    """The backup drive for "status": as it is, or as it was when it was last here."""
+    old, repo = seen_drive(cfg), cfg["repo"]
+    if not drive_connected(cfg):
+        there = mounted(old["at"]) if isinstance(old.get("at"), str) and os.path.ismount(old["at"]) else {}
+        same = there.get("target") == old.get("at") and (there.get("uuid") or there.get("source")) == old.get("id")
+        if there and same:
+            return {"name": old["name"], "folder_gone": True}
+        return {k: old[k] for k in ("name", "free_gb", "seen") if old.get(k) is not None}
+    fs, free = mounted(repo), free_bytes(repo)
+    new = {"repo": repo, "name": drive_name(fs), "at": fs.get("target"), "id": fs.get("uuid") or fs.get("source")}
+    if free is not None:
+        new.update(free_gb=free // 10**9, seen=dt.date.today().isoformat())
+    if not fs and old:
+        new.update({k: old.get(k) for k in ("name", "at", "id")})
+    if not drive_connected(cfg):
+        return drive_now(cfg)  # unplugged while it was looked at: what was read may be about the disk under it
+    if new != old:
+        with contextlib.suppress(OSError):  # the home disk can be full
+            write_private(drive_path(), json.dumps(new, indent=2))
+    top = fs.get("target")
+    # From the top of the drive: another computer's folder can have the same last name.
+    folder = os.path.relpath(repo, top) if top and (repo + os.sep).startswith(top.rstrip(os.sep) + os.sep) else os.path.basename(repo.rstrip(os.sep))
+    return {"name": new["name"], "folder": "" if folder == "." else folder,
+            **({"free_gb": new["free_gb"], "nearly_full": free < NEARLY_FULL} if free is not None else {})}
+
+
 def cmd_setup(a):
     if load_config():
         raise Fail("Backups are already set up. The backup folder is " + load_config()["repo"] + ".")
@@ -901,6 +1015,7 @@ def cmd_now(a):
             return  # the drive was unplugged during the run: same as "not connected", nothing marked
         rec["failed"] = {"kind": e.kind, "detail": e.detail, "when": now_text(), "scheduled": a.quiet}
         write_record(rec)
+        drive_now(cfg)
         if a.quiet:
             note_failure(cfg)
         raise
@@ -916,6 +1031,7 @@ def cmd_now(a):
     cfg.pop("last_failed", None)
     cfg.pop("failure_told", None)
     save_config(cfg)
+    drive_now(cfg)  # kept for when the drive is away
     with contextlib.suppress(FileNotFoundError):
         os.unlink(waiting_path())
     if partial:
@@ -1034,7 +1150,10 @@ def cmd_status(a):
         info["waiting"] = os.path.exists(waiting_path()) and low_battery()
         if info["waiting"]:
             info["text"] = WAITING_TEXT[:-1]
-        if not connected:
+        info["drive"] = drive_now(cfg)
+        if info["drive"].get("folder_gone"):
+            info["text"] += ". The backup folder was not found."
+        elif not connected:
             info["text"] += ". The backup drive is not connected."
         else:
             info["text"] += "."
@@ -1055,6 +1174,8 @@ def cmd_status(a):
             info["problem"] = {"kind": failed.get("kind"), "text": reason_text(failed.get("kind"), cfg["repo"], connected)
                                + (OTHERS if failed.get("kind") in ("full", "full_stuck") and cfg.get("others") else ""),
                                "detail": failed.get("detail") or ""}
+        if (info.get("problem") or {}).get("kind") in ("full", "full_stuck"):
+            info["drive"].pop("nearly_full", None)  # said already, and stronger
     if left:  # it stops the backup or the tidying, so it comes first
         info["lock_left"] = True
         info["problem"] = dict(info.get("problem") or {"detail": ""}, kind="lock_left", text=left_text(left))

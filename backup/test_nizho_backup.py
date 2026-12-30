@@ -423,6 +423,155 @@ class Open(StandIn):
         self.assertIn("holds part of a backup", self.run_cli("setup", "--to", self.drive)[2])
 
 
+class Drive(StandIn):
+    """What "status" says about the backup drive: its name and free space, also while it is away."""
+
+    def setUp(self):
+        super().setUp()
+        self.mount = os.path.join(self.tmp, "T7")
+        self.drive = os.path.join(self.mount, "nizho-backup")
+        self.plug()
+        self.disk = {"vendor": "Samsung ", "model": "PSSD T7", "tran": "usb", "label": None}
+        self.source, self.fstype = "/dev/sdz1", "exfat"
+        os.environ["PATH"] = self.tmp + os.pathsep + os.environ["PATH"]
+        self.script("findmnt", f'cat "{self.tmp}/fs.json"')
+        self.script("lsblk", f'cat "{self.tmp}/lsblk.json"')
+        ismount = os.path.ismount
+        self.free = 412_700_000_000
+        self.patches = [mock.patch.object(nb.os.path, "ismount", lambda p: os.path.isdir(p) if p == self.mount else ismount(p)),
+                        mock.patch.object(nb, "free_bytes", lambda folder: self.free)]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        nb.save_config({"repo": self.drive, "paths": [self.home]})
+
+    def plug(self):
+        os.makedirs(self.drive, exist_ok=True)
+        open(os.path.join(self.drive, "config"), "w").close()
+
+    def seen(self, **disk):
+        self.disk.update(disk)
+        with open(os.path.join(self.tmp, "fs.json"), "w") as f:
+            json.dump({"filesystems": [{"source": self.source, "target": self.mount, "fstype": self.fstype, "uuid": "AB12"}]}, f)
+        with open(os.path.join(self.tmp, "lsblk.json"), "w") as f:
+            json.dump({"blockdevices": [{"name": "sdz1", "type": "part", "label": self.disk["label"], "vendor": None, "model": None,
+                                         "children": [{**self.disk, "label": None, "name": "sdz", "type": "disk"}]}]}, f)
+        code, out, err = self.run_cli("status", "--json")
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)["drive"]
+
+    def test_name_and_free_space(self):
+        self.assertEqual(self.seen(), {"name": "Samsung PSSD T7", "folder": "nizho-backup", "free_gb": 412, "nearly_full": False})
+
+    def test_a_name_that_says_nothing_gives_way_to_the_label_and_then_to_the_kind(self):
+        for disk, name in ((dict(vendor="Samsung", model="Samsung T5"), "Samsung T5"),
+                           (dict(vendor="ATA", model="CT500MX500SSD1", label="Backups"), "Backups"),
+                           (dict(vendor="ATA", model="CT500MX500SSD1", label=None), "CT500MX500SSD1"),
+                           (dict(vendor="Generic", model="USB Storage", label="Holiday"), "Holiday"),
+                           (dict(vendor="VendorCo", model="Mass Storage Device", label=None), "USB drive"),
+                           (dict(vendor=None, model="USB DISK 3.0"), "USB drive"),
+                           (dict(vendor=None, model=None, tran="sata"), "Unnamed drive"),
+                           (dict(label="\u0b95\u0bbe\u0baa\u0bcd\u0baa\u0bc1"), "\u0b95\u0bbe\u0baa\u0bcd\u0baa\u0bc1"),
+                           (dict(label="a\nb\u202ec"), "a b c"),
+                           (dict(label="x" * 300), "x" * 59 + "\u2026")):
+            self.assertEqual(self.seen(**disk)["name"], name, disk)
+        self.fstype, self.source = "nfs4", "nas:/copies"
+        self.assertEqual(self.seen()["name"], "Network folder")
+
+    def test_an_encrypted_drive_is_named_by_the_disk_under_it_and_a_join_of_two_by_its_label(self):
+        self.seen()
+        disk = {"name": "sdz", "type": "disk", "vendor": "WD", "model": "Elements 25A3", "tran": "usb", "label": None}
+        chain = {"name": "luks-1", "type": "crypt", "label": "Copies", "children": [{"name": "sdz1", "type": "part", "label": None, "children": [disk]}]}
+        fs = {"source": "/dev/mapper/luks-1", "fstype": "ext4"}
+        with mock.patch.object(nb, "asked", lambda command: {"blockdevices": [chain]}):
+            self.assertEqual(nb.drive_name(fs), "WD Elements 25A3")
+        chain["children"].append({"name": "sdy", "type": "disk", "vendor": "WD", "model": "Other", "tran": "usb"})
+        with mock.patch.object(nb, "asked", lambda command: {"blockdevices": [chain]}):
+            self.assertEqual(nb.drive_name(fs), "Copies")
+
+    def test_away_it_keeps_the_name_and_the_last_number_with_its_day(self):
+        self.seen()
+        shutil.rmtree(self.mount)
+        away = self.seen()
+        self.assertEqual(away, {"name": "Samsung PSSD T7", "free_gb": 412, "seen": dt.date.today().isoformat()})
+        self.assertIn("The backup drive is not connected.", self.run_cli("status")[1])
+        # Of another backup nothing is said.
+        nb.save_config({"repo": "/elsewhere/nizho-backup", "paths": [self.home]})
+        self.assertEqual(self.seen(), {})
+
+    def test_a_drive_that_is_there_without_the_folder_is_not_called_away(self):
+        self.seen()
+        shutil.rmtree(self.drive)
+        self.assertEqual(self.seen(), {"name": "Samsung PSSD T7", "folder_gone": True})
+        self.assertIn("The backup folder was not found.", self.run_cli("status")[1])
+        # Another drive in its place is not this one.
+        with open(os.path.join(self.tmp, "fs.json"), "w") as f:
+            json.dump({"filesystems": [{"source": "/dev/sdy1", "target": self.mount, "fstype": "exfat", "uuid": "CD34"}]}, f)
+        self.assertNotIn("folder_gone", json.loads(self.run_cli("status", "--json")[1])["drive"])
+
+    def test_nearly_full_is_said_under_5_gb_and_not_beside_full(self):
+        for free, nearly in ((5 * 10**9, False), (5 * 10**9 - 1, True), (0, True)):
+            self.free = free
+            self.assertEqual(self.seen()["nearly_full"], nearly, free)
+        nb.write_record({"failed": {"kind": "full", "when": "2026-12-02T10:00:00"}})
+        self.assertNotIn("nearly_full", self.seen())
+
+    def test_a_number_that_cannot_be_read_is_left_out_and_never_0(self):
+        self.free = None
+        self.assertEqual(self.seen(), {"name": "Samsung PSSD T7", "folder": "nizho-backup"})
+        shutil.rmtree(self.mount)
+        self.assertEqual(self.seen(), {"name": "Samsung PSSD T7"})
+        self.patches[1].stop()
+        self.assertIsNone(nb.free_bytes("/nowhere/at/all"))
+        with mock.patch.object(nb.os, "statvfs", lambda folder: mock.Mock(f_blocks=0, f_bavail=0, f_frsize=4096)):
+            self.assertIsNone(nb.free_bytes(self.home), "some network folders count nothing")
+        self.patches[1].start()
+
+    def test_the_folder_is_told_from_the_top_of_the_drive(self):
+        for inside, folder in (("old/laptop/nizho-backup", "old/laptop/nizho-backup"), ("", "")):
+            self.drive = os.path.join(self.mount, inside).rstrip("/")
+            self.plug()
+            nb.save_config({"repo": self.drive, "paths": [self.home]})
+            self.assertEqual(self.seen()["folder"], folder)
+
+    def test_without_the_system_programs_the_status_still_works(self):
+        self.seen()
+        self.script("findmnt", "exit 1")
+        self.script("lsblk", "echo not json")
+        self.assertEqual(self.seen()["name"], "Samsung PSSD T7", "what was known stays")
+        os.unlink(nb.drive_path())
+        self.assertEqual(self.seen(), {"name": "Unnamed drive", "folder": "nizho-backup", "free_gb": 412, "nearly_full": False})
+        for broken in ("[]", "{", '{"repo": 3}'):
+            with open(nb.drive_path(), "w") as f:
+                f.write(broken)
+            self.seen()
+
+    def test_the_drive_unplugged_in_the_middle_leaves_what_was_kept(self):
+        self.seen()
+        def unplugged(folder):
+            shutil.rmtree(self.mount)
+            return 7
+        self.patches[1].stop()
+        with mock.patch.object(nb, "free_bytes", unplugged):
+            self.assertEqual(self.seen()["free_gb"], 412)
+        self.patches[1].start()
+
+    def test_the_kept_file_is_yours_only_and_is_written_only_when_something_changed(self):
+        self.seen()
+        first = os.stat(nb.drive_path())
+        self.assertEqual(first.st_mode & 0o777, 0o600)
+        self.free += 10**6
+        self.seen()
+        self.assertEqual(os.stat(nb.drive_path()).st_ino, first.st_ino)
+
+    def test_a_backup_keeps_it_too(self):
+        self.seen()
+        os.unlink(nb.drive_path())
+        self.script("restic", "exit 0")
+        self.assertEqual(self.run_cli("now", "--quiet")[0], 0)
+        self.assertEqual(nb.seen_drive(nb.need_config())["name"], "Samsung PSSD T7")
+
+
 class Series(StandIn):
     def test_tidying_names_one_series_and_never_all(self):
         log = os.path.join(self.tmp, "args")

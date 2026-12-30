@@ -16,7 +16,7 @@ pub enum Pick {
     TypeInstead,
 }
 
-fn today() -> (i32, u32, u32) {
+pub fn today() -> (i32, u32, u32) {
     glib::DateTime::now_local()
         .map(|d| (d.year(), d.month() as u32, d.day_of_month() as u32))
         .unwrap_or((1970, 1, 1))
