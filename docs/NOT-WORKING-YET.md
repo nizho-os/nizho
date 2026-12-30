@@ -7,6 +7,9 @@ not. This list is not complete.
 
 - **Passkeys or security keys in Firefox.** The sandbox does not pass these devices through, so
   we expect them not to work. Not tried on hardware.
+- **Exam browsers.** Safe Exam Browser and Respondus LockDown Browser have no Linux version, so their makers
+  offer nothing to install on Nizho. For an exam that needs one, use a device their maker supports, such as a Windows
+  PC or a Mac.
 - **Hiding your user name on college or office Wi-Fi.** With PEAP or TTLS your user name is normally sent
   before the encrypted part, so people nearby can read it. Your password is not sent that way.
 - **`.deb` and AppImage files.** Nizho does not install them.
