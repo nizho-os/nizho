@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 FOLDER = ROOT / "downloads"
 SUMS, SIGNATURE, NOTES = FOLDER / "SHA256SUMS", FOLDER / "SHA256SUMS.sig", FOLDER / "downloads.json"
 KEYS = ("cosign.pub", "cosign-backup.pub")
-NAME = re.compile(r"nizho-[0-9][0-9.]{0,10}(-preview)?-20[0-9]{6}\.iso")
+NAME = re.compile(r"nizho-(preview|[0-9][0-9.]{0,10}(-preview)?)-20[0-9]{6}\.iso")
 VERSION = re.compile(r"[0-9]{2}\.20[0-9]{6}(\.[0-9]{1,7}){0,2}")
 
 

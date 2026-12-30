@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = ROOT / "scripts" / "release" / "downloads.py"
-NAME = "nizho-0.9-preview-20270115.iso"
+NAME = "nizho-preview-20270115.iso"
 ISO = os.urandom(3_000_000)
 SUM = hashlib.sha256(ISO).hexdigest()
 
@@ -173,7 +173,7 @@ class Workflows(unittest.TestCase):
     def test_the_name_people_see_comes_from_the_image_and_the_day_it_was_built(self):
         body = re.search(r'            number=.*\n(?:            .*\n)*', self.iso).group(0)
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "sudo").write_text("#!/bin/sh\necho 0.9-preview\n")  # what /usr/lib/nizho-release holds
+            Path(tmp, "sudo").write_text("#!/bin/sh\necho Preview\n")  # what /usr/lib/nizho-release holds
             Path(tmp, "sudo").chmod(0o755)
             subprocess.run(["bash", "-e", "-c", body], check=True, env={"PATH": f"{tmp}:/usr/bin:/bin", "GITHUB_OUTPUT": f"{tmp}/out",
                                                                        "VERSION": "44.20270115.390.2"})

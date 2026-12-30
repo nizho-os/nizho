@@ -9,7 +9,7 @@
 
 <p align="center"><strong><a href="https://nizho-os.github.io/nizhoweb/">Website</a></strong> · <a href="https://nizho-os.github.io/nizhoweb/#tour">Short tour recording</a> · <a href="https://nizho-os.github.io/nizhoweb/docs/">Docs</a></p>
 
-<p align="center">Version 0.1.0-dp1 · Nizho Preview · GPL-3.0</p>
+<p align="center">Nizho Preview · GPL-3.0</p>
 
 <p align="center">Listed on <a href="https://origintech.live/products/nizho-os">Origin Tech</a></p>
 

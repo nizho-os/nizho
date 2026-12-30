@@ -806,8 +806,9 @@ RUN if [ -f /usr/share/wayland-sessions/plasma.desktop ]; then \
 COPY VERSION /usr/lib/nizho-release
 RUN version="$(cat /usr/lib/nizho-release)" && \
     [ "$(printf '%s\n' "$version" | wc -l)" = 1 ] && \
-    printf '%s\n' "$version" | grep -qxE '[0-9]+\.[0-9]+(\.[0-9]+)?(-dp[0-9]+|-preview)?' && \
+    printf '%s\n' "$version" | grep -qxE 'Preview|[0-9]+\.[0-9]+(\.[0-9]+)?(-dp[0-9]+|-preview)?' && \
     case "$version" in \
+      Preview) shown="Nizho Preview" ;; \
       *-dp*) shown="Nizho $version (Developer Preview ${version##*-dp})" ;; \
       *-preview) shown="Nizho Preview ${version%-preview}" ;; \
       *) shown="Nizho $version" ;; \
@@ -822,7 +823,7 @@ RUN version="$(cat /usr/lib/nizho-release)" && \
       /usr/lib/os-release && \
     grep -qx "VERSION=\"$version\"" /usr/lib/os-release && \
     grep -qx 'LOGO=nizho-start-dark' /usr/lib/os-release && \
-    printf '[General]\nLogoPath=/usr/share/icons/Nizho/scalable/apps/nizho-start-dark.svg\n' > /etc/xdg/kcm-about-distrorc
+    printf '[General]\nLogoPath=/usr/share/icons/Nizho/scalable/apps/nizho-start-dark.svg\nUseOSReleaseVersion=true\n' > /etc/xdg/kcm-about-distrorc
 
 # bootupd names the firmware boot entry after /etc/system-release and, before adding it,
 # deletes every entry with that name. With Fedora's file the entry was "Fedora", so

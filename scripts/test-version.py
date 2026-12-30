@@ -5,9 +5,10 @@
 
 The image takes everything it shows from that file: /usr/lib/nizho-release (Settings, Updates, start menu, hardware
 report) and the name in /usr/lib/os-release. The test runs the Containerfile's own step on a copy of Fedora's file.
-"0.9-preview" is a preview. While the version is one, the pages, documents and windows in the repository may not call
-Nizho 1.0 or a daily driver, and the places that name the stage have to say Preview. A version without a stage may not
-be called a preview any more.
+"Preview" is the version today: the name is "Nizho Preview", with no number; the build number beside it tells two apart.
+While the version is a preview, the pages, documents and windows in the repository may not call Nizho 1.0 or a daily
+driver, and the places that name the stage have to say Preview. A version without a stage may not be called a preview
+any more.
 """
 import re
 import subprocess
@@ -18,6 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8")
+# "preview", "dp" or "" (finished).
+STAGE = "preview" if VERSION.strip() == "Preview" else re.sub("[0-9]", "", VERSION.strip().partition("-")[2])
 FEDORA = ('NAME="Fedora Linux"\nVERSION="44 (Forty Four)"\nID=fedora\nVERSION_ID=44\nPRETTY_NAME="Fedora Linux 44 (Forty Four)"\n'
           'LOGO=fedora-logo-icon\nHOME_URL="https://fedoraproject.org/"\nBUG_REPORT_URL="https://bugzilla.redhat.com/"\n')
 # Places that name the stage. History (docs/, CHANGELOG.md) may name the older ones.
@@ -64,30 +67,38 @@ class VersionTest(unittest.TestCase):
         return done.returncode, {k: v.strip('"') for k, v in names.items()}
 
     def test_the_file_holds_one_version(self):
-        self.assertRegex(VERSION, r"\A[0-9]+\.[0-9]+(\.[0-9]+)?(-dp[0-9]+|-preview)?\n\Z")
+        self.assertRegex(VERSION, r"\A(Preview|[0-9]+\.[0-9]+(\.[0-9]+)?(-dp[0-9]+|-preview)?)\n\Z")
 
     def test_the_image_shows_the_version_of_the_file(self):
         for version, pretty in (("0.1.0-dp1", "Nizho 0.1.0-dp1 (Developer Preview 1)"),
-                                ("0.9-preview", "Nizho Preview 0.9"), ("0.9.1-preview", "Nizho Preview 0.9.1"),
+                                ("Preview", "Nizho Preview"), ("0.9-preview", "Nizho Preview 0.9"), ("0.9.1-preview", "Nizho Preview 0.9.1"),
                                 ("1.0", "Nizho 1.0"), ("1.0.1", "Nizho 1.0.1")):
             status, names = self.build(version + "\n")
             self.assertEqual(status, 0, version)
             self.assertEqual((names["NAME"], names["VERSION"], names["PRETTY_NAME"]), ("Nizho", version, pretty))
             self.assertEqual((names["ID"], names["VERSION_ID"]), ("fedora", "44"), "tools read these two")
             self.assertEqual((self.root / "usr/lib/nizho-release").read_text(), version + "\n")
+            # Without this KDE's About page shows Fedora's number after the name ("Nizho 44").
+            self.assertIn("UseOSReleaseVersion=true\n", (self.root / "etc/xdg/kcm-about-distrorc").read_text())
 
     def test_a_version_that_is_no_version_stops_the_build(self):
-        for version in ("", "\n", "1\n", "1.0 beta\n", "v1.0\n", "0.9-previe\n", "preview\n", "0.9-preview1\n", "1.0/x\n", "1.0\n1.1\n", '1.0"\n'):
+        for version in ("", "\n", "1\n", "1.0 beta\n", "v1.0\n", "0.9-previe\n", "preview\n", "Preview 2\n", "Previews\n", "0.9-preview1\n", "1.0/x\n", "1.0\n1.1\n", '1.0"\n'):
             self.assertNotEqual(self.build(version)[0], 0, repr(version))
 
     def test_no_second_place_in_the_build_holds_the_version(self):
         number = VERSION.strip()
+        written = r"0\.1\.0-dp1"
+        if number != "Preview":  # "Nizho Preview" is the name, and may be written anywhere
+            written += rf"|nizho[ -](release )?v?{re.escape(number)}\b"
         for f in tracked():
             if f == "Containerfile" or f.startswith((".github/workflows/", "system/")):
                 body = (ROOT / f).read_text(encoding="utf-8", errors="ignore")
-                self.assertIsNone(re.search(rf"(?i)nizho[ -](release )?v?{re.escape(number)}\b|0\.1\.0-dp1", body), f)
+                self.assertIsNone(re.search(f"(?i){written}", body), f)
 
     def test_the_readme_names_this_version(self):
+        if VERSION == "Preview\n":
+            self.assertIn('<p align="center">Nizho Preview · ', text("README.md"))
+            return
         shown = re.search(r'<p align="center">Version (\S+) ·', text("README.md"))
         self.assertIsNotNone(shown)
         number, _, stage = VERSION.strip().partition("-")
@@ -97,15 +108,15 @@ class VersionTest(unittest.TestCase):
 
     def test_the_places_that_name_the_stage_name_this_one(self):
         old = r"(Version \S+|Nizho|this) · Developer Preview|in this Developer Preview"
-        wrong = {"dp": None, "preview": old, "": old + r"|Nizho Preview\b|-preview ·"}[re.sub("[0-9]", "", VERSION.strip().partition("-")[2])]
+        wrong = {"dp": None, "preview": old, "": old + r"|Nizho Preview\b|-preview ·"}[STAGE]
         for f in SHOWN if wrong else []:
             self.assertEqual([l.strip()[:120] for l in text(f).splitlines() if re.search(wrong, l, re.I)], [], f)
-        if VERSION.endswith("-preview\n"):
+        if STAGE == "preview":
             self.assertIn('text: "Nizho Preview"', text(SHOWN[1]), "the sign-in page")
             self.assertIn("This is Nizho Preview, for spare computers and virtual machines.", text(SHOWN[2]), "the installer")
 
     def test_a_preview_is_not_called_1_0_or_a_daily_driver(self):
-        if "-" not in VERSION:
+        if not STAGE:
             self.skipTest("this version is not a preview")
         found = {f: too_much((ROOT / f).read_text(encoding="utf-8", errors="ignore")) for f in tracked()
                  if READ.search(f) and not RECORDS.search(f) and (ROOT / f).is_file()}

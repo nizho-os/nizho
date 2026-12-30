@@ -41,22 +41,14 @@ Two names, for two questions:
   new for every build, made by GitHub, and never written by hand. Settings and Updates show it next to the version, and "Put
   a version back" asks for it.
 
-| What changed | `VERSION` |
-|---|---|
-| Only Fedora's packages (Monday's and Thursday's run) | stays, for example `0.9-preview` |
-| You repaired something | the last number goes up: `0.9.1-preview`, `0.9.2-preview` |
-| Something new, or the move to the next Fedora | the number in the middle goes up: `0.10-preview` |
-| Nizho stops being a preview | the next whole number, without `-preview` |
+Today the file says `Preview`, so people read "Nizho Preview", with no number. It stays through repairs and new features; the
+build tells two versions apart. It changes when Nizho stops being a preview: write a number then, for example `1.0`, and
+`scripts/test-version.py` asks for the word to go from the README, the sign-in page and the installer. While the version is
+`Preview`, the same test stops every page, document and window that calls Nizho a finished version or a system for every day.
 
-`-preview` in the name is what makes Settings, Updates, the start menu, the hardware report and the name of the ISO say it. While
-it is there, `scripts/test-version.py` stops every page, document and window that calls Nizho a finished version or a system for
-every day. Without it, the same test asks for the word to go from the README, the sign-in page and the installer.
-
-In the README, "Version 0.9-preview" also stands for 0.9.1-preview and later repairs. At 0.10 the test asks you to change it.
-
-A person sees that a repair came in the Updates app: "Downloaded update" shows a build with a newer day, and after the restart
-"Installed version" shows the new version. Nizho cannot say before the restart which repair is in it, so write the build and one
-sentence about the repair on the page GitHub calls Releases.
+A person sees that a repair came in the Updates app: "Installed version" shows "Preview (build ...)" with a newer day after the
+restart. Nizho cannot say before the restart which repair is in an update, so write the build and one sentence about the repair
+on the page GitHub calls Releases.
 
 ## A new installer
 
@@ -83,8 +75,8 @@ the installer changed, or every two to three months.
    addresses into `downloads.json`; they must end with the name of the ISO:
 
        "places": [
-         "https://downloads.sourceforge.net/project/nizho/preview/nizho-0.9-preview-20270115.iso",
-         "https://archive.org/download/nizho-preview/nizho-0.9-preview-20270115.iso"
+         "https://downloads.sourceforge.net/project/nizho/preview/nizho-preview-20270115.iso",
+         "https://archive.org/download/nizho-preview/nizho-preview-20270115.iso"
        ]
 
    Merge it to main.
@@ -103,11 +95,11 @@ On Windows, for the website:
 1. Open the folder with the ISO. Click the address bar at the top, type `powershell` and press Enter.
 2. Paste this line and press Enter. It takes about a minute:
 
-       (Get-FileHash .\nizho-0.9-preview-20270115.iso).Hash -eq "THE SHA-256 FROM THIS PAGE"
+       (Get-FileHash .\nizho-preview-20270115.iso).Hash -eq "THE SHA-256 FROM THIS PAGE"
 
 3. **True**: the file is the one this page names. **False**: it is damaged, or another file. Delete it, and download it from the other place.
 
-On Linux: `sha256sum nizho-0.9-preview-20270115.iso`, and compare. Who also wants to check who signed the sum, with `cosign.pub` from this
+On Linux: `sha256sum nizho-preview-20270115.iso`, and compare. Who also wants to check who signed the sum, with `cosign.pub` from this
 repository:
 
     openssl dgst -sha256 -verify cosign.pub -signature <(base64 -d SHA256SUMS.sig) SHA256SUMS

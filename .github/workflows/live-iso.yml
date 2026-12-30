@@ -225,7 +225,7 @@ jobs:
             # The name people see: nizho-VERSION-DAY.iso, with the version from the image itself
             number=$(sudo podman run --rm --net=none --entrypoint cat localhost/nizho:build /usr/lib/nizho-release)
             day=${VERSION#*.}
-            echo "name=nizho-$number-${day%%.*}.iso" >> "$GITHUB_OUTPUT"
+            echo "name=nizho-${number,,}-${day%%.*}.iso" >> "$GITHUB_OUTPUT"
           else
             sudo skopeo copy containers-storage:localhost/nizho:build "oci:$ctx/image"
           fi
