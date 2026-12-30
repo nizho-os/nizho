@@ -275,10 +275,6 @@ impl Share {
 
         let words = gtk4::Box::new(Orientation::Vertical, 8);
         words.append(&parts::label("Scan to connect", "t-lead"));
-        let how = parts::paragraph("Open the camera on the phone and point it at the code.", "t-text");
-        // Keeps the words narrow enough to stand beside the code.
-        how.set_max_width_chars(22);
-        words.append(&how);
         let mut facts = vec![{
             let copy = parts::icon_button("copy", "Copy the name");
             let name = parts::clean(&network.name);
@@ -329,7 +325,7 @@ impl Share {
             child = holder.next_sibling();
         }
         root.append(&both);
-        let who = if network.security == Security::Open { "Anyone nearby can already join this Wi-Fi: it has no password." }
+        let who = if network.security == Security::Open { "Anyone nearby can already join: this Wi-Fi has no password." }
                   else { "Anyone who scans this code can join this Wi-Fi." };
         root.append(&parts::paragraph(who, "t-text"));
         let how = if network.security == Security::Open { "Choose this network on the phone." }

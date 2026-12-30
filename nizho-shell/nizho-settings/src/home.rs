@@ -13,40 +13,38 @@ use crate::phone::{outcome_of, Outcome};
 const HOME_HELPER: &str = "/usr/libexec/nizho-home-network";
 const REMOTE_HELPER: &str = "/usr/libexec/nizho-remote-login";
 
-pub const HOME_ON: &str = "Home. Phone linking and remote login work here while you have them on.";
-pub const HOME_OFF: &str = "Not home. The firewall turns away connections from this network.";
+pub const HOME_ON: &str = "Phone linking and remote login work here while they are on.";
+pub const HOME_OFF: &str = "The firewall turns away connections from this network.";
 /// The helper refuses these too. The words for one that cannot be home, and for one marked before that rule.
-pub const HOME_CANNOT: &str = "This network can't be home. It has no password, or only the old WEP kind, so anyone nearby could copy it.";
-pub const HOME_UNSAFE: &str = "Home, but it has no password, or only the old WEP kind. Anyone nearby could copy it, so turn this off.";
+pub const HOME_CANNOT: &str = "This network can't be home: with no password, or only the old WEP kind, anyone nearby could copy it.";
+pub const HOME_UNSAFE: &str = "Home, but with no password, or only the old WEP kind, anyone nearby could copy it. Turn this off.";
 /// The helper took the mark off by itself.
-pub const HOME_REMOVED: &str = "Not home any more. It has no password, or only the old WEP kind, so anyone nearby could copy it.";
+pub const HOME_REMOVED: &str = "Not home any more: with no password, or only the old WEP kind, anyone nearby could copy it.";
 /// Saved, and the firewall still has the running connection in the zone it was in.
-pub const HOME_STILL: &str = "Saved as not home, but this connection still counts as home. Disconnect and connect again to change that.";
-pub const HOME_NOT_YET: &str = "Saved as home, but this connection does not count as home yet. Disconnect and connect again to change that.";
-pub const HOME_UNREAD: &str = "Saved, but this computer could not read whether this connection already counts that way. Disconnect and connect again to be sure.";
+pub const HOME_STILL: &str = "Saved as not home, but this connection counts as home until you disconnect and connect again.";
+pub const HOME_NOT_YET: &str = "Saved as home. It counts once you disconnect and connect again.";
+pub const HOME_UNREAD: &str = "Saved. Could not read whether it counts that way yet; disconnect and connect again to be sure.";
 /// The running connection's zone could not be read: what is saved, and nothing about what the firewall does.
-pub const HOME_ON_UNREAD: &str = "Saved as home. Whether this connection already counts that way could not be read.";
-pub const HOME_OFF_UNREAD: &str = "Saved as not home. Whether this connection already counts that way could not be read.";
+pub const HOME_ON_UNREAD: &str = "Saved as home. Whether this connection counts that way yet could not be read.";
+pub const HOME_OFF_UNREAD: &str = "Saved as not home. Whether this connection counts that way yet could not be read.";
 /// Company sign-in with no certificate set.
-pub const HOME_ON_UNCHECKED: &str = "Home, but no certificate is set for this network, so someone nearby could pretend to be it. Whoever runs it can give you one.";
-pub const HOME_OFF_UNCHECKED: &str = "Not home. No certificate is set for this network, so someone nearby could pretend to be it.";
+pub const HOME_ON_UNCHECKED: &str = "No certificate is set, so someone nearby could pretend to be this network. Whoever runs it can give you one.";
+pub const HOME_OFF_UNCHECKED: &str = "No certificate is set, so someone nearby could pretend to be this network.";
 /// A cable has no name or password, so the helper remembers the router it was marked on.
-pub const HOME_ON_ROUTER: &str = "Home. Nizho remembers this router by its hardware address. On a router with another address this cable does not count as home.";
-pub const HOME_OTHER_ROUTER: &str = "Marked as home, but it does not count as home now. This can be another router, a router that did not answer, or a firewall that was just restarted. At home, unplug the cable and plug it in again. To make another router home, turn this off and on again.";
+pub const HOME_ON_ROUTER: &str = "Nizho remembers this router by its hardware address. With another router this cable does not count as home.";
+pub const HOME_OTHER_ROUTER: &str = "Marked as home, but not counted now: another router, no answer from it, or a firewall that was just restarted. At home, unplug the cable and plug it in again. To make another router home, turn this off and on again.";
 /// Marked before routers were remembered.
-pub const HOME_UNCONFIRMED: &str = "Marked as home before routers were remembered, so it does not count as home. Connect it to your home router, then turn this off and on again.";
+pub const HOME_UNCONFIRMED: &str = "Doesn't count as home yet: marked before Nizho remembered routers. At home, turn this off and on again.";
 
-pub const REMOTE_OFF: &str = "Off. No other computer can sign in to this one.";
-pub const REMOTE_ON_KEYS: &str = "On, on home networks only. Computers with a key you added can sign in.";
-pub const REMOTE_ON_PASSWORDS: &str = "On, on home networks only. Computers with a key you added, or anyone \
-who knows an account's password, can sign in.";
+pub const REMOTE_OFF: &str = "No other computer can sign in.";
+pub const REMOTE_ON_KEYS: &str = "Computers with a key you added can sign in, on home networks only.";
+pub const REMOTE_ON_PASSWORDS: &str = "On home networks, anyone with a key you added or an account's password can sign in.";
 /// Closed by somebody while this is on (nizhod/src/enforcers/firewall.rs).
-pub const REMOTE_ON_PORT_CLOSED: &str = "On, but the firewall's port for it is closed on home networks, so no other \
-computer can sign in. Nizho leaves it closed.";
-pub const REMOTE_NO_HOME: &str = " No network is marked as home yet, so nothing can connect.";
-pub const REMOTE_TIMER: &str = " It turns itself off within an hour.";
+pub const REMOTE_ON_PORT_CLOSED: &str = "The firewall's port for it is closed on home networks, so no other computer can sign in. Nizho leaves it closed.";
+pub const REMOTE_NO_HOME: &str = " No network is marked as home, so nothing can connect.";
+pub const REMOTE_TIMER: &str = " Turns itself off within an hour.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).
-pub const REMOTE_WARNING: &str = "Anyone on your home network can try to sign in to this computer with a key you added.";
+pub const REMOTE_WARNING: &str = "Anyone on your home network can try to sign in with a key you added.";
 pub const PASSWORDS_WARNING: &str = "Passwords can be guessed by anyone on your home network; keys can't.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,7 +202,7 @@ pub fn set_home(uuid: &str, on: bool) -> Marked {
 
 // ---- the hardware address a network sees ----
 
-pub const ADDRESS_COST: &str = "This network will see this computer's real hardware address. It never changes, and any other network set to use it sees the same one.";
+pub const ADDRESS_COST: &str = "This network will see this computer's real hardware address. It never changes, and other networks set to use it see the same one.";
 
 /// What a saved network is shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -226,7 +224,7 @@ pub fn address_words(address: &Address, wired: bool) -> &'static str {
 }
 
 /// Said after going back to a made-up address, while the connection still uses the real one.
-pub const STILL_REAL: &str = "This connection still shows the real address. The made-up one is used the next time this network connects.";
+pub const STILL_REAL: &str = "Still the real address. The made-up one is used the next time this network connects.";
 
 fn address_property(kind: &str) -> &'static str {
     if kind == "ethernet" { "802-3-ethernet.cloned-mac-address" } else { "802-11-wireless.cloned-mac-address" }
@@ -331,7 +329,7 @@ pub fn valid_key(line: &str) -> bool {
 
 pub fn keys_subtitle(n: usize) -> String {
     match n {
-        0 => "No keys yet. Without one, nobody can sign in unless you also allow passwords.".into(),
+        0 => "No keys. Nobody can sign in without one, unless you allow passwords.".into(),
         1 => "1 key can sign in to this account.".into(),
         n => format!("{n} keys can sign in to this account."),
     }
@@ -341,7 +339,7 @@ pub fn keys_subtitle(n: usize) -> String {
 pub fn add_key(path: &Path, key: &str) -> Result<(), &'static str> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    if !valid_key(key) { return Err("That doesn't look like a public key. It starts with ssh-ed25519, ssh-rsa or ecdsa-, all on one line."); }
+    if !valid_key(key) { return Err("Not a public key. Paste one line that starts with ssh-ed25519, ssh-rsa or ecdsa-."); }
     let dir = path.parent().ok_or("No home folder.")?;
     std::fs::create_dir_all(dir).map_err(|_| "Couldn't create the .ssh folder.")?;
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
@@ -493,7 +491,7 @@ mod tests {
         add_key(&path, KEY).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("ssh-rsa AAAA old\n{KEY}\n"), "a missing newline is added first");
         assert!(add_key(&path, "nonsense").is_err());
-        assert_eq!(keys_subtitle(0).split('.').next(), Some("No keys yet"));
+        assert_eq!(keys_subtitle(0).split('.').next(), Some("No keys"));
         assert_eq!(keys_subtitle(2), "2 keys can sign in to this account.");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -10,28 +10,19 @@ use std::process::{Command, Stdio};
 const HELPER: &str = "/usr/libexec/nizho-phone-link";
 const STATE: &str = "/etc/nizho/phone-link";
 
-pub const OFF: &str = "Off. KDE Connect doesn't start by itself and its ports stay closed.";
-pub const ON: &str = "On, on home networks only. Phones on a network you marked as home can connect to this \
-computer. On any other network the ports stay closed, but devices there can still see that this computer runs \
-KDE Connect. You still pair each phone yourself in the KDE Connect app.";
-pub const ON_NO_HOME: &str = "On, but no network is marked as home, so KDE Connect's ports stay closed for now. \
-To mark your home network, open it on the Wi-Fi page and turn on Home network.";
+pub const OFF: &str = "KDE Connect doesn't start by itself, and its ports stay closed.";
+pub const ON: &str = "On home networks only. Elsewhere the ports stay closed, but devices can still see that this computer runs KDE Connect. Pair each phone in the KDE Connect app.";
+pub const ON_NO_HOME: &str = "No network is marked as home, so KDE Connect's ports stay closed. Mark yours on the Wi-Fi page.";
 /// Shown before turning on (docs/HOME-NETWORKS-PLAN.md, Warnings).
-pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own. \
-A paired phone also sees what is playing, for a web page also its address, and can pause or skip it.";
-pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but the firewall rule is still open. \
-Turn this off again to close it.";
-pub const OFF_CANCELLED: &str = "Permission was not given, so the firewall rule is still open. \
-Turn this off again to close it.";
-pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but the firewall rule is closed, so phones on \
-your network cannot reach this computer. Turn this off, then on again to open the rule.";
+pub const WARNING: &str = "Devices on your home network can see this computer and ask to pair. Pair only phones you own: a paired phone also sees what is playing, for a web page its address too, and can pause or skip it.";
+pub const STOPPED_RULE_OPEN: &str = "KDE Connect is stopped, but its ports are still open. Turn this off again to close them.";
+pub const OFF_CANCELLED: &str = "Permission was not given, so the ports are still open. Turn this off again to close them.";
+pub const RUNNING_RULE_CLOSED: &str = "KDE Connect is running, but its ports are closed, so phones can't connect. Turn this off, then on again.";
 /// Closed by somebody while this is on (nizhod/src/enforcers/firewall.rs).
-pub const ON_PORT_CLOSED: &str = "On, but the firewall's ports for it are closed on home networks, so phones there \
-cannot reach this computer. Nizho leaves them closed.";
+pub const ON_PORT_CLOSED: &str = "The firewall's ports for it are closed on home networks, so phones can't connect. Nizho leaves them closed.";
 pub const ON_CANCELLED: &str = "Permission was not given, so phone linking stays off.";
 pub const UNCHANGED: &str = "Permission was not given, so nothing changed.";
-pub const DAEMON_FAILED: &str = "The firewall rule is open, but KDE Connect did not start. Open the KDE Connect \
-app to start it, or turn this off to close the rule.";
+pub const DAEMON_FAILED: &str = "The ports are open, but KDE Connect did not start. Open the KDE Connect app, or turn this off to close them.";
 
 /// How the privileged helper ended.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,12 +132,12 @@ pub fn apply(
         let stopped = daemon(false);
         match helper("off") {
             Outcome::Done => {
-                if stopped { None } else { Some("The firewall rule is closed, but KDE Connect is still running. Open the KDE Connect app to quit it.".into()) }
+                if stopped { None } else { Some("The ports are closed, but KDE Connect is still running. Quit it in the KDE Connect app.".into()) }
             }
             // Without an open rule there is nothing left to close, and the subtitle says what is so.
             Outcome::Cancelled => rule_open().then(|| OFF_CANCELLED.into()),
             Outcome::Failed(e) => Some(format!(
-                "Couldn't close the firewall rule: {e} KDE Connect is stopped. Turn this off again to close the rule."
+                "Couldn't close the ports: {e} KDE Connect is stopped. Turn this off again to close them."
             )),
         }
     }
@@ -253,16 +244,16 @@ mod tests {
         assert!(switch_on(true, true));
         assert!(switch_on(false, true), "a rule left open keeps the switch on");
         assert!(switch_on(true, false));
-        assert_eq!(subtitle(false, false), "Off. KDE Connect doesn't start by itself and its ports stay closed.");
-        assert!(subtitle(true, true).starts_with("On, on home networks only."));
-        assert!(subtitle(true, true).ends_with("pair each phone yourself in the KDE Connect app."));
+        assert_eq!(subtitle(false, false), "KDE Connect doesn't start by itself, and its ports stay closed.");
+        assert!(subtitle(true, true).starts_with("On home networks only."));
+        assert!(subtitle(true, true).ends_with("Pair each phone in the KDE Connect app."));
         assert_eq!(
             subtitle(false, true),
-            "KDE Connect is stopped, but the firewall rule is still open. Turn this off again to close it."
+            "KDE Connect is stopped, but its ports are still open. Turn this off again to close them."
         );
-        assert!(subtitle(true, false).contains("firewall rule is closed"));
+        assert!(subtitle(true, false).contains("its ports are closed"));
         // Shown before the switch goes on: what a phone gets to see belongs there.
-        assert!(WARNING.ends_with("A paired phone also sees what is playing, for a web page also its address, and can pause or skip it."));
+        assert!(WARNING.ends_with("a paired phone also sees what is playing, for a web page its address too, and can pause or skip it."));
     }
 
     #[test]
@@ -296,7 +287,7 @@ mod tests {
         std::env::set_var("NIZHO_PHONE_STATE", &state);
         std::fs::write(&state, "on\n").unwrap();
         let msg = apply(false, |_| Outcome::Cancelled, |_| true);
-        assert_eq!(msg.as_deref(), Some("Permission was not given, so the firewall rule is still open. Turn this off again to close it."));
+        assert_eq!(msg.as_deref(), Some("Permission was not given, so the ports are still open. Turn this off again to close them."));
         // KDE Connect ran without the rule: there is no open rule to speak of.
         std::fs::write(&state, "off\n").unwrap();
         assert_eq!(apply(false, |_| Outcome::Cancelled, |_| true), None);
@@ -313,6 +304,6 @@ mod tests {
 mod where_to_go {
     #[test]
     fn the_line_names_the_place_that_exists() {
-        assert!(super::ON_NO_HOME.ends_with("To mark your home network, open it on the Wi-Fi page and turn on Home network."), "{}", super::ON_NO_HOME);
+        assert!(super::ON_NO_HOME.ends_with("Mark yours on the Wi-Fi page."), "{}", super::ON_NO_HOME);
     }
 }

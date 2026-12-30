@@ -164,11 +164,11 @@ pub fn paragraph(text: &str, class: &str) -> gtk4::Label {
 /// Names of buttons, and a number with what it counts: they stand on one line in a sentence.
 const WHOLE: [&str; 6] = [
     "Back up now",
-    "Play a sound",
     "Search again",
     "7 days",
-    "4 weeks",
-    "6 months",
+    "7 daily",
+    "4 weekly",
+    "6 monthly",
 ];
 
 /// No line break inside the words of WHOLE, and no single word alone on the last line: no break
@@ -371,7 +371,9 @@ pub fn name_header(icon_name: &str, name: &str, sub: &str, icon_class: &str) -> 
     large_text_wraps(&under);
     under.set_tooltip_text(Some(&under.text()));
     text.append(&title);
-    text.append(&under);
+    if !sub.is_empty() {
+        text.append(&under);
+    }
     line.append(&text);
     line
 }
@@ -787,6 +789,13 @@ pub fn folded_plain(page: &str, icon_name: &str, title: &str, texts: &[&str], wi
     folds(page, title, head, 0, texts.iter().map(|t| under_a_line(t, "pg-help")).collect(), 30)
 }
 
+/// The last text a line opens to, for one that names a page: that name can be a link.
+pub fn last_folded(fact: &Fact) -> Option<gtk4::Label> {
+    let under = fact.fold.as_ref()?.under.child()?;
+    let last = under.last_child()?;
+    last.clone().downcast().ok().or_else(|| last.last_child().and_downcast())
+}
+
 fn under_a_line(text: &str, class: &str) -> gtk4::Label {
     let label = paragraph(text, class);
     label.set_hexpand(true);
@@ -1146,7 +1155,7 @@ pub const QUICK_FAIL: std::time::Duration = std::time::Duration::from_secs(3);
 pub fn open_failure(spawned: Result<(), String>, exit_ok: bool, ran_for: std::time::Duration) -> Option<String> {
     match spawned {
         Err(e) => Some(format!("It could not be started: {e}")),
-        Ok(()) if !exit_ok && ran_for < QUICK_FAIL => Some("It closed as it started.".into()),
+        Ok(()) if !exit_ok && ran_for < QUICK_FAIL => Some("It closed as soon as it started.".into()),
         Ok(()) => None,
     }
 }

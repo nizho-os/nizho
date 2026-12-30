@@ -214,21 +214,21 @@ fn the_sound_page_says_the_drawn_sentences_in_each_state() {
         window.destroy();
     };
     says("speaker", &[], &["Sound plays here.", "Show 3 not connected", "Default microphone: built-in microphone", "About the built-in speakers",
-                           "Apps recording", "None seen", "If others can’t hear you", "Ways to connect", "Before a call"],
+                           "Apps recording", "None seen", "If others can’t hear you", "Before a call"],
          &["Screen 1", "Use", "Other speakers"]);
     says("speaker", &["act:toggle", "out:alsa.hdmi1"],
-         &["Hide 3 not connected", "Screen 1", "Not connected.", "Play sound here", "Connect a screen with speakers to hear sound here.", "About Screen 1"], &["Use"]);
+         &["Hide 3 not connected", "Screen 1", "Not connected.", "Play sound here", "Connect a screen with speakers.", "About Screen 1"], &["Use"]);
     says("gone", &[], &["In use, not connected", "Sound is sent here, but nothing is connected.", "Nothing is plugged in here",
-                        "Connect the screen again, or press Use beside Built-in speakers in the list.", "Show 2 not connected", "Use"], &[]);
-    says("buds", &[], &["Mullai Buds", "Volume 40%", "Use"], &["Not the device sound normally plays on."]);
-    says("buds", &["out:bluez_output.buds"], &["Not the device sound normally plays on.", "Play sound here", "About Mullai Buds"], &["Use"]);
+                        "Connect the screen again, or press Use beside Built-in speakers.", "Show 2 not connected", "Use"], &[]);
+    says("buds", &[], &["Mullai Buds", "Volume 40%", "Use"], &["Nothing is plugged in here"]);
+    says("buds", &["out:bluez_output.buds"], &["Play sound here", "About Mullai Buds"], &["Use"]);
     says("mic", &["in:alsa.mic"], &["Microphone", "Not connected, muted", "Use this microphone", "Sound plays on: built-in speakers", "About the microphone"], &[]);
     says("muted", &[], &["Sound plays here, muted", "Sound plays here. Muted.", "Apps playing here", "Sangam Chat", "Unmute"], &[]);
     says("silent", &[], &["Not reported"], &[]);
-    says("quiet", &[], &["None found", "No microphone found", "Connect a microphone or a headset. It appears here when the computer sees it."],
+    says("quiet", &[], &["None found", "No microphone found", "Connect a microphone or a headset."],
          &["Default microphone: built-in microphone"]);
     says("none", &[], &["None found", "No sound device found", "Look again", "Open Bluetooth", "Sound cards found", "Before a call"], &[]);
-    says("unreadable", &[], &["No devices to show", "Can’t read the sound devices", "The sound service didn’t answer. Nothing is shown until it does.", "Look again"], &[]);
+    says("unreadable", &[], &["No devices to show", "Can’t read the sound devices", "The sound service didn’t answer.", "Look again"], &[]);
 }
 
 #[test]
@@ -393,10 +393,9 @@ fn the_name_of_a_button_is_not_broken_over_two_lines() {
     adw::init().expect("GTK display for the page test");
     parts::install_css();
     for (text, name) in [
-        ("Check that the device is connected, then press Play a sound again.", "Play a sound"),
         ("Wait until it stands under Nearby, or press Search again.", "Search again"),
         ("The backup drive is full. Delete other files from it, but keep the folder nizho-backup. Then press Back up now.", "Back up now"),
-        ("One a day for the last 7 days, one a week for 4 weeks, one a month for 6 months", "4 weeks"),
+        ("7 daily, 4 weekly and 6 monthly", "4 weekly"),
     ] {
         let layout = parts::paragraph(text, "pg-lo").layout().copy();
         let at = text.find(name).expect("the name");

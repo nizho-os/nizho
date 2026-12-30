@@ -173,33 +173,28 @@ impl Backend for System {
 
 const NATURAL: &str = "The page moves the way your fingers move.";
 const SPEED: &str = "Some apps scroll faster or slower than others.";
-const NO_SWIPES: &str = "This version of Nizho comes without its own swipes for three and four fingers, so KDE's are used. What you chose for them here is kept until a version has them again.";
-const TWO_ONLY: &str = "This touchpad reports only two fingers, so gestures with three or four are not shown. Use the keys on this page instead.";
-const ONE_ONLY: &str = "This touchpad reports only one finger, so gestures are not shown. Use the keys on this page instead.";
-const NO_PAD: &str = "No touchpad was found on this computer. Windows and desktops also work from the keyboard.";
+const NO_SWIPES: &str = "This version comes without Nizho's own three and four finger swipes, so KDE's are used. Your choices are kept.";
+const TWO_ONLY: &str = "This touchpad reports two fingers, so gestures with three or four are not shown.";
+const ONE_ONLY: &str = "This touchpad reports one finger, so gestures are not shown.";
+const NO_PAD: &str = "No touchpad was found.";
 const NOT_READ: &str = "Scrolling and tapping could not be read just now.";
 const NOT_SAVED: &str = "That could not be saved. The page shows what is set.";
 const PLASMA: &str = "Plasma's settings";
 const RESET: &str = "Back to default";
 const RESET_ASK: &str = "Go back to Nizho's default?";
-const RESET_ALL: &str = "Every swipe goes back, and so do natural scrolling, scroll speed and tap to click on this touchpad.";
+const RESET_ALL: &str = "Resets every swipe, natural scrolling, scroll speed and tap to click on this touchpad.";
 
-fn tapping(fingers: u8) -> &'static str {
+fn tapping(fingers: u8) -> Option<&'static str> {
     match fingers {
-        0 | 1 => "A light tap counts as a click.",
-        2 => "A light tap counts as a click. The tap with two fingers needs this too.",
-        _ => "A light tap counts as a click. The taps with two and three fingers need this too.",
+        0 | 1 => None,
+        2 => Some("The tap with two fingers needs this."),
+        _ => Some("The taps with two and three fingers need this."),
     }
 }
 
 /// Which of them follow the hand: what KWin itself can move does, the rest happens once (desktop/kwin-gestures).
-fn hand(fingers: u8, rows: u32) -> &'static str {
-    if fingers == 3 && rows == 1 {
-        "By default up, left and right follow your hand, and down shows the desktop at once. A changed swipe follows your hand only for Show all windows and Desktop grid."
-    } else {
-        "By default these swipes follow your hand. A changed swipe follows it only for Show all windows and Desktop grid, the others happen at once."
-    }
-}
+const HAND_TITLE: &str = "Which swipes follow your hand";
+const HAND: &str = "By default these do: three fingers up, left and right, and all swipes with four. Three fingers down shows the desktop at once, unless your desktops are in rows. A changed swipe follows your hand only for Show all windows and Desktop grid.";
 
 fn swipe(way: Way) -> (&'static str, Move) {
     match way {
@@ -590,6 +585,9 @@ impl Page {
         if most > 3 {
             columns.add(&self.many_fingers(4, shape), Place::Second);
         }
+        if most > 2 {
+            columns.add(&parts::section("", vec![parts::folded("touchpad", HAND_TITLE, &[HAND])]), Place::Second);
+        }
         // In one column the keys that stand in for the gestures come before the facts.
         if most < 3 {
             columns.add(&keys("Windows, from the keyboard", WINDOW_KEYS), Place::Second);
@@ -664,7 +662,7 @@ impl Page {
         if tap {
             let switch = parts::switch("Tap to click", false);
             switch.connect_active_notify(move |s| change(Setting::Tap(s.is_active())));
-            facts.push(self.keep(parts::control("Tap to click", Some(tapping(most)), &switch), &switch, "tap", ready));
+            facts.push(self.keep(parts::control("Tap to click", tapping(most), &switch), &switch, "tap", ready));
             shown.tap = Some(switch);
         }
         if shape.failed {
@@ -700,7 +698,7 @@ impl Page {
             items.extend(THREE.iter().map(|(what, name, does)| (*what, *name, Does::Fixed(does))));
         }
         facts.extend(self.gestures(fingers, items, shape.layout, false, true));
-        parts::explained(if fingers == 3 { "Three fingers" } else { "Four fingers" }, Some(hand(fingers, shape.rows)), facts)
+        parts::section(if fingers == 3 { "Three fingers" } else { "Four fingers" }, facts)
     }
 
     /// The lines of one group. `picks`: some of them can be changed, so the others keep the room
@@ -754,7 +752,9 @@ impl Page {
                     let does = parts::paragraph(does, "t-dim");
                     if layout != Layout::Narrow {
                         does.set_xalign(1.0);
-                        does.set_width_chars(does.text().chars().count() as i32);
+                        does.set_justify(gtk4::Justification::Right);
+                        // A long one takes a second line before the name beside it is broken inside a word.
+                        does.set_width_chars((does.text().chars().count() as i32).min(24));
                         does.set_margin_end(if picks { 22 } else { 0 });
                     }
                     does.upcast()
@@ -967,7 +967,7 @@ mod tests {
 
     #[test]
     fn a_page_for_desktops_never_calls_them_anything_else() {
-        let texts = [NATURAL, SPEED, NO_SWIPES, TWO_ONLY, ONE_ONLY, NO_PAD, NOT_READ, NOT_SAVED, RESET_ASK, RESET_ALL, hand(3, 1), hand(4, 1)];
+        let texts = [NATURAL, SPEED, NO_SWIPES, TWO_ONLY, ONE_ONLY, NO_PAD, NOT_READ, NOT_SAVED, RESET_ASK, RESET_ALL, HAND_TITLE, HAND];
         let named = MENU.iter().flat_map(|s| s.iter()).map(|g| g.0).chain(ACTIONS.iter().map(|a| a.2)).chain(SAME_KEYS.iter().chain(DESKTOP_KEYS).map(|k| k.0));
         for text in texts.into_iter().chain(named) {
             assert!(!text.to_lowercase().contains("space") && !text.contains("workspace"), "{text}");
@@ -976,12 +976,11 @@ mod tests {
 
     #[test]
     fn the_words_about_the_hand_are_true_for_rows_of_desktops_too() {
-        assert!(hand(3, 1).contains("down shows the desktop at once"));
-        for text in [hand(3, 1), hand(4, 1)] {
-            // The two that desktop/kwin-gestures/decision.h hands to KWin (wayInKWin), by the names in the menu.
-            assert!(text.contains(Action::ShowWindows.label()) && text.contains(Action::DesktopGrid.label()), "{text}");
-        }
-        assert_eq!(hand(3, 2), hand(4, 1));
+        assert!(HAND.contains("Three fingers down shows the desktop at once, unless your desktops are in rows."));
+        // Down is a swipe of its own only while the desktops are not in rows.
+        assert!(gestures::shipped(3, Way::Down, 1) != gestures::shipped(3, Way::Down, 2));
+        // The two that desktop/kwin-gestures/decision.h hands to KWin (wayInKWin), by the names in the menu.
+        assert!(HAND.contains(Action::ShowWindows.label()) && HAND.contains(Action::DesktopGrid.label()));
     }
 
     #[test]
@@ -1103,8 +1102,8 @@ mod tests {
         let calls = || std::mem::take(&mut *backend.calls.lock().unwrap());
         assert!(calls().is_empty(), "showing the page changes nothing");
         assert!(!page.inner.reset.is_visible());
-        // Up with three and with four fingers, the keys, and the sentence above each list of swipes.
-        assert_eq!(words(&page).matches("Show all windows").count(), 5);
+        // Up with three and with four fingers, and the keys. The sentence about the hand is closed.
+        assert_eq!(words(&page).matches("Show all windows").count(), 3);
 
         // One direction: that word is written, the set becomes "Choose each one", and a way back is offered.
         choose(&page, "3-Up", "Volume up");

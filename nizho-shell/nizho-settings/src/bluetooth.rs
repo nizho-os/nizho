@@ -135,13 +135,13 @@ fn about(device: &Device) -> Vec<(&'static str, String)> {
 fn abilities(services: &[String]) -> Vec<&'static str> {
     let has = |short: &str| services.iter().any(|s| s.to_ascii_lowercase() == format!("0000{short}-0000-1000-8000-00805f9b34fb"));
     [
-        (["110b", "110b"], "Plays sound from this computer."),
-        (["110a", "110a"], "Can send its sound to this computer."),
-        (["111e", "1108"], "Has a microphone for calls."),
-        (["110c", "110e"], "Can use play and pause buttons."),
-        (["1124", "1812"], "Sends keys or pointer movement."),
-        (["1105", "1105"], "Can receive files."),
-        (["1116", "1116"], "Can share a network connection."),
+        (["110b", "110b"], "Plays sound"),
+        (["110a", "110a"], "Sends sound to this computer"),
+        (["111e", "1108"], "Microphone for calls"),
+        (["110c", "110e"], "Play and pause buttons"),
+        (["1124", "1812"], "Types or moves the pointer"),
+        (["1105", "1105"], "Receives files"),
+        (["1116", "1116"], "Shares a network connection"),
     ].into_iter().filter(|(ids, _)| ids.iter().any(|id| has(id))).map(|(_, words)| words).collect()
 }
 
@@ -169,15 +169,14 @@ const ADD_OFF: [&str; 2] = [
     "Wait until it stands under Nearby, then press Pair beside it.",
 ];
 const TROUBLE: [&str; 3] = [
-    "Check that the device is charged, turned on and close by.",
-    "Headphones can still be connected to a phone. Disconnect them there first.",
-    "Forget the device, then pair it again.",
+    "Check that it is charged, turned on and close by.",
+    "Headphones may still be connected to a phone. Disconnect them there.",
+    "Forget it, then pair it again.",
 ];
-const BEFORE: [&str; 2] = ["Put the device in pairing mode. Its manual says how.", "Keep it close and turned on."];
-const PAIRING_TROUBLE: [&str; 2] = ["Put the device in pairing mode again and keep it close.", "Start pairing again, and answer on both devices."];
+const PAIRING_TROUBLE: [&str; 2] = ["Put it in pairing mode again and keep it close.", "Start again and answer on both devices."];
 const FAILED_AGAIN: [&str; 2] = [
-    "It may be connected to another phone or computer. Disconnect it there first.",
-    "Check that the device is charged and turned on.",
+    "It may still be connected to another phone or computer. Disconnect it there.",
+    "Check that it is charged and turned on.",
 ];
 /// After this long without a question or an answer, the page says what to look at.
 const SLOW: Duration = Duration::from_secs(10);
@@ -738,7 +737,7 @@ impl Bluetooth {
     fn ask_forget(&self, device: &Device) {
         let title = format!("Forget {}?", quoted(&device.name));
         let parent = self.inner.root.root().and_downcast::<gtk4::Window>();
-        let dialog = adw::MessageDialog::new(parent.as_ref(), Some(&title), Some("This computer will no longer connect to it. To use it again, pair it again."));
+        let dialog = adw::MessageDialog::new(parent.as_ref(), Some(&title), Some("You will have to pair it again to use it here."));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("forget", "Forget");
         dialog.set_default_response(Some("cancel"));
@@ -844,7 +843,7 @@ impl Bluetooth {
             "no-adapter" => Some(parts::strip("warning-circle", "No Bluetooth adapter found",
                 "This computer has nothing to connect Bluetooth devices with. A USB Bluetooth adapter can add it.", &[])),
             NOT_RUNNING => Some(parts::strip("warning-circle", "Can’t use Bluetooth",
-                "Bluetooth isn’t running on this computer. Try restarting the computer.", &[])),
+                "Bluetooth isn’t running. Try restarting the computer.", &[])),
             why => Some(parts::strip("warning-circle", "Can’t use Bluetooth", why, &[])),
         };
         let body: Vec<gtk4::Widget> = match strip {
@@ -859,10 +858,10 @@ impl Bluetooth {
                 none.append(&gtk4::ListBoxRow::builder().activatable(false).focusable(false).selectable(false).child(&words).build());
                 let mine = stack(0, [title.upcast(), none.upcast()]);
                 let wide = room == Room::Wide;
-                let columns = side_by_side(room, vec![without_bluetooth().upcast(), related(true, false, wide)]);
+                let related = related(true, false, wide);
                 strip.set_margin_bottom(parts::group_gap(wide));
                 mine.set_margin_bottom(parts::group_gap(wide));
-                vec![strip.upcast(), mine.upcast(), columns]
+                vec![strip.upcast(), mine.upcast(), related]
             }
         };
         fill(&inner.column, &body);
@@ -900,7 +899,7 @@ impl Bluetooth {
             strip.set_margin_bottom(gap);
             body.push(strip.upcast());
         } else if mine.is_empty() {
-            body.push(nothing_paired(near.is_empty()).upcast());
+            body.push(nothing_paired().upcast());
         }
 
         if !mine.is_empty() {
@@ -924,7 +923,9 @@ impl Bluetooth {
             let mut rows: Vec<gtk4::ListBoxRow> = near.iter().map(|d| self.row(d, cells, true, open, slow, &ends)).collect();
             if rows.is_empty() {
                 let line = gtk4::Box::new(Orientation::Horizontal, 16);
-                line.append(&parts::paragraph("No device in view", "pg-text"));
+                let none = parts::paragraph("No device in view", "pg-text");
+                none.set_width_chars(16);
+                line.append(&none);
                 let what = if self.searching() { "Put it in pairing mode." } else { "Put it in pairing mode, then press Search again." };
                 let what = parts::paragraph(what, "pg-lo");
                 what.set_hexpand(true);
@@ -936,17 +937,17 @@ impl Bluetooth {
 
         let facts = this_computer(adapter);
         let computer = (!facts.is_empty()).then(|| parts::facts("This computer", &facts, &[], 186, wide).upcast::<gtk4::Widget>());
-        let add = parts::help("To add a device", if on { &ADD[..] } else { &ADD_OFF[..] }).upcast::<gtk4::Widget>();
+        let add = folded("To add a device", if on { &ADD[..] } else { &ADD_OFF[..] }).upcast::<gtk4::Widget>();
         let below = if !on {
             let left = stack(gap, std::iter::once(add).chain(computer));
-            let right = stack(gap, [without_bluetooth().upcast(), related(true, false, wide)]);
-            side_by_side(room, vec![left.upcast(), right.upcast()])
+            let right = related(true, false, wide);
+            side_by_side(room, vec![left.upcast(), right])
         } else if panel && !wide {
-            let note = parts::paragraph("Not in the list? Put the device in pairing mode (its manual says how), then search again.", "pg-help");
+            let note = parts::paragraph("Not in the list? Put it in pairing mode, then search again.", "pg-help");
             note.set_max_width_chars(62);
             stack(26, [note.upcast()].into_iter().chain(computer).chain([related(false, true, wide)])).upcast()
         } else {
-            let trouble = (!panel).then(|| parts::help("If a device does not connect", &TROUBLE).upcast::<gtk4::Widget>());
+            let trouble = (!panel).then(|| folded("If a device does not connect", &TROUBLE).upcast::<gtk4::Widget>());
             let related = related(false, true, wide);
             if wide {
                 side_by_side(room, [Some(add), trouble, computer, Some(related)].into_iter().flatten().collect())
@@ -987,7 +988,7 @@ impl Bluetooth {
         let mine = pairing.as_deref() == Some(device.path.as_str());
         let mut busy = self.inner.busy.borrow().get(&device.path).copied();
         if mine && slow {
-            busy = Some("Pairing. Still waiting for its answer");
+            busy = Some("Pairing, still waiting");
         }
         let name = clean(&device.name);
         let sub = if on { row_sub(device, busy, cells.is_some()) } else { Some("Not connected".into()) };
@@ -1096,7 +1097,7 @@ impl Bluetooth {
         }
         body.push(head.upcast());
         let status = match busy {
-            Some("Pairing") if slow => "Pairing. Still waiting for its answer.",
+            Some("Pairing") if slow => "Pairing, still waiting",
             Some("Pairing") => "Pairing.",
             Some("Connecting") => "Connecting…",
             Some("Disconnecting") => "Disconnecting…",
@@ -1119,7 +1120,7 @@ impl Bluetooth {
             grab = self.question_widgets(ask, &name, &mut body);
         } else if mine {
             if slow {
-                let look = parts::paragraph(&format!("Look at {named}. It may ask you to allow this computer."), "pg-help");
+                let look = parts::paragraph(&format!("{named} may ask you to allow this computer."), "pg-help");
                 look.set_margin_bottom(16);
                 body.push(look.upcast());
             }
@@ -1164,8 +1165,6 @@ impl Bluetooth {
                     let sound = parts::go("speaker-high", "Volume and microphone", "Sound", "Sound", wide);
                     groups.push(parts::links("Related", vec![sound]).upcast());
                 }
-            } else {
-                groups.push(parts::help("Before you pair", &BEFORE).upcast());
             }
         }
         for group in groups {
@@ -1337,25 +1336,21 @@ fn heading(title: &str, cells: Option<(i32, i32)>, battery: &str, end: Option<&g
     line.upcast()
 }
 
-fn nothing_paired(nothing_near: bool) -> gtk4::Box {
+fn nothing_paired() -> gtk4::Box {
     let line = gtk4::Box::new(Orientation::Horizontal, 12);
     line.set_margin_bottom(28);
     let icon = parts::icon("bluetooth", 32, "ic-hi");
-    icon.set_valign(Align::Start);
-    icon.set_margin_top(4);
     line.append(&icon);
-    let words = gtk4::Box::new(Orientation::Vertical, 6);
     let title = parts::heading("No paired devices yet", "t-name");
     title.set_ellipsize(gtk4::pango::EllipsizeMode::None);
     title.set_wrap(true);
-    words.append(&title);
-    words.append(&parts::paragraph(if nothing_near { "Devices you pair stand here." } else { "Choose a device under Nearby, then press Pair." }, "pg-lo"));
-    line.append(&words);
+    line.append(&title);
     line
 }
 
-fn without_bluetooth() -> gtk4::Box {
-    parts::note("Without Bluetooth", "Headphones with a cable and a USB mouse or keyboard work as before.")
+/// An explanation that opens in place.
+fn folded(title: &str, lines: &[&str]) -> gtk4::Box {
+    parts::settings("", vec![parts::folded("bluetooth", title, lines)])
 }
 
 /// The pages a person may want from here.
@@ -1389,11 +1384,11 @@ mod tests {
         d.trusted = Some(true);
         assert_eq!(about(&d)[1], ("Connects without asking", "Yes".to_string()));
         let ids = ["0000110B-0000-1000-8000-00805F9B34FB", "0000111e-0000-1000-8000-00805f9b34fb", "0000fe2c-0000-1000-8000-00805f9b34fb"].map(String::from);
-        assert_eq!(abilities(&ids), ["Plays sound from this computer.", "Has a microphone for calls."]);
+        assert_eq!(abilities(&ids), ["Plays sound", "Microphone for calls"]);
         // 1115 is the side that uses a shared connection, 1116 the side that gives it.
         let network = |short: &str| abilities(&[format!("0000{short}-0000-1000-8000-00805f9b34fb")]);
         assert!(network("1115").is_empty());
-        assert_eq!(network("1116"), ["Can share a network connection."]);
+        assert_eq!(network("1116"), ["Shares a network connection"]);
         assert!(this_computer(&Adapter::default()).is_empty());
         let adapter = Adapter { name: "nizho".into(), discoverable: Some(false), ..Adapter::default() };
         assert_eq!(this_computer(&adapter), [("Name others see", "nizho".to_string()), ("Found when others search", "No".into())]);

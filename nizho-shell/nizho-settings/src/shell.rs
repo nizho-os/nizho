@@ -165,7 +165,7 @@ impl Shell {
                 Ok(Some(network)) => {
                     shell.share.open(network);
                 }
-                Ok(None) => shell.share_head.set_child(Some(&parts::paragraph("No code can be made: there is no Wi-Fi connection of a kind a code can carry.", "t-text"))),
+                Ok(None) => shell.share_head.set_child(Some(&parts::paragraph("This kind of connection can't be shared with a code.", "t-text"))),
                 Err(_) => shell.share_head.set_child(Some(&parts::paragraph("The connection could not be read.", "t-warn"))),
             }
         });
@@ -1185,9 +1185,9 @@ mod tests {
         for (view, want) in [
             ("devices", vec!["My devices", "Kind", "Battery", "Nearby", "To add a device", "If a device does not connect", "This computer", "Related", "Name others see"]),
             ("empty", vec!["No paired devices yet", "No device in view"]),
-            ("off", vec!["Bluetooth is off", "A Bluetooth mouse or keyboard doesn’t work while this is off.", "Turn on Bluetooth", "Without Bluetooth", "Headphones with a cable and a USB mouse or keyboard work as before."]),
-            ("no-adapter", vec!["No Bluetooth adapter found", "This computer has nothing to connect Bluetooth devices with. A USB Bluetooth adapter can add it.", "No devices to show", "Without Bluetooth"]),
-            ("unreadable", vec!["Can’t use Bluetooth", "Bluetooth isn’t running on this computer. Try restarting the computer.", "No devices to show"]),
+            ("off", vec!["Bluetooth is off", "A Bluetooth mouse or keyboard doesn’t work while this is off.", "Turn on Bluetooth", "To add a device"]),
+            ("no-adapter", vec!["No Bluetooth adapter found", "This computer has nothing to connect Bluetooth devices with. A USB Bluetooth adapter can add it.", "No devices to show"]),
+            ("unreadable", vec!["Can’t use Bluetooth", "Bluetooth isn’t running. Try restarting the computer.", "No devices to show"]),
         ] {
             let page = bluetooth::Bluetooth::new(Arc::new(fake_net::Shared(Arc::new(fake_net::Bluetooth::new(view)))));
             let window = open_window(page.widget());

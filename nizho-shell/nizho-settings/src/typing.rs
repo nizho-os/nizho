@@ -11,7 +11,7 @@ use std::{cell::Cell, rc::Rc};
 pub const TITLE: &str = "Tamil and Hindi typing";
 pub const NAMES: [&str; 5] = ["Off", "Tamil by sound", "Tamil99", "Hindi by sound", "Hindi InScript"];
 pub const ERROR_TEXT: &str = "Couldn't change this.";
-pub const OTHER_TEXT: &str = "Another input method is set in System Settings. Choosing one here replaces it.";
+pub const OTHER_TEXT: &str = "Another input method is set. Choosing one here replaces it.";
 /// What `nizho-typing` takes, and the fcitx5 method it writes, in the order of `NAMES`.
 const ARGS: [&str; 5] = ["off", "ta-sound", "ta-tamil99", "hi-sound", "hi-inscript"];
 const METHODS: [&str; 5] = ["", "m17n_ta_nizho", "m17n_ta_tamil99", "m17n_hi_itrans", "m17n_hi_inscript2"];
@@ -21,11 +21,11 @@ const STARTER: &str = "/usr/share/applications/fcitx5-wayland-launcher.desktop";
 pub fn caption(now: usize, want: usize) -> String {
     let lang = |i: usize| if i <= 2 { "Tamil" } else { "Hindi" };
     match (now, want) {
-        (0, 0) => "Type in Tamil or Hindi as well as your usual keyboard. Starts the next time you sign in.".into(),
-        (a, b) if a == b => format!("Windows key + Space switches to {} and back. Each app starts in your normal keyboard.", lang(b)),
+        (0, 0) => "Starts the next time you sign in.".into(),
+        (a, b) if a == b => format!("Windows key + Space switches to {} and back.", lang(b)),
         (a, 0) => format!("{} still works until the next time you sign in.", lang(a)),
-        (0, b) => format!("Starts the next time you sign in. After that, Windows key + Space switches to {} and back.", lang(b)),
-        (a, b) => format!("{} starts the next time you sign in. {} works until then.", NAMES[b], NAMES[a]),
+        (0, b) => format!("Starts the next time you sign in. Then Windows key + Space switches to {} and back.", lang(b)),
+        (a, b) => format!("{} starts the next time you sign in; {} works until then.", NAMES[b], NAMES[a]),
     }
 }
 
@@ -238,10 +238,10 @@ mod tests {
 
     #[test]
     fn captions_are_the_approved_words() {
-        assert_eq!(caption(0, 0), "Type in Tamil or Hindi as well as your usual keyboard. Starts the next time you sign in.");
-        assert_eq!(caption(0, 1), "Starts the next time you sign in. After that, Windows key + Space switches to Tamil and back.");
-        assert_eq!(caption(1, 1), "Windows key + Space switches to Tamil and back. Each app starts in your normal keyboard.");
+        assert_eq!(caption(0, 0), "Starts the next time you sign in.");
+        assert_eq!(caption(0, 1), "Starts the next time you sign in. Then Windows key + Space switches to Tamil and back.");
+        assert_eq!(caption(1, 1), "Windows key + Space switches to Tamil and back.");
         assert_eq!(caption(1, 0), "Tamil still works until the next time you sign in.");
-        assert_eq!(caption(1, 3), "Hindi by sound starts the next time you sign in. Tamil by sound works until then.");
+        assert_eq!(caption(1, 3), "Hindi by sound starts the next time you sign in; Tamil by sound works until then.");
     }
 }

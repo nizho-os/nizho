@@ -131,9 +131,8 @@ fn about(device: &Device) -> &'static str {
         (_, true) => "Not connected.",
         (true, false) if output && device.muted == Some(true) => "Sound plays here. Muted.",
         (true, false) if output => "Sound plays here.",
-        (false, false) if output => "Not the device sound normally plays on.",
-        (true, false) => "The microphone used by default.",
-        (false, false) => "Not the default microphone.",
+        (true, false) => "Used by default.",
+        (false, false) => "",
     }
 }
 
@@ -241,23 +240,15 @@ fn recording(graph: &Graph, device: &Device) -> String {
     if apps.is_empty() { "None seen".into() } else { apps.join(", ") }
 }
 
-const HEAR_NOTHING: [&str; 3] = [
-    "Check Mute and the volume, for this device and for the app.",
-    "The list marks the device that sound plays on.",
-    "Headphones and speakers can have a volume or mute button of their own.",
+const HEAR_NOTHING: [&str; 2] = [
+    "Check Mute and the volume, here and in the app.",
+    "Some headphones and speakers have their own volume or mute button.",
 ];
 
 const NOT_HEARD: [&str; 3] = [
     "Check Mute and the volume of the microphone in use.",
     "The app can have its own microphone choice and mute button.",
-    "An app from App Library also needs access to sound. See App permissions.",
-];
-
-const WAYS: [(&str, &str); 4] = [
-    ("Cable", "Headphones or speakers in the sound socket."),
-    ("Bluetooth", "Pair headphones or a speaker."),
-    ("Screen", "A screen with speakers, on HDMI or DisplayPort."),
-    ("USB", "A USB headset or speaker."),
+    "An app from App Library also needs access to sound: see App permissions.",
 ];
 
 /// Something asked for that did not work.
@@ -270,8 +261,8 @@ enum Trouble {
 impl Trouble {
     fn words(self) -> (&'static str, &'static str) {
         match self {
-            Trouble::Test => ("Couldn’t play the sound", "Check that the device is connected, then press Play a sound again."),
-            Trouble::Change => ("The change may not have worked", "That change could not be confirmed. What you see was read again."),
+            Trouble::Test => ("Couldn’t play the sound", "Check that the device is connected, then try again."),
+            Trouble::Change => ("The change may not have worked", "The page shows what is set now. Check it and try again."),
         }
     }
 }
@@ -506,8 +497,8 @@ impl Sound {
             None => self.without_devices("reading", None, vec![parts::note("", "Reading the sound devices.").upcast()], Vec::new()),
             Some(Err(_)) => {
                 let again = self.look_again(Button::Ink);
-                let strip = parts::strip("warning-circle", "Can’t read the sound devices", "The sound service didn’t answer. Nothing is shown until it does.", &[&again]);
-                self.without_devices("unreadable", Some("No devices to show"), vec![strip.upcast(), self.ways(100, None).upcast()], vec![self.related().upcast()]);
+                let strip = parts::strip("warning-circle", "Can’t read the sound devices", "The sound service didn’t answer.", &[&again]);
+                self.without_devices("unreadable", Some("No devices to show"), vec![strip.upcast()], vec![self.related().upcast()]);
             }
             Some(Ok(graph)) if every(&graph).next().is_none() => self.none(&graph),
             Some(Ok(graph)) => self.devices(&graph),
@@ -538,14 +529,9 @@ impl Sound {
         });
         let again = self.look_again(Button::Quiet);
         let cards = if graph.cards == 0 { "None".to_string() } else { graph.cards.to_string() };
-        let strip = parts::strip("speaker-x", "No sound device found", "Connect headphones or a speaker. They appear here when the computer sees them.", &[&again, &bluetooth]);
-        self.without_devices(&format!("none:{cards}"), Some("None found"), vec![strip.upcast(), self.ways(158, Some(cards)).upcast()], vec![self.related().upcast()]);
-    }
-
-    fn ways(&self, name_width: i32, cards: Option<String>) -> gtk4::Box {
-        let mut list: Vec<(&str, String)> = WAYS.iter().map(|(name, how)| (*name, how.to_string())).collect();
-        list.extend(cards.map(|cards| ("Sound cards found", cards)));
-        parts::facts("Ways to connect", &list, &[], name_width, self.inner.room.get() == Room::Two)
+        let found = parts::facts("", &[("Sound cards found", cards.clone())], &[], 158, self.inner.room.get() == Room::Two);
+        let strip = parts::strip("speaker-x", "No sound device found", "Connect headphones or a speaker.", &[&again, &bluetooth]);
+        self.without_devices(&format!("none:{cards}"), Some("None found"), vec![strip.upcast(), found.upcast()], vec![self.related().upcast()]);
     }
 
     fn related(&self) -> gtk4::Box {
@@ -684,7 +670,7 @@ impl Sound {
             let button = self.use_button(device, if gone(device) { Button::Quiet } else { Button::Ink });
             let top = stacked(vec![button.upcast()], 10);
             if gone(device) && output && screen {
-                top.append(&parts::note("", "Connect a screen with speakers to hear sound here."));
+                top.append(&parts::note("", "Connect a screen with speakers."));
             }
             top.set_margin_bottom(22);
             own.push(top.upcast());
@@ -692,7 +678,7 @@ impl Sound {
         let said = if device.is_default && gone(device) && output {
             // The way on names the first other output that is there.
             let other = graph.outputs.iter().find(|d| !d.is_default && !gone(d));
-            let next = other.filter(|_| screen).map(|d| format!("Connect the screen again, or press Use beside {} in the list.", d.name));
+            let next = other.filter(|_| screen).map(|d| format!("Connect the screen again, or press Use beside {}.", d.name));
             Some(parts::problem("Nothing is plugged in here", next.as_deref()))
         } else {
             problem.map(|p| parts::problem(p.words().0, Some(p.words().1)))
@@ -718,8 +704,8 @@ impl Sound {
         let none_there = if output { graph.inputs.is_empty() } else { graph.outputs.is_empty() };
         let other_help = match (none_there, output) {
             (false, _) => self.help(other(direction)),
-            (true, true) => parts::note("No microphone found", "Connect a microphone or a headset. It appears here when the computer sees it."),
-            (true, false) => parts::note("No sound device found", "Connect headphones or a speaker. They appear here when the computer sees them."),
+            (true, true) => parts::note("No microphone found", "Connect a microphone or a headset."),
+            (true, false) => parts::note("No sound device found", "Connect headphones or a speaker."),
         };
         let about = |d: &Device| {
             let mut known = known(d);
@@ -731,7 +717,6 @@ impl Sound {
         };
         let about_open = about(device);
         let about_used = used.map(about);
-        let ways = self.ways(100, None);
         let related = self.related();
         let spaced = |w: &gtk4::Widget| w.set_margin_top(gap);
         let header = Sound::name_of(device);
@@ -748,10 +733,9 @@ impl Sound {
                 let helps = parts::pair(&own_help, &other_help, at_least);
                 let nothing = gtk4::Box::new(Orientation::Vertical, 0);
                 let abouts = parts::pair(&about_open, about_used.as_ref().unwrap_or(&nothing), at_least);
-                let ends = parts::pair(&related, &ways, at_least);
-                for part in [helps, abouts, ends] {
-                    spaced(part.upcast_ref());
-                    own.push(part.upcast());
+                for part in [helps.upcast::<gtk4::Widget>(), abouts.upcast(), related.upcast()] {
+                    spaced(&part);
+                    own.push(part);
                 }
                 self.inner.split.set_page(&name, Some(&header), &stacked(own, 0), &[]);
             }
@@ -763,8 +747,6 @@ impl Sound {
                 let helps = parts::pair(&own_help, &other_help, 440);
                 spaced(helps.upcast_ref());
                 own.push(helps.upcast());
-                spaced(ways.upcast_ref());
-                own.push(ways.upcast());
                 let mut panel = abouts;
                 panel.push(related.upcast());
                 self.inner.split.set_page(&name, Some(&header), &stacked(own, 0), &[stacked(panel, gap).upcast()]);
@@ -780,7 +762,6 @@ impl Sound {
                 let top = if second.is_some() { NAME_AREA - 30 } else { NAME_AREA };
                 right.extend(second.map(|s| s.upcast()));
                 right.push(other_help.upcast());
-                right.push(ways.upcast());
                 let right = stacked(right, gap);
                 right.set_margin_top(top);
                 let both = parts::side_by_side(44);
@@ -802,19 +783,18 @@ impl Sound {
 
     fn help(&self, direction: Direction) -> gtk4::Box {
         if direction == Direction::Output {
-            return parts::help("If you hear nothing", &HEAR_NOTHING);
+            return parts::settings("", vec![parts::folded("sound", "If you hear nothing", &HEAR_NOTHING)]);
         }
-        let help = parts::help("If others can’t hear you", &NOT_HEARD);
+        let help = parts::folded("sound", "If others can’t hear you", &NOT_HEARD);
         // The last line's page is a link.
-        let last = help.last_child().and_then(|list| list.last_child()).and_then(|line| line.last_child()).and_downcast::<gtk4::Label>();
-        if let Some(words) = last {
-            words.set_markup("An app from App Library also needs access to sound. See <a href=\"Privacy/permissions\">App\u{a0}permissions</a>.");
+        if let Some(words) = parts::last_folded(&help) {
+            words.set_markup("An app from App Library also needs access to sound: see <a href=\"Privacy/permissions\">App\u{a0}permissions</a>.");
             words.connect_activate_link(|words, to| {
                 let _ = words.activate_action("app.show-page", Some(&to.to_variant()));
                 glib::Propagation::Stop
             });
         }
-        help
+        parts::settings("", vec![help])
     }
 
     fn act(&self, request: Request) -> impl Fn() + 'static {
@@ -1062,7 +1042,7 @@ mod tests {
         assert_eq!(item(bare, false).button.map(|b| b.0), Some("Use"));
         assert!(item(bare, true).button.is_none());
         assert!(item(g.outputs.iter().find(|d| d.is_default).unwrap(), false).button.is_none());
-        assert_eq!(about(bare), "Not the device sound normally plays on.");
+        assert_eq!(about(bare), "", "its row has no mark, and that is enough");
     }
 
     #[test]

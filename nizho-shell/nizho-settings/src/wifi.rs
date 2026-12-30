@@ -1342,7 +1342,7 @@ impl Wifi {
         let block = match condition {
             Page::Networks => None,
             Page::Reading => Some(netlist::message(netlist::notch(44), "Looking for networks.", &[])),
-            Page::Unreadable => Some(netlist::message(large("warning-circle"), "Wi-Fi scan unavailable. Check your adapter and look again.", &[again(self)])),
+            Page::Unreadable => Some(netlist::message(large("warning-circle"), "Couldn't look for Wi-Fi networks. Look again.", &[again(self)])),
             Page::NoAdapter => Some(netlist::message(large("wifi-x"), "No Wi-Fi adapter found.", &[])),
             Page::Off => {
                 let on = self.button("Turn on Wi-Fi", Kind::Ink, "on", idle, |page| {
@@ -1429,7 +1429,7 @@ impl Wifi {
         let button = self.button("Open sign-in page", Kind::Ink, "signin", true, |page| {
             let backend = page.inner.backend.clone();
             page.act("Opening the sign-in page", move || {
-                backend.open_sign_in().then_some(()).ok_or_else(|| "Couldn't open the sign-in page. Open your web browser and visit any web page.".into())
+                backend.open_sign_in().then_some(()).ok_or_else(|| "Couldn't open the sign-in page. Visit any web page in your browser.".into())
             });
         });
         button.upcast()
@@ -1598,8 +1598,6 @@ impl Wifi {
                 body.push(self.choices(saved, read.link.as_ref(), busy));
             } else if read.saved.is_none() {
                 body.push(parts::paragraph("The saved networks could not be read.", "t-warn").upcast());
-            } else if n.saved.is_none() {
-                body.push(parts::paragraph("Home network and address choices appear here once it is saved.", "t-small").upcast());
             }
             if let Some(profile) = &n.saved {
                 body.push(self.forget_button(&name, profile.clone(), busy).upcast());
@@ -1676,7 +1674,7 @@ impl Wifi {
             facts.push(parts::control_saying("Use this computer's real address", Some(&format!("{} {REAL_WORDS}", if self.still_real(saved, link) { home::STILL_REAL } else { home::address_words(address, saved.wired) })), now, &real));
         }
         let (weak, uuid) = (Rc::downgrade(&self.inner), saved.uuid.clone());
-        facts.push(parts::opens_window("More network settings", "DNS server, IPv6, fixed address. Opens another window.", move || {
+        facts.push(parts::opens_window("More network settings", "DNS server, IPv6, fixed address", move || {
             let Some(inner) = weak.upgrade() else { return };
             let page = Wifi { inner };
             if !page.inner.backend.open_network_window(&uuid) {
@@ -1686,7 +1684,7 @@ impl Wifi {
             }
         }));
         let section = parts::section("Choices for this network", facts);
-        section.append(&parts::paragraph("A DNS server you set there is used on this network only, and may not be encrypted.", "t-small"));
+        section.append(&parts::paragraph("A DNS server set there is for this network only and may not be encrypted.", "t-small"));
         section.upcast()
     }
 
@@ -1699,7 +1697,7 @@ impl Wifi {
         if !real {
             return save();
         }
-        let body = format!("{} It takes effect the next time this network connects, and the privacy status then shows the private network address as not confirmed.", home::ADDRESS_COST);
+        let body = format!("{} The change applies the next time this network connects.", home::ADDRESS_COST);
         let page = self.clone();
         self.ask("Use the real address here?", &body, "Use real address", move |yes| {
             if yes {
@@ -1715,7 +1713,7 @@ impl Wifi {
     fn forget_button(&self, name: &str, profile: String, busy: bool) -> gtk4::Button {
         let name = name.to_string();
         self.button("Forget this network", Kind::Quiet, "forget", !busy, move |page| {
-            let body = format!("This computer will delete the saved password for {name} and stop joining it by itself.");
+            let body = format!("Deletes its saved password. This computer stops joining {name} by itself.");
             let (target, profile) = (page.clone(), profile.clone());
             page.ask("Forget this network?", &body, "Forget", move |yes| {
                 if yes {
