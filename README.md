@@ -263,7 +263,8 @@ desktop/                           the Nizho look and the desktop around KWin
   desktop/plasma-launcher/         launcher panel
   desktop/plasma-style/            popups and panel style
   desktop/panels/                  top bar on every screen
-  desktop/crystal-dock/            dock patch and build
+  desktop/nizho-ribbon-dock/       the Ribbon Dock, for new accounts
+  desktop/crystal-dock/            the Classic dock: patch and build
   desktop/nizho-icons/             icon theme
   desktop/nizho-icons-light/       darker-edged copies of the pale icons, for the light look
   desktop/app-names/               plain names for KDE's apps ("Files", with "Dolphin" under it)

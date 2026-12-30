@@ -284,8 +284,45 @@ class DockSwitch(unittest.TestCase):
         self.assertEqual(self.sw("should-run", "classic").returncode, 1)
         self.assertNotIn("ribbon", self.status())
 
+    def new_account(self):
+        """What the image puts into a new account's home, as the Containerfile writes it."""
+        lines = [l for l in (SCRIPT.parent.parent / "Containerfile").read_text().splitlines() if "/etc/skel/.config/nizho" in l]
+        self.assertEqual(len(lines), 1)
+        subprocess.run(["sh", "-ec", lines[0].replace("/etc/skel", str(self.home))], check=True)
+
+    def test_a_new_account_starts_with_the_ribbon_at_the_bottom_centre(self):
+        self.new_account()
+        self.assertTrue((self.home / ".config/nizho/dock-spaces-done").exists())
+        for session in ("first", "second"):
+            self.sign_in(session)
+            self.assertEqual(self.sw("should-run", "ribbon").returncode, 0)
+            self.assertNotEqual(self.sw("should-run", "classic").returncode, 0)
+        st = self.status()
+        self.assertEqual((st["choice"], st["ribbon_position"]), ("ribbon", "centre"))
+        self.assertEqual(self.sw("classic").returncode, 0)       # and back to Classic: it stays
+        self.sign_in("third")
+        self.assertEqual((self.sw("should-run", "ribbon").returncode, self.sw("should-run", "classic").returncode), (1, 0))
+
+    def test_a_new_account_whose_ribbon_never_starts_has_classic(self):
+        self.new_account()
+        self.sign_in("first")
+        self.assertEqual(self.sw("classic", "--fallback").returncode, 0)
+        st = self.status()
+        self.assertEqual((st["running"], st["choice"], st["fallback"]), ("classic", "ribbon", "yes"))
+        self.assertFalse((self.home / ".config/nizho/dock-spaces-done").exists())    # so a new bar has the switcher
+        self.sign_in("second")
+        self.assertEqual(self.sw("should-run", "ribbon").returncode, 0)
+
+    def test_the_choice_is_never_half_written(self):
+        self.sw("ribbon")
+        choice = self.home / ".config/nizho/dock"
+        before = os.stat(choice).st_ino
+        self.sw("classic")
+        self.assertNotEqual(os.stat(choice).st_ino, before)      # a new file took its place
+        self.assertEqual([p.name for p in choice.parent.iterdir()], ["dock"])
+
     def test_sign_in_condition(self):
-        self.assertNotEqual(self.sw("should-run", "ribbon").returncode, 0)  # no choice yet: Classic is the default
+        self.assertNotEqual(self.sw("should-run", "ribbon").returncode, 0)  # an account from before the choice was in every new home: Classic
         self.assertEqual(self.sw("should-run", "classic").returncode, 0)
         self.assertEqual(self.status()["choice"], "classic")
         self.sw("ribbon")

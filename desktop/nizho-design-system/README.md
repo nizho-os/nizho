@@ -126,7 +126,7 @@ and three neutral contour lines around it. No text. Generated at build by
 
 - **Top bar:** flat bar at the top of each screen, 36px requested (`BAR_HEIGHT` in
   `system/nizho-layout.js`; the real height follows the font).
-- **Dock:** Crystal Dock with the Nizho patch, its own window (`desktop/crystal-dock/`).
+- **Dock:** the Ribbon Dock (`desktop/nizho-ribbon-dock/`), which new accounts start with, or Classic: Crystal Dock with the Nizho patch (`desktop/crystal-dock/`). Each is a window of its own.
 - **Launcher:** `desktop/plasma-launcher/`.
 - **Toggles:** 36×20 with an 18px knob, filled with the accent when on.
 - **Primary buttons:** `text.hi` background with `bg.base` text, pill shape.

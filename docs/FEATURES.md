@@ -261,7 +261,7 @@ exactly that: we haven't tried it.
   switches it later. The first desktop starts in the Nizho look, and the boot
   logo stays centred when the display changes resolution. Tested in a VM in both
   looks. Not yet on hardware.
-- **Dock.** A dock at the bottom replaces the taskbar: pinned and open apps,
+- **Classic dock.** One of the two docks, see below. A dock at the bottom replaces the taskbar: pinned and open apps,
   icons that grow under the pointer, a small label with the app's name, a dot
   under running apps, a divider before Trash, and a bounce while an app starts.
   The desktop behind it is blurred on computers whose graphics run KDE's blur
@@ -311,13 +311,15 @@ exactly that: we haven't tried it.
   screen. Dragging it to a screen edge shows a preview. This is KDE's own tiling,
   unchanged. Tested in a VM (2026-10-25) with the keyboard and by dragging. Not
   yet on a touchpad.
-- **Two docks.** Classic (Crystal Dock) is the default. Settings › Appearance ›
-  Dock can switch to the Ribbon Dock, Nizho's own: pinned and running apps, the
-  desktops, the app grid and the Trash in one strip. Pinned apps move over with
-  the switch. If the Ribbon Dock keeps failing, Classic comes back and Settings
+- **Two docks.** A new account starts with the Ribbon Dock, Nizho's own, at the
+  bottom centre: pinned and running apps, the desktops, the app grid and the
+  Trash in one strip. An account you already have keeps its dock. Settings ›
+  Appearance › Dock switches to Classic (Crystal Dock) and back. Pinned apps move
+  over with the switch. If the Ribbon Dock keeps failing, Classic comes back and Settings
   says so; choosing Classic there keeps it. The Ribbon Dock, the switch and the
-  way back were tested in a private KWin session (2026-12-23), not yet in a full
-  session, a VM or on a laptop.
+  way back were tested in a private KWin session (2026-12-23). The start of a new
+  account with it was tried with stand-in docks under a private systemd
+  (2026-12-29), not yet in a VM or on a laptop.
 - **Move the dock.** With Classic, Settings › Appearance › Dock has Bottom, Left
   and Right; with the Ribbon Dock it has Centre and Left. Each dock keeps its own
   choice, and Settings restarts the dock that is on. Changes that follow each

@@ -44,7 +44,7 @@ QMP = HERE.parent / "live-iso" / "qmp.py"
 USER = "tester"
 KEPT = "/home/tester/start-test.txt"
 SITES = ("fedoraproject.org", "example.com")
-DESKTOP = {"kwin_wayland": "the window manager", "plasmashell": "the desktop", "crystal-dock": "the dock"}
+DESKTOP = {"kwin_wayland": "the window manager", "plasmashell": "the desktop", "dock": "the dock"}
 # What updates a computer, and the note it leaves only after a run that did not fail and was not skipped.
 UPDATER = "bootc-fetch-apply-updates"
 CHECK = "/usr/libexec/nizho-upgrade check"
@@ -118,9 +118,11 @@ def judge(first, second, old_failed):
     for name, what in DESKTOP.items():
         a, b = first.get("pid." + name), second.get("pid." + name)
         if not b:
-            wrong.append(f"{what} ({name}) is not running")
+            wrong.append(f"{what} ({second.get('name.' + name, name)}) is not running")
         elif a != b:
-            wrong.append(f"{what} ({name}) started again by itself")
+            wrong.append(f"{what} ({second.get('name.' + name, name)}) started again by itself")
+    if second.get("new_account.dock") != "ribbon":
+        wrong.append("a new account would not start with the Ribbon Dock (/etc/skel/.config/nizho/dock)")
     # name@something.service: the part after @ can differ at every start.
     known = {re.sub("@.*", "@", unit) for unit in old_failed}
     for unit in sorted(u for u in second["failed"] if re.sub("@.*", "@", u) not in known):

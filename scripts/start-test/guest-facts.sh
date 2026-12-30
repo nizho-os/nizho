@@ -17,9 +17,19 @@ done
 # Not the test's own SSH connections: one that is cut off counts as failed.
 systemctl list-units --state=failed --plain --no-legend | awk '$1 !~ /^sshd-vsock@/ {print "failed=" $1}'
 echo "greeter=$(pgrep -u sddm -f sddm-greeter | tr '\n' ' ')"
-for name in kwin_wayland plasmashell crystal-dock; do
+for name in kwin_wayland plasmashell; do
     echo "pid.$name=$(pgrep -u "$user" -x "$name" | sort -n | tr '\n' ' ')"
 done
+# The dock this account has chosen, as nizho-dock-switch reads it. The other one, which takes over when the Ribbon keeps
+# failing, does not count, unless this version comes without the Ribbon. The system cuts a program's name off after 15
+# letters.
+dock=crystal-dock
+[ "$(cat "$(getent passwd "$user" | cut -d: -f6)/.config/nizho/dock" 2>/dev/null)" = ribbon ] &&
+    ! grep -qs '^ribbon-dock	' /usr/share/nizho/left-out.tsv && dock=nizho-ribbon-dock
+echo "name.dock=$dock"
+# What a new account of this version starts with. The test account is older: it was made with the version before.
+echo "new_account.dock=$(cat /etc/skel/.config/nizho/dock 2>/dev/null)"
+echo "pid.dock=$(pgrep -u "$user" -x "${dock:0:15}" | sort -n | tr '\n' ' ')"
 grub2-editenv list 2>/dev/null | sed -n 's/^\(boot_success\|greenboot_next_deployment_id\)=/grub.\1=/p'
 # The rule a computer uses to accept or refuse an update.
 python3 -I - <<'P'

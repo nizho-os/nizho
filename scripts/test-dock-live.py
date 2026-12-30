@@ -286,6 +286,33 @@ class Live(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 4)
         self.until(lambda: self.running() == "ribbon", "the Ribbon, late")
 
+    def test_a_new_account(self):
+        """First and second sign-in, a Ribbon that fails at its first start, the next sign-in, and Classic chosen for good."""
+        self.sign_out()
+        home = self.r / "home"
+        line = next(l for l in (SRC / "Containerfile").read_text().splitlines() if "/etc/skel/.config/nizho" in l)
+        subprocess.run(["sh", "-ec", line.replace("/etc/skel", str(home))], check=True)
+        for _ in range(2):
+            (self.r / "docks").unlink(missing_ok=True)
+            self.sign_in()
+            self.assertDock("ribbon")
+            self.assertEqual([s[0] for s in self.starts()], ["ribbon"], "Classic was not there first")
+            self.sign_out()
+        (self.r / "broken-ribbon").touch()
+        self.sign_in()
+        self.until(lambda: self.running() == "classic", "Classic after the crashes", 20)
+        st = self.status()
+        self.assertEqual((st["choice"], st["fallback"]), ("ribbon", "yes"))
+        self.sign_out()
+        (self.r / "broken-ribbon").unlink()
+        self.sign_in()
+        self.assertEqual(self.running(), "ribbon")
+        self.assertEqual(self.switch("classic").returncode, 0)
+        for _ in range(2):
+            self.sign_out()
+            self.sign_in()
+            self.assertDock("classic")
+
     # ---- quick changes
     def test_ten_accents_in_ten_seconds_with_classic(self):
         self.spread([lambda a=a: self.look("dark", a) for a in ACCENTS], 10)

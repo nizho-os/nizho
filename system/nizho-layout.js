@@ -1,6 +1,6 @@
 // Nizho desktop layout for KDE Plasma — evokes the Nizho design:
 //   • a slim top bar (launcher + clock + spaces + system tray) on every screen
-//   • the dock at the bottom is Crystal Dock, started separately
+//   • the dock at the bottom is started separately (nizho-dock-switch)
 //   • the Nizho launcher (org.nizho.launcher, desktop/plasma-launcher/), a popup
 //     from the top-left button
 // Applied once on first login: new desktops get it from the Nizho global
@@ -170,6 +170,9 @@ function withAll(list, ids) { return list.concat(without(ids, list)); }
 
 // The spaces switcher: the virtual desktops as a hairline ridge, one peak per desktop with the
 // current one marked, a click switches. It hides itself while there is only one desktop.
+// The Ribbon Dock shows the desktops itself. While it is the dock this mark is there (nizho-dock-spaces), from the start in
+// a new account, and no bar gets a switcher; the change to Classic adds it to every bar.
+var RIBBON_HAS_THE_SPACES = fileExists('~/.config/nizho/dock-spaces-done');
 function addSpaces(bar) {
     return bar.addWidget('org.nizho.spaces');
 }
@@ -205,7 +208,7 @@ function addBar(screen, launcher) {
     bar.addWidget('org.kde.plasma.panelspacer');
     bar.addWidget('org.nizho.search');
     bar.addWidget('org.nizho.statuspill');
-    addSpaces(bar);
+    if (!RIBBON_HAS_THE_SPACES) { addSpaces(bar); }
     var tray = bar.addWidget('org.kde.plasma.systemtray');
     // The tray is for other apps' icons: what the menu button beside the clock covers is not in it, and
     // neither are KDE Connect (off by default, see Containerfile), Weather (offers to set up a weather
@@ -294,7 +297,7 @@ for (var m = 0; keepPanels && m < all.length; m++) {
     }
     var items = old.widgets();
     var hasSpaces = items.some(function (w) { return w.type == 'org.kde.plasma.pager' || w.type == 'org.nizho.spaces'; });
-    if (!hasSpaces) {
+    if (!hasSpaces && !RIBBON_HAS_THE_SPACES) {
         var added = addSpaces(old);
         var trayItem = items.filter(function (w) { return w.type == 'org.kde.plasma.systemtray'; })[0];
         try { if (trayItem) { added.index = trayItem.index; } } catch (e) {}

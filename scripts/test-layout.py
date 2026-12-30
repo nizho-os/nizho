@@ -161,6 +161,17 @@ def short(order):
 
 @unittest.skipUnless(NODE, "needs node")
 class Layout(unittest.TestCase):
+    def test_no_spaces_switcher_while_the_ribbon_shows_the_desktops(self):
+        spaces, mark = "org.nizho.spaces", "~/.config/nizho/dock-spaces-done"
+        for step, marks in (("first", {}), ("firstrun", {}), ("login", {})):       # a new account, a reshaped one, a new screen
+            state = run([step, "login"], marks=marks, screens=2, files=[mark])
+            self.assertEqual([spaces in p["order"] for p in state[1]], [False, False], step)
+            state = run([step, "login"], marks=marks, screens=2)
+            self.assertEqual([spaces in p["order"] for p in state[1]], [True, True], step)
+        old = bar(widgets=[t for t in TODAY if t != spaces])                       # a bar from before the switcher
+        self.assertNotIn(spaces, run(["login"], [old], marks={}, files=[mark])[0][0]["order"])
+        self.assertIn(spaces, run(["login"], [old], marks={})[0][0]["order"])
+
     def test_a_new_account(self):
         state = run(["first", "login", "login"], marks={})
         [panel] = state[0]

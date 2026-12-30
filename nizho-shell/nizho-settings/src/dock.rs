@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_status_is_unknown_and_classic_is_the_default() {
+    fn an_empty_status_is_unknown_and_counts_as_classic() {
         let s = parse("");
         assert_eq!((s.running.as_str(), s.choice.as_str(), s.fallback), ("unknown", "classic", false));
     }

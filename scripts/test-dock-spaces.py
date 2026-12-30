@@ -92,6 +92,19 @@ echo asked >> "$FAKE_LOG"
         self.assertEqual(self.sent(), [])
         self.assertFalse((self.cfg / "nizho" / "dock-spaces-done").exists())
 
+    def test_the_mark_says_that_the_bars_have_no_switcher(self):
+        mark = self.cfg / "nizho" / "dock-spaces-done"
+        self.run_script("off")
+        self.assertTrue(mark.exists())
+        self.run_script("on")
+        self.assertFalse(mark.exists())
+        # Classic chosen in an older version, which left the mark: a new screen's bar would miss the switcher
+        self.choose("classic")
+        mark.write_text("")
+        self.assertEqual(self.run_script("sync").returncode, 0)
+        self.assertFalse(mark.exists())
+        self.assertEqual(len(self.sent()), 2)
+
     def test_unknown_argument_is_refused(self):
         r = self.run_script("bogus")
         self.assertEqual(r.returncode, 2)

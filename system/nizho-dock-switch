@@ -4,9 +4,10 @@
 #                   restart [classic] [--wait]
 #
 # Chooses which dock runs: "ribbon" (the Ribbon Dock) or "classic" (Crystal Dock with our patches).
-# The choice is kept in ~/.config/nizho/dock; an account that never chose has Classic. Both docks are user services, so they start and stop the
-# same way; a switch masks the one it leaves, unmasks and starts the other, then checks that exactly one
-# is running. If that fails it goes back to the dock that was on and says so, and exits 1.
+# The choice is kept in ~/.config/nizho/dock. A new account starts with "ribbon" in it (/etc/skel); without the file, as
+# in an account from before that, the dock is Classic. Both docks are user services, so they start and stop the same way;
+# a switch masks the one it leaves, unmasks and starts the other, then checks that exactly one is running. If that fails
+# it goes back to the dock that was on and says so, and exits 1.
 #
 # Every run holds one lock, so a click in Settings and the crash fallback cannot interleave.
 # The crash fallback (OnFailure of the Ribbon service, which only fires after its start limit) never
@@ -37,7 +38,7 @@ RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 CHOICE=$CFG/nizho/dock
 RC=$CFG/nizho-ribbon-dockrc
 FALLBACK_MARK=$STATE/nizho/dock-fallback           # why Classic is on, for Settings (never read as a choice)
-SPACES_DONE=$CFG/nizho/dock-spaces-done             # nizho-dock-spaces has taken the switcher out for this account
+SPACES_DONE=$CFG/nizho/dock-spaces-done             # the bars of this account have no spaces switcher (nizho-dock-spaces)
 FALLBACK_DONE=$RUN/nizho-dock-fallback-done        # the sign-in in which the fallback ran, see fell_back()
 COUNTED=$RUN/nizho-dock-sign-in                    # the sign-in whose starts systemd is counting, see should_run()
 BAR_SHOWN=$RUN/nizho-bar-shown.ini                 # the name in the top bar says that the bar is there (plasma-brand)
@@ -128,6 +129,9 @@ lock() {
     flock -w "${NIZHO_LOCK_WAIT:-15}" 9 || die "another dock switch is running"
 }
 
+# In one step: an empty file, left by a full disk or a computer that went off, would mean Classic.
+save_choice() { echo "$1" > "$CHOICE.new" && mv -f "$CHOICE.new" "$CHOICE"; }
+
 switch() {
     to=$1      # apply() uses $want itself
     if [ "$to" = ribbon ] && no_ribbon; then die "This version of Nizho comes without the Ribbon dock."; fi
@@ -138,7 +142,7 @@ switch() {
         if [ "$to" = ribbon ]; then pins_to_ribbon; else pins_to_classic; fi
     fi
     # the services' ExecCondition reads the choice, so it is written before they are started
-    mkdir -p "$(dirname "$CHOICE")" && echo "$to" > "$CHOICE"
+    mkdir -p "$(dirname "$CHOICE")" && save_choice "$to"
     [ "$to" = ribbon ] && rm -f "$FALLBACK_MARK" "$FALLBACK_DONE"
     if apply "$to"; then
         # picked by hand: the "Ribbon stopped" notice no longer applies
@@ -151,7 +155,7 @@ switch() {
     # choice is still Ribbon, so the fallback's marks are put back as well.
     case $was in ribbon | classic) back=$was ;; *) back=$prev ;; esac
     if [ "$back" = "$to" ]; then [ "$to" = ribbon ] && back=classic || back=ribbon; fi
-    echo "$prev" > "$CHOICE"
+    save_choice "$prev"
     mode=
     if [ "$back" = classic ] && [ "$prev" = ribbon ]; then mark_fallback; mode=nomask; fi
     if apply "$back" $mode; then

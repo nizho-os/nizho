@@ -1189,14 +1189,17 @@ COPY desktop/panels/kwin /usr/share/kwin/scripts/nizho-panels
 RUN chmod 755 /usr/libexec/nizho-panels && systemctl --global enable nizho-panels.service
 
 # The dock: Classic or the Ribbon Dock runs, chosen by nizho-dock-switch (Settings > Appearance > Dock). Both are user
-# services that check the saved choice before they start. Classic is the default; it also takes over, once per sign-in,
-# if a chosen Ribbon keeps failing. (The binary itself comes in with the other built binaries, last.)
+# services that check the saved choice before they start. A new account starts with the Ribbon: its first file says so,
+# and dock-spaces-done says that its bar has no spaces switcher, because the Ribbon shows the desktops. An account from
+# before that has no such file and keeps Classic. Classic also takes over, once per sign-in, if the Ribbon keeps failing.
+# (The binary itself comes in with the other built binaries, last.)
 COPY desktop/nizho-ribbon-dock/nizho-ribbon-dock.service desktop/nizho-ribbon-dock/nizho-dock-fallback.service \
      desktop/nizho-ribbon-dock/nizho-crystal-dock.service desktop/nizho-ribbon-dock/nizho-dock-restart.service \
      desktop/nizho-ribbon-dock/nizho-dock-spaces.service /usr/lib/systemd/user/
 COPY system/nizho-dock-switch system/nizho-dock-spaces /usr/libexec/
 RUN chmod 755 /usr/libexec/nizho-dock-switch /usr/libexec/nizho-dock-spaces && ln -s ../libexec/nizho-dock-switch /usr/bin/nizho-dock-switch && \
-    systemctl --global enable nizho-ribbon-dock.service nizho-crystal-dock.service nizho-dock-spaces.service
+    systemctl --global enable nizho-ribbon-dock.service nizho-crystal-dock.service nizho-dock-spaces.service && \
+    mkdir -p /etc/skel/.config/nizho && echo ribbon > /etc/skel/.config/nizho/dock && : > /etc/skel/.config/nizho/dock-spaces-done
 
 # KDE Connect is off by default: while it runs, it makes the computer visible
 # to phones and computers on the same network. Opening the KDE Connect app

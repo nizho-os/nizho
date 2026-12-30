@@ -123,8 +123,9 @@ class FakeMachine:
                 lines.append("failed=" + fault)
         lines.append("greeter=" + ("900" if self.account and not self.session and not self.has("login") else ""))
         dock = "" if self.has("dock") else str(1300 + (int(up // 5) if self.has("dock-loops") else 0))
-        for name, pid in (("kwin_wayland", "1100"), ("plasmashell", "1200"), ("crystal-dock", dock)):
+        for name, pid in (("kwin_wayland", "1100"), ("plasmashell", "1200"), ("dock", dock)):
             lines.append(f"pid.{name}=" + (pid if self.session else ""))
+        lines += ["name.dock=nizho-ribbon-dock", "new_account.dock=" + ("" if self.has("no-choice") else "ribbon")]
         lines += ["timer.ActiveState=" + ("inactive" if self.has("timer") else "active"),
                   "timer.SubState=" + ("dead" if self.has("timer") else "elapsed" if self.has("timer-ended") else "waiting")]
         for name, (good, _) in st.PRIVACY.items():
@@ -253,7 +254,7 @@ class StartTest(unittest.TestCase):
         self.refuses("FAIL (new version)", new=["login"])
 
     def test_a_broken_dock_stops_it_although_all_services_run(self):
-        self.refuses("the dock (crystal-dock) is not running", new=["dock"])
+        self.refuses("the dock (nizho-ribbon-dock) is not running", new=["dock"])
 
     def test_other_faults_stop_it(self):
         for fault, words in {
@@ -264,6 +265,7 @@ class StartTest(unittest.TestCase):
                 "lost-file": "user's folder is gone", "sign-in": "signing in at the login screen",
                 "black-login": "login screen is empty",
                 "no-bar": "the top bar is not to be seen", "undrawn-dock": "the dock is not to be seen",
+                "no-choice": "a new account would not start with the Ribbon Dock",
                 "launcher": "the launcher does not open",
                 "DnsStatus": "encrypted name lookup", "Firewall": "firewall's zone", "SandboxStatus": "browser's sandbox",
                 "dead": "did not come up", "dies": "stopped answering", "stays": "after going back"}.items():
@@ -301,7 +303,7 @@ class StartTest(unittest.TestCase):
         self.refuses("did not accept the new version", old=["no-network"])
 
     def test_faults_of_the_version_people_have_do_not_block_its_repair(self):
-        for old in (["dock"], ["extra.service"], ["black"], ["names"], ["sign-in"], ["login"]):
+        for old in (["dock"], ["no-choice"], ["extra.service"], ["black"], ["names"], ["sign-in"], ["login"]):
             with self.subTest(old):
                 passed, lines, _, _ = self.go(old=old)
                 self.assertTrue(passed, lines)
@@ -337,8 +339,25 @@ class StartTest(unittest.TestCase):
             self.assertIn("." + name, code)
         for name in st.PRIVACY:
             self.assertIn(name, script)
+        self.assertIn("new_account.dock=$(cat /etc/skel/.config/nizho/dock ", script)
         self.assertIn(st.UPDATER + ".timer", script)
         subprocess.run(["bash", "-n", str(ROOT / "scripts/start-test/guest-facts.sh")], check=True)
+
+    def test_the_dock_it_looks_for_is_the_one_this_version_starts(self):
+        script = (ROOT / "scripts/start-test/guest-facts.sh").read_text()
+        part = script[script.index("dock=crystal-dock\n"):script.index("grub2-editenv")]
+        with tempfile.TemporaryDirectory() as d:
+            home, listed = Path(d, "home"), Path(d, "left-out.tsv")
+            (home / ".config/nizho").mkdir(parents=True)
+            part = part.replace("/usr/share/nizho/left-out.tsv", str(listed))
+            for choice, out, dock in ((None, "", "crystal-dock"), ("classic", "", "crystal-dock"), ("ribbon", "", "nizho-ribbon-dock"),
+                                      ("ribbon", "wheel\tx\ty\tz\n", "nizho-ribbon-dock"), ("ribbon", "ribbon-dock\tx\ty\tz\n", "crystal-dock")):
+                if choice:
+                    (home / ".config/nizho/dock").write_text(choice + "\n")
+                listed.write_text(out)
+                stand_ins = f'cat() {{ case $1 in /etc/skel/*) echo ribbon ;; *) command cat "$@" ;; esac; }}; user=x; getent() {{ echo "x:x:1:1::{home}:/bin/sh"; }}; pgrep() {{ echo "$4"; }}\n'
+                said = subprocess.run(["bash", "-c", stand_ins + part], capture_output=True, text=True, check=True).stdout
+                self.assertEqual(said, f"name.dock={dock}\nnew_account.dock=ribbon\npid.dock={dock[:15]} \n", (choice, out))
 
     def test_the_names_it_relies_on_are_those_in_the_image(self):
         gate = (ROOT / "system/nizho-update-gate").read_text()

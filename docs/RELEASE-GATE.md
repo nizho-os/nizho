@@ -82,8 +82,12 @@ test covers one update from the version people have now, not from an older one, 
 or added packages. There is no test yet that an update which does not start goes back by itself. And the alarm starts a
 failed weekly run once more, so an image that starts only every second time can pass on the second try.
 
-If the default dock changes, change `DESKTOP` in `scripts/start-test/start_test.py` and the list in `guest-facts.sh` in
-the same commit. Otherwise every run is red.
+The dock it looks for is the one the test account has chosen: the Ribbon Dock, which a new account starts with, or Classic
+in an account from before that. A Ribbon that failed and left its place to Classic counts as a missing dock, except in a version
+that comes without the Ribbon (`LEFT-OUT-PARTS.md`): there Classic is the dock. The
+test account was made with the version before, so the test also looks at the file that gives a new account its Ribbon Dock:
+without it the version does not pass. If a third dock comes, change `guest-facts.sh` in the same commit. Otherwise every
+run is red.
 
 ## When it does not publish
 
@@ -156,7 +160,7 @@ adds the key inside its own machine.
 4. The dock broken on purpose:
 
        git switch -c test/start-broken-dock test/start-good
-       echo 'RUN ln -sf /usr/bin/false /usr/bin/crystal-dock' >> Containerfile
+       echo 'RUN ln -sf /usr/bin/false /usr/bin/crystal-dock && ln -sf /usr/bin/false /usr/bin/nizho-ribbon-dock' >> Containerfile
        git commit -m "test: break the dock on purpose" Containerfile
        git push origin test/start-broken-dock
 
@@ -182,7 +186,7 @@ adds the key inside its own machine.
    |---|---|---|---|---|
    | `test/start-good` | green | green | only PASS and NOTE lines | skipped |
    | `test/start-broken-login` | green | **red** | `FAIL (new version)`: it restarted by itself, or no login screen | skipped |
-   | `test/start-broken-dock` | green | **red** | `the dock (crystal-dock) is not running` | skipped |
+   | `test/start-broken-dock` | green | **red** | `the dock (nizho-ribbon-dock) is not running`, or `crystal-dock` while the version before still starts with Classic | skipped |
    | `test/start-broken-updater` | green | **red** | `the timer that looks for updates is off` | skipped |
    | `test/start-broken-shutdown` | green | **red** | `downloaded, but the computer did not start it` | skipped |
 

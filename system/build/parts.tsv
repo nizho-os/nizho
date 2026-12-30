@@ -10,7 +10,7 @@ first-picture	The wallpaper before the desktop has loaded	After you sign in, the
 swipes	Nizho's touchpad swipes	KDE's own swipes are used. Your choices for swipes wait until this part is back.
 crest-edge	Opening Crest at the top edge without a click	Crest opens with a click. When the top bar is hidden, a push brings the bar back.
 dock	Nizho's changes to the Classic dock	The dock is Crystal Dock as Fedora has it. When two people are signed in at once, only the first one has a dock.
-ribbon-dock	The Ribbon Dock	The Classic dock is used. If you had chosen the Ribbon Dock, it comes back with this part.
+ribbon-dock	The Ribbon Dock	The Classic dock is used. Accounts that had the Ribbon Dock, and new ones, get it when this part is back.
 wheel	The format wheel and the edit wheel	Right-click a file for the same formats under Convert to.
 edit-window	The window for cropping, trimming and blacking out	The right-click menu keeps what needs no window: rotate, join, split and merge.
 crest	Crest	There is no tab at the top of the screen.

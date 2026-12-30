@@ -7,8 +7,10 @@
 #   on     add the spaces switcher to every top bar that has none (before the system tray)
 #   off    remove it from every top bar
 #   sync   once per account: off, if the Ribbon is the saved choice and runs (not after its crash fallback). Called at sign-in; --again ignores the
-#          "already done" mark (the first-run layout calls it, because it adds the switcher after sign-in started).
+#          "already done" mark (the first-run layout calls it: a desktop it reshapes may have got a switcher).
 # nizho-dock-switch calls on/off when the dock changes.
+# The mark is there while the bars have no switcher because of the Ribbon: nizho-layout.js then makes a bar for a new
+# screen without one. A new account starts with the Ribbon and with the mark (/etc/skel), so its bar never shows one.
 set -u
 
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}
@@ -36,12 +38,14 @@ run() {
     "$SEND" --session --type=method_call --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"$1" >/dev/null 2>&1
 }
 
+off() { run "$OFF" && mkdir -p "$(dirname "$DONE")" && : > "$DONE"; }
+
 case "${1:-}" in
-    on) run "$ON" ;;
-    off) run "$OFF" ;;
+    on) rm -f "$DONE"; run "$ON" ;;
+    off) off ;;
     sync)
+        [ "$(cat "$CFG/nizho/dock" 2>/dev/null)" = ribbon ] || { rm -f "$DONE"; exit 0; }
         [ "${2:-}" = --again ] || { [ -e "$DONE" ] && exit 0; }
-        [ "$(cat "$CFG/nizho/dock" 2>/dev/null)" = ribbon ] || exit 0
         ready || exit 1
         "$SWITCH" should-run ribbon || exit 0        # Classic stands in after a crash: the bar keeps its switcher
         # nizho-panels may still be adding a bar, with a switcher, on a screen without one: let it end (up to 30 s)
@@ -49,7 +53,7 @@ case "${1:-}" in
         while [ "$i" -lt 60 ] && ${NIZHO_SYSTEMCTL:-systemctl} --user --quiet is-active nizho-panels.service 2>/dev/null; do
             i=$((i + 1)); sleep 0.5
         done
-        run "$OFF" && { mkdir -p "$(dirname "$DONE")" && : > "$DONE"; }
+        off
         ;;
     *) echo "usage: nizho-dock-spaces on | off | sync [--again]" >&2; exit 2 ;;
 esac

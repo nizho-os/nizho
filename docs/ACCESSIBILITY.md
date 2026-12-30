@@ -149,7 +149,7 @@ The Settings app stores the switch as `AnimationDurationFactor=0` in `kdeglobals
 - Setup (`nizho-oobe`): page changes and, now, the text effect and outline check the GTK animation setting.
 - GTK stack transitions in App Library and the Dashboard use GTK's own setting.
 - QML widgets and the SDDM theme use fixed millisecond durations and do not read the factor.
-- The inactive `desktop/nizho-dock` QML dock bounces forever; the Containerfile ships Crystal Dock instead.
+- The inactive `desktop/nizho-dock` QML dock bounces forever; the Containerfile ships the Ribbon Dock and Crystal Dock instead.
 
 Whether the GTK setting follows `AnimationDurationFactor` inside a Plasma session was not tested.
 
